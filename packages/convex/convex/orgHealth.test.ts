@@ -485,6 +485,19 @@ describe("org.health idle clock on a narrow scope", () => {
     expect(growth.idle_days).toBe(9);
     expect(codes(growth.flags)).not.toContain("idle");
   });
+
+  test("a teammate's private task in the same project never sets the clock, by its stored key or by its session", async () => {
+    const closed = task("ct-closed9", { status: "done", updated_at: NOW - 9 * D });
+    const scoped = (tasks: any[], more: any[] = []) => fixtures({ tasks, plans: [], conversations: [conv(S_GROWTH, { standing_role_id: GROWTH, anchor_id: "anchors_growth", persistent: true, updated_at: NOW - 12 * D, project_path: "/repo/elsewhere" }), ...more] });
+    const days = async (db: any) => (await computeOrgHealth(ctxOf(db), ME as any, TEAM, NOW)).roles.find((x) => x.handle === "growth")!.idle_days;
+    const mine = { user_id: MATE, status: "done", updated_at: NOW - 8 * D };
+    // The newest row of each index is the private one.
+    expect(await days(scoped([closed, task("ct-private", { ...mine, workspace: `user:${MATE}` })]))).toBe(9);
+    const hidden = conv("conversations_hidden", { user_id: MATE, is_private: true, updated_at: NOW - 12 * D, project_path: "/repo/elsewhere" });
+    expect(await days(scoped([closed, task("ct-legacy", { ...mine, workspace: undefined, conversation_ids: ["conversations_hidden"] })], [hidden]))).toBe(9);
+    // With nothing else in the project, the role has no event it may be told of.
+    expect(await days(scoped([task("ct-private", { ...mine, workspace: `user:${MATE}` })]))).toBeNull();
+  });
 });
 
 describe("org.health company flags read work, not rows", () => {

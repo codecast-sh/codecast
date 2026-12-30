@@ -13,6 +13,8 @@ export const ANALYSIS_CAPS = {
   plans: 200,
   open_plans: 600,
   tasks: 2000,
+  /** Projects, plans and tasks read by id for the roles' clocks when their lists were cut, of each. */
+  scope_items: 400,
   docs: 300,
   insights: 300,
   channels: 50,

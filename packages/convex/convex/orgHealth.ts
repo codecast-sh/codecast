@@ -5,7 +5,7 @@ import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
 import { api } from "./_generated/api";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
-import { scopedFetch } from "./data";
+import { rowsOfWorkspace, scopedFetch } from "./data";
 import { collectOrgSessions, computeScopeFeed, requireWorkspaceCaller, resolveScope, sessionsInScope, stateOf, waitingSinceOf, type OrgScan, type ResolvedScope } from "./org";
 import { findRoleRoutineInAnyStatus } from "./lib/orgRoutine";
 import { parseStandingSection } from "@codecast/shared/contracts/briefStanding";
@@ -124,10 +124,23 @@ export async function lastScopeEventOf(ctx: Ctx, owner: { userId: Id<"users">; t
   // event": ask each scope project and plan for its newest task (one row each)
   // before falling back to the seat's age.
   if (latest === null) {
-    for (const pid of items.projectIds) { const row = await ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", pid)).order("desc").first(); see(row?.updated_at); }
-    for (const p of items.plans) { const row = await ctx.db.query("tasks").withIndex("by_plan_id", (q: any) => q.eq("plan_id", p._id)).order("desc").first(); see(row?.updated_at); }
+    for (const pid of items.projectIds) see(await newestTaskAt(ctx, owner, ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", pid))));
+    for (const p of items.plans) see(await newestTaskAt(ctx, owner, ctx.db.query("tasks").withIndex("by_plan_id", (q: any) => q.eq("plan_id", p._id))));
   }
   return latest;
+}
+/** Rows passed over in search of one this workspace may read. */
+const NEWEST_TASK_WALK = 50;
+/** When the newest task of a project or plan changed. Those indexes hold every
+ *  workspace's rows, a teammate's private task among them, so the walk stops at
+ *  the first active task of the owner's own workspace. */
+async function newestTaskAt(ctx: Ctx, owner: { userId: Id<"users">; teamId?: Id<"teams"> }, query: any): Promise<number | null> {
+  let walked = 0;
+  for await (const row of query.order("desc")) {
+    if (isActiveTask(row) && (await rowsOfWorkspace(ctx, owner, [row])).length) return row.updated_at ?? null;
+    if (++walked >= NEWEST_TASK_WALK) break;
+  }
+  return null;
 }
 
 /** A role's last scope event and its wake log over the week. One reading for
