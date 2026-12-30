@@ -202,12 +202,12 @@ function log(line: string): void {
   console.log(`\x1b[90m[${stamp()}]\x1b[0m \x1b[36mconvex-push\x1b[0m ${line}`);
 }
 
-function run(cmd: string[], opts: { cwd: string; timeoutMs?: number; inherit?: boolean }): Promise<{ code: number; stdout: string }> {
+function run(cmd: string[], opts: { cwd: string; timeoutMs?: number; inherit?: boolean; env?: Record<string, string> }): Promise<{ code: number; stdout: string }> {
   return new Promise((resolve) => {
     const child = spawn(cmd[0]!, cmd.slice(1), {
       cwd: opts.cwd,
       stdio: opts.inherit ? "inherit" : ["ignore", "pipe", "inherit"],
-      env: process.env,
+      env: { ...process.env, ...opts.env },
     });
     let stdout = "";
     child.stdout?.on("data", (d) => { stdout += d; });
@@ -258,7 +258,9 @@ async function signature(): Promise<string> {
 
 async function push(): Promise<number> {
   // Step 4 already proved the tree green; the CLI's own pass would be a second fresh whole-program tsc per push.
-  const r = await run([join(PKG, "node_modules", ".bin", "convex"), "dev", "--once", "--typecheck", "disable"], { cwd: PKG, inherit: true, timeoutMs: 15 * 60_000 });
+  // The filter leaves out files that register no function, as deploy.sh does.
+  const NODE_OPTIONS = [process.env.NODE_OPTIONS, `--require="${join(PKG, "scripts", "entry-filter.cjs")}"`].filter(Boolean).join(" ");
+  const r = await run([join(PKG, "node_modules", ".bin", "convex"), "dev", "--once", "--typecheck", "disable"], { cwd: PKG, inherit: true, timeoutMs: 15 * 60_000, env: { NODE_OPTIONS } });
   return r.code;
 }
 

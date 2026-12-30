@@ -40,7 +40,7 @@ export const EXIT_UNREADABLE = 3;
 const DEFAULT_URL = "https://convex.codecast.sh";
 const PROD_TIMEOUT_MS = 30_000;
 const TREE_TIMEOUT_MS = 120_000;
-const FUNCTIONS_DIR = join(import.meta.dir, "..", "convex");
+export const FUNCTIONS_DIR = join(import.meta.dir, "..", "convex");
 const ENV_FILE = join(import.meta.dir, "..", ".env.local");
 
 // ---------------------------------------------------------------- naming
@@ -200,7 +200,7 @@ function addersOf(drops: string[]): AddedBy[] | undefined {
 
 // ---------------------------------------------------------------- tree side
 
-function listModules(dir: string): string[] {
+export function listModules(dir: string): string[] {
   const out: string[] = [];
   const walk = (d: string) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
