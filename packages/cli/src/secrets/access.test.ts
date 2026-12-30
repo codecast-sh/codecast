@@ -86,7 +86,22 @@ describe("restrict and admins-only", () => {
     const base = { on: false, closing: null, shared: [], open: 3, asked: 0, restricted: 1, everyone: 0, loses: ["Raj"], stored: true };
     const off = formatAdminsOnly(base, "Acme");
     for (const part of ["is off in Acme", "3 secrets", "1 secret", "Raj", "until it is rotated"]) expect(off).toContain(part);
-    expect(formatAdminsOnly({ ...base, on: true, closing: { left: 2, stopped: true } }, "Acme")).toContain("2 secrets still open. It stopped");
+    const stopped = formatAdminsOnly({ ...base, on: true, open: 2, closing: { left: 2, stopped: true } }, "Acme");
+    for (const part of ["is on in Acme, and not finished", "still open to the team     2 secrets", "--yes to resume"]) expect(stopped).toContain(part);
     expect(formatAdminsOnly({ ...base, on: true, open: 0, shared: [{ short_id: "sec-3", name: "wifi" }] }, "Acme")).toContain("sec-3  wifi");
+  });
+
+  test("while it settles, the switch reads as it is and what the team can still use is counted", () => {
+    const base = { on: false, shared: [], open: 3, asked: 0, restricted: 1, everyone: 2, loses: ["Raj"], stored: true };
+    // Turned off mid-run: the closing row stays while what closed is settled.
+    for (const stopped of [false, true]) {
+      const off = formatAdminsOnly({ ...base, closing: { left: 0, stopped } }, "Acme");
+      expect(off).toContain("Admins only is off in Acme");
+      expect(off).toContain("closes to the admins       3 secrets");
+      expect(off).toContain(stopped ? "Settings > Vault access" : "Still following up");
+      expect(off).not.toContain("is on in");
+    }
+    const on = formatAdminsOnly({ ...base, on: true, open: 0, closing: { left: 0, stopped: false } }, "Acme");
+    for (const part of ["is on in Acme, and not finished", "still open to the team     0 secrets", "stays usable by everyone   2 secrets"]) expect(on).toContain(part);
   });
 });

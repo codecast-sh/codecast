@@ -117,13 +117,26 @@ export type AdminsOnlyPreview = {
 
 const secretsN = (n: number) => `${n} ${n === 1 ? "secret" : "secrets"}`;
 
-/** `cast vault admins-only`: where the switch stands, or what turning it on would do. */
+/**
+ * `cast vault admins-only`: where the switch stands, or what turning it on would
+ * do. `on` alone says whether it is on: a closing outlives a switch turned off,
+ * while what already closed is settled, and `left` counts nothing then.
+ */
 export function formatAdminsOnly(p: AdminsOnlyPreview, team: string): string {
-  if (p.closing) {
-    const left = p.closing.left ? `${secretsN(p.closing.left)} still open` : "every secret is closed, finishing up";
-    return `Admins only is on in ${team}: ${left}${p.closing.stopped ? ". It stopped: run it again with --yes to resume" : ""}`;
-  }
+  const settling = !p.closing ? [] : [
+    p.closing.stopped
+      ? `Following up on the secrets that closed stopped before it finished${p.on ? ": run this again with --yes to resume" : ". An admin resumes it in Settings > Vault access"}`
+      : "Still following up on the secrets that closed",
+  ];
   if (p.on) {
+    if (p.closing) {
+      return [
+        `Admins only is on in ${team}, and not finished`,
+        `  still open to the team     ${secretsN(p.open)}`,
+        ...(p.everyone ? [`  stays usable by everyone   ${secretsN(p.everyone)}`] : []),
+        ...settling,
+      ].join("\n");
+    }
     return [`Admins only is on in ${team}`, ...(p.shared.length ? ["The whole team can still use:", ...p.shared.map((s) => `  ${s.short_id}  ${s.name}`)] : [])].join("\n");
   }
   return [
@@ -134,6 +147,7 @@ export function formatAdminsOnly(p: AdminsOnlyPreview, team: string): string {
     ...(p.everyone ? [`  stays usable by everyone   ${secretsN(p.everyone)}`] : []),
     `  loses use                  ${p.loses.join(", ") || "nobody"}`,
     ...(p.stored && p.loses.length ? ["Anyone who already copied a value still has it until it is rotated."] : []),
+    ...settling,
   ].join("\n");
 }
 
