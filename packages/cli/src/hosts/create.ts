@@ -46,12 +46,9 @@ export function checkIdleMinutes(idle: string): void {
  * The `cast hosts provision` run that `add --provision` and `create` end in.
  * --idle rides along, so a new host never starts on the 20-minute default
  * and stops itself before it can be provisioned again with the limit wanted.
- * `fresh` is a machine this command just launched: nobody looks after it yet,
- * and one started from an image has a cast whose settings its first boot
- * removed, so the run answers the question about its updates (updateGuard.ts).
  */
-export function provisionArgv(id: string, o: { idle?: string; serviceUser?: string; fresh?: boolean }): string[] {
-  return ["provision", id, ...(o.idle !== undefined ? ["--idle", o.idle] : []), ...(o.serviceUser ? ["--service-user", o.serviceUser] : []), ...(o.fresh ? ["--confirm", id] : [])];
+export function provisionArgv(id: string, o: { idle?: string; serviceUser?: string }): string[] {
+  return ["provision", id, ...(o.idle !== undefined ? ["--idle", o.idle] : []), ...(o.serviceUser ? ["--service-user", o.serviceUser] : [])];
 }
 
 /** A Linux host's size when neither --type nor the repo's [host] memory_gb says otherwise: the smallest offered. */
@@ -60,6 +57,18 @@ export const LINUX_DEFAULT_TYPE: string = CLOUD_HOST_OFFERED_SIZES[0].type;
 /** The disk a new host gets when nobody names one, in GiB: the usual size, or its image's when that is larger, since AWS refuses a disk smaller than the image. */
 export function defaultDiskGb(platform: string, imageGb?: number): number {
   return Math.max(platform === "mac" ? 200 : 80, imageGb ?? 0);
+}
+
+/**
+ * Whether the machine AWS answered with is this command's own launch, so its
+ * first boot still has to be set up. A launch request repeated with the same
+ * client token returns the machine it made the first time, which may have been
+ * renamed and in use since: one already registered, or older than the request, is not new.
+ */
+export function launchedNow(instance: { InstanceId?: string; LaunchTime?: string }, registered: Pick<CloudHost, "id">[], requestedAt: number): boolean {
+  const launched = Date.parse(instance.LaunchTime ?? "");
+  // This machine's clock and AWS's can differ a little.
+  return launched >= requestedAt - 60_000 && !registered.some((h) => h.id === instance.InstanceId);
 }
 
 export function createHostPlan(platform: string, options: CreateHostOptions, memoryGb?: number) {
@@ -225,7 +234,7 @@ export function registerHostCreateCommand(hosts: Command): void {
         .Reservations?.flatMap((reservation: any) => reservation.Instances ?? []) ?? [];
       if (existing.length > 1) throw new Error(`More than one machine is named ${options.name}; use cast hosts add with its instance id`);
       let instance = existing[0];
-      const fresh = !instance;
+      let launched = false;
       if (instance && instance.Tags?.find((tag: { Key: string }) => tag.Key === "codecast-launch-token")?.Value !== plan.clientToken) throw new Error(`Existing machine ${options.name} has different or unverified launch settings; choose another name or register its instance id`);
       if (!instance) {
         if (typeof minimumDisk === "number" && plan.disk < minimumDisk) throw new Error(`This AMI needs at least ${minimumDisk} GiB; increase --disk before launching`);
@@ -234,20 +243,23 @@ export function registerHostCreateCommand(hosts: Command): void {
         console.log(plan.billing);
         // A codecast image is another host's disk: the clone makes itself its own machine before its daemon starts.
         const clone = image.Tags?.some((t: { Key: string; Value: string }) => t.Key === IMAGE_TAG.Key && t.Value === IMAGE_TAG.Value);
+        const requestedAt = Date.now();
         const userData = clone ? ["--user-data", cloneResetUserData(options.user ?? (platform === "mac" ? "ec2-user" : "ubuntu"))] : [];
         instance = aws(options, [...plan.args, ...userData, "--block-device-mappings", JSON.stringify([{ DeviceName: image.RootDeviceName, Ebs: { VolumeSize: plan.disk, VolumeType: "gp3", Encrypted: true, DeleteOnTermination: true } }])]).Instances?.[0];
         if (!instance?.InstanceId) throw new Error("AWS did not return an instance id; inspect the AWS console before retrying");
+        launched = launchedNow(instance, readHosts(), requestedAt);
       }
       // EC2 lists a new instance a few seconds after run-instances returns it;
       // until then a lookup says it does not exist, and provisioning would
       // give it up as deleted (autoscale's first real launch, 2026-10-14).
       aws(options, ["ec2", "wait", "instance-exists", "--instance-ids", instance.InstanceId]);
-      const host: CloudHost = { ...readHosts().find((entry) => entry.id === instance.InstanceId), id: instance.InstanceId, provider: "aws", region: options.region,
+      const previous = readHosts().find((entry) => entry.id === instance.InstanceId);
+      const host: CloudHost = { ...previous, id: instance.InstanceId, provider: "aws", region: options.region,
         profile: options.profile, platform: plan.platform, keyPath, user: options.user ?? (platform === "mac" ? "ec2-user" : "ubuntu"), address: instance.PublicIpAddress,
-        setupUnfinished: true, ...(options.autoscaled ? { autoscaled: true } : {}) };
+        setupUnfinished: true, firstSetup: launched || (previous?.setupUnfinished && previous.firstSetup) || undefined, ...(options.autoscaled ? { autoscaled: true } : {}) };
       upsertHost(host);
       console.log(`Registered ${host.id}. Resume setup with: cast hosts provision ${host.id}`);
       // The base image's desktop, grants and autologin belong to its managed login.
-      if (options.provision !== false) await hosts.parseAsync(provisionArgv(host.id, { idle: options.idle, serviceUser: fromBase && platform === "mac" ? BASE_IMAGE_LOGIN : undefined, fresh }), { from: "user" });
+      if (options.provision !== false) await hosts.parseAsync(provisionArgv(host.id, { idle: options.idle, serviceUser: fromBase && platform === "mac" ? BASE_IMAGE_LOGIN : undefined }), { from: "user" });
     });
 }

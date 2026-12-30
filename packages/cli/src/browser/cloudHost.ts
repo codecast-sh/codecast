@@ -82,6 +82,8 @@ export interface CloudHost {
   ownerOnly?: true;
   /** Set when `cast hosts create` or `add --provision` registers the host, cleared once `cast hosts provision` finishes with its daemon running. Until then no automatic pick uses or wakes it, even after its device id is learned. */
   setupUnfinished?: boolean;
+  /** Set with `setupUnfinished` when `cast hosts create` itself launched the machine (launchedNow), and read only together with it. */
+  firstSetup?: boolean;
   /** When the server last said whether this host is reserved. */
   reservationReadAt?: number;
   /** When the server first answered with no device row for this host: nobody has reserved it, which is not the same as never having asked. */
