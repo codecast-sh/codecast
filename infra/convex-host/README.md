@@ -252,8 +252,9 @@ with a hop limit of 1, which keeps containers from instance metadata by itself.
 
 Once the Vault uses AWS KMS (docs/architecture/vault.md "Moving to the key
 service"), the backend calls `kms.us-east-1.amazonaws.com` from this host's
-Elastic IP, and the key's policy admits that address alone. Change the policy
-before the address changes. `guardedFetch` refuses KMS hosts, so no request a
+Elastic IP, and the policies of its two keys (the Vault's and the one that signs
+people in) admit that address alone. Change both policies before the address changes,
+or nothing opens and nobody can sign in. `guardedFetch` refuses KMS hosts, so no request a
 user wrote reaches it from here. A KMS VPC endpoint would change the address KMS
 sees: do not add one without changing the policy.
 

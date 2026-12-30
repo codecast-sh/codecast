@@ -182,6 +182,8 @@ npx convex env set JWKS --from-file "$keys/jwks.json"
 rm -r "$keys"
 ```
 
+Convex keeps these settings in your database, so a copy of it holds the private key. To sign with an AWS KMS key instead, follow [vault.md](architecture/vault.md#moving-to-the-key-service). Without AWS nothing changes: leave `SIGN_IN_KEY_SOURCE` unset.
+
 `npx @convex-dev/auth` can generate the same pair, but it also walks through project setup this repo already has.
 
 ### 1h. Set up admin access
@@ -276,7 +278,7 @@ Codecast supports three auth providers. Email + password works out of the box, a
 1. Create a [Resend](https://resend.com) account
 2. Add and verify your sending domain (e.g., `yourdomain.com`)
 3. Create an API key
-4. Set `RESEND_API_KEY` on your Convex deployment
+4. Set `RESEND_API_KEY` on your Convex deployment, to a key with Sending access: codecast never reads mail back
 
 Resend is optional. Without `RESEND_API_KEY`, password sign-up and sign-in still work, and each email is skipped with a warning in the function logs. Password reset then cannot work, because its code only travels by email, and neither can email verification at sign-up (off unless `AUTH_EMAIL_VERIFICATION=1`). Team invites, the welcome email and account notices are skipped too.
 
@@ -898,6 +900,8 @@ A backend on a raw `<name>.convex.cloud` URL answers HTTP actions on `<name>.con
 | `SITE_URL` | Yes | Web app public URL (OAuth redirects) |
 | `JWT_PRIVATE_KEY` | Yes | Private key Convex Auth signs session tokens with (Step 1g) |
 | `JWKS` | Yes | Public key for `JWT_PRIVATE_KEY`, served at `/.well-known/jwks.json` (Step 1g) |
+| `SIGN_IN_KEY_SOURCE`, `SIGN_IN_KMS_KEY_ARN`, `SIGN_IN_JWKS` | No | Sign session tokens with an AWS KMS key instead ([vault.md](architecture/vault.md#signing-people-in)) |
+| `SIGN_IN_OLD_REFRESH_TOKENS` | No | `refuse` stops taking refresh tokens handed out before they had a hashed part. A new deployment can set it at once. |
 | `RESEND_API_KEY` | For password reset | Transactional email: password reset, email verification, invites. Skipped with a warning when unset |
 | `AUTH_GITHUB_ID` | For GitHub login | GitHub OAuth client ID |
 | `AUTH_GITHUB_SECRET` | For GitHub login | GitHub OAuth client secret |
