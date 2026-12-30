@@ -83,6 +83,7 @@ import { recoveryFleet, pauseReleases, releasingLaptop } from "./lib/hostRecover
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { jobLagMs } from "./lib/optionalWork";
 import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines, type RecoveryAsk } from "./lib/recordsHold";
+import { refusesResume } from "./lib/resumeSends";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
@@ -647,7 +648,7 @@ export const enqueueSwitchContinue = internalMutation({
     // this client id comes back from the dedupe inside enqueuePendingMessage,
     // so a daemon that did enqueue and a server backup do not double.
     // A session killed since the switch stays killed.
-    if (conv && !conv.inbox_killed_at && !(await hasUndeliveredContinue(ctx, conv._id))) {
+    if (conv && !refusesResume(conv, clientId) && !(await hasUndeliveredContinue(ctx, conv._id))) {
       await enqueuePendingMessage(ctx, conv, args.user_id, {
         content: "continue",
         client_id: clientId,
