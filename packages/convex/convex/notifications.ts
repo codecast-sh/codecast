@@ -695,9 +695,10 @@ export async function performNeedsInputCheck(
   }
 
   // The session's subscribers hear every waiting episode, before any of the
-  // owner's quiet rules below (sessionWatch.notifyNeedsInputWatchers).
+  // owner's quiet rules below (sessionWatch.notifyNeedsInputWatchers). A
+  // terminal dialog's hear it with its people (lib/dialogPeople).
   let watchersTold: Set<string> | undefined;
-  if (state === "needs_input") {
+  if (state === "needs_input" && !(awaitingInput && openDialogOf(conv))) {
     const watchKind = needsInputKind({ awaitingInput, agentStatus, isUnresponsive: activity.isUnresponsive });
     watchersTold = await notifyNeedsInputWatchers(ctx, conv, {
       kind: watchKind,
@@ -743,7 +744,7 @@ export async function performNeedsInputCheck(
     Object.assign(conv, off);
   } else if (openDialogOf(conv) && awaitingInput) {
     const known = conv.dialog_route !== undefined;
-    if (await dialogReachesPeople(ctx, conv, watchersTold)) {
+    if (await dialogReachesPeople(ctx, conv)) {
       if (await isTeamOwnedConversation(ctx, conv._id, conv)) await resurfaceViewerTriageOnStall(ctx, conv);
       if (hidden) await restoreToInbox(ctx, conv);
       return { notified: !known, reason: known ? "dup" : undefined };

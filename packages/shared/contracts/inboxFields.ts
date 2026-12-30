@@ -113,7 +113,7 @@ export const INBOX_ROW_FIELDS = [
   // an escalated wait's kind (shared escalatedAsks).
   "needs_input_notified_key",
   // The terminal's own dialog it shows (shared openDialogOf).
-  "dialog_count", "dialog_key", "dialog_machine",
+  "dialog_count", "dialog_key", "dialog_machine", "dialog_at",
   "author_avatar", "local_mirror", "migration_batch_id",
   "cloud_placement", "cloud_seed", "cloud_workspace", "cloud_context_too_large", "cloud_placement_progress",
   "subagent_slot", "subagent_slot_at", "subagent_slot_device", "subagent_caps", "merge_back",

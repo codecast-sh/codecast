@@ -66,6 +66,9 @@ export function waitingSoundKey(session: InboxSession, queued: Set<string>): str
     : status === "permission_blocked"
     ? "permission_blocked"
     : status || (session.is_unresponsive ? "unresponsive" : "idle");
+  // An older message landing late moves the count and leaves a terminal dialog
+  // open, so a dialog's episode is when its card was written.
+  if (kind === "awaiting_input" && session.dialog_at != null && openDialogOf(session)) return `${session._id}:dialog:${session.dialog_at}`;
   return `${session._id}:${session.message_count}:${kind}`;
 }
 

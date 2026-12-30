@@ -54,6 +54,17 @@ describe("shouldPlayWaitingSound", () => {
     expect(result.play).toBe(true);
   });
 
+  it("rings once for a terminal dialog while late messages move its count, and again when it reopens", () => {
+    const notified = new Map<string, string>();
+    const open = (count: number, at: number) => ({ ...baseSession, agent_status: "working" as const, awaiting_input: true, message_count: count, dialog_count: count, dialog_key: "mac:1", dialog_at: at });
+    let result = apply([{ ...baseSession, agent_status: "working", awaiting_input: false }], null, notified);
+    const plays = [open(5, 100), open(6, 100), { ...open(7, 100), awaiting_input: false, dialog_count: null, dialog_key: null, dialog_at: null }, open(8, 200)].map((row) => {
+      result = apply([row], result.nextWaiting, notified);
+      return result.play;
+    });
+    expect(plays).toEqual([true, false, false, true]);
+  });
+
   it("plays again for a new waiting episode on the same session", () => {
     const notified = new Map<string, string>();
 

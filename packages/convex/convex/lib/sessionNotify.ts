@@ -188,7 +188,8 @@ async function dialogAlertStands(ctx: { db: any }, userId: Id<"users">, conv: an
   if (!dialog) return false;
   let stands = false;
   for (const row of await alertsFor(ctx, userId, dialog.key).take(100)) {
-    if (await stillShows(ctx, row)) stands = true;
+    const own = String(row.conversation_id) === String(conv._id) && row.dialog_at === conv.dialog_at;
+    if (own || (await stillShows(ctx, row))) stands = true;
     else await ctx.db.delete(row._id);
   }
   return stands;
@@ -204,6 +205,23 @@ async function recordDialogAlert(ctx: { db: any }, userId: Id<"users">, conv: an
   await ctx.db.insert("dialog_alerts", { user_id: userId, dialog_key: dialog.key, conversation_id: conv._id, dialog_at: conv.dialog_at });
 }
 
+/** The alert for the terminal dialog `conv` shows, to one person: once for the
+ *  same dialog on the same machine, whichever route asks (its owners, its
+ *  subscribers). True when they are covered: rung now or before, never an agent
+ *  account. `watched` as in deliverSessionNotification. */
+export async function ringForDialog(ctx: any, userId: any, conv: any, title: string, message: string, watched = false): Promise<boolean> {
+  const user = await ctx.db.get(userId);
+  if (!user || user.is_bot) return false;
+  const ring = () => deliverSessionNotification(ctx, userId, conv._id, "session_idle", title, message, { dialog: true, watched });
+  // Focus leaves a quiet row in the bell. That is enough beside a row in the
+  // person's own inbox (the owners model lists it), and nowhere else; it
+  // covers no other session's dialog.
+  if (!watched && (await focusHolds(ctx, user, conv))) return !!(await inboxOwnersOf(ctx, conv)) && (await ring());
+  const covered = (await dialogAlertStands(ctx, userId, conv)) || (await ring());
+  if (covered) await recordDialogAlert(ctx, userId, conv);
+  return covered;
+}
+
 // The runner (user_id) plus every OWNER. An owner is a human actually waiting on
 // this session (a Mr Bot fix session parking with "ready to ship?"), so mirror
 // the notification to them — same prefs gates, their own row+push. Reads the
@@ -217,26 +235,13 @@ export async function deliverSessionNotificationToParties(
   message: string,
   // People already told about this episode as the session's subscribers.
   skip?: ReadonlySet<string>,
-  // `dialog`: the alert for the terminal dialog the session shows. One per
-  // person for the same dialog on the same machine, and the answer is whether
-  // it reached a person: rung now or before, by any route, never an agent account.
+  // `dialog`: the alert for the terminal dialog the session shows (ringForDialog);
+  // the answer is whether it reached a person.
   opts: { dialog?: boolean } = {},
 ): Promise<boolean> {
-  const ring = async (id: any): Promise<boolean> => {
-    if (!opts.dialog) return deliverSessionNotification(ctx, id, conversation._id, type, title, message);
-    const user = await ctx.db.get(id);
-    if (!user || user.is_bot) return false;
-    // Focus leaves a quiet row in the bell. That is enough beside a row in the
-    // person's own inbox (the owners model lists it), and nowhere else; it
-    // covers no other session's dialog.
-    if (await focusHolds(ctx, user, conversation)) {
-      return !!(await inboxOwnersOf(ctx, conversation)) && (await deliverSessionNotification(ctx, id, conversation._id, type, title, message, { dialog: true }));
-    }
-    const covered = (await dialogAlertStands(ctx, id, conversation))
-      || (await deliverSessionNotification(ctx, id, conversation._id, type, title, message, { dialog: true }));
-    if (covered) await recordDialogAlert(ctx, id, conversation);
-    return covered;
-  };
+  const ring = (id: any): Promise<boolean> => opts.dialog
+    ? ringForDialog(ctx, id, conversation, title, message)
+    : deliverSessionNotification(ctx, id, conversation._id, type, title, message);
   // Under the owners model (team feature session_owners) the alert follows
   // the owners rule: the person owners hear, the implicit starter included,
   // and a wait an agent owner answers rings nobody (shared agentAnswersRow)

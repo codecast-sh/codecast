@@ -11,6 +11,7 @@ import { agentOwnerFor } from "./agentOwnerWaits";
 import { escalateWait, waitAudienceOf } from "./inboxOwners";
 import { sessionLabel } from "./sessionLabel";
 import { deliverSessionNotificationToParties } from "./sessionNotify";
+import { notifyDialogWatchers } from "./sessionWatchers";
 import { dialogIn } from "./terminalDialog";
 
 export function dialogMessage(conv: any, lastMsg: any): string {
@@ -27,10 +28,10 @@ export async function dialogLine(ctx: any, conv: any): Promise<string> {
     .first());
 }
 
-/** Sends the open dialog to its people, once. True when it reached one: they
+/** Sends the open dialog to its people and its subscribers, once. True when it reached one: they
  *  were rung, their alert for the same dialog still stands, or the row now
  *  files under Needs You in their inbox. */
-export async function dialogReachesPeople(ctx: any, conv: any, told?: ReadonlySet<string>): Promise<boolean> {
+export async function dialogReachesPeople(ctx: any, conv: any): Promise<boolean> {
   if (!openDialogOf(conv)) return false;
   if (conv.dialog_route) return conv.dialog_route === "people";
   // Under the owners model a wait escalated to a person is listed in their
@@ -42,7 +43,9 @@ export async function dialogReachesPeople(ctx: any, conv: any, told?: ReadonlySe
     listed = !!audience && (audience.people.length > 0 || !!audience.person);
     if (listed && (model.agent || model.orphaned) && !model.reachedPeople) await escalateWait(ctx, conv);
   }
-  const rung = await deliverSessionNotificationToParties(ctx, conv, "session_idle", sessionLabel(conv), await dialogLine(ctx, conv), told, { dialog: true });
+  const title = sessionLabel(conv), line = await dialogLine(ctx, conv);
+  const watching = await notifyDialogWatchers(ctx, conv, title, line);
+  const rung = await deliverSessionNotificationToParties(ctx, conv, "session_idle", title, line, watching, { dialog: true });
   const reached = listed || rung;
   const stamp = { dialog_route: reached ? "people" as const : "agent" as const, ...(reached ? { needs_input_notified_key: `${conv.message_count ?? 0}:awaiting_input` } : {}) };
   await ctx.db.patch(conv._id, stamp);

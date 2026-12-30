@@ -169,6 +169,33 @@ describe("a terminal dialog on an agent-owned session", () => {
     });
   }
 
+  const watch = (t: Record<string, Rec[]>, user: string, id: string) => (t.entity_subscriptions ??= []).push({ _id: `w_${user}_${id}`, user_id: user, entity_type: "conversation", entity_id: id, notify: "needs_input" });
+
+  test("someone who watches one of the sessions gets one alert for the dialog too, whichever is checked first", async () => {
+    for (const ids of [["conv1", "conv2"], ["conv2", "conv1"]]) {
+      const { ctx, tables } = await world(owned.role, ask(true), ["conv1", "conv2"]);
+      watch(tables, "u1", "conv1");
+      for (const id of ids) await performNeedsInputCheck(ctx as any, { conversation_id: id });
+      expect(rung(tables)).toEqual([["u1", ids[0]]]);
+    }
+  });
+
+  for (const pings of [true, false]) test(`a watched worker, owners model off, alerts ${pings ? "on" : "off"}: one side hears it, once, whichever runs first`, async () => {
+    for (const settlesFirst of [true, false]) {
+      const { ctx, tables, scheduled } = await world({ is_subagent: true, parent_conversation_id: "parent", spawned_by_conversation_id: "parent" }, ask(true), ["conv1"], {}, { model: false, pings });
+      watch(tables, "u1", "conv1");
+      const check = () => performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+      const settle = () => performTellParent(ctx as any, { conversation_id: "conv1" as any });
+      await (settlesFirst ? settle : check)();
+      const first = tables.notifications.map((n) => n._id), sent = scheduled.length;
+      for (const step of [check, settle, check]) await step();
+      expect(tables.notifications.map((n) => n._id)).toEqual(first);
+      expect(rung(tables)).toEqual(pings ? [["u1", "conv1"]] : []);
+      if (pings) expect(scheduled.length).toBe(sent);
+      expect(tables.pending_messages.map((m) => m.conversation_id)).toEqual(pings ? [] : ["parent"]);
+    }
+  });
+
   test("a person on \"only my top priorities\" keeps a worker's dialog only where their inbox lists it", async () => {
     for (const model of [true, false]) {
       const { ctx, tables } = await world({ is_subagent: true, parent_conversation_id: "parent", spawned_by_conversation_id: "parent" }, ask(true), ["conv1"], {}, { model });

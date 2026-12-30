@@ -49,18 +49,23 @@ function carriedStamps(conv: any, messageCount: number): Record<string, unknown>
   const moved = (key: unknown) => (typeof key === "string" && key.startsWith(`${from}:`) ? `${messageCount}${key.slice(String(from).length)}` : key);
   const marks = ["needs_input_notified_key", "hand_wake_notified_key"].filter((k) => moved(conv[k]) !== conv[k]);
   return {
-    ...(conv.dialog_count != null ? { dialog_count: messageCount } : {}),
+    ...(openDialogOf(conv) ? { dialog_count: messageCount } : {}),
     ...(conv.wait_up_count != null && from <= conv.wait_up_count ? { wait_up_count: messageCount } : {}),
     ...Object.fromEntries(marks.map((k) => [k, moved(conv[k])])),
   };
 }
 
-/** The conversation's wait stamps once `messages` bring it to `messageCount`:
- *  what ended comes off, and a dialog the newest message opens goes on. */
+const newestStored = (ctx: Db, conversationId: Id<"conversations">) =>
+  ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId)).order("desc").first();
+
+/** The conversation's wait stamps once `messages`, already stored, bring it to
+ *  `messageCount`: what ended comes off, and a dialog the newest message opens
+ *  goes on. A card older than what the session says now opens nothing. */
 export async function waitStampsPatch(ctx: Db, conv: any, messageCount: number, messages: Message[]): Promise<Record<string, unknown>> {
   const newest = messages.reduce<Message | undefined>((a, b) => (a && (a.timestamp ?? Infinity) > (b.timestamp ?? Infinity) ? a : b), undefined);
   if (openDialogOf(conv) && conv.dialog_at != null && (newest?.timestamp ?? Infinity) <= conv.dialog_at) return carriedStamps(conv, messageCount);
   const dialog = dialogIn(newest);
+  if (dialog && ((await newestStored(ctx, conv._id))?.timestamp ?? 0) > (newest!.timestamp ?? Infinity)) return carriedStamps(conv, messageCount);
   return { ...endedEscalationPatch(conv, messageCount), ...(dialog ? await dialogStamps(ctx, conv, messageCount, newest!, dialog) : {}) };
 }
 
@@ -78,13 +83,15 @@ export async function writeLateDialogClose(ctx: Db, conv: any, messages: Array<M
   const byUuid = (uuid: string) => ctx.db.query("messages").withIndex("by_conversation_uuid", (q: any) => q.eq("conversation_id", conv._id).eq("message_uuid", uuid)).first();
   const [card, stored, newest] = await Promise.all([
     byUuid(result.tool_use_id), byUuid(close.message_uuid),
-    ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc").first(),
+    newestStored(ctx, conv._id),
   ]);
   if (!card || stored || newest._id === card._id) return null;
   const id: Id<"messages"> = await ctx.db.insert("messages", { conversation_id: conv._id, message_uuid: close.message_uuid, role: "user", content: "", tool_results: [result], timestamp: card.timestamp });
   const count = (conv.message_count ?? 0) + 1;
+  // Its own dialog can still be open here: a message of the card's very instant sorts behind it and ended nothing.
+  const own = openDialogOf(conv) && conv.dialog_at === card.timestamp;
   await ctx.db.patch(conv._id, {
-    message_count: count, ...carriedStamps(conv, count), transcript_revision: (conv.transcript_revision ?? 0) + 1,
+    message_count: count, ...(own ? endedEscalationPatch(conv, count) : carriedStamps(conv, count)), transcript_revision: (conv.transcript_revision ?? 0) + 1,
     ...(isPersonAnswer(result) ? personTurnStampPatch(conv, close.timestamp ?? Date.now()) : {}),
   });
   return { inserted: 1, ids: [id] };
@@ -96,7 +103,7 @@ export async function writeLateDialogClose(ctx: Db, conv: any, messages: Array<M
 export async function scheduleAskCheck(ctx: Db & { scheduler: any }, conversationId: Id<"conversations">): Promise<void> {
   const conv = await ctx.db.get(conversationId);
   if (conv && !openDialogOf(conv)) {
-    const newest = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId)).order("desc").first();
+    const newest = await newestStored(ctx, conversationId);
     const dialog = dialogIn(newest);
     if (dialog) await ctx.db.patch(conversationId, await dialogStamps(ctx, conv, conv.message_count ?? 0, newest, dialog));
   }

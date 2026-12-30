@@ -29,6 +29,7 @@ async function session() {
   return {
     row,
     sync: (...messages: any[]) => t.withIdentity({ subject: `${user}|session` }).mutation(api.messages.addMessages, { conversation_id: conv, messages }),
+    syncOne: (message: any) => t.withIdentity({ subject: `${user}|session` }).mutation(api.messages.addMessage, { conversation_id: conv, ...message }),
     /** The wait was passed to the person, as escalateWait stamps it. */
     passToPerson: () => t.run(async (ctx) => { const c: any = await ctx.db.get(conv); await ctx.db.patch(conv, { wait_up_at: T + 70_000, wait_up_count: c.message_count, wait_up_person: user, needs_input_notified_key: `${c.message_count}:idle` } as any); }),
     transcript: () => t.run(async (ctx) => (await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv)).collect()).map((m) => m.message_uuid)),
@@ -83,4 +84,25 @@ test("whoever closed it at the terminal still counts as there; a lapsed deadline
     await s.sync(close(content));
     expect((await s.row()).last_person_turn_at).toBe(at);
   }
+});
+
+test("a card that lands after what the session said since opens nothing, on either write path", async () => {
+  for (const path of ["sync", "syncOne"] as const) {
+    const s = await session();
+    await s[path](words);
+    await s.passToPerson();
+    await s[path](card());
+    expect([openDialogOf(await s.row()), waitReachedPeople(await s.row())]).toEqual([null, true]);
+    await s[path](close());
+    expect(openDialogOf(await s.row())).toBeNull();
+  }
+});
+
+test("a message of the card's very instant does not keep its dialog open past the close", async () => {
+  const s = await session();
+  await s.sync(card());
+  await s.sync({ ...words, timestamp: T });
+  expect(openDialogOf(await s.row())).not.toBeNull();
+  await s.sync(close());
+  expect(openDialogOf(await s.row())).toBeNull();
 });

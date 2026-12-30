@@ -245,9 +245,11 @@ export interface OwnersModelRow {
   dialog_count?: number | null;
   dialog_key?: string | null;
   dialog_machine?: string | null;
+  /** When its card was written: which opening of it this is, whatever count it stands at. */
+  dialog_at?: number | null;
 }
 
-type DialogRow = Pick<OwnersModelRow, "message_count" | "dialog_count" | "dialog_key" | "dialog_machine">;
+type DialogRow = Pick<OwnersModelRow, "message_count" | "dialog_count" | "dialog_key" | "dialog_machine" | "dialog_at">;
 
 /** The terminal's own dialog on the row's screen: which one on which machine,
  *  and the machine's name. A count, as waitReachedPeople is: the next message,
@@ -257,11 +259,12 @@ export function openDialogOf(row: DialogRow): { key: string; machine: string | n
   return { key: row.dialog_key, machine: row.dialog_machine ?? null };
 }
 
-/** What openDialogOf reads, as an inbox row carries it. */
+/** The dialog stamps an inbox row carries: what openDialogOf reads, and which opening it is. */
 export const dialogRowFields = (conv: DialogRow) => ({
   dialog_count: conv.dialog_count ?? null,
   dialog_key: conv.dialog_key ?? null,
   dialog_machine: conv.dialog_machine ?? null,
+  dialog_at: conv.dialog_at ?? null,
 });
 
 /** The current wait reached the people: stamped, and no message since. A

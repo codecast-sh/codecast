@@ -1173,6 +1173,7 @@ export type InboxSession = ToolBlockerRow & {
   dialog_count?: number | null;
   dialog_key?: string | null;
   dialog_machine?: string | null;
+  dialog_at?: number | null;
   // Unacknowledged handoff: a teammate assigned this session to the current user
   // and they haven't acked it yet (session_owners.seen_at unset). Stamped by
   // computeInboxSessions; cleared by ackSessionAssignment (server) and
