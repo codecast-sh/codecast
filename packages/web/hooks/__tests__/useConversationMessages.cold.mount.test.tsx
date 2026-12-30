@@ -1,0 +1,101 @@
+import "fake-indexeddb/auto";
+import { afterAll, expect, mock, test } from "bun:test";
+import { closeDomWindow } from "../../test-helpers/domGlobals";
+
+const { JSDOM } = await import("jsdom");
+const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh/org", pretendToBeVisual: true });
+for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "localStorage"]) {
+  const v = (dom.window as any)[key];
+  if (v !== undefined) Object.defineProperty(globalThis, key, { value: v, configurable: true, writable: true });
+}
+(globalThis as any).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+afterAll(() => closeDomWindow(dom));
+
+const React = await import("react");
+const h = React.createElement;
+
+const { getFunctionName } = await import("convex/server");
+const { realInboxStore, restoreInboxStoreAfterAll } = await import("../../components/__tests__/mockInboxStore");
+mock.module("../../store/inboxStore", () => ({ ...realInboxStore, ensureHydrated: async () => false }));
+restoreInboxStoreAfterAll();
+const useInboxStore = realInboxStore.useInboxStore as typeof import("../../store/inboxStore").useInboxStore;
+let token: string | null = "test-reader";
+const authReal = { ...(await import("@convex-dev/auth/react")) };
+mock.module("@convex-dev/auth/react", () => ({ ...authReal, useAuthToken: () => token }));
+const requests: Array<{ transport: string; args: any; resolve: (v: any) => void }> = [];
+function query(transport: string, fn: any, args: any): Promise<any> {
+  if (getFunctionName(fn) !== "conversations:listMessages") return new Promise(() => {});
+  return new Promise(resolve => requests.push({ transport, args, resolve }));
+}
+const client = { query: (fn: any, args: any) => query("socket", fn, args) };
+const convexReal = { ...(await import("convex/react")) };
+mock.module("convex/react", () => ({ ...convexReal, useConvex: () => client }));
+const httpReal = { ...(await import("../../lib/httpQuery")) };
+mock.module("../../lib/httpQuery", () => ({ ...httpReal, httpQuery: (fn: any, args: any) => query("http", fn, args) }));
+const queryReal = { ...(await import("../useQueryNoThrow")) };
+mock.module("../useQueryNoThrow", () => ({ ...queryReal, useQueryNoThrow: () => ({ data: undefined }) }));
+const warmReal = { ...(await import("../inboxWarm")) };
+mock.module("../inboxWarm", () => ({ ...warmReal, deepenConversation: async () => {}, readForward: () => new Promise(() => {}) }));
+const { useConversationMessages } = await import("../useConversationMessages");
+const { createRoot } = await import("react-dom/client");
+const { act } = React;
+const CONV = "k57abcdefghijklmnopqrstuvwxyz012";
+const row = { _id: "message-1", role: "assistant", content: "The existing reply", timestamp: 100 };
+function Probe() {
+  const { conversation } = useConversationMessages(CONV);
+  return h("div", null, conversation?.messages.map((m: any) => m.content).join(""));
+}
+async function mount(warm = false) {
+  requests.length = 0;
+  useInboxStore.setState({
+    sessions: { [CONV]: { _id: CONV, message_count: 1, status: "active" } } as any,
+    conversations: {}, messages: warm ? { [CONV]: [row] } : {}, pagination: {},
+  });
+  const node = document.createElement("div");
+  document.body.appendChild(node);
+  const root = createRoot(node);
+  await act(async () => { root.render(h(Probe)); });
+  return { node, rerender: async () => { await act(async () => root.render(h(Probe))); }, close: async () => { await act(async () => root.unmount()); node.remove(); } };
+}
+test("cold transcript renders without waiting for any socket query", async () => {
+  token = "test-reader";
+  const view = await mount();
+  try {
+    expect(requests.map(r => r.transport)).toEqual(["http"]);
+    expect(requests[0].args).toMatchObject({ conversation_id: CONV, paginationOpts: { cursor: null } });
+    await act(async () => { requests[0].resolve({ page: [row], isDone: true }); });
+    expect(view.node.textContent).toBe("The existing reply");
+  } finally { await view.close(); }
+});
+test("a warm visit renders its cache without a snapshot request", async () => {
+  const view = await mount(true);
+  try {
+    expect(view.node.textContent).toBe("The existing reply");
+    expect(requests).toEqual([]);
+  } finally { await view.close(); }
+});
+test("before a reader token exists the socket retains auth retry handling", async () => {
+  token = null;
+  const view = await mount();
+  try {
+    expect(requests.map(r => r.transport)).toEqual(["socket"]);
+    await act(async () => { requests[0].resolve({ page: [row], isDone: true }); });
+    expect(view.node.textContent).toBe("The existing reply");
+  } finally { await view.close(); }
+});
+
+test("auth becoming ready starts an HTTP read and discards the older socket response", async () => {
+  token = null;
+  const view = await mount();
+  try {
+    const old = requests[0];
+    token = "ready-reader";
+    await view.rerender();
+    expect(requests.map(r => r.transport)).toEqual(["socket", "http"]);
+    await act(async () => { requests[1].resolve({ page: [row], isDone: true }); });
+    expect(view.node.textContent).toBe("The existing reply");
+    await act(async () => { old.resolve({ page: [{ ...row, content: "Stale reply" }], isDone: true }); });
+    expect(view.node.textContent).toBe("The existing reply");
+  } finally { await view.close(); }
+});

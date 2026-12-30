@@ -30,6 +30,7 @@ import {
   type NavigatorAuthorship,
 } from "../lib/messageNavigator";
 import type { SenderContext } from "../lib/messageSender";
+import type { PromptImage } from "../lib/messagePreview";
 import { resolveSessionTitle } from "../lib/sessionTitle";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { isConvexId, useInboxStore } from "../store/inboxStore";
@@ -562,11 +563,20 @@ export function MessageNavButton({
     () => new Set((loadedMessages ?? []).map((m) => m._id)),
     [loadedMessages],
   );
-  const loadedImages = useInboxStore(useShallow((s) => Object.fromEntries(
-    (s.messages[conversationId] ?? [])
-      .filter(message => message.images !== undefined)
-      .map(message => [message._id, message.images])
-  )));
+  const readLoadedImages = useMemo(() => {
+    let previous: ReturnType<typeof useInboxStore.getState>["messages"][string] | undefined;
+    let images: Record<string, PromptImage[] | undefined> = {};
+    return (s: ReturnType<typeof useInboxStore.getState>) => {
+      const rows = s.messages[conversationId];
+      if (rows === previous) return images;
+      previous = rows;
+      images = Object.fromEntries((rows ?? [])
+        .filter(message => message.images !== undefined)
+        .map(message => [message._id, message.images]));
+      return images;
+    };
+  }, [conversationId]);
+  const loadedImages = useInboxStore(useShallow(readLoadedImages));
 
   // Used only to decide whether to render a loading skeleton while the cache
   // is still empty. `message_count` includes assistant + system messages, so
@@ -579,33 +589,33 @@ export function MessageNavButton({
 
   const commentSummary = useConversationCommentSummary(conversationId).data;
 
-  const commentsByMessage = countCommentsByMessage(commentSummary);
-  const topLevelComments: CommentEntry[] = [];
-  if (commentSummary) {
-    for (const c of commentSummary) {
-      if (!c.parent_comment_id) {
-        topLevelComments.push({
-          _id: c._id,
-          message_id: c.message_id as string | undefined,
-          content: c.content,
-          created_at: c.created_at,
-          user: c.user,
-        });
-      }
-    }
-  }
+  const commentsByMessage = useMemo(() => countCommentsByMessage(commentSummary), [commentSummary]);
+  const topLevelComments = useMemo(() => {
+    const comments: CommentEntry[] = [];
+    for (const c of commentSummary ?? []) if (!c.parent_comment_id) comments.push({
+      _id: c._id, message_id: c.message_id as string | undefined,
+      content: c.content, created_at: c.created_at, user: c.user,
+    });
+    return comments;
+  }, [commentSummary]);
 
-  const processed: NavigatorRow[] = messages
+  // The active tick changes while scrolling; it does not change the rows.
+  // Title lookup reads these store tables, so a later render also notices a
+  // renamed source session without subscribing the navigator to heartbeats.
+  const { sessions: titleSessions, conversations: titleConversations } = useInboxStore.getState();
+  const processed = useMemo(() => messages
     ? buildNavigatorRows(messages, commentsByMessage, resolveSessionTitle, loadedImages)
-    : [];
+    : [], [messages, commentsByMessage, loadedImages, titleSessions, titleConversations]);
 
   // Who sent each row: the transcript's own sender context, so a row and its
   // bubble name the same person.
-  const authorship = resolveNavigatorAuthors(processed, senders);
+  const authorship = useMemo(() => resolveNavigatorAuthors(processed, senders), [processed, senders]);
+  const tickAuthor = useMemo(() => authorship.attributed ? (row: NavigatorRow) => authorship.byRow.get(row._id)?.key ?? "" : undefined, [authorship]);
 
   const total = processed.length;
-  const humanTotal = processed.filter((m) => m.kind === "user").length;
-  const machineTotal = total - humanTotal;
+  const machineRows = useMemo(() => processed.filter((m) => m.kind !== "user"), [processed]);
+  const machineTotal = machineRows.length;
+  const humanTotal = total - machineTotal;
   const effectiveId = currentMessageId === "__fallback__" ? null : currentMessageId;
   const tickAt = () => activeTickIndex(processed, effectiveId, scrollProgress?.get() ?? 1);
   const activeIndex = useSyncExternalStore(scrollProgress?.subscribe ?? NO_PROGRESS, tickAt, tickAt);
@@ -691,14 +701,14 @@ export function MessageNavButton({
         className={`flex flex-col ${total > 24 ? "gap-[2px]" : "gap-[3px]"} items-end justify-center px-2 py-1.5 rounded transition-colors relative ${
           open ? "text-sol-cyan" : "text-sol-text-dim hover:text-sol-text-secondary"
         }`}
-        title={`${humanTotal} message${humanTotal !== 1 ? "s" : ""}${authorship.attributed ? ` (${authorship.authors.map((a) => `${a.count} ${a.label === "You" ? "yours" : `from ${a.label}`}`).join(", ")})` : ""}${machineTotal > 0 ? ` / ${machineTotal} ${hiddenRowsNoun(processed.filter((m) => m.kind !== "user"))}` : ""}${hasComments ? ` / ${topLevelComments.length} comment${topLevelComments.length !== 1 ? "s" : ""}` : ""}`}
+        title={`${humanTotal} message${humanTotal !== 1 ? "s" : ""}${authorship.attributed ? ` (${authorship.authors.map((a) => `${a.count} ${a.label === "You" ? "yours" : `from ${a.label}`}`).join(", ")})` : ""}${machineTotal > 0 ? ` / ${machineTotal} ${hiddenRowsNoun(machineRows)}` : ""}${hasComments ? ` / ${topLevelComments.length} comment${topLevelComments.length !== 1 ? "s" : ""}` : ""}`}
       >
         {(() => {
           const ticks = sampleTicks(
             processed,
             MAX_BARS,
             activeIndex,
-            authorship.attributed ? (row) => authorship.byRow.get(row._id)?.key ?? "" : undefined,
+            tickAuthor,
           );
           const here = ticks.findIndex((t) => t.active);
           return ticks.map(({ row: msg, active: isActive }, i) => {

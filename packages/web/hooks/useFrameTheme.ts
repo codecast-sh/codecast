@@ -1,19 +1,33 @@
 import { useCallback, type RefObject } from "react";
+import { rootThemeKey } from "../lib/theme/rootThemeKey";
 import { useTheme } from "../components/ThemeProvider";
 import { useWatchEffect } from "./useWatchEffect";
 import { PAGE_THEME_MESSAGE, PAGE_THEME_TOKENS, type PageThemeTokens } from "../../shared/render/pageTheme";
 
-/** The --sol-* values in force at `el` right now, whatever palette and visual
- *  style produced them: the window's, or those of a preview around it that
- *  shows another theme. */
-export function liveTokens(el: Element | null = null): PageThemeTokens {
-  const style = getComputedStyle(el ?? document.documentElement);
+function readTokens(el: Element): PageThemeTokens {
+  const style = getComputedStyle(el);
   const tokens: PageThemeTokens = {};
   for (const name of PAGE_THEME_TOKENS) {
     const value = style.getPropertyValue(`--${name}`).trim();
     if (value) tokens[name] = value;
   }
   return tokens;
+}
+
+const palettes = new WeakMap<HTMLElement, { key: string; tokens: PageThemeTokens }>();
+/** The --sol-* values in force at `el` right now, whatever palette and visual
+ *  style produced them: the window's, or those of a preview around it that
+ *  shows another theme. The window's are read once per theme. */
+export function liveTokens(el: Element | null = null): PageThemeTokens {
+  if (el) return readTokens(el);
+  const root = document.documentElement;
+  const key = rootThemeKey(root);
+  let held = palettes.get(root);
+  if (held?.key !== key) {
+    held = { key, tokens: readTokens(root) };
+    palettes.set(root, held);
+  }
+  return { ...held.tokens };
 }
 
 /** The alpha of a computed CSS colour, in any syntax the browser serializes:
@@ -46,10 +60,12 @@ function surfaceBehind(el: Element | null): string | null {
  *  frame holds. */
 function postTheme(frame: HTMLIFrameElement | null, theme: string, blend: boolean, inPlace: boolean) {
   try {
+    const target = frame?.contentWindow;
+    if (!target) return;
     const tokens = liveTokens(inPlace ? frame : null);
     const surface = blend ? surfaceBehind(frame) : null;
     if (surface) tokens["sol-bg"] = surface;
-    frame?.contentWindow?.postMessage({ type: PAGE_THEME_MESSAGE, theme, tokens }, "*");
+    target.postMessage({ type: PAGE_THEME_MESSAGE, theme, tokens }, "*");
   } catch {
     // The frame is mid-navigation; its load posts again.
   }

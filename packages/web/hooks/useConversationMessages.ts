@@ -1,5 +1,6 @@
 import { useCallback, useState, useRef, useMemo, useEffect } from "react";
 import { useConvex } from "convex/react";
+import { useAuthToken } from "@convex-dev/auth/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore, useTrackedStore, isConvexId, ensureHydrated } from "../store/inboxStore";
@@ -15,6 +16,7 @@ import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { useOlderPage } from "./useOlderPage";
+import { initTailState, readFirstPage, type TailState } from "./conversationFirstPage";
 import { useCleanThread } from "./useCleanThread";
 import { cleanThreadOf } from "./cleanThreadSync";
 import { cleanChatOf } from "../lib/cleanThreadCache";
@@ -22,19 +24,6 @@ import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessages
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_PENDING: Message[] = [];
-
-// The tail anchor for a fresh visit: one ms below the newest cached row, so
-// the still-streaming newest row is inside the subscribed range from the first
-// frame. null = cold (no cached rows yet); the cold-open effect resolves it
-// via IDB hydration or the one-shot snapshot.
-// `live`: this visit read every held row after it from the server, or got it
-// over the tail. Rows at or before it are as old as the cache they came from.
-type TailState = { id: string; anchor: number | null; live: number | null };
-function initTailState(conversationId: string): TailState {
-  const local = useInboxStore.getState().messages[conversationId];
-  const anchor = local && local.length > 0 ? local[local.length - 1].timestamp - 1 : null;
-  return { id: conversationId, anchor, live: anchor };
-}
 
 export type Message = {
   _id: string;
@@ -223,6 +212,9 @@ export function useConversationMessages(
   });
 
   const convex = useConvex();
+  const authToken = useAuthToken();
+  const authTokenRef = useRef(authToken);
+  authTokenRef.current = authToken;
 
   // The tail anchor is fixed per visit: local rows at or before it are
   // history, rows after it belong to the live tail subscription. null = not
@@ -233,22 +225,21 @@ export function useConversationMessages(
   tailAnchorRef.current = tailState.id === conversationId ? tailState.anchor : null;
 
   const [snapshotLoading, setSnapshotLoading] = useState(false);
-  const snapshotInFlightRef = useRef<string | null>(null);
+  const snapshotInFlightRef = useRef<{ id: string; token: typeof authToken } | null>(null);
 
   // One-shot page-1 fetch: cold opens, and the recovery path for deletes /
   // backfill edits (transcript_revision jumps). Replaces the window and
   // re-anchors the tail at the fresh newest row.
   const fetchSnapshot = useCallback(async () => {
-    if (snapshotInFlightRef.current === conversationId) return;
-    snapshotInFlightRef.current = conversationId;
+    const pending = snapshotInFlightRef.current;
+    if (pending?.id === conversationId && pending.token === authToken) return;
+    const request = { id: conversationId, token: authToken };
+    snapshotInFlightRef.current = request;
     setSnapshotLoading(true);
     try {
-      const res: any = await convex.query(api.conversations.listMessages, {
-        conversation_id: convId,
-        // A clean thread reads its history from useCleanThread; this is its live end.
-        paginationOpts: { numItems: drawsClean ? WARM_TAIL_ROWS : MESSAGE_PAGE_SIZE, cursor: null },
-        ...shareTokenArg(conversationId),
-      });
+      // A clean thread reads its history from useCleanThread; this is its live end.
+      const res: any = await readFirstPage(convex, conversationId, drawsClean ? WARM_TAIL_ROWS : MESSAGE_PAGE_SIZE, authToken);
+      if (authTokenRef.current !== authToken || snapshotInFlightRef.current !== request) return;
       const state = useInboxStore.getState();
       const meta: any = state.conversations[conversationId] ?? state.sessions[conversationId];
       if (meta?.fork_status === "copying" && (state.messages[conversationId]?.length ?? 0) > 0) return;
@@ -257,19 +248,21 @@ export function useConversationMessages(
         hasMoreAbove: res ? !res.isDone : false,
         initialized: true,
       });
-      setTailState({
+      setTailState((current) => current.id !== conversationId ? current : ({
         id: conversationId,
         anchor: page.length ? page[page.length - 1].timestamp - 1 : 0,
         live: page.length ? page[0].timestamp : 0,
-      });
+      }));
     } catch (err) {
        
       console.warn("[useConversationMessages] snapshot fetch failed", { conversationId, err });
     } finally {
-      snapshotInFlightRef.current = null;
-      setSnapshotLoading(false);
+      if (snapshotInFlightRef.current === request) {
+        snapshotInFlightRef.current = null;
+        setSnapshotLoading(false);
+      }
     }
-  }, [convex, convId, conversationId, drawsClean]);
+  }, [convex, conversationId, authToken, drawsClean]);
 
   // Cold open: wait for the IDB hydration verdict, then either anchor on the
   // cached tail (zero network) or pay the one snapshot round trip.
