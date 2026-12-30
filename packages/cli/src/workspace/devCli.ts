@@ -36,7 +36,7 @@ export function fixtureStart(checkout: string, names: string[]): { service: DevS
   if (!spec) throw new Error(`this project has no test copy: its web app's package.json has no "${FIXTURE_SCRIPT}" script. Nothing was started`);
   const manifest = resolveManifest(checkout);
   return {
-    service: { name: FIXTURE_NAME, spec, portName: "fixture" },
+    service: { name: FIXTURE_NAME, spec, portName: "fixture", fixture: true },
     manifest: { ...manifest, vault: undefined, ports: { ...manifest.ports, fixture: FIXTURE_PORTS } },
   };
 }
@@ -91,9 +91,9 @@ export function vaultEnv(deps: PublishDeps, map: VaultMap | undefined, say: (lin
 /** The services, with the test copy among them once `cast dev --fixture` started it here. */
 function loadStarted(names: string[]): ReturnType<typeof loadServices> {
   const checkout = checkoutRoot();
-  const fixture = readRecord(checkout, FIXTURE_NAME) && detectFixtureService(checkout);
+  const fixture = readRecord(checkout, FIXTURE_NAME)?.fixture ? detectFixtureService(checkout) : null;
   if (!fixture) return loadServices(names);
-  const service: DevService = { name: FIXTURE_NAME, spec: fixture, portName: "fixture" };
+  const service: DevService = { name: FIXTURE_NAME, spec: fixture, portName: "fixture", fixture: true };
   const rest = names.filter((n) => n !== FIXTURE_NAME);
   if (names.length && !rest.length) return { checkout, manifest: resolveManifest(checkout), services: [service] };
   const loaded = loadServices(rest);

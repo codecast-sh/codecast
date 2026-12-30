@@ -34,6 +34,8 @@ export interface DevService {
   spec: ServiceSpec;
   /** The named port the server listens on (PORT_<NAME>). */
   portName: string;
+  /** The test copy over invented data (`cast dev --fixture`), which a project's own service of the same name never stands in for. */
+  fixture?: true;
 }
 
 export interface DevRecord {
@@ -45,6 +47,8 @@ export interface DevRecord {
   cwd: string;
   log: string;
   startedAt: string;
+  /** Started as the test copy (DevService.fixture). */
+  fixture?: true;
   /** When it was last in use: a reap pass saw a client (devReap.ts), or `cast dev` reused it. */
   lastUsedAt?: string;
   /** Set when the daemon stopped it: the record stays as a tombstone so status and logs still answer. */
@@ -89,6 +93,10 @@ export function runningDevServer(checkout: string, name = "web"): DevRecord | nu
   const record = readRecord(checkout, name);
   return record && serverAlive(record) ? record : null;
 }
+
+/** Whether a record is a run of this very service: a test copy and an ordinary server can share a name, and a test copy runs its own start command. */
+export const isRunOf = (svc: DevService, record: DevRecord): boolean =>
+  !!record.fixture === !!svc.fixture && (!svc.fixture || record.command === svc.spec.start);
 
 export function devStateDir(checkout: string): string {
   const key = crypto.createHash("sha1").update(path.resolve(checkout)).digest("hex").slice(0, 12);
@@ -398,6 +406,9 @@ export async function ensureService(svc: DevService, opts: StartOptions): Promis
   const portVar = `PORT_${svc.portName.toUpperCase()}`;
   const probeAt = (port: number) => readyProbe(svc.spec, port, { ...env, [portVar]: String(port) });
   const existing = readRecord(opts.checkout, svc.name);
+  if (existing && serverAlive(existing) && !isRunOf(svc, existing)) {
+    return { name: svc.name, state: "failed", reason: `another server runs here under the name ${svc.name}, ${existing.fixture ? "a test copy over invented data" : "not the test copy"} (pid ${existing.pid}): ${existing.command}. Stop it with cast dev stop ${svc.name}` };
+  }
   if (existing && serverAlive(existing)) {
     // Asked for: in use now, whether or not a client connects before the next reap pass.
     const used = { ...existing, lastUsedAt: new Date().toISOString() };
@@ -450,6 +461,7 @@ export async function ensureService(svc: DevService, opts: StartOptions): Promis
   if (!child.pid) return { name: svc.name, state: "failed", reason: `could not start: ${command}` };
   const record: DevRecord = {
     name: svc.name, pid: child.pid, port, url, command, cwd: opts.checkout, log, startedAt: new Date().toISOString(),
+    ...(svc.fixture ? { fixture: true as const } : {}),
   };
   writeRecord(opts.checkout, record);
   const small = thisMachineTooSmall(opts.checkout);
