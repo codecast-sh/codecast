@@ -21,7 +21,7 @@ const WRITERS: Record<string, string> = {
   "shared/contracts/sessionGoal.ts": "formatGoalMessage",
   "shared/contracts/orgWhere.ts": "orgContextBlock",
   "shared/contracts/prioritiesContextText.ts": "fixed text",
-  "convex/convex/lib/prioritiesContext.ts": "titles pass through neutralizeFrameTags",
+  "convex/convex/lib/prioritiesContextText.ts": "titles pass through neutralizeFrameTags",
   "cli/src/historyPriorities.ts": "lines pass through neutralizeFrameTags",
   "cli/src/threadStateHook.ts": "fixed text and a count",
   "cli/src/taskPulseHook.ts": "ids codecast wrote",
