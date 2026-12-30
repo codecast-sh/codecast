@@ -5,6 +5,7 @@
 import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
 import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
+import { internal } from "../_generated/api";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { roleCharterOf } from "./roleCharter";
 import { linkReaderFor } from "./access";
@@ -185,6 +186,12 @@ const pinnedLine = (conv: Doc<"conversations">) => String(conv.thread_state ?? "
 /** The ask a session's listener was told about, as hand_wake_notified_key holds it. */
 export const waitEpisode = (conv: Doc<"conversations">) => `${conv.message_count ?? 0}:${pinnedLine(conv)}`;
 
+/** How long a role holds an ask of a session under it before the ask goes to
+ *  its people (notifications.raiseHeldAsk). The role reads it first and passes
+ *  up what a person must decide, but its session can stop on a usage limit or
+ *  a dead sign-in, or read the ask and leave it, and then nobody hears it. */
+export const ROLE_ANSWER_MS = 2 * 60 * 60_000;
+
 export async function fireRoleNeedsInput(
   ctx: TaskCtx,
   roleId: Id<"org_roles">,
@@ -290,7 +297,10 @@ export async function routeUpWaitingSession(
     told = told || !!id;
   }
   if (!told) return "unreachable";
-  if (!wait.reach) await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
+  if (!wait.reach) {
+    await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
+    if (!standingRole) await ctx.scheduler?.runAfter(ROLE_ANSWER_MS, internal.notifications.raiseHeldAsk, { conversation_id: conv._id, episode });
+  }
   return "told";
 }
 
