@@ -343,6 +343,7 @@ describe("send", () => {
     const rows = await t.run((ctx) => ctx.db.query("account_notice_mails").collect());
     expect(rows.filter((r) => r.kind === "send").map((r) => [r.user_id, r.same_address])).toEqual([[ids[3], []]]);
     await settled(); // start schedules a pass; left running, it mails inside the next test
+    expect(mails.map((m) => m.to[0])).toEqual(["P3@people.dev"]);
   });
 
   test("an address whose only account in scope is gone gets nothing", async () => {
