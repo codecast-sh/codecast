@@ -10,8 +10,8 @@ import { Id } from "../_generated/dataModel";
 // and its sender was told it "stays queued".
 //
 // An unattended seat (a role's standing session, a workspace anchor, a session
-// a change's run started) has no person watching its pane, so it recovers itself: one restart in a fresh
-// pane and the message sent again as a new row (a fresh write budget; never
+// a run started) has no person watching its pane, so it recovers itself: one
+// restart in a fresh pane and the message sent again as a new row (a fresh write budget; never
 // a duplicate, since nothing was submitted). At most once per window, so a
 // pane that stays deaf after a restart is not restarted in a loop: the next
 // refusal marks the session's error and tells the sender instead.
@@ -22,14 +22,22 @@ export const PANE_REFUSED_ERROR = "Its terminal is not taking input, and a resta
 export type PaneRefusalPlan = { kind: "recover" } | { kind: "give_up"; markError: boolean };
 
 export function planPaneRefusal(
-  conv: { standing_role_id?: unknown; anchor_id?: unknown; workflow_run_id?: unknown; is_workflow_primary?: boolean; inbox_killed_at?: number; inbox_closed_at?: number; inbox_dismissed_at?: number; pane_recovered_at?: number },
+  conv: { standing_role_id?: unknown; anchor_id?: unknown; inbox_killed_at?: number; inbox_closed_at?: number; inbox_dismissed_at?: number; pane_recovered_at?: number },
   now: number,
+  runWorker = false,
 ): PaneRefusalPlan {
-  // ct-121974's reviewer never got its brief and read as working, so its run waited on it until its owner looked.
-  const unattended = !!(conv.standing_role_id || conv.anchor_id || (conv.workflow_run_id && !conv.is_workflow_primary));
+  const unattended = runWorker || !!(conv.standing_role_id || conv.anchor_id);
   if (!unattended || conv.inbox_killed_at || isClosedSession(conv)) return { kind: "give_up", markError: false };
   if (conv.pane_recovered_at && now - conv.pane_recovered_at < PANE_RECOVERY_WINDOW_MS) return { kind: "give_up", markError: true };
   return { kind: "recover" };
+}
+
+// A session a run started (its reviewer, its fixer): a child of the run's own log. A session that launches or hosts a
+// run holds a workflow_run_id too, and is a person's, so that field says nothing here; nor is one a person took over.
+// ct-121974's reviewer never got its brief and read as working, so its run waited on it until its owner looked.
+export async function isRunWorker(ctx: { db: any }, conv: { parent_conversation_id?: unknown; inbox_adopted_at?: number }): Promise<boolean> {
+  if (!conv.parent_conversation_id || conv.inbox_adopted_at) return false;
+  return !!(await ctx.db.get(conv.parent_conversation_id))?.is_workflow_primary;
 }
 
 // The pane took a message again: whatever error the refusal wrote is no longer true.

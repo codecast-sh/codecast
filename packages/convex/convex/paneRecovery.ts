@@ -3,7 +3,7 @@ import { mutation } from "./functions";
 import { enqueueKillAndResume } from "./conversations";
 import { enqueuePendingMessage, getAuthenticatedUserId, notifyStuckSend, patchPendingMessageStatus, senderOrOwnerCanAct } from "./pendingMessages";
 import { noteWriteCause } from "./lifecycleEvents";
-import { PANE_REFUSED_ERROR, planPaneRefusal } from "./lib/paneRefusal";
+import { isRunWorker, PANE_REFUSED_ERROR, planPaneRefusal } from "./lib/paneRefusal";
 
 // The daemon's report that a pane refused a message; lib/paneRefusal.ts says why and what follows.
 
@@ -20,7 +20,7 @@ export const reportPaneRefused = mutation({
     await patchPendingMessageStatus(ctx, msg, { status: "cancelled" });
     if (!conv) return { recovered: false };
     const now = Date.now();
-    const plan = planPaneRefusal(conv as any, now);
+    const plan = planPaneRefusal(conv as any, now, await isRunWorker(ctx, conv));
     if (plan.kind === "recover") {
       await ctx.db.patch(conv._id, { pane_recovered_at: now });
       await enqueueKillAndResume(ctx, conv.user_id, conv as any, { cause: "pane_refused_input" });
