@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { bundleToSend, copiesTo, copiesToEntry, withReservation } from "../remote/recordsHost";
-import { credentialPushHosts, defaultCloudHost, hostReservations, hostsOpenToRuns, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
+import { credentialPushHosts, defaultCloudHost, hostReservations, hostsOpenToRuns, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, sshLeashMs, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
 
 let dir: string, prev: string | undefined;
 const base: CloudHost = { id: "i-1", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1", forwardAgent: true, idleStopMinutes: 20 };
@@ -452,4 +452,11 @@ describe("credential pushes skip CI machines", () => {
     expect(out.map((r) => r.address).sort()).toEqual(["10.0.0.1", "10.0.0.3"]);
     expect(probed).not.toContain("10.0.0.2");
   });
+});
+
+test("a running host gets a short wait for SSH, but one still being set up gets a whole first boot", () => {
+  expect(sshLeashMs({ platform: "linux" }, true)).toBe(90_000);
+  expect(sshLeashMs({ platform: "linux" }, false)).toBe(360_000);
+  expect(sshLeashMs({ platform: "linux", setupUnfinished: true }, true)).toBe(360_000);
+  expect(sshLeashMs({ platform: "darwin", setupUnfinished: true }, true)).toBe(25 * 60_000);
 });
