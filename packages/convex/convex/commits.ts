@@ -7,6 +7,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { canAccessConversation, canAccessCommit, makePermanent, temporaryRowOf } from "./lib/access";
 import { isConversationTeamVisible } from "./privacy";
 import { markCommitDirty } from "./lib/changesDirty";
+import { PAGE_BYTES, finderWithin } from "./lib/commitRows";
 import { verifyApiToken } from "./apiTokens";
 import { extractRepoFromRemoteUrl, normalizeRepository } from "@codecast/shared/contracts";
 import { commitCarriesDiffs } from "@codecast/shared/contracts/commitDiffs";
@@ -141,11 +142,12 @@ export const linkCommitToSession = mutation({
       throw new Error("No access to that conversation");
     }
 
-    const commit = await ctx.db
-      .query("commits")
-      .withIndex("by_sha", (q) => q.eq("sha", args.commit_sha))
-      .first();
-
+    // Linking a commit lets the session's readers read it, so the caller must
+    // already read it. One they cannot read answers like one that is not there.
+    const commit = await finderWithin(PAGE_BYTES)(
+      ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", args.commit_sha)),
+      (c) => canAccessCommit(ctx, userId, c),
+    );
     if (!commit) {
       throw new Error(`Commit with sha ${args.commit_sha} not found`);
     }
