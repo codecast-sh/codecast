@@ -183,6 +183,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   51: "fb4411d0e118d188",
   // v52 (ct-122138): stops codecast continues by itself. No older fixture moved.
   52: "fb4411d0e118d188",
+  // v53 (ct-120153): a subagent its parent's end released holds no nested seat
+  // once finished (finishedChild). No fixture row is released from a parent, so none moved.
+  53: "fb4411d0e118d188",
 };
 
 type Expected = {

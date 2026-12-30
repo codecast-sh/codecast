@@ -1,6 +1,6 @@
 import { personNameFor } from "./lib/personNaming";
 import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
-import { staysHiddenOnStall, isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
+import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall, staysHiddenOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
 import { notifyNeedsInputWatchers } from "./lib/sessionWatchers";
@@ -9,8 +9,8 @@ import { focusHolds } from "./lib/priorityFocus";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
 import { ROLE_ANSWER_MS, routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
 import { agentOwnerFor, agentOwnerHears, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
-import { escalateWait } from "./lib/inboxOwners";
-import { ownersModelOnMemo, rerouteEscalatedWait } from "./lib/inboxOwners";
+import { askingCard, escalateWait, ownersModelOnMemo, rerouteEscalatedWait } from "./lib/inboxOwners";
+import { declaredOver, liveProcess, reopened } from "./lib/pinReopened";
 import { sessionOwnerRow } from "./sessionOwners";
 import {
   IDLE_DIGEST_WINDOW_MS,
@@ -35,7 +35,6 @@ import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { answersToParent, isAgentSpawnedConversation } from "./ccAccountsShared";
 import {
   needsInputKind,
-  HEARTBEAT_ALIVE_MS,
   restoreToInbox,
   ROUTE_UP_STALL_GRACE_MS,
 } from "./inboxFilters";
@@ -760,6 +759,11 @@ export async function performNeedsInputCheck(
   // runner did not start) has no agent: its wait escalates, as an unreachable
   // parent's would, so its person lists it.
   if (model?.orphaned && state === "needs_input" && !model.reachedPeople && !cutOffForDeadLead(conv)) await escalateWait(ctx, conv);
+  // One pinned done with a card still open waits on its person too, whom the card itself rang.
+  else if (model?.orphaned && !model.reachedPeople && (await askingCard(ctx, conv))) {
+    await escalateWait(ctx, conv);
+    return { notified: false, reason: "decision_card" };
+  }
 
   // ── The stall rule ─────────────────────────────────────────────────────────
   // Only the HARD kinds count as a stall: the machine cannot proceed (open
@@ -1086,11 +1090,13 @@ export const checkNeedsInput = internalMutation({
 // each child under the owners model that still matters to a person (its
 // process is alive, or a wait stands), so the nested window lists a subagent
 // for its starter: one past the kill cascade's reach, or a deleted parent's,
-// which the cascade never takes. A finished or idle child is history: it
-// stays unreleased and in nobody's inbox, and cannot crowd out the nested
-// window's real releases. A wait the parent was told stood "With <parent>"
-// and rang nobody, and the needs-input check runs only when the child's own
-// status moves, so its check runs again here and reaches the child's people.
+// which the cascade never takes. A child that is finished (declaredOver) is
+// history even while its process still heartbeats, like an idle one with no
+// process: it stays unreleased and in nobody's inbox, and cannot crowd out
+// the nested window's real releases. A wait the parent was told stood "With
+// <parent>" and rang nobody, and the needs-input check runs only when the
+// child's own status moves, so its check runs again here and reaches the
+// child's people, as it does for a card of the child's that is still open.
 // Paged, 50 children a call, over the sessions nested under it (a spawned
 // peer was never its child), so the kill or delete mutation never carries it.
 const DEAD_PARENT_PAGE = 50;
@@ -1114,12 +1120,6 @@ function cutOffForDeadLead(child: any): boolean {
     child.thread_state_status !== "blocked" && !child.settle_ask?.need;
 }
 
-// The child's agent process is alive: its daemon row's heartbeat is fresh.
-async function processAlive(ctx: { db: any }, child: any, now: number): Promise<boolean> {
-  const managed = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", child._id)).first();
-  return !!managed?.last_heartbeat && now - managed.last_heartbeat < HEARTBEAT_ALIVE_MS;
-}
-
 export async function performReleaseDeadParentChildren(
   ctx: { db: any; scheduler: any },
   args: { parent_id: string; released_at: number; cursor?: string | null },
@@ -1134,13 +1134,17 @@ export async function performReleaseDeadParentChildren(
   const shared = sharedOwnersReads(ctx);
   for (const child of page.page) {
     if (child.inbox_killed_at || child.status !== "active" || !(await ownersModelOnMemo(ctx, child))) continue;
-    if (cutOffForDeadLead(child)) continue;
-    const waiting = standingWait(child);
-    if (!waiting && !(await processAlive(ctx, child, now))) continue;
+    const card = await askingCard(ctx, child);
+    // Cut off with a card still open, it did ask its person.
+    if (!card && cutOffForDeadLead(child)) continue;
+    const waiting = card || standingWait(child);
+    const live = await liveProcess(ctx, child, now);
+    if (!waiting && (!live || declaredOver(child, live, args.released_at))) continue;
     if (child.parent_released_at == null) {
       // Its parent no longer owns it: an owners change no person made, so its
       // runner is the actor and `parent_ended` says why (lib/ownersAudit).
-      await withOwnersAudit(ctx, child, { user_id: child.user_id }, "parent_ended", () => ctx.db.patch(child._id, { parent_released_at: args.released_at }), {
+      const pin_reopened_at = child.pin_reopened_at ?? (child.is_subagent && child.thread_state_status === "done" && live && reopened(child, live) ? child.last_turn_at : undefined);
+      await withOwnersAudit(ctx, child, { user_id: child.user_id }, "parent_ended", () => ctx.db.patch(child._id, { parent_released_at: args.released_at, pin_reopened_at }), {
         rowsUnchanged: true, ownersModel: true, read: shared.read,
       });
       released++;
