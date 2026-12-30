@@ -34,7 +34,7 @@
 // a listen draws the strip; a call draws the ordinary dock, and the stage when
 // the person expanded it.
 import { rememberFailedAsk } from "./joinRetry";
-import { bindBurstStop, newSeatPress, seatPressStands } from "./seatPress";
+import { bindAnswerChange, bindBurstStop, newSeatPress, seatPressStands } from "./seatPress";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { finishDictationEverywhere } from "../dictation/crossWindow";
@@ -43,7 +43,7 @@ import { roomRecordingOn } from "./roomRecordingFields";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { CHAT_CHANNEL_STUB_PREFIX, dmOpenInFlight, newChatMessageClientId, resolveChannelStubId } from "../../store/chatSlice";
 import { subscribeDeliberateRoom } from "./deliberateRoom";
-import { bindAnswerChange, bindWalkieUpgrade, callChosen, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, ringInto, runCallCommand, setCamera, setMuted, type JoinOpts } from "./callManager";
+import { bindWalkieUpgrade, callChosen, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, ringInto, runCallCommand, setCamera, setMuted, type JoinOpts } from "./callManager";
 import { guestMediaOf, type GuestMedia } from "./callMedia";
 import {
   getDesktopWindowRole,

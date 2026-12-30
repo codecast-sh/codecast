@@ -62,7 +62,7 @@ import { watchStall } from "./joinStall";
 import { announceScreenShare } from "./shareBanner";
 import { traceScribeAsk, traceScribeSeat } from "./scribeTrace";
 import { beginSeat, endSeat, isDeliberateRoom, joinSeatOnPurpose } from "./deliberateRoom";
-import { newSeatPress, seatPressed, seatPressStands } from "./seatPress";
+import { beginAnswer, endAnswer, isAnswering, newSeatPress, seatPressed, seatPressStands } from "./seatPress";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
@@ -1423,19 +1423,10 @@ export function releaseRing(invite: { _id: unknown }): void {
   st.syncTable("myCalls", { ...cur, incoming: [...(cur.incoming ?? []), invite] });
 }
 
-/** The room of a ring the person has answered and the server has not yet. */
-let answering: { roomKey: string; press: number } | null = null;
-
-// Answering over a listen can leave every field of the call slice unchanged.
-let onAnswerChange: (() => void) | undefined;
-export function bindAnswerChange(cb: () => void): void {
-  onAnswerChange = cb;
-}
-
 /** Is this call the person's by their own press: joined, handed over from
  *  another window, or a ring they are answering? */
 export function callChosen(roomKey: string | null): boolean {
-  return isDeliberateRoom(roomKey) || (!!roomKey && answering?.roomKey === roomKey && seatPressStands(answering.press));
+  return isDeliberateRoom(roomKey) || isAnswering(roomKey);
 }
 
 async function acceptInviteHere(inviteId: string, roomKey: string, again = false): Promise<void> {
@@ -1456,9 +1447,7 @@ async function acceptInviteHere(inviteId: string, roomKey: string, again = false
   // an intent), so a "connecting" painted here would never be painted over.
   const seated = prior.roomKey === roomKey && prior.phase === "connected";
   if (!seated) setCall({ phase: "connecting", roomKey, error: null, errorFix: null, speaking: [] });
-  const press = newSeatPress();
-  answering = { roomKey, press };
-  onAnswerChange?.();
+  const press = beginAnswer(roomKey);
   try {
     const res = await convex.mutation(api.calls.respondInvite, {
       invite_id: inviteId,
@@ -1498,10 +1487,7 @@ async function acceptInviteHere(inviteId: string, roomKey: string, again = false
     setCall({ phase: "error", error: humanizeConvexError(err, "Could not join the huddle") });
     rememberFailedAsk(roomKey, () => acceptInviteHere(inviteId, roomKey, true));
   } finally {
-    if (answering?.press === press) {
-      answering = null;
-      onAnswerChange?.();
-    }
+    endAnswer(press);
   }
 }
 
