@@ -383,6 +383,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["projectUpdates.ts:userName", named(1)],
   ["pull_requests.ts:resolveActorUserIdForTeam", match(2)],
   ["reviewNotes.ts:resolvePromise", match(1)],
+  ["roleFailover.ts:setStaysPut", row(1, "an org role row")],
   ["savedViews.ts:webList", named(1)],
   ["secrets.ts:namesOf", named(1)],
   ["sendAttribution.ts:ownSignatures", server(1, "the sender's own name forms, to strip their signature from a message: never shown")],

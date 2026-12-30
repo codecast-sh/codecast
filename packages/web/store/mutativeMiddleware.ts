@@ -588,6 +588,7 @@ export const OTHER_ROW_DELETES: Readonly<Record<string, string>> = {
   moveOrgRoleBack: "managed_sessions rows of the standing session's old device, as moveSessionToDevice",
   stopLineRun: "session owner rows, moved server-side when a new session takes over a change another session cancelled; a person's own stop never gets there, and the client only patches the run",
   dropCodeChange: "session owner rows, moved server-side when stopping the change's run hands work it held to another session, as stopLineRun; the client only patches the change",
+  moveOrgRoleNow: "managed_sessions rows of the standing session's old device, as moveSessionToDevice",
   setSecretAskFirst: "secret_approvals rows, created by agents asking for a secret; no client collection holds them",
   setAccountDevices: "account_pool_copies a device no longer may hold, recorded by daemons; the client only patches the pool row's device_ids",
   setRoomLocked: "room knocks, created by a guest's server knock; the client never inserts roomKnocks rows",

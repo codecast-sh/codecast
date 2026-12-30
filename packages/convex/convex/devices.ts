@@ -51,6 +51,7 @@ import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
 import { holdRowOf, leaveRefusal, requireMovable, takeRefusal } from "./lib/machineChange";
 import { ownDevice } from "./lib/startQueue";
+import { roleSeatMoved } from "./lib/seatPlace";
 
 export { sanitizeSshHost };
 
@@ -672,11 +673,8 @@ export async function performReparentSessionToDevice(
   if (crossUser) await stampPriorOwnerPage(ctx, { conversation_id: conv._id, user_id: previousConversation.user_id, until: patch.updated_at });
   // Moved onto a team machine: the caller keeps the session as an owner.
   if (onTeamMachine) await retainSessionCreator(ctx, conv._id, userId, runnerId);
-  // A role's failover line (roleFailover.ts) describes where its standing
-  // session sits; any move elsewhere makes it false, so it goes with the move.
   if (conv.standing_role_id) {
-    const role = await ctx.db.get(conv.standing_role_id);
-    if (role?.failover && role.failover.to?.device_id !== args.device_id) await ctx.db.patch(role._id, { failover: undefined });
+    await roleSeatMoved(ctx, conv.standing_role_id, { by: userId, from: priorDeviceId && deviceChanged ? { device_id: priorDeviceId, label: priorDevice?.label || priorDeviceId } : null, to: { device_id: args.device_id, label: device.label || args.device_id } });
   }
 
   if (deviceChanged) {
