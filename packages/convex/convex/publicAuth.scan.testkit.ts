@@ -15,6 +15,9 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ROOT, Tree, unwrap, type Source } from "./emailLeaks.tree.testkit";
 
+// These wrappers hide an ended identity but refuse nobody. Follow the handler's own checks.
+const WRAPS = new Set(["withLiveSignIn", "liveSignInMutation"]);
+
 /** Naming one of these is asking who the caller is. */
 export const ASKS = new Set([
   "getAuthUserId", "getAuthSessionId", "getUserIdentity",
@@ -167,6 +170,7 @@ export class AuthScan {
           if (ts.isPropertyAssignment(n)) return walk(n.initializer);
           if (ts.isIdentifier(n)) {
             if (ASKS.has(n.text)) { found = [...path, n.text]; return; }
+            if (WRAPS.has(n.text)) return;
             return follow(this.lookup(at.src.path, n.text), n.text);
           }
           ts.forEachChild(n, walk);

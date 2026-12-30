@@ -187,6 +187,7 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
   // Being told things, and looking at them.
   "notifications", "push_outbox", "push_ring", "live_activities", "user_presence", "doc_presence", "view_states",
   "session_views", "session_reads", "session_viewer_triage", "dialog_alerts", "chat_reads", "chat_thread_views", "thread_reads", "call_hangups",
+  "call_media_grants", // Expiring media seats, indexed by user for revocation.
   // What sessions leave behind; the session itself is held.
   "session_metrics", "session_recaps", "thread_state_events", "path_session_stats", "subagent_slots", "stable_context_spool",
   "run_failed_tells", "left_session_ids", "conversation_execution_heads", "terminal_frames", "terminal_clipboards", "browser_frames", "session_browser_tabs",

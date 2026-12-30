@@ -10,8 +10,7 @@
 // team gate instead: only that team's signed-in members are handed its token,
 // so the link alone opens nothing (lib/artifactGates, teamGateFor below). A page
 // published with a decision card is closed the same way, to the card's team
-// (lib/cardPages). Two further
-// secrets exist per artifact: owner_key (management from the served page,
+// (lib/cardPages). Two further secrets exist per artifact: owner_key (management from the served page,
 // travels only in the #o= fragment) and edit_key (link collaborators,
 // #ed= fragment). Blob invariant: every storage_id in the artifact tables is
 // referenced by exactly ONE row — rollback and link-edits COPY blobs.
@@ -24,18 +23,16 @@ import { currentMembershipVisibility } from "./teamVisibility";
 import { v } from "convex/values";
 import { MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_MB, accessSummary, artifactUrl, lineDiff, teamGateRefusal, type DiffOp } from "./lib/artifactRules";
 export { MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_MB, accessSummary, artifactUrl, lineDiff, teamGateRefusal, type DiffOp };
-import { query, mutation as rawMutation, internalQuery, internalMutation } from "./_generated/server";
+import { query, mutation as rawMutation, internalQuery, internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { liveSignInMutation } from "./lib/auth";
 import { internal } from "./_generated/api";
 import { patchPageAccess } from "./lib/heldCopies";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { performSessionSend } from "./pendingMessages";
-import { fenceNonce, inlineForeignText } from "@codecast/shared/contracts";
 import { classifyNamedWorkState } from "./conversations";
-import { describePageAnchor, pageAgentChip, parsePageAnchor } from "@codecast/shared/contracts";
+import { describePageAnchor, fenceNonce, inlineForeignText, pageAgentChip, parsePageAnchor } from "@codecast/shared/contracts";
 import { deliveredOutcome, failedOutcome, type SendWaiting } from "@codecast/shared/comments";
 import { sessionWaiting } from "./lib/sendOutcome";
 import { cardNoteLines, commentTargets, liveCardsOnPage } from "./lib/cardPageComments";
