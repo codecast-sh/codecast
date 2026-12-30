@@ -103,7 +103,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     const told = (t.notifications ?? []).filter((n: any) => n.type === "auto_deploy_failed");
     expect(told).toHaveLength(1);
     expect(String(told[0].recipient_user_id)).toBe(String(dp.started_by.user_id));
-    expect(told[0].message).toContain(`${asked}, the automatic deploy of production at ${sha(2).slice(0, 7)}, failed: Stopped at Send: gh is not authenticated: gh auth login. Its commit passed CI, so an automatic pass sends it once more within the hour.`);
+    expect(told[0].message).toContain(`${asked}, the automatic deploy of production at ${sha(2).slice(0, 7)}, failed: Stopped at Send: gh is not authenticated: gh auth login. Its machine may be at fault, so an automatic pass sends it once more within the hour, unless CI fails its commit first.`);
     expect(told[0].link).toBe(`/deploys?deploy=${asked}`);
   });
 

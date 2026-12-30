@@ -91,7 +91,7 @@ describe("a failed deploy holds its commit only when it ran", () => {
     expect(d.sent_at).toBeNumber();
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining(`${first} failed on ${sha(2).slice(0, 7)}; sent once more after `) }]);
     await onDeployStatus(ctx, d._id);
-    expect(t.notifications.at(-1).message).toContain("Its commit passed CI, so an automatic pass sends it once more within the hour.");
+    expect(t.notifications.at(-1).message).toContain("Its machine may be at fault, so an automatic pass sends it once more within the hour, unless CI fails its commit first.");
     d.finished_at = Date.now() - UNTRIED_COOLOFF_MS - 1_000;
     const [{ deploy }] = await autoDeployTargetsCore(ctx);
     const second = t.deploys.find((x) => x.short_id === deploy);
@@ -100,6 +100,15 @@ describe("a failed deploy holds its commit only when it ran", () => {
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${deploy} failed on ${sha(2).slice(0, 7)}` }]);
     await onDeployStatus(ctx, second._id);
     expect(t.notifications.at(-1).message).toContain("production gets nothing new until a newer commit passes CI");
+  });
+
+  test("a send that had not begun to publish goes again, and an earlier one that never ran was no try", async () => {
+    for (const send_phase of ["checkout", "preparing"]) {
+      const { t, ctx, first } = await failedAt("send", (d) => { Object.assign(d, { trigger: "schedule", send_phase, sent_at: Date.now(), finished_at: Date.now() - UNTRIED_COOLOFF_MS - 1_000 }); });
+      const d = t.deploys.find((x) => x.short_id === first);
+      t.deploys.push({ ...d, _id: "dp_busy", short_id: "dp-90", run_id: undefined, sent_at: undefined, send_phase: undefined, created_at: d.created_at - 60_000 });
+      expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    }
   });
 
   test("a newer green commit goes at once, without waiting for the failed one's second try", async () => {

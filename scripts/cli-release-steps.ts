@@ -49,14 +49,18 @@ export function stepDurations(log: string): StepTime[] {
 }
 
 /**
- * Why a job failed: the lines up to its first `##[error]`, from its job log, without their times. The log stays on the
- * machine that cut the release, and these lines are what everyone else gets to see. Steps that run after a failure only
- * clean up, so what they print is left out; a log with no error line gives its own end.
+ * Why a job failed: what the failed step printed before its first `##[error]`, from its job log, without their times.
+ * The log stays on the machine that cut the release, and these lines are what everyone else gets to see. The step's own
+ * script, what runs after a failure (clean-up) and the bare exit code say nothing of why, so they are left out; exit 137,
+ * a process killed for want of memory, is itself the reason. A log with no error line gives its own end.
  */
 export function failureLines(log: string, count = 25): string[] {
   const lines = log.split("\n").map((l) => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "")).filter((l) => l.trim());
   const error = lines.findIndex((l) => l.startsWith("##[error]"));
-  return (error < 0 ? lines : lines.slice(0, error + 1)).slice(-count);
+  if (error < 0) return lines.slice(-count);
+  const bare = /^##\[error\]Process completed with exit code (?!137\.)\d+\.$/.test(lines[error]);
+  const upTo = lines.slice(0, bare ? error : error + 1);
+  return upTo.slice(upTo.lastIndexOf("##[endgroup]") + 1).slice(-count);
 }
 
 /** The slowest steps, longest first, as one line: "Build and sign the binaries 141s · Install dependencies 26s". */

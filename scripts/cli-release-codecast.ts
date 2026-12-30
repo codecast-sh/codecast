@@ -303,7 +303,7 @@ try {
   if ("red" in cut) throw new CiRed(`${redOn(source, cut.red.row)}: the cut was stopped, nothing published`);
   const cutCode = cut.done;
   // The job log is on this Mac only: what went wrong is printed here, so the deploy and its sessions show it.
-  if (cutCode !== 0 && mac === "local" && existsSync(cutLog)) console.log(`   why the cut failed:\n${failureLines(readFileSync(cutLog, "utf-8")).map((l) => `   | ${l}`).join("\n")}`);
+  if (cutCode !== 0 && mac === "local" && existsSync(cutLog)) console.log(`   why the cut failed:\n${failureLines(readFileSync(cutLog, "utf-8")).map((l) => `   ${l}`).join("\n")}`);
   if (cutCode !== 0) throw new Error(`the cut ended ${cutCode === 1 ? "red" : "infra"} (log: ${path.join(out, "cut.log")})`);
 
   const manifest = { ...JSON.parse(kept(mac, cutLocalDir, "build", "release-manifest.json")), workflow_ref: workflowRef };
