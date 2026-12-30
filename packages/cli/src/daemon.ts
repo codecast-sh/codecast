@@ -150,7 +150,7 @@ import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js
 import { createTurnSnapshot, snapshotToPush, type TurnSnapshot } from "./treeSnapshot.js";
 import { holdExistingHeads } from "./snapshotRefs.js";
 import { hashPath } from "./hash.js";
-import { originRepositoryOf, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
+import { heldFromFetching, originRepositoryOf, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { GitPlaneReporter } from "./gitPlaneReport.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
@@ -22552,6 +22552,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         env: gitEnvFor((await repoRootFor(t.cwd)) ?? t.cwd),
       });
       if (res.ok) {
+        if (res.aside) log(`[WIP] ${label}: the snapshot went out under a kept name, ${res.aside}`);
         lastPushedWip.set(t.cwd, { tree: snap.tree, sha: snap.sha });
         wipPushBackoff.clear(t.cwd);
         pushed++;
@@ -22644,7 +22645,7 @@ async function sweepGitPlaneFleet(sessionIds: string[]): Promise<void> {
     },
   );
   latestGitPlane = states;
-  const bad = states.filter((s) => !s.origin_ok || s.fetch_ok === false);
+  const bad = states.filter((s) => !heldFromFetching(s.root) && (!s.origin_ok || s.fetch_ok === false));
   if (bad.length) {
     log(`[GITPLANE] ${states.length} repos, ${bad.length} unhealthy: ${bad.map((s) => `${path.basename(s.root)}(${!s.origin_ok ? "origin" : s.needs_access ? "needs-access" : "fetch"})`).join(", ")}`);
   }
@@ -31818,6 +31819,7 @@ async function main(): Promise<void> {
   // finished, so a resume or a kill it was holding is offered to us now instead
   // of after the two minute grace window.
   void releaseStrandedCommandClaims(config).catch(() => {});
+  void import("./run/runRepos.js").then((m) => m.settleRunRepos()).catch(() => {});
 
   // Register this device EARLY + on its own interval, so device presence never
   // depends on the rest of (potentially slow/headless-stalling) init. Logs the

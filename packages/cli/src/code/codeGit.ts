@@ -79,7 +79,7 @@ async function fetchVersions(ask: (args: string[], input?: string) => Promise<Bu
   const missing = listed.toString("utf8").split("\n").flatMap((line) => /^\?([0-9a-f]+)/.exec(line)?.[1] ?? []);
   if (!missing.length) return;
   // The command git itself runs when a read lacks an object.
-  await ask(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "--", remote], missing.join("\n") + "\n");
+  await ask(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-prune", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "--", remote], missing.join("\n") + "\n");
 }
 
 /** A fetch tidies the objects afterwards, and from our git directory it would not see what other worktrees still use. */

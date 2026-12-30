@@ -1,6 +1,6 @@
 /**
  * The first prune after a hold. While a machine is held its fetches keep every name of origin (gitPlane.ts), so the
- * first fetch with --prune afterwards would drop at once every branch deleted on origin meanwhile, and a later clean-up
+ * first pruning fetch afterwards would drop at once every branch deleted on origin meanwhile, and a later clean-up
  * could take the commits only those names kept. Before that prune each such name is stored under
  * refs/codecast/gone/<branch>/<short sha>, which no fetch prunes, no plain push, --all or --tags sends, and no check of
  * "is it pushed" reads as a remote (destroyGuard.ts, hostDiskSweep.ts): its commits stay unpushed and on this machine.
@@ -9,6 +9,9 @@
  * before origin was asked. A save is due whenever that stamp is missing, not later than the last hold seen
  * (ownReservation.ts lastHoldSeen), or in the future (a clock set back). Nothing is read from git's error text: origin's
  * branches come from ls-remote, ours from for-each-ref, and every step is judged by its exit code and read back.
+ *
+ * While no fetch may prune at all (gitFetch.ts `pruning`) the names are saved all the same, and each fetch notes that it
+ * dropped none: the first prune afterwards saves first on every machine, held before or not.
  */
 
 import * as fs from "node:fs";
@@ -16,6 +19,7 @@ import * as path from "node:path";
 import { execFile } from "../proc.js";
 import { promisify } from "node:util";
 import { writeFileAtomic } from "../fsAtomic.js";
+import { pruning } from "../gitFetch.js";
 import { lastHoldSeen } from "./ownReservation.js";
 
 const execFileAsync = promisify(execFile);
@@ -73,10 +77,30 @@ async function store(cwd: string, name: string, sha: string): Promise<boolean> {
   return (await gitOut(cwd, ["rev-parse", "--verify", "--quiet", ref]))?.trim() === sha;
 }
 
+/** While no fetch may prune (gitFetch.ts `pruning`), every one of them says so here, so that the first prune afterwards saves first, on a machine never held too. */
+const keptFile = (commonDir: string) => path.join(commonDir, "codecast", "gone-kept.json");
+
+/** When a fetch last kept what it could have pruned; null when none did. One that cannot be read counts as now: the names are saved again. */
+function lastKept(commonDir: string): number | null {
+  try {
+    const at = JSON.parse(fs.readFileSync(keptFile(commonDir), "utf-8"))?.at;
+    return typeof at === "number" ? at : Infinity;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : Infinity;
+  }
+}
+
+function writeAt(file: string, at: number): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeFileAtomic(file, JSON.stringify({ at }));
+}
+
 export interface PrunePlan {
-  /** Whether this fetch may prune. When not, it fetches as a held machine does, and main still moves. */
+  /** Whether every name a hold kept is stored. When not, the fetch starts none of git's clean-up either, and main still moves. */
+  saved: boolean;
+  /** Whether this fetch may prune: the names are saved, and any fetch may (gitFetch.ts `pruning`). */
   prune: boolean;
-  /** After a fetch that was allowed to prune, whether it succeeded or not (git prunes before it downloads): store any name that vanished between the save and the prune. */
+  /** After a fetch that ran, whether it succeeded or not (git prunes before it downloads): store any name that vanished between the save and the prune, or note that none was pruned. */
   after: () => Promise<void>;
 }
 
@@ -90,23 +114,28 @@ export function resetGoneNamesState(): void {
 
 /**
  * Whether the fetch of the repository at `cwd` (shared git directory `commonDir`) may prune now, after saving its names
- * when a save is due. A machine never held prunes as before and asks origin nothing more. `ask: false` never asks
+ * when a save is due. A machine never held, whose fetches always pruned, prunes as before and asks origin nothing more. `ask: false` never asks
  * origin, so a save that is due means no prune this time.
  */
-export async function planPrune(cwd: string, commonDir: string, deps: { log: (line: string) => void; env?: NodeJS.ProcessEnv; now?: number; ask?: boolean; branches?: (cwd: string, env?: NodeJS.ProcessEnv) => Promise<Set<string> | null> }): Promise<PrunePlan> {
+export async function planPrune(cwd: string, commonDir: string, deps: { log: (line: string) => void; /** Asked before anything is written: why this repository is left alone now, or null. */ stop?: () => Promise<string | null>; env?: NodeJS.ProcessEnv; now?: number; ask?: boolean; branches?: (cwd: string, env?: NodeJS.ProcessEnv) => Promise<Set<string> | null> }): Promise<PrunePlan> {
   const last = lastHoldSeen(cwd, commonDir);
-  if (last === null) return { prune: true, after: nothing };
+  const kept = pruning.allowed ? lastKept(commonDir) : null;
   const fail = (why: string): PrunePlan => {
     if (!said.has(`${commonDir}\0${why}`)) deps.log(`[GITPLANE] names of origin's deleted branches in ${commonDir} not saved (${why}); no prune until they are`);
     said.add(`${commonDir}\0${why}`);
-    return { prune: false, after: nothing };
+    return { saved: false, prune: false, after: nothing };
   };
+  const noteKept = async () => {
+    try { writeAt(keptFile(commonDir), Date.now()); } catch (err) { fail(`that none was pruned could not be written: ${(err as NodeJS.ErrnoException).code ?? "error"}`); }
+  };
+  const saved: PrunePlan = { saved: true, prune: pruning.allowed, after: pruning.allowed ? nothing : noteKept };
+  if (last === null && kept === null) return saved;
   if (last === "unreadable") return fail(`the record of holds cannot be read`);
   const askedAt = deps.now ?? Date.now();
   const stamp = readStamp(commonDir);
   // Saved since the last hold: this prune is an ordinary one.
-  if (stamp !== null && stamp > last && stamp <= askedAt) return { prune: true, after: nothing };
-  if (deps.ask === false) return { prune: false, after: nothing };
+  if (stamp !== null && stamp > Math.max(last ?? 0, kept ?? 0) && stamp <= askedAt) return saved;
+  if (deps.ask === false) return { saved: false, prune: false, after: nothing };
   const before = await originNames(cwd);
   if (!before) return fail("its names of origin cannot be listed");
   // Any name that went between origin's answer and the prune, stored from what it named just before.
@@ -116,16 +145,16 @@ export async function planPrune(cwd: string, commonDir: string, deps: { log: (li
   };
   const heads = await (deps.branches ?? originBranches)(cwd, deps.env);
   if (!heads) return fail("origin did not answer which branches it has");
+  if (await deps.stop?.()) return { saved: false, prune: false, after: nothing };
   for (const [name, sha] of before) {
     if (heads.has(name)) continue;
     if (!(await store(cwd, name, sha))) return fail(`origin/${name} could not be stored`);
   }
   try {
-    fs.mkdirSync(path.dirname(stampFile(commonDir)), { recursive: true });
-    writeFileAtomic(stampFile(commonDir), JSON.stringify({ at: askedAt }));
+    writeAt(stampFile(commonDir), askedAt);
   } catch (err) {
     return fail(`its stamp could not be written: ${(err as NodeJS.ErrnoException).code ?? "error"}`);
   }
   for (const key of [...said]) if (key.startsWith(`${commonDir}\0`)) said.delete(key);
-  return { prune: true, after };
+  return pruning.allowed ? { saved: true, prune: true, after } : saved;
 }

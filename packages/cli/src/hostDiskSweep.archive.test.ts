@@ -7,6 +7,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { sweepHostDisk } from "./hostDiskSweep.js";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
 
 setDefaultTimeout(60_000);
 
@@ -33,6 +34,7 @@ beforeEach(() => {
   process.env.HOME = home;
   process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = home;
   fs.mkdirSync(process.env.CODECAST_DIR);
+  ownReservationIs(null);
   work = path.join(home, "work");
   repo = path.join(work, "repo");
   fs.mkdirSync(repo, { recursive: true });

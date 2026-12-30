@@ -17,6 +17,7 @@ import { execFileAsync, type ChildProcess } from "./proc.js";
 import type { Wait } from "./lineMerge.js";
 import { gitTry } from "./wipSnapshot.js";
 import { fetchRemote, waitAtMost, FETCH_LIMIT_MS } from "./gitFetch.js";
+import { gitRead } from "./gitRead.js";
 import { acquireFileLock } from "./lockFile.js";
 import type { ScratchTree } from "./workflow/mergeScratch.js";
 import type { PersistedWorkspaceState } from "./workspace/contract.js";
@@ -231,10 +232,14 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
   const release = async () => {
     for (const sig of ["SIGTERM", "SIGINT"] as const) process.off(sig, onSignal);
     try {
-      // The step's command may have moved the tree. Only a commit origin has becomes the record: one that is nowhere
-      // else must not read as left by the step, or a held machine's next step would move the branch off it.
+      // The step's command may have moved the tree. Only a commit origin has now becomes the record (remoteNow.ts): one
+      // that is nowhere else must not read as left by the step, or a held machine's next step would move the branch off it.
       const head = await gitClear(treePath, ["rev-parse", "HEAD"]);
-      if (head && head !== at && (await gitClear(treePath, ["rev-list", "--max-count=1", head, "--not", "--remotes"])) === "") fs.writeFileSync(headFile, `${head}\n`);
+      if (head && head !== at) {
+        const { beyond, remotesNow } = await import("./remoteNow.js");
+        const now = await remotesNow(treePath, { remotes: ["origin"] });
+        if (!("failed" in now) && (await gitRead(treePath, ["rev-list", "--max-count=1", "--stdin"], { input: beyond([head], now.tips) })) === "") fs.writeFileSync(headFile, `${head}\n`);
+      }
     } catch { /* the older record stands, so a held machine's next step leaves the tree alone */ }
     unlock();
   };

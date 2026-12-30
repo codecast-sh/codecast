@@ -38,6 +38,8 @@ import { TOOL_PATH, execFileAsync, findOnPath, spawn } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { bunPath } from "./momentsHost.js";
 import { execFileToFile } from "./worktreeLegacy.js";
+import { fetchStopped, heldAt, SPARING_FETCH } from "./fetchHold.js";
+import { gitCommonDir } from "./gitFetch.js";
 import { accountTokenFilePath, readActiveCredentialAsync } from "./ccAccounts.js";
 import { loadLocalUsageProfiles, type UsageProfile } from "./usageCommand.js";
 import { isUsageExhausted, livePercent, worstUsagePercent } from "@codecast/shared/contracts";
@@ -174,10 +176,17 @@ const git = (cwd: string, args: string[]): Promise<{ status: number; stdout: str
 
 let fetchedAt = new Map<string, number>();
 
-/** A worktree of `root`'s repository at its origin's default branch as of now, made once per commit; older ones no run uses are removed. */
-export async function checkoutFor(root: string, inUse: Set<string>, now = Date.now()): Promise<string> {
+/** Checkouts already named in the log as staying, so each is said once. */
+const saidStays = new Set<string>();
+
+/**
+ * A worktree of `root`'s repository at its origin's default branch as of now, made once per commit; older ones no run
+ * uses are removed, unless the repository or this machine is held (fetchHold.ts).
+ */
+export async function checkoutFor(root: string, inUse: Set<string>, now = Date.now(), log: (line: string) => void = () => {}): Promise<string> {
   if ((fetchedAt.get(root) ?? 0) < now - 30 * 60_000) {
-    await git(root, ["fetch", "--quiet", "origin"]);
+    const dir = await gitCommonDir(root);
+    if (dir && !(await fetchStopped(root, dir))) await git(root, [...SPARING_FETCH, "origin"]);
     fetchedAt.set(root, now);
   }
   const head = (await git(root, ["rev-parse", "origin/HEAD"])).stdout.trim() || (await git(root, ["rev-parse", "origin/main"])).stdout.trim();
@@ -194,6 +203,12 @@ export async function checkoutFor(root: string, inUse: Set<string>, now = Date.n
   for (const other of fs.readdirSync(checkoutsDir())) {
     const p = path.join(checkoutsDir(), other);
     if (other === name || !other.startsWith(`${path.basename(root)}-`) || inUse.has(p)) continue;
+    const held = await heldAt(root);
+    if (held) {
+      if (!saidStays.has(p)) log(`[REVIEWS] the old checkout ${p} stays: ${held}`);
+      saidStays.add(p);
+      continue;
+    }
     await git(root, ["worktree", "remove", "--force", p]);
   }
   return dir;
@@ -693,7 +708,7 @@ export async function tickReviews(deps: ReviewsTickDeps): Promise<{ handed: numb
       if (!account) throw new Error("no saved profile has room");
       const root = rootOf(claim);
       if (!root || !fs.existsSync(root)) throw new Error(`the judge's repo is not on this machine (${root || "no root"}); set it with cast line reviews run --root ${claim.source}=<path>`);
-      const checkout = await checkoutFor(root, inUse, now());
+      const checkout = await checkoutFor(root, inUse, now(), deps.log);
       inUse.add(checkout);
       if (session instanceof Error) throw session;
       startRun(claim, account, { checkout, gatewayEnv: session, harness, castDir });
