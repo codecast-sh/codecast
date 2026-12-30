@@ -9,7 +9,7 @@ import { cannotStart, SdkStartError } from "./claudeSdk/startFailure";
 import { sessionCommandOutcome } from "@codecast/shared/contracts";
 import { cutDaemon } from "./test-helpers/cutDaemon";
 import { ForeignWriterHoldError } from "./foreignSessionWriter";
-import { hibernationConcurrencyForTests as daemon } from "./daemon.js";
+import { hibernationConcurrencyForTests as daemon, missingPaneAgent } from "./daemon.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 
 const codecastDir = isolateCodecastDir();
@@ -76,6 +76,21 @@ function unresumable(resume: () => Promise<boolean>) {
 const foreignWriter = () => Promise.reject(new ForeignWriterHoldError({ pid: 700, ppid: 1, tty: "ttys009", args: "claude --resume sid" }, "pid 700"));
 
 describe("delivery into a conversation that cannot be resumed", () => {
+  test("missing Grok keeps the queued message without repairing the transcript", async () => {
+    const missing = missingPaneAgent("grok", "/nonexistent-agent-directory");
+    if (!missing) throw new Error("Expected Grok to be missing");
+    const { f, queued, resumes } = unresumable(async () => { throw missing; });
+    let repairs = 0;
+    f.hooks.repair = async () => { repairs++; return false; };
+    await f.scan(queued(0, 1));
+    expect(resumes()).toBe(1);
+    expect(repairs).toBe(0);
+    const timer = f.timers.find((timer: { ms: number }) => timer.ms === missing.recheckMs);
+    expect(timer).toBeDefined();
+    await timer!.fn();
+    expect(f.holds).toEqual([{ id: "msg-0", holdReason: missing.holdReason }]);
+  }, 30_000);
+
   for (const [name, resume, reason] of [
     ["another process runs the session", foreignWriter, WRITER],
     ["resume and repair keep failing", async () => false, "resuming this session keeps failing"],

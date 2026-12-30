@@ -7144,9 +7144,17 @@ const OUTCOME_LOGGED_COMMANDS = new Set([
   "move_to_device", "switch_account", "escape", "rewind",
 ]);
 
+// Probe the launch PATH each time so installation releases queued messages
+// without a daemon restart. Claude has its own stable binary resolver.
+export function missingPaneAgent(agentType: AgentClientId, pathEnv = agentSpawnPath()): BlankStartHoldError | undefined {
+  if (agentType !== "claude" && !whichBin(launchBinary(agentType, { warn: log }), pathEnv)) {
+    return new BlankStartHoldError(agentType, `${agentType} is not installed on this machine`, `install ${agentType} here and retry`);
+  }
+}
+
 /** Why this machine cannot start or resume the agent (its CLI is not installed), also put on the session's banner. */
 async function refuseMissingAgent(agentType: AgentClientId, command: string, conversationId: string | undefined, sessionId?: string): Promise<string | undefined> {
-  const error = agentType === "claude" ? await claudeMissingError() : agentType === "codex" && codexAppServerInstance?.binaryMissing
+  const error = agentType === "grok" ? missingPaneAgent(agentType)?.message : agentType === "claude" ? await claudeMissingError() : agentType === "codex" && codexAppServerInstance?.binaryMissing
     ? "Codex is not installed. Install it from https://codex.openai.com then restart your daemon." : null;
   if (!error) return undefined;
   log(`[REMOTE] ${command} refused: ${error}`);
@@ -17735,7 +17743,7 @@ export function holdScreen(pane: string): string {
 // No fallback (a resume, a repair, a second pane) may swallow one of these and
 // write the message somewhere else.
 export function isDeliveryVerdict(err: unknown): boolean {
-  if (err instanceof InputBlockedError || err instanceof TerminalHoldError || err instanceof ForeignWriterHoldError || err instanceof TmuxDeliveryUncertainError || err instanceof TmuxDeliveryExhaustedError || err instanceof UndeliverableMessageError) return true;
+  if (err instanceof BlankStartHoldError || err instanceof InputBlockedError || err instanceof TerminalHoldError || err instanceof ForeignWriterHoldError || err instanceof TmuxDeliveryUncertainError || err instanceof TmuxDeliveryExhaustedError || err instanceof UndeliverableMessageError) return true;
   return /^(AGENT_STDIN_NOT_READY|TMUX_SERVER_BUSY|INJECT_UNVERIFIED|INJECT_EXHAUSTED):/.test(err instanceof Error ? err.message : String(err));
 }
 
@@ -26936,6 +26944,15 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   }
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
+  if (agentType === "grok") {
+    const missing = missingPaneAgent(agentType);
+    if (missing) {
+      logDelivery(missing.message);
+      if (conversationId) await showStartRefusal(conversationId, missing.message, { sessionId });
+      if (opts?.delivery) throw missing;
+      return false;
+    }
+  }
   [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing
 
   // The pane this resume made, by its shell's pid: another resume can reuse the name.
@@ -27873,10 +27890,8 @@ async function startFreshSessionForDelivery(
   const agentType = declaredAgentType;
   // A missing CLI would leave a bare shell in the pane, and the message would
   // be typed into it as commands.
-  if (agentType !== "claude" && !whichBin(launchBinary(agentType, { warn: log }), agentSpawnPath())) {
-    logDelivery(`Refusing fresh ${agentType} session for conv=${conversationId.slice(0, 12)} — ${agentType} is not installed on this machine`);
-    throw new BlankStartHoldError(agentType, `${agentType} is not installed on this machine`);
-  }
+  const missing = missingPaneAgent(agentType);
+  if (missing) throw missing;
 
   const placement = placeFreshDeliverySession({
     resolvedCwd: projectPath,
