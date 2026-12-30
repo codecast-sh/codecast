@@ -111,7 +111,7 @@ not_older_than() {
 
 # Is the file a valid darwin binary signed by our Apple team?
 team_signed() {
-  codesign --verify --strict -R '=anchor apple generic and certificate leaf[subject.OU] = "WRG9THCK9Q"' -- "$1" >/dev/null 2>&1
+  codesign --verify --strict -R '=anchor apple generic and identifier "sh.codecast.cli" and certificate leaf[subject.OU] = "WRG9THCK9Q"' -- "$1" >/dev/null 2>&1
 }
 
 # Whether this machine can check the release key's signature.
@@ -209,6 +209,15 @@ if [ "${PLATFORM}" = "darwin" ]; then
     exit 1
   fi
   echo "Verified the Apple signature."
+  # On stock Macs the manifest is unverified. Only the signed CLI can say
+  # which version we downloaded. Check it before touching the daemon.
+  chmod +x "${TEMP_FILE}"
+  if ! BINARY_VERSION="$(CODECAST_NO_AUTO_UPDATE=1 "${TEMP_FILE}" --version </dev/null 2>/dev/null)" ||
+     [ "${BINARY_VERSION}" != "${RELEASE_VERSION}" ] ||
+     ! not_older_than "${BINARY_VERSION}" 0; then
+    echo "Error: signed CLI version does not match the release manifest; refusing to install"
+    exit 1
+  fi
 fi
 
 # Stop running daemon before replacing binary

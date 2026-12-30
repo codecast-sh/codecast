@@ -60,6 +60,6 @@ test("an installer that is not a plain file name, or not an installer, is droppe
 test("a bundle is held to our team's certificate, not to the team name its signature states", () => {
   const args = bundleSignatureArgs("/tmp/x/Codecast.app");
   assert.deepEqual(args.slice(0, 3), ["--verify", "--strict", "--deep"]);
-  assert.equal(args[3], '-R=anchor apple generic and certificate leaf[subject.OU] = "WRG9THCK9Q"');
+  assert.equal(args[3], '-R=anchor apple generic and identifier "sh.codecast.desktop" and certificate leaf[subject.OU] = "WRG9THCK9Q"');
   assert.equal(args.at(-1), "/tmp/x/Codecast.app");
 });
