@@ -37,12 +37,27 @@ describe("a stored video or sound", () => {
     for (const k of Object.keys(env)) before[k] === undefined ? delete process.env[k] : (process.env[k] = before[k]);
   });
 
-  const ask = async (stored: number | null, size: number) => {
+  const ask = async (stored: number | null, size: number, status = 404) => {
     const { t } = await team();
-    globalThis.fetch = (async () => new Response(null, stored === null ? { status: 404 } : { status: 200, headers: { "content-length": String(stored) } })) as any;
+    globalThis.fetch = (async () => new Response(null, stored === null ? { status } : { status: 200, headers: { "content-length": String(stored) } })) as any;
     const res = await t.fetch("/cli/media/sign", { method: "POST", body: JSON.stringify({ api_token: TOKEN, sha256: "a".repeat(64), size, ext: "mp4" }) });
     return { status: res.status, body: await res.json() };
   };
+
+  test("only a definitive 404 permits signing a write", async () => {
+    for (const status of [301, 403, 429, 500]) {
+      const result = await ask(null, 500, status);
+      expect(result.status).toBe(503);
+      expect(result.body.upload_url).toBeUndefined();
+    }
+  });
+
+  test("every outstanding write requires the create-only header", async () => {
+    for (const size of [500, 499]) {
+      const { body } = await ask(null, size);
+      expect(new URL(body.upload_url).searchParams.get("X-Amz-SignedHeaders")).toBe("host;if-none-match");
+    }
+  });
 
   test("is never handed out for writing again, whatever size is claimed", async () => {
     const other = await ask(500, 499);

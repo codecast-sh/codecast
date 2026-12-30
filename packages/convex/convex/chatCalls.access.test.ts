@@ -175,6 +175,42 @@ describe("a private channel's huddle", () => {
   });
 });
 
+describe("media before a seat", () => {
+  for (const removal of ["channel", "team"] as const) {
+    test(`${removal} removal puts out a connection even if joinRoom never ran`, async () => {
+      const w = await world();
+      const channel_id = await w.channel("private", [w.ben]);
+      const room_key = `channel:${channel_id}`;
+      const mint = () => w.as(w.ben).mutation(internal.calls.authForToken, { room_key });
+      const grants = () => w.t.run((ctx) => ctx.db.query("call_media_grants").collect());
+      expect(await mint()).toMatchObject({ user_id: w.ben });
+      const [old] = await grants();
+      expect(await mint()).not.toBeNull();
+      await w.t.mutation(internal.callGuests.forgetMediaGrant, { grant_id: old._id });
+      expect(await grants()).toHaveLength(1);
+      expect(await w.t.run((ctx) => ctx.db.query("call_members").collect())).toEqual([]);
+      if (removal === "team") {
+        await w.as(w.ada).mutation(api.teams.removeMember, { team_id: w.team, member_user_id: w.ben });
+      } else {
+        await w.as(w.ada).mutation(api.chat.removeChannelMember, { channel_id, user_id: w.ben });
+      }
+      expect(await mint()).toBeNull();
+      expect(await grants()).toEqual([]);
+      const jobs = await w.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+      expect(jobs.filter((j) => j.name === "callGuests:putOutMember").map((j) => j.args[0]))
+        .toEqual([{ room_key, user_id: w.ben, tail: 0 }]);
+      const skipRemoval = () => w.t.mutation(internal.callGuests.afterSeatEnded, { room_key, user_id: w.ben });
+      expect(await skipRemoval()).toBe(false);
+      if (removal === "channel") {
+        await w.as(w.ada).mutation(api.chat.addChannelMembers, { channel_id, member_ids: [w.ben] });
+        expect(await mint()).not.toBeNull();
+        expect(await skipRemoval()).toBe(true);
+        expect(await w.as(w.ben).mutation(api.calls.joinRoom, { room_key, prewarm: true })).toMatchObject({ prewarm: true });
+      }
+    });
+  }
+});
+
 test("leaving the team gives up the seat in its running call", async () => {
   const w = await world();
   const room_key = `dm:${[String(w.ada), String(w.ben)].sort().join(":")}`;

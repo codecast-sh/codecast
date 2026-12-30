@@ -52,7 +52,7 @@ it is right.
 
 - Ask for the least the mod needs. `permissions.read` lists the collections it
   reads, `permissions.write` the writes it makes, `permissions.fetch` the origins
-  it calls or loads pictures from. `cast mod build` refuses code that reaches past its grants and names
+  it calls. `cast mod build` refuses code that reaches past its grants and names
   the grant.
 - See the rows a mod would get before writing against them:
   `cast browser eval "__modHost.query('sessions', { limit: 3 })"` on any open
