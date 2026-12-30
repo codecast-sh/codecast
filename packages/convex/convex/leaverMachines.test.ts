@@ -7,7 +7,7 @@ import { JUDGE, T0, TOKEN, setup, stubs } from "./moments.testkit";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { rollback } from "./deployRollback";
 import { recordDeployMarker } from "./deploys";
-import { moveSend } from "./deploySenders";
+import { moveStoppedSend, sweepUnclaimedSends } from "./deploySenders";
 import { BO, BO_TOKEN, ME, NOW, REPO, TEAM, TOKEN as DEPLOY_TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
 
 const EXTRACTOR = { kind: "conversation", path: ".codecast/moments/conversation.ts", version: "b".repeat(40), quiet_ms: 5 * 60_000, timeout_ms: 30_000 };
@@ -141,15 +141,26 @@ describe("deploys", () => {
     expect(sends(t)).toEqual([]);
   });
 
-  test("a send does not move to another machine of someone who left", async () => {
-    const { t, ctx } = await live();
-    t.devices.push({ _id: "dev_standby", user_id: ME, device_id: "ana-two", label: "Linux - two", last_seen: NOW });
-    t.deploy_targets[0].standby = [{ machine: "ana-two", device_id: "ana-two", root: "/two" }];
-    t.deploys.push({ _id: "dp_x", short_id: "dp-90", workspace: WS, team_id: TEAM, target: "production", repository: REPO, status: "requested", device_id: "ana-mac", started_by: { kind: "person", name: "Ana", user_id: ME }, carries: [], event_ids: [], created_at: NOW, updated_at: NOW });
-    gone(t);
-    expect(await moveSend(ctx, t.deploys.at(-1) as any, "busy", NOW)).toBeNull();
-    expect(sends(t)).toEqual([]);
-  });
+  // Each way a send moves to the next machine: stopped before its command, out of room while preparing, never picked up.
+  const MOVES: Array<[string, Record<string, any>, (ctx: any, d: any) => Promise<unknown>]> = [
+    ["stopped for want of room", { status: "running" }, (ctx, d) => moveStoppedSend(ctx, d, "Stopped at Send: device busy: 3 sends", NOW)],
+    ["out of disk while preparing", { status: "running", entered: "send", send_phase: "preparing" }, (ctx, d) => moveStoppedSend(ctx, d, "Stopped at Send: ENOSPC: no space left on device", NOW)],
+    ["not picked up", { status: "requested", created_at: NOW - 60 * 60_000 }, (ctx) => (sweepUnclaimedSends as any)._handler(ctx, {})],
+  ];
+  for (const [why, fields, move] of MOVES) {
+    test(`a send ${why} does not move to another machine of someone who left`, async () => {
+      for (const left of [false, true]) {
+        const { t, ctx } = await live();
+        t.devices.push({ _id: "dev_standby", user_id: ME, device_id: "ana-two", label: "Linux - two", last_seen: Date.now() });
+        t.deploy_targets[0].standby = [{ machine: "ana-two", device_id: "ana-two", root: "/two" }];
+        t.daemon_commands.push({ _id: "cmd_x", user_id: ME, command: "line_deploy", args: "{}", target_device_id: "ana-mac", created_at: NOW - 60 * 60_000 });
+        t.deploys.push({ _id: "dp_x", short_id: "dp-90", workspace: WS, team_id: TEAM, target: "production", repository: REPO, device_id: "ana-mac", send_command: "cmd_x", started_by: { kind: "person", name: "Ana", user_id: ME }, carries: [], event_ids: [], created_at: NOW, updated_at: NOW, ...fields });
+        if (left) gone(t);
+        await move(ctx, t.deploys.at(-1));
+        expect(t.deploys.at(-1)!.device_id).toBe(left ? "ana-mac" : "ana-two");
+      }
+    });
+  }
 
   test("a member's publish takes a pinned target off the machine of a publisher who left", async () => {
     const { t, ctx } = await live();
