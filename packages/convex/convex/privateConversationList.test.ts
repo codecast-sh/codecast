@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
-import { PRIVATE_LIST_LIMIT, privateConversationList } from "./lib/privateConversationList";
+import { PRIVATE_LIST_LIMIT, privateConversationList } from "./lib/conversationBasics";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
