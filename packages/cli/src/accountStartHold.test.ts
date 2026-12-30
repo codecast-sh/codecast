@@ -52,7 +52,7 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
   const kills: string[][] = [];
   const results: Record<string, unknown> = {};
   const cut = await cutDaemon([
-    "startFreshSessionForDelivery", "launchBlankAgentPane", "blankLaunchAccount", "executeCommandBatch", "executeRemoteCommand",
+    "startFreshSessionForDelivery", "missingPaneAgent", "launchBlankAgentPane", "blankLaunchAccount", "executeCommandBatch", "executeRemoteCommand",
     "forgetProcessedCommand", "primeCommandClaims", "takePrimedClaim", "agentSwitchConversationId", "sessionStartConversationId",
     "refusedStartRun", "SAFE_ARG_RE", "buildBlankLaunchArgs", "sanitizeBinaryArgs", "validatePath", "getInitialManagedSessionId", "startedSessionGuard",
   ], {
