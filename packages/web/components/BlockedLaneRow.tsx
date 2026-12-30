@@ -8,7 +8,8 @@
 // offers to open it there through the shared review.
 import type { ReactNode } from "react";
 import { ChevronRight, Server } from "lucide-react";
-import { formatCountdown, worstUsagePercent } from "@codecast/shared/contracts";
+import { formatCountdown, isWindowRolled, worstUsagePercent } from "@codecast/shared/contracts";
+import { usageTone } from "../lib/usageTone";
 import { WHERE_ACCOUNTS_RUN_ID } from "../lib/accountMachineAnchors";
 import { useT } from "../hooks/useI18n";
 import { ContinueAccountPicker } from "./ContinueAccountPicker";
@@ -58,41 +59,27 @@ export function BlockedLaneRow({
   const isThisMachine = lane.devices.length === 1 && lane.devices[0].device_id === localDeviceId;
   const singleDeviceId = lane.devices.length === 1 ? lane.devices[0].device_id : null;
   const rosterDevice = useInboxStore((s) => (singleDeviceId ? rosterDeviceOf(s.machineRoster as any, singleDeviceId) : undefined));
-  const resumesIn = lane.state === "wait" && lane.resumesAt ? formatCountdown(lane.resumesAt - now) : null;
+  const usage = lane.state === "wait" ? waitingUsage(lane) : target ? target.usage : lane.fleetUsage;
+  const windows = [
+    { label: t("5h"), reading: usage?.session },
+    { label: t("Week"), reading: usage?.weekly },
+  ].filter(({ reading }) => reading && !isWindowRolled(reading, now));
   return (
-    <div className="px-2.5 py-2" data-blocked-lane={lane.state}>
-      <div className="flex items-center gap-1.5 text-meta" title={lane.devices.map((d) => d.label).join(", ")}>
-        {rosterDevice ? (
-          <DeviceIcon d={rosterDevice} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
-        ) : (
-          <Server className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
-        )}
-        <span className="min-w-0 truncate font-medium text-sol-text">{isThisMachine ? t("This machine") : lane.label}</span>
-        {lane.state === "offline" && (
-          <span className="inline-flex shrink-0 items-center rounded bg-sol-orange/12 px-1.5 py-px text-mark font-medium leading-tight text-sol-orange modern:rounded-[4px]">
-            {t("Offline")}
-          </span>
-        )}
-        {resumesIn && (
-          <span className="inline-flex shrink-0 items-center rounded bg-sol-amber/15 px-1.5 py-px text-mark font-medium leading-tight tabular-nums text-sol-amber modern:rounded-[4px]">
-            {t("Resets {time}", { time: resumesIn })}
-          </span>
-        )}
-        {onToggleExpand ? (
-          <button
-            type="button"
-            onClick={onToggleExpand}
-            aria-expanded={expanded}
-            className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 tabular-nums text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text transition-colors modern:rounded-control"
-          >
-            <span>{countLabel}</span>
-            <ChevronRight className={`h-3 w-3 transition-transform duration-150 ${expanded ? "rotate-90" : ""}`} />
-          </button>
-        ) : (
-          <span className="ml-auto shrink-0 tabular-nums text-sol-text-dim">{countLabel}</span>
-        )}
-      </div>
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+    <div className="px-2.5 py-1.5" data-blocked-lane={lane.state}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
+        <div className="flex min-w-0 max-w-full items-center gap-1.5" title={lane.devices.map((d) => d.label).join(", ")}>
+          {rosterDevice ? (
+            <DeviceIcon d={rosterDevice} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+          ) : (
+            <Server className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+          )}
+          <span className="min-w-0 truncate font-medium text-sol-text">{isThisMachine ? (lane.devices[0].codex ? t("This machine · Codex") : t("This machine")) : lane.label}</span>
+          {lane.state === "offline" && (
+            <span className="inline-flex shrink-0 items-center rounded bg-sol-orange/12 px-1.5 py-px text-mark font-medium leading-tight text-sol-orange modern:rounded-[4px]">
+              {t("Offline")}
+            </span>
+          )}
+        </div>
         {(lane.state === "continue" || lane.state === "switch") && (
           lane.accounts.length === 0 ? (
             <span className="text-meta text-sol-text-muted">{lane.fleetEmails[0] ?? t("Current account")}</span>
@@ -117,9 +104,29 @@ export function BlockedLaneRow({
             />
           )
         )}
+        {lane.state !== "offline" && windows.length > 0 && (
+          <span className="inline-flex items-center gap-2 whitespace-nowrap tabular-nums text-sol-text-muted">
+            {windows.map(({ label, reading }) => reading && (
+              <span key={label} title={reading.resets_at ? t("Resets in {time}", { time: formatCountdown(reading.resets_at - now) }) : undefined}>
+                {label} <span className="font-medium" style={{ color: usageTone(reading.percent) }}>{Math.round(reading.percent)}%</span>
+              </span>
+            ))}
+            {t("used")}
+          </span>
+        )}
         {lane.state === "wait" && <WaitLane lane={lane} now={now} recoveryDevice={recoveryDevice} />}
-        {lane.state === "offline" && (
-          <span className="text-meta text-sol-text-muted">{t("Offline: continue them once it is back")}</span>
+        {onToggleExpand ? (
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            aria-expanded={expanded}
+            className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 tabular-nums text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text transition-colors modern:rounded-control"
+          >
+            <span>{countLabel}</span>
+            <ChevronRight className={`h-3 w-3 transition-transform duration-150 ${expanded ? "rotate-90" : ""}`} />
+          </button>
+        ) : (
+          <span className="ml-auto shrink-0 tabular-nums text-sol-text-dim">{countLabel}</span>
         )}
       </div>
       {children}
@@ -137,6 +144,14 @@ function openWhereAccountsRun() {
     else if (Date.now() - started < 3000) requestAnimationFrame(find);
   };
   requestAnimationFrame(find);
+}
+
+// The login can be signed out while a different account is out of room.
+function waitingUsage(lane: BlockedLane) {
+  if (lane.heldAccounts.length !== 1) return undefined;
+  const [held] = lane.heldAccounts;
+  return lane.devices.flatMap((d) => d.profiles)
+    .find((p) => p.usage && (p.email?.toLowerCase() || p.name) === held)?.usage;
 }
 
 function WaitLane({ lane, now, recoveryDevice }: { lane: BlockedLane; now: number; recoveryDevice?: RecoveryDevice }) {
