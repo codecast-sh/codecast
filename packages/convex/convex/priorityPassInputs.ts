@@ -21,6 +21,7 @@ import { refsOf } from "./lib/priorityRefs";
 import { isRunLog } from "@codecast/shared/contracts";
 import { isCriticalTask } from "@codecast/shared/contracts/priorities";
 import { PLAN_TASKS_READ } from "./lib/priorityLinks";
+import { pinsAsRead } from "./lib/roleDocs";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassLinkedTask, type PassPlan, type PassPlanRef, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
 import { passMayTier } from "./lib/priorityTaskTier";
@@ -210,7 +211,8 @@ export async function activitySince(ctx: { db: any }, userId: Id<"users">, since
     sends = sends.filter((s) => s.timestamp < horizon);
     pins = pins.filter((p) => p.at < horizon);
   }
-  return { sends, pins, more: horizon !== Infinity, read_to: horizon !== Infinity ? horizon - 1 : until };
+  const asRead = pinsAsRead(ctx);
+  return { sends, pins: await Promise.all(pins.map(asRead)), more: horizon !== Infinity, read_to: horizon !== Infinity ? horizon - 1 : until };
 }
 
 /**
@@ -521,7 +523,7 @@ async function pinAsOf(ctx: { db: any }, conv: Doc<"conversations">, asOf: numbe
     return conv.thread_state ? { text: conv.thread_state, ...(conv.thread_state_status ? { status: conv.thread_state_status } : {}) } : null;
   }
   const then: Doc<"thread_state_events"> | null = await ctx.db.query("thread_state_events").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id).lte("at", asOf)).order("desc").first();
-  return then?.text ? { text: then.text, status: then.status } : null;
+  return then?.text ? { text: (await pinsAsRead(ctx)(then)).text, status: then.status } : null;
 }
 
 /** The most task refs of one priority the pass reads (its newest links), and plan refs. */
@@ -627,6 +629,7 @@ export const passInputs = internalQuery({
     const touched = new Map<string, { conv: Doc<"conversations">; last: number; typed: PassSession["typed"]; pin_events: PassSession["pin_events"]; serves?: string }>();
     const sendRows = ctx.db.query("user_sends").withIndex("by_user_timestamp", (q: any) => q.eq("user_id", args.user_id).gt("timestamp", since).lte("timestamp", until))[Symbol.asyncIterator]();
     const pinRows = ctx.db.query("thread_state_events").withIndex("by_user_at", (q: any) => q.eq("user_id", args.user_id).gt("at", since).lte("at", until))[Symbol.asyncIterator]();
+    const pinText = pinsAsRead(ctx);
     let send = await sendRows.next();
     let pin = await pinRows.next();
     let scanned = 0;
@@ -645,7 +648,7 @@ export const passInputs = internalQuery({
           t.last = Math.max(t.last, at);
           if (isSend) t.typed.push({ at, text: row.text });
           else {
-            t.pin_events.push({ at, text: row.text });
+            t.pin_events.push({ at, text: (await pinText(row)).text });
             if (t.pin_events.length > PRIORITY_PASS_CAPS.pin_events) t.pin_events.shift();
             // The newest `serves` hint read stands.
             if (row.serves) t.serves = row.serves;

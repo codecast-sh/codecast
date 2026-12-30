@@ -39,6 +39,7 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["session_goals", "by_conversation"],
   ["subagent_slots", "by_conversation"],
   ["thread_state_events", "by_conversation_at"],
+  ["limited_briefs", "by_conversation"],
   ["priority_classifications", "by_conversation_at"],
   ["priority_unfiled", "by_conversation"],
   ["session_send_daily", "by_conversation_user_day"],
