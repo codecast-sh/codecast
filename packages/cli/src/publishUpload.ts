@@ -22,7 +22,7 @@ export async function uploadMediaFile(deps: PublishDeps, abs: string, label: str
   const hash = crypto.createHash("sha256");
   for await (const chunk of fs.createReadStream(abs)) hash.update(chunk as Buffer);
   const ext = path.extname(abs).slice(1).toLowerCase();
-  const media = { sha256: hash.digest("hex"), size, ext };
+  const media = { sha256: hash.digest("hex"), size, ext, create_only: true };
   const sign = () => apiPost(deps, "/cli/media/sign", media, { exitOnError: false });
   const signed = await sign();
   if (!signed.exists) {
