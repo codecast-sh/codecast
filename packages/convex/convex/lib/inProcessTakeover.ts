@@ -9,7 +9,6 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { mayEditOwners, ownersLeftRefusal, type OwnersChange } from "@codecast/shared/contracts/sessionOwners";
 import { isClosedHidden, isClosedSession } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, formatSessionMessage } from "../pendingMessages";
-import { wakeCost, wakeFieldsOf } from "../wakeCost";
 import { ownersModelOn, sessionOwnerFactsOf } from "../sessionOwners";
 import { writeOwnersChange } from "./ownersChange";
 import { personName } from "./sessionTell";
@@ -47,7 +46,8 @@ export function takeoverLine(how: "took" | "released" | "handed", person: string
 /** Tell the parent of a Claude Code subagent that it was taken over (TakeoverHow).
  *  Unlike other product lines (sayIntoSession) it wakes a parent whose prompt
  *  cache went cold: a copy still running inside it is what the person's
- *  message waits on. A killed or closed parent runs nothing and only keeps it. */
+ *  message waits on. A killed or closed parent, or one whose process ended
+ *  (completed), runs nothing and only keeps it. */
 export async function tellParentOfTakeover(ctx: { db: any }, senderId: Id<"users">, child: any, how: TakeoverHow): Promise<void> {
   const agentId = child.agent_type === "claude_code" ? claudeAgentIdOf(child.session_id) : null;
   if (!agentId || !child.parent_conversation_id) return;
@@ -57,7 +57,7 @@ export async function tellParentOfTakeover(ctx: { db: any }, senderId: Id<"users
   const person = personId ? personName(await ctx.db.get(personId)) : null;
   const kind = !how ? "handed" : "took" in how ? "took" : "released";
   const description = child.subagent_description || child.title || "subagent";
-  const asleep = wakeCost({ ...parent, ...wakeFieldsOf(parent) }, Date.now()).killed || isClosedSession(parent) || isClosedHidden(parent);
+  const asleep = !!parent.inbox_killed_at || parent.status === "completed" || isClosedSession(parent) || isClosedHidden(parent);
   await enqueuePendingMessage(ctx, parent, senderId, {
     content: formatSessionMessage("unknown", takeoverLine(kind, person, description, agentId, shortIdOf(child)), person ? { name: person } : {}),
     client_id: `takeover:${child._id}`,

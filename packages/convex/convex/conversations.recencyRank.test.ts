@@ -20,8 +20,8 @@ describe("recencyRankOf", () => {
     expect(recencyRankOf(conv({ usage_totals: { updated_at: NOW - 3 * PROMPT_CACHE_LIFETIME_MS } }), NOW)).toBe(1);
   });
 
-  test("killed or completed sessions rank last, however recent", () => {
+  test("a killed session ranks last, however recent; one whose process ended ranks by its cache", () => {
     expect(recencyRankOf(conv({ inbox_killed_at: NOW - 1000 }), NOW)).toBe(2);
-    expect(recencyRankOf(conv({ status: "completed" }), NOW)).toBe(2);
+    expect(recencyRankOf(conv({ status: "completed" }), NOW)).toBe(0);
   });
 });

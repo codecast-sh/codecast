@@ -3135,6 +3135,7 @@ registerSessionSendCommand(program, {
 // back, or retire it outright. Same server transitions as the web inbox
 // gestures (stash / restore / kill), so an agent tidying its workers behaves
 // exactly like the human pressing the buttons.
+const ASKED_HELP = "Your person asked for this: a priority's session needs it for one that is working, dormant or waiting on them";
 
 program
   .command("stash")
@@ -3158,7 +3159,8 @@ program
   )
   .argument("[session]", "Session short ID (default: current session)")
   .addOption(new Option("--hide", "Accepted for older scripts; every stash stays out through wakes").hideHelp())
-  .action(async (session: string | undefined) => {
+  .option("--asked", ASKED_HELP)
+  .action(async (session: string | undefined, options: { asked?: boolean }) => {
     const target = session || detectCurrentSessionId();
     if (!target) {
       console.error("No session given and none detected: pass a short ID (e.g. cast stash jx7c6zk)");
@@ -3166,7 +3168,7 @@ program
     }
     // The calling session: a priority session's stash is guarded on the server.
     const from_session = callingSession();
-    const result = await cliPost("/cli/sessions/dismiss", { session: target, hidden: true, ...(from_session ? { from_session } : {}) });
+    const result = await cliPost("/cli/sessions/dismiss", { session: target, hidden: true, ...(from_session ? { from_session } : {}), ...(options.asked ? { asked: true } : {}) });
     const grouped = result.cascaded_children
       ? ` with ${result.cascaded_children} nested worker${result.cascaded_children === 1 ? "" : "s"}`
       : "";
@@ -3230,10 +3232,11 @@ program
     "  cast kill jx7c6zk"
   )
   .argument("<session>", "Session short ID (e.g. jx7c6zk)")
-  .action(async (session: string) => {
+  .option("--asked", ASKED_HELP)
+  .action(async (session: string, options: { asked?: boolean }) => {
     // The calling session: a priority session's kill is guarded on the server.
     const from_session = callingSession();
-    const result = await cliPost("/cli/sessions/kill", { session, ...(from_session ? { from_session } : {}) });
+    const result = await cliPost("/cli/sessions/kill", { session, ...(from_session ? { from_session } : {}), ...(options.asked ? { asked: true } : {}) });
     if (result.outcome === "viewer_hide") {
       // Not the runner or an owner: nothing to tear down, only the caller's view changes.
       console.log(`${c.green}ok${c.reset} hid ${c.cyan}${result.short_id}${c.reset}${c.dim}: a teammate's session, hidden from your team board only; the agent was not touched (cast restore ${result.short_id} to bring back)${c.reset}`);

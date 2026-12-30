@@ -587,7 +587,7 @@ ${MESSAGING_SNIPPET_END}
 
 /** What `cast guide messaging` prints after the body: the detail an install leaves out of CLAUDE.md. */
 export const MESSAGING_REFERENCE = `
-A session idle for over an hour (or killed) has lost its prompt cache, so it reloads everything before reading a word and rarely knows more than its transcript shows. \`cast send\` holds a send to such a session and names the cost, and \`--wake\` delivers it. Ask only for missing information; send tasks or redirects when work must change.
+A session idle for over an hour (or killed) has lost its prompt cache, so it reloads everything before reading a word and rarely knows more than its transcript shows. \`cast send\` delivers to an idle one all the same; it holds a send only to a killed session, naming the cost, and \`--wake\` delivers it. Ask only for missing information; send tasks or redirects when work must change.
 
 The receipt says when the message lands: now, at the recipient's next tool call, when its current turn ends, once its machine resumes it, or when its machine comes back online. A message that has not been answered yet is not lost; \`cast send <session_id> --status\` shows when your recent sends there were typed in and delivered. Mark a send \`--fyi\` when it needs no reply and \`--done\` when it closes the exchange.
 

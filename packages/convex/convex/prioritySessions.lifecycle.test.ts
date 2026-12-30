@@ -174,6 +174,20 @@ describe("focus, delete and the stash and kill guard", () => {
     await hide("jx7ask1", "dismiss", "uuid-jx7ada1");
     expect((await w.get(asking)).inbox_stashed_at).toBeDefined();
   });
+
+  test("it stashes and kills a session in any state once its person asked", async () => {
+    const w = await world();
+    await w.seat(w.p1, "jx7pri1");
+    const parked = Date.now() - 10 * 60_000;
+    const asking = await w.conv("jx7ask1", { updated_at: parked, last_message_role: "assistant", thread_state_status: "blocked", thread_state_at: parked });
+    const hide = (action: "dismiss" | "kill", asked?: boolean) =>
+      w.t.mutation((api as any).conversations.cliSetSessionVisibility, { api_token: ADA, session: "jx7ask1", action, from_session: "uuid-jx7pri1", ...(asked ? { asked } : {}) });
+    await expect(hide("kill")).rejects.toThrow("run it again with --asked");
+    await hide("dismiss", true);
+    expect((await w.get(asking)).inbox_stashed_at).toBeDefined();
+    await hide("kill", true);
+    expect((await w.get(asking)).inbox_killed_at).toBeDefined();
+  });
 });
 
 describe("ct-110184 review fixes", () => {

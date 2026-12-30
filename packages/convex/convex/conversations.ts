@@ -10905,8 +10905,8 @@ const PRIORITY_SESSION_KEEPS: ReadonlySet<string> = new Set(["working", "dormant
  * under one, may not stash or kill `target`; null when it may. Prompt wording
  * did not hold (the migration tried it in 2 of 4 runs), so the server refuses
  * a session that is working, dormant or waiting on the person. Its own
- * subagent workers, and a session that is done or idle, it may. Called by
- * conversations cliSetSessionVisibility.
+ * subagent workers, and a session that is done or idle, it may. The person's
+ * own ask lifts it: cliSetSessionVisibility skips this on `asked`.
  */
 export async function prioritySessionHideRefusal(ctx: any, userId: Id<"users">, fromRef: string, target: Doc<"conversations"> | null, action: "dismiss" | "kill"): Promise<string | null> {
   if (!target) return null;
@@ -10917,7 +10917,7 @@ export async function prioritySessionHideRefusal(ctx: any, userId: Id<"users">, 
   if (!PRIORITY_SESSION_KEEPS.has(state)) return null;
   const name = target.short_id ?? String(target._id).slice(0, 7);
   const why = state === "working" ? "working" : state === "dormant" ? "dormant, waiting on a wake" : "waiting on its person";
-  return `${p.short_id}'s session${String(p.session_id) === String(caller._id) ? "" : "'s worker"} cannot ${action === "kill" ? "kill" : "stash"} ${name}: it is ${why}. Send it what it needs instead (cast send), and leave it for its person to close.`;
+  return `${p.short_id}'s session${String(p.session_id) === String(caller._id) ? "" : "'s worker"} cannot ${action === "kill" ? "kill" : "stash"} ${name}: it is ${why}. If your person asked for this session to be closed or hidden, run it again with --asked. Otherwise leave it, and send it what it needs (cast send).`;
 }
 
 
@@ -12035,8 +12035,8 @@ export const cliSetSessionVisibility = mutation({
     action: v.union(v.literal("dismiss"), v.literal("kill"), v.literal("undismiss"), v.literal("dim")),
     hidden: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
-    // The calling session (`cast stash` / `cast kill` from a session): a priority session's stash or kill is guarded.
-    from_session: v.optional(v.string()),
+    // The calling session (`cast stash` / `cast kill` from a session): a priority session's is guarded, unless its person `asked` for it.
+    from_session: v.optional(v.string()), asked: v.optional(v.boolean()),
     // A workflow run ending its own station's session: the stop is the run's, not the person's it runs as.
     run_id: v.optional(v.string()),
   },
@@ -12053,7 +12053,7 @@ export const cliSetSessionVisibility = mutation({
       (await isTeamOwnedConversation(ctx, c._id, c) && await isSessionOwner(ctx, c._id, userId))
     );
     const seen = conv ? null : await findConversationByAnyRefWhere(ctx, args.session, () => true);
-    if (args.from_session && (args.action === "dismiss" || args.action === "kill")) {
+    if (args.from_session && !args.asked && (args.action === "dismiss" || args.action === "kill")) {
       // Judged only on a session the caller may hide: any other gets the not-found below, its state unsaid.
       const refusal = await prioritySessionHideRefusal(ctx, userId, args.from_session, conv ?? ((await mayHideForViewer(ctx, userId, seen)) ? seen : null), args.action);
       if (refusal) throw new Error(refusal);

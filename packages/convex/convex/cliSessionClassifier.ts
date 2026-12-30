@@ -18,7 +18,7 @@ const MANAGED_STALE_MS = 60 * 1000;
 // Where a session sorts on a CLI surface that ranks sessions an agent may
 // message (`cast search`, `cast context`), below relevance: 0 = its prompt
 // cache is still warm, 1 = the cache expired (a message rebuilds the whole
-// context), 2 = retired (killed or completed). Old sessions keep their seat,
+// context), 2 = killed. Old sessions keep their seat,
 // since their history is worth reading; they only sort below recent ones.
 export type RecencyRank = 0 | 1 | 2;
 
@@ -26,7 +26,6 @@ export function recencyRankOf(conv: any, now: number): RecencyRank {
   const cost = wakeCost({
     ...wakeFieldsOf(conv),
     updated_at: conv.updated_at,
-    status: conv.status,
     inbox_killed_at: conv.inbox_killed_at,
   }, now);
   return cost.killed ? 2 : cost.cacheCold ? 1 : 0;
