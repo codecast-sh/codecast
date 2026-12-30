@@ -21,3 +21,29 @@ export function seatPressed(roomKey: string): void {
   newSeatPress();
   stopBurst?.(roomKey);
 }
+
+/** The room of a ring the person has answered and the server has not yet. */
+let answering: { roomKey: string; press: number } | null = null;
+
+// Answering over a listen can leave every field of the call slice unchanged.
+let onAnswerChange: (() => void) | undefined;
+export function bindAnswerChange(cb: () => void): void {
+  onAnswerChange = cb;
+}
+
+export function beginAnswer(roomKey: string): number {
+  const press = newSeatPress();
+  answering = { roomKey, press };
+  onAnswerChange?.();
+  return press;
+}
+
+export function isAnswering(roomKey: string | null): boolean {
+  return !!roomKey && answering?.roomKey === roomKey && seatPressStands(answering.press);
+}
+
+export function endAnswer(press: number): void {
+  if (answering?.press !== press) return;
+  answering = null;
+  onAnswerChange?.();
+}
