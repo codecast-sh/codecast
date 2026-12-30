@@ -2,9 +2,12 @@
 // triggers are armed again, which came back paused, and which are still down.
 // The arming itself is agentTaskRows' rearmStoppedTriggers; the message's own
 // path puts this in the queue ahead of it (pendingMessageWrites rearmTriggersOnWake).
-import type { Doc } from "../_generated/dataModel";
-import { formatSessionMessage, triggerEventLabel } from "@codecast/shared/contracts";
+import type { Doc, Id } from "../_generated/dataModel";
+import type { QueryCtx } from "../_generated/server";
+import { formatSessionMessage, isHostedAgentType, triggerEventLabel } from "@codecast/shared/contracts";
 import { SYSTEM_SENDER } from "../sendAttribution";
+import { applyReactivate, bringBackStoppedTriggers, withoutLandedFiring, type TaskCtx } from "./agentTaskRows";
+import { currentStop, wakeRearmsSince } from "./seatKill";
 
 // Listed one by one in the note; a session can hold hundreds.
 const NOTE_ROWS = 40;
@@ -43,4 +46,40 @@ export function closedTriggersNote({ stoppedAt, now, wasOpen }: { stoppedAt?: nu
     section("Still stopped, so they will not run. Each comes back when the person it belongs to writes here or restores the session:", r.left, (t) => (t.schedule_type === "once" ? wasDue(t).replace("was due", "due") : t.schedule_type === "event" ? nextRun(t) : "recurring")),
   ].filter(Boolean).join("\n\n");
   return formatSessionMessage("unknown", text, { name: SYSTEM_SENDER, intent: "inform" });
+}
+
+/** Arms what a message brings back, and returns what to tell the session and when the stop was (agentTasks.rearmOnWake). */
+export async function bringBackAndTell(ctx: TaskCtx, conv: Doc<"conversations">, person?: Id<"users">): Promise<{ content: string; at: number } | null> {
+  const now = Date.now();
+  // Already open, with triggers still waiting for whoever set them: those were named when it opened.
+  const wasOpen = !conv.inbox_killed_at && !conv.inbox_dismissed_at;
+  const { armed, paused, left } = await bringBackStoppedTriggers(ctx, conv, person ? { by: person } : { since: wakeRearmsSince(conv) });
+  const isLate = (t: Task) => t.schedule_type === "once" && (t.run_at ?? 0) <= now;
+  const asNow = (rows: Task[]): Promise<Task[]> => Promise.all(rows.map(async (t) => (await ctx.db.get(t._id)) ?? t));
+  const at = currentStop(conv)?.at ?? conv.stop_record?.at ?? conv.inbox_dismissed_at;
+  const content = closedTriggersNote({ stoppedAt: at, now, wasOpen }, {
+    armed: await asNow(armed.filter((t) => !isLate(t))),
+    late: armed.filter(isLate),
+    paused: await asNow(paused),
+    left: wasOpen ? [] : left,
+  }, isHostedAgentType(conv.agent_type));
+  return content ? { content, at: at ?? 0 } : null;
+}
+
+/** `cast trigger resume` on one trigger a stop took. False when its one firing had already landed. */
+export async function resumeStopped(ctx: TaskCtx, task: Task): Promise<boolean> {
+  const due = await withoutLandedFiring(ctx, task);
+  return due ? await applyReactivate(ctx, due) : false;
+}
+
+// `cast trigger ls --stopped`: the newest this many in the span asked for.
+export const STOPPED_LIST_CAP = 1000;
+
+/** The person's triggers a close stopped in the span and nothing armed since, newest close first. */
+export async function stoppedTriggers(ctx: { db: QueryCtx["db"] }, userId: Id<"users">, span: { since: number; until?: number; never_ran?: boolean }): Promise<Task[]> {
+  return await ctx.db.query("agent_tasks")
+    .withIndex("by_user_canceled_on_kill", (q) => q.eq("user_id", userId).gte("canceled_on_kill_at", span.since).lte("canceled_on_kill_at", span.until ?? Date.now()))
+    .order("desc")
+    .filter((q) => q.and(q.eq(q.field("status"), "completed"), span.never_ran ? q.eq(q.field("run_count"), 0) : true))
+    .take(STOPPED_LIST_CAP);
 }
