@@ -30,10 +30,11 @@ export function execAs(login: string, exec: Exec = remoteExec): Exec {
 /**
  * Why `login` on the host (the dialed one unless named) keeps the cast it has, or null. Somebody turned its automatic
  * updates off, or nobody could read the setting: then an install takes the host's id once more (`confirmed`). A login
- * without a cast has no setting yet.
+ * without a cast has no setting yet. Neither has a machine codecast itself launched from an image, until its first
+ * setup is through: it has a cast, and its first boot removed the config that held the setting (cloneResetUserData).
  */
 export function updatesOffRefusal(
-  host: RemoteHost, entry: Pick<CloudHost, "id" | "provider" | "platform">, confirmed?: string, login = host.user, exec: Exec = remoteExec,
+  host: RemoteHost, entry: Pick<CloudHost, "id" | "provider" | "platform" | "setupUnfinished" | "firstSetup">, confirmed?: string, login = host.user, exec: Exec = remoteExec,
 ): string | null {
   const { id } = entry;
   if (confirmed === id) return null;
@@ -41,6 +42,7 @@ export function updatesOffRefusal(
   const run = execAs(login, exec);
   const updates = readHostUpdates(host, run);
   if (updates === "on") return null;
+  if (updates === "unreadable" && entry.setupUnfinished && entry.firstSetup) return null;
   if (updates === "unreadable" && readHostCastVersion(host, hostCastPlatform(entry), undefined, run) === null) return null;
   const whose = login === host.user ? "its" : `${login}'s`;
   const why = updates === "off" ? `${whose} automatic updates are off` : `${whose} update setting could not be read`;
