@@ -255,6 +255,20 @@ describe("test shards", () => {
   });
 });
 
+describe("CLI loop-budget isolation", () => {
+  test("the watcher file runs once, before sibling workers, with its unchanged assertions and timeout", () => {
+    const cli = jobs["test-cli"].steps.find((step: any) => step.name === "Unit tests (cli package)").run;
+    expect(cli).toContain("grep -qx 'src/recursiveWatcher.test.ts'");
+    expect(cli).toContain("bun test src/recursiveWatcher.test.ts --timeout=20000 --reporter=junit");
+    expect(cli).toContain(`awk '$0 != "src/recursiveWatcher.test.ts"'`);
+    expect(cli.indexOf("bun test src/recursiveWatcher.test.ts")).toBeLessThan(cli.indexOf("bun test --parallel"));
+    expect(cli).toContain('[ -n "$files" ] || exit 0'); // never fall back to running the whole tree
+    expect(cli).not.toContain("--rerun");
+    const upload = jobs["test-cli"].steps.find((step: any) => step.name === "Upload test timings");
+    expect(upload.with.path).toBe("${{ runner.temp }}/junit*.xml");
+  });
+});
+
 describe("gates", () => {
   test("each gated job waits for code_paths and reads its own flag", () => {
     for (const job of GATED_JOBS) {
