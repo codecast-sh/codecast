@@ -292,6 +292,12 @@ export async function mayManageChannel(
   return channel.created_by.toString() === userId.toString();
 }
 
+/** Whether the Slack app's own token may change who is in the Slack side of this room for `userId`. A private Slack channel
+ *  takes people on the app's word only from whoever manages its room here; anyone else asks Slack with their own token. */
+export async function appMayChangePeople(ctx: ReadCtx, userId: Id<"users">, channel: Doc<"chat_channels">, link: Pick<Doc<"slack_channel_links">, "slack_channel_private">): Promise<boolean> {
+  return !link.slack_channel_private || (await mayManageChannel(ctx, userId, channel));
+}
+
 // Operator only (run from the Convex dashboard or `convex run`): name the one
 // team whose community channels are the public site's rooms. Clears the flag
 // from any other team so there is never more than one. The team must have

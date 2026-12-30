@@ -3,7 +3,7 @@ import { isClosedSession } from "@codecast/shared/contracts";
 import { UNCONFIRMED_DELIVERY_REASON, isMidWorkReviveNotice, isMoveInterruptNotice, isRecoveryContinueClientId, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
-import { PROPOSAL_TTL_MS, steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
+import { personSendContent, steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
 import { unreachableTerminalOf } from "@codecast/shared/contracts/deliveryHold";
@@ -31,7 +31,7 @@ import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
 import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
-import { answeredThreadStateFields, formatUserMessage, isPollResponsePayload, neutralizeFrameTags, opensFrame, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent, type KeptTag } from "@codecast/shared/contracts";
+import { answeredThreadStateFields, formatUserMessage, opensFrame, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import {
@@ -54,8 +54,8 @@ import { liveRolesByHandle } from "./lib/orgAccess";
 import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendRef, sendRowsInto, sendStatusRow, stampClaim, type ClaimUse, type SendCancelOutcome, type SendStatusRow } from "./lib/sendRows";
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
-import { formatJointMessage, jointPartsOf, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
-import { composerSendContent, isSettledAnswer, jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
+import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
+import { jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
@@ -80,51 +80,6 @@ export async function canSendProductMessage(
   if (access === "owner" || access === "team") return true;
   return access === "shared"
     && await hasGrantedSendAccess(ctx, conversation._id, userId);
-}
-
-/**
- * Words a person wrote outside the session (a code comment, a review, a doc),
- * as the session reads them. Bare text in a turn is the owner's own, so
- * anyone else's arrives under their name (formatUserMessage), and neither
- * can carry a frame. `keep` leaves live the fences codecast built into them.
- */
-export async function personWords(ctx: { db: any }, conversation: any, userId: Id<"users">, words: string, keep: readonly KeptTag[] = []): Promise<string> {
-  if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return neutralizeFrameTags(words, keep);
-  return formatUserMessage(publicPersonName(await ctx.db.get(userId)) ?? "a teammate", words, keep);
-}
-
-/**
- * What a composer send stores (composerSendContent), under the sender's name
- * when they are not an owner, whichever door it came through. Left as they
- * are: a joint turn, whose parts are each named and vouched, and a decision's
- * answer the server holds. An answer to a menu keeps its shape, since the
- * daemon presses it: its prose says whose it is, and it waits for no
- * permission, which is the owner's alone to give (teamSuggestions.ts).
- */
-export async function personSendContent(ctx: { db: any }, conversation: any, userId: Id<"users">, content: string): Promise<string> {
-  const said = await composerSendContent(ctx, conversation._id, userId, content);
-  if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return said;
-  const name = publicPersonName(await ctx.db.get(userId)) ?? "a teammate";
-  if (isPollResponsePayload(said)) {
-    const asked = await ctx.db.query("pending_permissions")
-      .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", "pending")).order("desc").first();
-    // A prompt nobody closed stops counting when its card does (permissions.ts).
-    if (asked && Date.now() - asked.created_at < PROPOSAL_TTL_MS) throw new Error("Only the session's owner can answer its permission prompt");
-    return namedAnswer(said, name);
-  }
-  if (parseJointMessage(said) || (await isSettledAnswer(ctx, conversation._id, content))) return said;
-  return formatUserMessage(name, said);
-}
-
-/** A menu answer with whose words its prose is, in each place the daemon types prose from (pollMessage.ts). */
-function namedAnswer(payload: string, name: string): string {
-  const poll = JSON.parse(payload);
-  const signed = (text: unknown) => (typeof text === "string" && text.trim() ? `${neutralizeFrameTags(text)}\n\n(${name}'s answer)` : text);
-  return JSON.stringify({
-    ...poll,
-    ...("text" in poll ? { text: signed(poll.text) } : {}),
-    ...(Array.isArray(poll.steps) ? { steps: poll.steps.map((s: any) => (s && typeof s === "object" && "text" in s ? { ...s, text: signed(s.text) } : s)) } : {}),
-  });
 }
 
 function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | undefined): boolean {
