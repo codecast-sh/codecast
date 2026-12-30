@@ -20,7 +20,7 @@ const ALLOWED: Record<string, Record<string, string>> = {
   "apns.ts": { "${apnsHost(": "Apple's two push hosts" },
   "artifactEditorPage.ts": { "${JSON.stringify(o.apiBase)}": PAGE },
   "artifactPages.ts": { "${JSON.stringify(o.apiBase)}": PAGE, "CC.apiBase+path": PAGE, "CC.metaUrl": PAGE },
-  "artifactsHttp.ts": { "await sign(": BUCKET },
+  "artifactsHttp.ts": { "await r2Presign(": BUCKET },
   "assistant/incidents.ts": { "target.url": "the operator's Sentry DSN, from the environment" },
   "callFace.ts": { "${cfg.lkUrl": ENV },
   "callRecordings.ts": { "await r2Presign(": BUCKET },
