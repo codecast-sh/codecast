@@ -203,10 +203,11 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     return (outcome = { landed, from: below || `${landed}^` });
   };
 
-  const whileWaiting = async (): Promise<{ note: string } | { leave: string } | void> => {
+  const whileWaiting = async (): Promise<{ note: string } | { leave: string; keep?: boolean } | void> => {
     waited = true;
     const found = check();
-    if (found) return { leave: "landed" in found ? `${short(o.head)} landed as ${short(found.landed)}` : `CI went red on ${short(o.head)} in a batch ahead of it` };
+    // Red: its session fixes it and the run comes back, to the place it stood in.
+    if (found) return "landed" in found ? { leave: `${short(o.head)} landed as ${short(found.landed)}` } : { leave: `CI went red on ${short(o.head)} in a batch ahead of it`, keep: true };
     if (noted) return;
     noted = true;
     const push = git(...GIT_PUSH, "-q", "--no-verify", "--force", "origin", `${o.head}:refs/heads/${branch}`);

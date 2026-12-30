@@ -136,9 +136,10 @@ export class LeaseLineWait extends Error {
   }
 }
 
-/** The taker left the line because its `whileWaiting` said so (`why`): its place is given up. */
+/** The taker left the line because its `whileWaiting` said so (`why`): its place is given up, or parked (`kept`) when
+ *  it asked to `keep` it and the server did. */
 export class LeftLine extends Error {
-  constructor(readonly why: string) {
+  constructor(readonly why: string, readonly kept: KeptPlace | null = null) {
     super(`left the line: ${why}`);
   }
 }
@@ -158,7 +159,7 @@ export function readKeptPlace(file: string): string | undefined {
 
 /** Keep a place for the taker's next run (the Merge station's next visit, `cast repo lease --token-file`): a wait's
  *  that ran out, or a parked turn's. */
-export const keepPlaceIn = (file: string, kept: { token: string }) => fs.writeFileSync(file, kept.token);
+export const keepPlaceIn = (file: string, kept: { token: string } | null) => { if (kept) fs.writeFileSync(file, kept.token); };
 
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` : ""}behind ${r?.holder || "another holder"}`;
@@ -180,10 +181,10 @@ const placeOf = (r: any) => `${r?.position ? `${ordinal(r.position)} in line ` :
  *  the step and says whether it is gone; only then is the lease released to the line, and `onLost` follows. The line
  *  must never wait on a step that has stopped, nor deploy beside one that is still running.
  *  `whileWaiting`: asked after each answer that leaves the taker in line. `{ note }` replaces the note the next asks
- *  leave on the place (the server keeps the newest); `{ leave }` gives the place up and throws LeftLine with its words.
+ *  leave on the place (the server keeps the newest); `{ leave }` gives the place up (with `keep`, parks it) and throws LeftLine with its words.
  *  `renewLimitMs`: how long one renewal may take.
  *  `now` and `sleep` stand in for the clock and the waits between asks. */
-export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string } | void>; runId?: string; teamId?: string; token?: string; onDisk?: (token: string) => boolean; stillKept?: () => boolean; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; renewLimitMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
+export async function holdRepoLease(post: LeasePost, o: { repository: string; holder: string; note?: string; whileWaiting?: () => Promise<{ note: string } | { leave: string; keep?: boolean } | void>; runId?: string; teamId?: string; token?: string; onDisk?: (token: string) => boolean; stillKept?: () => boolean; keepPlace?: boolean; log: (line: string) => void; onLost?: (why: string) => void; onStalled?: (why: string) => Promise<boolean> | void; progress?: Pick<StepProgress, "sample" | "idle">; stallMs?: number; signal?: AbortSignal; waitMs?: number; pollMs?: number; renewMs?: number; renewLimitMs?: number; staleMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<RepoLease> {
   const now = o.now ?? Date.now;
   const pollMs = o.pollMs ?? POLL_MS;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
@@ -197,6 +198,19 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     const t = setTimeout(res, ms);
     o.signal?.addEventListener("abort", () => { clearTimeout(t); res(); }, { once: true });
   });
+  // A park the server did not answer is asked again, backing off, PARK_ASKS times in all. One it refused or answered no
+  // (a server with no park refuses the op; a holder that lost the lease has no turn to park) keeps no place.
+  const parkTurn = async (): Promise<KeptPlace | null> => {
+    for (let failed = 1; ; failed++) {
+      try {
+        const r = await ask("park");
+        return r?.parked ? { token, until: Number(r.until) } : null;
+      } catch (err) {
+        if (leaseAnswered(err, o.repository) || failed >= PARK_ASKS) return null;
+        await sleep(askAgainIn(pollMs, failed));
+      }
+    }
+  };
   let told = "";
   let failed = 0;
   // Whether the server has (or, for a token kept from an earlier run, had) this taker in line.
@@ -237,8 +251,9 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     }
     const said = await o.whileWaiting?.();
     if (said && "leave" in said) {
-      await ask("release").catch(() => {});
-      throw new LeftLine(said.leave);
+      const kept = said.keep ? await parkTurn() : null;
+      if (!kept) await ask("release").catch(() => {});
+      throw new LeftLine(said.leave, kept);
     }
     if (said) note = said.note;
     // Every ask is an HTTP action, and prod Convex is capped on them (ct-114283): only the two places nearest the lease
@@ -354,19 +369,6 @@ export async function holdRepoLease(post: LeasePost, o: { repository: string; ho
     const r = await ask("take", undefined, fresh).catch(() => null);
     if (r?.held) await ask("release", undefined, fresh).catch(() => {});
     else if (r) fs.writeFileSync(requeueTo, fresh);
-  };
-  // A park the server did not answer is asked again, backing off, PARK_ASKS times in all. One it refused or answered no
-  // (a server with no park refuses the op; a holder that lost the lease has no turn to park) keeps no place.
-  const parkTurn = async (): Promise<KeptPlace | null> => {
-    for (let failed = 1; ; failed++) {
-      try {
-        const r = await ask("park");
-        return r?.parked ? { token, until: Number(r.until) } : null;
-      } catch (err) {
-        if (leaseAnswered(err, o.repository) || failed >= PARK_ASKS) return null;
-        await sleep(askAgainIn(pollMs, failed));
-      }
-    }
   };
   // One ending however many ask for it (the station's own end and a signal that stops it): a park, or a release, which
   // also follows a park that kept no place, so the line never waits out a lease nobody holds. A release asked to
