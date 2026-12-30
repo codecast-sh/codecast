@@ -22,6 +22,10 @@ describe("weeklyLimitUntil — a weekly park names the week that is already spen
   test("reads the dated reset, with or without 'at'", () => {
     expect(weeklyLimitUntil("You've hit your weekly limit · resets Nov 19, 7pm (UTC)", ts)).toBe(Date.UTC(2026, 10, 19, 19));
     expect(weeklyLimitUntil("You've hit your weekly limit · resets Nov 16 at 1pm (America/New_York)", ts)).toBe(Date.UTC(2026, 10, 16, 18));
+    // A reset in another year prints it, in either form.
+    expect(weeklyLimitUntil("You've hit your weekly limit · resets Jan 6, 2027 at 5am (America/New_York)", ts)).toBe(Date.UTC(2027, 0, 6, 10));
+    expect(weeklyLimitUntil("You've hit your weekly limit · resets Jan 4, 2027, 5pm (UTC)", ts)).toBe(Date.UTC(2027, 0, 4, 17));
+    expect(spendCapUntil("You've hit your org's monthly spend limit · your weekly limit resets Jan 4, 2027, 5pm (UTC)", ts)).toBe(Date.UTC(2027, 0, 4, 17));
     expect(weeklyLimitUntil("You’ve hit your weekly limit · resets Nov 19, 5am (UTC)", ts)).toBe(Date.UTC(2026, 10, 19, 5));
   });
   test("rolls into next year", () => {
