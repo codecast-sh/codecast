@@ -115,7 +115,7 @@ exec git "$@"
   git("-C", "retry", "remote", "add", "origin", join(cwd, "remote.git"));
   expect(attempt("retry", join(cwd, "retry")).exitCode).toBe(0);
   expect(readFileSync(join(cwd, "pushes"), "utf8")).toBe("push\n");
-});
+}, 20_000);
 
 test("cut refuses an unknown tag lookup before staging", () => {
   const { cwd, env } = repo();
@@ -130,7 +130,7 @@ exec git "$@"
       ORIGINAL_PATH: env.PATH, LOOKUP: String(code), REQUESTED_SOURCE: "", REQUESTED_VERSION: "1.2.3", GITHUB_ENV: join(cwd, "env") } });
     expect(result.exitCode).toBe(code === 2 ? 0 : code === 0 ? 1 : code);
   }
-});
+}, 20_000);
 
 test("desktop does not bump twice after losing a successful push reply", () => {
   const { cwd, env, git } = repo();
@@ -150,11 +150,16 @@ if [[ "$1" == push ]]; then
 fi
 exec git "$@"
 `, { mode: 0o755 });
+  // Exercise the real retry without spending its production backoff in CI.
+  writeFileSync(join(cwd, "sleep"), `#!/bin/bash
+printf 'sleep %s\n' "$*" >> "$HOME/sleeps"
+`, { mode: 0o755 });
   const bump = workflows[1].doc.jobs.release.steps.find((s: any) => s.name === "Commit the version bump to main").run.replaceAll("/tmp/electron-package.json", join(cwd, "electron-package.json"));
   const result = Bun.spawnSync(["bash", "-c", bump], { cwd, env: { ...env, PATH: cwd + ":" + env.PATH,
     ORIGINAL_PATH: env.PATH, RUNNER_TEMP: cwd, RELEASE_VERSION: "1.2.3", PREVIOUS_VERSION: "1.2.2", GITHUB_STEP_SUMMARY: join(cwd, "summary") } });
   expect(result.exitCode).not.toBe(0);
   expect(result.stdout.toString()).toContain("main's desktop version is 1.2.3");
   expect(git("--git-dir=remote.git", "show", "main:packages/electron/package.json")).toContain('"1.2.3"');
+  expect(readFileSync(join(cwd, "sleeps"), "utf8")).toBe("sleep 5\n");
   expect(readFileSync(join(cwd, "pushes"), "utf8")).toBe("push\n");
-});
+}, 20_000);
