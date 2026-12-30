@@ -549,6 +549,37 @@ describe("a published release of codecast's own CLI forces its team", () => {
     expect(await floorOf(t, team)).toBe("1.1.307");
   });
 
+  test("a release GitHub's fallback cut, its Mac offline, is forced as latest.json names it, and so is one with the daemon unchanged", async () => {
+    const { t, ana, team, other, tokens } = await setup();
+    await installed(t, team);
+    const now = Date.now();
+    const sha = "ab".repeat(20);
+    await t.run(async (ctx: any) => {
+      await ctx.db.patch(other, { min_cli_version: "1.1.300" });
+      await ctx.db.insert("devices", { user_id: ana, device_id: "aaaa1111c0ffee01", label: "Mac", platform: "darwin", last_seen: now - DAY });
+      await ctx.db.insert("commits", {
+        sha, message: "change", author_name: "Ana", author_email: "a@x", timestamp: now, files_changed: 1, insertions: 1, deletions: 0, repository: "codecast-sh/codecast", team_id: team,
+        branch: "main", main_at: now, files: [{ filename: "cli/a.ts", status: "modified", additions: 1, deletions: 0, changes: 1 }],
+      });
+    });
+    const cli = { name: "cli", command: "scripts/cut.sh $sha", runs: "here", live: { kind: "json", url: LATEST, sha_field: "sourceCommit", version_field: "version" }, policy: "press", paths: ["cli/**"], machine: "aaaa1111", fallback_workflow: "cut-cli-release.yml" };
+    await t.mutation(api.deployTargets.publish, { api_token: tokens.ana, team_id: team, repository: "codecast-sh/codecast", targets: [cli as any], device_id: "aaaa1111c0ffee01", root: "/src/codecast" });
+    await t.mutation(api.deployTargets.request, { api_token: tokens.ana, team_id: team, target: "cli", sha } as any);
+    expect(await t.mutation(internal.deploySenders.sweepUnclaimedSends, {})).toEqual({ moved: ["dp-1 to GitHub"] });
+    await t.mutation(internal.deployDispatch.next, { workspace: `team:${team}`, target: "cli" });
+    const row = (table: "deploys" | "deploy_targets") => t.run(async (ctx: any) => (await ctx.db.query(table).collect())[0]);
+    await t.mutation(internal.deployDispatch.settle, { deploy: (await row("deploys"))._id, outcome: "sent" });
+    expect(await floorOf(t, team)).toBeNull();
+    const target_id = (await row("deploy_targets"))._id;
+    expect(await t.mutation(internal.deployTargets.recordLiveRead, { target_id, sha, version: "1.1.305" })).toBe("dp-1");
+    expect(await row("deploys")).toMatchObject({ status: "live", version: "1.1.305" });
+    expect(await floorOf(t, team)).toBe("1.1.305");
+    // Another release of the same commit: the daemon is not compared.
+    await t.mutation(internal.deployTargets.recordLiveRead, { target_id, sha, version: "1.1.306" });
+    expect(await floorOf(t, team)).toBe("1.1.306");
+    expect(await floorOf(t, other)).toBe("1.1.300");
+  });
+
   test("a target a member could publish forces nothing: another address, repository or name, a version that is no release, or a team without the installation", async () => {
     const { t, team, other } = await setup();
     await installed(t, team);

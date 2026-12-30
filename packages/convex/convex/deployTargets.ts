@@ -39,7 +39,6 @@ import {
   commitTouchesTarget,
   isLiveVersionBump,
   MAX_DEPLOY_DEADLINE_MS,
-  readJsonLive,
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
@@ -51,8 +50,7 @@ export { requestTargetDeployCore };
 import { noteAutoHeld } from "./deployBehind";
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
-import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
-import { guardedFetch, RefusedHostError } from "./lib/guardedFetch";
+import { liveReaderUrlRefusal, readLiveUrl } from "./lib/liveReaderUrl";
 import { getInstallationToken } from "./lib/githubAppToken";
 
 
@@ -538,19 +536,7 @@ export const pollLiveReaders = internalAction({
     let recorded = 0;
     for (const t of targets) {
       try {
-        const refusal = liveReaderUrlRefusal(t.live.url);
-        if (refusal) throw new Error(refusal);
-        // Every redirect hop, and every address a name resolves to, is checked before it is requested.
-        let res: Response;
-        try {
-          res = await guardedFetch(t.live.url, { headers: { Accept: "application/json", "Cache-Control": "no-cache" }, signal: AbortSignal.timeout(10_000) }, { maxRedirects: 5 });
-        } catch (err) {
-          // A refusal names only the host; any other failure says nothing about what answered inside the network.
-          throw err instanceof RefusedHostError ? err : new Error(`${t.live.url} could not be read`);
-        }
-        if (res.status >= 300 && res.status < 400) throw new Error(`${t.live.url} redirected more than 5 times`);
-        if (!res.ok) throw new Error(`${t.live.url} answered ${res.status}`);
-        const { sha, version } = readJsonLive(t.live, await res.json());
+        const { sha, version } = await readLiveUrl(t.live);
         const r = await ctx.runMutation(internal.deployTargets.recordLiveRead, { target_id: t._id, ...(sha ? { sha } : {}), ...(version ? { version } : {}) });
         if (r) recorded++;
       } catch (err) {
