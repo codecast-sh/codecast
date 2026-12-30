@@ -60,6 +60,7 @@ import { useShortcutAction } from "../../shortcuts";
 import { channelDisplayName, threadViewMarker } from "../../lib/chatViews";
 import type { ChatMessageView } from "../../components/chat/chatTypes";
 import { useSwitchWorkspace } from "../../hooks/useSwitchWorkspace";
+import { useEnterChannelWorkspace } from "../../hooks/useEnterChannelWorkspace";
 import { useInboxStore, selectChannelReadMarker, selectNavHidden, type ChatNotifyLevel, type ChatRailScope } from "../../store/inboxStore";
 import { windowOrgTree } from "../../store/orgSlice";
 import { useAuthGate } from "@platform/auth/web";
@@ -171,9 +172,13 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
   // Switching workspace writes BOTH the local mirror and the canonical
   // users.active_team_id (hooks/useSwitchWorkspace) — one path for every caller.
   const switchWorkspace = useSwitchWorkspace();
+  // Arriving at a room of another team switches to that team.
+  const targetId = search.get("m") || undefined;
+  useEnterChannelWorkspace(urlChannelId, urlChannelId && !community ? `${urlChannelId}?m=${targetId ?? ""}` : undefined);
   // The URL names a channel the workspace filter excludes, and the cache KNOWS
-  // it (carries a different team): rendering it would show the wrong team's
-  // roster in the composer and popup. Surface a switch instead.
+  // it (carries a different team): the reader switched away with the room open,
+  // or is not in its team. Rendering it would show the wrong team's roster in
+  // the composer and popup. Surface a switch instead.
   // Selects the ROW, not a built object: a selector that returns a fresh
   // object fails Object.is on every store notification and re-renders the
   // whole page on writes that have nothing to do with chat.
@@ -204,7 +209,6 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
   const activeChannel = rail.find((c) => c.id === activeChannelId);
 
   // ── Permalink target ──────────────────────────────────────────────────────
-  const targetId = search.get("m") || undefined;
   useEnsureChatMessage(targetId);
   const targetRow = useChatMessageRow(targetId);
   // A target in this room's timeline (not a thread reply, which the thread
