@@ -854,7 +854,7 @@ async function waitOnStation(
   // The transcript length at which the hand's park flag was last re-stamped (/cli/accounts/restamp-park).
   let restampedAt = -1;
   const limited = new LimitWatch(subject?.limitMs);
-  const relay = subject ? null : new HandRelay({ conversationId, from: options.runSession, id: `run:${options.runId}:${node.id}:limit`, limitMs: options.handLimitMs, call: (route, body) => cliCall(options, route, body) });
+  const relay = subject || node.keeps_agent ? null : new HandRelay({ conversationId, from: options.runSession, id: `run:${options.runId}:${node.id}:limit`, limitMs: options.handLimitMs, call: (route, body) => cliCall(options, route, body) });
   // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
   // it was last read at, and whether the run's row says so now.
   // A dormant pin while its task waits holds the same way, its note what the task waits on (`onTaskWait`).
