@@ -13,11 +13,13 @@ test("overlapping publishers create once and the loser rechecks before reuse", a
   let release!: () => void;
   const both = new Promise<void>((resolve) => { release = resolve; });
   const conditions: (string | null)[] = [];
+  const asked: unknown[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(req) {
       const url = new URL("/media/song.mp3", req.url).href;
       if (req.method === "POST") {
+        asked.push((await req.json()).create_only);
         if (++signs === 2) release();
         await both;
         return Response.json(writes ? { url, exists: true } : { url, exists: false, upload_url: url });
@@ -34,6 +36,7 @@ test("overlapping publishers create once and the loser rechecks before reuse", a
     const upload = () => uploadMediaFile(deps, file, "song.mp3");
     const results = await Promise.all([upload(), upload()]);
     expect(conditions).toEqual(["*", "*"]);
+    expect(asked).toEqual([true, true, true]);
     expect(writes).toBe(1);
     expect(signs).toBe(3);
     expect(results.map(r => r.existed).sort()).toEqual([false, true]);

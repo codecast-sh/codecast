@@ -37,10 +37,10 @@ describe("a stored video or sound", () => {
     for (const k of Object.keys(env)) before[k] === undefined ? delete process.env[k] : (process.env[k] = before[k]);
   });
 
-  const ask = async (stored: number | null, size: number, status = 404) => {
+  const ask = async (stored: number | null, size: number, status = 404, asks: object = { create_only: true }) => {
     const { t } = await team();
     globalThis.fetch = (async () => new Response(null, stored === null ? { status } : { status: 200, headers: { "content-length": String(stored) } })) as any;
-    const res = await t.fetch("/cli/media/sign", { method: "POST", body: JSON.stringify({ api_token: TOKEN, sha256: "a".repeat(64), size, ext: "mp4" }) });
+    const res = await t.fetch("/cli/media/sign", { method: "POST", body: JSON.stringify({ api_token: TOKEN, sha256: "a".repeat(64), size, ext: "mp4", ...asks }) });
     return { status: res.status, body: await res.json() };
   };
 
@@ -57,6 +57,19 @@ describe("a stored video or sound", () => {
       const { body } = await ask(null, size);
       expect(new URL(body.upload_url).searchParams.get("X-Amz-SignedHeaders")).toBe("host;if-none-match");
     }
+  });
+
+  test("a CLI that does not send the create-only header gets an address of its own each time", async () => {
+    const [one, two] = [(await ask(null, 500, 404, {})).body, (await ask(null, 500, 404, {})).body];
+    for (const body of [one, two]) {
+      expect(new URL(body.upload_url).searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+      expect(body.url).toMatch(/\/media\/[a-f0-9]{64}\.mp4$/);
+      expect(body.url).not.toContain("a".repeat(64));
+      expect(new URL(body.upload_url).pathname.endsWith(new URL(body.url).pathname.split("/").pop()!)).toBe(true);
+    }
+    expect(one.url).not.toBe(two.url);
+    expect((await ask(500, 500, 404, {})).body).toMatchObject({ exists: true });
+    expect((await ask(500, 499, 404, {})).body.upload_url).toBeUndefined();
   });
 
   test("is never handed out for writing again, whatever size is claimed", async () => {

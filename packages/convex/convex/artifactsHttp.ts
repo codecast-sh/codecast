@@ -239,7 +239,7 @@ export function mediaDownloadName(asked: string | null, assetPath: string): stri
 
 export const mediaSign = httpAction(async (ctx, request) => {
   try {
-    const { api_token, sha256, size, ext } = await request.json();
+    const { api_token, sha256, size, ext, create_only } = await request.json();
     const who = api_token ? await ctx.runQuery(internal.artifacts.verify, { api_token }) : null;
     if (!who) return json({ error: "Unauthorized" }, 401);
     if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) return json({ error: "Bad sha256" }, 400);
@@ -256,9 +256,15 @@ export const mediaSign = httpAction(async (ctx, request) => {
     if (head.ok) return json({ error: "A different file is already stored under this file's address" }, 409);
     // A store in trouble may be hiding a file that is there.
     if (head.status !== 404) return json({ error: "Media hosting did not answer, try again" }, 503);
-    // Several publishers can observe the same 404. Bind create-only to the signature.
+    const content_type = contentTypeFor(`x.${ext}`);
+    // Several publishers can observe the same 404, so a write to the hash's address is signed create-only. A CLI from
+    // before `create_only` does not send that header: its file gets an address nobody else can name, so it overwrites nothing.
+    if (create_only !== true) {
+      const own = `media/${Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("")}.${ext}`;
+      return json({ url: `${cfg.publicBase}/${own}`, exists: false, upload_url: await r2Presign(cfg, "PUT", own, MEDIA_UPLOAD_SECONDS), content_type });
+    }
     const upload_url = await r2Presign(cfg, "PUT", key, MEDIA_UPLOAD_SECONDS, undefined, undefined, { "if-none-match": "*" });
-    return json({ url, exists: false, upload_url, content_type: contentTypeFor(`x.${ext}`) });
+    return json({ url, exists: false, upload_url, content_type });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Internal error" }, 500);
   }
