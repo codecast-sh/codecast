@@ -17,7 +17,9 @@
 // and a step is weeks of the graph's ordinary growth, so a branch that
 // adds a leaf or a few KB touches no line here and two such branches never
 // conflict on one. Crossing a ceiling is the moment to look at what grew, and
-// a ceiling a whole step above the graph must come down, so a cut stays taken.
+// a ceiling two whole steps above the graph must come down, so a cut stays
+// taken. Two, not one: main at a ceiling makes several branches cut at once,
+// each fits alone, and their sum must not turn the landing that joins them red.
 
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
@@ -51,8 +53,8 @@ function expectUnderCeiling(measured: number, what: string, { ceiling, step }: C
   ).toBeLessThanOrEqual(ceiling);
   expect(
     measured,
-    `${what} is ${measured}, a whole step under its ceiling of ${ceiling}: lower it to ${fits} so the ground stays taken.`,
-  ).toBeGreaterThan(ceiling - step);
+    `${what} is ${measured}, two whole steps under its ceiling of ${ceiling}: lower it to ${fits} so the ground stays taken.`,
+  ).toBeGreaterThan(ceiling - 2 * step);
 }
 
 /** The group modules, as absolute paths. `./browser/cli.js` is `browser/cli.ts` on disk. */
