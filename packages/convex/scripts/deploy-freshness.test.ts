@@ -46,7 +46,7 @@ afterAll(() => prodServer?.kill());
  *  with `"lost"` takes back during the push, stopping the script as the real one does (`"killed"`: with a SIGKILL, which
  *  no trap sees; `"orphaned"`: by a SIGKILL of the lease's own process) and then waiting long enough for a push left behind to finish. That push is a child of npx's child, and
  *  every process lookup fails; `leased` is how it was asked for. The first `kills` pushes die of `signal`, and with `fails` every one ends on an error, and `meanwhile` runs in another checkout in the wait before a killed one is sent again (`$WORK` is this one); `pushes` counts them all. `said` is the call it made to the Convex CLI. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string>; kills?: number; signal?: "TERM" | "KILL"; fails?: boolean; meanwhile?: string } = {}) {
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string>; kills?: number; signal?: "TERM" | "KILL"; fails?: boolean; patchFails?: boolean; meanwhile?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -64,7 +64,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   git(dir, "clone", "-q", join(dir, origin), work);
   git(work, "checkout", "-q", "-B", "main");
   if (typeof o.upstream === "string") git(work, "remote", "set-url", "origin", join(dir, "codecast-sh") + o.upstream);
-  for (const f of ["packages/convex/deploy.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh"]) {
+  for (const f of ["packages/convex/deploy.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh", "patches/convex-auth-tool-sessions.mjs", "patches/convexAuthFiles.mjs"]) {
     mkdirSync(join(work, f, ".."), { recursive: true });
     cpSync(join(REPO, f), join(work, f));
   }
@@ -92,7 +92,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   // A link to a folder among the untracked files, as a worktree's node_modules is, has no content to hash.
   if (o.kills) { mkdirSync(join(work, "packages/shared"), { recursive: true }); symlinkSync(bin, join(work, "packages/shared/node_modules")); }
   if (o.dirty) { mkdirSync(join(work, "packages/convex/convex"), { recursive: true }); writeFileSync(join(work, "packages/convex/convex/x.ts"), "export {}\n"); }
-  shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
+  shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.patchFails ? "patches/*) exit 1 ;; " : ""}${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
   const pushing = join(dir, "pushing");
   const deep = o.lease === "lost" || o.lease === "killed" || o.lease === "orphaned";
   shim("npx", deep ? "push-1; :" : `echo x >> '${pushed}.count'; [ "$(wc -l < '${pushed}.count')" -le ${o.kills ?? 0} ] && kill -${o.signal ?? "TERM"} $$; ${o.fails ? "exit 1; " : ""}echo "$@" > '${pushed}'; echo "$NODE_OPTIONS|$CONVEX_DEPLOY_ALL_FILES" > '${pushed}.filter'`);
@@ -118,6 +118,10 @@ describe("deploy.sh under a Land whose CI passed the tree (ct-116801)", () => {
     expect(deploy("exit 1", { passed: "other" })).toMatchObject({ code: 1, pushed: false, checked: true });
     expect(deploy("exit 1", { passed: "head", dirty: true })).toMatchObject({ code: 1, pushed: false, checked: true });
   });
+});
+
+test("deploy.sh pushes nothing when the auth library cannot be patched: ended tool sessions would stay open (ct-119227)", () => {
+  expect(deploy("true", { patchFails: true })).toMatchObject({ code: 1, pushed: false, checked: true });
 });
 
 describe("deploy.sh and files that register no function", () => {

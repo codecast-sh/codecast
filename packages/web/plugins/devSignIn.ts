@@ -37,8 +37,9 @@ import { DEV_SESSION_HEADER, DEV_SESSION_PATH, devSessionFile, type DevSessionRe
 type Minted = { token: string; refreshToken: string; user: { _id: string; email?: string }; session_id?: string; ends_at?: number };
 /** What marks a session as this server's (convex lib/toolSessions.ts). */
 export type ServerMark = { kind: "dev_server"; machine: string; port: number };
-export type HeldSession = { id: string; endsAt: number; root: string; mark: ServerMark };
 type Identity = { userId: string; convexUrl: string };
+/** `for`: the account and deployment it signs in to. */
+export type HeldSession = { id: string; endsAt: number; root: string; mark: ServerMark; for: Identity };
 
 const PROD_CONVEX_URL = "https://convex.codecast.sh";
 const LOOPBACK_PEERS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
@@ -208,7 +209,7 @@ export type DevSignInDeps = {
 /** The endpoint, apart from Vite so a test can drive it. */
 export function devSessionHandler(webUrl: () => string, servedHosts: () => readonly string[], deps: DevSignInDeps) {
   // Tabs that boot together share one mint rather than each starting a run.sh.
-  let inflight: Promise<Minted> | null = null;
+  let inflight: { for: Identity; minting: Promise<Minted> } | null = null;
   let refused: Error | null = null;
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const send = (status: number, body: object) => {
@@ -219,25 +220,29 @@ export function devSessionHandler(webUrl: () => string, servedHosts: () => reado
     };
     const why = refusal({ method: req.method, headers: req.headers, peer: req.socket.remoteAddress }, servedHosts(), deps.secret());
     if (why) return send(403, { error: why });
-    // A page asking whether the session it kept is still good.
-    const kept = req.headers["x-dev-session"];
-    if (kept !== undefined && deps.held.some((s) => s.id === kept && s.endsAt - Date.now() > MIN_LEFT_MS)) return send(200, { keep: true });
     const me = deps.identity();
     if (!me) return send(503, { error: "cast is not signed in on this machine (cast auth)" });
     const url = webUrl();
     if (me.convexUrl !== url) return send(503, { error: `this dev server talks to ${url}, but cast is signed in to ${me.convexUrl}` });
+    // A page asking whether the session it kept is still good. One made for an account `cast` has left since is not.
+    const kept = req.headers["x-dev-session"];
+    const isMine = (s: { for: Identity }) => s.for.userId === me.userId && s.for.convexUrl === me.convexUrl;
+    if (kept !== undefined && deps.held.some((s) => s.id === kept && isMine(s) && s.endsAt - Date.now() > MIN_LEFT_MS)) return send(200, { keep: true });
     const root = deps.checkout(url);
     if (!root) return send(503, { error: `no admin key for ${url} on this machine (packages/convex/.env.local)` });
     try {
       if (refused) throw refused;
       const mark: ServerMark = { kind: "dev_server", machine: os.hostname(), port: deps.port() };
-      inflight ??= deps.mint(root, me.userId, mark)
-        .then((minted) => {
-          if (minted.session_id && minted.ends_at) deps.held.push({ id: minted.session_id, endsAt: minted.ends_at, root, mark });
-          return minted;
-        })
-        .finally(() => (inflight = null));
-      const minted = await inflight;
+      if (!inflight || !isMine(inflight)) {
+        const minting = deps.mint(root, me.userId, mark)
+          .then((minted) => {
+            if (minted.session_id && minted.ends_at) deps.held.push({ id: minted.session_id, endsAt: minted.ends_at, root, mark, for: me });
+            return minted;
+          })
+          .finally(() => { if (inflight?.minting === minting) inflight = null; });
+        inflight = { for: me, minting };
+      }
+      const minted = await inflight.minting;
       send(200, { token: minted.token, refreshToken: minted.refreshToken, user: minted.user._id, session: minted.session_id });
     } catch (e) {
       if ((e as Error).cause === REFUSED) refused = e as Error;
