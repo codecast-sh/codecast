@@ -54,13 +54,15 @@ const HAND_LIMIT_MAX_MS = 60 * 60_000;
 
 const OTHER_AGENT: Record<string, "claude_code" | "codex"> = { codex: "claude_code", claude: "codex", claude_code: "codex" };
 
-type Relay = { conversationId: string; from?: string; id: string; limitMs?: number; call: (route: string, body: Record<string, unknown>) => Promise<unknown> };
+type Relay = { conversationId: string; from?: string; id: string; limitMs?: number; /** Whether the agent it is on and the other one have room here (handAgent.ts roomsOf). */ rooms?: (agent: string) => Promise<{ own: boolean | null; other: boolean | null }>; call: (route: string, body: Record<string, unknown>) => Promise<unknown> };
 
 /**
  * A run's own hand that is out of usage goes on as the other agent: the same session, its history kept. On 2026-12-30
  * the one Codex account reviews ran on was spent until Jan 4, and eight changes sat in Review with nobody to notice.
  * When the other is out of usage too it goes back after a longer wait, and so on, so the first to have room does the
- * work. A switched session waits to be told to go on, so it is. A switch refused leaves it waiting for the limit, and is
+ * work. An agent known to be out of usage is never moved to, and one known to have room is moved to at once when the
+ * hand's own is known to have none: ct-122514's reviewer was moved back to a Codex login spent for a week, and its
+ * review had not begun after 55 minutes. A switched session waits to be told to go on, so it is. A switch refused leaves it waiting for the limit, and is
  * asked again after the same wait.
  *
  * A login that fails does not come back by itself, so that hand goes on as the other agent at once. An agent whose
@@ -87,7 +89,14 @@ export class HandRelay {
     // Past the wait, the agent it was moved to is the one signed out, whatever the row still names.
     if (parkedOn === "auth" && to) this.signedOut.add(OTHER_AGENT[to]).add(this.movedTo ?? OTHER_AGENT[to]);
     else if (parkedOn !== "limit") { this.since = 0; return false; }
-    else if (Date.now() - (this.since ||= Date.now()) < this.wait) return false;
+    else {
+      const first = !this.since;
+      const waited = Date.now() - (this.since ||= Date.now()) >= this.wait;
+      if (!first && !waited) return false;
+      const rooms = to && this.o.rooms ? await this.o.rooms(OTHER_AGENT[to]).catch(() => null) : null;
+      if (rooms?.other === false) { if (waited) this.since = 0; return false; }
+      if (!waited && !(rooms?.own === false && rooms.other)) return false;
+    }
     this.since = 0;
     if (!to || this.signedOut.has(to) || !(await call("/cli/sessions/switch", { session: conversationId, agent_type: to }))) return false;
     this.movedAt = Date.now();

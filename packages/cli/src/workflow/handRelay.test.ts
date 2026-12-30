@@ -107,4 +107,34 @@ describe("a run's hand out of usage goes on as whichever agent has room", () => 
     expect(w.switches).toHaveLength(1);
     expect(w.told).toHaveLength(1);
   });
+
+  /** A hand whose machine knows what its accounts have left. */
+  const knowing = async (rooms: Record<string, boolean | null>, minutes: number, first = "codex") => {
+    const w = { agent: first, switches: [] as Array<[number, string]> };
+    const relay = new HandRelay({
+      conversationId: "conv_hand", id: "run:r:review:limit",
+      rooms: async (agent) => ({ own: rooms[agent] ?? null, other: rooms[agent === "codex" ? "claude_code" : "codex"] ?? null }),
+      call: async (route, body) => { if (route === "/cli/sessions/switch") w.switches.push([minute, (w.agent = String(body.agent_type))]); return { ok: true }; },
+    });
+    let minute = 0;
+    for (; minute <= minutes; minute++) {
+      setSystemTime(new Date(T0 + minute * MIN));
+      await relay.goesOn(rooms[w.agent] === true ? null : "limit", w.agent);
+    }
+    return w.switches;
+  };
+
+  test("the other agent is known to be spent: it is not moved there, however long it waits, and is once that one has room", async () => {
+    const rooms: Record<string, boolean | null> = { codex: false, claude_code: false };
+    expect(await knowing(rooms, 300, "claude_code")).toEqual([]);
+    expect(await knowing({ codex: true, claude_code: null }, 30, "claude_code")).toEqual([[5, "codex"]]);
+  });
+
+  test("its own agent known to be spent and the other to have room: it moves at once", async () => {
+    expect(await knowing({ codex: false, claude_code: true }, 30)).toEqual([[0, "claude_code"]]);
+  });
+
+  test("nothing known: it moves after the five minutes, as before", async () => {
+    expect((await knowing({}, 6))[0]).toEqual([5, "claude_code"]);
+  });
 });
