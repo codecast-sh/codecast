@@ -178,3 +178,11 @@ test("normalizes DOM-created SVG namespace hrefs before links are mounted", asyn
   expect(svg.children[0].getAttributeNS("http://www.w3.org/1999/xlink", "href")).toBeNull();
   expect(svg.children[1].hasAttribute("href")).toBe(false);
 });
+
+test("page and diagram settings stay local to their calls", async () => {
+  const { sanitizeCanvasHtml, sanitizeDiagramSvg, sanitizePageHtml } = await import("../canvasSanitize");
+  const html = '<dk-msg note="x">a</dk-msg><svg><foreignObject><b>b</b></foreignObject></svg>';
+  expect(sanitizePageHtml(html)).toContain("dk-msg");
+  expect(sanitizeDiagramSvg(html)).toMatch(/foreignObject/i);
+  expect(sanitizeCanvasHtml(html)).not.toMatch(/dk-msg|foreignObject/i);
+});
