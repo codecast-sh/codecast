@@ -62,7 +62,18 @@ export type OwedFacts = {
   /** When a session was told of this stop, and whether one was already started to take the change over. */
   asked_at?: number;
   took_over?: boolean;
+  /** The session that has it cannot run for longer than it is given (outOfUsage). */
+  out_of_usage?: boolean;
 };
+
+/**
+ * Whether a session is stopped at a usage limit that ends later than a session may take, and still is after the time its
+ * account pool has to move it to another account. A weekly limit left ct-119501 with a session that could not run for a
+ * week (2026-12-30). A limit that names no reset is not known to be long.
+ */
+export function outOfUsage(s: { pending_api_error_kind?: string; pending_api_error_at?: number; limit_resets?: number[] }, now: number): boolean {
+  return s.pending_api_error_kind === "limit" && now - (s.pending_api_error_at ?? now) >= ASK_AFTER_MS && Math.max(0, ...(s.limit_resets ?? [])) - now > SESSION_WAIT_MS;
+}
 
 export type OwedMove =
   | { do: "restart" }
@@ -74,8 +85,8 @@ export type OwedMove =
 /**
  * One look at an owed change. A blocker on its task comes first: it is the one way to hold a change, and nothing starts
  * under it. Only a cancel that said "requeue" restarts by itself, once per cause, on the machine that holds its work, and
- * waits for that machine as long as it takes. Everything else goes to the change's session, once; when there is none, or
- * it did nothing in time, one new session takes over. When that one is gone or did nothing in time too, a person decides.
+ * waits for that machine as long as it takes. Everything else goes to the change's session, once; when there is none, it is
+ * out of usage, or it did nothing in time, one new session takes over. When that one is gone or did nothing in time too, a person decides.
  */
 export function nextOwedMove(f: OwedFacts): OwedMove {
   if (f.blockers.length) return { do: "wait", step: "blocked", why: `Waits for ${f.blockers.join(", ")}` };
@@ -88,8 +99,10 @@ export function nextOwedMove(f: OwedFacts): OwedMove {
     const why = requeue ? `It cannot restart where it ran: ${f.machine}` : "Its run stopped";
     if (!f.session) return takeOver(requeue ? why : "Its session is gone");
     if (f.now - f.since < ASK_AFTER_MS) return { do: "wait", step: "session", why: `${why}, and its session has it` };
+    if (f.out_of_usage) return takeOver("Its session is out of usage");
     return { do: "ask", why };
   }
+  if (f.out_of_usage) return takeOver("Its session is out of usage");
   if (f.now - f.asked_at >= SESSION_WAIT_MS) return takeOver("Its session did not ship it again");
   return { do: "wait", step: f.took_over ? "takeover" : "session", why: f.took_over ? "A new session has it" : "Its session was told to ship it again" };
 }

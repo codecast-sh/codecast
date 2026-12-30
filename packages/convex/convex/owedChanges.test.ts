@@ -477,6 +477,30 @@ describe("a stopped change stays owed", () => {
     expect([await w.told(), await w.handed()]).toEqual([[], []]);
   };
 
+  test("a session out of usage for days gives its change up; one at a short or just printed limit keeps it", async () => {
+    const HOUR = 60 * MINUTE;
+    const limited = async (resetsIn: number, printedAgo: number) => {
+      const w = await world();
+      const run = await w.newRun();
+      await w.fail(run, "Land waited its turns in line");
+      const at = Date.now();
+      // Its triggers go on firing into it, so it looks alive all the while.
+      await w.t.run((ctx: any) => ctx.db.patch(w.ids.conv, { updated_at: at, pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: at - printedAgo, limit_resets: [at + resetsIn] }));
+      return { w, run };
+    };
+    const week = await limited(7 * 24 * HOUR, 20 * MINUTE);
+    expect(await week.w.lookAfter(week.run, 20 * MINUTE)).toBe("taken_over");
+    const { owed } = await week.w.get(week.run);
+    expect(owed).toMatchObject({ took_over: true, step: "takeover" });
+    expect(owed.asked).not.toBe(week.w.ids.conv);
+    // The new session has its own time: the first one's limit no longer counts.
+    expect(await week.w.lookAfter(week.run, 10 * MINUTE)).toBe("takeover");
+    for (const [resetsIn, printedAgo] of [[HOUR, 20 * MINUTE], [7 * 24 * HOUR, MINUTE]]) {
+      const { w, run } = await limited(resetsIn, printedAgo);
+      expect(await w.lookAfter(run, 20 * MINUTE)).not.toBe("taken_over");
+    }
+  });
+
   test("a change a person stopped leaves nothing to a later send, nor to a resume of the stopped run", async () => {
     for (const how of ["send", "resume"]) {
       const w = await world();
