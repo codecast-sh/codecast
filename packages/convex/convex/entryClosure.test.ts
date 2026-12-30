@@ -22,7 +22,7 @@ import { staticClosure } from "./staticClosure.testkit";
 // shared contracts: the rule for priority cards (lib/priorityCardAccess) reads an answer's route.
 const BUDGETS: Record<string, number> = {
   "users.ts": 164, // 2026-12-29: main sat at 161. The two more are who may read a profile's activity (lib/activityAccess) and the list of rows that act as an account (lib/accountAccess, a leaf that imports nothing), shared by sign-in and account deletion
-  "conversations.ts": 205, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more. 2026-12-30: blame reads the rows of a sha within limits (lib/commitRows)
+  "conversations.ts": 206, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more. 2026-12-30: blame reads the rows of a sha within limits (lib/commitRows), and whether a repository is the person's own (lib/ownRemote) is asked before a moved session clones it
   "agentTasks.ts": 183, // 2026-12-30: main sat 7 into its room, and a doc limited to its owner is told in three small files (lib/docLimit, a leaf every access check reads; lib/limitedDoc; lib/roleDocs), which load nothing else new
   "messages.ts": 151,
   "idleSummary.ts": 150,
@@ -31,7 +31,7 @@ const BUDGETS: Record<string, number> = {
   "cloud.ts": 127, // 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
-  "devices.ts": 148, // 2026-12-29: main sat at 146, and removing a machine kept for its records releases its stopped sessions (lib/recordsHold, which loads nothing devices.ts did not load already) is the one more
+  "devices.ts": 149, // 2026-12-29: main sat at 147, and whether a repository is the person's own (lib/ownRemote), asked before a moved session clones it, is the one more. 2026-12-29: main sat at 146, and removing a machine kept for its records releases its stopped sessions (lib/recordsHold, which loads nothing devices.ts did not load already) is the one more
   "machineResources.ts": 80,
   "pendingMessages.ts": 110,
 };
