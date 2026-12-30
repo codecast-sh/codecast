@@ -131,11 +131,14 @@ describe("workers waiting in the fleet queue", () => {
   });
 
   test("a caller cannot name a station's machine itself, and a station without a run behind it is refused when drawn", async () => {
-    const { t, user, livingOn } = await setup();
+    const { t, user, livingOn, reserve } = await setup();
     const parent = await livingOn("lap");
     const args = { api_token: TOKEN, agent_type: "claude_code", project_path: PATH, git_root: PATH, device: "rec", parent_session: String(parent), workflow_station: true, subagent_caps: { per_session: 1 } };
     await expect(t.mutation(api.spawn.createSessionFromCli, { ...args, stationOfRunOn: "rec" } as any)).rejects.toThrow();
+    // Queue while open, then reserve before its slot frees. New admission to an already reserved machine refuses immediately.
+    await reserve("rec", null);
     const station = await waitingStation(t, user, parent, await livingOn("lap"));
+    await reserve("rec");
     expect((await rowOf(t, station.id)).subagent_queued_start.stationOfRunOn).toBeUndefined();
     await t.run((ctx: any) => ctx.db.delete(station.slot));
     expect(await drain(t, user)).toEqual([]);

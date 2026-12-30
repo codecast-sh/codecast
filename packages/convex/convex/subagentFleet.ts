@@ -202,7 +202,7 @@ async function runningSlotsOf(ctx: { db: any }, userId: Id<"users">): Promise<Ru
 }
 
 /** Give a running worker's slot back. */
-async function freeSlot(ctx: { db: any }, slot: RunningSlot): Promise<void> {
+async function freeSlot(ctx: { db: any }, slot: Pick<RunningSlot, "slotId" | "conversationId">): Promise<void> {
   if (slot.slotId) await ctx.db.delete(slot.slotId);
   else await ctx.db.patch(slot.conversationId, { subagent_slot: undefined });
 }
@@ -326,7 +326,7 @@ export async function drainFleet(ctx: any, userId: Id<"users">, opts: { reap?: "
     // it still takes the slot it was given, and its owner sees it idle.
     // Started while another session's slot is settled: a refusal costs only this row, and its slot goes back at once.
     if (start && await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable, stationOfRunOn: await stationMachineOf(ctx, doc), refusalAsSessionError: true })) {
-      await ctx.db.delete(slotId);
+      await freeSlot(ctx, { slotId, conversationId: doc._id });
       refusedIds.add(id);
     }
   }
