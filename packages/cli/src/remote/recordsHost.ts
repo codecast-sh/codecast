@@ -12,6 +12,7 @@ import { machineCopies, isRecordsReservation, type MachineCopies } from "@codeca
 import { copiesFor, hostForDevice, hostReservations, readHosts, reservationOf, reservationsThatCount, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
 import { hostLoginTravels, OPT_IN_LOGINS, OPT_IN_PATHS, withoutOptInLogins, type AgentAuthBundle } from "./agentAuth.js";
+import { countCopy } from "./recordsCounts.js";
 import type { RemoteHost } from "./session-move.js";
 
 /** The registry entries at this host's address: a Scaleway Mac's RemoteHost, or one built by hand, carries no reservation of its own. */
@@ -24,7 +25,8 @@ const RENEWED_ONLY = "only the sign-ins it already has are renewed there";
 
 type Reservation = Pick<RemoteHost, "reservedFor" | "alsoForCi" | "reservationKnown">;
 const labelsThatCount = (known: Reservation[]) => reservationsThatCount(known.flatMap((k) => [k.reservedFor, k.alsoForCi]));
-export type CopiesTo = MachineCopies & { why?: string };
+/** `unread`: nothing says it is kept for its records, its reservation just could not be read. */
+export type CopiesTo = MachineCopies & { why?: string; unread?: true };
 
 /**
  * What this laptop may copy to `host`, and `why` when that is less than usual. The last known reservation counts,
@@ -66,9 +68,26 @@ function decide(known: Reservation[], isRegistered: boolean): CopiesTo {
   if (labels.alsoForCi) return { ...copiesFor(labels), why: `it is kept for its records (${label}) and for CI (${labels.alsoForCi}): nothing is sent there` };
   if (isRecordsReservation({ reserved_for: label })) return { ...copiesFor(labels), why: `it is kept for its records (${label}): ${RENEWED_ONLY}` };
   if (isRegistered && !known.some((k) => k.reservationKnown)) {
-    return { ...machineCopies({ reserved_for: "records" }), why: `its reservation could not be read yet, so it counts as kept for its records: ${RENEWED_ONLY}` };
+    return { ...machineCopies({ reserved_for: "records" }), unread: true, why: `its reservation could not be read yet, so it counts as kept for its records: ${RENEWED_ONLY}` };
   }
   return copiesFor(labels);
+}
+
+/** Counts one copy refused for `to` (recordsCounts.ts). For whoever refuses it: copiesTo is asked several times per copy. */
+export const countRefused = (to: CopiesTo): void => countCopy(to.unread ? "unread" : "refused");
+
+/** Why `host` gets no copy of the home, counted as one refused; undefined when it gets one. */
+export function homeRefused(host: RemoteHost): string | undefined {
+  const to = copiesTo(host);
+  if (to.home) return undefined;
+  countRefused(to);
+  return to.why;
+}
+
+/** The answer of a copy that is left out on a machine that only gets renewals, counted as refused. */
+export function leftOut(host: RemoteHost, said: string): { pushed: true; said: string } {
+  countRefused(copiesTo(host));
+  return { pushed: true, said };
 }
 
 /** `host` with its reservation as the server has it now, or the last known one while the server is out of reach, and its opt-in logins decided again from the same read, which must have been answered. */
@@ -112,9 +131,13 @@ export async function bundleToSend(host: RemoteHost, bundle: AgentAuthBundle, ro
 export type RenewalKind = "claude" | "keys" | "agents";
 const WHAT: Record<RenewalKind, string> = { claude: "the Claude login", keys: "the provider keys", agents: "the agent logins" };
 
-/** The receiver's outcome of a renewal, with `said`: what happened there, for the log. */
-export function renewalOutcome(kind: RenewalKind, r: AgentAuthPushOutcome): AgentAuthPushOutcome {
+/**
+ * The receiver's outcome of a renewal, with `said`: what happened there, for the log. One that changed something there is
+ * counted; a sign-in found in step is not, nor is one on a machine whose reservation could not be read.
+ */
+export function renewalOutcome(host: RemoteHost, kind: RenewalKind, r: AgentAuthPushOutcome): AgentAuthPushOutcome {
   if (!r.pushed) return r;
+  if ((r.files || r.env?.length) && !copiesTo(host).unread) countCopy("renewed");
   const count = r.files ? `${r.files} file${r.files === 1 ? "" : "s"}` : "";
   const parts = [
     r.files ? `renewed ${WHAT[kind]} (${[count, r.env?.length ? r.env.join(", ") : ""].filter(Boolean).join(": ")})` : "",
