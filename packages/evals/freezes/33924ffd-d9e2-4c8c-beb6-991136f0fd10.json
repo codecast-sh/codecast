@@ -1,0 +1,26 @@
+{
+  "name": "settle open-ask-survives-another-turn",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:open-ask-survives-another-turn"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:open-ask-survives-another-turn",
+    "title": "settle open-ask-survives-another-turn"
+  },
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/open-ask-survives-another-turn.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "33924ffd-d9e2-4c8c-beb6-991136f0fd10",
+  "createdAt": "2026-12-30T17:00:00.000Z"
+}
