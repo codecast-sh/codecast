@@ -8,7 +8,6 @@ import { hasModelRoom, pooledPinOffStore, type ModelPin } from "./lib/modelRoom"
 export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
-import { blockedHeadlineCause } from "./lib/blockedWorkers";
 import {
   rankForMachine, type AccountChoice,
   isReservedDevice, isUnattendedConversation,

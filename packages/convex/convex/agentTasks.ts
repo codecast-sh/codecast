@@ -39,10 +39,11 @@ import { triggerMatchArgs } from "./lib/triggerMatchArgs";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
+import { assertMayRewrite, claimView, copyOfValidator, dueFor, failureForArmingSession, copiedWithPins, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
 import { firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
@@ -956,6 +957,7 @@ export const getDueTasks = query({
   args: {
     api_token: v.string(),
     limit: v.optional(v.number()),
+    run_pins: v.optional(v.boolean()), // as claimTask's
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -976,19 +978,23 @@ export const getDueTasks = query({
     // Separate windows keep a backlog of held runs from hiding a watch,
     // and watches with missing directories from hiding ordinary runs.
     const watchesPerDevice = new Map<string, number>();
-    const dueTasks = [];
+    const dueTasks: Doc<"agent_tasks">[] = [];
+    const toTell: Doc<"agent_tasks">[] = [];
+    const toldPerDevice = new Map<string, number>();
     for (const task of tasks) {
       const device = task.created_device_id ?? "";
-      const window = watchPrecheckDue(task) ? watchesPerDevice : perDevice;
+      const due = await dueFor(ctx, task, args.run_pins);
+      if (due === "skip") continue;
+      const window = due === "tell" ? toldPerDevice : watchPrecheckDue(task) ? watchesPerDevice : perDevice;
       const taken = window.get(device) ?? 0;
       if (taken >= limit) continue;
       if (await cloudTriggerConversation(ctx, task)) continue;
       if (await roleTriggerHeld(ctx, task)) continue;
       if (projectRunsInline(task)) continue;
       window.set(device, taken + 1);
-      dueTasks.push(task.parked_run_session_uuid ? (await claimView(ctx, task)).row : task); // a daemon that launches from this poll reads the claim's answer
+      (due === "tell" ? toTell : dueTasks).push(task.parked_run_session_uuid ? (await claimView(ctx, task)).row : task); // a daemon that launches from this poll reads the claim's answer
     }
-    return dueTasks;
+    return [...dueTasks, ...toTell];
   },
 });
 
@@ -999,6 +1005,9 @@ export const claimTask = mutation({
     task_id: v.id("agent_tasks"),
     daemon_id: v.string(),
     delivery_protocol: v.optional(v.literal("claim-v1")),
+    // The daemon honors a trigger's account pins. One that does not say so is refused a trigger that needs them: it would start the run on the fleet account.
+    run_pins: v.optional(v.boolean()),
+    device_id: v.optional(v.string()), // the machine asking; an older daemon does not say
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -1006,10 +1015,12 @@ export const claimTask = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return null;
+    // Bound to another machine: it may have been moved after this one read the queue. The firing stays due for its own.
+    if (args.device_id && task.created_device_id && task.created_device_id !== args.device_id) return null;
     if (args.require_watch && !watchPrecheckDue(task)) return null;
     // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got (a bad
     // link): the claim landed, so hand it the firing it holds, unchanged (ct-92447).
-    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return firingClaimReply(task);
+    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return firingClaimReply((await claimView(ctx, task)).row);
     if (task.status !== "scheduled") return null;
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
@@ -1033,7 +1044,7 @@ export const claimTask = mutation({
     // is alive (renewLease) or ended: a launch that fails, or a daemon that dies before it, leaves it for the retry.
     await patchTask(ctx, task, {
       ...claim,
-      parked_run_session_uuid: undefined,
+      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // its client is no longer claude
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
       // retry or resumed run keeps the one it was woken with.
@@ -1046,7 +1057,7 @@ export const claimTask = mutation({
     });
 
     // The claim's own time names this firing when a stopping daemon hands it back.
-    return firingClaimReply({ ...task, ...claim, ...(continues ? {} : { precheck_message: undefined, precheck_delivery_pending: undefined }) });
+    return firingClaimReply({ ...view.row, ...claim, ...(continues ? {} : { precheck_message: undefined, precheck_delivery_pending: undefined }) });
   },
 });
 
@@ -2043,10 +2054,9 @@ export const webCreate = mutation({
     project_path: v.optional(v.string()),
     max_runtime_ms: v.optional(v.number()),
     precheck: v.optional(v.string()),
-    // A copy of a trigger takes its pins from the original, never from the client: the web names no account.
-    copy_pins_from: v.optional(v.id("agent_tasks")),
+    copy_of: v.optional(copyOfValidator),
   },
-  handler: async (ctx, { copy_pins_from, ...args }) => {
+  handler: async (ctx, { copy_of, ...args }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
     const title = args.title?.trim() || args.prompt.slice(0, 60);
@@ -2063,7 +2073,7 @@ export const webCreate = mutation({
         originating_conversation_id: home.conversation_id,
       });
     }
-    return await insertTask(ctx, userId, { ...(await copiedWithPins(ctx, userId, args, copy_pins_from)), title }, { plain: true });
+    return await insertTask(ctx, userId, { ...(await copiedWithPins(ctx, userId, args, copy_of)), title }, { plain: true });
   },
 });
 

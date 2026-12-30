@@ -352,6 +352,7 @@ export function completedTaskRunFields(
     requested_run_focus: undefined,
     precheck_message: undefined,
     precheck_delivery_pending: undefined,
+    parked_run_session_uuid: undefined, // the run ended: nothing is left to resume
   };
   if (!isLateSummary) {
     updates.run_count = task.run_count + 1;

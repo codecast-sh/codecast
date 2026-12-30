@@ -11,6 +11,7 @@ import { fleetStoreStamp } from "./accountCopyResume.js";
 import { refusedStart } from "./accountStartHold.js";
 import { FLEET_GATE_ACCOUNT, fleetStoreDir, invalidateAccountsCache, launchAccountPrefix, putFleetOn, removeAccountToken, writeAccountToken } from "./ccAccounts.js";
 import { codecastPath } from "./codecastDir.js";
+import { fixedPinPrefix } from "./fixedPinLaunch.js";
 import { PinUnavailableError, launchAccountOf } from "./profileShared.js";
 import { BlankStartHoldError } from "./terminalHold.js";
 import { ACCOUNT_START_SESSION, accountStartDaemon } from "./test-helpers/accountStartDaemon.js";
@@ -66,7 +67,6 @@ describe("a trigger's pin to a pooled copy", () => {
     expect(fleetStoreStamp(first.prefix)).toBe("1");
     expect(storeOf(first.prefix).stdout).toBe(fleetStoreDir());
     const again = await launchAccountOf(undefined, PINNED, warn, { pinBy: "task" });
-    expect(again).toEqual(launchAccountPrefix(PINNED));
     expect(again).toMatchObject({ account: FLEET_GATE_ACCOUNT, profile: PINNED });
     expect(storeOf(again.prefix).stdout).toBe(fleetStoreDir());
   });
@@ -78,6 +78,27 @@ describe("a trigger's pin to a pooled copy", () => {
     const ran = storeOf(prefix);
     expect(ran.status).toBe(1);
     expect(ran.stdout).toBe("");
+  });
+
+  test("a start or a resume whose line was built before the store moved to another copy starts nowhere, and starts once it is back", async () => {
+    await putFleetOn(PINNED);
+    const lines = [(await resolveRunAccount({ cc_account: PINNED }, warn)).prefix, (await launchAccountOf(undefined, PINNED, warn, { pinBy: "task" })).prefix];
+    await putFleetOn(OTHER);
+    for (const line of lines) expect(storeOf(line)).toMatchObject({ status: 1, stdout: "" });
+    await putFleetOn(PINNED);
+    for (const line of lines) expect(storeOf(line).stdout).toBe(fleetStoreDir());
+  });
+
+  test("a resume stops when the credential file is gone by the time its line runs, and a person's pin still carries on", async () => {
+    await putFleetOn(PINNED);
+    for (const pin of [PINNED, "own"]) {
+      const fixed = await launchAccountOf(undefined, pin, warn, { pinBy: "task" });
+      const person = await launchAccountOf(undefined, pin, warn, { pinBy: "person" });
+      expect(storeOf(fixed.prefix).status).toBe(0);
+      if (pin === PINNED) rmSync(codecastPath("cc-fleet.env")); else removeAccountToken("own");
+      expect(storeOf(fixed.prefix)).toMatchObject({ status: 1, stdout: "" });
+      expect(storeOf(person.prefix).status).toBe(0);
+    }
   });
 
   test("starts nowhere while the store is on none or on another copy, and says the account is not signed out", async () => {
@@ -131,7 +152,7 @@ describe("a pinned run's start that waited for its account", () => {
     expect(await d.deliver()).not.toBeNull();
     expect(d.panes).toEqual([repo]);
     expect(d.typed).toHaveLength(1);
-    expect(d.typed[0]).toContain(launchAccountPrefix(PINNED).prefix);
+    expect(d.typed[0]).toContain(fixedPinPrefix(launchAccountPrefix(PINNED), PINNED));
     expect(d.typed[0]).toContain(`--session-id ${ACCOUNT_START_SESSION}`);
     expect(refusedStart(conv)).toBeNull();
     expect(d.reports.at(-1)).toEqual({ id: "cmd-1", error: undefined });
