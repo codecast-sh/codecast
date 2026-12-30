@@ -17,6 +17,10 @@ name = "max lines"
 run = "bun test ./packages/shared/ratchet/maxLines.ratchet.test.ts"
 
 [[test]]
+name = "command line guards"
+run = "bun test ./packages/cli/src/bench/bootGraph.guard.test.ts ./packages/cli/src/childProcessImports.ratchet.test.ts"
+
+[[test]]
 name = "convex entry closure"
 run = "bun test ./packages/convex/convex/entryClosure.test.ts"
 
