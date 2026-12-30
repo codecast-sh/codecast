@@ -13,6 +13,8 @@ export interface RunRecord {
   id: string;
   host: { id: string; address: string; user: string; keyPath: string; homeDir?: string; proxyCommand?: string; local?: string };
   repo: string;
+  /** Who started it: the agent session, or the checkout it was started from when there was none. Absent on older records. */
+  caller?: string;
   seedCwd: string;
   cwdRel: string;
   argv: string[];
@@ -57,10 +59,21 @@ export function listRecords(): RunRecord[] {
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
-/** Keep this machine's newest 200 run records (and their diverted outputs); older ones go, unless this machine is held. */
-export function pruneRecords(keep = 200): void {
+const KEEP = 200;
+const KEEP_MS = 30 * 24 * 3600_000;
+
+/**
+ * Drop old run records and their diverted outputs, unless this machine is held. Each caller keeps its newest 200, so one
+ * that runs often pushes out only its own; beyond the newest 200 of them all, a record goes once it is 30 days old.
+ * Records from before callers were noted count as one caller's.
+ */
+export function pruneRecords(keep = KEEP, now = Date.now()): void {
   if (!mayDelete(runsDir())) return;
-  for (const r of listRecords().slice(keep)) {
+  const seen = new Map<string, number>();
+  for (const [i, r] of listRecords().entries()) {
+    const own = (seen.get(r.caller ?? "") ?? 0) + 1;
+    seen.set(r.caller ?? "", own);
+    if (own <= keep && (i < keep || now - r.createdAt <= KEEP_MS)) continue;
     fs.rmSync(recordFile(r.id), { force: true });
     fs.rmSync(path.join(runsDir(), r.id), { recursive: true, force: true });
   }

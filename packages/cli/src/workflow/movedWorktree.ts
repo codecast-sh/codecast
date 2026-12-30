@@ -6,6 +6,8 @@
 // change. Only when it cannot (edits left uncommitted on the other branch,
 // commits there that origin never got, a branch it cannot read or check out)
 // does it stop, naming the resume that fits a fixed change.
+import { gitRead } from "../gitRead.js";
+import { beyond, remotesNowFetched } from "../remoteNow.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import type { FrozenChange } from "./flowChangeFile.js";
 import type { WorkflowGraph } from "./types";
@@ -41,7 +43,11 @@ export async function reclaimMovedWorktree(
   try { read = await carry(local); } catch (err) { throw stop(`origin's ${before.branch} could not be read back (${first(err)})`); }
   // Commits only this worktree holds (a fix committed on a detached HEAD, or on another branch never pushed) would be
   // left behind by the checkout, and the run would read the change as unchanged.
-  const loose = Number((await gitTry(worktree, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin", `refs/heads/${before.branch}`])) ?? 0);
+  // What origin has is asked of it: a bookmark here can name a branch it deleted.
+  const beyondOrigin = async (now: { tips: string[] }) => Number(await gitRead(worktree, ["rev-list", "--count", "--stdin"], { input: beyond(["HEAD"], [...now.tips, local]) }));
+  const now = await remotesNowFetched(root, async (n) => (await beyondOrigin(n)) === 0, { remotes: ["origin"] });
+  if ("failed" in now) throw stop(`whether origin has the commits it is on is not known (${now.failed})`);
+  const loose = await beyondOrigin(now);
   if (loose > 0) throw stop(`it holds ${loose} commit${loose === 1 ? "" : "s"} no branch on origin has (up to ${(await git(worktree, ["rev-parse", "--short=10", "HEAD"]))}): push the fix to ${before.branch}, not ${on ?? "a detached HEAD"}`);
   const change = { ...before, ...read };
   try { await git(worktree, ["checkout", "--quiet", "-B", before.branch, change.tip]); } catch (err) { throw stop(`it could not be put back on ${before.branch} (${first(err)})`); }

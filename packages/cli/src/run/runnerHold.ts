@@ -40,3 +40,27 @@ export function runnerHeld(c: { fs: typeof import("node:fs"); path: typeof impor
     return true;
   }
 }
+
+/**
+ * Whether this machine is kept for its records, or may be: the last answer about its own reservation (`dir`/own-reservation.json)
+ * read by the rule of workspace/ownReservation.ts readOwnReservation, where one never read counts as kept. The answer must
+ * name this machine, whose id is the one .device_binding.json binds to this hardware (remote/device.ts); with no such
+ * binding the machine cannot be told, so it counts as kept too. It ships like runnerHeld above.
+ */
+export function runnerReserved(c: { fs: typeof import("node:fs"); path: typeof import("node:path"); platform: string; dir: string; sh: (cmd: string, argv: string[]) => { out: string } }): boolean {
+  const { fs, path, platform, dir, sh } = c;
+  const read = (file: string): string => { try { return fs.readFileSync(file, "utf-8").trim(); } catch { return ""; } };
+  try {
+    const hardware = platform === "darwin"
+      ? (/"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"/.exec(sh("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]).out)?.[1] ?? "").toUpperCase()
+      : read("/etc/machine-id") || read("/var/lib/dbus/machine-id");
+    const bound = JSON.parse(read(path.join(dir, ".device_binding.json")));
+    const own = JSON.parse(read(path.join(dir, "own-reservation.json")));
+    if (typeof bound?.id !== "string" || !bound.id || typeof bound.hw !== "string" || !bound.hw || (hardware && bound.hw !== hardware)) return true;
+    if (own?.device_id !== bound.id || typeof own.read_at !== "number") return true;
+    if (own.reserved_for !== null && typeof own.reserved_for !== "string") return true;
+    return /^records/i.test((own.reserved_for ?? "").trim());
+  } catch {
+    return true;
+  }
+}

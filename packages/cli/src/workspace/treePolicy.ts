@@ -112,10 +112,15 @@ export function hostHeldReason(): string | null {
  * caller writes only files of `target` itself, so a held tree standing inside it does not count.
  */
 export function heldReason(target: string, ownFiles = false): string | null {
+  return heldAmong([target], ownFiles);
+}
+
+/** heldReason for the first of `targets` the list covers, the list read once. */
+export function heldAmong(targets: readonly string[], ownFiles = false): string | null {
   const policy = readTreePolicy();
   if ("unreadable" in policy) return unreadableReason(policy.unreadable);
   if (policy.hold.host) return hostReason(policy.hold.host);
-  return heldByPath(policy, target, ownFiles);
+  return heldByPath(policy, targets, ownFiles);
 }
 
 /**
@@ -125,7 +130,7 @@ export function heldReason(target: string, ownFiles = false): string | null {
 export function heldBesidesHost(target: string): string | null {
   const policy = readTreePolicy();
   if ("unreadable" in policy) return unreadableReason(policy.unreadable);
-  return policy.hold.host ? heldByPath(policy, target, false) : "this host is not held as a whole";
+  return policy.hold.host ? heldByPath(policy, [target], false) : "this host is not held as a whole";
 }
 
 /**
@@ -134,12 +139,12 @@ export function heldBesidesHost(target: string): string | null {
  */
 export function heldItself(target: string): string | null {
   const policy = readTreePolicy();
-  return "unreadable" in policy ? unreadableReason(policy.unreadable) : heldByPath(policy, target, false);
+  return "unreadable" in policy ? unreadableReason(policy.unreadable) : heldByPath(policy, [target], false);
 }
 
-function heldByPath(policy: TreePolicy, target: string, ownFiles: boolean): string | null {
+function heldByPath(policy: TreePolicy, targets: readonly string[], ownFiles: boolean): string | null {
   if (!policy.hold.paths.length) return null;
-  const at = spellings(target);
+  const at = targets.flatMap(spellings);
   const hit = policy.hold.paths.find((h) => spellings(h.path).some((held) => at.some((t) => within(t, held) || (!ownFiles && within(held, t)))));
   return hit ? `on this host's never-touch list${hit.reason ? `: ${hit.reason}` : ""}` : null;
 }
