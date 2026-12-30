@@ -25,7 +25,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { requireTeamMembership } from "./lib/access";
-import { parseWorkspaceKey, runsForWorkspace, workspaceGrantsAccess } from "./lib/accessKeys";
+import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
 import { normalizeRepository } from "./lib/gitRefs";
 import { deployWorkspaceFor, findDeployTeam } from "./changesDeploy";
 import { resolveTeamForRepository } from "./githubWebhooks";
@@ -82,7 +82,7 @@ const targetValidator = v.object({
 });
 
 // Where a published target runs, and which machines take a send it cannot.
-import { placeStandby, placeTarget, sendersOf } from "./deploySenders";
+import { heldPlace, placeStandby, placeTarget, sendersOf } from "./deploySenders";
 import { teamFor } from "./lib/repoTeam";
 export { teamFor };
 
@@ -136,9 +136,7 @@ export const publish = mutation({
       // Until a standby joins, mobile and desktop follow the publishing checkout as before.
       const linux = primary && ["mobile", "desktop", "cli-finalize"].includes(name) && (!t.machine || t.machine === primary);
       const machine = t.machine ?? (linux && mobile?.standby?.length ? primary : undefined);
-      // The machine of a publisher who left the team keeps nothing: the pin stays, and the target waits for its machine to publish.
-      const held = row && !(await runsForWorkspace(ctx, row.publisher_user_id, workspace)) ? { machine: row.machine } : row;
-      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(machine, held, from) : from;
+      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(machine, await heldPlace(ctx, workspace, row), from) : from;
       const standby = t.standby ?? (linux ? mobile?.standby : undefined);
       const fields = {
         command: t.command,
