@@ -345,7 +345,7 @@ back in codecast, so to stop the run, tell the session that has it.
 | | Refused unless | Undo |
 |---|---|---|
 | `state` | Shows what is set and since when: names, lengths, fingerprints | |
-| `send <file>` | The file holds the seven settings of step 4 and nothing else, and names no other key than one already in use | `unsend`, while no switch is on and nothing is stored under KMS |
+| `send <file>` | The file holds the seven settings of step 4 and nothing else, and names no other key than one already in use | `unsend`, while no switch is on, nothing is stored under KMS, and no stored value opens under no key |
 | `switch VAULT_KEY_SOURCE`, `SIGN_IN_KEY_SOURCE`, `GITHUB_APP_KEY_SOURCE` | `keyServiceCheck` names that key | `back <name>`, while the old key is set |
 | `switch SIGN_IN_OLD_REFRESH_TOKENS` | The settings of step 4 were sent 14 days ago, and `JWKS` is retired | `back` |
 | `replace RESEND_API_KEY <file> <save-to>` | The new key can only send, and does | `restore` |
@@ -354,15 +354,32 @@ back in codecast, so to stop the run, tell the session that has it.
 | `retire JWT_PRIVATE_KEY <save-to>` | The same, and `JWKS` was retired a day ago | `restore` |
 | `retire GITHUB_APP_PRIVATE_KEY <save-to>` | `GITHUB_APP_KEY_SOURCE` has been on for 7 days, and the new key signs | `restore`, while the old key exists at GitHub |
 
+No `retire` goes through while a stored value opens under no key; it shows how many and where.
 `retire` and `replace` save the old value to a new file (mode 600, outside any checkout) and
 read it back before production changes. `restore` takes only such a file, unaltered, and never
 overwrites something newer. Give the files and `<save-to>` by full path. No value is in an
 argument, the output or the access log, which gets each change and its decision.
 
-After each change `key-move` reads production again and says what it has now, or that it cannot be
-told. Every verb can then be run again as it was, with the same files: it changes only what is still
-missing. When production's own check of a new mail key fails or does not answer, `replace` puts the
-old key back by itself and says which one production has.
+Everything here that writes, `connectionKeyRotation:run` included, first waits for codecast's turn
+(`cast repo lease`), the line every landing and deploy waits in on any machine. After 20 minutes
+without it, nothing is changed. That line is kept by the backend itself: when that is what is broken,
+`KEY_MOVE_NO_LEASE=1` lets `back`, `restore` and `unsend` go without. `npx convex env set` by hand,
+the dashboard, and anyone else with the admin key do not wait in that line, so nobody changes a
+setting that way during the move.
+
+`key-move` reads what it judged by once more right before it writes, writes only the settings it
+names, and compares them after. **The gap that is left:** Convex cannot write a setting only if it
+still has a certain value, so a change by one of those others in the moment between that last read
+and the write is written over, and shows only if it touched something the change rests on.
+
+After each change it says what production has now, or that it cannot be told. A change that got no
+answer can still land: it then reads until production has said the same for 2 minutes, and names the
+command that shows it later. Until that has settled, change nothing else: a late `retire` can land after a
+`back`. Every verb can be run again as it was, with the same files: it changes
+only what is still missing. When production's own check of a new mail key fails, `replace` puts the
+old key back only if it wrote the new one itself in that same call, production still has exactly
+that one, it was never proven there (`<save-to>.proven` records that), and Resend still knows the
+old one. Otherwise it touches nothing and says which key production has.
 
 Everything in AWS and at GitHub happens outside this run. A running action keeps the settings
 it started with for up to 30 minutes, which is why the steps wait. Every value is readable at
@@ -420,7 +437,8 @@ every step, and nobody is signed out before the last step.
    can do more than send, sends one mail with it to Resend's own test address, saves the old key,
    and asks `mailKey:kind` again. Delete the old key at Resend 35 minutes later. On `unclear`, read
    the key's permission on Resend's own page. Undo: `key-move restore`, until the old key is deleted.
-6. Run `connectionKeyRotation:check` and note `unreadable`. Then
+6. Run `connectionKeyRotation:check`. Each `unreadable` value was lost before this began: `places` says
+   where they are. Have each saved again or deleted now, since step 10 is refused while there is one. Then
    `key-move switch VAULT_KEY_SOURCE`. New values are sealed under KMS from here. Save a test
    secret in the Vault, reveal it, and delete it. Wait 35 minutes. Undo: `key-move back`,
    then run `run` with `{"dry":false}`, which writes what was sealed back in the
@@ -445,8 +463,7 @@ every step, and nobody is signed out before the last step.
 8. `run` dry, then with `{"dry":false}`, then again: the second moves 0. A sign-in
    being refreshed is counted `changed` and moves on a run half an hour later. Undo:
    as in step 6.
-9. `check` until `safe_to_remove` is true (or `needs_older` is 0 and `unreadable`
-   is the count from step 6). `dead` counts sign-ins their own app's secret stopped
+9. `check` until `safe_to_remove` is true, which needs `needs_older` and `unreadable` at 0. `dead` counts sign-ins their own app's secret stopped
    opening earlier: those people have to connect again, and no key helps.
 10. After a week with no alarm, take the old keys away. Each `retire` refuses until its
     conditions hold, saves what it takes, and is undone with `restore`:

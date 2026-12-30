@@ -200,9 +200,28 @@ if [ -n "$MAIL_LOG" ]; then
     ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} node scripts/account-mail.mjs call "$@"
     exit
 fi
+# What writes in the key move holds codecast's turn (`cast repo lease`), the line every landing and deploy waits in, on any
+# machine: two of them never run beside each other or beside a deploy. deploy.sh does the same, and says more about it. The
+# line is kept by the backend this changes, so KEY_MOVE_NO_LEASE=1 lets a way back out when that is what is broken.
+TURN=()
+case "$KEY_MOVE $FN" in
+    "state "*) ;;
+    " connectionKeyRotation:run"|[a-z]*" "*)
+        if [ "${KEY_MOVE_NO_LEASE:-}" = 1 ] && [ -n "${UNDO:-}" ]; then
+            echo "run.sh: warning: going on without codecast's turn: a deploy or another change of the settings may run beside this one" >&2
+        else
+            REPOSITORY="$("$ROOT/scripts/convex-base-remote.sh" --repository)" || { echo "run.sh: whose line to wait in cannot be told; nothing was changed" >&2; exit 2; }
+            [ -z "$REPOSITORY" ] || TURN=(cast repo lease --repo "$REPOSITORY" --holder "key move: ${KEY_MOVE:-run}" --wait 20m --strict --require --)
+        fi ;;
+esac
 if [ -n "$KEY_MOVE" ]; then
     shift
-    ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} node scripts/key-move.mjs "$@"
-    exit
+    restore_convex_env # only the Convex CLI reads those files, and the wait in line can be long
+    set -- node scripts/key-move.mjs "$@"
+else
+    set -- env -u CONVEX_DEPLOYMENT npx convex "$CMD" "$@"
 fi
-${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex "$CMD" "$@"
+CODE=0
+${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} ${TURN[@]+"${TURN[@]}"} "$@" || CODE=$?
+[ ${#TURN[@]} -eq 0 ] || [ $CODE -ne 75 ] || echo "run.sh: codecast's turn did not come, so nothing was changed" >&2
+exit $CODE
