@@ -403,7 +403,44 @@ describe("mergeBranch", () => {
         const undone = undoneChanges(counted, r.work, theirs, landing);
         expect(undone.map((u) => u.file).sort()).toEqual([...names, "other.md"].sort());
         for (const u of undone.filter((u) => u.file !== "other.md")) expect(u.commit).toBe(rewrite);
-        expect(ran).toBeLessThan(names.length + 8);
+        expect(ran).toBeLessThan(names.length + 10);
+      } finally { r.done(); }
+    });
+
+    test("a branch that deletes a file main added lately lands, whatever letters its name has", () => {
+      const r = withApi();
+      try {
+        land(r, { "docs/naïve.md": "naïve\n", " spaced.md": "spaced\n" }, "add the docs");
+        const onto = r.git(r.work, "rev-parse", "HEAD");
+        branch(r);
+        const landing = change(r, { "docs/naïve.md": null, " spaced.md": null }, "the docs are done");
+        expect(undoneChanges(defaultExec, r.work, onto, landing)).toEqual([]);
+        expect(merge(r).kind).toBe("merged");
+      } finally { r.done(); }
+    });
+
+    test("a stale tree that puts a file back where main now has a directory is held", () => {
+      const r = withApi();
+      try {
+        land(r, { doc: "one page\n" }, "add doc");
+        const stale = r.git(r.work, "rev-parse", "HEAD^{tree}");
+        change(r, { doc: null }, "doc moves");
+        const page = land(r, { "doc/page": "its page\n" }, "doc is a directory");
+        const moved = r.git(r.work, "rev-parse", "HEAD~1");
+        const landing = r.git(r.work, "commit-tree", stale, "-p", page, "-m", "fix: b");
+        expect(undoneChanges(defaultExec, r.work, page, landing)).toEqual([{ file: "doc", commit: moved }, { file: "doc/page", commit: page }]);
+      } finally { r.done(); }
+    });
+
+    test("a stale tree is held when one commit of main's made the file a directory", () => {
+      const r = withApi();
+      try {
+        land(r, { doc: "one page\n" }, "add doc");
+        const stale = r.git(r.work, "rev-parse", "HEAD^{tree}");
+        r.git(r.work, "rm", "-q", "doc");
+        const page = land(r, { "doc/page": "its page\n" }, "doc is a directory");
+        const landing = r.git(r.work, "commit-tree", stale, "-p", page, "-m", "fix: b");
+        expect(undoneChanges(defaultExec, r.work, page, landing)).toEqual([{ file: "doc", commit: page }, { file: "doc/page", commit: page }]);
       } finally { r.done(); }
     });
 

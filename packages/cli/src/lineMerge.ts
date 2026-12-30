@@ -246,6 +246,9 @@ export function landedSha(exec: Exec, cwd: string, pr: string, into: string, wai
 
 const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 
+/** The paths a `-z --name-only` lists, as they are: without -z git quotes a name with a letter outside ASCII. */
+const paths = (text: string) => text.split("\0").map((p) => p.replace(/^\n+/, "")).filter(Boolean);
+
 /** The fields of a `--raw` line, with a file missing on a side as an empty blob. */
 const rawBlobs = (line: string) => line.split(" ").map((f) => (/^0{40,}$/.test(f) ? "" : f));
 
@@ -275,16 +278,20 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
   const reverted = branchReverts(git, onto, head);
   const touched = git("diff", ...raw, "-z", onto, landing).stdout.split("\0");
   for (let i = 0; i + 1 < touched.length; i += 2) {
-    const file = touched[i + 1], [, , was, mine] = rawBlobs(touched[i]);
-    if (mine === was) continue;
-    // Each change is its commit's line, then the file's own. A merge has only the first: git names no side of it, and
-    // told to (--diff-merges) it lists merges that changed nothing here too.
+    const file = touched[i + 1], [, , was, now] = rawBlobs(touched[i]);
+    if (now === was) continue;
+    // What `--raw` calls missing may be a directory where the file was: `blob` reads that apart from nothing at all.
+    const mine = now || blob(landing, file);
     const changes: string[] = [], before: string[] = [];
-    for (const line of lines(git("log", "--format=%H", ...raw, "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout)) {
-      if (line.startsWith(":")) before[changes.length - 1] = rawBlobs(line)[2];
-      else changes.push(line);
+    for (const entry of git("log", "-z", "--format=%x01%H", ...raw, "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout.split("\x01").slice(1)) {
+      const [commit, ...rest] = entry.split("\0");
+      // The path also takes in what lay under it while it was a directory, so only the file's own line counts. A merge
+      // has none: git names no side of it, and told to (--diff-merges) it lists merges that changed nothing here too.
+      const own = rest.indexOf(file);
+      if (own > 0) before[changes.length] = rawBlobs(rest[own - 1].trim())[2];
+      changes.push(commit);
     }
-    const at = changes.findIndex((c, n) => (before[n] ?? blob(`${c}^`, file)) === mine);
+    const at = changes.findIndex((c, n) => (before[n] || blob(`${c}^`, file)) === mine);
     if (at < 0) continue;
     // Setting the file back undoes that commit and every newer change main made to it, so the branch must revert
     // each of them. The newest one it does not revert is named otherwise.
@@ -326,7 +333,7 @@ function branchReverts(git: (...args: string[]) => ReturnType<Exec>, onto: strin
 function branchDeletions(git: (...args: string[]) => ReturnType<Exec>, onto: string, head: string): Set<string> {
   const base = git("merge-base", onto, head).stdout.trim();
   if (!base) return new Set();
-  return new Set(lines(git("log", "--format=", "--name-only", "--no-renames", "--diff-filter=D", `${base}..${head}`).stdout));
+  return new Set(paths(git("log", "-z", "--format=", "--name-only", "--no-renames", "--diff-filter=D", `${base}..${head}`).stdout));
 }
 
 const CONVEX_API = /(^|\/)_generated\/api\.d\.ts$/;
@@ -340,7 +347,7 @@ const CONVEX_API = /(^|\/)_generated\/api\.d\.ts$/;
 function ownApiFiles(git: (...args: string[]) => ReturnType<Exec>, onto: string, landing: string, files: string[], deleted: Set<string>): Set<string> {
   const apis = files.filter((f) => CONVEX_API.test(f));
   if (!apis.length) return new Set();
-  const changed = (from: string, to: string, ...only: string[]) => lines(git("diff", "--name-only", "--no-renames", ...only, from, to).stdout);
+  const changed = (from: string, to: string, ...only: string[]) => paths(git("diff", "-z", "--name-only", "--no-renames", ...only, from, to).stdout);
   const gone = changed(onto, landing, "--diff-filter=D");
   if (!gone.length || gone.some((f) => !deleted.has(f))) return new Set();
   const added = git("log", "--format=%H", "-n", "1", "--no-renames", "--diff-filter=A", onto, "--", ...gone.map((f) => `:(top,literal)${f}`)).stdout.trim();
