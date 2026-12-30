@@ -1527,7 +1527,8 @@ function stopDaemon(): void {
   let killedAny = false;
   const pidsToWait = new Set<number>();
   // The unit stops first, or Restart=always brings its daemon back mid-stop.
-  if (systemdDaemon("stop") || userUnit("stop")) killedAny = true;
+  const foreign = foreignService();
+  if (systemdDaemon("stop") || (!foreign && userUnit("stop"))) killedAny = true;
 
   // If launchd is managing the daemon, bootout the plist first so KeepAlive
   // can't respawn it during the kill window. The plist file stays on disk so
@@ -1565,7 +1566,6 @@ function stopDaemon(): void {
   // person, and `ps` on a loaded machine has run for 26s. The pid file SIGTERM
   // above already covers the normal case, so a `ps` that times out costs this
   // one invocation its split brain catch and nothing else.
-  const foreign = foreignService();
   const sweep = () => {
     if (foreign) return; // the others are the service's, not this state folder's
     try {

@@ -38,10 +38,8 @@ export function serviceStateDir({ home = accountHome(), systemUnit = readSystemD
   const own = path.join(home ?? process.env.HOME ?? "", ".codecast");
   const unit = systemUnit ?? readUserUnit(home ?? undefined);
   if (unit !== null) return unitStateDir(unit) ?? own;
-  try {
-    if (home) return plistStateDir(fs.readFileSync(path.join(home, "Library", "LaunchAgents", "sh.codecast.daemon.plist"), "utf-8")) ?? own;
-  } catch { /* no LaunchAgent */ }
-  return own;
+  const agent = readLaunchAgent(home);
+  return (agent !== null && plistStateDir(agent)) || own;
 }
 
 /** Does this command use the state folder the account's daemon service runs on? */
@@ -54,6 +52,12 @@ function readUserUnit(home = process.env.HOME || os.homedir()): string | null {
   if (process.platform !== "linux") return null;
   const file = path.join(home, ".config", "systemd", "user", "codecast.service");
   try { return fillSpecifiers(fs.readFileSync(file, "utf-8"), { home: accountHome() ?? os.homedir() }); } catch { return null; }
+}
+
+/** The account's own LaunchAgent. */
+function readLaunchAgent(home: string | null): string | null {
+  if (!home) return null;
+  try { return fs.readFileSync(path.join(home, "Library", "LaunchAgents", "sh.codecast.daemon.plist"), "utf-8"); } catch { return null; }
 }
 
 /** The systemd unit that runs this account's daemon: the system one, else this user's own. Null with neither. */
@@ -75,11 +79,16 @@ export function unitRunsCommand(unit: string, executable: string, args: string[]
   return !script || words.some((w) => w !== real(executable) && path.dirname(w) === path.dirname(real(script)));
 }
 
-/** Why this command leaves the machine's daemon service alone, or null when the service is its own or there is none. */
-export function foreignDaemonService(launchAgent: string | null): string | null {
-  if (!launchAgent && readUserUnit() === null && !findSystemDaemonUnit()) return null;
-  return ownsDaemonService() ? null
-    : `The daemon service on this machine runs on ${serviceStateDir()}, and this command uses ${defaultConfigDir()} (HOME or CODECAST_DIR points there), so it leaves the service alone.`;
+/**
+ * Why this command leaves the machine's daemon service alone, or null when the service is its own or there is none. A
+ * service counts in the account's own `home` as well as under this command's $HOME: under a temporary one the account's
+ * is the only one there is, and `cast stop` used to end its daemon.
+ */
+export function foreignDaemonService(launchAgent: string | null, home = accountHome()): string | null {
+  const agent = launchAgent !== null || (process.platform === "darwin" && readLaunchAgent(home) !== null);
+  if (!agent && readUserUnit() === null && (!home || readUserUnit(home) === null) && !findSystemDaemonUnit()) return null;
+  return ownsDaemonService({ home }) ? null
+    : `The daemon service on this machine runs on ${serviceStateDir({ home })}, and this command uses ${defaultConfigDir()} (HOME or CODECAST_DIR points there), so it leaves the service alone.`;
 }
 
 /** Put a line in the daemon's log unless the recent log already has it: every command of the other cast would write it again. */
