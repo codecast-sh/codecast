@@ -28,6 +28,7 @@ import { resolveTeamForPath, type DirectoryMapping } from "./privacy";
 import { prioritiesContextFor } from "./lib/prioritiesContext";
 import { talkContextOf } from "./lib/cleanChat";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { settledTitle } from "./assistant/backfills";
 
 type Ref = OrgWhere["work"]["task"];
 
@@ -132,8 +133,9 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   return {
     workspace: org.workspace,
     ...(talk_context ? { talk_context } : {}),
+    // Agents read this as instructions: a brief's cut opening ("call neither X nor Y", its end lost) forbade more than the brief did.
     session: conv
-      ? { short_id: conv.short_id ?? null, title: conv.title ?? null, person: person ? await namerFor(ctx, userId).name(person) : null, lead: lead ? { short_id: lead.short_id ?? null, title: lead.title ?? null } : null }
+      ? { short_id: conv.short_id ?? null, title: settledTitle(conv), person: person ? await namerFor(ctx, userId).name(person) : null, lead: lead ? { short_id: lead.short_id ?? null, title: settledTitle(lead) } : null }
       : null,
     work: { task: ref(task), plan: ref(plan), project: ref(project) },
     seat: { how, handles: seatRoles.map((r) => r.handle) },

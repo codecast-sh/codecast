@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { computeOrgWhere, orgWhereTeam } from "./orgWhere";
 import { sessionProject } from "./projectContext";
+import { provisionalTitle } from "./lib/provisionalTitle";
 import { orgContextBlock } from "@codecast/shared/contracts/orgWhere";
 
 const ME = "u".repeat(31) + "m";
@@ -43,7 +44,7 @@ function db() {
       { _id: "initiatives_win", workspace: WS, short_id: "in-2", title: "Win search", status: "active", project_ids: [P], parent_initiative_id: "initiatives_top", metrics: [] },
     ],
     conversations: [
-      conv({ _id: "conversations_bound", short_id: "jx1", title: "Sitemap fix", active_task_id: "tasks_t1", project_path: "/repo/growth" }),
+      conv({ _id: "conversations_bound", short_id: "jx1", title: "Sitemap fix", subtitle: "Repairs the sitemap", active_task_id: "tasks_t1", project_path: "/repo/growth" }),
       conv({ _id: "conversations_worker", short_id: "jx2", title: "Sitemap worker", parent_conversation_id: "conversations_bound", project_path: "/repo/growth" }),
       conv({ _id: "conversations_standing", short_id: "jx3", title: "Growth lead", standing_role_id: GROWTH }),
     ],
@@ -56,6 +57,23 @@ const read = async (id: string | null) => {
 };
 
 describe("org.where", () => {
+  test("a title that is only the brief's cut opening is never read back as context", async () => {
+    const ctx = { db: db() };
+    const brief = "Before anything else, and over anything your brief recommends: Open no folder outside your checkout, call neither cast vault nor cast remote, and run no tests.";
+    const cut = provisionalTitle(brief) as { title: string };
+    expect(cut.title).toEndWith("call neither cast vault nor cast");
+    const block = async (over: any) => orgContextBlock((await computeOrgWhere(ctx, ME as any, TEAM, conv({ _id: "conversations_reader", short_id: "jx7", first_prompt: brief, ...cut, ...over })))!);
+    expect(await block({})).toContain("\nThis session: jx7, Ashot's session\n");
+    // Its workers are told of it the same way.
+    await ctx.db.insert("conversations", conv({ _id: "conversations_reader", short_id: "jx7", first_prompt: brief, ...cut }) as any);
+    const worker = await block({ _id: "conversations_under", short_id: "jx8", parent_conversation_id: "conversations_reader" });
+    expect(worker).toContain("Spawned by: jx7. That session is your lead.");
+    expect(worker).not.toContain("cast vault");
+    // A name the title pass or a person gave stands.
+    expect(await block({ title: "Prompt economy review", subtitle: "Reads the prompt" })).toContain("This session: jx7 Prompt economy review, Ashot's session");
+    expect(await block({ title: "Economy reader", title_is_custom: true })).toContain("This session: jx7 Economy reader, Ashot's session");
+  });
+
   test("a bound session sits under the most specific role, with the chain to a person and the goals it serves", async () => {
     const w = (await read("conversations_bound"))!;
     expect(w.work.task?.short_id).toBe("ct-1");
