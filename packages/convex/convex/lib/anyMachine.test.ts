@@ -135,9 +135,11 @@ describe("a machine that took a start and went silent", () => {
     const first = (await w.run(run_id)).runner_device;
     const report = (over: Record<string, unknown>) => w.t.mutation(api.workflow_runs.updateProgress, { api_token: "t", run_id, current_node_id: "start", ...over } as any);
     if (o.binds) expect(await report({ runner_device: first, binds: true })).toEqual({ ok: true } as any);
+    // One clock reading: an order taken a millisecond before its run was made is not that run's.
+    const at = Date.now() - LATE;
     await w.t.run(async (ctx) => {
-      for (const c of await ctx.db.query("daemon_commands").collect()) if (o.took) await ctx.db.patch(c._id, { claimed_device: first, claimed_at: Date.now() - LATE, executed_at: Date.now() - LATE });
-      await ctx.db.patch(run_id, { created_at: Date.now() - LATE, updated_at: Date.now() - LATE });
+      for (const c of await ctx.db.query("daemon_commands").collect()) if (o.took) await ctx.db.patch(c._id, { claimed_device: first, claimed_at: at, executed_at: at });
+      await ctx.db.patch(run_id, { created_at: at, updated_at: at });
     });
     await w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "a" });
     return { ...w, run_id, first, next: first === "a" ? "b" : "a", report };
