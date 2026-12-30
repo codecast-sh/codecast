@@ -80,6 +80,9 @@ export const SYNC_REBUILT_DIRS: readonly string[] = [
  */
 export const SYNC_MACHINE_DIRS: readonly string[] = [".codecast/workspaces", ".codecast/worktrees", ".codecast/logs", ".claude/worktrees", ".conductor", ".convex/local"];
 
+/** The ones among them that hold work of the checkout itself, which a clean-up must not take for nothing. */
+const MACHINE_DIRS_WITH_DATA: readonly string[] = [".conductor", ".convex/local"];
+
 export const SYNC_MAX_FILE_BYTES = 100 * 1024 * 1024;
 export const SYNC_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 
@@ -105,6 +108,8 @@ export interface SnapshotResult {
   agentPaths?: string[];
   /** With `agentOwn`: every file in that config, and each repository in it as its folder with a slash. */
   agentFiles?: string[];
+  /** With `machineData`: the per-machine folders that hold files of this checkout's own. */
+  machineData?: string[];
   /** Folders that could not be read, so nothing below them is in any list here. */
   unreadable?: string[];
   /** With `listOnly`: the untracked files that would travel (tree is then empty). */
@@ -124,10 +129,10 @@ export interface SnapshotResult {
  * read the other's rule as a change. `followFrom` (with `moveHead`): the commit
  * whose version of such a file a copy nobody edited still has. `unheld` is a tree without such files, and
  * which of `paths` are not among them. `agentOwn`: list the agent config's files, without these paths,
- * which agent programs keep for themselves.
+ * which agent programs keep for themselves. `machineData`: name the per-machine folders with files of their own.
  */
 export type SideRequest =
-  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; agentOwn?: string[]; listOnly?: boolean; credentialNames?: { sentApart: string[] }; held?: boolean }
+  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; agentOwn?: string[]; machineData?: boolean; listOnly?: boolean; credentialNames?: { sentApart: string[] }; held?: boolean }
   | { op: "land"; cwd: string; scope?: SyncScope; sha: string; expectTree: string; moveHead?: string; backupPrefix?: string; held?: boolean; followFrom?: string }
   | { op: "unheld"; cwd: string; scope?: SyncScope; held: true; tree: string; paths?: string[] }
   | { op: "ls"; cwd: string; paths: string[] };
@@ -253,6 +258,15 @@ function agentFilesUnder(r, own) {
   return files;
 }
 
+// Whether a per-machine folder holds a file git does not track, by the project's patterns; what a process leaves
+// behind without content of its own is none. Throws when a folder cannot be read.
+function holdsData(r, indexed) {
+  const st = fs.lstatSync(path.join(cwd, r), { throwIfNoEntry: false });
+  if (!st || (!matches(always, r) && matches(never, r))) return false;
+  if (!st.isDirectory()) return (st.isFile() || st.isSymbolicLink()) && !indexed.has(r) && !/(?:\.sock|\.pid|-shm)$/.test(r);
+  return fs.readdirSync(path.join(cwd, r)).some((name) => holdsData(r + "/" + name, indexed));
+}
+
 // A file can vanish between the walk and git reading it (a deploy moving
 // .env.local aside for a moment): the snapshot is taken again rather than lost.
 async function snapshot(commit, ref) {
@@ -329,7 +343,7 @@ async function snapshotOnce(commit, ref) {
       skipped.push({ path: f.path, reason: "total", bytes: f.bytes });
     }
   }
-  const asked = { ...(req.agentPaths ? { agentPaths: silent } : {}), ...(req.agentOwn ? { agentFiles: silent.flatMap((r) => agentFilesUnder(r, req.agentOwn)) } : {}), ...(unreadable.length ? { unreadable } : {}) };
+  const asked = { ...(req.agentPaths ? { agentPaths: silent } : {}), ...(req.agentOwn ? { agentFiles: silent.flatMap((r) => agentFilesUnder(r, req.agentOwn)) } : {}), ...(req.machineData ? { machineData: req.machineWithData.filter((r) => holdsData(r, indexed)).map((r) => r + "/") } : {}), ...(unreadable.length ? { unreadable } : {}) };
   // listOnly: what would travel and what stays, without hashing a byte (a dry run).
   if (req.listOnly) {
     const kept = untracked.filter((f) => !f.drop);
@@ -553,7 +567,7 @@ const localRequire = createRequire(import.meta.url);
 
 function withConstants(req: SideRequest): object {
   // Throws when this machine's own list cannot be read, so nothing is copied on a guess.
-  return { ...req, unsafe: SYNC_UNSAFE_RE.source, ignored: SYNC_IGNORED_RE.source, ...((req.op === "snapshot" && req.credentialNames) || (req.op !== "ls" && req.held) ? { heldRe: HELD_RE.source } : {}), credentials: req.op === "ls" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
+  return { ...req, unsafe: SYNC_UNSAFE_RE.source, ignored: SYNC_IGNORED_RE.source, ...((req.op === "snapshot" && req.credentialNames) || (req.op !== "ls" && req.held) ? { heldRe: HELD_RE.source } : {}), credentials: req.op === "ls" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, machineWithData: MACHINE_DIRS_WITH_DATA, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
 }
 
 let compiled: ((...a: unknown[]) => Promise<unknown>) | null = null;
