@@ -166,7 +166,8 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const bodyRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const optionsRef = useRef<HTMLDivElement>(null);
+  // State, not a ref: the options move below the report once it is drawn, and what watches them follows.
+  const [optionsEl, setOptionsEl] = useState<HTMLDivElement | null>(null);
 
   // While the card owns the pane, the rest of the conversation (header, feed,
   // composer) is inert: the composer takes focus on mount, and every card key
@@ -412,15 +413,14 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const [optionsBelow, setOptionsBelow] = useState(false);
   useWatchEffect(() => {
     const root = bodyRef.current;
-    const target = optionsRef.current;
-    if (!full || !root || !target || typeof IntersectionObserver === "undefined") return;
+    if (!full || !root || !optionsEl || typeof IntersectionObserver === "undefined") return;
     const io = new IntersectionObserver(([e]) => {
       if (!e) return;
       setOptionsBelow(!e.isIntersecting && e.boundingClientRect.top >= (e.rootBounds?.bottom ?? Infinity));
     }, { root, threshold: 0 });
-    io.observe(target);
+    io.observe(optionsEl);
     return () => io.disconnect();
-  }, [full]);
+  }, [full, optionsEl]);
 
   const dot = (
     <span className={`inline-block align-middle w-1.5 h-1.5 shrink-0 rounded-full ${tier === 1 ? "bg-sol-yellow animate-pulse" : tier === 2 ? "bg-sol-text-dim" : "bg-sol-blue"}`} />
@@ -604,7 +604,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // (the key handler above). Pages compare above the rows; a permission
   // prompt renders the real Approve/Deny stack with its own y/n keys.
   const answerBlock = (
-    <div ref={optionsRef} className="decision-sheet-options min-w-0" data-decision-options data-reveal-span>
+    <div ref={setOptionsEl} className="decision-sheet-options min-w-0" data-decision-options data-reveal-span>
       {/* The person's own words lead, the options are shortcuts under them
           (CC-design-5). An ask that takes no words (a permission prompt, a
           terminal dialog, a run's gate) leads with the session instead. */}
@@ -748,7 +748,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
           </div>
         </div>
         {optionsBelow && options.length > 0 && (
-          <DecisionOptionsStrip options={options} onJump={() => optionsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" })} />
+          <DecisionOptionsStrip options={options} onJump={() => optionsEl?.scrollIntoView({ block: "start", behavior: "smooth" })} />
         )}
       </div>
       </DecisionHtmlLayout>

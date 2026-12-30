@@ -11,9 +11,6 @@ import { isTrustedAbsoluteImageSrc } from "./trustedImageOrigins";
 
 export type DecisionPage = { source: string; kit: DecisionKit };
 
-/** Where the live answers go: `<slot name>` in the page, the matching light child in the card. */
-export const ANSWER_SLOT = "decision-answers";
-
 // In a card the page continues the question above it, on the card's surface and from its left edge.
 const IN_CARD_CSS = `${PAGE_BODY}{background:transparent}${PAGE_BODY}>main{padding:.25rem 0 0}`;
 
@@ -62,14 +59,11 @@ export function decisionPageFragment({ source, kit }: DecisionPage, theme: "ligh
   page.setAttribute("data-codecast-theme", theme);
 
   const clean = new DOMParser().parseFromString(sanitizePageHtml(`<style>${css}</style>${page.outerHTML}`), "text/html");
-  const slot = clean.createElement("slot");
-  slot.name = ANSWER_SLOT;
-  const position = clean.querySelector("[data-decision-answers], dk-answers");
-  if (position) position.replaceChildren(slot);
-  // The answers sit in the page's flow and stay the card's: they read in its type, not a canvas's.
+  // The live answers are the card's, drawn after the page and out of reach of its styles, so the page's own list of them goes.
+  clean.querySelectorAll("dk-answers").forEach((el) => el.remove());
   const base = `:host{font-family:inherit;line-height:inherit}:is(${PAGE_HTML},${PAGE_BODY}){display:block}`;
   return `<style>${base}${usesKit ? scopePageCss(kit.css, theme) + IN_CARD_CSS : ""}</style>${clean.head.innerHTML}` +
-    `<div style="container:${PAGE_CONTAINER}/inline-size">${clean.body.innerHTML}${position ? "" : slot.outerHTML}</div>`;
+    `<div style="container:${PAGE_CONTAINER}/inline-size">${clean.body.innerHTML}</div>`;
 }
 
 const HELD_PAGES = 20;

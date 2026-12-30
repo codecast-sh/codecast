@@ -76,8 +76,8 @@ function useDebounced(value: string, ms: number): string {
 /** What a canvas element marked `data-press` or `data-change` hands its owner: the name, the element's other data-* values, and an input's value. */
 export type CanvasEvent = { kind: "press" | "change"; name: string; data: Record<string, string>; value?: string };
 
-/** Renders sanitized HTML into a Shadow DOM so its styles are encapsulated. `onEvent` makes it interactive: the markup carries no handlers, only names. `onDraw` runs our own code over the tree each time it is filled; `children` are the light elements its slots take. */
-export function ShadowCanvas({ html, className = "", onEvent, onDraw, children }: { html: string; className?: string; onEvent?: (e: CanvasEvent) => void; onDraw?: (root: ShadowRoot) => void; children?: ReactNode }) {
+/** Renders sanitized HTML into a Shadow DOM so its styles are encapsulated. `onEvent` makes it interactive: the markup carries no handlers, only names. `onDraw` runs our own code over the tree each time it is filled. */
+export function ShadowCanvas({ html, className = "", onEvent, onDraw }: { html: string; className?: string; onEvent?: (e: CanvasEvent) => void; onDraw?: (root: ShadowRoot) => void }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<ShadowRoot | null>(null);
   const router = useRouter();
@@ -156,7 +156,7 @@ export function ShadowCanvas({ html, className = "", onEvent, onDraw, children }
     return releasePictures;
   }, [html, server, jwt, pending]);
 
-  return <div className={className} style={{ contain: "layout paint", isolation: "isolate", position: "relative" }}><div ref={hostRef} className={CANVAS_HOST_CLASS}>{children}</div></div>;
+  return <div className={className} style={{ contain: "layout paint", isolation: "isolate", position: "relative" }}><div ref={hostRef} className={CANVAS_HOST_CLASS} /></div>;
 }
 
 // The fence language the canvas claims. Owned here so every markdown dispatcher

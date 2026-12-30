@@ -18,6 +18,7 @@ import { pageGateKeys, usePageEmbedQuery, type PageInfo } from '@codecast/web/ho
 import { Text } from '@/components/Themed';
 import { getActiveScheme, themedStyles, useTheme } from '@/constants/Theme';
 import { CONVEX_ORIGIN } from '@/lib/convex';
+import { PAGE_HEIGHT_SCRIPT, readPageHeight, type PageHeight } from '@/lib/decisionPageFrame';
 import { optionalNative } from '@/lib/optionalNative';
 import { FadeGradient } from '@/components/CollapsibleBody';
 import { serverWebNavigationAllowed, serverWebSource } from '@/lib/serverSources';
@@ -39,7 +40,7 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
    *  cannot be shown (the page's card then says why and opens it). */
   words?: ReactNode;
 }) {
-  const [measured, setMeasured] = useState<{ src: string; height: number }>();
+  const [measured, setMeasured] = useState<PageHeight & { src: string }>();
   const [failed, setFailed] = useState<string>();
   const Theme = useTheme();
   const router = useRouter();
@@ -52,34 +53,33 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
   const framed = !!WebViewComp && !!info && !info.missing && !info.locked;
   const src = framed ? pageEmbedUrl(CONVEX_ORIGIN, slug, getActiveScheme(), pageGateKeys(info), info!.version, true) : null;
 
+  const drawn = measured?.src === src ? measured : undefined;
   if (whole && src && failed !== src) return (
     <View>
-      <View testID="decision-html" style={{ height: measured?.src === src ? measured.height : height }}>
+      <View testID="decision-html" style={{ height: drawn?.height ?? height, overflow: 'hidden' }}>
       <WebViewComp
         key={src}
         source={serverWebSource(src)}
         onShouldStartLoadWithRequest={(req: { url: string; isTopFrame?: boolean }) => serverWebNavigationAllowed(src, req)}
         scrollEnabled={false}
         javaScriptEnabled
-        injectedJavaScript={`(function(){
-          document.querySelectorAll('dk-answers,[data-decision-answers]').forEach(function(node){node.remove();});
-          if(window.__decisionKit)document.querySelectorAll('main > h1, main > header > h1').forEach(function(node){node.style.display='none';});
-          var previous=0;
-          function measure(){var height=Math.ceil(document.body.getBoundingClientRect().height);if(height>0&&height!==previous){previous=height;window.ReactNativeWebView.postMessage(JSON.stringify({type:'decision-height',height:height}));}}
-          new ResizeObserver(measure).observe(document.body);measure();
-        })();true;`}
+        injectedJavaScript={PAGE_HEIGHT_SCRIPT}
         onMessage={(event: { nativeEvent: { data: string } }) => {
-          try {
-            const value = JSON.parse(event.nativeEvent.data);
-            if (value.type === 'decision-height' && typeof value.height === 'number' && Number.isFinite(value.height) && value.height > 0) setMeasured({ src, height: value.height });
-          } catch { /* Other page messages do not change layout. */ }
+          const page = readPageHeight(event.nativeEvent.data);
+          if (page) setMeasured({ src, ...page });
         }}
         onError={() => setFailed(src)}
         onHttpError={() => setFailed(src)}
         setSupportMultipleWindows={false}
         style={{ backgroundColor: Theme.bg }}
       />
+      {drawn?.cut ? <FadeGradient colors={[Theme.bg + '00', Theme.bg]} style={styles.fade} pointerEvents="none" /> : null}
       </View>
+      {/* Always there: a page can hide its own end in ways no measurement sees. */}
+      <Pressable onPress={open} hitSlop={10} accessibilityRole="button" accessibilityLabel={`${drawn?.cut ? 'Read the rest' : 'Open'}: ${title}`} accessibilityHint="Opens the page" style={[styles.openPill, styles.openUnder]} testID="decision-page-open">
+        <Text style={styles.openText}>{drawn?.cut ? 'Read the rest' : 'Open'}</Text>
+        <Feather name="maximize-2" size={11} color={Theme.text} />
+      </Pressable>
       {words ? <AskersWords>{words}</AskersWords> : null}
     </View>
   );
@@ -152,6 +152,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   kicker: { fontSize: 10.5, letterSpacing: 0.4, textTransform: 'uppercase', color: Theme.textMuted0 },
   title: { fontSize: 13.5, fontWeight: '600', color: Theme.text, marginTop: 1 },
   openPill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7, backgroundColor: Theme.bgAlt },
+  openUnder: { alignSelf: 'flex-end', marginTop: 8 },
   openText: { fontSize: 12, fontWeight: '500', color: Theme.text },
   words: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 6 },
   frame: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Theme.borderLight, backgroundColor: Theme.bg },
