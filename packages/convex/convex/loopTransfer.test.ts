@@ -21,26 +21,26 @@ async function fixture() {
 
 test("a probe sends nothing and a replay of the handoff consumes the same arm once", async () => {
   const { t, owner, ticket, queued } = await fixture();
-  expect(await owner.mutation(api.pendingMessages.transferLoop, { ...ticket, probe: true })).toBe("ready");
+  expect(await owner.mutation(api.loopTransfer.transferLoop, { ...ticket, probe: true })).toBe("ready");
   expect(await queued()).toHaveLength(0);
-  expect(await owner.mutation(api.pendingMessages.transferLoop, { ...ticket, probe: false })).toBe("scheduled");
+  expect(await owner.mutation(api.loopTransfer.transferLoop, { ...ticket, probe: false })).toBe("scheduled");
   await new Promise(resolve => setTimeout(resolve, 20));
   await t.finishInProgressScheduledFunctions();
   expect(await queued()).toHaveLength(1);
-  await Promise.all([1, 2].map(() => t.mutation(internal.pendingMessages.fireTransferredLoop, ticket)));
+  await Promise.all([1, 2].map(() => t.mutation(internal.loopTransfer.fireTransferredLoop, ticket)));
   expect(await queued()).toMatchObject([{ content: "Review the next batch", origin: "scheduler" }]);
-  expect(await owner.mutation(api.pendingMessages.transferLoop, { ...ticket, probe: true })).toBe("stale");
+  expect(await owner.mutation(api.loopTransfer.transferLoop, { ...ticket, probe: true })).toBe("stale");
 });
 
 test("a different owner, native fire, cancellation, new arm or kill invalidates the ticket", async () => {
   const { t, owner, ticket, queued, loop } = await fixture();
-  expect(await owner.mutation(api.pendingMessages.transferLoop, { ...ticket, device_id: "other", probe: true })).toBe("stale");
+  expect(await owner.mutation(api.loopTransfer.transferLoop, { ...ticket, device_id: "other", probe: true })).toBe("stale");
   for (const patch of [
     { loop_state: { ...loop, prompt: "different" } }, { loop_state: { ...loop, status: "waking" as const } }, { loop_state: { ...loop, status: "stopped" as const } },
     { loop_state: { ...loop, armed_at: Date.now() } }, { loop_state: loop, inbox_killed_at: Date.now() },
   ]) {
     await t.run(ctx => ctx.db.patch(ticket.conversation_id, patch));
-    await t.mutation(internal.pendingMessages.fireTransferredLoop, ticket);
+    await t.mutation(internal.loopTransfer.fireTransferredLoop, ticket);
   }
   expect(await queued()).toHaveLength(0);
 });

@@ -10,7 +10,7 @@ import { spendCompactionVerdict } from "../idleCompactionVerdict.js";
 
 const names = [
   "collectHibernationCandidates", "hibernationCandidate", "hibernateSessionNow", "runHibernationPass",
-  "hibernationPassOnce", "hibernationPasses", "paneHibernationPass", "sdkHibernationPass", "sdkHibernationCandidate", "parkSdkCandidate",
+  "hibernationPassOnce", "hibernationPasses", "paneHibernationPass",
   "attemptHibernation", "previewHibernation", "refuseTarget", "takeTargetRefusal", "hibernationLocalUnchanged",
   "trackSessionPaneForTests", "sessionParkStateForTests", "setSyncServiceForTests",
   "wakeStatusAfterPark", "clearHibernationPark", "forgetHibernationPark", "clearSessionTrackingForKill",
@@ -85,6 +85,7 @@ export function createHibernationHarness() {
     let syncServiceRef = null;
     // No SDK backend in this world: every session is a pane.
     let claudeSdkBackend = null;
+    const sdkParking = { sdkHibernationPass: async () => 0 };
     const SUBAGENT_ACTIVITY_MAX_ENTRIES = 500;
     let subagentCoverageLostAt = -Infinity;
     const WORKING_STATUS_THROTTLE_MS = 10_000;

@@ -64,15 +64,17 @@ import {
   STRAIN_HIBERNATE_IDLE_MS, agentForeignDescendants, hibernationBlockReason, hibernationPolicyFor,
   machineStrainReason, requestedParkIdleMs, parkTargetsBeyondAgent, refusedRecentlySkip, selectHibernationCandidates,
   subagentRecentlyActive, hibernationRefusals, liveHibernationRefusals, parkOnRequest, serialHibernation,
-  sdkHibernationPolicy, strainChangeLine, summarizeReapSkips, type HibernationCandidate, type HibernationPolicy, type HibernationSource, type MachineStrain,
+  strainChangeLine, summarizeReapSkips, type HibernationCandidate, type HibernationPolicy, type HibernationSource, type MachineStrain,
   askUserQuestionStillPending, deferHibernationHookStop, expectedHibernationExits, expectHibernationExit, hibernationRefusalReason,
-  parkSdkHostedSession, sdkHostedSessions, type HibernationGateIo,
+  type HibernationGateIo,
 } from "./hibernation.js";
 export { IDLE_PARK_REQUEST_MAX_PASSES, reapSkipBucket, resetHibernationRefusalsForTests, resetIdleParkRequestForTests, summarizeReapSkips } from "./hibernation.js";
 import { SCAN_CHUNK_BYTES, openBackgroundTasks, primeOpenTaskScan, type OpenTaskInfo } from "./backgroundTaskScan.js";
 import { antigravityTranscriptTailCanceled, openAntigravityBackgroundTasks, primeAntigravityOpenTaskScan, verifiedAntigravityOpenTasks } from "./antigravityBackgroundTasks.js";
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { LoopTransfers } from "./loopTransfer.js";
+import { createSdkHostParking } from "./sdkHostParking.js";
+import { createAccountSwitchRestart } from "./accountSwitchRestart.js";
 import type { LoopState as ParkLoop } from "@codecast/shared/contracts";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
@@ -6842,78 +6844,6 @@ function liveClaudePaneOf(conversationId: string): LiveClaudeSession | undefined
   const sessionId = buildReverseConversationCache(readConversationCache())[conversationId];
   const names = new Set([startedSessionTmux.get(conversationId)?.tmuxSession, sessionId ? resumeSessionCache.get(sessionId) : undefined].filter(Boolean));
   return liveClaudeSessions().find((s) => names.has(s.id));
-}
-
-/** Whether a terminal's turn is over: its transcript ends on a finished turn or an API error, or the screen shows a limit dialog. A limit dialog leaves the turn open in the transcript, as a running command does, so only the screen tells them apart. */
-async function terminalTurnStopped(transcript: string, tty: string): Promise<boolean> {
-  const tail = readFileTailSync(transcript);
-  if (jsonlTailApiError(tail) !== null || classifyTranscriptTail(tail, { skipLocalCommands: true }) === "idle") return true;
-  const pane = await findTmuxPaneForTty(tty);
-  if (!pane || !validateTmuxTarget(pane)) return false;
-  return limitDialogOnPane((await tmuxExec(["capture-pane", "-p", "-J", "-t", pane], { timeout: 3000 })).stdout);
-}
-
-/**
- * What a restart onto another account would cut in this session's running
- * process (`held`): a turn, a prompt it waits on, a timer, a subagent or a
- * background job. `ready` is the last look before the stop: the same process,
- * still idle, with nothing written or delivered since this read.
- */
-async function accountSwitchHold(conversationId: string, sessionId: string, io: HibernationPassIo): Promise<{ held?: string; ready: () => boolean }> {
-  const backend = claudeSdkBackend?.isRunning(conversationId) ? claudeSdkBackend : null;
-  const no = () => false;
-  const host = backend?.hostSnapshot(conversationId);
-  if (backend && (host?.status !== "idle" || host.pending.length)) return { held: "mid-turn", ready: no };
-  const proc = host ? null : await findSessionProcess(sessionId, "claude");
-  if (!host && !proc) return { ready: () => !claudeSdkBackend?.isRunning(conversationId) };
-  const transcript = host ? io.sdkTranscript?.(sessionId) : findSessionFile(sessionId)?.path;
-  if (!transcript) return { held: "transcript-unknown", ready: no };
-  const { size, mtimeMs } = fs.statSync(transcript);
-  const status = knownAgentStatus(sessionId);
-  if (proc && !await terminalTurnStopped(transcript, proc.tty)) return { held: "mid-turn", ready: no };
-  const startedAt = host ? host.startedAt : Date.parse((await snapshotProcessTableAsync({ timeout: 3000 })).find((p) => p.pid === proc!.pid)?.startedAt ?? "");
-  const held = await inProcessWorkRefusal(sessionId, transcript, Number.isFinite(startedAt) ? startedAt : -Infinity);
-  return {
-    held: held ?? undefined,
-    ready: () => {
-      if (io.deliveryActive(sessionId, conversationId) || knownAgentStatus(sessionId) !== status) return false;
-      if (host) {
-        const live = backend!.hostSnapshot(conversationId);
-        if (!live || live.pid !== host.pid || live.startedAt !== host.startedAt || live.claudeSessionId !== host.claudeSessionId || live.status !== "idle" || live.pending.length) return false;
-      } else if (!isPidAlive(proc!.pid)) return false;
-      const now = fs.statSync(transcript, { throwIfNoEntry: false });
-      return now?.size === size && now.mtimeMs === mtimeMs;
-    },
-  };
-}
-
-/**
- * Stop a session parked on the old login, so its next start reads the new one.
- * The session goes on, so programs it runs in its own tmux sessions stay up.
- * Only live work and timers keep it running (`held` says which). Being pinned,
- * open in a terminal or just resumed does not: its process would answer on the
- * old account until it ends. A timer that Codecast can take over moves with the park.
- */
-export async function restartForAccountSwitch(conversationId: string, hint?: string, overrides: Partial<HibernationPassIo> = {}): Promise<{ stopped: boolean; held?: string }> {
-  const sessionId = claudeSdkBackend?.sessionFor(conversationId) ?? hint ?? buildReverseConversationCache(readConversationCache())[conversationId];
-  const io = { ...productionHibernationIo, ...overrides };
-  const { held, ready } = sessionId
-    ? await accountSwitchHold(conversationId, sessionId, io).catch(() => ({ held: "work-unreadable", ready: () => false }))
-    : { held: undefined, ready: undefined };
-  if (held) {
-    if (held !== "local-timer" || !claudeSdkBackend?.isRunning(conversationId)) return { stopped: false, held };
-    const refused = await parkStoppedSdkHost(sessionId!, conversationId, {
-      ...io,
-      lifecycle: async (conv, session) => {
-        const life = await io.lifecycle(conv, session);
-        return life && { ...life, inboxPinnedAt: null, hasPendingMessages: false };
-      },
-    });
-    return refused ? { stopped: false, held: refused } : { stopped: true };
-  }
-  const { result } = await killConversationBackends(conversationId, "continues", sessionId, false, { ready });
-  if (result === "not_ready") return { stopped: false, held: "evidence-changed" };
-  return { stopped: !!result && result !== "no_process" && result !== "no_session" };
 }
 
 async function killConversationBackends(
@@ -24341,7 +24271,7 @@ export async function hibernateSessionNow(
   // A session an SDK host runs (`cast _claude-sdk-host`) has no pane: its park stops the host.
   const sdkConv = claudeSdkBackend?.conversationForSession(sessionId);
   const candidates = !sdkConv ? await collectHibernationCandidates(io, sessionId)
-    : hibernatedSessions.has(sessionId) ? [] : [sdkHibernationCandidate(sessionId, sdkConv, io, io.now())];
+    : hibernatedSessions.has(sessionId) ? [] : [sdkParking.sdkHibernationCandidate(sessionId, sdkConv, io, io.now())];
   if (candidates === null) return { error: "tmux is not answering, so nothing was parked" };
   const cand = candidates.find((c) => c.sessionId === sessionId);
   if (!cand) return hibernatedSessions.has(sessionId)
@@ -24351,64 +24281,32 @@ export async function hibernateSessionNow(
     return { result: "skipped_conversation-conflict", error: "not parked: conversation-conflict" };
   }
   cand.conversationId ??= conversationId;
-  const refusal = sdkConv ? await parkSdkCandidate(cand, io) : await attemptHibernation(cand, io);
+  const refusal = sdkConv ? await sdkParking.parkSdkCandidate(cand, io) : await attemptHibernation(cand, io);
   return refusal ? { result: `skipped_${refusal}`, error: `not parked: ${refusal}` } : { result: "hibernated" };
 }
 
-/** A session an SDK host runs, as the policy reads it: no pane, so nobody attached and no process shared. */
-function sdkHibernationCandidate(sessionId: string, conversationId: string, io: HibernationPassIo, now: number): HibernationCandidate {
-  return hibernationCandidate(sessionId, `sdk:${conversationId}`, conversationId, 0, false, io, now);
-}
+const sdkParking = createSdkHostParking({
+  backend: () => claudeSdkBackend, io: productionHibernationIo, hibernated: hibernatedSessions,
+  knownStatus: knownAgentStatus, resumedAt: (sessionId) => lastResumeAt.get(sessionId), candidate: hibernationCandidate,
+  workRefusal: inProcessWorkRefusal, passOnce: hibernationPassOnce, markParked: markSessionParked,
+  drainTransfers: () => void drainLoopTransfers(), log, reaperLog,
+});
+export const parkLimitedHosts = sdkParking.parkLimitedHosts;
 
-/** Park one SDK-hosted session (parkSdkHostedSession) behind every gate a pane park applies. Null when parked. */
-function parkSdkCandidate(cand: HibernationCandidate, io: HibernationPassIo): Promise<string | null> {
-  const { sessionId } = cand;
-  const conversationId = cand.conversationId;
-  if (!claudeSdkBackend || !conversationId) return Promise.resolve("no-live-host");
-  const backend = claudeSdkBackend;
-  const host = backend.hostSnapshot(conversationId);
-  if (!host || (backend.specFor(conversationId)?.agent ?? "claude") !== "claude" || host.claudeSessionId !== sessionId || host.status !== "idle" || host.pending.length) return Promise.resolve("host-not-idle");
-  let transfer: ParkLoop | undefined;
-  let evidence: { file: string; size: number; mtimeMs: number } | undefined;
-  return parkSdkHostedSession(cand, conversationId, {
-    backend,
-    refusal: () => hibernationRefusalReason(cand, { ...io, acceptLoop(loop) {
-      if (!io.transfers || loop.status !== "armed" || !loop.prompt?.trim() || loop.wakeup_at <= io.now() + 60_000) return false;
-      transfer = loop;
-      return true;
-    } }),
-    unchanged: () => {
-      const live = backend.hostSnapshot(conversationId);
-      if (!live || live.pid !== host.pid || live.startedAt !== host.startedAt || live.claudeSessionId !== sessionId ||
-        live.status !== "idle" || live.pending.length || !evidence || (transfer && transfer.wakeup_at <= io.now() + 30_000)) return false;
-      const stat = fs.statSync(evidence.file);
-      return stat.size === evidence.size && stat.mtimeMs === evidence.mtimeMs &&
-        knownAgentStatus(sessionId) === cand.status && !io.deliveryActive(sessionId, conversationId) && !hibernatedSessions.has(sessionId);
-    },
-    transcript: () => io.sdkTranscript?.(sessionId) ?? null,
-    workRefusal: async (file, sinceMs) => {
-      const { size, mtimeMs } = await fs.promises.stat(file);
-      const refusal = await inProcessWorkRefusal(sessionId, file, sinceMs, transfer);
-      if (refusal) return refusal;
-      evidence = { file, size, mtimeMs };
-      if (transfer && !await io.transfers?.prepare({
-        ticket: { conversation_id: conversationId, session_id: sessionId, device_id: deviceId(),
-          armed_at: transfer.armed_at, wakeup_at: transfer.wakeup_at, prompt: transfer.prompt! },
-        owner: { pid: host.pid, sessionId: host.sessionId }, transcript: file, size,
-      })) return "loop-not-accepted";
-      return null;
-    },
-    expectExit: () => expectHibernationExit(sessionId),
-    markParked: () => {
-      markSessionParked(sessionId, cand.tmux, conversationId, Math.round(cand.awakeIdleMs / 3600000));
-      if (transfer && io.transfers === loopTransfers) void drainLoopTransfers();
-    },
-  });
-}
+export const restartForAccountSwitch = createAccountSwitchRestart({
+  backend: () => claudeSdkBackend, io: productionHibernationIo,
+  sessionIdOf: (conversationId) => buildReverseConversationCache(readConversationCache())[conversationId],
+  processOf: (sessionId) => findSessionProcess(sessionId, "claude"), transcriptOf: (sessionId) => findSessionFile(sessionId)?.path,
+  readTail: readFileTailSync, tailApiError: jsonlTailApiError, knownStatus: knownAgentStatus,
+  paneOfTty: (tty) => findTmuxPaneForTty(tty), validTarget: validateTmuxTarget,
+  screenOf: async (pane) => (await tmuxExec(["capture-pane", "-p", "-J", "-t", pane], { timeout: 3000 })).stdout,
+  workRefusal: inProcessWorkRefusal, parkStoppedSdkHost: sdkParking.parkStoppedSdkHost,
+  stop: (conversationId, sessionId, ready) => killConversationBackends(conversationId, "continues", sessionId, false, { ready }),
+});
 
 /** Both passes: panes under the policy, then the hosts the Claude SDK backend runs under its SDK form (sdkHibernationPolicy). */
 async function hibernationPasses(io: HibernationPassIo, policy: HibernationPolicy): Promise<number> {
-  return await paneHibernationPass(io, policy) + await sdkHibernationPass(io, policy);
+  return await paneHibernationPass(io, policy) + await sdkParking.sdkHibernationPass(io, policy);
 }
 
 async function paneHibernationPass(io: HibernationPassIo, policy: HibernationPolicy) {
@@ -24419,80 +24317,6 @@ async function paneHibernationPass(io: HibernationPassIo, policy: HibernationPol
     preview: (cand, io) => previewHibernation(cand, io),
   };
   return hibernationPassOnce(io, policy, panes);
-}
-
-async function sdkHibernationPass(io: HibernationPassIo, policy: HibernationPolicy) {
-  const sdkPolicy = sdkHibernationPolicy(policy);
-  if (!sdkPolicy || !claudeSdkBackend) return 0;
-  const backend = claudeSdkBackend;
-  return hibernationPassOnce(io, sdkPolicy, {
-    name: "sdk hibernation", concurrency: 4,
-    collect: async (io) => sdkHostedSessions(backend, (id) => hibernatedSessions.has(id)).map((s) => sdkHibernationCandidate(s.sessionId, s.conversationId, io, io.now())),
-    park: (cand, io) => parkSdkCandidate(cand, io),
-    // The shared gates; the in-process work check and the last look at the stop are the real park's.
-    preview: (cand, io) => hibernationRefusalReason(cand, io),
-  });
-}
-
-/** An SDK host stopped by a limit. The limit ended this very resume, so it supersedes the resume's grace period. */
-function limitedSdkCandidate(sessionId: string, conversationId: string, io: HibernationPassIo): HibernationCandidate {
-  return { ...sdkHibernationCandidate(sessionId, conversationId, io, io.now()), resumedAgoMs: Infinity };
-}
-
-function parkStoppedSdkHost(sessionId: string, conversationId: string, io: HibernationPassIo): Promise<string | null> {
-  return parkSdkCandidate(limitedSdkCandidate(sessionId, conversationId, io), io);
-}
-
-// Only a finished turn whose limit the server has recorded may skip the
-// normal idle and resume delays. The server still decides when to continue.
-let limitCursor = 0;
-export async function parkLimitedHosts(overrides: Partial<HibernationPassIo> = {}) {
-  const io = { ...productionHibernationIo, ...overrides };
-  const policy = io.policy();
-  const backend = claudeSdkBackend;
-  if (!backend || !policy.sdkIdleMs || policy.sdkIdleMs < 0 || policy.dryRun) return 0;
-  const now = io.now();
-  const limited = sdkHostedSessions(backend, id => hibernatedSessions.has(id)).filter(({ conversationId }) => {
-    const host = backend.hostSnapshot(conversationId);
-    return host?.status === "idle" && !host.pending.length && host.lastError?.kind === "rate_limit" &&
-      now - host.lastError.at >= 60_000;
-  });
-  const count = Math.min(limited.length, 16);
-  let parked = 0;
-  for (let i = 0; i < count; i++) {
-    const { sessionId, conversationId } = limited[limitCursor++ % limited.length];
-    const errorAt = backend.hostSnapshot(conversationId)?.lastError?.at;
-    if (!errorAt || errorAt < (lastResumeAt.get(sessionId) ?? 0)) continue;
-    if (hibernationBlockReason(limitedSdkCandidate(sessionId, conversationId, io))) continue;
-    const life = await io.lifecycle(conversationId, sessionId);
-    if (life?.limitedSession?.session !== sessionId || life.limitedSession.device !== deviceId()) continue;
-    const current = backend.hostSnapshot(conversationId);
-    if (current?.lastError?.at !== errorAt || current.lastError.kind !== "rate_limit") continue;
-    if (!await parkStoppedSdkHost(sessionId, conversationId, { ...io, lifecycle: async () => life })) parked++;
-  }
-  if (parked) reaperLog(`parked ${parked} rate-limited SDK hosts`, false);
-  return parked;
-}
-
-// Each sweep runs at most once at a time, independently of the pane reaper.
-// parkSdkHostedSession serializes manual, limited and ordinary parks per host.
-function startSdkSweeps() {
-  // Inspect hosts as they reattach. On a loaded Mac, waiting for hundreds
-  // of serial host probes can delay even the first idle pass by minutes.
-  const schedule = (ms: number, sweep: () => Promise<number>) => {
-    const run = async () => {
-      let next = ms;
-      try {
-        const parked = await sweep();
-        // A full batch means the pass may have left eligible hosts behind.
-        if (parked >= 32) next = 15_000;
-      } catch (error) { log(`[HIBERNATE] SDK pass failed: ${String(error)}`); }
-      finally { setTimeout(run, next).unref(); }
-    };
-    setTimeout(run, 15_000).unref();
-  };
-  schedule(30_000, () => parkLimitedHosts());
-  schedule(60_000, () => sdkHibernationPass(productionHibernationIo, productionHibernationIo.policy()));
 }
 
 // A Claude pane launched before the fleet store holds a credential of its own
@@ -33580,7 +33404,7 @@ async function main(): Promise<void> {
   void sdkBackendRefusal(launchBinary("claude", { warn: log })).catch(() => {});
   void drainLoopTransfers();
   setInterval(() => void drainLoopTransfers(), 30_000).unref();
-  startSdkSweeps();
+  sdkParking.startSdkSweeps();
   const sdkReattached = claudeSdkBackend.reattachAll().then((convs) => {
     for (const conv of convs) {
       const sid = claudeSdkBackend?.sessionFor(conv);

@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { HELD_RECHECK_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
@@ -9,8 +11,7 @@ import { transcriptRebuild } from "./transcriptRebuild.js";
 import { codexProfileRefused } from "./codexProfileLaunch.js";
 import { FLEET_GATE_ACCOUNT, trackSwitchQueue, untrackSwitchQueue, waitingForRestart, type FleetState } from "./ccFleetState.js";
 import { paneOnCurrentFleet, type LiveClaudeSession } from "./ccLiveGate.js";
-import { limitDialogOnPane } from "./interactivePrompt.js";
-import { classifyTranscriptTail } from "./transcriptTurnStart.js";
+import { createAccountSwitchRestart } from "./accountSwitchRestart.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
@@ -601,30 +602,30 @@ const LIMIT_DIALOG_PANE = [
   "   Enter to confirm · Esc to cancel",
 ].join("\n");
 
-// restartForAccountSwitch and accountSwitchHold on a session in a terminal, with no SDK host.
+// accountSwitchRestart.ts on a session in a terminal, with no SDK host.
 test("a claude in a terminal restarts on a switch unless its process holds work or its turn still runs", async () => {
-  const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
-    ["terminalTurnStopped", "accountSwitchHold", "restartForAccountSwitch"].map((name) => functionBlock(source, name).text.replace("export ", "")).join("\n"));
   const killed: string[] = [];
-  const started = new Date(1_800_000_000_000).toString();
+  const dir = mkdtempSync(join(tmpdir(), "switch-restart-"));
+  const transcript = join(dir, "t.jsonl");
   const row = (type: string, message: object, extra = {}) => JSON.stringify({ type, message: { role: type, ...message }, ...extra }) + "\n";
   const limit = row("assistant", { content: [{ type: "text", text: "You've hit your limit" }] }, { isApiErrorMessage: true });
   const command = row("assistant", { stop_reason: "tool_use", content: [{ type: "tool_use", id: "b", name: "Bash", input: { command: "sleep 600" } }] });
-  let work: string | null = null, running = true, tail = limit, pane: string | null = null, screen = "", size = 1, onScan = () => {};
-  const restart = new Function("d", `with (d) { ${code}; return restartForAccountSwitch; }`)({
-    claudeSdkBackend: null, productionHibernationIo: { deliveryActive: () => false }, Date, Number,
-    fs: { statSync: () => ({ size, mtimeMs: 1 }) }, knownAgentStatus: () => "idle", isPidAlive: () => running,
-    readFileTailSync: () => tail, jsonlTailApiError: (text: string) => text.includes("isApiErrorMessage") ? "limit" : null, classifyTranscriptTail, limitDialogOnPane, validateTmuxTarget: () => true,
-    findTmuxPaneForTty: async () => pane, tmuxExec: async () => ({ stdout: screen }),
-    findSessionProcess: async () => (running ? { pid: 7, tty: "ttys1" } : null),
-    findSessionFile: () => ({ path: "/t.jsonl", agentType: "claude" }),
-    snapshotProcessTableAsync: async () => [{ pid: 7, startedAt: started }],
-    inProcessWorkRefusal: async (_id: string, _file: string, since: number) => { expect(since).toBe(1_800_000_000_000); onScan(); return work; },
-    killConversationBackends: async (conv: string, fate: string, session: string, retire: boolean, opts: { ready: () => boolean }) => {
-      expect([fate, retire]).toEqual(["continues", false]); // its own tmux programs and its worktree stay
-      if (!opts.ready()) return { result: "not_ready" };
-      killed.push(`${conv}:${session}`); return { result: running ? "killed_sigkill" : "no_process" }; },
-  }) as (conv: string, session: string) => Promise<{ stopped: boolean; held?: string }>;
+  let work: string | null = null, running = true, tail = limit, pane: string | null = null, screen = "", onScan = () => {};
+  writeFileSync(transcript, limit);
+  const restart = createAccountSwitchRestart({
+    backend: () => null, io: { deliveryActive: () => false } as never, sessionIdOf: () => undefined,
+    processOf: async () => (running ? { pid: process.pid, tty: "ttys1" } : null), transcriptOf: () => transcript,
+    readTail: () => tail, tailApiError: (text) => text.includes("isApiErrorMessage") ? "limit" : null, knownStatus: () => "idle",
+    paneOfTty: async () => pane, validTarget: () => true, screenOf: async () => screen,
+    // Work is counted from this process's own start.
+    workRefusal: async (_id, _file, since) => { expect(since).toBeGreaterThan(0); onScan(); return work; },
+    parkStoppedSdkHost: async () => { throw new Error("no SDK host here"); },
+    stop: async (conv, session, ready) => {
+      if (!ready!()) return { result: "not_ready" };
+      killed.push(`${conv}:${session}`);
+      return { result: running ? "killed_sigkill" : "no_process" };
+    },
+  });
   expect(await restart("c", "s")).toEqual({ stopped: true });
   work = "open-background-work";
   expect(await restart("c", "s")).toEqual({ stopped: false, held: "open-background-work" });
@@ -638,10 +639,11 @@ test("a claude in a terminal restarts on a switch unless its process holds work 
   screen = LIMIT_DIALOG_PANE;
   expect(await restart("c", "s")).toEqual({ stopped: true });
   // Someone continued it while its transcript was being read.
-  onScan = () => { size++; };
+  onScan = () => appendFileSync(transcript, "\n");
   expect(await restart("c", "s")).toEqual({ stopped: false, held: "evidence-changed" });
   onScan = () => {};
   running = false;
   expect(await restart("c", "s")).toEqual({ stopped: false });
   expect(killed).toEqual(["c:s", "c:s", "c:s"]);
+  rmSync(dir, { recursive: true });
 });
