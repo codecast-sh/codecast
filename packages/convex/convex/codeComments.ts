@@ -582,7 +582,7 @@ const REPLY_MIRROR_WAIT_MS = 2000;
 
 async function githubHeaders(token: string) {
   return {
-    Authorization: `Bearer ${await openToken(token)}`,
+    Authorization: `Bearer ${await openToken(token, "github")}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
     "Content-Type": "application/json",

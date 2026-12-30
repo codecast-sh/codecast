@@ -12,6 +12,7 @@
 // answers a recording with its creator and the teammates it identified; and the row carries
 // its own liveness (`last_beat`) because there are no seat leases to read it
 // off, plus the audio file it uploads when it stops.
+import { slackBotToken } from "./lib/sealedPlaces";
 import { personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -2812,7 +2813,7 @@ export const slackTokenForChannel = internalQuery({
         .query("slack_installations")
         .withIndex("by_workspace", (q: any) => q.eq("workspace_id", row.workspace_key))
         .first();
-      if (install?.bot_token) return install.bot_token;
+      if (install?.bot_token) return slackBotToken(install);
     }
     return null;
   },

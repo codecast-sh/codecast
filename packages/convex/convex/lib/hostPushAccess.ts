@@ -7,7 +7,7 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { internalMutation } from "../functions";
 import { deviceTokenCaller } from "../apiTokens";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./sealedPlaces";
 import { generateAppJWT, mintRepositoryName } from "./githubAppToken";
 import { GITHUB, githubHeaders, installationSaysCanPush } from "./githubRest";
 import { sha256Hex } from "./hash";

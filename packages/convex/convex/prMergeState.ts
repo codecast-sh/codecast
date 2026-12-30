@@ -26,7 +26,7 @@ export async function fetchMergeState(
 
   const [owner, repo] = pr.repository.split("/");
   const headers = {
-    Authorization: `Bearer ${await openToken(token)}`,
+    Authorization: `Bearer ${await openToken(token, "github")}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
   };

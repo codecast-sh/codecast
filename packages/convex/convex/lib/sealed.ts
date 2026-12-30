@@ -16,6 +16,7 @@
 // VAULT_KEY_SOURCE says what new values are written as: `kms`, `env`, or unset
 // for the format before this one. Reads take all three, whatever it says.
 import { decodeBase64, encodeBase64 } from "@platform/crypto/base64";
+import { isSealed, SELECTED } from "./sealedPlaces";
 import { internal } from "../_generated/api";
 import { hmacSha256Hex } from "./hmac";
 import { currentMasterKey, KeyServiceError, newDataKey, unwrapDataKey, type KeyPurpose, type WrappedKey } from "./keyService";
@@ -26,8 +27,8 @@ export type KeySource = "kms" | "env" | "legacy";
 /** Where a sealed value lives. `scope` is the workspace key (`team:…`, `user:…`), or the outside account a token belongs to. */
 export type Place = { scope: string; table: string; row: string; field: string };
 
-/** Enough of an action's ctx to keep a workspace's data key; null where there is none (a sign-in callback), which makes a key for that one value. */
-export type KeyCtx = { runQuery: (ref: any, args: any) => Promise<any>; runMutation: (ref: any, args: any) => Promise<any> } | null;
+/** Previews read existing keys with runMutation set to null. A null context (a sign-in callback) makes a key for that one value. */
+export type KeyCtx = { runQuery: (ref: any, args: any) => Promise<any>; runMutation: ((ref: any, args: any) => Promise<any>) | null } | null;
 
 /** What new values are written as. A setting it does not know throws: a typo must not quietly keep the old way. */
 export function keySource(): KeySource {
@@ -42,8 +43,7 @@ const AES = "AES-GCM";
 const b64 = (bytes: Uint8Array) => encodeBase64(bytes, "base64url");
 const unb64 = (s: string) => decodeBase64(s, "base64url") as Uint8Array<ArrayBuffer>;
 
-/** Whether a stored string is sealed in this format. A token from before it is stored as it is, and no provider's token starts this way. */
-export const isSealed = (stored: string) => /^[ke]1\.[A-Za-z0-9_-]+\./.test(stored);
+export { isSealed };
 
 const headOf = (master: string, p: Place) => b64(text.encode(JSON.stringify([master, p.scope, p.table, p.row, p.field])));
 
@@ -94,7 +94,9 @@ async function dataKeyFor(ctx: KeyCtx, scope: string, purpose: KeyPurpose): Prom
   let stored: WrappedKey | null = ctx ? await ctx.runQuery(refs.current, { scope, purpose, master: currentMasterKey().id }) : null;
   if (!stored) {
     const { plain, ...made } = await newDataKey(scope, purpose);
-    stored = ctx ? ((await ctx.runMutation(refs.keep, { scope, purpose, ...made, recovery: await recoveryCopy(plain) })) as WrappedKey) : made;
+    // Still validate recovery settings during a preview, without choosing a permanent key.
+    const recovery = ctx ? await recoveryCopy(plain) : undefined;
+    stored = ctx?.runMutation ? ((await ctx.runMutation(refs.keep, { scope, purpose, ...made, recovery })) as WrappedKey) : made;
     if (stored.wrapped === made.wrapped) {
       void keep(keptId(made, scope, purpose), Promise.resolve(plain));
       return { ...made, raw: plain };
@@ -107,7 +109,9 @@ async function dataKeyFor(ctx: KeyCtx, scope: string, purpose: KeyPurpose): Prom
 
 /** Make sure a workspace's key is at hand before something that cannot be undone: a refresh spends the old token, so a key service that is away must say so first. */
 export async function readyToSeal(ctx: KeyCtx, scope: string): Promise<void> {
-  if (keySource() === "kms") await dataKeyFor(ctx, scope, "value");
+  const source = keySource();
+  if (source === "kms") await dataKeyFor(ctx, scope, "value");
+  if (source === "env") await envAesKey(writeSecret(), scope);
 }
 
 // ── The recovery copy ────────────────────────────────────────────────────────
@@ -135,6 +139,12 @@ async function recoveryCopy(raw: Uint8Array): Promise<string | undefined> {
 const ENV_MASTER = "env";
 const envKeys = () => [process.env.CONNECTION_SECRETS_KEY, process.env.CONNECTION_SECRETS_KEY_PREVIOUS].filter((k): k is string => !!k);
 
+function writeSecret(): string {
+  const secret = process.env.CONNECTION_SECRETS_KEY;
+  if (!secret) throw new KeyServiceError("NotConfigured", "Stored credentials are not configured on this deployment: set CONNECTION_SECRETS_KEY");
+  return secret;
+}
+
 async function envAesKey(secret: string, scope: string): Promise<CryptoKey> {
   const raw = await crypto.subtle.importKey("raw", text.encode(secret), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: text.encode(`codecast-sealed-e1:${scope}`) }, raw, { name: AES, length: 256 }, false, ["encrypt", "decrypt"]);
@@ -152,10 +162,9 @@ export async function seal(ctx: KeyCtx, plain: string, place: Place): Promise<st
     prefix = `k1.${headOf(data.master, place)}.${data.wrapped}`;
     key = await aesKey(data.raw);
   } else {
-    const secret = process.env.CONNECTION_SECRETS_KEY;
-    if (source === "legacy" || !secret) throw new KeyServiceError("NotConfigured", "Stored credentials are not configured on this deployment: set CONNECTION_SECRETS_KEY");
+    if (source === "legacy") throw new KeyServiceError("NotConfigured", "Stored credentials are not configured on this deployment: set CONNECTION_SECRETS_KEY");
     prefix = `e1.${headOf(ENV_MASTER, place)}`;
-    key = await envAesKey(secret, place.scope);
+    key = await envAesKey(writeSecret(), place.scope);
   }
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: AES, iv, additionalData: text.encode(prefix) }, key, text.encode(plain));
@@ -189,14 +198,13 @@ export async function openWithDataKey(stored: string, raw: Uint8Array): Promise<
 
 /**
  * A sealed value opened, or null when it does not open: damaged, moved from
- * another place, or its key is gone. `place` is where the caller found it;
- * null only where a token arrives as an argument, apart from its row.
+ * another place, or its key is gone. `place` is where the caller found it.
  * Throws KeyServiceError when the key service gave no answer, which says
  * nothing about the value. `secrets`: the deployment keys an `e1` value is tried under.
  */
-export async function openSealed(stored: string, place: Place | null, secrets: string[] = envKeys()): Promise<string | null> {
+export async function openSealed(stored: string, place: Place, secrets: string[] = envKeys()): Promise<string | null> {
   const at = sealedParts(stored);
-  if (!at || (place && !samePlace(at.place, place))) return null;
+  if (!at || !place || !samePlace(at.place, place)) return null;
   if (at.wrapped) {
     const raw = await unwrap({ master: at.master, wrapped: at.wrapped }, at.place.scope, "value");
     return raw && decryptUnder(at, await aesKey(raw));
@@ -223,7 +231,7 @@ export const sealOr = (ctx: KeyCtx, plain: string, place: Place, legacy: () => s
   keySource() === "legacy" ? Promise.resolve(legacy()) : seal(ctx, plain, place);
 
 /** Read one back, whichever way it was stored. */
-export const openOr = (stored: string, place: Place | null, legacy: () => Promise<string | null>): Promise<string | null> => (isSealed(stored) ? openSealed(stored, place) : legacy());
+export const openOr = (stored: string, place: Place, legacy: () => Promise<string | null>): Promise<string | null> => (isSealed(stored) ? openSealed(stored, place) : legacy());
 
 // ── Tokens that were stored as they are ──────────────────────────────────────
 
@@ -231,8 +239,21 @@ export const openOr = (stored: string, place: Place | null, legacy: () => Promis
 export const sealToken = (ctx: KeyCtx, token: string, place: Place): Promise<string> => sealOr(ctx, token, place, () => token);
 
 /** The token to send, from what is stored: called where the request is made, so what travels between functions stays sealed. */
-export async function openToken(stored: string, place: Place | null = null): Promise<string> {
-  if (!isSealed(stored)) return stored;
+export async function openToken(stored: string, expected: Place | "github" | "slack"): Promise<string> {
+  let place: Place;
+  if (typeof expected === "string") {
+    if (!stored.startsWith(SELECTED)) {
+      if (!isSealed(stored)) return stored;
+      throw new KeyServiceError("Undecryptable", "Missing account for stored sign-in");
+    }
+    [place, stored] = JSON.parse(stored.slice(SELECTED.length));
+    const allowed = expected === "github" ? place.table === "users" : place.table === "slack_installations" || place.table === "slack_user_tokens";
+    if (!allowed) throw new KeyServiceError("Undecryptable", "Wrong service for stored sign-in");
+  } else {
+    if (stored.startsWith(SELECTED)) throw new KeyServiceError("Undecryptable", "Invalid stored credential");
+    if (!isSealed(stored)) return stored;
+    place = expected;
+  }
   const token = await openSealed(stored, place);
   if (token === null) throw new KeyServiceError("Undecryptable", "The stored sign-in for this service no longer opens: connect it again");
   return token;
@@ -248,9 +269,7 @@ export async function workspaceDigest(ctx: KeyCtx, input: string, scope: string)
     const { raw } = await dataKeyFor(ctx, scope, "digest");
     return `k1:${(await hmacSha256Hex(b64(raw), input)).slice(0, 32)}`;
   }
-  const secret = process.env.CONNECTION_SECRETS_KEY;
-  if (!secret) throw new KeyServiceError("NotConfigured", "Stored credentials are not configured on this deployment: set CONNECTION_SECRETS_KEY");
-  return envDigest(secret, input, scope);
+  return envDigest(writeSecret(), input, scope);
 }
 
 /** The same under a given deployment key: `e1:` digests are recomputed under the previous one while it is replaced. */

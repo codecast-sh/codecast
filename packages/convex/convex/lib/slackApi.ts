@@ -28,7 +28,7 @@ export async function slackApi(token: string, method: string, params: Record<str
   }
   try {
     // `token` is as it is stored: a sealed one is opened here, where it is used.
-    headers.Authorization = `Bearer ${await openToken(token)}`;
+    headers.Authorization = `Bearer ${await openToken(token, "slack")}`;
     const resp = await fetch(`https://slack.com/api/${method}`, { method: "POST", headers, body });
     return (await resp.json()) as SlackResp;
   } catch (error) {

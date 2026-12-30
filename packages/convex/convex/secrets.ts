@@ -34,7 +34,7 @@ import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDeci
 import { renewalOf } from "./lib/secretRenewal";
 import { countUses, dropUses, usesOf } from "./lib/secretUses";
 import { notifyAsked } from "./lib/secretAskNotice";
-import { decryptSecret, encryptSecret, otherDigestsOf, sealRowOf, secretDigestOf } from "./lib/secretCrypto";
+import { decryptSecret, digestText, encryptSecret, otherDigestsOf, sealRowOf, secretDigestOf } from "./lib/secretCrypto";
 import { orKeyServiceError } from "./lib/keyService";
 import { consumePresence } from "./lib/presence";
 import { namerFor } from "./lib/personNaming";
@@ -618,7 +618,8 @@ export const valueTarget = internalQuery({
     }
     // A sign-in saved again from the person's own Chrome at their press (lib/secretCapture) is the person's write.
     const vouched = row.kind === "signin" ? (args.vouch ? await vouchFor(ctx, args.user_id, args.vouch, row) : null) ?? (await runVouchFor(ctx, args.user_id, row)) : null;
-    return { renew, vouched: vouched ? String(vouched) : undefined, id: row._id, seal_row: sealRowOf(row), workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
+    const exposedKmsDigest = row.exposed_at !== undefined && row.value_digest?.startsWith("k1:") ? row.value_digest : undefined;
+    return { renew, exposedKmsDigest, vouched: vouched ? String(vouched) : undefined, id: row._id, seal_row: sealRowOf(row), workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
   },
 });
 
@@ -629,6 +630,7 @@ export const storeValue = internalMutation({
     workspace: v.string(),
     value_enc: v.string(),
     ...valueFieldValidators,
+    different_from_digest: v.optional(v.string()), // current KMS digest whose payload was verified different
     other_digests: v.optional(v.array(v.string())), // otherDigestsOf: compared, never stored
     previous_digest: v.optional(v.string()), // what a call begun before other_digests sends
     event: v.union(v.literal("rotated"), v.literal("fulfilled"), v.literal("refreshed")),
@@ -690,7 +692,10 @@ export const storeValue = internalMutation({
     }
     // Exposure belongs to the value: only a different one clears it; a cookie refresh never does.
     const sameValue = !!row.value_digest && [args.value_digest, args.previous_digest, ...(args.other_digests ?? [])].includes(row.value_digest);
-    const clearsExposure = args.event !== "refreshed" && !sameValue;
+    // A KMS digest can change with the master alone. A comparison against an
+    // earlier row cannot clear the mark on a value written in the meantime.
+    const verified = !row.value_digest?.startsWith("k1:") || row.value_digest === args.different_from_digest;
+    const clearsExposure = args.event !== "refreshed" && !sameValue && verified;
     // A sign-in's cookie refresh replaces in place; every other value write
     // keeps the one it replaces, and ends the approvals given for it.
     let value_id = row.value_id;
@@ -812,11 +817,12 @@ async function sealAndStore(ctx: any, args: WriteArgs, want: "ready" | "requeste
     let raw = args.payload;
     // A merged login is written only over the value it merged from.
     let expected = args.expected_updated_at;
-    if (event === "rotated" && target.kind === "login" && hasValue(target)) {
+    let stored: SecretPayload | null = null;
+    if (event === "rotated" && (target.kind === "login" || target.exposedKmsDigest) && hasValue(target)) {
       // One that no longer decrypts is replaced whole: rotate is how it gets fixed.
       const [enc] = await loadCiphertexts(ctx, [target]);
-      const stored = enc ? await decryptSecret(enc, target.workspace, target.seal_row) : null;
-      if (stored) {
+      stored = enc ? await decryptSecret(enc, target.workspace, target.seal_row) : null;
+      if (stored && target.kind === "login") {
         raw = mergeLogin(stored as LoginPayload, raw);
         expected = target.value_updated_at;
       }
@@ -827,7 +833,11 @@ async function sealAndStore(ctx: any, args: WriteArgs, want: "ready" | "requeste
       const outside = signinScopeProblem(checked.payload as SigninPayload, target.sites);
       if (outside) return { error: outside };
     }
+    // Compare the same fields the digest covers across master replacement or
+    // rollback. If the old value cannot be opened, keep its exposure mark.
+    const different = target.exposedKmsDigest && stored && digestText(target.kind, stored) !== digestText(target.kind, checked.payload);
     const res = await ctx.runMutation(internal.secrets.storeValue, {
+      different_from_digest: different ? target.exposedKmsDigest : undefined,
       user_id: userId,
       id: target.id,
       workspace: target.workspace,

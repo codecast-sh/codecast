@@ -8,6 +8,7 @@
 // for <name>." The recording keeps the huddle (transcripts.slack_huddle_id),
 // and the teammates in the huddle while it records may read it
 // (lib/slackHuddles.shareWithHuddle).
+import { slackBotToken } from "./lib/sealedPlaces";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
@@ -122,7 +123,7 @@ export const noticeTarget = internalQuery({
     const link = huddle ? await tellableLink(ctx, huddle) : null;
     const install = link ? await ctx.db.get(link.installation_id) : null;
     if (!huddle || !link || !install) return null;
-    return { channel: huddle.slack_channel_id, thread_ts: huddle.thread_ts, token: install.bot_token, team_id: install.team_id ?? link.team_id };
+    return { channel: huddle.slack_channel_id, thread_ts: huddle.thread_ts, token: slackBotToken(install), team_id: install.team_id ?? link.team_id };
   },
 });
 

@@ -16,6 +16,7 @@
 // bridge identity with an `external_author` snapshot of their name and face.
 // The bot never speaks as itself into chat, and the bridge never speaks into
 // Slack.
+import { slackBotToken, slackInstall, slackPersonToken } from "./lib/sealedPlaces";
 import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -213,7 +214,7 @@ async function linkByWorkspaceChannel(ctx: ReadCtx, workspace: string, channel: 
 // the install handed to the mirror code carries it in the app's place. One
 // substitution, every reader.
 async function installForLink(ctx: ReadCtx, link: Link, install: Install): Promise<Install | null> {
-  if (link.kind !== "dm") return install;
+  if (link.kind !== "dm") return slackInstall(install);
   const token = await dmLinkToken(ctx, link, install._id);
   return token && { ...install, bot_token: token.token };
 }
@@ -413,7 +414,7 @@ export const resolveLinkAuth = internalQuery({
       ok: true as const,
       user_id: userId,
       team_id: channel.team_id,
-      bot_token: install.bot_token,
+      bot_token: slackBotToken(install),
       bot_user_id: install.bot_user_id,
       user_token: (await userTokenFor(ctx, install._id, userId))?.token ?? null,
       workspace_id: install.workspace_id,
@@ -861,7 +862,7 @@ export const teamSlackContext = internalQuery({
     }
     return {
       ok: true as const,
-      bot_token: install.bot_token,
+      bot_token: slackBotToken(install),
       bot_user_id: install.bot_user_id,
       user_token: (await userTokenFor(ctx, install._id, userId))?.token ?? null,
       workspace_id: install.workspace_id,
@@ -883,7 +884,10 @@ export const postNotice = internalAction({
 
 export const installationById = internalQuery({
   args: { id: v.id("slack_installations") },
-  handler: async (ctx, args) => await ctx.db.get(args.id),
+  handler: async (ctx, args) => {
+    const install = await ctx.db.get(args.id);
+    return install && slackInstall(install);
+  },
 });
 
 // ── Inbound: ingest ──────────────────────────────────────────────────────────
@@ -1130,7 +1134,7 @@ export const dmScanContext = internalQuery({
     if (!token || !(await tokenStands(ctx, token))) return null;
     const install = await ctx.db.get(token.installation_id);
     if (!install) return null;
-    return { token, install };
+    return { token: { ...token, token: slackPersonToken(token) }, install: slackInstall(install) };
   },
 });
 
@@ -1954,7 +1958,7 @@ export const channelFileRepairContext = internalQuery({
     if (!install) return null;
     const links = (await ctx.db.query("slack_channel_links").withIndex("by_installation", (q: any) => q.eq("installation_id", install._id)).collect())
       .filter((l) => l.kind !== "dm" && l.options.files);
-    return { install, link_ids: links.map((l) => l._id) };
+    return { install: slackInstall(install), link_ids: links.map((l) => l._id) };
   },
 });
 
@@ -2355,8 +2359,8 @@ export const memberActionAuth = internalQuery({
       link_id: link._id,
       slack_channel_id: link.slack_channel_id,
       members_at: link.slack_members_at ?? null,
-      install,
-      writer_token: writer === "bot" ? install.bot_token : writer === "user" ? userToken!.token : null,
+      install: slackInstall(install),
+      writer_token: writer === "bot" ? slackBotToken(install) : writer === "user" ? userToken!.token : null,
     };
   },
 });
@@ -2928,6 +2932,8 @@ export const pushContext = internalQuery({
     // Never for an agent's line. A session or the anchor writing in somebody's
     // room must not appear in Slack as that person typing; those keep going as
     // the app, named "… (agent)", which is the whole point of that naming.
+    install = slackInstall(install);
+    const appToken = install.bot_token;
     let asPerson = false;
     const byHand = !isAgentLine(message);
     const token = byHand ? await userTokenFor(ctx, install._id, message.user_id) : null;
@@ -2941,7 +2947,6 @@ export const pushContext = internalQuery({
       // must not borrow the person's account, so it stays here.
       return null;
     }
-    const appToken = (await ctx.db.get(link.installation_id))!.bot_token;
     const root = message.thread_root_id ? await ctx.db.get(message.thread_root_id) : null;
     // Mentions written in the line, mapped to Slack people where we know them.
     const handleToSlack: Record<string, string> = {};

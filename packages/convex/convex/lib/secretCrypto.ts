@@ -31,7 +31,7 @@ export async function secretDigestOf(ctx: KeyCtx, kind: SecretKind, payload: Sec
   return (await workspaceDigest(ctx, input, workspace)) ?? (await valueDigest(kind, payload, connectionKey("Vault")));
 }
 
-/** The same value's digests under every other key a stored one may still be under, while a key is being replaced: compared, never stored. */
+/** Alternate deployment-key digests for comparison only. For an exposed KMS digest, secrets.ts compares the payload before clearing exposure. */
 export async function otherDigestsOf(kind: SecretKind, payload: SecretPayload, workspace: string): Promise<string[]> {
   const input = digestText(kind, payload);
   const key = connectionSecretsKey();

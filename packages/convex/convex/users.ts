@@ -26,7 +26,8 @@ import { reissueWaitingMigrations, settleLateResume } from "./lib/migrationReiss
 import { AGENT_MODEL_CONFIG, fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
 import { applyModelPreferenceOp, validateClientModelPreference, validateModelPreferenceOp } from "@codecast/shared/contracts/modelPreferences";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { githubGrantedScopes, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubGrantedScopes } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { adminChangesZones, recutChangesDays } from "./lib/changesDirty";
 import { normalizeTimezone } from "./lib/teamDay";
 import { startedBefore } from "./pathStats";

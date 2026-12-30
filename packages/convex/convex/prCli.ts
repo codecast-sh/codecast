@@ -35,7 +35,8 @@ import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
 import { isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { teamRepositories } from "./lib/teamRepositories";
-import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubAccessAdvice, githubAccessGap } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 
 const EVENT_LIMIT = 10;
 const LIST_LIMIT = 20;

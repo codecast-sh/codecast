@@ -1,6 +1,6 @@
 import { orKeyServiceError } from "./lib/keyService";
 import { openToken, sealToken } from "./lib/sealed";
-import { slackBotPlace, slackUserPlace } from "./lib/sealedPlaces";
+import { slackBotPlace, slackBotToken, slackUserPlace } from "./lib/sealedPlaces";
 import { publicPersonName } from "./lib/personNaming";
 import { mutation, query, internalMutation, internalQuery, internalAction, action } from "./functions";
 import { v } from "convex/values";
@@ -479,7 +479,7 @@ export const resolveLinkContext = internalQuery({
     const anchor = await callerAnchor(ctx, userId, args.team ? "team" : "user", args.team_id);
     if (!anchor) return { ok: false, error: "The workspace has no agent to link: seat one first (cast org staff)" };
     const install = await installationForAnchor(ctx, anchor);
-    return { ok: true, bot_token: install?.bot_token, workspace_id: install?.workspace_id };
+    return { ok: true, bot_token: install ? slackBotToken(install) : undefined, workspace_id: install?.workspace_id };
   },
 });
 
@@ -553,7 +553,7 @@ export const linkChannel = action({
 
     const resp = await fetch(
       `https://slack.com/api/conversations.info?channel=${encodeURIComponent(args.channel)}`,
-      { headers: { Authorization: `Bearer ${await openToken(token)}` } },
+      { headers: { Authorization: `Bearer ${await openToken(token, "slack")}` } },
     );
     const data = (await resp.json()) as { ok: boolean; error?: string; channel?: { is_member?: boolean } };
     if (!data.ok) return { ok: false, error: `Slack: ${data.error}`, channel: args.channel };
@@ -748,7 +748,7 @@ export const resolvePostContext = internalQuery({
     if (!anchor || anchor.status === "decommissioned") return { ok: false };
     if (!(await userCanAccessAnchor(ctx, userId, anchor))) return { ok: false };
     const install = await installationForAnchor(ctx, anchor, row.workspace_key);
-    return { ok: true, bot_token: install?.bot_token, team_id: anchor.team_id };
+    return { ok: true, bot_token: install ? slackBotToken(install) : undefined, team_id: anchor.team_id };
   },
 });
 

@@ -24,6 +24,8 @@
 // The run*/dispatch fakes route by getFunctionName, so a typo'd internal
 // function path fails HERE, not first in prod (the `internal as any` cast has
 // already disabled the compiler's check).
+import { seal } from "./lib/sealed";
+import { googlePlace } from "./lib/sealedPlaces";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
@@ -117,6 +119,7 @@ function actionCtx(userId: string | null, t: Record<string, any[]>, gates: Recor
 }
 
 const realFetch = globalThis.fetch;
+const vaultEnv = { VAULT_KEY_SOURCE: process.env.VAULT_KEY_SOURCE, CONNECTION_SECRETS_KEY: process.env.CONNECTION_SECRETS_KEY };
 const savedEnv = { id: process.env.GOOGLE_OAUTH_CLIENT_ID, secret: process.env.GOOGLE_OAUTH_CLIENT_SECRET };
 
 beforeEach(() => {
@@ -126,6 +129,10 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  for (const [k, v] of Object.entries(vaultEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   process.env.GOOGLE_OAUTH_CLIENT_ID = savedEnv.id;
   process.env.GOOGLE_OAUTH_CLIENT_SECRET = savedEnv.secret;
 });
@@ -435,6 +442,19 @@ describe("confirmConnection (the relay defense)", () => {
     expect(fresh.ok).toBe(false);
   });
 
+  test("an expired confirmation cannot revoke a grant moved from another row", async () => {
+    process.env.VAULT_KEY_SOURCE = "env";
+    process.env.CONNECTION_SECRETS_KEY = "local-test-key";
+    const calls = stubGoogle();
+    const t = tables();
+    const ctx = actionCtx(OWNER, t);
+    const pending = await connectPending(ctx);
+    t.google_installations[0].pending_expires_at = 1;
+    t.google_installations[0].email = "other@gmail.com";
+    expect(await (confirmConnection as any)._handler(ctx, pending)).toMatchObject({ error: "expired" });
+    expect(revokeCalls(calls)).toHaveLength(0);
+  });
+
   test("an expired confirmation deletes the row and revokes the orphaned grant", async () => {
     const calls = stubGoogle();
     const t = tables();
@@ -488,6 +508,20 @@ describe("getFreshAccessToken", () => {
     expect(sent.get("grant_type")).toBe("refresh_token");
   });
 
+  test("a missing env write key leaves a legacy rotating grant unspent", async () => {
+    const enc = await encryptRefreshToken(PLAINTEXT_RT, CLIENT_SECRET);
+    const t = tables({ google_installations: [confirmedRow(enc)] });
+    process.env.VAULT_KEY_SOURCE = "env";
+    delete process.env.CONNECTION_SECRETS_KEY;
+    const calls = stubGoogle();
+    const res = await (getFreshAccessToken as any)._handler(actionCtx(OWNER, t), { installation_id: "gi_1" });
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("CONNECTION_SECRETS_KEY");
+    expect(calls).toHaveLength(0);
+    expect(t.google_installations[0].refresh_token_enc).toBe(enc);
+    expect(t.google_installations[0].refresh_lease_id).toBeUndefined();
+  });
+
   test("a ROTATED refresh token in the response is re-encrypted and persisted", async () => {
     const enc = await encryptRefreshToken(PLAINTEXT_RT, CLIENT_SECRET);
     const t = tables({ google_installations: [confirmedRow(enc)] });
@@ -531,6 +565,17 @@ describe("getFreshAccessToken", () => {
 });
 
 describe("disconnect", () => {
+  test("a grant copied from another account is never revoked", async () => {
+    process.env.VAULT_KEY_SOURCE = "env";
+    process.env.CONNECTION_SECRETS_KEY = "local-test-key";
+    const enc = await seal(null, PLAINTEXT_RT, googlePlace(OWNER, "other@gmail.com", "refresh_token_enc"));
+    const t = tables({ google_installations: [confirmedRow(enc)] });
+    const calls = stubGoogle();
+    expect(await (disconnect as any)._handler(actionCtx(OWNER, t), { installation_id: "gi_1" })).toEqual({ ok: true });
+    expect(calls).toHaveLength(0);
+    expect(t.google_installations).toHaveLength(0);
+  });
+
   test("owner: revokes the DECRYPTED token at Google, then deletes the row", async () => {
     const enc = await encryptRefreshToken(PLAINTEXT_RT, CLIENT_SECRET);
     const t = tables({ google_installations: [confirmedRow(enc)] });

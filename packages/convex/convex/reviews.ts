@@ -1,5 +1,6 @@
 import { v } from "convex/values";
-import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubAccessAdvice, githubAccessGap } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { mutation, query, action, internalQuery, internalMutation } from "./functions";
 import { api, internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";

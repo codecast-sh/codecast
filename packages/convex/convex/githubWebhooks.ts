@@ -21,7 +21,7 @@ import { noteDeletedOnGithub, wasDeletedOnGithub } from "./lib/githubDeletedComm
 import { recordLanded, releaseHeld } from "./lib/taskLanded";
 import { tasksOnBranch } from "./lib/unlandedChange";
 import { v } from "convex/values";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";

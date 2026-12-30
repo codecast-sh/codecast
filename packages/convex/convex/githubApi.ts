@@ -1,3 +1,4 @@
+import { selectedGithubToken } from "./lib/sealedPlaces";
 import { openToken } from "./lib/sealed";
 import { v } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
@@ -54,7 +55,7 @@ async function githubFetch(
   const response = await fetch(url, {
     method: init.method,
     headers: {
-      "Authorization": `Bearer ${await openToken(token)}`,
+      "Authorization": `Bearer ${await openToken(token, "github")}`,
       "Accept": "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "Content-Type": "application/json",
@@ -99,7 +100,7 @@ export const postPRComment = internalAction({
     const response = await fetch(url, {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
+        "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "Content-Type": "application/json",
@@ -528,7 +529,7 @@ export const postCommentToGitHub = internalAction({
         const response = await fetch(url, {
           method: "POST",
           headers: {
-            "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
+            "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "Content-Type": "application/json",
@@ -614,7 +615,7 @@ export const syncRepositoryCommits = internalAction({
 
       const response = await fetch(url, {
         headers: {
-          "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
+          "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
           "Accept": "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
         },
@@ -636,7 +637,7 @@ export const syncRepositoryCommits = internalAction({
         const commitUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/commits/${commit.sha}`;
         const detailResponse = await fetch(commitUrl, {
           headers: {
-            "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
+            "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
           },
@@ -707,7 +708,7 @@ export const getUserRepositories = internalAction({
 
     const response = await fetch(url, {
       headers: {
-        "Authorization": `Bearer ${await openToken(args.github_access_token)}`,
+        "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
       },
@@ -747,7 +748,7 @@ export type PRPath = { filename: string; status: string; sha?: string; previous_
  */
 export async function fetchPRFiles(repository: string, prNumber: number, token: string) {
   const [owner, repo] = splitRepository(repository);
-  const headers = { "Authorization": `Bearer ${await openToken(token)}`, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+  const headers = { "Authorization": `Bearer ${await openToken(token, "github")}`, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
   const prResponse = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${prNumber}`, { headers });
   if (!prResponse.ok) throw new Error(`GitHub API error fetching PR: ${prResponse.status} ${await prResponse.text()}`);
   const prData = await prResponse.json();
@@ -834,7 +835,7 @@ function repoParts(repository: string): [string, string] {
 
 async function ghHeaders(token: string) {
   return {
-    Authorization: `Bearer ${await openToken(token)}`,
+    Authorization: `Bearer ${await openToken(token, "github")}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
   };
@@ -1740,7 +1741,8 @@ export const forgetRevokedGithubToken = internalMutation({
   args: { user_id: v.id("users"), token: v.string() },
   handler: async (ctx, args): Promise<boolean> => {
     const user = await ctx.db.get(args.user_id);
-    if (!user || user.github_access_token !== args.token) return false;
+    const stored = user?.github_access_token;
+    if (!user || !stored || selectedGithubToken(user, stored) !== args.token) return false;
     await ctx.db.patch(args.user_id, { github_access_token: undefined, github_scopes: undefined });
     return true;
   },
