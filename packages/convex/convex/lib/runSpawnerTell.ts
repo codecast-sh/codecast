@@ -36,8 +36,8 @@ export async function changeSessionToTell(ctx: { db: any }, run: Pick<Doc<"workf
 /** The name the run's messages go out under, as its runner signs them. */
 export async function runNameOf(ctx: { db: any }, run: Doc<"workflow_runs">, task: Doc<"tasks"> | null): Promise<string> {
   const wf = await runWorkflowOf(ctx, run);
-  const change: Doc<"code_changes"> | null = !task && run.change_id ? await ctx.db.get(run.change_id) : null;
-  return runSenderName(wf?.label || wf?.name || run.workflow_name || "flow", task?.short_id ?? change?.short_id);
+  const change: Doc<"code_changes"> | null = run.change_id ? await ctx.db.get(run.change_id) : null;
+  return runSenderName(wf?.label || wf?.name || run.workflow_name || "flow", change?.short_id ?? task?.short_id);
 }
 
 /**

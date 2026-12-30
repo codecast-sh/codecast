@@ -714,6 +714,16 @@ A change can leave its task while its run goes on. From then on nothing said on
 that run reaches the task: no blocker, review or card, neither why the run stopped
 nor that it finished, and the task's status is left alone.
 
+A run that stops leaves its change owed until it is live (`owedChanges.ts`), and
+the record is the change's: with no task it is owed all the same, and a second
+change on its task neither settles it nor takes its record. It ends when the
+change lands or is dropped, or when a person drops its task; a task closed as done
+does not end it. What the change's task waits for holds it, so a change that has to
+wait and has no task is given one. The messages name `chg-N`, and the bell opens its
+page. A session that takes the change over is started on its task, or on a carrier
+when it has none that is open to that account. A run with no change stands for its
+task, as before, and its record passes to the change's first run.
+
 A stop, a machine that died, a red main and a missed deploy reach the sessions
 that wrote the files named, else `writer_conversation_id`, else the session that
 asked. A session whose person may not read the run hears nothing (`changeSessionToTell`), and a notice that a
@@ -1013,9 +1023,8 @@ the author session), `user_id`, `kind`
 
 **Switches** (`system_config` keys, `"on"` or `"off"`, off when absent):
 `change_minting` and `change_enforce` (CH15). The CLI floor is
-`CHANGE_MIN_CLI` in `packages/shared/contracts/codeChange.ts`. It sits above
-every release until the CLI that knows changes ships, and is then set to that
-release's version.
+`CHANGE_MIN_CLI` in `packages/shared/contracts/codeChange.ts`: the first release
+that knows changes, 1.1.857.
 
 **Server functions**
 

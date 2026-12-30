@@ -513,14 +513,14 @@ describe("a run with a change that codecast finds the machine for", () => {
   }
 
   test("goes to one whose cast knows changes, and starts nowhere when none does", async () => {
-    const w = await placed([["old", "1.1.900"], ["new", CHANGE_MIN_CLI]]);
+    const w = await placed([["old", "1.1.856"], ["new", CHANGE_MIN_CLI]]);
     expect(await w.row((await w.go()).run_id)).toMatchObject({ runner_device: "new", change_id: w.made.change_id });
-    const none = await placed([["old", "1.1.900"]]);
+    const none = await placed([["old", "1.1.856"]]);
     expect(await refused(none.go())).toContain("no machine can take the change right now");
   });
 
   test("moves only to another that knows them, and fails when none is left", async () => {
-    const w = await placed([["old", "1.1.900"], ["one", CHANGE_MIN_CLI], ["two", CHANGE_MIN_CLI]]);
+    const w = await placed([["old", "1.1.856"], ["one", CHANGE_MIN_CLI], ["two", CHANGE_MIN_CLI]]);
     const { run_id } = await w.go();
     const first = (await w.row(run_id)).runner_device;
     const next = first === "one" ? "two" : "one";

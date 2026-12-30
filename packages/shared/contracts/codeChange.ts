@@ -6,10 +6,9 @@ import type { DeployReach } from "./deployReach";
 
 export const CHANGE_SHORT_ID_PREFIX = "chg";
 /**
- * The first CLI that knows changes (CH15). A machine below it is never given a run that has one. No release does yet, so
- * this is above them all: set it to the version of the first one that ships it.
+ * The first CLI that knows changes (CH15), released on 2026-12-30. A machine below it is never given a run that has one.
  */
-export const CHANGE_MIN_CLI = "999.0.0";
+export const CHANGE_MIN_CLI = "1.1.857";
 
 /** The commits one codeChanges.landedAs asks about. */
 export const LANDED_AS_MAX = 100;
