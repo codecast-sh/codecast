@@ -534,11 +534,6 @@ export function isRecoveryContinueClientId(clientId: string | null | undefined):
   return !!clientId && RECOVERY_CONTINUE_ID_RE.test(clientId);
 }
 
-/** A send that sets a stopped session going again, whether recovery or a person's revive press (acct-revive-*) asked for it. */
-export function isReviveSend(clientId: string | null | undefined): boolean {
-  return isRecoveryContinueClientId(clientId) || !!clientId?.startsWith("acct-revive-");
-}
-
 // Claude Code's no-op assistant row. When a prompt reaches the CLI and no
 // model call follows — the resume hook's "Continue from where you left off."
 // landing on a session still parked at a limit, or a turn the model declined
