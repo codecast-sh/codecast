@@ -46,6 +46,7 @@ export const USER_REFS: ReadonlyArray<UserRef> = [
   { table: "orchestration_events", field: "user_id", index: "by_user_id" },
   { table: "progress_events", field: "user_id", index: "by_user_id" },
   { table: "docs", field: "user_id", index: "by_user_id" },
+  { table: "plan_versions", field: "user_id", index: "by_user" },
   { table: "doc_presence", field: "user_id", index: "by_user_doc" },
   { table: "workflows", field: "user_id", index: "by_user_id" },
   { table: "workflow_runs", field: "user_id", index: "by_user_id" },
