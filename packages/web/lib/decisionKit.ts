@@ -10,7 +10,7 @@ let kit: Promise<DecisionKit> | null = null;
 
 /** Loaded with the first page that needs it: the kit is no part of the app's first download. */
 export function loadDecisionKit(): Promise<DecisionKit> {
-  kit ??= Promise.all([import("../../cli/kit/decision-kit.css?raw"), import("../../cli/kit/decision-kit.js")]).then(
+  kit ??= Promise.all([import("../../shared/decisionKit/decision-kit.css?raw"), import("../../shared/decisionKit/decision-kit.js")]).then(
     ([css]) => ({ css: css.default, draw: (window as unknown as { decisionKit: Pick<DecisionKit, "draw"> }).decisionKit.draw }),
     (error) => { kit = null; throw error; },
   );
