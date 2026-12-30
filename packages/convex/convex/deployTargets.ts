@@ -126,27 +126,29 @@ export const publish = mutation({
     // publishers on older CLIs. Only targets published together with the same pin share the list.
     const mobile = repository === "codecast-sh/codecast" ? args.targets.find(t => t.name === "mobile") : undefined;
     const primary = mobile && (mobile.machine ?? args.targets.find(t => t.name === "cli-finalize")?.machine);
-    const refused = publishRefusal(isAdmin, args.targets, existing.filter((r) => !r.retired_at));
+    // Check the same pins and standby lists that placement will use.
+    const targets = args.targets.map(t => {
+      if (!primary || !["mobile", "desktop", "cli-finalize"].includes(t.name.trim().toLowerCase()) || (t.machine && t.machine !== primary)) return t;
+      // Until a standby joins, mobile and desktop follow the publishing checkout as before.
+      return { ...t, machine: t.machine ?? (mobile?.standby?.length ? primary : undefined), standby: t.standby ?? mobile?.standby };
+    });
+    const refused = publishRefusal(isAdmin, targets, existing.filter((r) => !r.retired_at));
     if (refused) return { team_id: teamId, repository, targets: [], refused };
     const declared = new Set<string>();
     const out: Array<{ name: string; changed: boolean }> = [];
-    for (const t of args.targets) {
+    for (const t of targets) {
       const name = t.name.trim().toLowerCase();
       if (!DEPLOY_TARGET_NAME_RE.test(name)) throw new Error(`"${t.name}" is not a target name`);
       if (declared.has(name)) throw new Error(`target ${name} is declared twice`);
       declared.add(name);
-      if (t.workflow && args.targets.some((o) => o !== t && o.workflow === t.workflow)) throw new Error(`target ${name}: workflow ${t.workflow} is named by another target; a run of it is one deploy of one target`);
-      if (t.fallback_workflow && args.targets.some((o) => o.workflow === t.fallback_workflow || (o !== t && o.fallback_workflow === t.fallback_workflow))) throw new Error(`target ${name}: fallback_workflow ${t.fallback_workflow} is named by another target; a run of it is one deploy of one target`);
+      if (t.workflow && targets.some((o) => o !== t && o.workflow === t.workflow)) throw new Error(`target ${name}: workflow ${t.workflow} is named by another target; a run of it is one deploy of one target`);
+      if (t.fallback_workflow && targets.some((o) => o.workflow === t.fallback_workflow || (o !== t && o.fallback_workflow === t.fallback_workflow))) throw new Error(`target ${name}: fallback_workflow ${t.fallback_workflow} is named by another target; a run of it is one deploy of one target`);
       const readerRefusal = t.live.kind === "json" ? liveReaderUrlRefusal(t.live.url) : null;
       if (readerRefusal) throw new Error(`target ${name}: ${readerRefusal}`);
       if (t.deadline !== undefined && !(t.deadline > 0 && t.deadline <= MAX_DEPLOY_DEADLINE_MS)) throw new Error(`target ${name}: deadline ${t.deadline} ms is not between 0 and 24h`);
       const row = existing.find((r) => r.name === name);
       const from = { device_id: args.device_id, root: args.root };
-      // Until a standby joins, mobile and desktop follow the publishing checkout as before.
-      const linux = primary && ["mobile", "desktop", "cli-finalize"].includes(name) && (!t.machine || t.machine === primary);
-      const machine = t.machine ?? (linux && mobile?.standby?.length ? primary : undefined);
-      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(machine, await heldPlace(ctx, workspace, row), from) : from;
-      const standby = t.standby ?? (linux ? mobile?.standby : undefined);
+      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, await heldPlace(ctx, workspace, row), from) : from;
       const fields = {
         command: t.command,
         runs: t.runs,
@@ -162,7 +164,7 @@ export const publish = mutation({
         machine: placed.machine,
         device_id: placed.device_id,
         root: placed.root,
-        standby: t.runs === "here" ? placeStandby(standby, row?.standby, from, placed) : undefined,
+        standby: t.runs === "here" ? placeStandby(t.standby, row?.standby, from, placed) : undefined,
         // A publish without the key (an older cast reads past it) keeps it; `fallback_workflow = ""` clears it.
         fallback_workflow: t.runs !== "here" ? undefined : t.fallback_workflow === undefined ? row?.fallback_workflow : t.fallback_workflow || undefined,
         deadline: t.deadline,
