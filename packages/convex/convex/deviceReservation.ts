@@ -9,6 +9,7 @@ import { DEVICE_ONLINE_MS, isOffReservation } from "./deviceRouting";
 import { sendMovesHeldFor } from "./lib/heldMoves";
 import { ownDevice } from "./lib/startQueue";
 import { getAuthenticatedUserId } from "./permissions";
+import { findPullableConversation } from "./devices";
 
 /** How often, and how many times, the moves that waited are looked at again: long enough for a runner's longest idle wait. */
 const HELD_MOVES_RECHECK_MS = 10 * 60 * 1000;
@@ -58,7 +59,7 @@ export const sendHeldMoves = internalMutation({
  * `allow` names the sessions a machine kept for its records still lets go on
  * over a usage limit (devices.records_allow). Either one left out stays as it is.
  */
-export async function performSetDeviceReservation(ctx: any, userId: Id<"users">, deviceId: string, purpose: string | undefined, allow?: Doc<"devices">["records_allow"]) {
+export async function performSetDeviceReservation(ctx: any, userId: Id<"users">, deviceId: string, purpose: string | undefined, allow?: Doc<"devices">["records_allow"], lead?: string) {
   const device = await ownDevice(ctx, userId, deviceId);
   if (!device) throw new Error("Unknown device");
   const reserved_for = purpose === undefined ? device.reserved_for ?? null : cleanReservationPurpose(purpose);
@@ -70,10 +71,14 @@ export async function performSetDeviceReservation(ctx: any, userId: Id<"users">,
     const conv = await ctx.db.get(a.conversation_id);
     if (!conv || conv.user_id !== userId || conv.owner_device_id !== deviceId) throw new Error("A session on that list does not run on this machine");
   }
-  await ctx.db.patch(device._id, { reserved_for: reserved_for ?? undefined, records_allow: records ? allow ?? device.records_allow : undefined });
+  const leadRow = lead && reserved_for ? await findPullableConversation(ctx, userId, lead) : null;
+  if (lead && reserved_for && !leadRow) throw new Error(`No session matches "${lead}"`);
+  await ctx.db.patch(device._id, {
+    ...(!reserved_for ? { lead_session_id: undefined } : leadRow ? { lead_session_id: leadRow._id } : {}),
+    reserved_for: reserved_for ?? undefined, records_allow: records ? allow ?? device.records_allow : undefined });
   if (isRecordsReservation(device) && !records) await releaseRecordsMachine(ctx, userId, device);
   if (device.is_remote && isOffReservation(device) && !isOffReservation({ reserved_for })) await resumeWaitingWork(ctx, userId, device);
-  return { reserved_for };
+  return { reserved_for, ...(lead !== undefined ? { lead_session_id: reserved_for ? (leadRow?._id ?? device.lead_session_id ?? null) : null } : {}) };
 }
 
 export const setDeviceReservation = mutation({
@@ -81,11 +86,12 @@ export const setDeviceReservation = mutation({
     api_token: v.optional(v.string()),
     device_id: v.string(),
     purpose: v.optional(v.string()),
+    lead: v.optional(v.string()),
     allow: v.optional(v.array(v.object({ conversation_id: v.id("conversations"), move: v.optional(v.boolean()) }))),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
-    return performSetDeviceReservation(ctx, userId, args.device_id, args.purpose, args.allow);
+    return performSetDeviceReservation(ctx, userId, args.device_id, args.purpose, args.allow, args.lead);
   },
 });

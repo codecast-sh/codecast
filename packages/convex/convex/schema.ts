@@ -3219,6 +3219,9 @@ export default defineSchema({
     // request names it alone (lib/recordsHold.ts). `move`: also onto another account; absent means a continue only.
     // No list lets no session through. It ends with the reservation.
     records_allow: v.optional(v.array(v.object({ conversation_id: v.id("conversations"), move: v.optional(v.boolean()) }))),
+    // The session that leads the machine's reserved work (cast devices reserve --lead), set by its owner. Optional, and
+    // no exception to anything yet: a machine reserved for its records takes no new work, its lead's included.
+    lead_session_id: v.optional(v.id("conversations")),
     ...deviceStartQueueFields,
     // Git-plane health per repo with live sessions on this device (gitPlane.ts),
     // heartbeat-reported: is origin a real rendezvous URL, does fetch succeed,

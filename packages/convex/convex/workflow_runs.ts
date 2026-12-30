@@ -1,4 +1,5 @@
 import { mutation, query, internalMutation } from "./functions";
+import { refuseNewWorkOn } from "./lib/recordsMachine";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -6,7 +7,8 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, resolveCreationPrivacy } from "./privacy";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
+import { queueRunOnDaemon, runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
+export { queueRunOnDaemon };
 import { killConversation } from "./conversations";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
 import { tellAskerRefused } from "./decisionReaders";
@@ -37,7 +39,6 @@ import { matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateRe
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
 import { stationStay } from "./lib/stationStay";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
-import { resolveOwnerDevice } from "./lib/startQueue";
 import { openRunPrice } from "./lib/trialRunPrices";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";
@@ -656,43 +657,6 @@ export const create = mutation({
   },
 });
 
-// Hand a run to a daemon of its owner, which executes it in tmux with
-// `cast workflow run-daemon` (daemon.ts run_workflow). `device` pins it to
-// one machine (the one that asked, for `cast workflow run --detach`); without
-// it the run goes to the machine that holds its checkout, picked the way a
-// session start is (deviceRouting.pickOwnerDevice, the spawner's machine as
-// the sticky owner). Left to whichever daemon polled first, a cloud host took
-// a role's run on a laptop folder it does not have, and every isolated
-// station it spawned was parked on itself and prepared from the laptop's
-// shared tree (Union's Prove failures, 2026-10-14). `slug` names a shipped
-// template for a run with no workflows row (orgLine.startLineRun).
-export async function queueRunOnDaemon(
-  ctx: Ctx,
-  userId: Id<"users">,
-  runId: Id<"workflow_runs">,
-  opts: { slug?: string; device?: string; now?: number } = {},
-): Promise<void> {
-  const device = opts.device ?? (await runCheckoutDevice(ctx, userId, runId));
-  await ctx.db.insert("daemon_commands", {
-    user_id: userId,
-    command: "run_workflow",
-    args: JSON.stringify({ workflow_run_id: runId, ...(opts.slug ? { workflow_slug: opts.slug } : {}) }),
-    ...(device ? { target_device_id: device } : {}),
-    created_at: opts.now ?? Date.now(),
-  });
-}
-
-async function runCheckoutDevice(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">): Promise<string | undefined> {
-  const run = await ctx.db.get(runId);
-  if (!run?.project_path) return undefined;
-  const spawner = run.spawner_conversation_id ? await ctx.db.get(run.spawner_conversation_id) : null;
-  return (await resolveOwnerDevice(ctx, userId, {
-    projectPath: run.project_path,
-    gitRoot: spawner?.project_path === run.project_path ? spawner?.git_root : undefined,
-    ownerDeviceId: spawner?.owner_device_id ?? null,
-  })) ?? undefined;
-}
-
 // The one insert shape for a run: the run row, the bound task or plan patched
 // to carry it, the primary conversation the run speaks through, and its
 // "started" message. createFromCli calls it for a run the CLI executes
@@ -844,6 +808,15 @@ export async function createRunCore(
   return { run_id: runId, primary_conversation_id: primaryConvId };
 }
 
+/**
+ * Where a run nobody placed starts, as far as the server can tell with installed CLIs: the asking machine
+ * (run_on_device, a detached run), else the machine of the session the caller named as its starter. A spawner the
+ * server stood in for the caller (projectLeadSession) names no machine. Undefined: not known.
+ */
+export function unplacedRunMachine(args: { run_on_device?: string; spawner_session?: string }, spawner: { owner_device_id?: string } | null): string | undefined {
+  return args.run_on_device ?? (args.spawner_session ? spawner?.owner_device_id : undefined);
+}
+
 // A run started from outside any session (a product's own planner calling
 // `cast workflow run --detach`) runs as the lead of its cause's project, the
 // way the sweep's runs do (orgLine.startLineRun): its gates climb that role's
@@ -873,7 +846,7 @@ export const createFromCli = mutation({
     // Execute on this machine's daemon instead of in the calling process
     // (`cast workflow run --detach`), so a caller that cannot wait (a backend
     // over a remote exec) still starts a full run. `run_on_device` is the
-    // caller's own device id, so no other machine of the account takes it.
+    // caller's own device id, also sent by foreground runs for admission before local execution.
     detach: v.optional(v.boolean()),
     run_on_device: v.optional(v.string()),
     // `cast flow run --device` (ct-98920): the whole run goes to this machine of the caller's, in its checkout of
@@ -970,6 +943,10 @@ export const createFromCli = mutation({
       return { run_id: null, queued: await requeueForSweep(ctx, lead, taskRow, userId, now, pooled.waiting), primary_conversation_id: null, spawner_conversation_id: null };
     }
     const place = pooled && "place" in pooled ? pooled.place : undefined;
+    // A run nobody placed starts on the asking machine, or on the machine of the session that named itself as its
+    // starter: none on a machine reserved for its records. The task's lead session (projectLeadSession) is only a
+    // stand-in and says nothing about where the run starts. With neither known it starts, a known gap.
+    if (!chosen && !place) await refuseNewWorkOn(ctx, userId, unplacedRunMachine(args, spawner), taskRow?.short_id ?? workflowName);
     // A place on the team's pool runs as that machine's account, and the caller owns the run (orgLine.startRoleRun).
     const host = (place?.user ?? userId) as Id<"users">;
 
@@ -1829,7 +1806,7 @@ export async function resumeRunCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wo
   if (!(await canCancelRun(ctx, userId, run))) throw new ConvexError("Only the run's owner can resume it");
   if (run.status !== "running" && run.status !== "paused") throw new ConvexError(`The run is ${run.status}: nothing to resume`);
   const now = Date.now();
-  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now });
+  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now, existingRun: true });
   await ctx.db.patch(run._id, { resume_requested_at: now, updated_at: now });
   return { ok: true };
 }
@@ -1851,7 +1828,7 @@ export async function resumeRunAt(ctx: Ctx, _by: Id<"users">, run: Doc<"workflow
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task?.execution_status === "blocked") await patchTask(ctx, task, { execution_status: undefined, execution_concerns: undefined });
   // The machine's daemon takes commands for its own account: the run's, whoever asked for the resume.
-  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now });
+  await queueRunOnDaemon(ctx, run.user_id, run._id, { device: await runMachine(ctx, run), now, existingRun: true });
   return { from_start: fromStart };
 }
 
@@ -1929,7 +1906,7 @@ export async function landAgainCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wo
   if (!device) throw new ConvexError("The machine that built the fix is not known");
   const now = Date.now();
   await ctx.db.patch(run._id, { status: "running", current_node_id: "rebase", fail_reason: undefined, fresh_branch: true, merge_cleared: undefined, resume_requested_at: now, updated_at: now });
-  await queueRunOnDaemon(ctx, run.user_id, run._id, { device, now });
+  await queueRunOnDaemon(ctx, run.user_id, run._id, { device, now, existingRun: true });
   return { ok: true };
 }
 

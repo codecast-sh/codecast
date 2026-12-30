@@ -150,6 +150,8 @@ export const agentTaskTables = {
     max_retries: v.optional(v.number()),
 
     last_run_at: v.optional(v.number()),
+    // Exact refusal prefix added by the server, so real summary prose is never stripped.
+    records_refusal_line: v.optional(v.string()),
     last_run_summary: v.optional(v.string()),
     // True when the last run ended in failTaskRun. Drives the panel's outcome
     // color and gates run auto-fold: a failed previous run must stay visible in
