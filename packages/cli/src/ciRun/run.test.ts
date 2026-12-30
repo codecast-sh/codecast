@@ -330,6 +330,80 @@ describe("cast ci run into a verdict directory a run already used", () => {
   }, 120_000);
 });
 
+describe("a GitHub token the run was started with", () => {
+  const f = fixture("repo-given");
+  const yml = path.join(".github", "workflows", "given.yml");
+  writeFileSync(path.join(f.dir, yml), `
+on: workflow_dispatch
+jobs:
+  use:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          test "$T" = ghs_given
+          git config --get http.https://github.com/.extraheader | grep -q "$(printf 'x-access-token:ghs_given' | base64)"
+          echo "began with $T"
+          echo "NEXT=gh""s_later" >> "$GITHUB_ENV"
+        env:
+          T: \${{ github.token }}
+      - run: echo "goes on with $N"; test "$N" = ghs_later
+        env:
+          N: \${{ env.NEXT || github.token }}
+`);
+  sh("git", ["-C", f.dir, "add", "."]);
+  sh("git", ["-C", f.dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "given"]);
+  const toml = path.join(tmp, "given.toml");
+  writeFileSync(toml, `repository = "o/fixture"
+[secrets.KEY]
+vault = "app-key"
+jobs = []
+[secrets.OTHER]
+vault = "other"
+jobs = []
+[secrets.GITHUB_TOKEN]
+github_app = { id = 1, installation = 2, key_secret = "KEY", given = "FIXTURE_TOKEN" }
+jobs = ["use"]
+`);
+  const run = async (token?: string) => {
+    const out = path.join(tmp, `out-given-${token ? "yes" : "no"}`);
+    let read: string[] = [];
+    const said: string[] = [];
+    const deps = { readVault: async (names: string[]) => { read = names; return {}; }, record: async () => ({ written: false }), repositoryOf: () => "o/fixture", log: (l: string) => void said.push(l) };
+    const prev = process.env.FIXTURE_TOKEN;
+    if (token) process.env.FIXTURE_TOKEN = token; else delete process.env.FIXTURE_TOKEN;
+    try {
+      const code = await runCi("HEAD", { repo: f.dir, unsandboxed: true, out, config: toml, os: "linux", workflow: yml, event: "workflow_dispatch" } as any, deps);
+      return { code, read, out, said: said.join("\n") };
+    } finally {
+      if (prev === undefined) delete process.env.FIXTURE_TOKEN; else process.env.FIXTURE_TOKEN = prev;
+    }
+  };
+
+  test("without one the App's key is read from the vault, and a run without the key stops", async () => {
+    const r = await run();
+    expect(r.read.sort()).toEqual(["app-key", "other"]);
+    expect(r.said).not.toContain("was given its GitHub token");
+    expect(r.code).not.toBe(0);
+  }, 60_000);
+
+  test("with one the job uses it, the key is not read, and no log shows it or the one a step put in its place", async () => {
+    const r = await run("ghs_given");
+    const log = readFileSync(path.join(r.out, "jobs", "use.log"), "utf-8");
+    expect({ code: r.code, log: r.code ? log : "" }).toEqual({ code: 0, log: "" });
+    expect(r.read).toEqual(["other"]);
+    expect(r.said).toContain("FIXTURE_TOKEN: this run was given its GitHub token; KEY is not read");
+    expect(r.said).not.toContain("ghs_");
+    expect(log).toMatch(/began with \*+\n[^]*goes on with \*+/);
+    expect(log).not.toContain("ghs_");
+  }, 60_000);
+
+  test("given names a variable", () => {
+    const p = parseCiConfig({ secrets: { K: { vault: "k" }, T: { github_app: { id: 1, installation: 2, key_secret: "K", given: "not a name" } } } });
+    expect("problems" in p && p.problems).toContain("secrets.T.github_app.given must be a variable name");
+  });
+});
+
 describe("a landing run's runner config", () => {
   test("its verdict says whether ci.toml at its base, which it ran under, is its sha's own", async () => {
     const f = fixture("repo-config");
