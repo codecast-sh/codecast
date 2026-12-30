@@ -32,7 +32,7 @@ const OPEN_FUNCTIONS: Record<string, string[]> = {
     "artifacts.deliverPendingComments", "artifacts.getShared", "artifacts.recordView", "liveArtifacts.sharedElements",
   ],
   "a share link: the token in it is the permission, and turning the share off ends it": [
-    "conversations.getSharedConversationMeta", "docs.getShared", "messages.getSharedMessage", "messages.getSharedMessageMeta",
+    "codeChanges.getShared", "conversations.getSharedConversationMeta", "docs.getShared", "messages.getSharedMessage", "messages.getSharedMessageMeta",
     "plans.getShared", "publicShare.getSharedCall", "publicShare.getSharedCard", "publicShare.getSharedDecision",
     "publicShare.getSharedInitiative", "publicShare.getSharedProject", "publicShare.getSharedRun", "publicShare.getSharedStack",
     "publicShare.getSharedTask", "publicShare.getSharedTrigger",

@@ -358,19 +358,16 @@ export class KnownValueStore {
   // Set by start(): resolves once the first Vault poll's values are in force.
   private settling: Promise<void> = Promise.resolve();
   private waitingSince: number | null = null;
-
   constructor(private readonly src: KnownValueSources) {
     this.timings = { answerMs: 5_000, retryMs: 3_000, retryMaxMs: 60_000, ...src.reads };
     this.reads = new BoundedReads(this.timings.answerMs);
     this.parsed = new ParsedFiles(this.reads);
     this.list = new EnvFolderList(src.configDir, () => [...this.remembered, ...[...this.envFiles].filter(([, files]) => files.length)], src.log);
   }
-
   /** Resolves once the first Vault poll after a start has its values in force. */
   whenVaultSettled(): Promise<void> {
     return this.settling;
   }
-
   /** The wait for that poll, or null when it is over. */
   vaultWait(): VaultWait | null {
     if (this.waitingSince === null) return null;
@@ -457,12 +454,10 @@ export class KnownValueStore {
     this.remembered.delete(dir);
     this.envFiles.set(dir, list);
   }
-
   /** The .env files of a directory that will not be listed: none once it is gone, those known before when this user may not. */
   private withoutListing(dir: string, e: unknown): string[] {
     return isGone(e) ? [] : this.envFiles.get(dir) ?? this.remembered.get(dir) ?? [];
   }
-
   /**
    * Resolves once `cwd` and its git root are listed, and each .env file there
    * was read and is in force, is gone, or is closed to this user. Else it throws
@@ -478,7 +473,6 @@ export class KnownValueStore {
     }
     this.list.save();
   }
-
   /**
    * Whether the .env values of these folders are in force, or without `folders`
    * those of every folder the last start knew. What is missing is read meanwhile.
@@ -491,11 +485,9 @@ export class KnownValueStore {
     for (const dir of open) this.readOwn(dir).catch(() => {});
     return !this.buildFailed && !open.length;
   }
-
   private isReady(dir: string): boolean {
     return !this.buildFailed && !!this.envFiles.get(dir)?.every((file) => this.parsed.isRead(file));
   }
-
   /** Read this directory alone: its listing, if there is none yet, and its files. */
   private readOwn(dir: string): Promise<void> {
     let own = this.tries.get(dir);
@@ -518,13 +510,11 @@ export class KnownValueStore {
     }, this.timings)));
     return own.ask();
   }
-
   private async readAll(files: string[]) {
     const found = new Map<string, Awaited<ReturnType<ParsedFiles["read"]>>>();
     for (const file of files) found.set(file, await this.parsed.read(file, collectFromDotenv));
     return found;
   }
-
   /** Read the files the last start knew, off the loop. One that is there no more goes from the list. */
   private async recall(): Promise<void> {
     const inForce = () => { if (!this.stopped) void this.rebuildSoon(); };
@@ -543,12 +533,10 @@ export class KnownValueStore {
     this.list.saveSoon();
     inForce();
   }
-
   /** Resolves once the files the last start knew are read, after 5 seconds at the latest. */
   whenRecalled(): Promise<void> {
     return this.recalled;
   }
-
   /**
    * Relist every tracked directory without blocking the loop, and rebuild if any
    * .env file came or went. A call during a pass gets one more pass after it, so
@@ -580,7 +568,6 @@ export class KnownValueStore {
     this.relisting = run().finally(() => { this.relisting = null; });
     return this.relisting;
   }
-
   collect(): KnownValue[] {
     // Vault values first: the first name wins, so a value also held in an env
     // var or a .env file still reads as the secret's Vault name.
@@ -597,7 +584,6 @@ export class KnownValueStore {
     this.parsed.keepOnly(seen);
     return values;
   }
-
   /** Collect the values again and install a matcher for them, all in one go: at a start, and for the Vault's whole first list after it. rebuildSoon does it on a running daemon. */
   rebuild(): KnownValueMatcher {
     try {
@@ -615,7 +601,6 @@ export class KnownValueStore {
     this.watchFiles();
     return this.built!.matcher;
   }
-
   /**
    * Collect the values again and build a matcher for them in pieces, since one
    * for 112,000 Vault values takes a second or more. The installed matcher
@@ -649,7 +634,6 @@ export class KnownValueStore {
     this.watchFiles();
     return (this.building ??= this.buildWanted());
   }
-
   private async buildWanted(): Promise<void> {
     while (this.wanted) {
       const values = this.wanted;
@@ -669,11 +653,9 @@ export class KnownValueStore {
     }
     this.building = null;
   }
-
   private holds(values: KnownValue[]): boolean {
     return !!this.built && this.built.matcher === active && sameValues(this.built.values, values);
   }
-
   /** Hide the values the installed matcher lacks. */
   private cover(values: KnownValue[]): void {
     const held = new Map<string, boolean>();
@@ -681,7 +663,6 @@ export class KnownValueStore {
     const missing = values.filter(({ value, vault }) => (vault ? !held.get(value) : !held.has(value)));
     early = missing.length ? buildMatcher(missing) : null;
   }
-
   private install(values: KnownValue[], matcher: KnownValueMatcher): void {
     const before = active?.size ?? -1;
     this.built = { values, matcher };
@@ -689,19 +670,16 @@ export class KnownValueStore {
     early = null;
     if (matcher.size !== before) this.src.log?.(`[KNOWN-VALUES] ${matcher.size} values from env, credential files, the Vault and ${this.cwds.size} session dirs`);
   }
-
   private failed(e: unknown): void {
     this.buildFailed = true;
     this.src.log?.(`[KNOWN-VALUES] rebuild failed: ${(e as Error)?.message ?? e}`);
   }
-
   /** A session's working directory. Loads its .env files now, so its first message is covered. */
   trackCwd(cwd: string | undefined | null): void {
     if (!cwd) return;
     if (this.addCwd(cwd)) void this.rebuildSoon();
     this.list.saveSoon();
   }
-
   start(intervalMs = 60_000): void {
     this.stopped = false;
     this.remembered = this.list.read();
@@ -721,7 +699,6 @@ export class KnownValueStore {
     }, intervalMs);
     (this.timer as any).unref?.();
   }
-
   /** Poll the Vault source and rebuild once its values arrive or change. */
   refreshVault(): Promise<void> {
     if (!this.src.vault) return Promise.resolve();
@@ -730,7 +707,6 @@ export class KnownValueStore {
       (e) => this.src.log?.(`[KNOWN-VALUES] vault refresh failed: ${(e as Error)?.message ?? e}`),
     );
   }
-
   stop(): void {
     this.list.save();
     this.stopped = true;
