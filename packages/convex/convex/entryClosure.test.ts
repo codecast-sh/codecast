@@ -23,7 +23,7 @@ import { staticClosure } from "./staticClosure.testkit";
 // users and teams now load sealedPlaces to carry the account selected for a
 // GitHub or Slack token through to the action that sends it.
 const BUDGETS: Record<string, number> = {
-  "users.ts": 165, // 2026-12-30: lib/sealedPlaces (above) is the one more. 2026-12-29: main sat at 161. The two more are who may read a profile's activity (lib/activityAccess) and the list of rows that act as an account (lib/accountAccess, a leaf that imports nothing), shared by sign-in and account deletion
+  "users.ts": 165, // 2026-12-30: lib/sealedPlaces (above) is the one more. 2026-12-29: main sat at 161. The two more are who may read a profile's activity (lib/activityAccess) and the list of rows that act as an account (lib/accountAccess, a leaf over the generated api), shared by sign-in and account deletion
   "conversations.ts": 206, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more. 2026-12-30: blame reads the rows of a sha within limits (lib/commitRows), and whether a repository is the person's own (lib/ownRemote) is asked before a moved session clones it
   "agentTasks.ts": 183, // 2026-12-30: main sat 7 into its room, and a doc limited to its owner is told in three small files (lib/docLimit, a leaf every access check reads; lib/limitedDoc; lib/roleDocs), which load nothing else new
   "messages.ts": 151,
