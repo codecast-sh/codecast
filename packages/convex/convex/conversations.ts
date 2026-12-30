@@ -18,7 +18,7 @@ import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from 
 import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
 import { commandModelArgs, enqueueStartSession, launchModelKeyOf, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";

@@ -111,8 +111,7 @@ not_older_than() {
 
 # Is the file a valid darwin binary signed by our Apple team?
 team_signed() {
-  codesign --verify --strict -- "$1" >/dev/null 2>&1 || return 1
-  codesign -dv -- "$1" 2>&1 | grep -qx "TeamIdentifier=WRG9THCK9Q"
+  codesign --verify --strict -R '=anchor apple generic and certificate leaf[subject.OU] = "WRG9THCK9Q"' -- "$1" >/dev/null 2>&1
 }
 
 # Whether this machine can check the release key's signature.
@@ -120,6 +119,11 @@ case "$(openssl version 2>/dev/null)" in
   "OpenSSL "[3-9]*|"OpenSSL "[1-9][0-9]*) CAN_VERIFY=1 ;;
   *) CAN_VERIFY="" ;;
 esac
+
+if [ "${PLATFORM}" = linux ] && [ -z "${CAN_VERIFY}" ]; then
+  echo "Error: install OpenSSL 3 or newer to verify the release signature on Linux, then run the installer again."
+  exit 1
+fi
 
 # The release manifest names the exact binary for this platform and its
 # SHA-256. The installer takes the binary only from the release host and
@@ -198,15 +202,13 @@ if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
 fi
 echo "Verified SHA-256."
 # Every Mac can check Apple's signature, also where its openssl cannot check the
-# manifest's. Elsewhere, without OpenSSL 3, the checksum is all there is.
+# manifest's.
 if [ "${PLATFORM}" = "darwin" ]; then
   if ! team_signed "${TEMP_FILE}"; then
     echo "Error: the downloaded binary is not signed by codecast's Apple team; refusing to install"
     exit 1
   fi
   echo "Verified the Apple signature."
-elif [ -z "${CAN_VERIFY}" ]; then
-  echo "Note: this machine has no OpenSSL 3, so the release signature was not checked."
 fi
 
 # Stop running daemon before replacing binary

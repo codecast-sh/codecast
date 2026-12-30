@@ -7,20 +7,21 @@
  * block of ports, recorded in PORT_BLOCKS_FILE, and the firewall refuses a
  * connection into a block from any other user but root. What the CLI listens
  * on without a secret of its own goes on a port from here (freePort,
- * listenOwn). A machine without the file uses any free port, as before.
+ * listenOwn). Only an unshared machine uses any free port.
  *
  * The blocks lie below Linux's ephemeral range (32768 up), so no program is
  * handed one of these ports by chance.
  */
 import * as fs from "node:fs";
 import * as net from "node:net";
-import { osUserName } from "./agentEnv.js";
+import { SHARED_HOST_MARKER } from "./remote/sharedHostGuard.js";
 
 export const PORT_BLOCKS_FILE = "/etc/codecast/port-blocks";
 export const PORT_BLOCKS_SCRIPT = "/etc/codecast/port-blocks.sh";
 export const PORT_BLOCKS_UNIT = "codecast-port-blocks.service";
 /** Bump when portBlocksScript changes: a box's admin daemon writes it again. */
-export const PORT_BLOCKS_VERSION = "1";
+export const PORT_BLOCKS_VERSION = "2";
+const ACTIVE = "/run/codecast-port-blocks";
 const FIRST = 28100;
 const LAST = 32699;
 const SIZE = 100;
@@ -38,10 +39,36 @@ export function parsePortBlock(text: string, user: string): PortBlock | null {
   return null;
 }
 
-/** This user's block, or null on a machine that keeps none. Read each time: a daemon can be up before its machine is shared. */
-export function ownPortBlock(file = PORT_BLOCKS_FILE, user = osUserName()): PortBlock | null {
-  if (process.platform !== "linux") return null;
-  try { return parsePortBlock(fs.readFileSync(file, "utf-8"), user); } catch { return null; }
+// Only the root script publishes this boot's protected socket UIDs, after nft succeeds.
+// The persistent allocation alone says nothing about whether the rules loaded.
+const refusal = "Cannot open a local port on this shared host. Ask the host admin to check your port assignment and restart codecast-port-blocks.service.";
+
+function confirmedBlock(text: string, uid: string): PortBlock {
+  const block = parsePortBlock(text, uid);
+  if (!block) throw new Error(refusal);
+  return block;
+}
+
+export function ownPortBlock(file = PORT_BLOCKS_FILE, marker = SHARED_HOST_MARKER, active = ACTIVE): PortBlock | null {
+  if (process.platform !== "linux" || (!fs.existsSync(marker) && !fs.existsSync(file))) return null;
+  let text: string;
+  try { text = fs.readFileSync(active, "utf-8"); } catch { throw new Error(refusal); }
+  return confirmedBlock(text, String(process.getuid!()));
+}
+
+/** Ask the SSH login itself for its UID. Only an explicit single-user result permits the default. */
+export function remotePortProbe(file = PORT_BLOCKS_FILE, marker = SHARED_HOST_MARKER, active = ACTIVE): string {
+  return `if [ -e ${marker} ] || [ -e ${file} ]; then uid=$(id -u) && blocks=$(cat ${active} 2>/dev/null) && printf '%s\\n%s\\n' "$uid" "$blocks" || echo unavailable; else echo single; fi`;
+}
+
+export function remoteChromePort(probe: string, requested?: number): number {
+  if (probe === "single") return requested ?? 9222;
+  const [uid, ...lines] = probe.split("\n");
+  if (!uid || !/^\d+$/.test(uid)) throw new Error(refusal);
+  const block = confirmedBlock(lines.join("\n"), uid);
+  const port = requested ?? block.last;
+  if (!Number.isInteger(port) || port < block.first || port > block.last) throw new Error(refusal);
+  return port;
 }
 
 /** Listen on 127.0.0.1, on a port no other user of a shared machine may connect to. Resolves to the port. */
@@ -84,21 +111,25 @@ export async function freePort(block: PortBlock | null = ownPortBlock()): Promis
  * user who listens on a port its owner let go of is never heard. A user whose
  * account is gone keeps their line and gets no rule.
  */
-export function portBlocksScript(file = PORT_BLOCKS_FILE): string {
+export function portBlocksScript(file = PORT_BLOCKS_FILE, active = ACTIVE): string {
   return `#!/bin/bash
 # codecast port blocks ${PORT_BLOCKS_VERSION}: each user's own loopback ports on this shared machine
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH
 exec 9>>${file}.lock
 flock 9
+rm -f ${active}
+confirmed=$(mktemp ${active}.XXXXXX)
+trap 'rm -f "$confirmed"' EXIT
 touch ${file}
 chmod 644 ${file}
+exhausted=0
 for u in "$@"; do
   id -u "$u" >/dev/null 2>&1 || continue
   awk -v u="$u" '$1 == u { found = 1 } END { exit !found }' ${file} && continue
   first=$(awk 'BEGIN { m = ${FIRST - 1} } $3 > m { m = $3 } END { print m + 1 }' ${file})
   last=$((first + ${SIZE - 1}))
-  if [ "$last" -gt ${LAST} ]; then echo "port-blocks: no ports left for $u" >&2; continue; fi
+  if [ "$last" -gt ${LAST} ]; then echo "port-blocks: no ports left for $u" >&2; exhausted=1; continue; fi
   echo "$u $first $last" >> ${file}
 done
 if ! command -v nft >/dev/null; then
@@ -113,12 +144,16 @@ fi
   echo '    type filter hook output priority 0; policy accept;'
   while read -r u first last; do
     uid=$(id -u "$u" 2>/dev/null) || continue
+    echo "$uid $first $last" >> "$confirmed"
     echo "    oifname \\"lo\\" tcp dport $first-$last tcp flags & (syn|ack) == syn meta skuid != { 0, $uid } reject with tcp reset"
     echo "    oifname \\"lo\\" tcp sport $first-$last tcp flags & (syn|ack) == (syn|ack) meta skuid != { 0, $uid } drop"
   done < ${file}
   echo '  }'
   echo '}'
 } | nft -f -
+chmod 644 "$confirmed"
+mv -f "$confirmed" ${active}
+[ "$exhausted" = 0 ] || exit 4
 echo "port-blocks: $(wc -l < ${file}) users"`;
 }
 
@@ -158,7 +193,7 @@ fi
 sudo systemctl daemon-reload
 sudo systemctl enable ${PORT_BLOCKS_UNIT} >/dev/null 2>&1 || true
 sudo bash ${PORT_BLOCKS_SCRIPT} ${users} 2>&1 ) </dev/null
-[ $? = 0 ] || echo "${OFF} the machine's other users can still reach each other's local ports"
+[ $? = 0 ] || echo "${OFF} could not isolate local ports for every user on this shared machine"
 set -e`;
 }
 

@@ -8,6 +8,15 @@ import { join } from "node:path";
 const read = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
 
 describe("build-mdm-pkg.sh", () => {
+  test("checks the app identity and certificate before packaging", () => {
+    const script = read("packages/electron/scripts/build-mdm-pkg.sh");
+    const verify = script.indexOf('codesign --verify --deep --strict -R "$APP_RELEASE" "$APP" || fail');
+    expect(verify).toBeGreaterThan(-1);
+    expect(script).toContain('APP_RELEASE="=anchor apple generic and identifier \\"sh.codecast.desktop\\" and certificate leaf[subject.OU] = \\"$TEAM_ID\\""');
+    expect(verify).toBeLessThan(script.indexOf("ditto --noextattr"));
+    expect(script).toContain('codesign --verify --deep --strict -R "$APP_RELEASE" "$WORK/app-root/Codecast.app" || fail');
+  });
+
   test("tests the CLI's signature against our certificate before it starts or re-signs it", () => {
     const script = read("packages/electron/scripts/build-mdm-pkg.sh");
     const verify = script.indexOf('codesign --verify --strict -R "$RELEASED" "$CLI" || fail');
