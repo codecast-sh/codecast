@@ -42,7 +42,7 @@ import { planPrune } from "./goneNames.js";
 import { fetchHold, noteHoldSeen } from "./ownReservation.js";
 import { procReading } from "../processCwds.js";
 import { listWorktrees } from "./acquireLeftovers.js";
-import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
+import { betweenDeletes, destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
@@ -700,24 +700,46 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
   return { deleted: false, keptAt, changed, told };
 }
 
+const DELETE_RUNNING = "another delete is running on this disk";
+
+/** Whether another delete holds the sweep lock of the disk `trash` lies on. */
+function deleteRunning(trash: string): boolean {
+  try {
+    betweenDeletes(path.dirname(trash), () => {});
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /**
- * reapDestroyed for the recheck a sweep starts, asked again a second apart while the answer is "later": another sweep
- * holds the lock for milliseconds, and git can die listing worktrees while another prune drops one. Left at the first
- * such moment, the trash stayed until some operation past CHECK_RETRY_MS, which on a quiet checkout may never come.
+ * reapDestroyed for the recheck a sweep starts, in a process of its own. While another delete runs it waits, however
+ * long: the sweep that started this one may itself be deleting for minutes, and on a quiet checkout no later sweep may
+ * come. The tree is judged anew once the lock is free. A wait keeps the claim young, so no other sweep starts a second
+ * recheck of it, and ends when the claim is gone. A check that failed (the processes in the tree could not be read, say)
+ * is asked five times in all, then left for a later sweep.
  */
 export async function reapPatiently(trash: string, deps: Parameters<typeof reapDestroyed>[1] & { wait?: () => Promise<unknown> } = {}): Promise<ReapResult> {
   const wait = deps.wait ?? (() => new Promise((r) => setTimeout(r, 1_000)));
-  for (let attempt = 1; ; attempt++) {
+  const gone: ReapResult = { deleted: false, deferred: ["it is no longer there"] };
+  for (let checks = 1; ; ) {
+    if (!fs.existsSync(trash)) return gone;
     const result = await reapDestroyed(trash, deps);
-    if (!("deferred" in result) || attempt >= 5) return result;
-    await wait();
+    if (!("deferred" in result)) return result;
+    const met = result.deferred.includes(DELETE_RUNNING);
+    if (!met && ++checks > 5) return result;
+    do {
+      await wait();
+      const now = new Date();
+      try { fs.utimesSync(trash, now, now); } catch { return gone; }
+    } while (met && deleteRunning(trash));
   }
 }
 
 /** Delete a judged tree, or leave it for a later sweep, which judges it again, while another delete holds the sweep lock. */
 async function deleteChecked(trash: string): Promise<ReapResult> {
   if (trashHeld(trash)) return { deleted: false, deferred: ["it is on this host's never-touch list"] }; // held since the sweep claimed it
-  return await removeUnderSweepLock(trash) ? { deleted: true } : { deleted: false, deferred: ["another delete is running on this disk"] };
+  return await removeUnderSweepLock(trash) ? { deleted: true } : { deleted: false, deferred: [DELETE_RUNNING] };
 }
 
 export function restoreTrash(trash: string, mark: DestroyMark): string {
