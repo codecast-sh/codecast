@@ -124,15 +124,21 @@ export const startForCli = mutation({
 /** Queued reviews one lease call reads while looking for its own person's. */
 export const LEASE_SCAN_MAX = 500;
 
-/** The machine's lease on up to `n` queued reviews of judges its person published, oldest first; leases nobody renewed go back first. */
+/**
+ * The machine's lease on up to `n` queued reviews of judges its person published, oldest first; leases nobody
+ * renewed go back first. A review whose judge has a gateway goes only to a machine that says it asks the gateway for
+ * each subject (`asks_gateway`): an older cast would start the session without asking, on a moment the product may
+ * refuse, so the review waits in the queue for a machine that asks.
+ */
 export const lease = internalMutation({
-  args: { api_token: v.string(), device_id: v.string(), n: v.number() },
+  args: { api_token: v.string(), device_id: v.string(), n: v.number(), asks_gateway: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<Array<{ review: Doc<"agent_reviews">; judge: Doc<"judges">; moment: Doc<"moments"> }>> => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth || !(await ownDevice(ctx, auth.userId, args.device_id))) throw new Error("Unauthorized");
     const now = Date.now();
     const lapsed: Doc<"agent_reviews">[] = await ctx.db.query("agent_reviews").withIndex("by_status_created", (q: any) => q.eq("status", "running")).take(200);
     for (const r of lapsed) {
+      if (r.refused) { await cancelRefused(ctx, r, now); continue; }
       if ((r.lease_until ?? 0) > now) continue;
       const again = r.attempts < REVIEW_TRIES;
       await ctx.db.patch(r._id, { status: again ? "queued" : "failed", error: `the machine running it (${r.claim_device ?? "unknown"}) stopped renewing its lease`, claim_device: undefined, lease_until: undefined, updated_at: now });
@@ -148,6 +154,8 @@ export const lease = internalMutation({
     const queued: Doc<"agent_reviews">[] = await ctx.db.query("agent_reviews").withIndex("by_status_created", (q: any) => q.eq("status", "queued")).take(LEASE_SCAN_MAX);
     for (const r of queued) {
       if (out.length >= n) break;
+      // Never again, also once the moment is read anew and has text to give.
+      if (r.refused) { await cancelRefused(ctx, r, now); continue; }
       if (!judges.has(String(r.judge_id))) judges.set(String(r.judge_id), await ctx.db.get(r.judge_id));
       const judge = judges.get(String(r.judge_id));
       if (!judge || judge.removed_at || !judge.agent) {
@@ -156,6 +164,7 @@ export const lease = internalMutation({
         continue;
       }
       if (judge.publisher_user_id !== auth.userId) continue;
+      if (judge.agent.gateway && !args.asks_gateway) continue;
       const moment = await ctx.db.get(r.moment_id);
       if (!moment) {
         await ctx.db.patch(r._id, { status: "cancelled", error: "its moment is gone", updated_at: now });
@@ -187,9 +196,15 @@ export type ReviewClaim = {
  * machine, and both turns. A review whose moment body is gone fails here.
  */
 export const claimForCli = action({
-  args: { api_token: v.string(), device_id: v.string(), slots: v.number() },
+  args: {
+    api_token: v.string(),
+    device_id: v.string(),
+    slots: v.number(),
+    /** This cast asks a judge's gateway for each subject before it starts the session (cli agentReviewsHost.ts openSession); one that does not say so gets no review of a judge with a gateway. */
+    asks_gateway: v.optional(v.boolean()),
+  },
   handler: async (ctx, args): Promise<ReviewClaim[]> => {
-    const leased: Array<{ review: Doc<"agent_reviews">; judge: Doc<"judges">; moment: Doc<"moments"> }> = await ctx.runMutation(internal.agentReviews.lease, { api_token: args.api_token, device_id: args.device_id, n: args.slots });
+    const leased: Array<{ review: Doc<"agent_reviews">; judge: Doc<"judges">; moment: Doc<"moments"> }> = await ctx.runMutation(internal.agentReviews.lease, { api_token: args.api_token, device_id: args.device_id, n: args.slots, asks_gateway: args.asks_gateway });
     const out: ReviewClaim[] = [];
     for (const { review, judge, moment } of leased) {
       const body = await readKeptBody(liveBodyKey(moment, Date.now()));
@@ -224,7 +239,7 @@ export const judgeRoot = internalQuery({
   handler: async (ctx, args): Promise<string> => (await ctx.db.query("moment_extractors").withIndex("by_source_kind", (q: any) => q.eq("source_id", args.source_id).eq("kind", args.kind)).first())?.root ?? "",
 });
 
-/** `/cli/reviews/renew`: the machine is still running these; their leases move out. Returns the ones no longer its own (cancelled, or taken back), which it stops. */
+/** `/cli/reviews/renew`: the machine is still running these; their leases move out. Returns the ones no longer its own (cancelled, its moment refused, or taken back), which it stops. */
 export const renewForCli = mutation({
   args: { api_token: v.string(), device_id: v.string(), reviews: v.array(v.string()) },
   handler: async (ctx, args): Promise<{ lost: string[] }> => {
@@ -246,15 +261,22 @@ export const renewForCli = mutation({
 
 const reviewsOf = (ctx: any, momentId: Id<"moments">): Promise<Doc<"agent_reviews">[]> => ctx.db.query("agent_reviews").withIndex("by_moment", (q: any) => q.eq("moment_id", momentId)).collect();
 
+/** A review of a refused moment that waits or runs is over: it holds no lease, so none can lapse and queue it again. */
+const cancelRefused = (ctx: any, r: Doc<"agent_reviews">, now: number, error = r.error ?? "the product refused it"): Promise<void> =>
+  ctx.db.patch(r._id, { status: "cancelled", error, claim_device: undefined, lease_until: undefined, finished_at: now, updated_at: now });
+
 /**
  * The product refused a moment: its text is let go (lib/momentText.ts), with every transcript any
- * review of it kept, finished ones too, and the ones still queued are cancelled with it. One
- * running now is cancelled as it is handed back (settle).
+ * review of it kept, finished ones too, and every one queued or running, on any machine, is
+ * cancelled with it. A machine still running one hears at its next renewal that it lost it, and
+ * what it hands back is not taken; one that never answers again leaves no lease to lapse.
  */
 async function momentRefused(ctx: any, momentId: Id<"moments">, error: string | undefined): Promise<void> {
   const reviews = await reviewsOf(ctx, momentId);
+  const now = Date.now();
   for (const o of reviews) {
-    await ctx.db.patch(o._id, { refused: true, transcript_key: undefined, transcript_bytes: undefined, ...(o.status === "queued" ? { status: "cancelled", error, updated_at: Date.now() } : {}) });
+    await ctx.db.patch(o._id, { refused: true, transcript_key: undefined, transcript_bytes: undefined });
+    if (o.status === "queued" || o.status === "running") await cancelRefused(ctx, o, now, error);
   }
   for (const o of reviews) await letGo(ctx, o._id, [], o.transcript_key);
   await dropMomentText(ctx, momentId);
@@ -299,8 +321,9 @@ export const handing = internalQuery({
  * The review a machine says the product refused. It need not run there still:
  * a refusal the machine could not send for longer than its lease is as true
  * then, while the review waits its turn again or runs elsewhere. Null when the
- * review is gone. Not running there, it takes the word of the judge's
- * publisher only, whose machines alone lease it.
+ * review is gone. It takes the word of the judge's publisher, whose machines
+ * alone lease it, or of the person whose own machine runs it now: the device
+ * id is only what the caller says, so by itself it proves nothing.
  */
 export const refusing = internalQuery({
   args: { api_token: v.string(), device_id: v.string(), review: v.string() },
@@ -309,7 +332,7 @@ export const refusing = internalQuery({
     if (!auth) throw new Error("Unauthorized");
     const review: Doc<"agent_reviews"> | null = await ctx.db.query("agent_reviews").withIndex("by_short_id", (q: any) => q.eq("short_id", args.review)).first();
     if (!review) return null;
-    const here = review.status === "running" && review.claim_device === args.device_id;
+    const here = review.status === "running" && review.claim_device === args.device_id && (await ownDevice(ctx, auth.userId, args.device_id));
     if (!here && (await ctx.db.get(review.judge_id))?.publisher_user_id !== auth.userId) throw new Error("Unauthorized");
     return review._id;
   },
