@@ -30,11 +30,12 @@ export const onCodexLogin = (c: Doc<"conversations">): boolean => !c.codex_profi
  *  reopens Codex on the login now on disk, so both are over once the account answers again. */
 export const isCodexStop = (c: Doc<"conversations">): boolean => c.agent_type === "codex" && onCodexLogin(c) &&
   (c.pending_api_error_kind === "limit" || c.pending_api_error_kind === "auth");
+export const isSignedOut = (c: Doc<"conversations">): boolean => c.pending_api_error_kind === "auth";
 /** How long the first reading of a login may take after a session was signed out. */
 const CODEX_LOGIN_READ_MS = 30 * 60 * 1000;
 /** Whether a signed-out Codex session waits for codecast: its machine's account has been read since, or may still be. */
 export function codexLoginServes(c: Doc<"conversations">, device: Pick<Doc<"devices">, "codex_accounts">, now: number): boolean {
-  if (c.pending_api_error_kind !== "auth") return true;
+  if (!isSignedOut(c)) return true;
   const login = device.codex_accounts;
   const read = login?.profiles.find((p) => p.email && p.email === login.active_email)?.usage?.fetched_at ?? 0;
   return now - blockedAt(c) < CODEX_LOGIN_READ_MS || read > blockedAt(c);

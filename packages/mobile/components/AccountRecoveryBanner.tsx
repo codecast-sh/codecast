@@ -45,6 +45,10 @@ export function AccountRecoveryBanner({ conversationId }: { conversationId: stri
     );
   }
 
+  if (auth && session.agent_type === 'codex') {
+    return <Bar icon="sign-in" text={`Signed out of Codex${device?.label ? ` on ${device.label}` : ''}`} action="Accounts" onAction={() => router.push('/accounts')} />;
+  }
+
   if (auth) {
     const signingIn = device && loginFlowPhase(device.login_flow, now) !== 'idle';
     if (signingIn) return <RNView style={styles.wrap}><SignInSteps device={device} who={device.active_email ?? 'your Claude account'} /></RNView>;

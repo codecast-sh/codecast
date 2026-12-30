@@ -147,11 +147,12 @@ export const CONTINUE_BANNER_KINDS: readonly string[] = ["limit", "throttle", "c
 // the same account, or a switch to a saved Codex login. "throttle" is the
 // per-minute cap, healed by the same paced continue. "safety" is a park with
 // no cure at all — it earns the badge and the hint, and every revive filters
-// it out. Auth is deliberately absent: a codex login is not fixed by the
-// Claude credential the auth branch swaps.
+// it out. "auth" is a login that changed under a running session: the daemon
+// reopens Codex on the login now on disk, so a plain continue heals it once
+// that login answers. No Claude sign-in or switch touches it.
 const BLOCKED_KINDS_BY_AGENT: Readonly<Record<string, ReadonlySet<string>>> = {
   claude_code: BLOCKED_BANNER_KINDS,
-  codex: new Set(["limit", "throttle", "safety", "context"]),
+  codex: new Set(["limit", "auth", "throttle", "safety", "context"]),
 };
 const NO_BLOCKED_KINDS: ReadonlySet<string> = new Set();
 

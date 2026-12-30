@@ -96,6 +96,7 @@ import {
   MAX_REVIVE,
   onCodexLogin,
   isCodexStop,
+  isSignedOut,
   codexLoginServes,
   raisesAccountNotice,
   listBlockedConversations,
@@ -834,7 +835,7 @@ export const completeLoginFlow = mutation({
       const { blocked } = await listBlockedConversations(ctx, userId, false);
       const authBlocked = blocked.filter(
         (c) =>
-          c.pending_api_error_kind === "auth" && onClaudeAccount(c) &&
+          c.pending_api_error_kind === "auth" && c.agent_type !== "codex" && onClaudeAccount(c) &&
           !(c.owner_device_id && remoteIds.has(c.owner_device_id)),
       );
       const res = await insertSwitchCommands(ctx, userId, {
@@ -1728,7 +1729,7 @@ export const autoSwitchCheck = internalMutation({
       allowSwitch || blockedAt(c) >= now - AUTO_CONTINUE_WINDOW_MS;
     const actable = (c: Doc<"conversations">): boolean => onClaudeAccount(c) && recentEnough(c) &&
       (c.agent_type === "codex" ? isCodexStop(c) : c.pending_api_error_kind === "limit" || c.pending_api_error_kind === "auth" && (!c.owner_device_id || c.owner_device_id === primary.device_id));
-    const signedOut = (c: Doc<"conversations">) => c.pending_api_error_kind === "auth" && c.agent_type !== "codex";
+    const signedOut = (c: Doc<"conversations">) => isSignedOut(c) && c.agent_type !== "codex";
     // Let the paced batches finish before another pass can replace their probe.
     // Their next tick starts as late as every other job.
     if (state.limit_probe && state.throttle_check_at && state.throttle_check_at >= now - THROTTLE_CONTINUE_SPACING_MS - ((await jobLagMs(ctx)) ?? 0)) {
@@ -1937,15 +1938,17 @@ export const autoSwitchCheck = internalMutation({
       const profiles = candidates.filter(p =>
         p.email === from || freshCodexMeter(p.usage, now)
       ).map(p => ({ ...p, name: "codex:" + p.name }));
+      // A changed login only gets its continue: it neither spends a credit nor moves the machine.
+      const limited = followers.filter((c) => !isSignedOut(c));
       const codexDecision = decideAutoSwitch({
         now,
-        resetCredit: codexResetCreditOffer(primary, followers),
+        resetCredit: codexResetCreditOffer(primary, limited),
         parkedAt: Math.max(...followers.map(blockedAt)),
         activeEmail: primary.codex_accounts?.active_email,
         activeSince: primary.codex_accounts?.active_since,
         profiles,
         attempts,
-        allowSwitch: (allowSwitch || askFirst) && !!accounts?.can_switch && !!from && candidates.filter(p => p.email === from).length === 1,
+        allowSwitch: limited.length > 0 && (allowSwitch || askFirst) && !!accounts?.can_switch && !!from && candidates.filter(p => p.email === from).length === 1,
         continueKey: AUTO_SWITCH_CODEX_CONTINUE_KEY,
       });
 

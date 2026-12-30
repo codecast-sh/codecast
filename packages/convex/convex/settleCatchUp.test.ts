@@ -74,9 +74,14 @@ test("the provider's stop notice is not read as the agent's last word", () => {
   expect(tail.some((m) => /run \/login/.test(m.content))).toBe(false);
 });
 
-test("a verdict from before asks were carried over is not evidence against itself", () => {
-  const row = { settle_verdict: "needs_input", settle_verdict_at: 9, updated_at: 5, settle_ask: { need: "decision" as const, text: "Approve the wording" }, last_turn_origin: "machine" as const };
-  expect(unansweredAsk(row as any)).toBeNull();
-  expect(unansweredAsk({ ...row, updated_at: 12 } as any)).toBe("Approve the wording");
-  expect(unansweredAsk({ ...row, settle_verdict_wording: SETTLE_WORDING } as any)).toBe("Approve the wording");
+test("an ask is carried over until the person writes or the agent pins done, and never from the old wording", () => {
+  const row = { settle_verdict: "needs_input", settle_verdict_at: 9, settle_verdict_wording: SETTLE_WORDING, settle_ask: { need: "decision" as const, text: "Approve the wording" }, last_turn_origin: "machine" as const };
+  const ask = (patch: Record<string, unknown> = {}) => unansweredAsk({ ...row, ...patch } as any);
+  expect(ask()).toBe("Approve the wording");
+  expect(ask({ settle_verdict_wording: 1 })).toBe("Approve the wording");
+  expect(ask({ settle_verdict_wording: undefined })).toBeNull();
+  expect(ask({ last_person_turn_at: 10 })).toBeNull();
+  expect(ask({ thread_state_status: "done", thread_state_at: 11 })).toBeNull();
+  expect(ask({ thread_state_status: "done", thread_state_at: 4 })).toBe("Approve the wording");
+  expect(ask({ thread_state_status: "dormant", thread_state_at: 11 })).toBe("Approve the wording");
 });
