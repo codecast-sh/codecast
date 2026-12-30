@@ -117,6 +117,10 @@ The same five edits, three ways in, one path out:
   it to a session that makes it.
 - **The CLI**, by hand.
 
+A whole graph file kept elsewhere in a repository is edited in place. For the one
+setting `one_brief`, `cast flow edit <path.cast> set <station> one_brief=true` writes it on a station the file
+declares, changes nothing else, and refuses a result that would not run.
+
 An edit is a change like any other: it ships through the pipeline it edits.
 An edit made from a project's pipeline writes that project's flow file, never
 the team's backbone; changing the backbone for every project is its own,
