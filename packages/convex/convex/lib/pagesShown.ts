@@ -45,12 +45,13 @@ export async function readShown(ctx: Ctx, user: Id<"users">, slugs: ReadonlySet<
   return { shown: [...shown], read: page.page.length, next: page.isDone ? await after(ctx, user, at) : { ...at, cursor: page.continueCursor } };
 }
 
-/** Whether `card` shows the account's page `slug` without being one it was asked with (cardsFiling). */
+/** Whether `card` shows the account's page `slug` without being one it was asked with (cardsFiling), or, once the page is
+ *  closed, without being one it opens for. */
 async function isAnothers(ctx: Ctx, user: Id<"users">, card: Card, slug: string): Promise<boolean> {
   const page = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
   if (!page || page.user_id !== user) return false;
-  // A closed page that opens for this decision's readers is not lost to them.
-  if (page.card_gate?.includes(card._id)) return false;
+  // A closed page opens for the decisions it holds and no other, also of those it was asked with: it holds the newest twenty.
+  if (page.card_gate) return !page.card_gate.includes(card._id);
   if (!cardFilesPage(card, page)) return true;
   if (card.report_slug === slug || card.conversation_id === page.session_conversation_id) return false;
   return !(await sessionsPublishing(ctx, page)).sessions.has(card.conversation_id);

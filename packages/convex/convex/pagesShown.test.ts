@@ -117,6 +117,17 @@ test("a closed page is still found, unless it opens for that decision's readers"
   expect((await lookAll(w, [slug])).shown).toEqual([slug]);
 });
 
+test("a page with more decisions than it can hold: the dry run counts the one left out, and once closed the look finds it", async () => {
+  const w = await world();
+  const { slug, card } = await asked(w);
+  for (let i = 0; i < 20; i++) await w.askedBefore(await w.session("private"), { report_slug: slug });
+  const dry = await w.post("/cli/artifacts/audience", { slug, audience: "team", dry_run: true });
+  expect([dry.body.result, dry.body.older_decisions, (await lookAll(w, [slug])).shown]).toEqual(["would_close", 1, []]);
+  expect((await w.post("/cli/artifacts/audience", { slug, audience: "team" })).body.result).toBe("closed");
+  expect((await w.page(slug)).card_gate).not.toContain(card._id);
+  expect((await lookAll(w, [slug])).shown).toEqual([slug]);
+});
+
 test("a decision that is answered while the look is under way is still found", async () => {
   const w = await world();
   const { slug } = await asked(w);
