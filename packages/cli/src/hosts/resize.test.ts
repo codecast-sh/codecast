@@ -28,6 +28,13 @@ test("Macs, mid-transition hosts and non-Linux types are refused", () => {
   expect(() => resizePlan(host, inst("stopping"), "t3.2xlarge", prices)).toThrow("is stopping");
 });
 
+test("a running host needs verified memory before a custom resize", () => {
+  const resize = (type: string, memoryGb?: number) => resizePlan(host, inst("running"), type, prices, { memoryGb });
+  expect(() => resize("m5.large")).toThrow("verify");
+  expect(() => resize("m5.large", 8)).toThrow("at least 32 GB");
+  expect(resize("m5.2xlarge", 32).lines[0]).toContain("m5.2xlarge (32 GB");
+});
+
 test("no host is resized below the memory floor", () => {
   expect(() => resizePlan(host, inst("stopped"), "t3.large", prices)).toThrow("t3.large has 8 GB; cloud hosts get at least 32 GB");
   expect(() => resizePlan(host, inst("stopped"), "t3.small", prices)).toThrow("at least 32 GB");
