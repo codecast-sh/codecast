@@ -6844,17 +6844,47 @@ function liveClaudePaneOf(conversationId: string): LiveClaudeSession | undefined
   return liveClaudeSessions().find((s) => names.has(s.id));
 }
 
-/** What a restart onto another account would cut in this session's running process, or null: a timer, a subagent, a background job, or an SDK host's turn. */
-async function accountSwitchHold(conversationId: string, sessionId: string, io: HibernationPassIo): Promise<string | null> {
-  const host = claudeSdkBackend?.isRunning(conversationId) ? claudeSdkBackend.hostSnapshot(conversationId) : undefined;
-  // A terminal that shows only a limit dialog also reads as mid-turn, so a turn counts only where the host reports it.
-  if (host && MID_TURN_AGENT_STATUSES.has(host.status)) return "mid-turn";
+/** Whether a terminal's turn is over: its transcript ends on a finished turn or an API error, or the screen shows a limit dialog. A limit dialog leaves the turn open in the transcript, as a running command does, so only the screen tells them apart. */
+async function terminalTurnStopped(transcript: string, tty: string): Promise<boolean> {
+  const tail = readFileTailSync(transcript);
+  if (jsonlTailApiError(tail) !== null || classifyTranscriptTail(tail, { skipLocalCommands: true }) === "idle") return true;
+  const pane = await findTmuxPaneForTty(tty);
+  if (!pane || !validateTmuxTarget(pane)) return false;
+  return limitDialogOnPane((await tmuxExec(["capture-pane", "-p", "-J", "-t", pane], { timeout: 3000 })).stdout);
+}
+
+/**
+ * What a restart onto another account would cut in this session's running
+ * process (`held`): a turn, a prompt it waits on, a timer, a subagent or a
+ * background job. `ready` is the last look before the stop: the same process,
+ * still idle, with nothing written or delivered since this read.
+ */
+async function accountSwitchHold(conversationId: string, sessionId: string, io: HibernationPassIo): Promise<{ held?: string; ready: () => boolean }> {
+  const backend = claudeSdkBackend?.isRunning(conversationId) ? claudeSdkBackend : null;
+  const no = () => false;
+  const host = backend?.hostSnapshot(conversationId);
+  if (backend && (host?.status !== "idle" || host.pending.length)) return { held: "mid-turn", ready: no };
   const proc = host ? null : await findSessionProcess(sessionId, "claude");
-  if (!host && !proc) return null;
+  if (!host && !proc) return { ready: () => !claudeSdkBackend?.isRunning(conversationId) };
   const transcript = host ? io.sdkTranscript?.(sessionId) : findSessionFile(sessionId)?.path;
-  if (!transcript) return "transcript-unknown";
+  if (!transcript) return { held: "transcript-unknown", ready: no };
+  const { size, mtimeMs } = fs.statSync(transcript);
+  const status = knownAgentStatus(sessionId);
+  if (proc && !await terminalTurnStopped(transcript, proc.tty)) return { held: "mid-turn", ready: no };
   const startedAt = host ? host.startedAt : Date.parse((await snapshotProcessTableAsync({ timeout: 3000 })).find((p) => p.pid === proc!.pid)?.startedAt ?? "");
-  return inProcessWorkRefusal(sessionId, transcript, Number.isFinite(startedAt) ? startedAt : -Infinity);
+  const held = await inProcessWorkRefusal(sessionId, transcript, Number.isFinite(startedAt) ? startedAt : -Infinity);
+  return {
+    held: held ?? undefined,
+    ready: () => {
+      if (io.deliveryActive(sessionId, conversationId) || knownAgentStatus(sessionId) !== status) return false;
+      if (host) {
+        const live = backend!.hostSnapshot(conversationId);
+        if (!live || live.pid !== host.pid || live.startedAt !== host.startedAt || live.claudeSessionId !== host.claudeSessionId || live.status !== "idle" || live.pending.length) return false;
+      } else if (!isPidAlive(proc!.pid)) return false;
+      const now = fs.statSync(transcript, { throwIfNoEntry: false });
+      return now?.size === size && now.mtimeMs === mtimeMs;
+    },
+  };
 }
 
 /**
@@ -6867,7 +6897,9 @@ async function accountSwitchHold(conversationId: string, sessionId: string, io: 
 export async function restartForAccountSwitch(conversationId: string, hint?: string, overrides: Partial<HibernationPassIo> = {}): Promise<{ stopped: boolean; held?: string }> {
   const sessionId = claudeSdkBackend?.sessionFor(conversationId) ?? hint ?? buildReverseConversationCache(readConversationCache())[conversationId];
   const io = { ...productionHibernationIo, ...overrides };
-  const held = sessionId ? await accountSwitchHold(conversationId, sessionId, io).catch(() => "work-unreadable") : null;
+  const { held, ready } = sessionId
+    ? await accountSwitchHold(conversationId, sessionId, io).catch(() => ({ held: "work-unreadable", ready: () => false }))
+    : { held: undefined, ready: undefined };
   if (held) {
     if (held !== "local-timer" || !claudeSdkBackend?.isRunning(conversationId)) return { stopped: false, held };
     const refused = await parkStoppedSdkHost(sessionId!, conversationId, {
@@ -6879,7 +6911,8 @@ export async function restartForAccountSwitch(conversationId: string, hint?: str
     });
     return refused ? { stopped: false, held: refused } : { stopped: true };
   }
-  const { result } = await killConversationBackends(conversationId, "continues", sessionId);
+  const { result } = await killConversationBackends(conversationId, "continues", sessionId, false, { ready });
+  if (result === "not_ready") return { stopped: false, held: "evidence-changed" };
   return { stopped: !!result && result !== "no_process" && result !== "no_session" };
 }
 
@@ -6888,7 +6921,8 @@ async function killConversationBackends(
   fate: SessionFate,
   sessionIdHint?: string,
   retireWorkspace = false,
-  opts: { keepTurnClaims?: boolean } = {},
+  /** `ready` is asked right before each stop; false stops nothing and answers "not_ready". */
+  opts: { keepTurnClaims?: boolean; ready?: () => boolean } = {},
 ): Promise<{ result?: string; error?: string }> {
   let result: string | undefined;
   let error: string | undefined;
@@ -6907,8 +6941,11 @@ async function killConversationBackends(
   // start_session so "one backend per conversation" is enforced identically
   // -- and so a split-brained conversation gets BOTH backends killed, not
   // just the first one matched.
-  noteResumeStopped(buildReverseConversationCache(readConversationCache())[conversationId] ?? sessionIdHint);
-  const teardown = await teardownConversationBackendsLive(conversationId, fate, { interruptActiveTurn: true, keepSdkBinding: true, keepCodexResume: true, keepTurnClaims: opts.keepTurnClaims });
+  const stopping = () => noteResumeStopped(buildReverseConversationCache(readConversationCache())[conversationId] ?? sessionIdHint);
+  if (!opts.ready) stopping();
+  const teardown = await teardownConversationBackendsLive(conversationId, fate, { interruptActiveTurn: true, keepSdkBinding: true, keepCodexResume: true, keepTurnClaims: opts.keepTurnClaims,
+    ready: opts.ready && (() => { if (!opts.ready!()) return false; stopping(); return true; }) });
+  if (teardown.notReady) return { result: "not_ready" };
   if (teardown.killedAppServer && teardown.appServerThreadId) {
     if (syncServiceRef) {
       syncServiceRef.markSessionCompleted(conversationId).catch(logConvexFailure);
@@ -6976,11 +7013,13 @@ async function killConversationBackends(
       if (tmuxTarget && validateTmuxTarget(tmuxTarget)) {
         const tmuxSessionName = tmuxTarget.split(":")[0];
         gcCwd ??= await tmuxPaneCwd(tmuxTarget);
+        if (opts.ready && !opts.ready()) return { result: "not_ready" };
         await killTmuxSessionAndTree(tmuxSessionName, fate);
         await reapPidTree(proc.pid); // belt-and-suspenders for anything outside the pane
         result = "killed_tmux";
         log(`[REMOTE] Killed tmux ${tmuxSessionName} + process tree for conversation ${conversationId.slice(0, 12)}`);
       } else {
+        if (opts.ready && !opts.ready()) return { result: "not_ready" };
         const n = await reapPidTree(proc.pid);
         if (n > 0) {
           result = "killed_sigkill";
@@ -20922,8 +20961,14 @@ export async function teardownConversationBackends(
 async function teardownConversationBackendsLive(
   conversationId: string,
   fate: SessionFate,
-  opts: { interruptActiveTurn?: boolean; keepSdkBinding?: boolean; keepCodexResume?: boolean; keepTurnClaims?: boolean } = {},
-): Promise<{ killedAppServer: boolean; killedTmux: boolean; killedSdk?: string; appServerThreadId?: string; interruptError?: string }> {
+  opts: { interruptActiveTurn?: boolean; keepSdkBinding?: boolean; keepCodexResume?: boolean; keepTurnClaims?: boolean; ready?: () => boolean } = {},
+): Promise<{ killedAppServer: boolean; killedTmux: boolean; killedSdk?: string; appServerThreadId?: string; interruptError?: string; notReady?: boolean }> {
+  // A caller that must not cut live work looks once more here, right before the first stop: for a host that is
+  // under its lock, where no delivery can slip in between.
+  const parked = !!opts.ready && !!claudeSdkBackend?.isRunning(conversationId);
+  if (parked ? !await claudeSdkBackend!.park(conversationId, { ready: opts.ready!, parked: () => {} }) : opts.ready && !opts.ready()) {
+    return { killedAppServer: false, killedTmux: false, notReady: true };
+  }
   // Every caller stops the conversation on purpose (a kill, an agent switch, a
   // restart, a move): no turn of it is codecast's to continue. Released before
   // anything stops, so a host reported gone cannot race a resume. The one
@@ -20938,7 +20983,8 @@ async function teardownConversationBackendsLive(
   // SDK backend; the resume gate keeps a killed conversation down.
   const sdkSession = claudeSdkBackend?.sessionFor(conversationId);
   if (sdkSession) {
-    await claudeSdkBackend!.stop(conversationId, { forget: !opts.keepSdkBinding }).catch((err) => log(`[claude-sdk] stop failed: ${err instanceof Error ? err.message : String(err)}`));
+    // A host started since that park is already on the new login.
+    if (!parked) await claudeSdkBackend!.stop(conversationId, { forget: !opts.keepSdkBinding }).catch((err) => log(`[claude-sdk] stop failed: ${err instanceof Error ? err.message : String(err)}`));
     stopManagedSessionHeartbeat(sdkSession);
     log(`[REMOTE] Tore down Claude SDK host ${sdkSession.slice(0, 8)} for conversation ${conversationId.slice(0, 12)}`);
   }

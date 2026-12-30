@@ -34,11 +34,12 @@ test("daemon GC is opt-in for retirement, never account or agent recycling", () 
   // Only the explicit kill command retires, and a kill that says the worktree is
   // someone else's (a workflow station's, shared by its run) keeps it.
   expect(source.match(/killConversationBackends\(\w+, [\w("]+\)?"?, \w+, [^\n]*?\)(?=;)/g)).toEqual([
+    "killConversationBackends(conversationId, \"continues\", sessionId, false, { ready })",
     "killConversationBackends(conversationId, fateOfKill(parsed), sessionIdHint, parsed.keep_workspace !== true)",
   ]);
   // An account switch stops a session to resume it: neither of its two ways out asks for retirement.
   const recycle = functionBlock(source, "restartForAccountSwitch").text;
-  expect(recycle).toContain("killConversationBackends(conversationId, \"continues\", sessionId)");
+  expect(recycle).toContain("killConversationBackends(conversationId, \"continues\", sessionId, false, { ready })");
   expect(recycle).not.toMatch(/retire|releaseSession/);
   expect(source).toContain("restartForAccountSwitch(convId, sessionIds[convId])");
 });

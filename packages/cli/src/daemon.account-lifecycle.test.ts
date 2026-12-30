@@ -9,6 +9,8 @@ import { transcriptRebuild } from "./transcriptRebuild.js";
 import { codexProfileRefused } from "./codexProfileLaunch.js";
 import { FLEET_GATE_ACCOUNT, trackSwitchQueue, untrackSwitchQueue, waitingForRestart, type FleetState } from "./ccFleetState.js";
 import { paneOnCurrentFleet, type LiveClaudeSession } from "./ccLiveGate.js";
+import { limitDialogOnPane } from "./interactivePrompt.js";
+import { classifyTranscriptTail } from "./transcriptTurnStart.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
@@ -588,27 +590,58 @@ test("a switch leaves a session with a live timer running, then restarts and con
   expect(h.switchContinues.waiting).toEqual([]);
 });
 
-// restartForAccountSwitch and accountSwitchHold on a session with no pane and no SDK host.
-test("a claude started by hand restarts on a switch unless its process holds work", async () => {
+const LIMIT_DIALOG_PANE = [
+  "  ⎿  You've hit your weekly limit · resets Oct 5 at 3pm (America/New_York)",
+  "✻ Cooked for 8m 31s · done 8:00 AM · 1 shell still running",
+  "▔".repeat(120),
+  "   What do you want to do?",
+  "   ❯ 1. Stop and wait for limit to reset",
+  "     2. Wait here, then continue automatically at Oct 5 at 3pm",
+  "     3. Switch to usage credits",
+  "   Enter to confirm · Esc to cancel",
+].join("\n");
+
+// restartForAccountSwitch and accountSwitchHold on a session in a terminal, with no SDK host.
+test("a claude in a terminal restarts on a switch unless its process holds work or its turn still runs", async () => {
   const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
-    ["accountSwitchHold", "restartForAccountSwitch"].map((name) => functionBlock(source, name).text.replace("export ", "")).join("\n"));
+    ["terminalTurnStopped", "accountSwitchHold", "restartForAccountSwitch"].map((name) => functionBlock(source, name).text.replace("export ", "")).join("\n"));
   const killed: string[] = [];
   const started = new Date(1_800_000_000_000).toString();
-  let work: string | null = null, running = true;
+  const row = (type: string, message: object, extra = {}) => JSON.stringify({ type, message: { role: type, ...message }, ...extra }) + "\n";
+  const limit = row("assistant", { content: [{ type: "text", text: "You've hit your limit" }] }, { isApiErrorMessage: true });
+  const command = row("assistant", { stop_reason: "tool_use", content: [{ type: "tool_use", id: "b", name: "Bash", input: { command: "sleep 600" } }] });
+  let work: string | null = null, running = true, tail = limit, pane: string | null = null, screen = "", size = 1, onScan = () => {};
   const restart = new Function("d", `with (d) { ${code}; return restartForAccountSwitch; }`)({
-    claudeSdkBackend: null, productionHibernationIo: {}, MID_TURN_AGENT_STATUSES: new Set(), Date, Number,
-    findSessionProcess: async () => (running ? { pid: 7 } : null),
+    claudeSdkBackend: null, productionHibernationIo: { deliveryActive: () => false }, Date, Number,
+    fs: { statSync: () => ({ size, mtimeMs: 1 }) }, knownAgentStatus: () => "idle", isPidAlive: () => running,
+    readFileTailSync: () => tail, jsonlTailApiError: (text: string) => text.includes("isApiErrorMessage") ? "limit" : null, classifyTranscriptTail, limitDialogOnPane, validateTmuxTarget: () => true,
+    findTmuxPaneForTty: async () => pane, tmuxExec: async () => ({ stdout: screen }),
+    findSessionProcess: async () => (running ? { pid: 7, tty: "ttys1" } : null),
     findSessionFile: () => ({ path: "/t.jsonl", agentType: "claude" }),
     snapshotProcessTableAsync: async () => [{ pid: 7, startedAt: started }],
-    inProcessWorkRefusal: async (_id: string, _file: string, since: number) => { expect(since).toBe(1_800_000_000_000); return work; },
-    killConversationBackends: async (conv: string, fate: string, session: string) => {
-      expect(fate).toBe("continues"); // its own tmux programs stay up (sideSessions.ts)
+    inProcessWorkRefusal: async (_id: string, _file: string, since: number) => { expect(since).toBe(1_800_000_000_000); onScan(); return work; },
+    killConversationBackends: async (conv: string, fate: string, session: string, retire: boolean, opts: { ready: () => boolean }) => {
+      expect([fate, retire]).toEqual(["continues", false]); // its own tmux programs and its worktree stay
+      if (!opts.ready()) return { result: "not_ready" };
       killed.push(`${conv}:${session}`); return { result: running ? "killed_sigkill" : "no_process" }; },
   }) as (conv: string, session: string) => Promise<{ stopped: boolean; held?: string }>;
   expect(await restart("c", "s")).toEqual({ stopped: true });
   work = "open-background-work";
   expect(await restart("c", "s")).toEqual({ stopped: false, held: "open-background-work" });
+  work = null;
+  // A command in the foreground: kept, in a pane or not.
+  tail = command;
+  expect(await restart("c", "s")).toEqual({ stopped: false, held: "mid-turn" });
+  pane = "work:0.0"; screen = "⏺ Bash(sleep 600)\n  ⎿  Running…\n";
+  expect(await restart("c", "s")).toEqual({ stopped: false, held: "mid-turn" });
+  // The same transcript under a limit dialog is a stopped turn.
+  screen = LIMIT_DIALOG_PANE;
+  expect(await restart("c", "s")).toEqual({ stopped: true });
+  // Someone continued it while its transcript was being read.
+  onScan = () => { size++; };
+  expect(await restart("c", "s")).toEqual({ stopped: false, held: "evidence-changed" });
+  onScan = () => {};
   running = false;
   expect(await restart("c", "s")).toEqual({ stopped: false });
-  expect(killed).toEqual(["c:s", "c:s"]);
+  expect(killed).toEqual(["c:s", "c:s", "c:s"]);
 });
