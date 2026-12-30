@@ -4,7 +4,7 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { applyHideTransition, deleteConversationBySessionIdCore } from "./cleanup";
 import { type Rec } from "./notifications.needsInput.testkit";
 import { makeFakeDb } from "./testDb";
-import { now, member, teams, parentWorld } from "./notifications.owners.testkit";
+import { blocked, now, member, teams, parentWorld } from "./notifications.owners.testkit";
 
 // What a killed or deleted lead leaves behind (lib/deadParentRelease.ts): who hears its workers' waits.
 describe("a dead lead's workers", () => {

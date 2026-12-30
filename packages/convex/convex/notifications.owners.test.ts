@@ -12,7 +12,7 @@ import { settledIdleWorld, withSessionPingsOn, type Rec } from "./notifications.
 import { collectInboxSessionsByIds, computeInboxSessions, computeSessionsLiveness } from "./conversations";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { makeFakeDb } from "./testDb";
-import { now, told, member, teams, roleWorld, nested, peer, parentWorld } from "./notifications.owners.testkit";
+import { blocked, now, told, member, teams, roleWorld, nested, peer, parentWorld } from "./notifications.owners.testkit";
 
 // Under the owners model (team feature session_owners) an agent owner answers
 // a session's waits: its role through the route up, or the session that
