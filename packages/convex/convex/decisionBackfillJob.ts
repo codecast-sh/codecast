@@ -76,26 +76,26 @@ export function searchAfterTeamWrite(team: Counts): string {
 export const tend = internalMutation({
   args: {},
   handler: async (ctx): Promise<string> => {
-    const run: Run | null = await ctx.db.query("decision_backfill_runs").withIndex("by_name", (q) => q.eq("name", RUN_NAME)).first();
+    const backfill: Run | null = await ctx.db.query("decision_backfill_runs").withIndex("by_name", (q) => q.eq("name", RUN_NAME)).first();
     const now = Date.now();
-    if (run?.status === "done" || run?.status === "failed") return run.status;
+    if (backfill?.status === "done" || backfill?.status === "failed") return backfill.status;
     if (await skipsOptionalWork(ctx)) return "waiting: scheduled jobs run late";
-    if (!run) {
+    if (!backfill) {
       const id = await ctx.db.insert("decision_backfill_runs", { name: RUN_NAME, step: "team", status: "running", attempts: 1, team: {}, search: {}, started_at: now, updated_at: now });
       await ctx.scheduler.runAfter(0, internal.decisionBackfillJob.page, { run: id });
       console.log(JSON.stringify({ decisionBackfillJob: "started", dryRun: DRY_RUN }));
       return "started";
     }
-    if (now - run.updated_at < STALE_MS) return "running";
-    const attempts = (run.attempts ?? 0) + 1;
+    if (now - backfill.updated_at < STALE_MS) return "running";
+    const attempts = (backfill.attempts ?? 0) + 1;
     if (attempts > MAX_ATTEMPTS) {
-      await ctx.db.patch(run._id, { status: "failed", updated_at: now, finished_at: now });
-      console.log(JSON.stringify({ decisionBackfillJob: "failed", step: run.step, attempts: MAX_ATTEMPTS }));
+      await ctx.db.patch(backfill._id, { status: "failed", updated_at: now, finished_at: now });
+      console.log(JSON.stringify({ decisionBackfillJob: "failed", step: backfill.step, attempts: MAX_ATTEMPTS }));
       return "failed";
     }
-    await ctx.db.patch(run._id, { attempts, updated_at: now });
-    await ctx.scheduler.runAfter(0, internal.decisionBackfillJob.page, { run: run._id });
-    console.log(JSON.stringify({ decisionBackfillJob: "resumed", step: run.step }));
+    await ctx.db.patch(backfill._id, { attempts, updated_at: now });
+    await ctx.scheduler.runAfter(0, internal.decisionBackfillJob.page, { run: backfill._id });
+    console.log(JSON.stringify({ decisionBackfillJob: "resumed", step: backfill.step }));
     return "resumed";
   },
 });
@@ -104,30 +104,30 @@ export const tend = internalMutation({
 export const page = internalMutation({
   args: { run: v.id("decision_backfill_runs") },
   handler: async (ctx, args): Promise<void> => {
-    const run: Run | null = await ctx.db.get(args.run);
-    if (!run || run.status !== "running") return;
+    const backfill: Run | null = await ctx.db.get(args.run);
+    if (!backfill || backfill.status !== "running") return;
     const now = Date.now();
-    if (run.step === "team") {
-      const got = await backfillPage(ctx, { dryRun: DRY_RUN, status: "answered", since: 0, cursor: run.cursor ?? null, numItems: TEAM_PAGE });
-      const team = add(run.team, got, TEAM_KEYS);
+    if (backfill.step === "team") {
+      const got = await backfillPage(ctx, { dryRun: DRY_RUN, status: "answered", since: 0, cursor: backfill.cursor ?? null, numItems: TEAM_PAGE });
+      const team = add(backfill.team, got, TEAM_KEYS);
       if (!got.done) {
-        await ctx.db.patch(run._id, { team, cursor: got.cursor, attempts: 0, updated_at: now });
-        await ctx.scheduler.runAfter(PAGE_GAP_MS, internal.decisionBackfillJob.page, { run: run._id });
+        await ctx.db.patch(backfill._id, { team, cursor: got.cursor, attempts: 0, updated_at: now });
+        await ctx.scheduler.runAfter(PAGE_GAP_MS, internal.decisionBackfillJob.page, { run: backfill._id });
         return;
       }
-      await ctx.db.patch(run._id, { team, step: "search", cursor: undefined, attempts: 0, updated_at: now });
+      await ctx.db.patch(backfill._id, { team, step: "search", cursor: undefined, attempts: 0, updated_at: now });
       console.log(JSON.stringify({ decisionTeamBackfill: { dryRun: DRY_RUN, status: "answered", since: 0, ...team, pagesNote: PAGES_NOTE } }));
-      await ctx.scheduler.runAfter(PAGE_GAP_MS, internal.decisionBackfillJob.page, { run: run._id });
+      await ctx.scheduler.runAfter(PAGE_GAP_MS, internal.decisionBackfillJob.page, { run: backfill._id });
       return;
     }
-    const got = await searchBackfillPage(ctx, { dryRun: DRY_RUN, cursor: run.cursor ?? null, numItems: SEARCH_PAGE });
-    const search = add(run.search, got, SEARCH_KEYS);
+    const got = await searchBackfillPage(ctx, { dryRun: DRY_RUN, cursor: backfill.cursor ?? null, numItems: SEARCH_PAGE });
+    const search = add(backfill.search, got, SEARCH_KEYS);
     if (!got.done) {
-      await ctx.db.patch(run._id, { search, cursor: got.cursor, attempts: 0, updated_at: now });
-      await ctx.scheduler.runAfter(PAGE_GAP_MS, internal.decisionBackfillJob.page, { run: run._id });
+      await ctx.db.patch(backfill._id, { search, cursor: got.cursor, attempts: 0, updated_at: now });
+      await ctx.scheduler.runAfter(PAGE_GAP_MS, internal.decisionBackfillJob.page, { run: backfill._id });
       return;
     }
-    await ctx.db.patch(run._id, { search, status: "done", cursor: undefined, attempts: 0, updated_at: now, finished_at: now });
-    console.log(JSON.stringify({ decisionSearchBackfill: { dryRun: DRY_RUN, ...search, afterTeamWrite: searchAfterTeamWrite(run.team) } }));
+    await ctx.db.patch(backfill._id, { search, status: "done", cursor: undefined, attempts: 0, updated_at: now, finished_at: now });
+    console.log(JSON.stringify({ decisionSearchBackfill: { dryRun: DRY_RUN, ...search, afterTeamWrite: searchAfterTeamWrite(backfill.team) } }));
   },
 });
