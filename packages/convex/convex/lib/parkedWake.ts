@@ -2,7 +2,7 @@
 // server can see, so the inbox classifier counts it as verified with no read
 // (shared/contracts/inboxProjection.ts). "blocker": its active task is held by
 // an open task in its blocked_by, exact because every task write recomputes
-// it. "run": a live routine run the session spawned, on its own machine.
+// it. "run": a live routine run the session spawned, on whatever machine.
 // "worker": a `cast spawn --subagent` worker it launched still holds its fleet
 // slot (subagent_slot queued or running, subagentFleet.ts): the slot frees
 // when the worker ends (done, blocked, killed, or settled at rest), and that
@@ -49,7 +49,7 @@ export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "priority" 
 export const LIVE_RUN_STATUSES = ["pending", "running", "paused"] as const;
 const RUNS_PER_STATUS = 50;
 
-type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "owner_device_id" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind; persistent?: boolean; priority_id?: Id<"priorities"> };
+type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind; persistent?: boolean; priority_id?: Id<"priorities"> };
 
 /** How many tasks a session's waits elsewhere are remembered on, newest last. */
 export const PARKED_ON_CAP = 10;
@@ -60,16 +60,12 @@ export const PARKED_ON_CAP = 10;
  *  is itself the wake: a status change restamps its spawner (runChanged below),
  *  so the session comes back whether or not the end message reached it. A
  *  paused run waits at a gate on a person, so it parks only while that gate's
- *  card is out (gate_decision_id): with none, nobody sees it. A run counts only
- *  on the spawner's own machine (runner_device unset, or the session's
- *  owner_device_id): that run's end resumes the spawner through its own
- *  daemon, held until the machine is back and bounded by PARKED_WAKE_TTL_MS
- *  while it is off, while a run placed on another machine (`cast flow run
- *  --device`, a cloud host) can die there unseen, so the spawner falls back to
- *  the 2h claim window. */
+ *  card is out (gate_decision_id): with none, nobody sees it. Which machine
+ *  the run is on changes nothing: a run that stops or fails tells its spawner
+ *  from the server (runStopTell.ts), and one left live on a machine that is
+ *  off parks it for PARKED_WAKE_TTL_MS of quiet at most. */
 export function runParksSpawner(run: Doc<"workflow_runs">, conv: Conv): boolean {
   if (run.run_kind === "workflow") return false;
-  if (run.runner_device && run.runner_device !== conv.owner_device_id) return false;
   if (run.status === "paused" && !run.gate_decision_id) return false;
   return run.waiting_on_session?.conversation_id !== String(conv._id);
 }
@@ -289,9 +285,9 @@ export async function stampParkedWake(ctx: { db: any }, writeDb: any, conv: Conv
 // Bound on the sessions holding one task (one, normally) that a write recomputes.
 const BOUND_CAP = 20;
 
-const RUN_FIELDS = ["status", "spawner_conversation_id", "waiting_on_session", "run_kind", "gate_decision_id", "runner_device"] as const;
+const RUN_FIELDS = ["status", "spawner_conversation_id", "waiting_on_session", "run_kind", "gate_decision_id"] as const;
 const TASK_FIELDS = ["status", "blocked_by", "waits"] as const;
-const CONV_FIELDS = ["active_task_id", "review_of_task_id", "parked_on_task_ids", "owner_device_id", "waiting_on"] as const;
+const CONV_FIELDS = ["active_task_id", "review_of_task_id", "parked_on_task_ids", "waiting_on"] as const;
 // What makes a session stop holding its task (holdsTask): leaving it, being
 // killed, or turning to review it. Completing does not: a wake resumes it.
 const HOLDER_FIELDS = ["active_task_id", "inbox_killed_at", "review_of_task_id"] as const;
