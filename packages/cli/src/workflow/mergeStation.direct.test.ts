@@ -118,6 +118,25 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a change whose first commit main took on its own lands: the whole conflicts, the rest replays clean", async () => {
+    const s = setup();
+    try {
+      s.branch("a.txt", "half way\n", "half way");
+      s.git(s.work, "checkout", "-q", "change");
+      writeFileSync(join(s.work, "a.txt"), "all the way\n");
+      s.git(s.work, "commit", "-qam", "all the way");
+      const head = s.git(s.work, "rev-parse", "HEAD");
+      s.git(s.work, "push", "-q", "origin", "change");
+      s.git(s.work, "checkout", "-q", "main");
+      const theirs = s.advanceMain("a.txt", "half way\n", "main goes half way too");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(s.git(s.work, "rev-parse", `${r.line}^`)).toBe(theirs);
+      expect(s.git(s.work, "show", `${r.line}:a.txt`)).toBe("all the way");
+    } finally { s.done(); }
+  }, T);
+
   test("a change whose commits do not replay one by one but merges whole lands as one commit that keeps their messages", async () => {
     const s = setup();
     try {
