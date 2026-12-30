@@ -411,18 +411,14 @@ export const create = mutation({
     if (args.source_file) {
       const existing = await ownDocsBySourceFile(ctx, auth.userId, args.source_file).first();
       if (existing) {
-        // A doc linked to the conversation this call resolved is decided by that
-        // conversation (computeWorkspaceKey), not by the folder: a private session
-        // in a folder mapped to a team has `team:T` here and `user:<owner>` on its
-        // doc, and refusing it would drop every version after the first.
+        // The conversation decides its own doc's workspace (computeWorkspaceKey), not the folder: a private session in a team's folder keeps saving.
         const ofThisConversation = !!conversation_id && existing.conversation_id === conversation_id;
         if (!ofThisConversation) requireSameWorkspace(existing, db.workspace, "existing doc");
         // A doc a person archived stays archived: no version brings it back.
         if (call && existing.archived_at) return { id: existing._id, updated: false, gone: true };
         // A newer call is already shown: this version is stored and shown nowhere.
         const late = !!call && (await isLatePlanVersion(ctx, existing._id, call.calledAt));
-        // The file is the source of truth here, so no base; but never over a
-        // person's unsaved typing, and an open editor follows the new text.
+        // The file is the source of truth, so no base; but never over a person's unsaved typing, and an open editor follows the new text.
         const unchanged = existing.content === content && existing.title === title;
         if (args.source === "plan_mode" && !late && !unchanged) await keepEditedText(ctx, existing, existing.plan_id);
         const revision = unchanged || late
