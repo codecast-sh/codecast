@@ -1,3 +1,4 @@
+import { checkConversationAccess } from "./privacy";
 import type { Doc, Id } from "./_generated/dataModel";
 import { byQueueOrder, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 import { nameUntitledSession, titleWaitingSession } from "./lib/provisionalTitle";
@@ -22,6 +23,15 @@ export function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | 
   if (left === undefined || right === undefined) return left === right;
   return left.length === right.length
     && left.every((value, index) => String(value) === String(right[index]));
+}
+
+export const DONE_SEND_REFUSAL = "This session is done. Its owner can reopen it from the archive.";
+
+/** Done stands until one of the session's owners writes to it: whoever the
+ *  send rule (canSendProductMessage) calls an owner (its runner, its owner set, a member of the
+ *  team that owns it). Anyone else it would let send is refused. */
+export async function refusedAsDone(ctx: { db: any }, userId: Id<"users">, conversation: any): Promise<boolean> {
+  return endedByDone(conversation) && (await checkConversationAccess(ctx, userId, conversation)) !== "owner";
 }
 
 export type PendingMessageDeliveryAllocation = {
