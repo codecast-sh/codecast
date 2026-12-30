@@ -14,7 +14,7 @@ import { outlivesStation } from "./lib/closeAside";
 import { adoptedCategory } from "./lib/decisionCategory";
 import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { createStackCore } from "./decisionStacks";
-import { projectLeadRole, userCanAccessRole } from "./lib/orgAccess";
+import { projectLeadRole } from "./lib/orgAccess";
 import { CARD_GATE_NODE_ID, costParts, isLineRun, lineRunOutcome, mergeLeft, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { STRANDED_PENDING_MS, tookPastStart } from "@codecast/shared/contracts/runStart";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
@@ -42,7 +42,7 @@ import { resolveOwnerDevice } from "./lib/startQueue";
 import { openRunPrice } from "./lib/trialRunPrices";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";
-import { lentMachineRefusal, libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersions";
+import { lentStartRefusal, libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersions";
 import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 import { admitRoleRun, requeueForSweep } from "./orgLine";
 import { notStarted } from "./lineRefusal";
@@ -918,11 +918,8 @@ export const createFromCli = mutation({
       if (!named || !(await holdsFlow(ctx, userId, named))) throw new Error("Workflow not found");
     }
     if (!workflowDocId) {
-      const wf = await ctx.db.query("workflows")
-        .withIndex("by_user_id", q => q.eq("user_id", userId))
-        .collect();
-      const match = wf.find(w => w.name === args.workflow_name);
-      if (match) workflowDocId = match._id;
+      const mine = await ctx.db.query("workflows").withIndex("by_user_id", q => q.eq("user_id", userId)).collect();
+      workflowDocId = mine.find(w => w.name === args.workflow_name)?._id;
     }
     let workflowName = args.workflow_name;
     // A line run the daemon executes takes the problem's line version (workflows.lineRouteFor), and a teammate's own
@@ -972,12 +969,8 @@ export const createFromCli = mutation({
       return { run_id: null, queued: await requeueForSweep(ctx, lead, taskRow, userId, now, pooled.waiting), primary_conversation_id: null, spawner_conversation_id: null };
     }
     const place = pooled && "place" in pooled ? pooled.place : undefined;
-    // A teammate borrowing another account's machine brings a task, never a graph of their own, and only to a role they
-    // may steer (orgLine.requeueCore asks the same). The role's own runner starts what its sweep would.
-    if (place?.user && place.user !== String(userId) && room!.runner !== String(userId)) {
-      const lent = (await userCanAccessRole(ctx, userId, lead)) ? await lentMachineRefusal(ctx, { workflowId: workflowDocId, host: place.user as Id<"users">, teamId: lead.team_id }) : `you cannot steer @${lead.handle}'s line`;
-      if (lent) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${lent}.`);
-    }
+    const lent = await lentStartRefusal(ctx, { userId, role: lead, runner: room?.runner, host: place?.user, workflowId: workflowDocId });
+    if (lent) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${lent}.`);
     // A place on the team's pool runs as that machine's account, and the caller owns the run (orgLine.startRoleRun).
     const host = (place?.user ?? userId) as Id<"users">;
 
