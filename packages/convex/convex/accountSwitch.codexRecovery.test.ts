@@ -128,6 +128,88 @@ describe("Codex limit parks through the backend handler", () => {
     expect(f.tables.daemon_commands).toHaveLength(1);
   });
 
+  // The booked checks run as the scheduler would run them: their own arguments, at their own time.
+  const booked = (f: any) => {
+    const jobs: { at: number; args: any }[] = [];
+    let clock = f.now;
+    const scheduler = {
+      runAt: async (at: number, _fn: unknown, args: any) => { jobs.push({ at, args }); },
+      runAfter: async (ms: number, _fn: unknown, args: any) => { jobs.push({ at: clock + ms, args }); },
+    };
+    const auth = { async getUserIdentity() { return { subject: "users_owner|session" }; } };
+    const at = async <T>(time: number, fn: () => Promise<T>): Promise<T> => {
+      const original = Date.now;
+      clock = time;
+      for (const device of f.tables.devices) device.last_seen = time - (device.behind ?? 0);
+      Date.now = () => clock;
+      try { return await fn(); } finally { Date.now = original; }
+    };
+    const check = (args: any) => (autoSwitchCheck as any)._handler({ db: f.db, scheduler }, args);
+    return {
+      jobs,
+      checkAt: (time: number, args: any = { user_id: "users_owner" }) => at(time, () => check(args)),
+      next: () => { const job = jobs.sort((a, b) => a.at - b.at).shift()!; return at(job.at, () => check(job.args)); },
+      switchAt: (time: number, profile: string, from: string, to: string) => at(time, () => (requestAccountSwitch as any)._handler(
+        { db: f.db, scheduler, auth }, { device_id: "mac", continue_blocked: false, codex_switch: { profile, from, to } })),
+    };
+  };
+  const withNext = (f: any) => {
+    const accounts = f.device.codex_accounts;
+    accounts.can_switch = true;
+    accounts.profiles.push({ name: "next", email: "next@example.org", usage: { fetched_at: f.now, weekly: { percent: 5, resets_at: f.now + 86_400_000 } } });
+    return accounts;
+  };
+
+  for (const otherLaptop of [false, true]) test("a check during the cooldown leaves the booked one to bring the host back" + (otherLaptop ? ", on the laptop that switched" : ""), async () => {
+    const f = codexFixture();
+    Object.assign(f.device, { cc_auto_switch: true, cc_recovery_ask: false });
+    const accounts = withNext(f);
+    const host: any = { _id: "devices_host", device_id: "host", is_remote: true, user_id: "users_owner", last_seen: f.now,
+      codex_accounts: { active_email: accounts.active_email, profiles: [] } };
+    f.tables.devices.push(host);
+    f.tables.conversations.push({ ...f.park(), owner_device_id: "host" });
+    const b = booked(f);
+    expect(await b.checkAt(f.now)).toMatchObject({ acted: "codex_switch" });
+    f.tables.daemon_commands[0].executed_at = f.now + 9_000;
+    accounts.active_email = host.codex_accounts.active_email = "next@example.org";
+    accounts.active_since = f.now + 9_000;
+    expect(await b.checkAt(f.now + 10_000)).toMatchObject({ acted: "cooldown" });
+    expect(f.device.cc_auto_switch_state.codex_pending).toBeUndefined();
+    expect(f.tables.pending_messages).toHaveLength(0);
+    if (otherLaptop) {
+      (f.device as any).behind = 1;
+      f.tables.devices.push({ ...f.device, behind: 0, device_id: "other", _id: "devices_other", cc_auto_switch_state: {}, codex_accounts: undefined });
+    }
+    for (const profile of accounts.profiles) profile.usage.fetched_at = f.now + 170_000; // the daemon reads the meters every few minutes
+    expect(b.jobs).toHaveLength(1);
+    expect(await b.next()).toMatchObject({ acted: "codex_continue", conversations: 1 });
+    expect(f.tables.pending_messages).toHaveLength(1);
+    expect(f.tables.daemon_commands).toHaveLength(1);
+  });
+
+  for (const outcome of ["confirmed", "refused"] as const) for (const checked of [true, false])
+    test("with recovery off, a " + outcome + " switch frees the menu " + (checked ? "at its check" : "at once"), async () => {
+      const f = codexFixture();
+      Object.assign(f.device, { cc_auto_switch: false, cc_auto_continue: false, cc_recovery_ask: false });
+      const accounts = withNext(f);
+      const from = accounts.active_email;
+      const b = booked(f);
+      await b.switchAt(f.now, "next", from, "next@example.org");
+      await expect(b.switchAt(f.now + 1_000, "next", from, "next@example.org")).rejects.toThrow("already in progress");
+      f.tables.daemon_commands[0].executed_at = f.now + 2_000;
+      if (outcome === "refused") f.tables.daemon_commands[0].error = "busy";
+      else accounts.active_email = "next@example.org";
+      if (checked) {
+        expect(await b.next()).toMatchObject({ acted: "off" });
+        expect(f.device.cc_auto_switch_state.codex_pending).toBeUndefined();
+      }
+      const again = outcome === "refused" ? ["next", from, "next@example.org"] : ["codex-a", "next@example.org", from];
+      await b.switchAt(f.now + (checked ? 200_000 : 3_000), again[0], again[1], again[2]);
+      expect(f.tables.daemon_commands).toHaveLength(2);
+      expect(f.device.cc_auto_switch_state.codex_pending.to).toBe(again[2]);
+      expect(f.tables.pending_messages).toHaveLength(0);
+    });
+
   test("ask mode offers a Codex switch and approval queues only the named login", async () => {
     const f = codexFixture();
     Object.assign(f.device, { cc_recovery_ask: true });
