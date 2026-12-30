@@ -12,6 +12,7 @@ import type { DeployRow } from "@codecast/shared/contracts/causeHistory";
 import { formatSessionMessage } from "@codecast/shared/contracts";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { commitBySha, mainAtOf } from "./deployTargetsState";
+import { landingFiles } from "./lib/commitOnMain";
 import { DAY, carriedBy, normalizeDeployTarget, type DeployMerge } from "@codecast/shared/contracts/deploys";
 import { reachOf } from "./deployReach";
 import { workspaceGrantsAccess } from "./lib/access";
@@ -341,7 +342,7 @@ async function runLiveAt(ctx: any, run: Doc<"workflow_runs">, repository: string
   const commit = await commitBySha(ctx, repository, run.merge!.sha);
   if (!commit?.main_at) return null;
   if (d && !(sameSha(d.sha, commit.sha) || (d.cut_at != null && commit.main_at <= d.cut_at))) return null;
-  const files = commit.files?.map((f) => f.filename) ?? null;
+  const files = await landingFiles(ctx, commit);
   const at = { sha: commit.sha, main_at: commit.main_at, merged_at: commit.main_at };
   const reach = await reachOf(ctx, (w) => workspaceGrantsAccess(ctx, run.user_id, w), repository, at, files);
   if (reach && reach.state !== "live") return null;

@@ -10,7 +10,7 @@ import { requireUserOrToken } from "./lib/auth";
 import { canAccessPullRequest, workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
 import { withPrParts } from "./lib/prParts";
-import { commitBySha } from "./lib/commitOnMain";
+import { commitBySha, landingFiles } from "./lib/commitOnMain";
 import { reachOf } from "./lib/deployReachRead";
 import { accessibleCommits } from "./commits";
 import type { DeployReach } from "@codecast/shared/contracts/deployReach";
@@ -79,7 +79,7 @@ async function commitReach(ctx: any, userId: any, ref: string, sha: string, repo
     const mine = repository ? rows : rows.filter((r) => r.repository && normalizeRepository(r.repository) === repo);
     const commit = mine.find((r) => r.main_at != null);
     if (!commit || !(await accessibleCommits(ctx, userId, mine)).length) continue;
-    const reach = await reachOf(ctx, (w) => workspaceGrantsAccess(ctx, userId, w), repo, { sha: commit.sha, main_at: commit.main_at!, merged_at: commit.main_at! }, commit.files?.map((f) => f.filename) ?? null);
+    const reach = await reachOf(ctx, (w) => workspaceGrantsAccess(ctx, userId, w), repo, { sha: commit.sha, main_at: commit.main_at!, merged_at: commit.main_at! }, await landingFiles(ctx, commit));
     if (reach) return { ...reach, _id: ref, ref };
   }
   return null;
