@@ -212,7 +212,10 @@ other agent, one that ends without a verdict or handoff is asked for it once,
 and one whose process died is woken. `one_brief=true` on a station turns all
 three off, for a reviewer whose verdict counts only when nothing reached it
 after its brief: the session waits for its limit, and the station ends without
-an answer when the session does.
+an answer when the session does. A gate cannot name such a station as its
+asker or answerer, since it writes to both. The setting binds the run alone:
+account recovery and the revive after a crash may still send that session a
+"continue".
 
 ## L9. The sweep starts the line
 
