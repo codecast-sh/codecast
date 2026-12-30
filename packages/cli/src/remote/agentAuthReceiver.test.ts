@@ -168,6 +168,56 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     expect(read(".netrc")).toBe("newer");
   });
 
+  test("a managed host distinguishes members of the same workspace", () => {
+    config("U");
+    const login = (email: string, last_refresh: string) => {
+      const id_token = "x." + Buffer.from(JSON.stringify({ email })).toString("base64url") + ".x";
+      return file("~/.codex/auth.json", JSON.stringify({ tokens: { account_id: "workspace", id_token }, last_refresh }), Date.parse(last_refresh));
+    };
+    const newer = login("one@example.org", "2026-09-07T11:00:00Z");
+    expect(run({ files: [newer] }).outcome.files).toBe(1);
+    expect(run({ files: [login("one@example.org", "2026-09-07T09:00:00Z")] }).outcome.files).toBe(0);
+    expect(run({ files: [login("two@example.org", "2026-09-07T09:00:00Z")] }).outcome.files).toBe(1);
+  });
+
+  test("a held path preserves the newer login byte for byte across account switches", () => {
+    config("U");
+    const dest = "~/.codex/auth.json";
+    const recent = JSON.stringify({ tokens: { account_id: "A" }, last_refresh: "2026-09-07T11:00:00Z" });
+    pushedByD(dest);
+    fs.mkdirSync(path.join(home, ".codex"), { mode: 0o700 });
+    fs.writeFileSync(path.join(home, ".codex", "auth.json"), recent, { mode: 0o600 });
+    fs.writeFileSync(path.join(home, ".codecast", "host-trees.json"), JSON.stringify({ hold: { paths: [path.join(home, ".codex")] } }));
+    const incoming = file(dest, JSON.stringify({ tokens: { account_id: "B" } }), Date.parse("2026-09-07T09:00:00Z"));
+    expect(run({ files: [incoming] }).outcome.files).toBe(0);
+    expect(read(".codex/auth.json")).toBe(recent);
+  });
+
+  test("a switch on an unheld login preserves held Codex snapshots and indexes", () => {
+    config("U");
+    const snapshots = ["codex-accounts/dev/auth.json", "codex-accounts.json", "codex-usage-accounts.json"];
+    const paths = snapshots.map(name => path.join(home, ".codecast", name));
+    fs.mkdirSync(path.dirname(paths[0]), { recursive: true });
+    for (const dest of paths) fs.writeFileSync(dest, "saved");
+    fs.writeFileSync(path.join(home, ".codecast", "host-trees.json"), JSON.stringify({ hold: { paths } }));
+    const login = JSON.stringify({ tokens: { account_id: "B" } });
+    expect(run({ files: [file("~/.codex/auth.json", login)] }).outcome.files).toBe(1);
+    expect(read(".codex/auth.json")).toBe(login);
+    for (const dest of paths) expect(fs.readFileSync(dest, "utf8")).toBe("saved");
+  });
+
+  test("an older grant can switch accounts only on a host this sender manages", () => {
+    config("U");
+    const login = (account_id: string, last_refresh: string) =>
+      file("~/.codex/auth.json", JSON.stringify({ tokens: { account_id }, last_refresh }), Date.parse(last_refresh));
+    const recent = login("A", "2026-09-07T11:00:00Z");
+    const older = login("B", "2026-09-07T09:00:00Z");
+    expect(run({ files: [recent] }).outcome.files).toBe(1);
+    expect(run({ files: [login("A", "2026-09-07T09:00:00Z")] }).outcome.files).toBe(0);
+    expect(run({ files: [older] }).outcome.files).toBe(1);
+    expect(JSON.parse(read(".codex/auth.json")).tokens.account_id).toBe("B");
+  });
+
   test("a host ~/.codex/auth.json with a NEWER last_refresh is kept and reported; an older one is replaced", () => {
     config("U");
     // Pushed by this device earlier (the stamp says so), then refreshed on the host.

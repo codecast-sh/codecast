@@ -375,6 +375,8 @@ export function profileLabel(name: string): string {
 
 /** The machine's `last_action` ("switch:<profile>", "manual", ...) as a phrase. */
 export function describeLastAction(lastAction: string, profiles: ReadonlyArray<{ name: string; email?: string | null }>): string {
+  if (lastAction.startsWith("codex_switch:")) return `switched Codex to ${lastAction.slice("codex_switch:".length)}`;
+  if (lastAction === "codex_continue") return "continued Codex sessions";
   return lastAction.startsWith("switch:")
     ? `switched to ${accountDisplayName(profiles, lastAction.slice("switch:".length))}`
     : lastAction;
@@ -401,7 +403,7 @@ export type RecoveryDecision = {
  * for what was done and future for what is proposed. The accounts are named
  * by their login address, so a text for anyone but the machine's owner passes
  * `{ owner: false }`: it names no account and says the owner decides. */
-export function describeDecision(d: RecoveryDecision | undefined | null, opts: { owner?: boolean } = {}): string | null {
+export function describeDecision(d: RecoveryDecision | undefined | null, opts: { owner?: boolean; provider?: "claude" | "codex" } = {}): string | null {
   if (!d) return null;
   const owner = opts.owner !== false;
   const active = owner ? d.from_email ?? "the active account" : "the active account";
@@ -418,6 +420,7 @@ export function describeDecision(d: RecoveryDecision | undefined | null, opts: {
   const standing = d.target_percent != null ? ` (${Math.round(d.target_percent)}% used)` : "";
   switch (d.kind) {
     case "switch":
+      if (opts.provider === "codex") return `${cause}, parking ${sessions}. Codex switched to ${target ?? "another account"}${standing}.`;
       return `${cause}, parking ${sessions} — switched to ${target ?? "another account"}${standing} and continued them.`;
     case "propose":
       return `${cause}, parking ${sessions}. Recommended: ${target ?? "another account"}${standing} — waiting for ${owner ? "you" : "the machine's owner"} to approve the switch.`;

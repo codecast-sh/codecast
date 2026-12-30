@@ -81,6 +81,7 @@ type DeviceAccounts = {
     last_action?: string;
     exhausted_at?: number;
     last_decision?: RecoveryDecision;
+    codex_decision?: RecoveryDecision;
   };
   login_flow?: ProfileLoginFlow | null;
   mint_flow?: MintFlow | null;
@@ -266,7 +267,12 @@ function RecoveryStatus({ device }: { device: DeviceAccounts }) {
           <RecoveryDecisionNote decision={state.last_decision} now={now} />
         </div>
       )}
-      {!exhausted && !state?.last_decision && state?.last_action && state.last_action_at && (
+      {state?.codex_decision && (
+        <div className="px-4 py-2 sm:px-5">
+          <RecoveryDecisionNote decision={state.codex_decision} provider="codex" now={now} />
+        </div>
+      )}
+      {!exhausted && !state?.last_decision && !state?.codex_decision && state?.last_action && state.last_action_at && (
         <div className="px-4 py-2 text-meta text-sol-text-dim sm:px-5">
           Last action: {describeLastAction(state.last_action, device.profiles)}{" "}
           {formatAgo(now - state.last_action_at)}.
