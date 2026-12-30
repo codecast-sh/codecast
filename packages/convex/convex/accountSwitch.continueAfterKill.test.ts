@@ -49,6 +49,17 @@ describe("enqueueSwitchContinue", () => {
     expect(rows[0]).toMatchObject({ content: "continue", client_id: `acct-switch-${ids.command}-${ids.conv}` });
   });
 
+  test("sends nothing to a session killed since the switch", async () => {
+    const { t, ids, enqueue, continues } = await setup(1_000);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.command, { executed_at: Date.now(), result: JSON.stringify({ killed: 1, continued: 1 }) });
+      await ctx.db.patch(ids.conv, { inbox_killed_at: Date.now() });
+    });
+    await enqueue();
+    expect(await continues()).toHaveLength(0);
+    expect((await t.run((ctx) => ctx.db.get(ids.conv)))?.inbox_killed_at).toBeDefined();
+  });
+
   test("leaves the continues to a daemon that admits them by the machine's room", async () => {
     const { t, ids, enqueue, continues, retries } = await setup(1_000);
     await t.run((ctx) => ctx.db.patch(ids.command, { executed_at: Date.now(), result: JSON.stringify({ killed: 1, continued: 0, queued: 1, admission: "room" }) }));
