@@ -143,9 +143,15 @@ async function sessionAtWork(ctx: any, session: Doc<"conversations">, now: numbe
   return ACTIVE_AGENT_STATUSES.has(status) || MID_TURN_AGENT_STATUSES.has(status) || status === "waiting" || (status === "dormant" && quiet < DORMANT_CLAIM_TTL_MS);
 }
 
-/** lib/owedRules outOfUsage of a session as stored. */
-const isOutOfUsage = async (ctx: any, s: Doc<"conversations">, now: number): Promise<boolean> =>
-  s.pending_api_error_kind === "limit" && outOfUsage({ ...s, limit_resets: await parkResets(ctx, s, now) }, now);
+/** lib/owedRules outOfUsage of a session as stored, each session read once for one look. */
+const usageReader = (ctx: any, now: number) => {
+  const read = new Map<Id<"conversations">, boolean>();
+  return async (s: Doc<"conversations">): Promise<boolean> => {
+    if (s.pending_api_error_kind !== "limit") return false;
+    if (!read.has(s._id)) read.set(s._id, outOfUsage({ ...s, limit_resets: await parkResets(ctx, s, now) }, now));
+    return read.get(s._id)!;
+  };
+};
 
 export const look = internalMutation({
   args: { run_id: v.id("workflow_runs") },
@@ -180,10 +186,11 @@ export const look = internalMutation({
     const machineId = await runMachine(ctx, run);
     const device: Doc<"devices"> | null = machineId ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", machineId)).first() : null;
     const sample = machineId ? (await listResourceSnapshots(ctx, run.user_id)).find((r: any) => r.device_id === machineId)?.snapshot?.sample : null;
+    const isOutOfUsage = usageReader(ctx, now);
     let move = nextOwedMove({
       now, since: run.owed.stopped_at, then: (run.cancel_then as CancelThen | undefined) ?? null, restarts: run.owed.restarts, blockers,
       machine: noRestartOn(device as any, sample as any, now), machine_gone: !device, session: !!session, asked_at: run.owed.asked_at, took_over: run.owed.took_over,
-      out_of_usage: !!holder && (await isOutOfUsage(ctx, holder, now)),
+      out_of_usage: !!holder && (await isOutOfUsage(holder)),
     });
 
     if (move.do === "take_over" || (move.do === "wait" && move.decides)) {
@@ -191,7 +198,7 @@ export const look = internalMutation({
       // another, or one that may not hear of the run. At work on it, or parked at a limit that ends soon, it keeps it.
       const holders = [holder, await changeSessionOf(ctx, task, [])];
       for (const h of holders as Array<Doc<"conversations"> | null | undefined>) {
-        if (h && !(await isOutOfUsage(ctx, h, now)) && ((await sessionAtWork(ctx, h, now)) || h.pending_api_error_kind === "limit")) move = { do: "wait", step: "session", why: "A session is still on it" };
+        if (h && !(await isOutOfUsage(h)) && ((await sessionAtWork(ctx, h, now)) || h.pending_api_error_kind === "limit")) move = { do: "wait", step: "session", why: "A session is still on it" };
       }
     }
     // A new session reads the task as the run's account, so that account must be able to read it (its team routes it and

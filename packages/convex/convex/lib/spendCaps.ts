@@ -3,7 +3,7 @@
 // both in the banner. The readers of a profile's meter mark that account
 // blocked until the reset the banner prints.
 import type { Id, Doc } from "../_generated/dataModel";
-import { isBannerTurn } from "../inboxFilters";
+import { isBannerTurn, parkWalk } from "../inboxFilters";
 import { runsOnClaudeProfile } from "../sessionLaunch";
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -143,29 +143,36 @@ export async function spendCapsOf(ctx: { db: any }, userId: Id<"users">, now: nu
   for (const conv of parked) {
     // A provider profile's reset is its provider's, not a Claude account's.
     if (conv.pending_api_error_kind !== "limit" || runsOnClaudeProfile(conv)) continue;
-    for (const until of await parkResets(ctx, conv, now)) keep(until);
+    if (Array.isArray(conv.limit_resets)) {
+      for (const until of conv.limit_resets) keep(until);
+      continue;
+    }
+    for (const until of await tailResets(ctx, conv._id, now)) keep(until);
   }
   return caps;
 }
 
-/** The resets a parked conversation's banners print: the stored list, else its transcript's tail. A park the server puts
- *  back itself (accountSwitch restamps) stores none, so a session out of usage for a week read as one at a short limit
- *  and kept a stopped change nobody could ship (ct-119501, 2026-12-30). */
+/** The resets the banners of a conversation's own park print: the stored list, else its transcript's tail. A park the
+ *  server puts back itself (accountSwitch restamps) stores none, so a session out of usage for a week read as one at a
+ *  short limit and kept a stopped change nobody could ship (ct-119501, 2026-12-30). Unlike the caps above, which hold
+ *  for the account, a banner from before the session's last real turn says nothing about it now. */
 export const parkResets = async (ctx: { db: any }, conv: Pick<Doc<"conversations">, "_id" | "limit_resets">, now: number): Promise<number[]> =>
-  Array.isArray(conv.limit_resets) ? conv.limit_resets : tailResets(ctx, conv._id, now);
+  Array.isArray(conv.limit_resets) ? conv.limit_resets : tailResets(ctx, conv._id, now, { thisPark: true });
 
 /** The future resets a park's transcript tail prints. The newest banner is
  *  often the account the fleet just left for; the weekly block that caused
  *  the hop is a few turns earlier and still names a reset in the future, so
  *  every such reset in the tail counts. */
-export async function tailResets(ctx: { db: any }, conversationId: Id<"conversations">, now: number): Promise<number[]> {
+export async function tailResets(ctx: { db: any }, conversationId: Id<"conversations">, now: number, opts: { thisPark?: boolean } = {}): Promise<number[]> {
   const tail: Doc<"messages">[] = await ctx.db
     .query("messages")
     .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId))
     .order("desc")
     .take(20);
+  const liftedAt = opts.thisPark ? parkWalk([...tail].reverse()).liftedAt : 0;
   const out: number[] = [];
   for (const turn of tail) {
+    if (liftedAt && turn.timestamp <= liftedAt) continue;
     const until = bannerReset(turn);
     if (until !== undefined && until > now && !out.includes(until)) out.push(until);
   }
