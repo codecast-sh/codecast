@@ -36,7 +36,8 @@ describe("the new-session sheet draws the model list the person arranged", () =>
 
   test("the inventory is the picked machine's own, through the shared reader", () => {
     const flat = squash(source);
-    expect(flat).toContain("const selectedDevice = devices.find((d) => d.device_id === selectedDeviceId);");
+    // newSessionMachine.test.ts holds that selectedDevice is the machine the session starts on.
+    expect(flat).toMatch(/const \{[^}]*\bselectedDevice\b[^}]*\} = useMemo\( \(\) => newSessionMachine\(rawDevices, \{ picked: deviceId, intended: intendedDeviceId, projectPath \}\)/);
     expect(flat).toContain("modelInventoryIds(selectedDevice ? [selectedDevice] : [], agentId)");
   });
 

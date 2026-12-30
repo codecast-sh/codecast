@@ -650,6 +650,27 @@ describe("requestBrowserSync / commandOutcome — a cloud session asks its lapto
   const ask = (db: any, extra: Record<string, any> = {}, who: any = user) =>
     (requestBrowserSync as any)._handler(ctx(db, who), { device_id: "box", cdp_port: 37121, origin: "https://github.com", ...extra });
 
+  test("the host manager wins over a newer unrelated laptop, with explicit override", async () => {
+    const db = fixture([{ _id: "dev_recent", user_id: user, device_id: "recent", is_remote: false, last_seen: Date.now() + 1000 }]);
+    await db.patch("dev_host", { cloud_host: { managed_by: "mac" } });
+    expect((await ask(db)).device_id).toBe("mac");
+    expect(db._inserted[0].doc.target_device_id).toBe("mac");
+    expect((await ask(db, { via_device_id: "recent" })).device_id).toBe("recent");
+  });
+  test("an unavailable or foreign manager never falls back to another account source", async () => {
+    for (const manager of ["missing", "theirs", "box"]) {
+      const db = fixture();
+      await db.patch("dev_host", { cloud_host: { managed_by: manager } });
+      await expect(ask(db)).rejects.toThrow("is not one of your online laptops");
+      expect(db._inserted.length).toBe(0);
+    }
+  });
+  test("a sleeping manager is named, with why it matters and what to do; its raw id is not shown", async () => {
+    const db = fixture([{ _id: "dev_sleepy", user_id: user, device_id: "76e7d3d6-long", label: "macOS - MacBook-Pro-4.local", platform: "darwin", is_remote: false, last_seen: Date.now() - DEVICE_ONLINE_MS - 1000 }]);
+    await db.patch("dev_host", { cloud_host: { managed_by: "76e7d3d6-long" } });
+    await expect(ask(db)).rejects.toThrow(/^MacBook-Pro-4 manages this host and is not one of your online laptops right now\. Wake it and retry, or name another laptop with --via <device-id>$/);
+    expect(db._inserted.length).toBe(0);
+  });
   test("inserts exactly one targeted row whose args hold only the host id, port, origin and flag", async () => {
     const db = fixture();
     const r = await ask(db);

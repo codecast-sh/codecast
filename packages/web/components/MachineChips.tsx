@@ -13,7 +13,7 @@ import { ChevronDown, Users } from "lucide-react";
 import { deviceDisplayName, isRemoteHost } from "@codecast/shared/contracts";
 import { DeviceDot, DeviceIcon, deviceAccentClasses } from "./DeviceBadge";
 import { machineChipNote, machineChipTitle, type SessionMachine } from "../lib/sessionMachines";
-import { listedMachines } from "../lib/machinePicker";
+import { everydayMachines } from "../lib/machinePicker";
 import { formatHostLoad, type HostLoad } from "../lib/hostLoad";
 
 export type MachineChipsProps = {
@@ -57,7 +57,7 @@ export function MachineChips({ machines: roster, selectedDeviceId, open, onOpen,
   // Notes and titles judge each chip against the whole roster (a host is
   // "gone" relative to its siblings); only the row leaves dead machines out.
   const t = useT();
-  const machines = listedMachines(roster, selectedDeviceId);
+  const machines = everydayMachines(roster, selectedDeviceId);
   const routedMachine = machines.find((d) => d.device_id === selectedDeviceId) ?? machines[0];
   const joins = onJoin ? joinable : [];
   if ((machines.length <= 1 && joins.length === 0) || !routedMachine) return null;
