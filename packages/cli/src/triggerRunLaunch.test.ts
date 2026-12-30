@@ -157,6 +157,8 @@ describe("a run on any local client", () => {
   });
 });
 
+/** The launch of an account with a credential file of its own. */
+const WORK = sourceFilePrefix("/work.env");
 const pins = (over: Partial<PinDeps> = {}): PinDeps => ({
   accountProblem: () => null,
   accountPrefix: (() => ({ prefix: "FLEET; ", account: "fleet" })) as any,
@@ -170,9 +172,9 @@ describe("a pinned account", () => {
   it("runs on the pin, and stays on it", async () => {
     let asked: unknown[] = [];
     const account = await resolveRunAccount({ cc_account: "work" }, warn, pins({
-      accountPrefix: ((...a: unknown[]) => { asked = a; return { prefix: "WORK; ", account: "work", profile: "work" }; }) as any,
+      accountPrefix: ((...a: unknown[]) => { asked = a; return { prefix: WORK, account: "work", profile: "work" }; }) as any,
     }));
-    expect(account).toMatchObject({ prefix: "WORK; ", account: "work", pinned: "account work" });
+    expect(account).toMatchObject({ prefix: requireSourced(WORK), account: "work", pinned: "account work" });
     // a person's pin: a spent account never moves it (chooseLaunchAccount)
     expect(asked[0]).toBe("work");
     expect(asked[2]).toEqual({ pinBy: "person" });
@@ -232,10 +234,10 @@ describe("prepareRunLaunch", () => {
 
   it("settles the agent and the account before a run starts", async () => {
     const ready = await prepareRunLaunch(task({ cc_account: "work" }), {} as any, undefined, warn, {
-      pins: pins({ accountPrefix: (() => ({ prefix: "WORK; ", account: "work", profile: "work" })) as any }),
+      pins: pins({ accountPrefix: (() => ({ prefix: WORK, account: "work", profile: "work" })) as any }),
     });
     expect(ready.scriptKind).toBe("claude");
-    expect(ready.account.prefix).toBe("WORK; ");
+    expect(ready.account.prefix).toBe(requireSourced(WORK));
   });
 
   it("fails a pinned run whose account is gone rather than start it", async () => {
