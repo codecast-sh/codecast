@@ -1,3 +1,4 @@
+import { isMachineDeliveredMessage } from '@codecast/shared/contracts';
 import type { ExternalEventRecord } from './externalEvents';
 
 type Message = {
@@ -149,7 +150,12 @@ export function buildCompositeTimeline(
 
   const seenUuids = new Set<string>();
   const seenIds = new Set<string>();
-  const seenUserContent = new Map<string, number>();
+  // The same words twice within a minute are one message delivered twice. A
+  // machine does send the same words again, and then the agent has answered in
+  // between: its last row before them ended a turn.
+  const seenUserContent = new Map<string, { at: number; turn: number }>();
+  let turn = 0;
+  let answered = false;
   const result = items.filter((item) => {
     if (item.type !== 'message') return true;
     const msg = item.data as Message;
@@ -163,11 +169,13 @@ export function buildCompositeTimeline(
     }
     const userText = msg.role === 'user' ? (msg.content ?? '').trim() : undefined;
     if (userText) {
-      const key = userText;
-      const lastTs = seenUserContent.get(key);
-      if (lastTs !== undefined && Math.abs(msg.timestamp - lastTs) < 60_000) return false;
-      seenUserContent.set(key, msg.timestamp);
+      if (answered) turn++;
+      answered = false;
+      const last = seenUserContent.get(userText);
+      if (last && Math.abs(msg.timestamp - last.at) < 60_000 && !(turn > last.turn && isMachineDeliveredMessage(msg.content))) return false;
+      seenUserContent.set(userText, { at: msg.timestamp, turn });
     }
+    if (msg.role === 'assistant') answered = !!msg.content?.trim() && !msg.tool_calls?.length;
     if (
       msg.tool_results &&
       msg.tool_results.length > 0 &&

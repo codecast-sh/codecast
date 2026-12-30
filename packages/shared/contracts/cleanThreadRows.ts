@@ -74,7 +74,8 @@ function speaksToPerson(input: string): boolean {
   }
 }
 
-function mayDraw(call: ToolCall, result: ToolResult | undefined): boolean {
+/** A call that puts something in front of the person: words, a file, or a card to answer. */
+export function mayDraw(call: ToolCall, result: { content?: string } | undefined): boolean {
   if (isAskTool(call.name) || isExitPlanTool(call.name) || call.name === "SendUserFile") return true;
   if (hasAgentSetupMarker(result?.content)) return true;
   return isShellTool(call.name) && speaksToPerson(call.input);

@@ -48,7 +48,7 @@ import { classifyNamedWorkState } from "./conversations";
 import { userRestOf } from "./inboxFilters";
 import { teamFeatureOffMessage, workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { runModelCall, sessionCallBudget, type SessionCallBudget } from "./modelCalls";
-import { parseSettleVerdict, shapeSettleTail, SETTLE_TAIL_MESSAGES, type SettleTailMessage, type SettleVerdict } from "./idleSummary";
+import { parseSettleVerdict, readSettleRows, shapeSettleTail, type SettleTailMessage, type SettleVerdict } from "./idleSummary";
 import { isSessionOwner } from "./sessionOwners";
 
 // ── The facts the server can verify ─────────────────────────────────────────
@@ -298,15 +298,11 @@ async function modelInputOf(ctx: { db: any }, conv: any, now: number, canRead: C
   const dormantClaim = managed?.agent_status === "dormant" || (!predatesTurn && conv.thread_state_status === "dormant");
   const kept = adviceFromFacts(closeFacts);
 
-  const [children, task, plan, newestFirst] = await Promise.all([
+  const [children, task, plan, rows] = await Promise.all([
     childrenOf(ctx, conv, group),
     conv.active_task_id ? ctx.db.get(conv.active_task_id) : null,
     conv.active_plan_id ? ctx.db.get(conv.active_plan_id) : null,
-    ctx.db
-      .query("messages")
-      .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
-      .order("desc")
-      .take(SETTLE_TAIL_MESSAGES),
+    readSettleRows(ctx, conv._id),
   ]);
   const shown: any[] = [];
   for (const c of children) {
@@ -337,7 +333,7 @@ async function modelInputOf(ctx: { db: any }, conv: any, now: number, canRead: C
       ? { branch: conv.git_branch ?? null, dirty: conv.git_dirty ?? null, ahead: conv.git_ahead ?? null, behind: conv.git_behind ?? null, at: conv.git_state_at }
       : null,
   };
-  return { facts, tail: shapeSettleTail(newestFirst) };
+  return { facts, tail: shapeSettleTail(rows) };
 }
 
 export const FEATURE = "close_advice" as const;

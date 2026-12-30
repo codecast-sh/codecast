@@ -1,4 +1,5 @@
 import { closeReturnsOnDone, isClosedSession, settleHideFields } from "@codecast/shared/contracts";
+import { onlyPasses, readPasses, withoutPassedTurns, type TailRow } from "./lib/settlePasses";
 import { resurfaceViewerClosesOnSettle } from "./lib/viewerTriage";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { routeUpWaitingSession, type RoutedWait } from "./lib/roleRouteUp";
@@ -12,7 +13,7 @@ import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isLowSignalPrompt } from "./lib/titleText";
-import { isNavigableUserMessage, stripContextTags } from "./userMessagesFilter";
+import { approxMessageBytes, isNavigableUserMessage, stripContextTags } from "./userMessagesFilter";
 import { ACTIVE_AGENT_STATUSES, classifyApiErrorBanner, fnv1a32, isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { parseSettleNeed, type SettleAsk, type SettleNeed } from "@codecast/shared/contracts/settleAsk";
 import { callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, MODEL_CALL_MS, MODEL_JOB_MS, modelCallMs, type SurfaceRequest } from "./lib/anthropic";
@@ -131,6 +132,7 @@ export const setIdleSummary = internalMutation({
     settle_verdict: v.optional(v.union(...SETTLE_VERDICTS.map((s) => v.literal(s)))),
     settle_need: v.optional(v.string()),
     settle_stalled: v.optional(v.boolean()),
+    settle_carried: v.optional(v.boolean()),
     // Correct the row and tell nobody (modelOutageBackfill).
     silent: v.optional(v.boolean()),
   },
@@ -179,7 +181,7 @@ async function briefLimitedFor(ctx: any, conversationId: any): Promise<boolean> 
   return !!role && (await roleDocLimited(ctx, role, "brief"));
 }
 
-export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; settle_stalled?: boolean; silent?: boolean }): Promise<void> {
+export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; settle_stalled?: boolean; settle_carried?: boolean; silent?: boolean }): Promise<void> {
   // The words come from a model that read the session, its brief's included: none stand on a role's session whose brief
   // is limited to its owner (docLimits.ts clears the ones it had). The verdict still does.
   if (args.idle_summary !== undefined && (await briefLimitedFor(ctx, args.conversation_id))) args = { ...args, idle_summary: undefined };
@@ -195,7 +197,8 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
     if (args.settle_verdict !== undefined) {
       patch.settle_verdict = args.settle_verdict;
       patch.settle_verdict_at = Date.now();
-      patch.settle_verdict_wording = SETTLE_WORDING;
+      // A carried verdict was judged by the wording it already names, which may be an earlier one or none.
+      if (!args.settle_carried) patch.settle_verdict_wording = SETTLE_WORDING;
       patch.settle_ask = settleAskOf(args);
     }
     if (Object.keys(patch).length) await ctx.db.patch(args.conversation_id, patch);
@@ -266,13 +269,39 @@ function isProviderStop(m: { role?: string; content?: string | null }): boolean 
   return kind === "limit" || kind === "auth";
 }
 
+const rowAt = (m?: TailRow) => m?.timestamp ?? 0;
+
+/**
+ * Whether these newest rows are enough to settle on. A thread that ends in
+ * passed turns is read back to the last words the agent did say.
+ */
+export function settleTailDone(newestFirst: TailRow[]): boolean {
+  const { left, endsInPass } = readPasses(newestFirst);
+  return !endsInPass || left.some((m) => m.role === "assistant" && isSummarizableMessage(m) && !isProviderStop(m));
+}
+
+/** How far back passed turns are read. The byte stop never cuts the first SETTLE_TAIL_MESSAGES. */
+export const SETTLE_SCAN_ROWS = 600;
+const SETTLE_SCAN_BYTES = 4_000_000;
+
+/** The rows a settle reads, newest first; with `until`, those a settle at that time read. */
+export async function readSettleRows(ctx: { db: any }, conversationId: any, until = Infinity): Promise<any[]> {
+  const rows: any[] = [];
+  let bytes = 0;
+  for await (const m of ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => until === Infinity ? q.eq("conversation_id", conversationId) : q.eq("conversation_id", conversationId).lte("timestamp", until)).order("desc")) {
+    rows.push(m);
+    bytes += approxMessageBytes(m);
+    if (rows.length < SETTLE_TAIL_MESSAGES) continue;
+    if (rows.length >= SETTLE_SCAN_ROWS || bytes >= SETTLE_SCAN_BYTES || (rows.length % SETTLE_TAIL_MESSAGES === 0 && settleTailDone(rows))) break;
+  }
+  return rows;
+}
+
 // Pure shaping over the newest-first raw rows, shared by the query below and
 // the settle eval (packages/evals/src/surfaces/settle) so what the model is
 // graded on is what it sees in prod.
-export function shapeSettleTail(
-  rows: Array<{ role?: string; content?: string | null; tool_results?: unknown[] | null; tool_calls?: unknown[] | null }>,
-): SettleTailMessage[] {
-  const newestFirst = rows.filter((m) => !isProviderStop(m));
+export function shapeSettleTail(rows: TailRow[]): SettleTailMessage[] {
+  const newestFirst = withoutPassedTurns(rows).filter((m) => !isProviderStop(m)).slice(0, SETTLE_TAIL_MESSAGES);
   const stopped = !!rows.length && isProviderStop(rows[0]);
   const kept = newestFirst.filter(isSummarizableMessage).reverse();
   const lastAssistant = [...kept].reverse().find((m) => m.role === "assistant");
@@ -348,7 +377,7 @@ export const ASK_SOURCE_MESSAGES = 3;
  *  tail: whose ask it was is in the agent's words, and they have often scrolled out of the tail or are cut short in it. */
 export function withAskSource(tail: SettleTailMessage[], rowsThen: Parameters<typeof shapeSettleTail>[0]): SettleTailMessage[] {
   const final = tail.find((m) => m.isFinal)?.content;
-  const source = rowsThen
+  const source = withoutPassedTurns(rowsThen)
     .filter((m) => m.role === "assistant" && !isProviderStop(m) && isSummarizableMessage(m))
     .slice(0, ASK_SOURCE_MESSAGES)
     .map((m) => ({ role: "assistant", content: shapeFinalMessage(m.content || ""), isFinal: false }))
@@ -372,10 +401,14 @@ const SETTLE_REQUEST_SCAN = 40;
 
 type PromptRow = { role?: string; content?: string | null; tool_results?: unknown[] | null; subtype?: string };
 
+const promptWords = (m: PromptRow) => stripContextTags(m.content ?? "").trim();
+/** Typed by a person, and not by another session, a trigger or a worker. */
+const isPersonPrompt = (m: PromptRow) => isNavigableUserMessage(m as any) && !isMachineDeliveredMessage(m.content) && !!promptWords(m);
+
 /** The person's words among a session's prompt rows. `opening` is its first prompt, which for a worker is its brief. */
 export function settleRequests(newestFirst: PromptRow[], opening?: PromptRow | null): string[] {
-  const words = (m: PromptRow) => stripContextTags(m.content ?? "").trim();
-  const typed = newestFirst.filter((m) => isNavigableUserMessage(m as any) && !isMachineDeliveredMessage(m.content) && !!words(m)).slice(0, SETTLE_REQUESTS).reverse();
+  const words = promptWords;
+  const typed = newestFirst.filter(isPersonPrompt).slice(0, SETTLE_REQUESTS).reverse();
   const first = opening && words(opening);
   const all = [...(first && !typed.some((m) => words(m) === first) ? [first] : []), ...typed.map(words)];
   return all.map((t) => (t.length > SETTLE_REQUEST_CHARS ? `${t.slice(0, SETTLE_REQUEST_CHARS)} […]` : t));
@@ -387,27 +420,14 @@ export const getMessagesForSummary = internalQuery({
     revision: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    // Picked by the catch-up pass a while ago: a session that has moved on since has its own check coming.
-    if (args.revision) {
-      const picked = await ctx.db.get(args.conversation_id);
-      if (!picked || revisionOf(picked) !== args.revision || (await missedSettleCheck(ctx, picked))) return null;
-    }
-    // 30, not 10: agentic tails are mostly tool-result carriers, and a window
-    // that filters down to nothing produces no summary at all.
-    const messages = await ctx.db
-      .query("messages")
-      .withIndex("by_conversation_timestamp", (q) =>
-        q.eq("conversation_id", args.conversation_id)
-      )
-      .order("desc")
-      .take(SETTLE_TAIL_MESSAGES);
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv) return null;
+    // Picked by the catch-up pass a while ago: a session that has moved on since has its own check coming.
+    if (args.revision && (revisionOf(conv) !== args.revision || (await missedSettleCheck(ctx, conv)))) return null;
+    const rows = await readSettleRows(ctx, args.conversation_id);
     const unverified = conv.settle_verdict_wording === undefined && standingAsk(conv) !== null;
-    const rowsThen = unverified ? await ctx.db.query("messages")
-      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", args.conversation_id).lte("timestamp", conv.settle_verdict_at ?? 0))
-      .order("desc").take(SETTLE_TAIL_MESSAGES) : [];
-    const tail = withAskSource(shapeSettleTail(messages as any[]), rowsThen as any[]);
+    const rowsThen = unverified ? await readSettleRows(ctx, args.conversation_id, conv.settle_verdict_at ?? 0) : [];
+    const tail = withAskSource(shapeSettleTail(rows), rowsThen);
     const prompts = () => ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q) => q.eq("conversation_id", args.conversation_id).eq("nav_prompt", true));
     const context: SettleContext = {
       requests: settleRequests(await prompts().order("desc").take(SETTLE_REQUEST_SCAN), await prompts().order("asc").first()),
@@ -415,9 +435,21 @@ export const getMessagesForSummary = internalQuery({
       openAsk: unansweredAsk(conv),
       people: await settlePeople(ctx, conv),
     };
-    return { tail, context, revision: revisionOf(conv) };
+    // Nothing but passes as far back as one read goes: the verdict reached among
+    // them holds. An older one may precede a turn this read never saw.
+    const carried = onlyPasses(rows) && (conv.settle_verdict_at ?? 0) >= rowAt(rows.at(-1)) ? carriedSettle(conv) : undefined;
+    return { tail, context, carried, revision: revisionOf(conv) };
   },
 });
+
+type CarriedSettle = Pick<SettlePass, "verdict" | "need" | "stalled" | "summary" | "carried">;
+
+function carriedSettle(conv: Doc<"conversations">): CarriedSettle | undefined {
+  const verdict = parseSettleVerdict(conv.settle_verdict);
+  if (!verdict) return undefined;
+  const ask = verdict === "needs_input" ? conv.settle_ask : undefined;
+  return { carried: true, verdict, need: parseSettleNeed(ask?.need) ?? undefined, stalled: ask?.stalled, summary: ask?.text };
+}
 
 // The classifier prompt, pure so the settle eval grades the exact prod text.
 export function buildSettlePrompt(messages: SettleTailMessage[], context?: SettleContext): string {
@@ -478,11 +510,11 @@ export function settleRequest(tail: SettleTailMessage[], context?: SettleContext
 }
 
 /** What one settle check cost and said. `answered` is null when there was nothing to ask. */
-export type SettlePass = { cost_usd: number; answered: boolean | null; verdict?: SettleVerdict; need?: SettleNeed; stalled?: boolean; summary?: string };
+export type SettlePass = { cost_usd: number; answered: boolean | null; verdict?: SettleVerdict; need?: SettleNeed; stalled?: boolean; summary?: string; /** Reached at an earlier check and kept over passed turns. */ carried?: boolean };
 
-async function askSettle(ctx: any, conversationId: any, messages: SettleTailMessage[], context: SettleContext | undefined, timeout_ms: number): Promise<SettlePass> {
-  if (messages.length === 0) return { cost_usd: 0, answered: null };
-  const request = settleRequest(messages, context);
+async function askSettle(ctx: any, conversationId: any, snapshot: { tail: SettleTailMessage[]; context?: SettleContext; carried?: CarriedSettle } | null, timeout_ms: number): Promise<SettlePass> {
+  if (!snapshot?.tail.length) return { cost_usd: 0, answered: null, ...snapshot?.carried };
+  const request = settleRequest(snapshot.tail, snapshot.context);
   const { reply, usage, transient } = await callModelMetered({ ...request, label: "Idle summary", timeout_ms, gate: { ctx, scope: { conversationId } } });
   // A call that timed out may still have been billed: count its prompt.
   const billed = usage ?? (transient ? estimatedUsage(request.system, request.prompt) : null);
@@ -492,16 +524,18 @@ async function askSettle(ctx: any, conversationId: any, messages: SettleTailMess
   return { ...pass, verdict: verdict ?? undefined, need: need ?? undefined, stalled, summary: summary && isUsableIdleSummary(summary) ? summary : undefined };
 }
 
-async function classifySettledTail(ctx: any, conversationId: any, silent?: boolean, revision?: string): Promise<void> {
+async function classifySettledTail(ctx: any, conversationId: any, quiet?: boolean, revision?: string): Promise<void> {
   const job_ends_at = Date.now() + MODEL_JOB_MS;
   const snapshot = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
     conversation_id: conversationId,
     ...(revision ? { revision } : {}),
   });
   if (!snapshot) return;
+  // A carried verdict was told when it was reached.
+  const silent = quiet || !!snapshot.carried;
 
   try {
-    const { verdict, need, stalled, summary } = await askSettle(ctx, conversationId, snapshot.tail, snapshot.context, modelCallMs(job_ends_at));
+    const { verdict, need, stalled, summary, carried } = await askSettle(ctx, conversationId, snapshot, modelCallMs(job_ends_at));
 
     // The verdict is written even when the summary line fails the prose
     // guards — the two are independent claims about the same settle. A
@@ -514,6 +548,7 @@ async function classifySettledTail(ctx: any, conversationId: any, silent?: boole
         settle_verdict: verdict,
         settle_need: need,
         settle_stalled: stalled,
+        settle_carried: carried,
         ...(silent ? { silent } : {}),
       });
     }
@@ -633,10 +668,10 @@ export const settleSilently = internalAction({
     const { refusal, updated_at, waiting, owner }: SilentCheck = await ctx.runQuery(internal.idleSummary.silentCheck, { conversation_id });
     if (refusal) return { cost_usd: 0, answered: null, left: refusal, waiting, owner };
     const snapshot = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, { conversation_id });
-    const pass = await askSettle(ctx, conversation_id, snapshot?.tail ?? [], snapshot?.context, MODEL_CALL_MS);
+    const pass = await askSettle(ctx, conversation_id, snapshot, MODEL_CALL_MS);
     if (run === undefined || !pass.verdict) return { ...pass, waiting, owner };
     try {
-      const left: string | null = await ctx.runMutation(internal.idleSummary.correctSettle, { conversation_id, run, updated_at, idle_summary: pass.summary, settle_verdict: pass.verdict, settle_need: pass.need, settle_stalled: pass.stalled });
+      const left: string | null = await ctx.runMutation(internal.idleSummary.correctSettle, { conversation_id, run, updated_at, idle_summary: pass.summary, settle_verdict: pass.verdict, settle_need: pass.need, settle_stalled: pass.stalled, settle_carried: pass.carried });
       return { ...pass, ...(left ? { left } : {}), waiting, owner };
     } catch (error) {
       // The call is paid for either way.
@@ -674,15 +709,16 @@ export const correctSettle = internalMutation({
     settle_verdict: v.union(...SETTLE_VERDICTS.map((s) => v.literal(s))),
     settle_need: v.optional(v.string()),
     settle_stalled: v.optional(v.boolean()),
+    settle_carried: v.optional(v.boolean()),
   },
-  handler: async (ctx, { conversation_id, run, updated_at, idle_summary, settle_verdict, settle_need, settle_stalled }): Promise<string | null> => {
+  handler: async (ctx, { conversation_id, run, updated_at, idle_summary, settle_verdict, settle_need, settle_stalled, settle_carried }): Promise<string | null> => {
     const conv = await ctx.db.get(conversation_id);
     if (!conv || conv.updated_at !== updated_at) return "moved_on";
     const refusal = await settleCheckRefusal(ctx, conv, { silent: true });
     if (refusal) return refusal.reason;
     const viewers = await viewerRows(ctx, conversation_id);
     const was_waiting = await placedNeedsInput(ctx, conv);
-    await performSetIdleSummary(ctx, { conversation_id, idle_summary, settle_verdict, settle_need, settle_stalled, silent: true });
+    await performSetIdleSummary(ctx, { conversation_id, idle_summary, settle_verdict, settle_need, settle_stalled, settle_carried, silent: true });
     const after = (await ctx.db.get(conversation_id))!;
     const changes = [];
     for (const viewer of viewers) {

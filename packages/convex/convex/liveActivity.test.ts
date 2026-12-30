@@ -188,6 +188,10 @@ describe("liveActivitySessionOf", () => {
     expect(row?.status).toBe("waiting");
     expect(row?.detail).toContain("Ship it to prod?");
   });
+  test("a waiting row whose agent passed on its last wake says what the session waits on, never the pass", () => {
+    const passed = verdict("needs_input", { agentStatus: "idle", lastMsg: { role: "assistant", content: "[pass]" } });
+    expect(liveActivitySessionOf({ ...conv, idle_summary: "Approve the release" }, passed, NOW)).toMatchObject({ status: "waiting", detail: "Approve the release" });
+  });
   test("a dead process reads as failed, with the error when there is one", () => {
     expect(liveActivitySessionOf(conv, verdict("needs_input", { agentStatus: "stopped" }), NOW)).toMatchObject({
       status: "failed",

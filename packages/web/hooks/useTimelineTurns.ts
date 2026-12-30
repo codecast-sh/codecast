@@ -7,6 +7,7 @@ import type { Message, TimelineItem } from "../components/conversation/types";
 import { classifyUserRows, pairCommandExpansions } from "../lib/userRowKinds";
 import { buildCleanThread } from "../lib/cleanThread";
 import { buildTurnAggregates } from "../lib/turnAggregates";
+import { buildPassRuns, NO_PASS_RUNS } from "../lib/passRuns";
 import type { ConversationData } from "../components/conversation/types";
 
 export { foldMachineMove } from "../lib/userRowKinds";
@@ -24,6 +25,13 @@ export function useTimelineTurns({ messages, conversation, hasMoreAbove, timelin
   const userMsgKindMap = useMemo(
     () => classifyUserRows(timeline, messages, { agentType: conversation?.agent_type, parentConversationId: conversation?.parent_conversation_id, hasMoreAbove }),
     [timeline, messages, conversation?.agent_type, conversation?.parent_conversation_id, hasMoreAbove],
+  );
+
+  // Turns a machine opened that the agent passed on, each run folded to one
+  // line. A clean thread draws no machine turn at all.
+  const passRuns = useMemo(
+    () => foldWorkingTurns ? NO_PASS_RUNS : buildPassRuns(timeline, (id) => userMsgKindMap.get(id), messages),
+    [timeline, messages, userMsgKindMap, foldWorkingTurns],
   );
 
   // Aggregation for the condensed/compact feeds. Built once per timeline; O(n).
@@ -45,8 +53,8 @@ export function useTimelineTurns({ messages, conversation, hasMoreAbove, timelin
   // COMPACT works at TURN granularity (one collapsed card per assistant run), so
   // we also track each message's turn key, first/last message, and stats.
   const turnAggregates = useMemo(
-    () => buildTurnAggregates({ timeline, messages, userKindOf: (id) => userMsgKindMap.get(id)?.kind, messageAuthors, hasMoreBelow }),
-    [timeline, messages, userMsgKindMap, messageAuthors, hasMoreBelow],
+    () => buildTurnAggregates({ timeline, messages, userKindOf: (id) => userMsgKindMap.get(id)?.kind, messageAuthors, hasMoreBelow, passedHeadOf: passRuns.headOf }),
+    [timeline, messages, userMsgKindMap, messageAuthors, hasMoreBelow, passRuns],
   );
 
   // Fold mode's agent rows: what it said, and the cards waiting on the person.
@@ -118,5 +126,5 @@ export function useTimelineTurns({ messages, conversation, hasMoreAbove, timelin
     return !!(hasThinkingContent && !hasVisibleContent);
   }, [conversation, timeline, hasMoreBelow]);
 
-  return { userMsgKindMap, turnAggregates, cleanRows: cleanThread?.rows ?? null, awaitingReplyTo: cleanThread?.awaitingReplyTo ?? null, commandExpansionMap, hiddenRows, nudgeRuns, isThinking, isWaitingForResponse };
+  return { userMsgKindMap, turnAggregates, cleanRows: cleanThread?.rows ?? null, awaitingReplyTo: cleanThread?.awaitingReplyTo ?? null, commandExpansionMap, hiddenRows, nudgeRuns, passRuns, isThinking, isWaitingForResponse };
 }

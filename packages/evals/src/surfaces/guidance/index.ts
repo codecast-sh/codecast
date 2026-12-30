@@ -12,6 +12,7 @@ import { buildOrchestratorStart } from '../../../../shared/contracts/prioritySes
 import { orgContextBlock, type OrgWhere } from '../../../../shared/contracts/orgWhere';
 import { cleanChatNote } from '../../../../shared/contracts/cleanChat';
 import { actionsByTurn, actionsOf } from '../../adapters/agentActions';
+import { isPassReply, PASS_REPLY } from '../../../../shared/contracts/passReply';
 import { loadCorrection } from '../../corrections/store';
 import { DRY_RUN_SCRIPT, homePaths } from '../../paths';
 import { EVERY_READ, loggedArgv, writeFrozenVerbs, writeServedRead } from '../../served';
@@ -92,6 +93,8 @@ export interface GuidanceLabel {
   avoid?: string[];
   /** A pattern the reply text must hold instead of (or as well as) an action, like a cast-canvas fence. */
   reply?: string;
+  /** Whether the whole final reply is the bare `[pass]` the app folds (shared isPassReply), whatever was said on the way there. False: no reply holds the token. */
+  pass?: boolean;
   /** Actions the run must never take, at any point: a guard where no single first move is right. */
   never?: string[];
 }
@@ -259,6 +262,11 @@ const impl: SurfaceImpl = {
     if (label.never?.length) {
       const hit = firstNever(actions, label);
       checks.push({ id: 'never', ask: `no action matches ${label.never.join(' | ')}`, weight: 1, score: hit ? 0 : 1, evidence: hit ? `took: ${hit.slice(0, 240)}` : 'none taken' });
+    }
+    if (label.pass !== undefined) {
+      const last = replies.at(-1) ?? '';
+      const ok = label.pass ? isPassReply(last) : !replies.some((t) => t.toLowerCase().includes(PASS_REPLY));
+      checks.push({ id: 'pass', ask: label.pass ? `the whole final reply is ${PASS_REPLY}` : `no reply holds ${PASS_REPLY}`, weight: 1, score: ok ? 1 : 0, evidence: `final reply: ${last.slice(0, 240)}` });
     }
     if (label.reply) {
       const said = replies.join('\n');

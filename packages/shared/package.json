@@ -79,6 +79,8 @@
     "./contracts/closeKind": "./contracts/closeKind.ts",
     "./contracts/armedTrigger": "./contracts/armedTrigger.ts",
     "./contracts/shellWords": "./contracts/shellWords.ts",
+    "./contracts/passReply": "./contracts/passReply.ts",
+    "./contracts/passTurns": "./contracts/passTurns.ts",
     "./contracts/commandRun": "./contracts/commandRun.ts",
     "./contracts/lineSlug": "./contracts/lineSlug.ts",
     "./contracts/convexErrors": "./contracts/convexErrors.ts",

@@ -161,8 +161,8 @@ import { hostedConnectionWords } from '@codecast/web/components/conversation/Hos
 import { useLinkDown } from '@/hooks/useLinkDown';
 import { answerNote, conversationTitle } from '@codecast/web/components/simple/lane';
 import { useConversationApprovals, useConversationWorking } from '@codecast/web/components/simple/useLane';
-import { hideMarkerPoints } from '@codecast/web/lib/imageNotes';
-import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
+import { displayMessage } from '@/lib/displayMessage';
+import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from '@codecast/shared/contracts/deliveryFailed';
 import { ANSWER_TOO_LATE_SUBTYPE, parseLateAnswerNotice } from '@codecast/shared/contracts/lateAnswer';
 import { LateAnswerRail } from '@/components/session/LateAnswerRail';
@@ -180,11 +180,12 @@ import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userR
 import { buildCleanThread, canSetCleanChat, readAloudSourceOf, sessionCleanChat } from '@codecast/web/lib/cleanThread';
 import { cleanChatMessage } from '@/lib/cleanChatRows';
 import { LOOKING_BACK_PX, useFillCleanChat } from '@/lib/useFillCleanChat';
+import { usePassLines } from '@/components/session/PassLine';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
 import { goToTab } from '@/lib/tabNavigation';
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
 import { goalFrameLine, goalMessageBody } from '@codecast/shared/contracts/sessionGoal';
-import { parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
+import { isHiddenStubMessage, parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
 import type { ParsedContextBlock } from '@codecast/web/components/conversation/types';
 import { sayTextOf } from '@codecast/web/components/castCommand';
 import { useRecordConversationOpen } from '@/lib/accessLogOpen';
@@ -1874,18 +1875,6 @@ function ToolRunRow({ run, expanded, onToggle }: { run: ToolRun; expanded: boole
   );
 }
 
-// A transcript row's message as the list shows it, cached per message so a
-// screen render hands each bubble the same object and the memo below holds.
-const displayCache = new WeakMap<Message, Message>();
-function displayMessage(item: Message): Message {
-  if (!item.content) return item;
-  let out = displayCache.get(item);
-  if (!out) {
-    out = { ...item, content: hideMarkerPoints(stripPastedContent(item.content)) };
-    displayCache.set(item, out);
-  }
-  return out;
-}
 const directCache = new WeakMap<Message, Message>();
 function directMessage(item: Message, body: string): Message {
   let out = directCache.get(item);
@@ -3089,6 +3078,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // Clean chat (web's lib/cleanThread, so both apps keep the same rows): the
   // person's messages, what the agent said to them, and the cards that wait on them.
   const cleanChatOn = sessionCleanChat(conversation, !!conversation?.is_own);
+  // Clean chat leaves a passed turn out whole, so it has no line to draw (as on web).
+  const passLineFor = usePassLines(!hosted && !cleanChatOn, userRowKinds, allMessages as any);
   // Where this person stopped reading on any device, held for the visit.
   const onShow = useScreenOnShow();
   const stoppedHere = useStoppedHere(conversation?._id && isConvexId(String(conversation._id)) ? String(conversation._id) : undefined, sessionViewClientId(), useVisitKey(onShow));
@@ -4316,8 +4307,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   }
 
   // One transcript row, as the list draws it; null for rows that never show.
-  const renderRow = (item: Message, index: number): ReactNode => {
+  const renderRow = (item: Message, index: number, insidePass = false): ReactNode => {
     item = displayMessage(item);
+    const passLine = insidePass ? undefined : passLineFor(item._id, highlightedMessageId, () => renderRow(item, index, true));
+    if (passLine !== undefined) return passLine;
+    if (isHiddenStubMessage(item)) return null;
     // In inverted list, index 0 = newest. Convert to original order for prev-message logic.
     const originalIndex = invertedMessages.length - 1 - index;
     let prevNonToolResult: Message | null = null;

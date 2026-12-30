@@ -19,7 +19,7 @@ export function isGitItem(item: TimelineItem): item is Extract<TimelineItem, { t
 }
 
 /** Which transcript rows draw nothing as the feed stands, and the git rows that fold across them. */
-export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded }: Pick<Turns, "userMsgKindMap" | "turnAggregates" | "cleanRows" | "hiddenRows" | "nudgeRuns"> & {
+export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, passRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded }: Pick<Turns, "userMsgKindMap" | "turnAggregates" | "cleanRows" | "hiddenRows" | "nudgeRuns" | "passRuns"> & {
   /** Every row, the reply still being written included. */
   timeline: TimelineItem[];
   agentType: string | undefined;
@@ -87,7 +87,11 @@ export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggr
     !!m && m.role === "user" && (isRecoveryContinueClientId(m.client_id) || !!(m as any)._recoveryContinue);
   // Whether a message's row draws nothing here. renderItem asks this first and
   // the git runs reach across the rows it names, so the two always agree.
-  const drawsNothing = (msg: Message, index: number): boolean => {
+  // `insidePass`: the first row of an opened pass line, asked for itself rather than for the line it carries.
+  const drawsNothing = (msg: Message, index: number, insidePass = false): boolean => {
+    const passHead = insidePass ? undefined : passRuns.headOf.get(msg._id);
+    if (passHead === msg._id) return false;
+    if (passHead && !expandedGroups.has(passHead)) return true;
     if (msg.role === "system") {
       return hiddenRows.has(msg._id)
         || (foldWorkingTurns && !cleanKeepsSystemRow(msg.content, msg.subtype))
@@ -130,7 +134,7 @@ export function useRowVisibility({ timeline, agentType, userMsgKindMap, turnAggr
         : item.type === "message" ? { drawsNothing: () => drawsNothing(item.data as Message, index) }
         : {})),
     // What drawsNothing reads.
-    [timeline, hiddenRows, nudgeRuns, retryFold, userMsgKindMap, wfRunCardOwner, agentType, foldWorkingTurns, cleanRows, feedDensity, foldTurns, turnAggregates, expandedGroups, showThinking, runLoaded],
+    [timeline, hiddenRows, nudgeRuns, passRuns, retryFold, userMsgKindMap, wfRunCardOwner, agentType, foldWorkingTurns, cleanRows, feedDensity, foldTurns, turnAggregates, expandedGroups, showThinking, runLoaded],
   );
 
   return { getPreviousNonToolResultMessage, nextMessage, retryFold, isRecoveryContinue, drawsNothing, gitRuns };

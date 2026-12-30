@@ -42,7 +42,7 @@ import { displayNotificationActor, rewriteNotificationMessage } from "./lib/noti
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { clearPushTokenIfCurrent, reportPushFailures } from "./pushReceipts";
 import { sessionLabel } from "./lib/sessionLabel";
-import { notifPreview } from "./lib/notifPreview";
+import { agentWordsPreview, notifPreview } from "./lib/notifPreview";
 import { dialogMessage, routeOpenDialog } from "./lib/dialogPeople";
 export { notifPreview };
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
@@ -958,7 +958,7 @@ export async function performNeedsInputCheck(
 function needsInputMessage(kind: string, lastMsg: any, conv: any): string {
   if (openDialogOf(conv)) return dialogMessage(conv, lastMsg);
   return (kind === "awaiting_input" ? auqQuestionPreview(lastMsg) : null) ??
-    (lastMsg?.role === "assistant" ? notifPreview(lastMsg.content) : null) ??
+    agentWordsPreview(lastMsg) ??
     conv.idle_summary ??
     "Waiting for your input";
 }

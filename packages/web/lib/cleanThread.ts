@@ -1,7 +1,7 @@
 import { cleanKeepsSystemRow } from "@codecast/shared/contracts/cleanThreadRows";
 import { agentRunsCast } from "@codecast/shared/contracts/cleanChat";
 import { sayTextOf } from "../components/castCommand";
-import { FOLD_KEPT_USER_KINDS, isCleanVisibleToolCall, isHiddenStubMessage, parseCastCommand, stripSystemTags } from "../components/conversation/classify";
+import { FOLD_KEPT_USER_KINDS, isCleanVisibleToolCall, isHiddenStubMessage, parseCastCommand, shownContent, stripSystemTags } from "../components/conversation/classify";
 import type { Message, TimelineItem, ToolCall, UserMessageKind } from "../components/conversation/types";
 import { cleanChatOf } from "./cleanThreadCache";
 
@@ -22,8 +22,8 @@ export type CleanRow = { text: string; tools: ToolCall[]; header: boolean; fromC
  * `cast say` words: the person sees other words than the stored message holds,
  * so the action is absent there.
  */
-export function readAloudSourceOf(msg: { content?: string }, row: CleanRow | undefined): string | undefined | false {
-  return row && !row.fromContent ? false : msg.content;
+export function readAloudSourceOf(msg: Parameters<typeof shownContent>[0], row: CleanRow | undefined): string | undefined | false {
+  return (row && !row.fromContent) || shownContent(msg) !== msg.content ? false : msg.content;
 }
 
 export type CleanThread = {
@@ -72,7 +72,7 @@ export function buildCleanThread({ timeline, userKindOf, resultOf }: {
     if (!cur) { cur = { opener: null, person: false, said: false, lastText: null, members: [] }; exchanges.push(cur); }
     const says = (msg.tool_calls ?? []).map((tc) => sayTextOf(parseCastCommand(tc))).filter((t): t is string => !!t);
     if (says.length) cur.said = true;
-    if (msg.content && stripSystemTags(msg.content).trim()) cur.lastText = msg._id;
+    if (stripSystemTags(shownContent(msg) || "").trim()) cur.lastText = msg._id;
     cur.members.push({ msg, says });
   }
 
