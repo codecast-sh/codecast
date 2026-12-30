@@ -167,7 +167,7 @@ export const canConnectAccount = query({
   },
 });
 
-/** Whether the caller's sign-in outlived its session, so the app should send
+/** Whether the caller's sign-in outlived its account, so the app should send
  *  them to the login page. */
 export const signInEnded = query({
   args: {},
