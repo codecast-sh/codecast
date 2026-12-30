@@ -330,6 +330,10 @@ export function withdrawnMates(exec: Exec, at: string, stacked: StackedMate[]): 
   });
 }
 
+/** How long a batch may take to build before a quick test's red ends it. Each red mate costs a search and another
+ *  stacking of all the mates after it: on 2026-12-30 a busy machine held the line 14 minutes before it asked CI. */
+const BUILD_MS = 2 * 60_000;
+
 /**
  * `mates` stacked in line order onto `top`, the holder's own marked tip: each mate's own commits (from where it left
  * `onto` to its note's sha), carried in order (carryCommits), its last one with the mate's Codecast-Run trailer. Nothing comes between a mate's commits and none is squashed or dropped, even one that adds
@@ -338,11 +342,13 @@ export function withdrawnMates(exec: Exec, at: string, stacked: StackedMate[]): 
  * holds (undoneChanges), or one the stack fails a `quick` test with (quickTests.ts) is left out and keeps its place in
  * line. The quick tests run once on the whole stack; when it fails one, halving the stack finds the mate it starts to
  * fail with (`top` alone has passed them), and the rest is stacked again without it. Run after each mate, they took 6
- * of a turn's 19 minutes with 6 landings (2026-12-30, 06:55 UTC). Writes commits only: the tree's checkout is as it was.
+ * of a turn's 19 minutes with 6 landings (2026-12-30, 06:55 UTC). Past BUILD_MS a red ends the building: the mates
+ * before it go to CI, and those after it keep their places. Writes commits only: the tree's checkout is as it was.
  */
-export async function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null }): Promise<{ top: string; stacked: StackedMate[] }> {
+export async function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null; now?: () => number }): Promise<{ top: string; stacked: StackedMate[] }> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
   const skipped = (mate: Mate, why: string) => o.log(`${mate.task ?? `run ${mate.run}`} stays out of the batch and keeps its place in line: ${why}`);
+  const now = o.now ?? Date.now, began = now();
   let stacked: StackedMate[] = [];
   const topOf = () => stacked.at(-1)?.commit ?? o.top;
   const carry = async (mates: Mate[]) => {
@@ -377,6 +383,10 @@ export async function stackMates(o: { exec: Exec; at: string; onto: string; top:
       skipped(stacked[lo].mate, `the batch fails a quick test with it: ${red.tests}`);
       const after = stacked.slice(hi).map((b) => b.mate);
       stacked = stacked.slice(0, lo);
+      if (lo && after.length && now() - began > BUILD_MS) {
+        o.log(`the batch took over ${BUILD_MS / 60_000} min to build, so its first ${lo + 1} go to CI and the ${after.length} after them keep their places`);
+        break;
+      }
       await carry(after);
     }
   } finally {

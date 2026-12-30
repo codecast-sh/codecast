@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defaultExec } from "../lineMerge";
 import { T, setup } from "./mergeStation.testkit";
+import { stackMates } from "./landBatch";
 import { fast, line, mate, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 import { QUICK_TESTS_FILE, readQuickTests } from "./quickTests";
 
@@ -110,6 +111,22 @@ describe("cast ship land: the repository's quick tests", () => {
       expect(r.line).toContain("too many items");
       expect(w.pool.asks).toEqual([]);
     } finally { w.s.done(); }
+  }, T);
+
+  test("a batch slow to build goes to CI with the mates before its red one, and the ones after keep their places; a quick build takes them all", async () => {
+    for (const [minutes, taken] of [[0, ["run_2", "run_4", "run_5"]], [3, ["run_2"]]] as const) {
+      const w = world({ max: 9, mates: [["run_2", "two.txt"], ["run_3", "bad.txt"], ["run_4", "four.txt"], ["run_5", "five.txt"]] });
+      try {
+        for (const m of w.mates) w.s.git(w.s.work, "fetch", "-q", "origin", `refs/heads/land/${m.run}`);
+        let clock = 0;
+        const bad = (sha: string) => w.s.git(w.s.work, "ls-tree", "--name-only", sha).split("\n").includes("bad.txt");
+        const { stacked } = await stackMates({ exec: defaultExec, at: w.s.work, onto: w.main, top: w.main, log: (l) => w.s.logged.push(l), undone: () => [], now: () => clock,
+          mates: w.mates.map((m) => ({ v: 1, run: m.run, branch: `land/${m.run}`, sha: m.sha, holder: m.place.holder })),
+          quick: async (sha) => { clock += minutes * 60_000; return bad(sha) ? { tests: "clean", names: ["clean"], brief: () => "" } : null; } });
+        expect(stacked.map((b) => b.mate.run)).toEqual([...taken]);
+        expect(w.said("its first 2 go to CI and the 2 after them keep their places")).toBe(minutes > 0);
+      } finally { w.s.done(); }
+    }
   }, T);
 
   test("a test that cannot run blames nobody: no install, a throw, a command not there or a timeout is logged once and CI judges the batch", async () => {
