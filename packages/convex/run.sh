@@ -43,12 +43,12 @@ by_hash_call() {
     esac
     case "$2" in /*) ;; *) return 1 ;; esac
 }
-# The named run of one approved mail (scripts/account-mail.mjs, which knows it by its sum). Ashot allowed it on
-# 2026-12-29 for that mail alone; it goes once the mail is out.
+# The named run of two approved mails (scripts/account-mail.mjs, which knows them by their sums). Ashot allowed it on
+# 2026-12-29 for the first and on 2026-12-30 for the second; it goes once both are out.
 #   CODECAST_PROD_RUN=account-mail run.sh accountNotice:<call> /path/to/mail.json /path/to/test-list '<options>'
 mail_call() {
     case "$NAMED_RUN $#: ${1:-}" in
-        "account-mail 4: accountNotice:"count|"account-mail 4: accountNotice:"vaultUse|"account-mail 4: accountNotice:"test|"account-mail 4: accountNotice:"send) ;;
+        "account-mail 4: accountNotice:"count|"account-mail 4: accountNotice:"vaultUse|"account-mail 4: accountNotice:"test|"account-mail 4: accountNotice:"send|"account-mail 4: accountNotice:"sendNamed) ;;
         "account-mail 4: accountNotice:"status|"account-mail 4: accountNotice:"stop|"account-mail 4: accountNotice:"resume) ;;
         *) return 1 ;;
     esac

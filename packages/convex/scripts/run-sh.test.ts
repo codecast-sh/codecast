@@ -17,6 +17,8 @@ afterAll(() => { for (const dir of made) rmSync(dir, { recursive: true, force: t
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const MAIL = { subject: "A made-up subject", body: "A made-up body.", sum: sha256("A made-up subject\n\nA made-up body.") };
 
+const SECOND = { subject: "A second subject", body: "A second body.", sum: sha256("A second subject\n\nA second body.") };
+
 type Identity = { signedIn?: string; gitName?: string; cast?: string };
 const members = (handle: string) => JSON.stringify({ team: { id: "t", name: "T" }, people: [{ handle: "somebody" }, { handle, is_you: true }] });
 function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Identity) {
@@ -24,9 +26,9 @@ function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Ide
   made.push(root);
   for (const dir of ["packages/convex/scripts", "scripts", "bin"]) mkdirSync(join(root, dir), { recursive: true });
   for (const file of ["packages/convex/run.sh", "packages/convex/scripts/rows-by-hash.mjs", "packages/convex/scripts/prod-call.mjs", "packages/convex/scripts/account-mail.mjs", "scripts/convex-prod-env.sh"]) cpSync(join(REPO, file), join(root, file));
-  // The approved mail is known here by its sum alone, so the copy approves a made-up one.
+  // The approved mails are known here by their sums alone, so the copy approves made-up ones.
   const mail = join(root, "packages/convex/scripts/account-mail.mjs");
-  writeFileSync(mail, readFileSync(mail, "utf-8").replace(/APPROVED = "[0-9a-f]{64}"/, `APPROVED = "${MAIL.sum}"`));
+  writeFileSync(mail, readFileSync(mail, "utf-8").replace(/send: "[0-9a-f]{64}"/, `send: "${MAIL.sum}"`).replace(/named: "[0-9a-f]{64}"/, `named: "${SECOND.sum}"`));
   // The file run.sh moves aside while it runs: `held` says whether that ever happened.
   writeFileSync(join(root, "packages/convex/.env.local"), "CONVEX_DEPLOYMENT=other\n");
   const stub = (name: string, body: string) => { writeFileSync(join(root, "bin", name), `#!/bin/bash\n${body}\n`); chmodSync(join(root, "bin", name), 0o755); };
@@ -301,7 +303,7 @@ test("row-check refuses a file that others can read, a link, and a list that is 
   }
 });
 
-// The named run of the one approved mail.
+// The named run of the two approved mails.
 const MAILS = { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: "account-mail" } };
 const LIST = "example.test\n";
 const mailCall = (fn: string, options: object, answer: (body: any) => Response = () => ok({}), npx?: string, mail: object = MAIL) =>
@@ -309,21 +311,26 @@ const mailCall = (fn: string, options: object, answer: (body: any) => Response =
 
 test("account-mail sends the text in the request alone, and logs the sum and the options", async () => {
   const list = { test_list: LIST, test_list_sum: sha256(LIST) };
-  for (const [fn, kind, options, args] of [
+  for (const [fn, kind, options, args, mail = MAIL] of [
     ["count", "action", { vault_owner: "u1" }, list],
     ["vaultUse", "action", { vault_owner: "u1" }, list],
     ["test", "action", { user_id: "u1" }, { ...MAIL, ...list }],
     ["send", "action", { scope: "used", groups: ["normal"], approved_number: 3, per_day: 30 }, { ...MAIL, ...list }],
-    ["resume", "mutation", { per_day: 5 }, MAIL],
-    ["status", "query", {}, {}],
-    ["stop", "mutation", {}, {}],
-  ] as [string, string, object, object][]) {
-    const r = await mailCall(fn, options, () => ok({ fine: 1 }));
+    ["resume", "mutation", { per_day: 5 }, { ...MAIL, kind: "send" }],
+    ["status", "query", {}, { kind: "send" }],
+    ["stop", "mutation", {}, { kind: "send" }],
+    ["test", "action", { user_id: "u1" }, { ...SECOND, ...list }, SECOND],
+    ["sendNamed", "mutation", { user_ids: ["u1", "u2"], approved_number: 2 }, SECOND, SECOND],
+    ["resume", "mutation", {}, { ...SECOND, kind: "named" }, SECOND],
+    ["status", "query", {}, { kind: "named" }, SECOND],
+    ["stop", "mutation", {}, { kind: "named" }, SECOND],
+  ] as [string, string, object, object, typeof MAIL?][]) {
+    const r = await mailCall(fn, options, () => ok({ fine: 1 }), undefined, mail);
     expect([r.code, r.out]).toEqual([0, '{"fine":1}\n']);
     expect(r.asked.map((a) => [a.path, a.auth, a.body])).toEqual([[`/api/${kind}`, "Convex example", { path: `accountNotice:${fn}`, args: { ...options, ...args }, format: "json" }]]);
     const logged = JSON.parse(JSON.parse(r.calls.match(/recordStaffRun (\{.*\})/)![1]!).args_json);
-    expect(logged).toEqual({ sum: MAIL.sum, ...options, run: expect.any(String) });
-    for (const text of [MAIL.subject, MAIL.body, "example.test"]) expect(r.out + r.err + r.calls + r.argv).not.toContain(text);
+    expect(logged).toEqual({ sum: mail.sum, ...options, run: expect.any(String) });
+    for (const text of [mail.subject, mail.body, "example.test"]) expect(r.out + r.err + r.calls + r.argv).not.toContain(text);
   }
 }, 30_000);
 
@@ -333,6 +340,10 @@ test("account-mail takes no other mail, option, call or shape", async () => {
     ["test", {}, { subject: "x", body: "y", sum: sha256("x\n\ny") }],
     ["send", { subject: "x" }, MAIL],
     ["status", { per_day: 1 }, MAIL],
+    ["send", {}, SECOND],
+    ["count", {}, SECOND],
+    ["sendNamed", {}, MAIL],
+    ["sendNamed", { per_day: 1 }, SECOND],
   ] as [string, object, object][]) {
     const r = await mailCall(fn, options, undefined, undefined, mail);
     expect([r.code, r.asked, r.calls]).toEqual([2, [], ""]);

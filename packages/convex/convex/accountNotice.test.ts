@@ -319,6 +319,37 @@ describe("send", () => {
 
   const purge = (t: any, id: any) => t.run(async (ctx: any) => { while (await purgeAccountPass(ctx, id)); });
 
+  test("a second text goes once to the named accounts alone, beside a first send that is waiting", async () => {
+    const people: Person[] = [...seven.slice(0, 4), { email: "off@people.dev", optedOut: true }, { email: "gone@people.dev", deleted: true, synced: true }, { email: "P1@people.dev" }];
+    const { t, ids, text, settled } = await tested(people);
+    await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 6, per_day: 2 });
+    await settled();
+    expect(mails).toHaveLength(2);
+    mails = [];
+
+    const second = { subject: "Another subject", body: "Hi [first name],\n\nAnother line.", sum: await textSum("Another subject", "Hi [first name],\n\nAnother line.") };
+    const [p1, , p3, , off, gone, p1again] = ids;
+    const named = { ...second, user_ids: [p1, p3, p3, off, gone, p1again], approved_number: 4 };
+    await expect(t.mutation(internal.accountNotice.sendNamed, named)).rejects.toThrow(/No test copy/);
+    await t.action(internal.accountNotice.test, { user_id: ids[1], ...second, ...NO_TESTS });
+    mails = [];
+    for (const approved_number of [3, 5]) await expect(t.mutation(internal.accountNotice.sendNamed, { ...named, approved_number })).rejects.toThrow(/4 addresses, not the approved/);
+    await expect(t.mutation(internal.accountNotice.sendNamed, { ...named, body: "Other" })).rejects.toThrow(/approved one/);
+    expect(await t.mutation(internal.accountNotice.sendNamed, named)).toEqual({ queued: 4 });
+    await settled();
+    // The account without a sign-in is skipped, and an address two accounts share gets one mail.
+    expect(mails.map((m) => [m.to[0].toLowerCase(), m.subject]).sort()).toEqual([["off@people.dev", second.subject], ["p1@people.dev", second.subject], ["p3@people.dev", second.subject]]);
+    expect(await t.query(internal.accountNotice.status, { kind: "named" })).toMatchObject({ sent: 3, changed: 1, queued: 0, total: 4 });
+    await expect(t.mutation(internal.accountNotice.sendNamed, named)).rejects.toThrow(/started before/);
+
+    // The first send keeps its queue, its text and its day: a stop of the second leaves it, and none of its slots are taken.
+    expect(await t.mutation(internal.accountNotice.stop, { kind: "named" })).toEqual({ stopped: 0 });
+    expect(await t.query(internal.accountNotice.status, {})).toMatchObject({ sent: 2, queued: 4, total: 6 });
+    expect(await t.run((ctx) => ctx.db.query("account_notice_slots").collect())).toHaveLength(2);
+    await expect(t.mutation(internal.accountNotice.resume, { ...text, kind: "named" })).rejects.toThrow(/not the one the send started with/);
+    expect(logged).not.toContain("@");
+  });
+
   test("deleting a mailed account gives none of the day's limit back", async () => {
     const { t, ids, text, settled } = await tested(seven.slice(0, 3));
     await t.action(internal.accountNotice.send, { ...text, ...NO_TESTS, ...everyone, approved_number: 3, per_day: 1 });
