@@ -12,7 +12,8 @@ export const STOP_GRACE_MS = 60_000;
 /** Each ship or Merge station owns its groups. Losing one lease must never stop another checkout's step. */
 export function stepGroups(o: { readTable?: () => Promise<ProcRow[]> } = {}) {
   const running = new Map<number, { child: ChildProcess; members: ProcRow[] }>();
-  const readTable = o.readTable ?? (() => snapshotProcessTableAsync({ timeout: 1000 }));
+  const readTable = o.readTable ?? (() => snapshotProcessTableAsync({ timeout: 3000 }));
+  const shellOpen = (child: ChildProcess) => child.exitCode === null && child.signalCode === null;
   let reap: ReturnType<typeof setInterval> | undefined;
   const prune = () => {
     for (const pid of running.keys()) if (!alive(-pid)) running.delete(pid);
@@ -39,19 +40,32 @@ export function stepGroups(o: { readTable?: () => Promise<ProcRow[]> } = {}) {
     for (const [pid, group] of running) {
       if (!alive(-pid)) { running.delete(pid); continue; }
       const members = rows.filter(r => r.pgid === pid);
-      const shellOpen = group.child.exitCode === null && group.child.signalCode === null;
       // While our child lives its pid cannot be recycled. After it closes,
       // a survivor must match a pre-signal identity before another group
       // signal is safe. Missing/young/unreadable identities keep the lease.
-      const proven = shellOpen || members.some(r => group.members.some(old => sameProcess(old, r)));
+      const proven = shellOpen(group.child) || members.some(r => group.members.some(old => sameProcess(old, r)));
       if (!proven) continue;
       group.members = members;
       try { process.kill(-pid, signal); } catch { /* Probe below, including EPERM. */ }
     }
+    let retry = signal === "SIGTERM";
     do {
       prune();
       if (!running.size) return true;
       if (Date.now() >= until) return false;
+      if (retry) {
+        retry = false;
+        const missing = [...running].filter(([, group]) => !group.members.length && shellOpen(group.child));
+        if (missing.length) {
+          // One timeout must not lose the identities KILL needs. Read once more
+          // during grace, but only a shell still open after the read owns its pid.
+          const again = await readTable();
+          for (const [pid, group] of missing) {
+            if (running.get(pid) === group && shellOpen(group.child)) group.members = again.filter(r => r.pgid === pid);
+          }
+          continue;
+        }
+      }
       await new Promise(resolve => setTimeout(resolve, Math.min(20, until - Date.now())));
     } while (true);
   }
