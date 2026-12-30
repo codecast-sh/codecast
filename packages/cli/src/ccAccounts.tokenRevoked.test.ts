@@ -5,17 +5,22 @@ import * as path from "path";
 import { fallbackProfiles } from "@codecast/shared/contracts";
 import {
   fleetLoginDead,
+  fleetStoreDir,
   getAccountsHeartbeatPayload,
   invalidateAccountsCache,
+  launchProfileName,
   listProfiles,
   maintainFleetStore,
+  poolCopyForAccount,
   putFleetOn,
   readFleetState,
   readProfileIndex,
+  switchFleetTo,
+  switchProfile,
   writeAccountToken,
   writeProfileIndex,
 } from "./ccAccounts.js";
-import { keptFlags, setAccessRefused } from "./ccProfileFlags.js";
+import { keptFlags, setAccessRefused, setTokenRevoked } from "./ccProfileFlags.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 
 const TOKEN = "sk-ant-oat01-" + "a".repeat(90);
@@ -87,6 +92,58 @@ describe("a revoked setup-token (sandboxed $HOME)", () => {
     writeAccountToken("tok", TOKEN);
     expect(targets()).toContain("tok");
     expect(reported().setup_token).toBeDefined();
+  });
+
+  const revokedFetch = (async (_url: string, init: RequestInit) =>
+    new Headers(init.headers).get("authorization") === `Bearer ${TOKEN}`
+      ? new Response(JSON.stringify({ type: "error", error: { type: "authentication_error", message: "OAuth access token has been revoked." } }), { status: 401 })
+      : new Response(JSON.stringify({ five_hour: { utilization: 1 }, seven_day: { utilization: 1 } }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+
+  it("sees the revoked token while the account's login still reads usage", async () => {
+    const live = fs.readFileSync(path.join(home, ".codecast", "cc-accounts", "live.json"), "utf-8");
+    fs.writeFileSync(path.join(home, ".codecast", "cc-accounts", "tok.json"), live.replace("access-live", "access-tok"));
+    invalidateAccountsCache();
+    expect((await putFleetOn("tok", now)).via).toBe("token");
+    const summary = await refreshUsageSnapshots({ fetchImpl: revokedFetch, now, minIntervalMs: 0 });
+    expect(summary.probed).toContain("tok");
+    expect(readProfileIndex().profiles.tok.token_revoked).toBe(true);
+    await maintainFleetStore(now);
+    expect(readFleetState()?.profile).toBe("live");
+  });
+
+  it("refuses a switch onto a revoked token and leaves the working account in place", async () => {
+    await putFleetOn("live", now);
+    const store = fs.readFileSync(path.join(fleetStoreDir(), ".credentials.json"), "utf-8");
+    setTokenRevoked("tok", now);
+    await expect(switchFleetTo("tok", now)).rejects.toThrow("token was revoked");
+    expect(readFleetState()?.profile).toBe("live");
+    expect(fs.readFileSync(path.join(fleetStoreDir(), ".credentials.json"), "utf-8")).toBe(store);
+    await expect(switchProfile("tok", now)).rejects.toThrow("token was revoked");
+    expect(launchProfileName(now)).toBe("live");
+
+    // A host resolves an account to its pool copy, and skips a revoked one.
+    process.env.CODECAST_REMOTE_DEVICE = "1";
+    const index = readProfileIndex();
+    index.profiles["pool-tok"] = { email: "tok@x.com", pool_share_id: "s1", saved_at: 1 } as never;
+    writeProfileIndex(index);
+    writeAccountToken("pool-tok", TOKEN);
+    expect(poolCopyForAccount("tok")).toBe("pool-tok");
+    setTokenRevoked("pool-tok", now);
+    expect(poolCopyForAccount("tok")).toBeNull();
+    await expect(switchFleetTo("pool-tok", now)).rejects.toThrow("token was revoked");
+  });
+
+  it("ignores a late answer about a token that was replaced meanwhile", async () => {
+    const index = readProfileIndex();
+    index.profiles.tok.login_expired_at = 1;
+    writeProfileIndex(index);
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const answer = await (revokedFetch as any)(url, init);
+      writeAccountToken("tok", "sk-ant-oat01-" + "b".repeat(90));
+      return answer;
+    }) as unknown as typeof fetch;
+    await refreshUsageSnapshots({ fetchImpl, now, minIntervalMs: 0 });
+    expect(readProfileIndex().profiles.tok.token_revoked).toBeUndefined();
   });
 
   // An error that does not say "revoked" proves nothing about the token.
