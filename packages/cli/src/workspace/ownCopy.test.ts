@@ -224,6 +224,15 @@ describe("a run's own copy stays", () => {
     ["a result among the packages", (c: Copy) => c.write("node_modules/.cache/experiments/results.json"), "it holds 1 ignored file not known to be rebuildable, the first is node_modules/.cache/experiments/results.json"],
     ["a package edited since", (c: Copy) => c.write("node_modules/p/index.js", "patched"), "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/index.js"],
     ["one with an old date", (c: Copy) => { c.write("node_modules/p/old.json"); fs.utimesSync(path.join(c.tree, "node_modules/p/old.json"), 1, 1); }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/old.json"],
+    ["a folder of old files moved among the packages", (c: Copy) => {
+      // On the copy's own file system, so a move leaves the files' own times alone.
+      const old = path.join(c.repo, "notes-old");
+      fs.mkdirSync(old);
+      fs.writeFileSync(path.join(old, "results.json"), "mine");
+      markOwnCopy(c.record, { run: "run-1", tree: c.tree, made: madeTree(c.tree) });
+      Bun.sleepSync(30);
+      fs.renameSync(old, path.join(c.tree, "node_modules/p/old"));
+    }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/old"],
     ["one under two names, both in it", (c: Copy) => { c.write("node_modules/p/a.json"); fs.mkdirSync(path.join(c.tree, "node_modules/q")); fs.linkSync(path.join(c.tree, "node_modules/p/a.json"), path.join(c.tree, "node_modules/q/a.json")); }, "it holds 2 ignored files not known to be rebuildable, the first is node_modules/p/a.json"],
     ["a result among packages in a build folder", (c: Copy) => c.write("dist/node_modules/p/results.json"), "it holds 1 ignored file not known to be rebuildable, the first is dist/node_modules/p/results.json"],
     ["an env file in a build folder", (c: Copy) => c.write("dist/server/.env", "KEY=1"), "it holds 1 ignored file not known to be rebuildable, the first is dist/server/.env"],
@@ -349,6 +358,9 @@ describe("a run's own copy stays", () => {
     const stuck = path.join(c.tree, "node_modules/p");
     const head = git(c.tree, "rev-parse", "HEAD");
     fs.chmodSync(stuck, 0o555);
+    // As if the setup had left it so: a package folder changed after it keeps the copy.
+    Bun.sleepSync(30);
+    markOwnCopy(c.record, { run: "run-1", tree: c.tree, made: madeTree(c.tree) });
     try {
       const r = await remove(c);
       expect(r).toMatchObject({ removed: false, partly: true });
