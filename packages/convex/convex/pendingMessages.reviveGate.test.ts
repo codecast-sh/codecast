@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
+import { RECORDS_KEPT_NOTE } from "./lib/blockedWorkers";
 import { reviveClientId } from "@codecast/shared/contracts";
 
 setDefaultTimeout(60_000);
@@ -35,7 +36,7 @@ async function setup(recovery: { cc_auto_continue?: boolean }, lifecycle: { inbo
     t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: conv, content: "continue", client_id, api_token: TOKEN });
   const queued = () => t.run((ctx) => ctx.db.query("pending_messages").collect());
   const row = () => t.run((ctx) => ctx.db.get(conv));
-  return { conv, send, queued, row };
+  return { t, conv, send, queued, row };
 }
 
 describe("crash revives follow the recovery mode", () => {
@@ -103,5 +104,49 @@ describe("a session held to its brief takes no continue of recovery's own", () =
     expect(await send("typed-by-hand")).not.toBeNull();
     expect(await send("acct-revive-x-c")).not.toBeNull();
     expect(await queued()).toHaveLength(2);
+  });
+});
+
+// The same late send, to a session whose machine became one kept for its records after the switch was asked for.
+describe("a queued continue leaves a machine kept for its records alone", () => {
+  async function onRecords(allow?: { move?: boolean }, asked?: { only?: boolean; move?: boolean }) {
+    const w = await setup({ cc_auto_continue: true });
+    await w.t.run(async (ctx) => {
+      const device = (await ctx.db.query("devices").first())!;
+      await ctx.db.patch(device._id, {
+        is_remote: true, last_seen: 1, reserved_for: "records",
+        ...(allow ? { records_allow: [{ conversation_id: w.conv, ...allow }] } : {}),
+      } as any);
+      await ctx.db.patch(w.conv, { owner_device_id: "mac" } as any);
+      if (asked) await ctx.db.insert("daemon_commands", {
+        user_id: device.user_id, command: "switch_account", created_at: Date.now(), executed_at: Date.now(), target_device_id: "mac",
+        args: JSON.stringify({ conversation_ids: [w.conv], ...(asked.only ? { only: w.conv, move: asked.move } : {}) }),
+      } as any);
+    });
+    return { ...w, wake: () => w.t.run(async (ctx) => (await ctx.db.query("devices").first())!.wake_requested_at ?? null) };
+  }
+
+  for (const id of ["acct-switch-cmd1-c", "acct-revive-c-1", "auto-switch-continue-c-1"]) {
+    test(`${id.replace(/-c.*/, "")} queues nothing and wakes nothing, and the session says why`, async () => {
+      const { send, queued, row, wake } = await onRecords();
+      expect(await send(id)).toBeNull();
+      expect([await queued(), await wake()]).toEqual([[], null]);
+      expect((await row())?.session_error).toBe(RECORDS_KEPT_NOTE);
+    });
+  }
+
+  test("a session on the reservation's list goes on when the switch named it alone, and only as far as its entry says", async () => {
+    const goes = async (...a: Parameters<typeof onRecords>) => (await (await onRecords(...a)).send("acct-switch-cmd1-c")) !== null;
+    expect(await goes({ move: true }, { only: true, move: true })).toBe(true);
+    expect(await goes({}, { only: true, move: false })).toBe(true);
+    expect(await goes({}, { only: true, move: true })).toBe(false);
+    expect(await goes({ move: true }, {})).toBe(false);
+    expect(await goes({ move: true })).toBe(false);
+  });
+
+  test("a person's own message still reaches it", async () => {
+    const { send, queued } = await onRecords();
+    expect(await send("typed-by-hand")).not.toBeNull();
+    expect(await queued()).toHaveLength(1);
   });
 });

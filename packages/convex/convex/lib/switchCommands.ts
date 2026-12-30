@@ -273,6 +273,8 @@ export async function insertSwitchCommands(
           conversation_ids: restart.map((c) => c._id),
           session_ids: Object.fromEntries(restart.map((c) => [c._id, c.session_id])),
           continue_blocked: opts.continueBlocked,
+          // What was asked, for the server alone: the machine sends its continues later (recordsHold.ts keepsLateContinue).
+          ...(opts.only ? { only: opts.only, move: switchRequested } : {}),
           ...(opts.continueClientIds
             ? {
                 client_ids: Object.fromEntries(
