@@ -1,0 +1,67 @@
+// What waits for a CI pool host on one lane, and which of it one answer shows (ciLeases.ts pending, demand). Every read
+// goes by the workspace first, so rows another team left under the same repository name can hide nothing.
+import type { Doc } from "../_generated/dataModel";
+import { LEASE_TTL_MS, queueHeads } from "@codecast/shared/contracts/ciQueue";
+
+type Lease = Doc<"ci_leases">;
+type Line = { workspace: string; repository: string; lane: Lease["lane"] };
+
+/** The most queued rows of one kind a read takes: every pool host polls, so past this a count says "at least". */
+export const WAITING_READ = 500;
+
+/** Whether a running lease's holder is gone. */
+export const leaseExpired = (row: Pick<Lease, "status" | "heartbeat_at">, now: number) => row.status === "running" && (row.heartbeat_at ?? 0) < now - LEASE_TTL_MS;
+
+const line = (ctx: any, o: Line, status: Lease["status"], event?: Lease["event"]) => ctx.db.query("ci_leases").withIndex("by_workspace_repository_lane_status_event", (q: any) => {
+  const at = q.eq("workspace", o.workspace).eq("repository", o.repository).eq("lane", o.lane).eq("status", status);
+  return event ? at.eq("event", event) : at;
+});
+
+/** The oldest queued landings, and whether there are more than were read. */
+export async function queuedLandings(ctx: any, o: Line): Promise<{ rows: Lease[]; more: boolean }> {
+  const rows: Lease[] = await line(ctx, o, "queued", "pull_request").take(WAITING_READ + 1);
+  return { rows: rows.slice(0, WAITING_READ), more: rows.length > WAITING_READ };
+}
+
+export type Waiting = {
+  landings: Lease[];
+  /** Main's, oldest first: the commits a host should run (queueHeads), and runs whose host died. */
+  pushes: Lease[];
+  live: Lease[];
+  more: { landing: boolean; main: boolean };
+};
+
+/**
+ * Everything waiting on the lane: queued, or running with a dead holder. Main's queue is read newest first, so its
+ * newest commit is always among what was read, and so is whatever stands in for a commit that was.
+ */
+export async function waitingOn(ctx: any, o: Line, now: number): Promise<Waiting> {
+  const running: Lease[] = await line(ctx, o, "running").take(200);
+  const live = running.filter((r) => !leaseExpired(r, now));
+  const dead = running.filter((r) => leaseExpired(r, now));
+  const landings = await queuedLandings(ctx, o);
+  const main: Lease[] = await line(ctx, o, "queued", "push").order("desc").take(WAITING_READ + 1);
+  const heads = queueHeads(main.slice(0, WAITING_READ).reverse(), live);
+  return {
+    landings: [...landings.rows, ...dead.filter((r) => r.event === "pull_request")],
+    pushes: oldest([...heads, ...dead.filter((r) => r.event === "push")]),
+    live,
+    more: { landing: landings.more, main: main.length > WAITING_READ },
+  };
+}
+
+/** Sorted in place, by when each was asked for. */
+export const oldest = (rows: Lease[]) => rows.sort((a, b) => a.queued_at - b.queued_at);
+
+/**
+ * The first `limit` of the lease holder's landings, then main's, then the other landings. When main's newest commit is
+ * past the cut it takes the last place: main's commits that name none before them each need a run of their own, and many
+ * of those would hide it. Newest is by when the pool first heard of the commit, since asking for an old one again queues
+ * it anew. An answer of one keeps the first row.
+ */
+export function shownOf(held: Lease[], pushes: Lease[], others: Lease[], limit: number): Lease[] {
+  const shown = [...held, ...pushes, ...others].slice(0, limit);
+  const newest = pushes.reduce<Lease | null>((a, b) => (a && a._creationTime > b._creationTime ? a : b), null);
+  if (newest && limit > 1 && !shown.includes(newest)) shown[shown.length - 1] = newest;
+  return shown;
+}
