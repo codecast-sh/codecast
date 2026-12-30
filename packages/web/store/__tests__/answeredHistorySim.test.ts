@@ -1,22 +1,23 @@
 // The Answered view's reads, end to end against a simulated server: older pages,
 // searches, the live queue and team feeds pushing between them, answers aging
 // past the week, a browser clock off the server's, reloads, and sessions going
-// private. The client is the real store, the real feed prune rules
+// private, and a live feed that stops at a cap inside the week. The client is the real store, the real feed prune rules
 // (hooks/useSyncSessionDecisions) and the real reads (lib/decisions/answeredReads);
 // only the server and the clocks are simulated. Each seed runs its own order.
 //
 // After every step and the feeds' pushes that follow it:
-// - every readable answer the view covers is drawn: the live week, and back to
-//   where the walk has read;
+// - every readable answer the view covers is drawn: the live rows (the week, or
+//   the newest up to the cap), and back to where the walk has read;
+// - nothing older is drawn, so the view never shows a gap;
 // - a search finds every readable card with its words;
 // - an unreadable answer is gone from the store once it is in the live feed's
-//   week, and once a reload has passed since it became unreadable.
+//   reach, and once a reload has passed since it became unreadable.
 // An older answer the walk read that becomes unreadable while the page stays
 // open stays until a reload: nothing reads that range again.
 import { afterAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 import { QUEUE_SYNC, teamFeedAnswersFor } from "../../hooks/useSyncSessionDecisions";
-import { type AnsweredPage, type AnsweredWalk, answeredInView, applyOlderPage, applySearchPage, olderPageArgs, startWalk, walkReachedBack } from "../../lib/decisions/answeredReads";
+import { type AnsweredPage, type AnsweredWalk, answeredInView, applyOlderPage, applySearchPage, liveReach, olderPageArgs, startWalk, walkReachedBack } from "../../lib/decisions/answeredReads";
 import { _releaseOlderAnswers } from "../../lib/decisions/answeredHeld";
 
 const MIN = 60_000;
@@ -45,7 +46,7 @@ class Server {
   now: number;
   cards: Card[] = [];
   private n = 0;
-  constructor(now: number) { this.now = now; }
+  constructor(now: number, private cap: number) { this.now = now; }
   add(at: number, asked: boolean, word: string): Card {
     const c = { id: `c${String(++this.n).padStart(4, "0")}`.padEnd(32, "x"), at, asked, readable: true, word };
     this.cards.push(c);
@@ -60,8 +61,12 @@ class Server {
   }
   /** sessionDecisions.listForUser: the viewer's answers for a day; its rows carry no workspace stamp. */
   queue() { return this.cards.filter((c) => c.readable && c.asked && c.at >= this.now - DAY).map((c) => this.row(c, false)); }
-  /** decisionTeamList.listForTeam: the week's answers by the server's clock. */
-  team() { return this.cards.filter((c) => c.readable && c.at >= this.now - WEEK).map((c) => this.row(c, true)); }
+  /** decisionTeamList.listForTeam: the week's answers by the server's clock, the newest up to the cap, which counts the
+   *  ones the viewer may not read. */
+  team() {
+    const taken = this.ordered().filter((c) => c.at >= this.now - WEEK).slice(0, this.cap);
+    return { rows: taken.filter((c) => c.readable).map((c) => this.row(c, true)) as any[], capped: taken.length >= this.cap };
+  }
   private ordered() { return [...this.cards].sort((a, b) => b.at - a.at || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0)); }
   /** listAnsweredPage: scans `numItems` answers older than `before`, newest first, from after the cursor's row, and
    *  sends the readable ones. */
@@ -90,7 +95,9 @@ const held = () => store().sessionDecisions as Record<string, any>;
 function run(seed: number): string[] {
   const r = rng(seed);
   const pick = <T,>(xs: T[]) => xs[Math.floor(r() * xs.length)];
-  const server = new Server(Date.UTC(2026, 11, 1));
+  // Every other order meets a cap the week outgrows; every fifth walk starts knowing nothing of the live feed.
+  const server = new Server(Date.UTC(2026, 11, 1), seed % 2 ? 500 : 4);
+  const blind = seed % 5 === 0;
   // The browser's clock: up to 55 minutes either side of the server's, inside the contract's margin.
   const skew = Math.round((r() * 2 - 1) * 55 * MIN);
   const browserNow = () => server.now + skew;
@@ -104,23 +111,34 @@ function run(seed: number): string[] {
   let lastReload = server.now;
   const asBrowser = <T,>(f: () => T): T => { setSystemTime(new Date(browserNow())); return f(); };
   const pushQueue = () => asBrowser(() => store().syncTable("sessionDecisions", server.queue(), QUEUE_SYNC));
-  const pushTeam = () => asBrowser(() => store().syncTable("sessionDecisions", server.team(), { isDelta: true, pruneAbsentScope: (row: any) => teamFeedAnswersFor(row, WS, Date.now()) }));
+  let reach = -Infinity;
+  const pushTeam = () => asBrowser(() => {
+    const res = server.team();
+    reach = liveReach(res);
+    store().syncTable("sessionDecisions", res.rows, { isDelta: true, pruneAbsentScope: (row: any) => teamFeedAnswersFor(row, WS, Date.now(), reach) });
+  });
   const pushBoth = () => { if (r() < 0.5) { pushQueue(); pushTeam(); } else { pushTeam(); pushQueue(); } };
-  let walk: AnsweredWalk = asBrowser(() => startWalk(WS, Date.now()));
+  // The walk starts at the reader's first ask for older answers, from where the live rows then end.
+  let walk: AnsweredWalk | null = null;
+  const readOlder = () => asBrowser(() => {
+    const from = walk ?? startWalk(WS, Date.now(), blind ? Infinity : reach);
+    walk = applyOlderPage(from, server.page(olderPageArgs(from, PAGE)));
+  });
   pushBoth();
 
   const failures: string[] = [];
   const check = (step: string) => {
     const rows = held();
-    const reachedBack = walkReachedBack(walk);
+    const reachedBack = walk ? walkReachedBack(walk) : Infinity;
     for (const c of server.cards) {
       const row = rows[c.id];
-      const drawn = !!row && row.team_workspace === WS && row.status === "answered" && answeredInView(row, reachedBack, browserNow());
+      const drawn = !!row && row.team_workspace === WS && row.status === "answered" && answeredInView(row, reachedBack, reach, browserNow());
       // At the walk's very edge a twin answered in the same millisecond may still be the next page's to send.
-      if (c.readable && (c.at >= server.now - WEEK || c.at > reachedBack) && !drawn) {
+      if (c.readable && ((c.at >= server.now - WEEK && c.at > reach) || c.at > reachedBack) && !drawn) {
         failures.push(`seed ${seed}, after ${step}: readable ${c.id.slice(0, 5)} answered ${((server.now - c.at) / DAY).toFixed(2)}d ago is not drawn (walk back to ${((server.now - reachedBack) / DAY).toFixed(2)}d, skew ${(skew / HOUR).toFixed(2)}h)`);
       }
-      const inLiveWeek = c.at >= browserNow() - WEEK + HOUR;
+      if (drawn && c.at < reachedBack && c.at < reach) failures.push(`seed ${seed}, after ${step}: ${c.id.slice(0, 5)} is drawn past the live rows and the walk`);
+      const inLiveWeek = c.at >= browserNow() - WEEK + HOUR && c.at > reach;
       const hiddenBeforeReload = c.hiddenAt !== undefined && c.hiddenAt < lastReload;
       if (!c.readable && row && (inLiveWeek || hiddenBeforeReload)) {
         failures.push(`seed ${seed}, after ${step}: unreadable ${c.id.slice(0, 5)} answered ${((server.now - c.at) / DAY).toFixed(2)}d ago is still held (${inLiveWeek ? "in the live week" : "hidden before a reload"})`);
@@ -130,8 +148,7 @@ function run(seed: number): string[] {
 
   const steps: Array<[number, string, () => void]> = [
     [30, "an older page", () => {
-      if (walk.done) return;
-      walk = asBrowser(() => applyOlderPage(walk, server.page(olderPageArgs(walk, PAGE))));
+      if (!walk?.done) readOlder();
     }],
     [10, "a new answer", () => { server.add(server.now, r() < 0.4, pick(WORDS)); }],
     [14, "time passing", () => { server.now += Math.round(MIN * 10 + r() * 2 * DAY); }],
@@ -159,7 +176,7 @@ function run(seed: number): string[] {
     [4, "a reload", () => {
       _releaseOlderAnswers();
       lastReload = server.now;
-      walk = asBrowser(() => startWalk(WS, Date.now()));
+      walk = null;
     }],
   ];
   const total = steps.reduce((n, [w]) => n + w, 0);
@@ -170,13 +187,14 @@ function run(seed: number): string[] {
     pushBoth();
     check(`step ${i + 1} (${name})`);
   }
+  const done = () => walk?.done ?? false;
   // Then read back to the team's first answer: every readable card is drawn, twins at a page's edge too.
-  for (let i = 0; i < 200 && !walk.done && failures.length === 0; i++) {
-    walk = asBrowser(() => applyOlderPage(walk, server.page(olderPageArgs(walk, PAGE))));
+  for (let i = 0; i < 200 && !done() && failures.length === 0; i++) {
+    readOlder();
     pushBoth();
     check(`the walk's page ${i + 1} to the end`);
   }
-  if (!walk.done) failures.push(`seed ${seed}: the walk never reached the first answer`);
+  if (!done()) failures.push(`seed ${seed}: the walk never reached the first answer`);
   return failures;
 }
 
