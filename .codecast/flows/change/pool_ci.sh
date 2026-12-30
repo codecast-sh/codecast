@@ -24,8 +24,18 @@ wt="$(cast ws path $worktree 2>/dev/null)"
 grep -q 'command("judge")' packages/cli/src/ciCommand.ts 2>/dev/null || carry "CI did not run here: this change's tree predates cast ci judge."
 # The station ends at 20 minutes, which would stop the run as untested. Two changes ended so on 2026-12-29, waiting on a
 # CI job that hung: the wait ends first, and Land, which asks CI itself, takes the change.
-perl -e 'alarm shift; exec @ARGV' 1140 bun packages/cli/src/index.ts ci judge HEAD --base "origin/$default_branch" --run "$run_id"
+ends=$(($(date +%s) + 1140))
+judge() {
+  left=$((ends - $(date +%s)))
+  [ "$left" -gt 0 ] || return 142
+  perl -e 'alarm shift; exec @ARGV' "$left" bun packages/cli/src/index.ts ci judge HEAD --base "origin/$default_branch" --run "$run_id"
+}
+judge
 code=$?
+# A machine short of memory ends small processes (earlyoom), this wait among them, while the pool goes on testing: on
+# 2026-12-30 that stopped a change whose CI was running. The wait is taken up again once, on the run already asked for.
+case "$code" in 137|143) echo "This machine ended the wait for CI; it is taken up again."; judge; code=$? ;; esac
+case "$code" in 137|143) carry "This machine ended the wait for CI twice." ;; esac
 [ "$code" -eq 142 ] && carry "CI gave no verdict within 19 minutes."
 [ "$code" -eq 3 ] && carry "CI gave no verdict on the change."
 [ "$code" -eq 0 ] && rm -f "$run_dir/rebase-unchecked"

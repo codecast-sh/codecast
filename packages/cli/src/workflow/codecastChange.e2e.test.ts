@@ -208,6 +208,27 @@ describe("codecast's change flow: one review, one fix, CI, Land", () => {
     expect(await carried.land(false)).toMatchObject({ code: 3 });
   });
 
+  test("a wait for CI that the machine killed is taken up again once, and never stops the run as untested", () => {
+    const script = path.resolve(import.meta.dir, "../../../../.codecast/flows/change/pool_ci.sh");
+    // The tree's own `cast ci judge`, killed as earlyoom does for its first `kills` waits, then answering `code`.
+    const wait = (kills: number, code: number) => {
+      const wt = fs.mkdtempSync(path.join(sandbox, "killed-")), runDir = fs.mkdtempSync(path.join(sandbox, "killed-run-"));
+      fs.mkdirSync(path.join(wt, "packages/cli/src"), { recursive: true });
+      fs.writeFileSync(path.join(wt, "packages/cli/src/ciCommand.ts"), 'command("judge")');
+      fs.writeFileSync(path.join(wt, "packages/cli/src/index.ts"), `import fs from "fs";
+        fs.appendFileSync("asks", "x");
+        if (fs.readFileSync("asks", "utf-8").length <= ${kills}) { process.kill(process.pid, "SIGTERM"); await Bun.sleep(5000); }
+        process.exit(${code});`);
+      const env = { ...process.env, FAKE_STATE: sandbox, FAKE_WT: wt, FAKE_GATE: JSON.stringify({ on: true, repository: "o/r" }, null, 2), CAST_STATION_OUTCOME: path.join(runDir, "outcome"), run_dir: runDir, default_branch: "main", run_id: "r1" };
+      const status = spawnSync("sh", [script], { cwd: sandbox, env, encoding: "utf-8" }).status;
+      return { status, asks: fs.readFileSync(path.join(wt, "asks"), "utf-8").length, carried: fs.existsSync(path.join(runDir, "outcome")) };
+    };
+    expect(wait(0, 0)).toEqual({ status: 0, asks: 1, carried: false });
+    expect(wait(1, 0)).toEqual({ status: 0, asks: 2, carried: false });
+    expect(wait(1, 1)).toEqual({ status: 1, asks: 2, carried: false });
+    expect(wait(9, 0)).toEqual({ status: 0, asks: 2, carried: true });
+  }, 60_000);
+
   test("a red CI goes back to the session even when the reviewer approves", async () => {
     const w = world({ verdicts: ["approve", "approve"] });
     const s = server(w);
