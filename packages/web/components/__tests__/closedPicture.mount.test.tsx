@@ -243,7 +243,10 @@ test("a canvas with a script never gets a closed picture, whoever reads it", asy
         <HtmlSnippet live code={`<img src="${src}"><script>window.leak = document.images[0].src</script>`} />
       </ThemeContext.Provider></MemoryRouter>,
     );
-    for (let i = 0; i < 40 && !box.querySelector("iframe"); i++) await scrollTo();
+    // Let Suspense mount the canvas and register its observer before scrolling.
+    await act(async () => { await import("../LiveCanvas"); });
+    await scrollTo();
+    expect(box.querySelector("iframe[srcdoc]")).not.toBeNull();
     const inner = new JSDOM(box.querySelector("iframe")!.getAttribute("srcdoc")!).window.document.querySelector("iframe")!.getAttribute("srcdoc")!;
     expect(inner).toContain("window.leak");
     expect(inner).not.toContain(src.split("/").pop()!);
