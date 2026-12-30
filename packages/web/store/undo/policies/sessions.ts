@@ -107,8 +107,8 @@ const KILL_NOTE = "(agent stays stopped on undo)";
 function patchVerb(ctx: UndoCtx): string {
   const fields = (ctx.args[1] ?? {}) as Record<string, unknown>;
   if ("inbox_pinned_at" in fields) return fields.inbox_pinned_at ? "Pinned" : "Unpinned";
-  if (fields.inbox_dismissed_at) return isClosePatch(fields) ? "Closed" : "Killed";
-  if (fields.inbox_stashed_at) return "Stashed";
+  if (fields.inbox_dismissed_at) return isClosePatch(fields) ? "Closed" : "Finished";
+  if (fields.inbox_stashed_at) return "Hidden";
   if ("inbox_stashed_at" in fields || "inbox_dismissed_at" in fields) return "Restored";
   return "Edited";
 }
@@ -195,11 +195,11 @@ export const SESSIONS_UNDO_POLICY: UndoPolicy = {
   setConversationOpencodeProfile: LIVE_SWITCH,
   restoreSession: onSession("Restored"),
   updateBucket: { spec: { label: bucketLabel } },
-  stashSession: onSession("Stashed", HIDE),
+  stashSession: onSession("Hidden", HIDE),
   dimSession: onSession((ctx) => (isDimmed(ctx.before?.sessions?.[ctx.args[0] as string] ?? {}) ? "Undimmed" : "Dimmed")),
   killSession: {
     spec: {
-      label: (ctx) => `Killed ${sessionTitle(ctx.before, ctx.args[0] as string)} ${KILL_NOTE}`,
+      label: (ctx) => `Finished ${sessionTitle(ctx.before, ctx.args[0] as string)} ${KILL_NOTE}`,
       ...KILL,
     },
   },
@@ -208,8 +208,8 @@ export const SESSIONS_UNDO_POLICY: UndoPolicy = {
       label: (ctx) => {
         const ids = (ctx.args[0] ?? []) as string[];
         return ids.length === 1
-          ? `Killed ${sessionTitle(ctx.before, ids[0]!)} ${KILL_NOTE}`
-          : `Killed ${counted(ids.length, "session")} (agents stay stopped on undo)`;
+          ? `Finished ${sessionTitle(ctx.before, ids[0]!)} ${KILL_NOTE}`
+          : `Finished ${counted(ids.length, "session")} (agents stay stopped on undo)`;
       },
       ...KILL,
     },

@@ -41,9 +41,9 @@ import { useQuery } from 'convex/react';
 import { promptNewLabel } from '@/lib/newLabelPrompt';
 import { bootMark } from '@/lib/bootProfile';
 import { MenuButton } from '@/components/nav/MenuButton';
-import { closeWithAdvice, holdKill, useUndoBar } from '@/lib/undoBar';
+import { holdKill, showNotice, useUndoBar } from '@/lib/undoBar';
 import { appAlert, showActionSheet } from '@/lib/popups';
-import { closeDetail, reviewedKill } from '@/lib/sessionVerbs';
+import { offersDone, reviewedKill } from '@/lib/sessionVerbs';
 import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
@@ -265,14 +265,6 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     stashSession(conversationId);
   }, [stashSession]);
 
-  // Close: done looking at it, the web card's one remove (store closeSession).
-  // A turn in progress is set aside and finishes; anything else stops and
-  // files under Closed, keeping its triggers and queued messages. Close
-  // advice is asked beside it (lib/undoBar closeWithAdvice).
-  const handleClose = useCallback((conversationId: string) => {
-    closeWithAdvice(conversationId);
-  }, []);
-
   const handleRestore = useCallback((conversationId: string) => {
     restoreSession(conversationId);
   }, [restoreSession]);
@@ -287,9 +279,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const heldKillId = useUndoBar((s) => s.heldKillId);
 
   const confirmKillAllStashed = useCallback((ids: string[]) => {
-    appAlert('Kill all stashed', `Stop every stashed session? (${ids.length})`, [
+    appAlert('Finish all hidden sessions?', `Stop all hidden sessions and cancel their triggers? (${ids.length})`, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Kill', style: 'destructive', onPress: () => killSessions(ids) },
+      { text: 'Done', style: 'destructive', onPress: () => killSessions(ids) },
     ]);
   }, [killSessions]);
 
@@ -314,6 +306,8 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const reviewedKillOf = useCallback((session: InboxSession) => {
     const tasks = Object.values(useInboxStore.getState().agentTasks ?? {}) as TaskRow[];
     reviewedKill(session as any, tasks, {
+      sessions: useInboxStore.getState().sessions,
+      facts: { pending: useInboxStore.getState().pendingMessages },
       hold: holdKill,
       ask: (review, confirm) => appAlert(review.title, review.message, [
         { text: review.keep, style: 'cancel' },
@@ -331,17 +325,16 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     const store = useInboxStore.getState();
     const kill = () => reviewedKillOf(session);
     showActionSheet(sessionTitle(session), [
-      { label: 'Close', detail: closeDetail(session, store as any, Date.now()), icon: 'x', onPress: () => handleClose(session._id) },
+      { label: 'Hide', detail: 'Keep working in the background', icon: 'archive', onPress: () => handleStash(session._id) },
       { label: session.is_pinned ? 'Unpin' : 'Pin', icon: 'map-pin', onPress: () => handlePin(session._id) },
       { label: favoriteLabel, icon: 'star', onPress: toggleFavorite },
       { label: 'Mark unread', icon: 'circle', onPress: markUnread },
       { label: 'Label…', icon: 'tag', onPress: () => openLabelPicker(session) },
       ...workspaceSheetItems(session),
-      { label: 'Stash', icon: 'archive', onPress: () => handleStash(session._id) },
       { label: isDimmed(session) ? 'Undim' : 'Dim until something happens', icon: 'sun', onPress: () => store.dimSession(session._id) },
-      { label: 'Kill session', icon: 'x-octagon', destructive: true, onPress: kill },
+      ...(offersDone(session) ? [{ label: 'Done', detail: 'Stop work and keep the transcript', icon: 'x' as const, onPress: kill }] : []),
     ]);
-  }, [handlePin, handleStash, handleClose, openLabelPicker, reviewedKillOf]);
+  }, [handlePin, handleStash, openLabelPicker, reviewedKillOf]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -401,7 +394,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       isUnread={!!unreadByConv[s._id]}
       selected={currentId === s._id}
       onPress={openSession}
-      onClose={handleClose}
+      onClose={handleStash}
       onLongPress={handleSessionLongPress as (session: SessionData) => void}
       roleSessions={roleSessionsByLead.get(s._id)}
       onOpenRole={openRole}
@@ -422,7 +415,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     return s._id === heldKillId
       ? <RNView key={s._id} style={styles.heldKill} pointerEvents="none">{card}</RNView>
       : card;
-  }, [openSession, currentId, handleClose, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds, priorityView, subagentLinesByParent, statusLens, dormantSplit, schedulePartition, cardBars]);
+  }, [openSession, currentId, handleStash, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds, priorityView, subagentLinesByParent, statusLens, dormantSplit, schedulePartition, cardBars]);
 
   // Collapsible section — collapse state lives in the shared store's
   // synced folds (inboxFoldsOf). Every section passes the key web's rail gives
@@ -573,7 +566,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         <RNView style={styles.emptyInbox}>
           <FontAwesome name="inbox" size={32} color={Theme.textMuted0} />
           <RNText style={styles.emptyText}>Inbox zero</RNText>
-          <RNText style={styles.emptySubtext}>All sessions stashed, closed, or idle</RNText>
+          <RNText style={styles.emptySubtext}>Every session is hidden, done or idle</RNText>
         </RNView>
       ) }];
     }
@@ -651,7 +644,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       onOpen={openSession}
       onRestore={handleRestore}
       onKill={reviewedKillOf}
-      onKillAllStashed={() => confirmKillAllStashed(killAllIds(filteredStashed))}
+      onKillAllStashed={() => confirmKillAllStashed(killAllIds(filteredStashed.filter(offersDone)))}
     />
   ), [schedulePartition, filteredStashed, stashedCards, filteredKilled, openSession, handleRestore, confirmKillAllStashed, heldKillId, reviewedKillOf]);
 

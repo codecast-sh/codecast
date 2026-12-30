@@ -115,7 +115,7 @@ import { unitCommentItem, withComments } from '@/components/comments/messageComm
 import { hasStagedComments, type CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
-import { reviewedKill } from '@/lib/sessionVerbs';
+import { offersDone, reviewedKill } from '@/lib/sessionVerbs';
 import type { TaskRow } from '@codecast/web/components/triggerTasks';
 import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
@@ -3839,15 +3839,17 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     router.back();
   }, [id, stashSession, router]);
 
-  // Force stop: the inbox's Kill (reviewedKill, the web's review when it
+  // Done: the inbox's own (reviewedKill, the web's review when it
   // would cut something off, else straight behind the undo bar), from inside
-  // the conversation, for an agent the composer's Stop does not reach.
-  const canForceStop = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id);
-  const handleForceStop = useCallback(() => {
+  // the conversation, which also ends an agent the composer's Stop does not reach.
+  const canFinish = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id) && offersDone(conversation as any);
+  const handleDone = useCallback(() => {
     if (!id) return;
     const st = useInboxStore.getState();
     const row = st.sessions[id] ?? { ...conversation, _id: id };
     reviewedKill(row as any, Object.values(st.agentTasks ?? {}) as TaskRow[], {
+      sessions: st.sessions,
+      facts: { pending: st.pendingMessages },
       hold: (killId) => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); holdKill(killId); router.back(); },
       ask: (review, confirm) => appAlert(review.title, review.message, [
         { text: review.keep, style: 'cancel' },
@@ -4001,15 +4003,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     ],
     [
       ...(isRealConversation && internals ? [{ key: 'restart', label: isRestarting ? 'Restarting…' : 'Restart session', icon: 'rotate-cw' as const, onPress: () => { if (!isRestarting) restartSession(); } }] : []),
-      ...(canForceStop ? [{ key: 'force-stop', label: 'Force stop', icon: 'x-octagon' as const, destructive: true, onPress: handleForceStop }] : []),
+      ...(canFinish ? [{ key: 'done', label: 'Done', icon: 'x' as const, destructive: true, onPress: handleDone }] : []),
       ...(terminalReachable && terminalMine ? [{ key: 'terminal', label: 'Terminal', icon: 'terminal' as const, onPress: openTerminal }] : []),
       ...(conversation?.session_id && internals ? [{ key: 'resume', label: 'Copy resume command', icon: 'clipboard' as const, onPress: handleCopyResume }] : []),
     ],
-    // A hosted conversation is set aside under the inbox row's own name,
-    // Stash, which is undone from the list, so it is not drawn as a delete.
-    [hosted
-      ? { key: 'dismiss', label: 'Stash', icon: 'archive', onPress: handleDismiss }
-      : { key: 'dismiss', label: 'Dismiss', icon: 'x-circle', destructive: true, onPress: handleDismiss }],
+    [{ key: 'dismiss', label: 'Hide', icon: 'archive', onPress: handleDismiss }],
   ];
 
   const handleConfirmShareSelection = useCallback(async () => {

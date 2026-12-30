@@ -142,6 +142,9 @@ export const IN_FLIGHT_FACT_KEYS = Object.keys(IN_FLIGHT_FACT_SPEC) as ReadonlyA
 
 export type InFlightReason = "queued" | "fleet" | "loop" | "workflow" | "live" | "awaiting" | "background" | "limit";
 
+/** What stopping one session loses: the work it cuts off, and whether messages waiting for it are dropped. */
+export type StopLoss = { _id: string; title: string | null; reason: InFlightReason | null; queued: boolean };
+
 /** Why a close must set this session aside, or null when stopping it loses nothing. */
 export function closeInFlightReason(f: InFlightFacts): InFlightReason | null {
   // A turn stopped on a permission prompt or poll waits on the person, whatever its status says.

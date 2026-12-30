@@ -28,7 +28,6 @@ import {
   Tag,
   Trash2,
   User,
-  CheckCircle2,
   CircleDot,
   ArrowUp,
   RefreshCw,
@@ -61,7 +60,7 @@ import {
   type DocItem,
 } from "../../store/inboxStore";
 import { setTaskParent, updateTasksAsOne } from "../../lib/taskActions";
-import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../../store/undoActions";
+import { animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../../store/undoActions";
 import { gestureToast } from "../../store/undoStack";
 import { sessionPicks } from "../../lib/paletteSessionPicks";
 import { useReviewedPick } from "../../hooks/useReviewedPick";
@@ -543,7 +542,6 @@ export function SessionMenuItems({
   isForeign,
   onOpen,
   onKill,
-  onClose,
   onStash,
   onDefer,
   onRename,
@@ -718,7 +716,7 @@ export function SessionMenuItems({
             shortcut="session.stash"
             onSelect={onStash ?? (() => useInboxStore.getState().stashSession(id))}
           >
-            Stash
+            Hide
           </CtxItem>
           <CtxItem
             icon={SunDim}
@@ -755,21 +753,13 @@ export function SessionMenuItems({
           >
             Sleeping — a machine wakes it
           </CtxItem>
-          <CtxItem icon={CheckCircle2} onSelect={() => animatedSetSessionRest(id, "done")}>
-            Mark done
-          </CtxItem>
           <CtxItem icon={CircleDot} onSelect={() => animatedSetSessionRest(id, "needs_input")}>
             Mark needs you
           </CtxItem>
         </>
       )}
-      {!isSessionSetAside(session) && (
-        <CtxItem icon={X} shortcut="session.close" onSelect={onClose ?? (() => { void animatedCloseSessions([id]); })}>
-          Close
-        </CtxItem>
-      )}
       {onKill && !isSessionKilled(session) && (
-        <KillSelection sessions={[session]} onKill={onKill} onClear={() => {}} item label="Kill session" />
+        <KillSelection sessions={[session]} onKill={onKill} onClear={() => {}} item label="Done" />
       )}
       {!session.persistent && (
         <CtxItem danger icon={Trash2} onSelect={() => openPaletteMode([session], "session", "session_delete")}>

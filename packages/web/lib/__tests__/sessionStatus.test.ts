@@ -147,7 +147,7 @@ describe("the status vocabulary", () => {
   test("ten states, each with its own word, mark and theme colour", () => {
     const words = SESSION_STATUSES.map((s) => SESSION_STATUS[s].word);
     expect(new Set(words).size).toBe(SESSION_STATUSES.length);
-    expect(words).toEqual(["Needs you", "Error", "Working", "Starting", "Done", "Shipping", "Sleeping", "Idle", "Stashed", "Closed"]);
+    expect(words).toEqual(["Needs you", "Error", "Working", "Starting", "Done", "Shipping", "Sleeping", "Idle", "Hidden", "Archived"]);
     // Shipping wears the Ship button's rocket, in a neutral grey: it asks nothing of the person.
     expect(SESSION_STATUS.shipping.mark).toBe("rocket");
     expect(SESSION_STATUS.shipping.text).toBe("text-sol-text-muted");

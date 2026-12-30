@@ -95,6 +95,7 @@ import { newConversationAgentType } from "../lib/defaultAgent";
 import { ConnectToast } from "./simple/ConnectToast";
 import { pathOnMyMachines, savedDefaultProject } from "../lib/machinePicker";
 import { liveMachineRoster } from "../hooks/useSyncDevices";
+import { SessionDoneHost } from "./inbox/SessionActions";
 import { useShortcutAction, useShortcutContext, useGlobalShortcutActions, useShortcuts } from "../shortcuts";
 import { useFollowMode } from "../hooks/useFollowMode";
 import { usePrefetch } from "../hooks/usePrefetch";
@@ -406,6 +407,7 @@ export function DashboardLayout(props: DashboardLayoutProps) {
     <DashboardNestCtx.Provider value={true}>
       <DashboardLayoutInner {...props} />
       <UndoTimelineHost />
+      <SessionDoneHost />
     </DashboardNestCtx.Provider>
   );
 }
