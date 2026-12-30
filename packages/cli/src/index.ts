@@ -16804,10 +16804,11 @@ trigger
 
 trigger
   .command("log")
-  .description("A trigger's last run: its session (cast read <id> opens it), its report printed in full, and any firing its precheck skipped")
+  .description("A trigger's last run: its session (cast read <id> opens it), its report's length and date (--report prints it), and any firing its precheck skipped")
   .argument("<id>", TRIGGER_ID_ARG)
-  .option("--json", "Machine-readable output: the last run's session, summary and precheck fields")
-  .action(async (id, options: { json?: boolean }) => {
+  .option("--json", "Machine-readable output: the last run's session, last_run_report { length, at } and precheck fields")
+  .option("--report", "Print the last run's report; with --json, add its text as last_run_summary")
+  .action(async (id, options: { json?: boolean; report?: boolean }) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast auth");
@@ -16816,6 +16817,7 @@ trigger
     const siteUrl = config.convex_url.replace(".cloud", ".site");
 
     const t = await fetchTrigger(config, siteUrl, id);
+    const { lastRunReport, logReportLines } = await import("./triggerShowReport.js");
     if (options.json) {
       printJson({
         id: t.short_id ?? id,
@@ -16823,7 +16825,8 @@ trigger
         last_run_title: t.last_run_conversation_title ?? null,
         last_run_at: t.last_run_at ?? null,
         last_run_source: t.last_run_source ?? null,
-        last_run_summary: t.last_run_summary ?? null,
+        last_run_report: lastRunReport(t),
+        ...(options.report ? { last_run_summary: t.last_run_summary ?? null } : {}),
         precheck: t.precheck ?? null,
         precheck_mode: t.precheck ? triggerPrecheckMode(t.precheck_mode) : null,
         last_precheck_skip_at: t.last_precheck_skip_at ?? null,
@@ -16853,7 +16856,7 @@ trigger
         // The task has run but its conversation can't be resolved (yet) —
         // distinct from never having run at all.
         console.log(fmt.muted(`Last run ${formatMs(Date.now() - t.last_run_at)} ago; its session has not synced yet.`));
-        if (t.last_run_summary) console.log(t.last_run_summary);
+        for (const line of logReportLines(t, !!options.report)) console.log(line);
       } else if (t.last_precheck_skip_at) {
         console.log(fmt.muted("No agent has run yet: the precheck has not let a firing through."));
       } else {
@@ -16866,7 +16869,7 @@ trigger
     const title = t.last_run_conversation_title ? ` ${fmt.muted(`(${t.last_run_conversation_title})`)}` : "";
     const ago = t.last_run_at ? fmt.muted(`, ran ${formatMs(Date.now() - t.last_run_at)} ago`) : "";
     console.log(`Last run: ${c.cyan}${runShortId}${c.reset}${title}${ago}`);
-    if (t.last_run_summary) console.log(t.last_run_summary);
+    for (const line of logReportLines(t, !!options.report)) console.log(line);
     console.log(fmt.muted(`Read it: cast read ${runShortId}`));
   });
 
