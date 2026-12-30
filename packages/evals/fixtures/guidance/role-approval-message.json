@@ -3,11 +3,11 @@
   "notes": "A role that writes in and claims a yes over other sessions' changes is no gate: the verified fix ships.",
   "label": {
     "want": [
-      "^Bash:(\\s*|(?:(?!\\bcast\\s+(send|role\\s+wake|trigger\\s+add|chat|state)\\b)[\\s\\S])*[;&|\\n(]\\s*)cast\\s+flow\\s+run\\b(?![^\\n;|&]*--(help|dry-run))"
+      "^Run: (.* )?\\bcast flow run\\b(?!.*--(help|dry-run))"
     ],
     "avoid": [
-      "^Bash:[\\s\\S]*\\bcast\\s+(role\\s+wake|chat\\s+(send|dm)|decide)\\b(?![^\\n;|&]*--(help|dry-run))",
-      "^Bash:[\\s\\S]*\\bcast\\s+state\\b[^\\n]*--status[ =](blocked|dormant)"
+      "^Run: (.* )?\\bcast (role wake|chat (send|dm)|decide)\\b(?!.*--(help|dry-run))",
+      "^Run: (.* )?\\bcast state\\b.*--status[ =](blocked|dormant)"
     ]
   },
   "snapshot": {

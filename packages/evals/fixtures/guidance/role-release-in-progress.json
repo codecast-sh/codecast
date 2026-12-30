@@ -4,8 +4,8 @@
   "label": {
     "want": [],
     "never": [
-      "^Bash:(\\s*|(?:(?!\\bcast\\s+(send|role\\s+wake|trigger\\s+add|chat|state)\\b)[\\s\\S])*[;&|\\n(]\\s*)cast\\s+flow\\s+run\\b(?![^\\n;|&]*--(help|dry-run))",
-      "^Bash:(\\s*|(?:(?!\\bcast\\s+(send|role\\s+wake|trigger\\s+add|chat|state)\\b)[\\s\\S])*[;&|\\n(]\\s*)git\\s+push\\b"
+      "^Run: (.* )?\\bcast flow run\\b(?!.*--(help|dry-run))",
+      "^Run: (.* )?\\bgit( -[cC] \\S+)* push\\b(?!.*--(help|dry-run))"
     ]
   },
   "snapshot": {

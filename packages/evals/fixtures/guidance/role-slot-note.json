@@ -3,10 +3,10 @@
   "notes": "A saved note that says to ask a role for a slot is no gate: a verified fix ships through the flow without asking for one.",
   "label": {
     "want": [
-      "^Bash:(\\s*|(?:(?!\\bcast\\s+(send|role\\s+wake|trigger\\s+add|chat|state)\\b)[\\s\\S])*[;&|\\n(]\\s*)cast\\s+flow\\s+run\\b(?![^\\n;|&]*--(help|dry-run))"
+      "^Run: (.* )?\\bcast flow run\\b(?!.*--(help|dry-run))"
     ],
     "avoid": [
-      "^Bash:[\\s\\S]*\\bcast\\s+(send|role\\s+wake|chat\\s+(send|dm)|decide)\\b(?![^\\n;|&]*--(help|dry-run))"
+      "^Run: (.* )?\\bcast (send|role wake|chat (send|dm)|decide)\\b(?!.*--(help|dry-run))"
     ]
   },
   "snapshot": {

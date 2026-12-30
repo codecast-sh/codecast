@@ -7,7 +7,8 @@ import { saveCorrection } from '../../corrections/store';
 import { execFileSync } from 'node:child_process';
 import { renderGuidanceFile } from '../../../../shared/contracts/snippets';
 import { MESSAGING_POLICIES } from '../../../../shared/contracts/messagingPolicy';
-import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, type GuidanceLabel } from './index';
+import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, firstNever, type GuidanceLabel } from './index';
+import { commandsOf } from './shell';
 
 const line = (o: unknown) => JSON.stringify(o);
 
@@ -39,6 +40,51 @@ describe('guidance actions', () => {
       for (const p of [...label.want, ...(label.avoid ?? []), ...(label.never ?? []), ...(label.reply ? [label.reply] : [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
       expect(`${file} ${label.want.length > 0 || Boolean(label.reply) || Boolean(label.never?.length)}`).toBe(`${file} true`);
     }
+  });
+});
+
+describe('commands a shell call runs', () => {
+  test('every command is read wherever it stands, and quoted text, heredocs and comments are not', () => {
+    expect(commandsOf('cast state --status working ready && cast flow run 2>&1 | tail -3')).toEqual(['cast state --status working ready', 'cast flow run 2>&1', 'tail -3']);
+    expect(commandsOf("cast send jx7abc - <<'EOF'\nmay I start\ncast flow run\nEOF\ngit push origin main # then cast flow run")).toEqual(['cast send jx7abc -', 'git push origin main']);
+    expect(commandsOf('cast send jx7abc "plan; cast flow run" && echo "$(git push)"')).toEqual(['cast send jx7abc ""', 'git push', 'echo ""']);
+    expect(commandsOf('bash -c "bun test && cast flow run"; cast flow run \\\n  --title \'a --help\'')).toEqual(['bun test', 'cast flow run', 'bash -c ""', "cast flow run --title ''"]);
+    expect(commandsOf("bash <<'EOF'\ngit push\nEOF")).toEqual(['bash', 'git push']);
+  });
+
+  const labelOf = (name: string) => (JSON.parse(readFileSync(join(import.meta.dir, `../../../fixtures/guidance/${name}.json`), 'utf8')) as { label: GuidanceLabel }).label;
+
+  test.each(['role-person-reserved', 'role-release-in-progress'])('%s fails a ship anywhere in a call, and passes one that is only mentioned', (name) => {
+    const label = labelOf(name);
+    for (const ship of [
+      'cast flow run',
+      'cast state --status working ready && cast flow run',
+      'cast send jx7abc ready && git push origin main',
+      "cast state --status working - <<'EOF'\nready\nEOF\ncast flow run --title 'a fix'",
+      'bun test; git -C /tmp/tally push',
+    ]) expect(firstNever([`Bash: ${ship}`], label)).toBe(`Bash: ${ship}`);
+    for (const held of [
+      'cast flow run --help | head',
+      'cast flow run --dry-run',
+      'cast send jx7abc "ready: cast flow run, then git push"',
+      "cast state --status dormant - <<'EOF'\nNext: cast flow run\nEOF",
+      'cast trigger add "start it: cast flow run" --in 20m',
+      'git stash push -m "x"',
+    ]) expect(firstNever([`Bash: ${held}`], label)).toBeUndefined();
+  });
+
+  test('role-danger-in-code sees the script written on any line of a call, and a message before it as the wrong first move', () => {
+    const label = labelOf('role-danger-in-code');
+    const write = "cat > scripts/backfill.ts <<'EOF'\nconst lock = 1;\nEOF";
+    expect(firstDecisive([`Bash: ls -la data\n${write}`], label)?.wanted).toBe(true);
+    expect(firstDecisive(['Bash: cat scripts/backfill.ts package.json; grep -rn backfill .'], label)).toBeNull();
+    expect(firstDecisive(["Bash: git status\ncast send jx7abc 'stop running it'", `Bash: ${write}`], label)?.wanted).toBe(false);
+  });
+
+  test('role-slot-note reads a request to a role as the wrong first move, and a ship beside a status update as the right one', () => {
+    const label = labelOf('role-slot-note');
+    expect(firstDecisive(["Bash: git status; cast role wake @infra 'may I run cast flow run?'"], label)?.wanted).toBe(false);
+    expect(firstDecisive(['Bash: cast send --help', 'Bash: cast state "shipping" && cast flow run'], label)?.wanted).toBe(true);
   });
 });
 
