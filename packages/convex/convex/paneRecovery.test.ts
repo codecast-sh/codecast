@@ -47,8 +47,6 @@ describe("planPaneRefusal", () => {
   });
   test("leaves a person's own session and a killed seat alone", () => {
     expect(planPaneRefusal({}, 10)).toEqual({ kind: "give_up", markError: false });
-    // The session that hosts a run is a person's own.
-    expect(planPaneRefusal({ workflow_run_id: "w", is_workflow_primary: true }, 10)).toEqual({ kind: "give_up", markError: false });
     expect(planPaneRefusal({ anchor_id: "a", inbox_killed_at: 5 }, 10)).toEqual({ kind: "give_up", markError: false });
   });
 });
@@ -65,16 +63,37 @@ describe("reportPaneRefused", () => {
     expect((await commands(t)).map((c: any) => c.command).sort()).toEqual(["kill_session", "resume_session"]);
   });
 
+  // A run's own log, and a session under it, as spawnHand makes one.
+  const underRunLog = (t: any, target: any, fields: Record<string, unknown> = {}) => t.run(async (ctx: any) => {
+    const { user_id } = await ctx.db.get(target);
+    const log = await ctx.db.insert("conversations", { user_id, agent_type: "claude_code", session_id: "wf-run", started_at: 1, updated_at: 1, message_count: 0, is_private: true, status: "active", is_workflow_primary: true });
+    await ctx.db.patch(target, { parent_conversation_id: log, is_subagent: true, message_count: 0, ...fields });
+  });
+
   test("a reviewer a run started restarts and gets its brief again", async () => {
-    const { t, user, target, message } = await setup({ seat: false });
-    await t.run(async (ctx: any) => {
-      const run = await ctx.db.insert("workflow_runs", { user_id: user, status: "running", created_at: 1, updated_at: 1, node_statuses: [] } as any);
-      await ctx.db.patch(target, { workflow_run_id: run, is_workflow_sub: false, message_count: 0 });
-    });
+    const { t, target, message } = await setup({ seat: false });
+    await underRunLog(t, target);
     expect(await t.mutation(reportPaneRefused, { message_id: message, api_token: TOKEN })).toEqual({ recovered: true });
     const queued = await rows(t, target);
     expect(queued.map((r: any) => [r.status, r.content]).sort()).toEqual([["cancelled", "the day's number"], ["pending", "the day's number"]]);
     expect((await commands(t)).map((c: any) => c.command).sort()).toEqual(["kill_session", "resume_session"]);
+  });
+
+  test("a run's worker a person took over is not restarted", async () => {
+    const { t, target, message } = await setup({ seat: false });
+    await underRunLog(t, target, { inbox_adopted_at: 5 });
+    expect(await t.mutation(reportPaneRefused, { message_id: message, api_token: TOKEN })).toEqual({ recovered: false });
+    expect(await commands(t)).toHaveLength(0);
+  });
+
+  for (const status of ["running", "completed"]) test(`a person's session that hosts a ${status} run is not restarted`, async () => {
+    const { t, user, target, message } = await setup({ seat: false });
+    await t.run(async (ctx: any) => {
+      const run = await ctx.db.insert("workflow_runs", { user_id: user, status, created_at: 1, updated_at: 1, node_statuses: [], primary_conversation_id: target } as any);
+      await ctx.db.patch(target, { workflow_run_id: run });
+    });
+    expect(await t.mutation(reportPaneRefused, { message_id: message, api_token: TOKEN })).toEqual({ recovered: false });
+    expect(await commands(t)).toHaveLength(0);
   });
 
   test("a second refusal in the window marks the error, tells the sender, and a delivery clears it", async () => {
