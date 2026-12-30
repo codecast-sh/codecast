@@ -1,7 +1,7 @@
 // What the trigger form can judge before it closes: the shared rule (`triggerRefusalOf`) over what the form is about to
-// save, worded for a person. The form holds no definition, so a limit a definition puts on the client is the server's to
-// refuse, and the form shows that reason when it comes (see the awaited save in page.tsx).
-import { TRIGGER_CLIENT_SUPPORT, triggerClientOf, triggerRefusalOf } from "@codecast/shared/contracts/triggerAgent";
+// save, worded for a person. A copy is judged with the definition it runs as, when this window holds it. An edit's is the
+// server's to judge, and the form shows that reason when it comes (see the awaited save in page.tsx).
+import { TRIGGER_CLIENT_SUPPORT, type TriggerDefinitionLimits, triggerClientOf, triggerRefusalOf } from "@codecast/shared/contracts/triggerAgent";
 import type { TriggerRunValues } from "./triggerFormFields";
 
 export interface TriggerPin { cc_account?: string; claude_profile?: string }
@@ -18,13 +18,22 @@ export function formRefusal(
   init: TriggerRunValues,
   now: Pick<TriggerRunValues, "agent" | "mode">,
   pin: { before: TriggerPin; after: TriggerPin },
-  opts: { isEdit: boolean; storedAgent?: string | null },
+  opts: { isEdit: boolean; storedAgent?: string | null; definition?: TriggerDefinitionLimits },
 ): string | null {
   const agentMoved = now.agent !== init.agent;
   const modeMoved = now.mode !== init.mode;
   const pinMoved = pin.before.cc_account !== pin.after.cc_account || pin.before.claude_profile !== pin.after.claude_profile;
   if (opts.isEdit && !agentMoved && !modeMoved && !pinMoved) return null;
-  return triggerRefusalOf({ agent_type: now.agent, mode: now.mode, ...pin.after, existing: opts.isEdit && !agentMoved && !modeMoved, storedAgent: opts.storedAgent })?.plain ?? null;
+  return triggerRefusalOf({ agent_type: now.agent, mode: now.mode, ...pin.after, existing: opts.isEdit && !agentMoved && !modeMoved, storedAgent: opts.storedAgent, definition: opts.isEdit ? undefined : opts.definition })?.plain ?? null;
+}
+
+/** What a definition holds its runs to, in a word or two each. */
+export function definitionLimits(def: TriggerDefinitionLimits | undefined): string[] {
+  return [
+    ...(def?.mode === "propose" ? ["read-only"] : []),
+    ...(def?.tools?.length ? [`tools: ${def.tools.join(", ")}`] : []),
+    ...(def?.disallowed_tools?.length ? [`without: ${def.disallowed_tools.join(", ")}`] : []),
+  ];
 }
 
 /** Whether the read-only choice is offered: a client with no fence cannot hold it, so it is offered only to a run that

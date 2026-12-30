@@ -26,15 +26,16 @@ import { isTriggerFailing, isTriggerTerminal, taskDisplayTitle, groupTriggerRows
 import { TriggerRowItem, TriggerHomeHeader } from "../../components/TriggerRow";
 import { HorizonRail } from "../../components/triggers/HorizonRail";
 import { EMPTY_FILTERS, filtersActive, matchesFilters, type Filters } from "./triggerFilters";
+import { useAgentDefinitions } from "../../hooks/useSyncAgentDefinitions";
 import { useTriggers, fetchTriggerRuns, isHistoryCut, useSyncTriggerHistory } from "../../hooks/useSyncTriggers";
 import { openRunInStore } from "../../components/TriggerRunHistory";
 import { SelectBox } from "../../components/ui/select-box";
 import { SegmentedToggle } from "../../components/SegmentedToggle";
 import { useInboxStore, useTrackedStore, filterInboxScopeFromState, type TriggerEdit } from "../../store/inboxStore";
 import { runValuesOf, triggerFormFields } from "./triggerFormFields";
-import { formRefusal, pinOf, readOnlyOffered } from "./triggerFormCheck";
+import { definitionLimits, formRefusal, pinOf, readOnlyOffered, type TriggerPin } from "./triggerFormCheck";
 import { deriveInitial, parseDuration, type SchedKind } from "./triggerSchedule";
-import { FormRow, RunsOnRow } from "./TriggerFormRows";
+import { FormRow, RunsAsRow, RunsOnRow } from "./TriggerFormRows";
 import { gestureToast, gestureToastOnceSaved } from "../../store/undoStack";
 import { isRefusedDispatchError } from "../../store/mutativeMiddleware";
 import { isTriggerEditable } from "../../lib/triggerEditable";
@@ -124,7 +125,11 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
 }) {
   const t = useT();
   const isEdit = !!editTask;
-  const init = useMemo(() => deriveInitial(editTask ?? seedTask), [editTask, seedTask]);
+  const source = editTask ?? seedTask;
+  const definition = useAgentDefinitions().find((d) => d.name === source?.agent_definition);
+  // A trigger that names no agent of its own runs the one its definition picks.
+  const definedAgent = source && !source.agent_type ? definition?.agent : undefined;
+  const init = useMemo(() => { const i = deriveInitial(source); return definedAgent ? { ...i, agent: definedAgent as string } : i; }, [source, definedAgent]);
   // What a trigger runs (prompt, agent, read-only, checkout) is its owner's to
   // change; a teammate may still retitle and reschedule it.
   const viewerId = useTrackedStore([(s) => s.currentUser?._id]).currentUser?._id;
@@ -136,7 +141,8 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const [duration, setDuration] = useState(init.duration);
   const [eventKey, setEventKey] = useState(init.eventKey);
   const [mode, setMode] = useState<"propose" | "apply">(init.mode);
-  const [agent, setAgent] = useState<string>(init.agent);
+  const [pickedAgent, setAgent] = useState<string>();
+  const agent = pickedAgent ?? init.agent;
   const [project, setProject] = useState(init.project);
   const [submitting, setSubmitting] = useState(false);
   // The pin comes off with the save that carries it; the server's refusal (a limit only it holds) stays in the form.
@@ -147,19 +153,20 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const serverReason = refusedBy?.choice === choice ? refusedBy.reason : "";
   // A new trigger spends agent runs: Set trigger opens the shared review and
   // only its confirm creates. Saving an edit stays one press.
-  const [reviewing, setReviewing] = useState(false);
+  // It holds the pin that review shows: the copy takes that one or, if the original's has changed since, none is made.
+  const [reviewing, setReviewing] = useState<{ pin: TriggerPin } | null>(null);
   const runCost = useRunCost(null);
   // A routine for the hosted assistant, being edited or copied: its home is a
   // hosted conversation. It takes no agent or project and runs on a schedule
   // only (webCreate starts its home conversation).
   const hostedRoutine = (editTask ?? seedTask)?.hosted_home === true;
-  const source = editTask ?? seedTask;
-  const pinBefore = pinOf(source); // names reach only the trigger's owner: a teammate's row says "pinned" and no more
+  const liveSource = useTrackedStore([(s) => (source?._id ? s.agentTasks[source._id] : undefined)]).agentTasks[source?._id];
+  const pinBefore = pinOf(isEdit ? source : liveSource ?? source); // names reach only the trigger's owner: a teammate's row says "pinned" and no more
   const pinLabel = triggerPinLabel(pinBefore);
-  const showsPin = !hostedRoutine && (isEdit || agent === "claude"); // a copy takes a pin only onto claude, and the server copies it off the original
+  const showsPin = !hostedRoutine && (isEdit || agent === "claude"); // a copy takes a pin only onto claude, and only the one the original has
   const copiedPin = !isEdit && showsPin && pinLabel && !pinRemoved ? pinLabel : undefined;
   const pinLost = !isEdit && showsPin && !pinLabel && seedTask?.pinned === true; // a teammate's trigger arrives with no names
-  const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: showsPin && !pinRemoved ? pinBefore : {} }, { isEdit, storedAgent: editTask?.agent_type });
+  const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: showsPin && !pinRemoved ? pinBefore : {} }, { isEdit, storedAgent: editTask?.agent_type, definition });
   // A mail example only once mail is connected (lane.ts firstAsks' rule).
   const mailAbilities = useLaneMailAbilities();
 
@@ -195,15 +202,15 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const press = () => {
     if (!valid || submitting) return;
     if (isEdit) void submit();
-    else setReviewing(true);
+    else setReviewing({ pin: copiedPin ? pinBefore : {} });
   };
 
-  const submit = async () => {
+  const submit = async (reviewedPin: TriggerPin = {}) => {
     if (!valid || submitting) return;
     setSubmitting(true);
     setRefusedBy(null);
     try {
-      const args: TriggerEdit & Record<string, any> = triggerFormFields(init, { prompt, title, mode, agent, project }, { isEdit, hosted: hostedRoutine });
+      const args: TriggerEdit & Record<string, any> = triggerFormFields(init, { prompt, title, mode, agent, project }, { isEdit, hosted: hostedRoutine, copied: seedTask });
       if (kind === "on") {
         args.schedule_type = "event";
         // Keeps a --source or --repo the trigger was armed with; the form
@@ -229,7 +236,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
           await gestureToastOnceSaved(t("Saved"), () => state.editTriggerChecked(editTask._id, args).catch((e: unknown) => { if (isRefusedDispatchError(e)) throw e; }));
         } else gestureToast("Saved", () => state.editTrigger(editTask._id, args));
       } else {
-        await create(copiedPin ? { ...args, copy_pins_from: seedTask._id } : args);
+        await create(seedTask?._id && !hostedRoutine ? { ...args, copy_of: { task_id: seedTask._id, ...reviewedPin } } : args);
         toast.success(kind === "now" ? "Runs within a minute" : "Trigger set");
       }
       onClose();
@@ -355,6 +362,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
           {readOnlyBox}
         </FormRow>
       )}
+      {!hostedRoutine && source?.agent_definition && <RunsAsRow name={source.agent_definition} limits={definitionLimits(definition)} />}
       {!hostedRoutine && (
         <RunsOnRow
           label={showsPin ? pinLabel : undefined}
@@ -412,15 +420,16 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
             schedule: kind === "every" ? "recurring" : kind === "on" ? "event" : "once",
             intervalMs: kind === "every" ? parsed ?? null : null,
             agent: hostedRoutine ? null : agent,
-            pin: copiedPin ?? (pinLost ? t("No pin") : undefined),
+            definition: !hostedRoutine && source?.agent_definition ? [source.agent_definition, ...definitionLimits(definition)].join(", ") : null,
+            pin: triggerPinLabel(reviewing.pin) ?? (pinLost ? t("No pin") : undefined),
             project: hostedRoutine ? null : project.trim() || null,
-            applies: mode === "apply",
+            applies: mode === "apply" && definition?.mode !== "propose",
             hosted: hostedRoutine,
             firstAt: needsDuration && parsed !== undefined ? Date.now() + parsed : null,
             now: kind === "now",
           }, runCost)}
-          onClose={() => setReviewing(false)}
-          onConfirm={() => { setReviewing(false); void submit(); }}
+          onClose={() => setReviewing(null)}
+          onConfirm={() => { const { pin } = reviewing; setReviewing(null); void submit(pin); }}
         />
       )}
     </div>
