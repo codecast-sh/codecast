@@ -7,10 +7,12 @@ import { atomicWriteFile } from "./atomicWrite.js";
 import {
   activeAccountSummary,
   credentialHealth,
+  fetchRateLimitFingerprint,
   fetchTokenUsageSnapshot,
   fetchUsageSnapshot,
   isLivePollOverdue,
   isLiveUsageFresh,
+  launchProfileName,
   markLoginExpired,
   noteActiveAccount,
   parseProfile,
@@ -24,6 +26,7 @@ import {
   refreshProfileCredential,
   snapshotActiveCredential,
   listProfiles,
+  tokenKey,
   usageCachePath,
   type CcProfile,
   type CcUsageSnapshot,
@@ -41,6 +44,37 @@ export interface UsageRefreshSummary {
   // Dormant profiles whose refresh token the endpoint refused on this pass:
   // now marked login_expired_at in the index.
   expired: string[];
+}
+
+/** How often a setup-token its account's usage reading does not go through is
+ *  asked whether it still works: the one this machine's sessions run on, and
+ *  the others, which the machines drawing pool copies run on. */
+const TOKEN_CHECK_MS = { fleet: 4 * 60 * 1000, dormant: 60 * 60 * 1000 };
+const tokenCheckedAt = new Map<string, number>();
+
+/** A working login reads its account's usage and says nothing about the
+ *  setup-token beside it, which every launch and pool copy prefers. Ask those
+ *  tokens themselves, so a revoked one is marked while the login still answers.
+ *  A token already marked stays marked until it is replaced. */
+async function checkSetupTokens(
+  covered: ReadonlySet<string>,
+  opts: { fetchImpl?: typeof fetch; now: number; minIntervalMs?: number },
+): Promise<void> {
+  const running = new Set([readFleetState()?.profile, launchProfileName(opts.now)]);
+  await Promise.all(Object.entries(readProfileIndex().profiles).map(async ([name, meta]) => {
+    if (meta.token_revoked || (meta.pool_share_id && !running.has(name))) return;
+    const token = readAccountTokenValue(name);
+    if (!token || covered.has(token)) return;
+    const id = tokenKey(token);
+    const every = opts.minIntervalMs === 0 ? 0 : running.has(name) ? TOKEN_CHECK_MS.fleet : TOKEN_CHECK_MS.dormant;
+    if (opts.now - (tokenCheckedAt.get(id) ?? -Infinity) < every) return;
+    tokenCheckedAt.set(id, opts.now);
+    try {
+      await fetchRateLimitFingerprint(token, opts.fetchImpl);
+    } catch (err) {
+      if (isTokenRevocation(err)) setTokenRevoked(name, opts.now, token);
+    }
+  }));
 }
 
 /**
@@ -216,6 +250,7 @@ export async function refreshUsageSnapshots(
     if (typeof token === "string" && token) jobs.set(key, { label: name, token });
   }
   if (activeKey) knownKeys.add(activeKey);
+  await checkSetupTokens(new Set([...jobs.values()].filter((job) => job.viaToken).map((job) => job.token)), { ...opts, now });
 
   const retries: Record<string, UsageRetryState> = { ...cache.retries };
   let retriesChanged = false;
@@ -246,6 +281,7 @@ export async function refreshUsageSnapshots(
       summary.skipped.push(job.label);
       continue;
     }
+    if (job.viaToken) tokenCheckedAt.set(tokenKey(job.token), now); // this reading is that token's check too
     try {
       // polled_at is what bounds the live feed's hold on this poll; it rides
       // the snapshot so a later live update can carry it forward.
@@ -258,14 +294,14 @@ export async function refreshUsageSnapshots(
         delete retries[key]; // recovered — the next failure starts at 30s again
         retriesChanged = true;
       }
-      if (job.viaToken) setTokenRevoked(job.label, null); // the token answers
+      if (job.viaToken) setTokenRevoked(job.label, null, job.token); // the token answers
       setAccessRefused(key, null); // the organization lets it in again
     } catch (err) {
       retries[key] = nextUsageRetry(retries[key], err, now);
       retriesChanged = true;
       // Keeps being probed on the backoff, so the stamp clears on its own.
       if (isOrgAccessRefusal(err)) setAccessRefused(key, now);
-      else if (job.viaToken && isTokenRevocation(err)) setTokenRevoked(job.label, now);
+      else if (job.viaToken && isTokenRevocation(err)) setTokenRevoked(job.label, now, job.token);
       summary.failed.push({ name: job.label, reason: err instanceof Error ? err.message : String(err) });
     }
   }

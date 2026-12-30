@@ -2,7 +2,7 @@
 // organization's refusal of subscription access, set by the daemon's usage
 // refresh, and a reservation for one job, set by a person. The heartbeat
 // reports both, and auto-switch reads them (fallbackProfiles).
-import { CcAccountError, invalidateAccountsCache, readProfileIndex, writeProfileIndex, type CcProfileMeta } from "./ccAccounts.js";
+import { CcAccountError, assertValidProfileName, invalidateAccountsCache, readAccountTokenValue, readProfileIndex, writeProfileIndex, type CcProfileMeta } from "./ccAccounts.js";
 
 /** The account's organization refuses subscription OAuth: the 403 Claude
  *  Code shows as "Your organization has disabled Claude subscription access".
@@ -25,8 +25,10 @@ export function isTokenRevocation(err: unknown): boolean {
  *  beside it included: every launch and every pool copy uses the token first.
  *  Unmarked, a revoked account kept its last reading, its week rolled over on
  *  paper, and ten machines moved onto it as the emptiest one (2026-12-30).
- *  Storing or removing the token clears it. */
-export function setTokenRevoked(name: string, at: number | null): void {
+ *  Storing or removing the token clears it. A probe passes the token it asked
+ *  about, so a late answer about an old token says nothing about its replacement. */
+export function setTokenRevoked(name: string, at: number | null, probed?: string): void {
+  if (probed !== undefined && readAccountTokenValue(name) !== probed) return;
   const index = readProfileIndex();
   const meta = index.profiles[name];
   if (meta && !!meta.token_revoked !== (at !== null)) {
@@ -35,6 +37,15 @@ export function setTokenRevoked(name: string, at: number | null): void {
     writeProfileIndex(index);
   }
   invalidateAccountsCache();
+}
+
+/** Refuse to move sessions onto a profile whose token is known revoked. A
+ *  switch queued before the refusal was seen would otherwise take the machine
+ *  off a working account and back onto the dead token. */
+export function assertSwitchTarget(name: string): void {
+  assertValidProfileName(name);
+  if (!readProfileIndex().profiles[name]?.token_revoked) return;
+  throw new CcAccountError(`"${name}"'s token was revoked. Store a new one (cast accounts token ${name}), or remove it to use the saved login.`);
 }
 
 /** The flags a re-save of the same profile keeps: a new login says nothing
