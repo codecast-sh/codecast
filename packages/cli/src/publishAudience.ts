@@ -180,8 +180,8 @@ export async function runSetAudience(
   const shut: string[] = [];
   const uncertain = new Set<string>();
   const say = (row: AudienceRow, uncertainWrite = false) => {
-    // One closed earlier counts too, so running a list again after a cut-off looks over what the first run closed.
-    if (["closed", "already_closed"].includes(row.result) || (row.result === "failed" && uncertainWrite)) shut.push(row.slug);
+    // Only this run's confirmed or uncertain writes need recovery advice. Existing gates stay as they were.
+    if (row.result === "closed" || (row.result === "failed" && uncertainWrite)) shut.push(row.slug);
     if (row.result === "failed" && uncertainWrite) uncertain.add(row.slug);
     counts.set(row.result, (counts.get(row.result) ?? 0) + 1);
     console.log(options.json ? JSON.stringify(row) : line(row));

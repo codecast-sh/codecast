@@ -79,6 +79,33 @@ test("a real list without unreadable decisions closes normally", async () => {
   });
 }, 60_000);
 
+for (const mixed of [false, true]) {
+  test(`a real list leaves a pre-existing gate alone${mixed ? " while closing an open page" : ", including on a retry"}`, async () => {
+    const w = await world();
+    const { slug } = await w.card("team");
+    const conversation_id = await w.session("personal");
+    // A legacy reference whose readers were never added to the page's existing gate.
+    await w.t.run((ctx) => ctx.db.insert("session_decisions", { conversation_id, session_id: "shared-closed-page", user_id: w.owner, asked_user_ids: [w.owner], question: "Which?", options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]], blocking: true, status: "pending", created_at: 1 }));
+    const open = mixed ? await page(w, "/w/still-open.html") : null;
+    let writes = 0;
+    await cli(w, async (publish) => {
+      const before = await w.page(slug);
+      for (const input of [slug, JSON.stringify({ slug, result: "closed" })]) {
+        const result = await publish(["set", "-", "--team", "--json"], open ? `${input}\n${open}\n` : input);
+        const rows = result.out.trim().split("\n").map((line) => JSON.parse(line));
+        expect(rows.find((row) => row.slug === slug).result).toBe("already_closed");
+        expect(result.code).toBe(0);
+        expect(result.err).not.toContain("--public");
+        expect(result.err).not.toContain("its readers may no longer get in");
+        expect(await w.page(slug)).toEqual(before);
+        if (open) expect((await w.serve(open)).status).toBe(403);
+      }
+      expect(writes).toBe(mixed ? 1 : 0);
+      expect((await w.serve(slug)).status).toBe(403);
+    }, async () => { writes++; });
+  }, 60_000);
+}
+
 test("a real list preserves a personal page used by a direct share from another account", async () => {
   const w = await world();
   const session = await w.session("personal");

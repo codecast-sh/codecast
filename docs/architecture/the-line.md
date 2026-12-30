@@ -182,7 +182,9 @@ the open decisions by `by_task`.
   Named single-page closes are unchanged. The closing mutation checks the
   limit again, so a late filing can hold a later page after earlier ones
   closed; each row reports its actual outcome. Failed reads are never
-  treated as uncertain writes or given public-reopening advice. Older CLIs omit the list
+  treated as uncertain writes or given public-reopening advice. Pages already
+  closed before the run keep that status, including on retries, and are not
+  candidates for recovery advice. Older CLIs omit the list
   flag and keep their old behavior until the CLI release installs it.
   A file published again updates its closed page only from the session that
   filed it; another session's card gets a page of its own (`pageToUpdate`),
