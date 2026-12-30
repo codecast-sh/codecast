@@ -1,6 +1,7 @@
 /** Throwaway repositories for the worktree clean-up tests, removed after each test. */
-import { afterEach, beforeEach } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { afterEach } from "bun:test";
+import { execFileSync } from "../proc";
+import { isolateCodecastDirEachTest } from "./codecastDir";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,19 +9,10 @@ import * as path from "node:path";
 const made: string[] = [];
 export const removeAfterTest = (dir: string): void => { made.push(dir); };
 
-/** Give each test its own codecast folder, and remove what it made. Call once per test file. */
+/** Give each test its own codecast folder (the git capability cache is a host file), and remove what it made. Call once per test file. */
 export function useWorktreeRepos(): void {
-  let savedCodecastDir: string | undefined;
-  beforeEach(() => {
-    savedCodecastDir = process.env.CODECAST_DIR;
-    // The git capability cache is a host file; keep the suite out of the user's.
-    process.env.CODECAST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "wtgc-home-"));
-  });
-  afterEach(() => {
-    for (const dir of [process.env.CODECAST_DIR!, ...made.splice(0)]) fs.rmSync(dir, { recursive: true, force: true });
-    if (savedCodecastDir === undefined) delete process.env.CODECAST_DIR;
-    else process.env.CODECAST_DIR = savedCodecastDir;
-  });
+  isolateCodecastDirEachTest("wtgc-home-");
+  afterEach(() => { for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 }
 
 export function sh(cwd: string, cmd: string, args: string[]): string {
