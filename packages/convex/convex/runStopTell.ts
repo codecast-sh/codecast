@@ -11,6 +11,7 @@ import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { runShipsChange } from "@codecast/shared/contracts/shipRun";
 import { runWorkflowOf } from "./lib/runGraph";
 import { siteUrl } from "./lib/siteUrl";
+import { machineDeathOf } from "@codecast/shared/contracts/lineWords";
 import { changeSessionOf } from "./lib/taskOwner";
 import { canSendProductMessage } from "./pendingMessages";
 import { canReadRun } from "./lib/access";
@@ -61,9 +62,30 @@ export const tell = internalMutation({
 /** How long a failed run's own runner has to tell its session before the server does. */
 export const FAILED_TELL_MS = 60_000;
 
-/** Every failed run reaches a session: scheduled wherever a run is reported failed (flowStops.followUpFailure). */
-export const scheduleFailedTell = (ctx: { scheduler: any }, run: Id<"workflow_runs">, at: number) =>
-  ctx.scheduler.runAfter(FAILED_TELL_MS, internal.runStopTell.tellFailed, { run, at });
+/**
+ * Every failed run reaches a session: asked wherever a run is reported failed (flowStops.followUpFailure). Two ways, and
+ * the first to come tells it: a machine's next check-in (tellOwed), and a job, which on 2026-12-30 ran 38 minutes late.
+ */
+export async function scheduleFailedTell(ctx: { db: any; scheduler: any }, run: Id<"workflow_runs">, at: number): Promise<void> {
+  const row: Doc<"workflow_runs"> | null = await ctx.db.get(run);
+  if (row) await ctx.db.insert("run_failed_tells", { user_id: row.user_id, run, at });
+  await ctx.scheduler.runAfter(FAILED_TELL_MS, internal.runStopTell.tellFailed, { run, at });
+}
+
+/**
+ * Tell what is owed about this person's failed runs, on a check-in their machines make every two minutes
+ * (workflow_runs.liveRunsForDevice). A run its machine killed is the job's alone: whether it resumes by itself is
+ * settled by a job too (machineDeaths.ts), so before that nobody knows. No error here may cost the machine its answer.
+ */
+export async function tellOwed(ctx: any, user: Id<"users">, now: number): Promise<void> {
+  const owed: Doc<"run_failed_tells">[] = await ctx.db.query("run_failed_tells").withIndex("by_user_at", (q: any) => q.eq("user_id", user).lte("at", now - FAILED_TELL_MS)).take(5);
+  for (const o of owed) {
+    await ctx.db.delete(o._id);
+    const run: Doc<"workflow_runs"> | null = await ctx.db.get(o.run);
+    if (!run || machineDeathOf(run.fail_reason)) continue;
+    await tellFailedRun(ctx, { run: o.run, at: o.at }).catch((e) => console.error(`run ${o.run}: its failure could not be told on a check-in, the job will: ${e}`));
+  }
+}
 
 /**
  * The sessions a failure may go to, in order: the one whose change it is, the one that started the run, the one at work
@@ -110,26 +132,32 @@ async function failedWords(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks
  * runner that never got going tells nobody: ct-121758 failed at its start on 2026-12-29 and its session slept on.
  * Silent when the run goes on (resumed, or due to resume itself) or a newer run carries the same task.
  */
+async function tellFailedRun(ctx: any, args: { run: Id<"workflow_runs">; at: number }): Promise<boolean> {
+  const run: Doc<"workflow_runs"> | null = await ctx.db.get(args.run);
+  if (!run || run.status !== "failed" || run.run_kind === "workflow" || run.resume_queued) return false;
+  if (run.machine_tries && !run.machine_tries.gave_up && run.machine_tries.at >= args.at) return false;
+  const task = run.task_id ? await ctx.db.get(run.task_id) : null;
+  if (task) {
+    const others = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).order("desc").take(5);
+    if (others.some((r: any) => r._id !== run._id && r.created_at > run.created_at)) return false;
+  }
+  const sessions = await sessionsBehind(ctx, run, task);
+  const ended = `run:${run._id}:end:`;
+  for (const s of sessions) {
+    const said = await ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", s._id).gte("client_id", ended).lt("client_id", `${ended}~`)).collect();
+    if (said.some((m: any) => m.created_at >= args.at)) return false;
+  }
+  const name = await runNameOf(ctx, run, task);
+  const text = await failedWords(ctx, run, task, name, args.at);
+  for (const s of sessions) if (await tellSpawner(ctx, run, s, { name, text, clientId: `${ended}failed:${args.at}` })) return true;
+  return false;
+}
+
 export const tellFailed = internalMutation({
   args: { run: v.id("workflow_runs"), at: v.number() },
   handler: async (ctx, args): Promise<boolean> => {
-    const run: Doc<"workflow_runs"> | null = await ctx.db.get(args.run);
-    if (!run || run.status !== "failed" || run.run_kind === "workflow" || run.resume_queued) return false;
-    if (run.machine_tries && !run.machine_tries.gave_up && run.machine_tries.at >= args.at) return false;
-    const task = run.task_id ? await ctx.db.get(run.task_id) : null;
-    if (task) {
-      const others = await ctx.db.query("workflow_runs").withIndex("by_task", (q) => q.eq("task_id", task._id)).order("desc").take(5);
-      if (others.some((r) => r._id !== run._id && r.created_at > run.created_at)) return false;
-    }
-    const sessions = await sessionsBehind(ctx, run, task);
-    const ended = `run:${run._id}:end:`;
-    for (const s of sessions) {
-      const said = await ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q) => q.eq("conversation_id", s._id).gte("client_id", ended).lt("client_id", `${ended}~`)).collect();
-      if (said.some((m) => m.created_at >= args.at)) return false;
-    }
-    const name = await runNameOf(ctx, run, task);
-    const text = await failedWords(ctx, run, task, name, args.at);
-    for (const s of sessions) if (await tellSpawner(ctx, run, s, { name, text, clientId: `${ended}failed:${args.at}` })) return true;
-    return false;
+    const owed = await ctx.db.query("run_failed_tells").withIndex("by_run", (q) => q.eq("run", args.run)).collect();
+    for (const o of owed) if (o.at <= args.at) await ctx.db.delete(o._id);
+    return await tellFailedRun(ctx, args);
   },
 });
