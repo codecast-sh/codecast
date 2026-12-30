@@ -19,7 +19,7 @@ import { staticClosure } from "./staticClosure.testkit";
 // a new owner, drops the overview made from them in the same mutation, and a turn's end asks for a new one.
 const BUDGETS: Record<string, number> = {
   "users.ts": 163, // 2026-12-29: main sat at 161. The two more are who may read a profile's activity (lib/activityAccess) and the list of rows that act as an account (lib/accountAccess, a leaf that imports nothing), shared by sign-in and account deletion
-  "conversations.ts": 204, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more. 2026-12-30: blame reads the rows of a sha within limits (lib/commitRows)
+  "conversations.ts": 205, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more. 2026-12-30: blame reads the rows of a sha within limits (lib/commitRows), and whether a repository is the person's own (lib/ownRemote) is asked before a moved session clones it
   "agentTasks.ts": 180,
   "messages.ts": 151,
   "idleSummary.ts": 150,
@@ -28,7 +28,7 @@ const BUDGETS: Record<string, number> = {
   "cloud.ts": 126, // 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
-  "devices.ts": 147, // 2026-12-29: main sat at 146, and removing a machine kept for its records releases its stopped sessions (lib/recordsHold, which loads nothing devices.ts did not load already) is the one more
+  "devices.ts": 148, // 2026-12-29: main sat at 147, and whether a repository is the person's own (lib/ownRemote), asked before a moved session clones it, is the one more. 2026-12-29: main sat at 146, and removing a machine kept for its records releases its stopped sessions (lib/recordsHold, which loads nothing devices.ts did not load already) is the one more
   "machineResources.ts": 80,
   "pendingMessages.ts": 110,
 };
