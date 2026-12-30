@@ -1,7 +1,6 @@
 // Pure shared pieces for CC account switching — safe to import from schema.ts,
 // the mutations (accountSwitch.ts), and tests. No server/_generated imports.
 
-import { recoveryDecisionValidator } from "./lib/recoveryDecisionValidator";
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./lib/blockedWorkers";
@@ -529,6 +528,30 @@ export function heldModelPin(
   const profile = device?.cc_accounts?.profiles.find((p) => p.name === conv.cc_account);
   return profile && profileHasToken(profile, now) && hasModelRoom(profile.usage, held.family, now) ? conv.cc_account : undefined;
 }
+
+// The recovery decision most recently taken or proposed, so the park card
+// and the notification can EXPLAIN what happened instead of the account
+// silently changing. Written by autoSwitchCheck on every switch, proposal
+// (ask-first mode) and exhaustion, and on every Claude continue.
+// `target_percent` is the chosen account's standing (usageStanding.percent);
+// absent means stale/unknown, the same "no confident number" the meters show.
+const recoveryDecisionValidator = v.object({
+  kind: v.union(
+    v.literal("switch"),
+    v.literal("propose"),
+    v.literal("continue"),
+    v.literal("exhausted"),
+  ),
+  at: v.number(),
+  target_email: v.optional(v.string()),
+  target_name: v.optional(v.string()),
+  target_percent: v.optional(v.number()),
+  from_email: v.optional(v.string()),
+  parked_count: v.optional(v.number()),
+  // The window whose limit pegged on the account being left, e.g.
+  // "Fable (7d)" — what the human sees on the meter that closed.
+  pegged_window: v.optional(v.string()),
+});
 
 // Auto-switch bookkeeping, stored on the primary device row. `attempts` is the
 // per-incident memory that stops the loop from re-trying an account that
@@ -1333,90 +1356,7 @@ export async function releaseUnreachableWorkerPark(ctx: { db: any }, conversatio
   await ctx.db.patch(conversation._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conversation) });
 }
 
-export { actedBlockedConversations, skippedBlockedWorkers } from "./lib/blockedWorkers";
-
-// The one-line cause a blocked FLEET is reported on — the banner headline and
-// the blocked-notification title both read it here, so a push and the banner
-// can never name different causes for the same incident.
-//
-// Two rules earn their own definition. It is computed over the WHOLE blocked
-// set, the same set whose size the headline states: deriving it from the
-// ACTED set (subagent workers are held out by default) named a cause nothing
-// was in — 44 workers parked on a usage limit left every acted count at zero,
-// and the label fell through to the first entry, "safety review". And the
-// order breaks ties toward the ordinary cause, so "safety review" leads only
-// when it is strictly the largest slice.
-export function blockedHeadlineCause<T extends { pending_api_error_kind?: string | null }>(blocked: T[]): string {
-  const of = (kind: string) => blocked.filter((c) => c.pending_api_error_kind === kind).length;
-  const auth = of("auth");
-  const conn = of("connection");
-  const fatal = of("fatal");
-  const throttle = of("throttle");
-  const safety = of("safety");
-  const context = of("context");
-  // A park with no kind recorded is a usage limit — the original park shape.
-  const limit = blocked.length - auth - conn - fatal - throttle - safety - context;
-  return ([
-    [limit, "usage limits"],
-    [auth, "login"],
-    [throttle, "rate-limit bursts"],
-    [conn, "dropped connections"],
-    [fatal, "api errors"],
-    [context, "full context windows"],
-    [safety, "safety review"],
-  ] as const).reduce((best, cur) => (cur[0] > best[0] ? cur : best))[1];
-}
-
-/** A child that answers to the session or run it works for (its subagent
- *  flag or parent link), until a person takes it over (parent_released_at):
- *  from then on it is theirs, heard like any session they own. Who HEARS a
- *  child reads this; whether it has a process of its own is
- *  runsInParentProcess, a separate question. */
-export function answersToParent(conv: {
-  is_subagent?: boolean | null;
-  parent_conversation_id?: unknown;
-  parent_released_at?: number | null;
-}): boolean {
-  return (conv.is_subagent === true || !!conv.parent_conversation_id) && conv.parent_released_at == null;
-}
-
-/** The blocked-incident push: what parked, counted over the sessions the
- *  person answers for, and the newest park it covers, or null when none is
- *  parked. A child that answers to a parent or a run (answersToParent: a Task
- *  subagent, a `cast spawn --subagent` worker, a flow station) belongs to the
- *  session that started it, which reads its state and revives or drops it;
- *  pushing its park asked the person to act on work they never started (a
- *  Codex reviewer's safety stop read "1 needs safety review (1 subagent)" on
- *  the lock screen). The inbox still lists parked workers under their parent. */
-export function blockedIncidentNotice<
-  T extends { pending_api_error_kind?: string | null; updated_at?: number; is_subagent?: boolean | null; parent_conversation_id?: unknown; parent_released_at?: number | null },
->(blocked: T[]): { title: string; message: string; anchor: T; newestPark: number } | null {
-  const owned = blocked.filter((c) => !answersToParent(c));
-  if (owned.length === 0) return null;
-  const of = (kind: string) => owned.filter((c) => c.pending_api_error_kind === kind).length;
-  const auth = of("auth");
-  const safety = of("safety");
-  const counts: Array<[number, string]> = [
-    [auth, "signed out"],
-    [of("connection"), "dropped mid-response"],
-    [of("fatal"), "failed on an api error"],
-    [of("throttle"), "rate limited by a burst"],
-    [of("context"), "filled their context"],
-    [safety, "stopped for safety review"],
-  ];
-  const limit = owned.length - counts.reduce((n, [c]) => n + c, 0);
-  const parts = [[limit, "hit a usage limit"] as [number, string], ...counts]
-    .filter(([n]) => n > 0)
-    .map(([n, label]) => `${n} ${label}`);
-  const hint = safety > 0 ? "safety stops wait for you" : auth > 0 ? "sign in to revive them" : "revive them from the inbox";
-  const anchor = [...owned].sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0];
-  return {
-    title: `${owned.length} session${owned.length === 1 ? "" : "s"} blocked on ${blockedHeadlineCause(owned)}`,
-    message: `${parts.join(" · ")}. ${hint[0].toUpperCase()}${hint.slice(1)}.`,
-    anchor,
-    newestPark: anchor.updated_at ?? 0,
-  };
-}
+export { actedBlockedConversations, skippedBlockedWorkers, answersToParent, blockedHeadlineCause, blockedIncidentNotice } from "./lib/blockedWorkers";
 
 // The parent-link fields every inbox session row MUST carry so the client can
 // tell a subagent from a top-level session and nest it under its parent;
