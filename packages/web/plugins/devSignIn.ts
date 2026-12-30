@@ -21,7 +21,8 @@ import { DEV_SESSION_HEADER, DEV_SESSION_PATH, devSessionFile, type DevSessionRe
  * access log like every staff run). lib/devSignIn installs it. A machine with neither the key nor a vault that holds it signs in by hand.
  *
  * The session is marked as this server's (machine and port), lasts at most 12
- * hours, and is ended when the server stops (convex verification.ts). A page
+ * hours, and is ended when the server stops (convex verification.ts), or by the
+ * next dev server when that fails. A page
  * that comes back with a session this server no longer holds, from before a
  * restart say, gets a new one.
  *
@@ -154,43 +155,106 @@ function mintWithRunSh(root: string, userId: string, mark: ServerMark): Promise<
 }
 
 /** The run.sh calls that end `sessions`: one per checkout and mark, since a server can move to another port. */
-export function endCalls(sessions: readonly HeldSession[], now = Date.now()): { root: string; args: string[] }[] {
-  const groups = new Map<string, HeldSession[]>();
+export function endCalls<S extends Pick<HeldSession, "id" | "endsAt" | "root" | "mark">>(sessions: readonly S[], now = Date.now()): { root: string; args: string[]; ids: string[] }[] {
+  const groups = new Map<string, S[]>();
   for (const s of sessions) {
     if (s.endsAt <= now) continue;
     const key = JSON.stringify([s.root, s.mark]);
     groups.set(key, [...(groups.get(key) ?? []), s]);
   }
-  return [...groups.values()].map((group) => ({
-    root: group[0].root,
-    args: [runSh(group[0].root), "verification:endToolSessions", JSON.stringify({ session_ids: group.map((s) => s.id), made_by: group[0].mark })],
-  }));
+  return [...groups.values()].map((group) => {
+    const ids = group.map((s) => s.id);
+    return { root: group[0].root, ids, args: [runSh(group[0].root), "verification:endToolSessions", JSON.stringify({ session_ids: ids, made_by: group[0].mark })] };
+  });
 }
 
+/** What stands on disk for a session until it is ended: enough to end it, and nothing that signs in. */
+type OwedEnd = Pick<HeldSession, "id" | "endsAt" | "root" | "mark"> & { pid: number };
+const owedDir = (dir: string) => path.join(dir, "dev-session", "owed");
+const owedFile = (dir: string, id: string) => path.join(owedDir(dir), `${encodeURIComponent(id)}.json`);
+
+/** Ends sessions apart from this process, which is going: again after 30 seconds, 5 minutes and half an hour, unless
+ *  run.sh refuses the call (exit 2). The files go once it worked; what is left the next dev server ends. */
+const END_SCRIPT = `files=("\${@:4}"); for wait in 0 30 300 1800; do sleep "$wait"; bash "\${@:1:3}" >/dev/null 2>&1; code=$?
+[ "$code" = 0 ] && { rm -f -- "\${files[@]}"; exit 0; }; [ "$code" = 2 ] && exit 2; done; exit 1`;
+
 /**
- * The sessions this process handed out, ended when it exits. Kept on the
- * process, because Vite evaluates this file again when it restarts a server in
- * place. The calls run detached, in a process group of their own: they take
- * seconds, and `cast dev stop` ends this server's whole group. A server that is
- * killed outright ends nothing, and its sessions run out by themselves.
+ * The sessions this process handed out, ended when it goes. The calls run
+ * detached, in a process group of their own: they take seconds, and `cast dev
+ * stop` ends this server's whole group. Each session also stands in a file from
+ * before a page gets it, so one whose end failed, or whose server was killed
+ * outright, is ended by the next dev server (endOwed).
  */
-export function heldSessions(): HeldSession[] {
-  const store = process as unknown as { __castDevSessions?: HeldSession[] };
+export class HeldSessions {
+  readonly sessions: HeldSession[] = [];
+  /** Set for good once the server is going: from then on nobody gets a session. */
+  stopping = false;
+  private left = 0;
+  constructor(private readonly dir = codecastDir()) {}
+
+  /** Takes a new session on. One minted while the server went is ended at once. */
+  hold(session: HeldSession): void {
+    this.sessions.push(session);
+    try {
+      const { id, endsAt, root, mark } = session;
+      fs.mkdirSync(owedDir(this.dir), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(owedFile(this.dir, id), JSON.stringify({ id, endsAt, root, mark, pid: process.pid } satisfies OwedEnd), { mode: 0o600 });
+    } finally {
+      if (this.stopping) this.stop();
+    }
+  }
+
+  stop(): void {
+    this.stopping = true;
+    const rest = this.sessions.slice(this.left);
+    this.left = this.sessions.length;
+    for (const { root, args, ids } of endCalls(rest)) {
+      spawn("bash", ["-c", END_SCRIPT, "end-dev-sessions", ...args, ...ids.map((id) => owedFile(this.dir, id))], { cwd: root, detached: true, stdio: "ignore" }).unref();
+    }
+  }
+}
+
+/** This process's own. Kept on the process, because Vite evaluates this file again when it restarts a server in place. */
+export function heldSessions(): HeldSessions {
+  const store = process as unknown as { __castDevSessions?: HeldSessions };
   if (store.__castDevSessions) return store.__castDevSessions;
-  const held: HeldSession[] = (store.__castDevSessions = []);
-  let ended = false;
-  const end = () => {
-    if (ended) return;
-    ended = true;
-    for (const { root, args } of endCalls(held)) spawn("bash", args, { cwd: root, detached: true, stdio: "ignore" }).unref();
-  };
-  process.once("exit", end);
+  const held = (store.__castDevSessions = new HeldSessions());
+  process.once("exit", () => held.stop());
   // Vite closes on SIGTERM, which can outlast the wait before `cast dev stop` kills it.
-  process.once("SIGTERM", end);
+  process.once("SIGTERM", () => held.stop());
   // These two would end the process with no exit event.
   process.once("SIGINT", () => process.exit(130));
   process.once("SIGHUP", () => process.exit(129));
   return held;
+}
+
+const alive = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+};
+
+/** Ends what earlier dev servers of this machine's user left open, and says which could not be ended. What run.sh printed is never repeated. */
+export async function endOwed(say: (line: string) => void, dir = codecastDir()): Promise<void> {
+  let names: string[] = [];
+  try { names = fs.readdirSync(owedDir(dir)).sort(); } catch { return; }
+  const owed: OwedEnd[] = [];
+  for (const name of names) {
+    const file = path.join(owedDir(dir), name);
+    try {
+      const o = JSON.parse(fs.readFileSync(file, "utf-8")) as OwedEnd;
+      if (o.endsAt <= Date.now()) fs.rmSync(file, { force: true });
+      else if (!alive(o.pid)) owed.push(o);
+    } catch { /* being written, or just ended */ }
+  }
+  await Promise.all(endCalls(owed).map(({ root, args, ids }) => new Promise<void>((resolve) => {
+    execFile("bash", args, { cwd: root, timeout: 90_000 }, (err) => {
+      if (!err) for (const id of ids) fs.rmSync(owedFile(dir, id), { force: true });
+      else {
+        const until = new Date(Math.max(...owed.filter((o) => ids.includes(o.id)).map((o) => o.endsAt))).toISOString();
+        say(`${ids.length === 1 ? "a sign-in" : `${ids.length} sign-ins`} of an earlier dev server could not be ended (${err.code === 2 ? "packages/convex/run.sh refuses the call here" : "the call failed"}) and would last until ${until}. The next dev server tries again`);
+      }
+      resolve();
+    });
+  })));
 }
 
 /** Time a session must have left to be worth keeping. */
@@ -203,8 +267,10 @@ export type DevSignInDeps = {
   mint: (root: string, userId: string, mark: ServerMark) => Promise<Minted>;
   /** The port this server listens on. */
   port: () => number;
-  held: HeldSession[];
+  held: HeldSessions;
 };
+
+const STOPPING = "this dev server is stopping";
 
 /** The endpoint, apart from Vite so a test can drive it. */
 export function devSessionHandler(webUrl: () => string, servedHosts: () => readonly string[], deps: DevSignInDeps) {
@@ -220,6 +286,7 @@ export function devSessionHandler(webUrl: () => string, servedHosts: () => reado
     };
     const why = refusal({ method: req.method, headers: req.headers, peer: req.socket.remoteAddress }, servedHosts(), deps.secret());
     if (why) return send(403, { error: why });
+    if (deps.held.stopping) return send(503, { error: STOPPING });
     const me = deps.identity();
     if (!me) return send(503, { error: "cast is not signed in on this machine (cast auth)" });
     const url = webUrl();
@@ -227,7 +294,7 @@ export function devSessionHandler(webUrl: () => string, servedHosts: () => reado
     // A page asking whether the session it kept is still good. One made for an account `cast` has left since is not.
     const kept = req.headers["x-dev-session"];
     const isMine = (s: { for: Identity }) => s.for.userId === me.userId && s.for.convexUrl === me.convexUrl;
-    if (kept !== undefined && deps.held.some((s) => s.id === kept && isMine(s) && s.endsAt - Date.now() > MIN_LEFT_MS)) return send(200, { keep: true });
+    if (kept !== undefined && deps.held.sessions.some((s) => s.id === kept && isMine(s) && s.endsAt - Date.now() > MIN_LEFT_MS)) return send(200, { keep: true });
     const root = deps.checkout(url);
     if (!root) return send(503, { error: `no admin key for ${url} on this machine (packages/convex/.env.local)` });
     try {
@@ -236,13 +303,15 @@ export function devSessionHandler(webUrl: () => string, servedHosts: () => reado
       if (!inflight || !isMine(inflight)) {
         const minting = deps.mint(root, me.userId, mark)
           .then((minted) => {
-            if (minted.session_id && minted.ends_at) deps.held.push({ id: minted.session_id, endsAt: minted.ends_at, root, mark, for: me });
+            if (minted.session_id && minted.ends_at) deps.held.hold({ id: minted.session_id, endsAt: minted.ends_at, root, mark, for: me });
             return minted;
           })
           .finally(() => { if (inflight?.minting === minting) inflight = null; });
         inflight = { for: me, minting };
       }
       const minted = await inflight.minting;
+      // Told to stop while it was minted: that session is ended already.
+      if (deps.held.stopping) return send(503, { error: STOPPING });
       send(200, { token: minted.token, refreshToken: minted.refreshToken, user: minted.user._id, session: minted.session_id });
     } catch (e) {
       if ((e as Error).cause === REFUSED) refused = e as Error;
@@ -282,6 +351,7 @@ export function devSignInPlugin(): Plugin {
           return server.config.logger.warn(`[dev sign-in] pages will stay signed out, the secret could not be saved: ${(e as Error).message}`);
         }
         secret = mine;
+        void endOwed((line) => server.config.logger.warn(`[dev sign-in] ${line}`));
         http.once("close", () => {
           // Another server may have taken the port, and the file with it.
           try { if ((JSON.parse(fs.readFileSync(file, "utf-8")) as DevSessionRecord).secret === mine) fs.rmSync(file); } catch { /* already gone */ }
