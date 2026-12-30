@@ -211,11 +211,13 @@ A run may write to its session after the brief: one out of usage goes on as the
 other agent, one that ends without a verdict or handoff is asked for it once,
 and one whose process died is woken. `one_brief=true` on a station turns all
 three off, for a reviewer whose verdict counts only when nothing reached it
-after its brief: the session waits for its limit, and the station ends without
-an answer when the session does. A gate cannot name such a station as its
-asker or answerer, since it writes to both. The setting binds the run alone:
-account recovery and the revive after a crash may still send that session a
-"continue".
+after its brief. The server marks the session it starts, so account recovery
+and the revive after a crash send it no "continue" either. A session that stops
+on a limit or a dropped connection therefore never resumes by itself: after
+five minutes the station takes the outcome it had already left, else fails with
+the reason, and the flow can start another. A gate cannot name such a station
+as its asker or answerer, since it writes to both. What still gets through is a
+person's Continue on that one session, and a message somebody sends it.
 
 ## L9. The sweep starts the line
 

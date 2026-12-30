@@ -53,7 +53,7 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     fs.rmSync(tmpDir, { recursive: true });
   });
 
-  const run = (grace = 60_000, attrs = "") => runWorkflow(parseWorkflowSource(`digraph change {
+  const run = (grace = 60_000, attrs = "", more: Partial<RunOptions> = {}) => runWorkflow(parseWorkflowSource(`digraph change {
     start [shape=Mdiamond]
     review [label="Review", backend=session, agent=claude, reviewer=true, prompt="review it"${attrs}]
     shipped [shape=Msquare]
@@ -61,7 +61,7 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     start -> review
     review -> shipped [condition="review.json.verdict = ship"]
     review -> unreviewed
-  }`), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, verdictAskGraceMs: grace } as RunOptions);
+  }`), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, verdictAskGraceMs: grace, ...more } as RunOptions);
   const asks = () => calls.filter((c) => c.route === "/cli/messages/send");
 
   test("it is asked once to finish, and the verdict it then pins routes the run", async () => {
@@ -81,6 +81,13 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     expect(asks()).toHaveLength(0);
     // The server holds account recovery off the session it starts, by this field.
     expect(calls.find((c) => c.route === "/cli/spawn")!.body.one_brief).toBe(true);
+  }, 30000);
+
+  test("at a station with one brief, a verdict left before the limit still routes the run", async () => {
+    row = { ...row, blocked_on: "limit" };
+    pinned = { state: "ship", status: "done", result: '{"verdict": "ship"}', at: Date.now() + 1000 };
+    expect(await run(60_000, ", one_brief=true", { handLimitMs: 1 })).toBe("completed");
+    expect(asks()).toHaveLength(0);
   }, 30000);
 
   test("one that takes the ask and settles again with no verdict goes the flow's own way, without waiting out the grace", async () => {
