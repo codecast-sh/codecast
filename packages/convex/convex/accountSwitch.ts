@@ -271,7 +271,9 @@ export const requestAccountSwitch = mutation({
         }
         resume = { id, owner: park.owner_device_id ?? primary.device_id, parked_at: blockedAt(park), client_id: args.continue_client_ids?.[id] };
       }
-      const current = primary.cc_auto_switch_state ?? {};
+      const before = primary.cc_auto_switch_state ?? {};
+      // A move whose receipt is in no longer holds the menu, so it can be undone at once.
+      const current = settledCodexMove(before, before.codex_pending && await ctx.db.get(before.codex_pending.command), primary, now);
       if (current.codex_pending && now - current.codex_pending.at < DAEMON_COMMAND_TTL_MS) {
         throw new Error("A Codex switch is already in progress");
       }
@@ -1545,6 +1547,24 @@ export const switchAheadCheck = internalMutation({
   },
 });
 
+type SwitchState = NonNullable<Doc<"devices">["cc_auto_switch_state"]>;
+
+/** The state with its Codex move taken off once the move is over: confirmed, refused or out of time. The same object
+ *  while the move is under way, or when it brings one session back, which its own check settles. Only a confirmed move
+ *  spends the target for this incident; a refusal leaves it eligible, with the ordinary cooldown between commands. */
+function settledCodexMove(state: SwitchState, command: Doc<"daemon_commands"> | null | undefined, machine: Doc<"devices">, now: number): SwitchState {
+  const pending = state.codex_pending;
+  if (!pending || pending.resume) return state;
+  const changed = machine.codex_accounts?.active_email === pending.to;
+  if (!changed && !command?.executed_at && !command?.error && now - pending.at <= DAEMON_COMMAND_TTL_MS) return state;
+  return {
+    ...state, codex_pending: undefined,
+    codex_decision: changed ? pending.decision : state.codex_decision,
+    attempts: changed || (command?.executed_at && !command.error)
+      ? appendAttempts(state.attempts ?? [], pending.keys, pending.at) : state.attempts,
+  };
+}
+
 /**
  * The auto-switch decision. Runs debounced after a limit banner lands (and
  * self-schedules a re-check at the earliest known limit reset when every
@@ -1572,16 +1592,17 @@ export const autoSwitchCheck = internalMutation({
     const { devices, online, primary: freshest } = await listOnlineDevices(ctx, args.user_id, now);
     // device_id selects a cloud fleet. A Codex receipt belongs to the laptop
     // that queued it, even when another laptop has since sent a heartbeat.
-    const laptop = args.codex_command
-      ? primaryOnlineDevice(online.filter(d => d.cc_auto_switch_state?.codex_pending?.command === args.codex_command))
-      : freshest;
-    if (args.codex_command && !laptop) {
+    // When another check has read the receipt already, this is still the check
+    // that was booked to bring back the parked sessions, so it goes on.
+    const receipt = args.codex_command ? await ctx.db.get(args.codex_command) : null;
+    const laptop = receipt ? online.find(d => d.device_id === receipt.target_device_id) : freshest;
+    if (receipt && !laptop) {
       const pending = devices.find(d => d.cc_auto_switch_state?.codex_pending?.command === args.codex_command)?.cc_auto_switch_state?.codex_pending;
       if (pending && now - pending.at < DAEMON_COMMAND_TTL_MS) {
         await ctx.scheduler.runAfter(5000, internal.accountSwitch.autoSwitchCheck, args);
         return { acted: "wait" };
       }
-      return { acted: "stay" };
+      if (pending) return { acted: "stay" };
     }
     const ownFleetHosts = new Set(online.filter(runsOwnFleet).map((d) => d.device_id));
     const hostPass = !!args.device_id;
@@ -1606,7 +1627,7 @@ export const autoSwitchCheck = internalMutation({
       [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept], now);
     // Every re-check this pass books is for the same machine.
     const again = { user_id: args.user_id, ...(args.sweep_at !== undefined ? { sweep_at: args.sweep_at } : {}), ...(args.device_id ? { device_id: args.device_id } : {}) };
-    const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, laptop);
+    const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, laptop ?? freshest);
     if (!primary) return { acted: "off" };
     // Ask-first: never change the account without the human approving. A
     // switch the loop would take becomes a PROPOSAL instead (recorded on the
@@ -1646,6 +1667,12 @@ export const autoSwitchCheck = internalMutation({
       }
       return { acted: "stay" };
     }
+    // A person can switch with recovery off, so the receipt is read either way.
+    const settled = settledCodexMove(state, pendingMove && await ctx.db.get(pendingMove.command), primary, now);
+    if (settled !== state) {
+      state = settled;
+      await ctx.db.patch(primary._id, { cc_auto_switch_state: state });
+    }
     if (mode === "off") return { acted: "off" };
     // Before any selection: a person's switch is still the account, including
     // while the fleet file has not moved yet. Acting here would resume the
@@ -1661,22 +1688,6 @@ export const autoSwitchCheck = internalMutation({
       lastActionAt: state.last_action_at,
       decision: state.last_decision,
     };
-    // Only a confirmed move spends the target for this incident. A refusal
-    // leaves it eligible, with the ordinary action cooldown between commands.
-    if (state.codex_pending) {
-      const pending = state.codex_pending;
-      const command = await ctx.db.get(pending.command);
-      const changed = primary.codex_accounts?.active_email === pending.to;
-      if (changed || command?.executed_at || command?.error || now - pending.at > DAEMON_COMMAND_TTL_MS) {
-        state = {
-          ...state, codex_pending: undefined,
-          codex_decision: changed ? pending.decision : state.codex_decision,
-          attempts: changed || (command?.executed_at && !command.error)
-            ? appendAttempts(state.attempts ?? [], pending.keys, pending.at) : state.attempts,
-        };
-        await ctx.db.patch(primary._id, { cc_auto_switch_state: state });
-      }
-    }
     const attempts = state.attempts ?? [];
     // Book the next check, unless one is already booked that lands sooner.
     const followUp = { ...again, sweep_at: args.sweep_at ?? now };
