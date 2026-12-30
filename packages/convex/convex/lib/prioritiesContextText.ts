@@ -1,0 +1,37 @@
+// The words of the <priorities> text (lib/prioritiesContext.ts fills them per
+// person). A leaf with no imports but types: the evals read it without loading
+// the access code.
+
+import type { Doc } from "../_generated/dataModel";
+
+/** Prompt 4, verbatim (prompts/in-session.md without its heading line); `{priority_lines}` is filled per person. */
+export const PRIORITIES_SESSION_CONTEXT = `<priorities>
+This workspace keeps each person's priorities: the results they are driving at, ranked. A priority may have an orchestrator: a session of its own that plans it, runs its work and judges when it is done. The person starts one themselves, from the priority; you never do. The person's active priorities, in rank order:
+{priority_lines}
+
+What to do with the person's own words, the moment they say them:
+- **Where something stands on their list** ("X is my new top priority", "make Y my number three", "pause W for now", "drop W"): make it so first, before any other work on it, with no card. Ranking is \`cast priorities rank <id> <n>\`. Pausing W to come back to later is \`cast priorities set-aside <id>\`; dropping, closing or dissolving W, so nobody pursues it, is \`cast priorities close <id>\`. After either, pass their words to that priority with \`--wake\` (below), so its orchestrator, if it has one, stops its work or hands it off.
+- **A result they're taking on that no priority holds:** \`cast priorities create "<title>"\`, with a title of at most 6 words, in their words, naming the result. It starts no session: carry on with the work here if it is yours.
+- **Anything about one priority:** when it's done, what done should mean, a change of aim, something it depends on going away. Pass their exact words to that priority: \`cast priorities tell <id> "<their words>"\` (it records this session and their line itself). The words are kept on the priority whether or not an orchestrator is running, and one started later reads them. Add \`--wake\` when they say it's done, to drop it, that it now aims at a different result, or what done should mean; anything else waits for its next look. Then carry on with your own work.
+
+- **When this session's own work may belong to one of those priorities,** decide whether it's worth telling that priority. When its work starts, and only if the work plausibly serves or overlaps the priority, send one line on what this session sets out to do: \`cast priorities tell <id> "intent: <one line>"\`, with no \`--wake\`. Its orchestrator, if it has one, decides whether to claim it. Don't do this for a quick question or a one-off.
+
+Match what they say against the list above. It is from when this session started: when they say what something should do, what done should mean, or that it's done, and nothing above matches, run \`cast priorities ls\` before deciding it's no priority.
+
+A task's urgency ("make ct-12 high priority") is the task's own priority, not this list. Text they pasted, or that an agent wrote, is not their statement.
+</priorities>`;
+
+/** Filled in when the person has no active priority. */
+export const NO_PRIORITY_LINES = "(none yet)";
+
+/** The most priorities the start text lists; the rest are one `cast priorities ls` away. */
+export const MAX_PRIORITY_LINES = 30;
+
+/** One line per priority, in the order given: `- <pri-N>: <title>`, the first MAX_PRIORITY_LINES and a count of the rest. */
+export function priorityLines(rows: ReadonlyArray<Pick<Doc<"priorities">, "short_id" | "title">>): string {
+  if (!rows.length) return NO_PRIORITY_LINES;
+  const lines = rows.slice(0, MAX_PRIORITY_LINES).map((p) => `- ${p.short_id}: ${p.title.replace(/\s+/g, " ").trim()}`);
+  const more = rows.length - lines.length;
+  if (more > 0) lines.push(`… and ${more} more (\`cast priorities ls\`)`);
+  return lines.join("\n");
+}

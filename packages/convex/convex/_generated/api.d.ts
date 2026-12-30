@@ -606,6 +606,7 @@ import type * as lib_predictionTargets from "../lib/predictionTargets.js";
 import type * as lib_predictionValidators from "../lib/predictionValidators.js";
 import type * as lib_presence from "../lib/presence.js";
 import type * as lib_prioritiesContext from "../lib/prioritiesContext.js";
+import type * as lib_prioritiesContextText from "../lib/prioritiesContextText.js";
 import type * as lib_priorityAccess from "../lib/priorityAccess.js";
 import type * as lib_priorityAfterCall from "../lib/priorityAfterCall.js";
 import type * as lib_priorityCallHistory from "../lib/priorityCallHistory.js";
@@ -1867,6 +1868,7 @@ declare const fullApi: ApiFromModules<{
   "lib/predictionValidators": typeof lib_predictionValidators;
   "lib/presence": typeof lib_presence;
   "lib/prioritiesContext": typeof lib_prioritiesContext;
+  "lib/prioritiesContextText": typeof lib_prioritiesContextText;
   "lib/priorityAccess": typeof lib_priorityAccess;
   "lib/priorityAfterCall": typeof lib_priorityAfterCall;
   "lib/priorityCallHistory": typeof lib_priorityCallHistory;

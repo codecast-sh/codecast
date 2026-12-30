@@ -9,7 +9,7 @@ import { renderGuidanceFile } from '../../../../shared/contracts/snippets';
 import { MESSAGING_POLICIES } from '../../../../shared/contracts/messagingPolicy';
 import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, firstNever, type GuidanceLabel, type GuidanceSnap } from './index';
 import { commandsOf, shellCommands } from './shell';
-import { PRIORITIES_SESSION_CONTEXT } from '../../../../convex/convex/lib/prioritiesContext';
+import { PRIORITIES_SESSION_CONTEXT } from '../../../../convex/convex/lib/prioritiesContextText';
 import { buildOrchestratorStart, fillBrief } from '../../../../shared/contracts/prioritySessionBrief';
 import { EVERY_READ, readFrozenVerbs, servedReadKey } from '../../served';
 import type { AgentOptions } from '../../surface';

@@ -9,7 +9,7 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
-import { MAX_PRIORITY_LINES, PRIORITIES_SESSION_CONTEXT, priorityLines } from "./lib/prioritiesContext";
+import { MAX_PRIORITY_LINES, PRIORITIES_SESSION_CONTEXT, priorityLines } from "./lib/prioritiesContextText";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(60_000);

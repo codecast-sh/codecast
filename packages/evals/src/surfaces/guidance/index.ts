@@ -7,7 +7,7 @@ import type { CheckResult, ConvoMessage } from '@platform/evals';
 import { UsageError } from '@platform/evals/cli';
 
 import { renderGuidanceFile, type GuidanceMode } from '../../../../shared/contracts/snippets';
-import { PRIORITIES_SESSION_CONTEXT, priorityLines } from '../../../../convex/convex/lib/prioritiesContext';
+import { PRIORITIES_SESSION_CONTEXT, priorityLines } from '../../../../convex/convex/lib/prioritiesContextText';
 import { buildOrchestratorStart } from '../../../../shared/contracts/prioritySessionBrief';
 import { orgContextBlock, type OrgWhere } from '../../../../shared/contracts/orgWhere';
 import { actionsOf } from '../../adapters/agentActions';
