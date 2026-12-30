@@ -7,7 +7,7 @@
  * --cloud` would have.
  */
 
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "../proc.js";
 import * as fs from "node:fs";
 import { writeStdout } from "../agentContext.js";
 import { addCloudMirrorExcludes } from "../config/readLocalConfig.js";
