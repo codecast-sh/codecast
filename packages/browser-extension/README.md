@@ -75,7 +75,8 @@ Store or press **Pair**, so cast does both on the Chrome it runs there:
   branded Chrome ignores `--load-extension` since 137, and a Mac honours
   force-install policy only under MDM. The manifest `key` gives the load the
   Store's id. The host's extension always matches its cast, whatever the
-  Store has published.
+  Store has published. A copy loaded this way opens no setup page, since nobody
+  on a host would close it.
 - **Pairing.** The first time, cast mints a one-time code on the host's own
   bridge and hands it to the extension's worker over CDP, the two steps the
   options page's **Pair** button runs. The key lives in the profile, so later
