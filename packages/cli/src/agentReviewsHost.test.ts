@@ -114,3 +114,100 @@ test("a gateway that opens sessions is asked for each subject, and its refusal o
   }
   await expect(openSession({ env: {}, session: "http://127.0.0.1:9/session" }, "c_1")).rejects.toThrow();
 }, 30_000);
+
+/** A scratch repo with gateways, and the machine's state directories, for one test. */
+async function onMachine(gateways: Record<string, string>, run: (root: string) => Promise<void>) {
+  const { stopGateways } = await import("./agentReviewsHost");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "reviews-"));
+  const before = { CODECAST_DIR: process.env.CODECAST_DIR, XDG_DATA_HOME: process.env.XDG_DATA_HOME };
+  Object.assign(process.env, { CODECAST_DIR: path.join(root, "state"), XDG_DATA_HOME: path.join(root, "data") });
+  fs.mkdirSync(path.join(root, ".codecast", "judges"), { recursive: true });
+  for (const [name, body] of Object.entries(gateways)) fs.writeFileSync(path.join(root, ".codecast", "judges", name), body);
+  try {
+    await run(root);
+  } finally {
+    stopGateways();
+    for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** A gateway that answers each subject with `answer`, a JS expression over `subject`. */
+const asks = (answer: string, session = `"http://127.0.0.1:" + s.port`) => `
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) { const { subject } = await req.json(); return Response.json(${answer}); } });
+  console.log(JSON.stringify({ env: {}, session: ${session} }));`;
+
+const claimOf = (review: string, moment: string, root: string, gateway?: string) => ({
+  review, moment, subject: moment, source: "app", turns: ["CONVERSATION TEXT", "findings"] as [string, string], deadline: Date.now() + 60_000,
+  judge: { name: review, version: "v", model: "m", root, agent: { tools: [], cwd: ".", max_turns: 1, timeout_ms: 60_000, ...(gateway ? { gateway } : {}) } },
+});
+
+test("one judge's refusal keeps every judge's review of that moment from starting, in either order", async () => {
+  await onMachine({ "refuses.ts": asks(`subject === "mo-1" ? { refused: "left out" } : { env: { ABOUT: subject } }`), "allows.ts": asks(`{ env: { ABOUT: subject } }`) }, async (root) => {
+    const { startClaims, heldRefusals } = await import("./agentReviewsHost");
+    const batch = [claimOf("rv-1", "mo-1", root), claimOf("rv-2", "mo-1", root, "allows.ts"), claimOf("rv-3", "mo-1", root, "refuses.ts"), claimOf("rv-4", "mo-2", root, "refuses.ts"), claimOf("rv-5", "mo-2", root)];
+    for (const claims of [batch, [...batch].reverse()]) {
+      const events: string[] = [];
+      const started = await startClaims(claims, {
+        deviceId: "host-1", log: () => {},
+        post: async (_route, body) => { events.push(`${body.refused ? "refused" : "done"} ${body.review}`); return { status: "cancelled" }; },
+      }, { rootOf: () => root, start: async (c, session) => { if (session instanceof Error) throw session; events.push(`start ${c.review}`); return "a"; } });
+      expect(started).toBe(2);
+      // Told before anything starts, and only the other moment's reviews start.
+      expect(events.slice(0, 3).sort()).toEqual(["refused rv-1", "refused rv-2", "refused rv-3"]);
+      expect(events.slice(3).sort()).toEqual(["start rv-4", "start rv-5"]);
+      expect(heldRefusals()).toEqual([]);
+    }
+  });
+}, 60_000);
+
+test("a refusal the server did not hear is kept without the conversation, sent again by the next pass, and starts nothing meanwhile", async () => {
+  await onMachine({ "refuses.ts": asks(`{ refused: "left out" }`) }, async (root) => {
+    const { startClaims, heldRefusals, tickReviews, reviewsDir } = await import("./agentReviewsHost");
+    const sent: Record<string, unknown>[] = [];
+    let down = true;
+    const deps = { deviceId: "host-1", log: () => {}, post: async (route: string, body: Record<string, unknown>) => {
+      if (down) throw new Error("fetch failed");
+      sent.push({ route, ...body });
+      return { status: "cancelled" };
+    } };
+    const o = { rootOf: () => root, start: async () => { throw new Error("must not start"); } };
+    expect(await startClaims([claimOf("rv-1", "mo-1", root, "refuses.ts")], deps, o)).toBe(0);
+    expect(heldRefusals()).toEqual([{ review: "rv-1", moment: "mo-1", error: "left out" }]);
+    const files = fs.readdirSync(path.join(reviewsDir(), "refusals"));
+    expect(files).toEqual(["rv-1.json"]);
+    expect(fs.readFileSync(path.join(reviewsDir(), "refusals", files[0]!), "utf8")).not.toContain("CONVERSATION");
+    // Another judge's review of the moment, with no gateway of its own, claimed while the server still has not heard.
+    let ran = 0;
+    expect(await startClaims([claimOf("rv-2", "mo-1", root)], deps, { ...o, start: async () => { ran++; return "a"; } })).toBe(0);
+    expect(ran).toBe(0);
+    // The next pass sends both, though this machine has no slots and no runs.
+    down = false;
+    expect(await tickReviews(deps)).toEqual({ handed: 0, started: 0, running: 0 });
+    expect(sent).toEqual(["rv-1", "rv-2"].map((review) => ({ route: "/cli/reviews/done", device_id: "host-1", review, ok: false, refused: true, error: "left out" })));
+    expect(heldRefusals()).toEqual([]);
+    await tickReviews(deps);
+    expect(sent).toHaveLength(2);
+  });
+}, 60_000);
+
+test("a gateway that names its session wrongly, or answers with no real env, starts nothing", async () => {
+  const { gatewayInfo, openSession, openSessions, ReviewRefused } = await import("./agentReviewsHost");
+  expect(gatewayInfo({ env: { KEY: 1 } })).toEqual({ env: { KEY: "1" } });
+  for (const session of ["", " ", "not an address", "file:///etc/x", null, 7, true, [], {}]) expect(() => gatewayInfo({ env: {}, session })).toThrow("no http address");
+  for (const env of [[], "x", { A: {} }, { A: null }]) expect(() => gatewayInfo({ env, session: "http://127.0.0.1:1/s" })).toThrow("env");
+  await onMachine({ "empty.ts": asks(`{ env: {} }`, `""`), "answers.ts": asks(`JSON.parse(subject)`) }, async (root) => {
+    const [empty] = await openSessions([{ root, gateway: "empty.ts", subject: "c_1" }], () => {});
+    expect((empty as Error).message).toContain("no http address");
+    const { gatewayFor } = await import("./agentReviewsHost");
+    const info = await gatewayFor(root, "answers.ts", () => {});
+    for (const answer of [{ env: [] }, { env: ["a"] }, { env: "x" }, { env: { A: { b: 1 } } }, {}, [], { env: { A: "1" }, refused: true }, { env: { A: "1" }, refused: null }]) {
+      const got = await openSession(info, JSON.stringify(answer)).catch((err) => err);
+      expect(got).toBeInstanceOf(Error);
+      expect(got).not.toBeInstanceOf(ReviewRefused);
+    }
+    expect(await openSession(info, JSON.stringify({ env: { A: 1 } }))).toEqual({ A: "1" });
+    // The empty string itself never stands for "no session".
+    await expect(openSession({ env: {}, session: "" }, "c_1")).rejects.toThrow();
+  });
+}, 60_000);

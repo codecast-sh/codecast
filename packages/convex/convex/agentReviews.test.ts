@@ -265,6 +265,52 @@ describe("agent reviews", () => {
     expect(await lease(5)).toEqual([]);
   }, 120_000);
 
+  test("a refusal that arrives after the lease lapsed still ends every review of the moment, once or twice sent", async () => {
+    textDeletion.on = true;
+    for (const elsewhere of [false, true]) {
+      s.objects.clear();
+      const { t, scope, extract } = await setup();
+      await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1", "c_2"] });
+      await extract();
+      const claim = (device_id: string, slots: number) => t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id, slots });
+      const [r] = await claim("host-1", 1);
+      // Nobody renewed it: it waits its turn again, or runs on another machine by now.
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query("agent_reviews").collect()).find((x) => x.short_id === r.review)!;
+        await ctx.db.patch(row._id, elsewhere ? { claim_device: "host-2" } : { status: "queued", claim_device: undefined, lease_until: undefined });
+      });
+      const refuse = (api_token = TOKEN, review = r.review) => t.action(api.agentReviews.doneForCli, { api_token, device_id: "host-1", review, ok: false, refused: true, error: "left out" });
+      await expect(refuse("x".repeat(64))).rejects.toThrow("Unauthorized");
+      for (let i = 0; i < 2; i++) expect(await refuse()).toMatchObject({ status: "cancelled" });
+      expect(await refuse(TOKEN, "rv-none")).toMatchObject({ status: "gone" });
+      if (elsewhere) await t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-2", review: r.review, ok: true, findings_text: FINDINGS });
+      await filing(t);
+      const rows = await t.run((ctx) => ctx.db.query("agent_reviews").collect());
+      expect(rows.find((x) => x.short_id === r.review)).toMatchObject({ status: "cancelled", refused: true });
+      expect(await t.run((ctx) => ctx.db.query("signals").collect())).toEqual([]);
+      const moments = await t.run((ctx) => ctx.db.query("moments").collect());
+      expect(moments.find((m) => m.subject === r.subject)!.body_key).toBeUndefined();
+      // The other moment is untouched and is all there is left to claim.
+      expect(moments.find((m) => m.subject !== r.subject)!.body_key).toBeDefined();
+      expect((await claim("host-1", 5)).map((c: any) => c.subject)).toEqual([r.subject === "c_1" ? "c_2" : "c_1"]);
+    }
+  }, 120_000);
+
+  test("a late refusal from someone who does not publish the judge changes nothing", async () => {
+    const { t, scope, extract } = await setup();
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const other = "o".repeat(64);
+    await t.run(async (ctx) => {
+      const user = await ctx.db.insert("users", { name: "Bo" } as any);
+      await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(other), name: "cli", created_at: T0, last_used_at: T0 } as any);
+    });
+    const review = (await t.run((ctx) => ctx.db.query("agent_reviews").collect()))[0]!;
+    await expect(t.action(api.agentReviews.doneForCli, { api_token: other, device_id: "host-1", review: review.short_id, ok: false, refused: true })).rejects.toThrow("Unauthorized");
+    expect((await t.run((ctx) => ctx.db.query("agent_reviews").collect()))[0]).toMatchObject({ status: "queued" });
+    expect((await t.run((ctx) => ctx.db.query("moments").collect()))[0]!.body_key).toBeDefined();
+  }, 120_000);
+
   test("a moment read again keeps only its newest body", async () => {
     textDeletion.on = true;
     const { t, ids, scope, extract } = await setup();
