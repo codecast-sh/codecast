@@ -43,8 +43,9 @@ export const ON_DEMAND_IDLE_MS = 60_000;
 /** On-demand hours a calendar month may use, unless CI_POOL_ON_DEMAND_HOURS says otherwise. */
 export const ON_DEMAND_HOURS = 40;
 /** Months with an allowance of their own. December 2026: spot capacity was short for weeks and the 40 hours were gone
- *  by the 18th, so 15 more, about $53 (@infra, 2026-12-29). */
-const MONTH_ON_DEMAND_HOURS: Record<string, number> = { "2026-12": 55 };
+ *  by the 18th, so 15 more, and 40 more for the last two days, about $195 in all (Ashot, 2026-12-29: "do what you need
+ *  to do" so the release pipeline is never blocked). */
+const MONTH_ON_DEMAND_HOURS: Record<string, number> = { "2026-12": 95 };
 /** A tick counts at most this much awake time (a missed tick is not billed as the whole gap). */
 const MAX_TICK_MS = 2 * 60_000;
 /** An in-progress runner row untouched this long no longer keeps its host busy (a run that died with its host). */

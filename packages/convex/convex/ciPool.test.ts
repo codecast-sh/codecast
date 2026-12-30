@@ -225,10 +225,10 @@ describe("idle window and on-demand cap", () => {
     expect(poolSettings({ CI_POOL_IDLE_MINUTES: "soon", CI_POOL_ON_DEMAND_HOURS: "-1" }, 0, "2026-11")).toMatchObject({ idleMs: IDLE_MS, onDemandHours: ON_DEMAND_HOURS });
   });
 
-  test("December 2026 has 55 on-demand hours, January is back at the default, and the environment wins in both", () => {
+  test("December 2026 has 95 on-demand hours, January is back at the default, and the environment wins in both", () => {
     const used = 40.24 * 3600;
-    expect(poolSettings({}, used, "2026-12")).toMatchObject({ onDemand: true, onDemandHours: 55 });
-    expect(poolSettings({}, 55 * 3600, "2026-12").onDemand).toBe(false);
+    expect(poolSettings({}, used, "2026-12")).toMatchObject({ onDemand: true, onDemandHours: 95 });
+    expect(poolSettings({}, 95 * 3600, "2026-12").onDemand).toBe(false);
     expect(poolSettings({}, used, "2027-01")).toMatchObject({ onDemand: false, onDemandHours: ON_DEMAND_HOURS });
     for (const month of ["2026-12", "2027-01"]) expect(poolSettings({ CI_POOL_ON_DEMAND_HOURS: "10" }, used, month)).toMatchObject({ onDemand: false, onDemandHours: 10 });
   });
