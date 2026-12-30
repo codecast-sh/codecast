@@ -299,6 +299,29 @@ describe("collectMigrationCandidates", () => {
     expect(heldReason(conversations[0] as any, facts)).toContain("workflow step");
   });
 
+  // Convex also stops a query that runs too long: looked up one after another, a busy person's list took 12 to 16 seconds.
+  test("the lookups for many live workers are asked together, and none for sessions on a machine nothing leaves", async () => {
+    const now = Date.now();
+    const worker = (i: number, owner: string) => ({ _id: `${owner}_${i}`, _creationTime: i, user_id: USER, owner_device_id: owner, is_subagent: true, status: "active", updated_at: now, parent_conversation_id: `parent_${owner}_${i}`, workflow_run_id: `run_${owner}_${i}` });
+    const conversations = [...Array.from({ length: 200 }, (_, i) => worker(i, "elsewhere")), ...Array.from({ length: 20 }, (_, i) => worker(i, "kept"))];
+    const managed_sessions = conversations.map((c, i) => ({ _id: `m${i}`, user_id: USER, conversation_id: c._id, last_heartbeat: now }));
+    const devices = [{ _id: "d", user_id: USER, device_id: "kept", reserved_for: "records", last_seen: now }];
+    const db = makeFakeDb({ conversations, managed_sessions, devices, workflow_runs: [] }) as any;
+    let rounds = 0, open = false;
+    const asked: string[] = [];
+    const ctx = { db: { query: (t: any) => db.query(t), get: async (id: any) => {
+      asked.push(String(id));
+      if (!open) { open = true; rounds++; setTimeout(() => { open = false; }, 0); }
+      await new Promise((r) => setTimeout(r, 1));
+      return db.get(id);
+    } } } as any;
+    const found = await annotateHeld(ctx, USER, await collectMigrationCandidates(ctx, USER, []));
+    expect(found.length).toBe(220);
+    expect(rounds).toBeLessThan(10);
+    expect(asked.filter((id) => /^(parent|run)_kept/.test(id))).toEqual([]);
+    expect(new Set(found.filter((c: any) => c.owner_device_id === "kept").map((c) => c.held?.includes("kept for its records")))).toEqual(new Set([true]));
+  });
+
   // Convex fails a query past 4,096 calls, and every live worker cost several.
   test("thousands of live sessions stay under the call limit, running ones movable and unread ones named", async () => {
     const now = Date.now();
