@@ -37,6 +37,7 @@ const ALLOWED: Record<string, Record<string, string>> = {
   "lib/guardedFetch.ts": { "${base}?name=": "the two public DNS resolvers", url: GUARDED },
   "lib/hostPushAccess.ts": { url: "wraps the GitHub call it is handed" },
   "lib/issueEndpoint.ts": { "${req.defaultBase}": "the tracker's own api, a constant; a typed address goes through guardedRequest" },
+  "lib/keyService.ts": { "https://${host}/": "AWS KMS, in the region the key's own ARN names" },
   "lib/livekitServer.ts": { "${livekitHttpBase(cfg.url)}": ENV },
   "lib/momentBody.ts": { "await r2Presign(": BUCKET },
   "lib/mp4Audio.ts": { url: BUCKET },
