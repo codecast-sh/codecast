@@ -77,6 +77,20 @@ describe("each reader's brief", () => {
     expect(open).not.toContain("\n");
   });
 
+  test("--public reports a confirmed public file independently of an unavailable report", () => {
+    const published = [
+      { slug: "expired1", url: "https://codecast.sh/a/expired1", card_only: false },
+      { slug: "public12", url: "https://codecast.sh/a/public12", card_only: false },
+    ];
+    const { open, shut } = attachedPages({ open_pages: ["public12"] }, published.map((page) => page.slug), published);
+    expect([open, shut]).toEqual([["public12"], []]);
+    const lines = pageAccessLine(published, true, open, shut)!.split("\n");
+    expect(lines.find((line) => line.includes("anyone with the link (--public)"))).toContain(published[1].url);
+    expect(lines.find((line) => line.includes("anyone with the link (--public)"))).not.toContain(published[0].url);
+    expect(lines.find((line) => line.includes("The link alone did not open it"))).toContain(published[0].url);
+    expect(lines.find((line) => line.includes("The link alone did not open it"))).not.toContain(published[1].url);
+  });
+
   test("a page attached by link or slug that is open is named, with what to do for a closed one", () => {
     const published = [{ slug: "abc123" }, { slug: "file01", card_only: false }];
     const given = ["abc123", "def456", "file01", undefined];
