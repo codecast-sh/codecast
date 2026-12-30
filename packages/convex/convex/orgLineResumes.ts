@@ -6,7 +6,11 @@ import { runMachine } from "./lib/runMachine";
 import { isTaskUnblocked } from "./taskWaits";
 import { resumeQueuedRun } from "./failedRunResume";
 import { standsForTask } from "./flowStops";
-import { lineLoadFor, lineSlotOf, linesRunIn, MAX_STARTS_PER_SWEEP, slotStillFree, type LineLoads, type RunPlace } from "./orgLine";
+import { lineSlotOf, linesRunIn, MAX_STARTS_PER_SWEEP, slotStillFree } from "./orgLine";
+import { lineLoadFor, type LineLoads, type RunPlace } from "./lib/lineLoad";
+import { flowRepository } from "./lib/flowRoute";
+import { readOnce, readOnlyPass } from "./lib/linePlacement";
+import { pathUnderRoot } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };
 
@@ -34,6 +38,7 @@ async function resumeMachine(ctx: Ctx, run: any): Promise<string | undefined> {
 export async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: LineLoads, featureOn: Map<string, boolean>, flowsByTeam: Map<string, any>, old = false): Promise<Array<{ run_id: string; device: string }>> {
   const queued: any[] = await ctx.db.query("workflow_runs").withIndex("by_resume_queued", (q: any) => q.gt("resume_queued.since", 0)).take(QUEUED_RESUMES_READ);
   const out: Array<{ run_id: string; device: string }> = [];
+  const flowReads = readOnlyPass(ctx);
   for (const run of queued) {
     if (out.length >= MAX_STARTS_PER_SWEEP) break;
     if (isOld(run, now) !== old || (old && !(await stillWanted(ctx, run)))) continue;
@@ -55,8 +60,11 @@ export async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loa
       if (!out.some((o) => o.device === device) && (await slotStillFree(ctx, null, queuedPlace(run, device)))) out.push({ run_id: String(run._id), device });
       continue;
     }
-    const load = await lineLoadFor(ctx, role, now, loads, roles);
+    // Keep the original placement even when the flow now names another repository.
+    const repository = await repositoryOfRun(flowReads, role, run, device);
+    const load = await lineLoadFor(ctx, role, now, loads, roles, { repository });
     const slot = load.pool?.slots.find((s) => s.device === device);
+    if (repository && slot && !pathUnderRoot(run.project_path ?? "", slot.root)) continue;
     if (!slot || slot.runs - slot.working <= 0) continue;
     slot.working++;
     out.push({ run_id: String(run._id), device });
@@ -76,6 +84,14 @@ export async function resumeOldCore(ctx: Ctx, now = Date.now()): Promise<string 
 }
 
 export const resumeOld = internalMutation({ args: {}, handler: (ctx): Promise<string | null> => resumeOldCore(ctx) });
+
+/** The repository the run was placed in, not the flow's current choice. Older runs read the checkout they already
+ *  stand in, using the resolved machine even when no runner has claimed its command yet. */
+async function repositoryOfRun(ctx: Ctx, role: any, run: any, device: string): Promise<string | undefined> {
+  if (run.flow_repository || !run.workflow_id) return run.flow_repository;
+  const named = flowRepository(await readOnce(ctx, `flow:${run.workflow_id}`, () => ctx.db.get(run.workflow_id)));
+  return named && ((await lineSlotOf(ctx, role, queuedPlace(run, device)))?.slot.origin ?? named);
+}
 
 /** Where a queued run's lines would run: its role's workspace, else its own. */
 const queuedScope = (run: any, role: any) => role ?? { team_id: run.team_id, scope_user_id: run.team_id ? undefined : run.user_id };
@@ -99,7 +115,7 @@ export async function resumePlanned(ctx: Ctx, runId: string, now = Date.now()): 
   if (!device) return null;
   if (!(await inLineScope(ctx, run, role, device))) return resumeQueuedRun(ctx, run._id, now);
   if (!(await linesRunIn(ctx, queuedScope(run, role), new Map()))) return null;
-  if (!(await slotStillFree(ctx, role, queuedPlace(run, device)))) return null;
+  if (!(await slotStillFree(ctx, role, queuedPlace(run, device), role ? await repositoryOfRun(ctx, role, run, device) : undefined))) return null;
   // Named from the start, as a placed run is (createFromCli), so the machine's slot counts it before a runner claims it.
   if (!run.runner_device) await ctx.db.patch(run._id, { runner_device: device });
   return resumeQueuedRun(ctx, run._id, now);
