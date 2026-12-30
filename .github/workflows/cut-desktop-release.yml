@@ -47,6 +47,10 @@ env:
 
 jobs:
   release:
+    # Applies to actions/checkout too, before any repository config exists.
+    env:
+      GIT_HTTP_LOW_SPEED_LIMIT: "1"
+      GIT_HTTP_LOW_SPEED_TIME: "60"
     # Only a dry run may build another branch, so a branch never publishes.
     if: github.ref == 'refs/heads/main' || inputs.dry_run
     # Intel on purpose, as cut-cli-release.yml: GitHub's arm64 Macs run short, and on Dec 27 2026 four cuts in a row
@@ -274,6 +278,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           tree="$RUNNER_TEMP/bump"
           for attempt in 1 2 3 4 5; do
+            # A push may have arrived even when its reply failed. Re-read main first:
+            # a failed fetch stops here; a version already changed stops below.
             git fetch -q origin main
             rm -rf "$tree"; git worktree prune
             git worktree add -q --detach "$tree" origin/main
@@ -302,7 +308,7 @@ jobs:
               echo "- Bumped main to $RELEASE_VERSION" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            echo "push attempt $attempt lost a race with main; retrying"
+            echo "push attempt $attempt failed; checking main before retrying"
             sleep $((attempt * 5))
           done
           echo "::error::could not push the $RELEASE_VERSION bump to main"

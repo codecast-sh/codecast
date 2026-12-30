@@ -324,7 +324,7 @@ export async function runDeployStep(opts: {
   }
   // A checkout whose HEAD does not hold the deploy's commit on the default branch runs the step in the target's kept
   // worktree at that commit (deployAtCommit.ts).
-  const at = await (opts.checkout ?? stepCheckout)(opts.root, sha, command, { target: d.target, log });
+  const at = await (opts.checkout ?? stepCheckout)(opts.root, sha, command, { target: d.target, log, requireCommit: opts.step === "send" });
   if ("error" in at) return { code: 1, note: at.error };
   if (at.said) log(`${at.said}\n`);
   let code: number;

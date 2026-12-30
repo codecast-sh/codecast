@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { execFileAsync, type ChildProcess } from "./proc.js";
 import type { Wait } from "./lineMerge.js";
 import { gitTry } from "./wipSnapshot.js";
+import { fetchRemote, waitAtMost, MAIN_WAIT_MS } from "./gitFetch.js";
 import { acquireFileLock } from "./lockFile.js";
 import type { ScratchTree } from "./workflow/mergeScratch.js";
 import type { PersistedWorkspaceState } from "./workspace/contract.js";
@@ -30,7 +31,7 @@ export async function headHolds(root: string, sha: string): Promise<boolean> {
 export async function hasCommit(root: string, sha: string): Promise<boolean> {
   const here = async () => (await gitTry(root, ["cat-file", "-e", `${sha}^{commit}`])) !== null;
   if (await here()) return true;
-  await gitTry(root, ["fetch", "-q", "origin"]);
+  await waitAtMost(fetchRemote(root, ["-q", "origin"]), MAIN_WAIT_MS);
   return here();
 }
 
@@ -45,7 +46,7 @@ async function headMerged(root: string): Promise<boolean> {
   if ((await gitTry(root, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])) === null) return true;
   const on = async () => (await gitTry(root, ["merge-base", "--is-ancestor", "HEAD", ref])) !== null;
   if (await on()) return true;
-  await gitTry(root, ["fetch", "-q", "origin", ref.replace(/^origin\//, "")]);
+  await waitAtMost(fetchRemote(root, ["-q", "origin", ref.replace(/^origin\//, "")]), MAIN_WAIT_MS);
   return on();
 }
 
@@ -80,13 +81,13 @@ const FOLLOWS_THE_DEPLOY = /^\s*cast\s+line\s+deploy\s+(?:ci|follow|await-live)(
  * Where a deploy step of `target` runs `command`: the checkout itself when its HEAD holds `sha` on the default branch,
  * else the target's kept tree, moved to `sha`. A tree that cannot be made or set up fails the step, since the
  * checkout's files are not the commit's. A commit the checkout lacks even after a fetch leaves the checkout's own files,
- * and `said` says so.
+ * and `said` says so. Send sets requireCommit to refuse that fallback before publication.
  */
 export async function stepCheckout(
   root: string,
   sha: string,
   command: string,
-  opts: { target: string; log?: (line: string) => void; tree?: (repo: string, at: string) => Promise<ScratchTree>; wait?: Wait; makeWaitMs?: number },
+  opts: { target: string; requireCommit?: boolean; log?: (line: string) => void; tree?: (repo: string, at: string) => Promise<ScratchTree>; wait?: Wait; makeWaitMs?: number },
 ): Promise<StepCheckout | { error: string }> {
   const here: StepCheckout = { cwd: root, said: null, release: async () => {} };
   if (FOLLOWS_THE_DEPLOY.test(command)) return here;
@@ -94,6 +95,7 @@ export async function stepCheckout(
   if (at === "here") return here;
   const short = sha.slice(0, 7);
   const head = (await gitTry(root, ["rev-parse", "--short=7", "HEAD"]))?.trim() || "HEAD";
+  if (at === "missing" && opts.requireCommit) return { error: `device cannot fetch commit: this checkout does not hold ${short} and origin did not provide it within ${MAIN_WAIT_MS / 1000}s; nothing was sent` };
   if (at === "missing") return { ...here, said: `This checkout (at ${head}) does not hold ${short} and cannot fetch it from origin, so it runs its own copy of the command's files, which may be older.` };
   const why = at === "behind" ? `This checkout (at ${head}) is behind ${short}` : `This checkout (at ${head}) holds commits the default branch does not have`;
   const { mainCheckout, sweepScratchTrees, trackStep, treeWithRetries } = await import("./workflow/mergeScratch.js");

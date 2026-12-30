@@ -57,11 +57,11 @@ export function sendersOf(t: Pick<Doc<"deploy_targets">, "device_id" | "root" | 
 }
 
 /** A Send its machine stopped before the command ran (deployAtCommit.ts): no room to make the target's tree, or a
- *  tree that could not be made or set up there. The note is lineDeploy.ts returnDeploy's. */
+ *  tree that could not be made or set up there, or origin did not provide its commit. The note is lineDeploy.ts returnDeploy's. */
 export function machineStoppedSend(note: string | undefined): string | null {
   const m = /^Stopped at Send: (.+)/.exec(note ?? "");
   if (!m) return null;
-  return /^device (?:short of memory|short of disk|busy):|could not make a worktree|could not be set up/.test(m[1]) ? m[1].split("\n")[0].slice(0, 300) : null;
+  return /^device (?:short of memory|short of disk|cannot fetch commit|busy):|could not make a worktree|could not be set up/.test(m[1]) ? m[1].split("\n")[0].slice(0, 300) : null;
 }
 
 /** A machine whose daemon reported this recently can take a send. */

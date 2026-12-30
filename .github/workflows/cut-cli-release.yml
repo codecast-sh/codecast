@@ -67,6 +67,10 @@ env:
 
 jobs:
   build:
+    # Applies to actions/checkout too, before any repository config exists.
+    env:
+      GIT_HTTP_LOW_SPEED_LIMIT: "1"
+      GIT_HTTP_LOW_SPEED_TIME: "60"
     # A dispatch from any other branch builds that branch's commit; only a dry
     # run may do that, so a branch never signs and stages release binaries.
     if: github.ref == 'refs/heads/main' || inputs.dry_run
@@ -140,6 +144,10 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
             echo "::error::tag v$version already exists"
             exit 1
+          else
+            status=$?
+            # Only exit 2 proves the tag is free. A failed lookup cannot allocate it.
+            [[ $status -eq 2 ]] || exit "$status"
           fi
           {
             echo "RELEASE_VERSION=$version"
