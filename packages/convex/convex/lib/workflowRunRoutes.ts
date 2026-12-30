@@ -6,7 +6,6 @@ import { registerCliRoute } from "./cliRoute";
 
 export function registerWorkflowRunRoutes(http: HttpRouter): void {
   registerCliRoute(http, "/cli/workflow-runs/create", async (ctx, body) => ctx.runMutation(api.workflow_runs.createFromCli, body));
-  registerCliRoute(http, "/cli/workflow-runs/first", async (ctx, body) => ctx.runMutation(api.runPlacement.putFirst, body));
   registerCliRoute(http, "/cli/workflow-runs/placement", async (ctx, body) => ctx.runQuery(api.runPlacement.check, body));
   registerCliRoute(http, "/cli/workflow-runs/get", async (ctx, body) => ctx.runMutation(api.workflow_runs.getForDaemon, body));
   registerCliRoute(http, "/cli/workflow-runs/progress", async (ctx, body) => ctx.runMutation(api.workflow_runs.updateProgress, body));

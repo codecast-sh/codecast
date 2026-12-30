@@ -592,6 +592,6 @@ describe("a fan-out's round place", () => {
       exit [shape=Msquare]
       start -> checks -> a -> exit
     }`);
-    expect(validateWorkflow(g).join("\n")).toContain("a fan-out waits for its machine slot until it has one");
+    expect(validateWorkflow(g).join("\n")).toContain("a check round waits for its machine slot until it has one");
   });
 });
