@@ -298,20 +298,26 @@ const STATION_SETTINGS = ["one_brief"] as const;
  * whole graph file already declares. Only that value changes: no station, edge or
  * other attribute, and the result passes the checks a run makes.
  */
-export function planStationSet(root: string, abs: string, station: string, setting: string, read: ReadFile = readDisk): Pick<FlowEditPlan, "writes" | "changed" | "diff" | "root"> & { file: string } {
+export function planStationSet(root: string, abs: string, station: string, setting: string): Pick<FlowEditPlan, "writes" | "changed" | "diff" | "root"> & { file: string } {
   const file = rel(root, abs);
   if (file.startsWith("../") || path.isAbsolute(file)) throw new FlowEditError(`${abs} is outside this checkout`);
-  const src = read(abs);
+  const src = readDisk(abs);
   if (src === null) throw new FlowEditError(`there is no graph at ${file}`);
+  // A link could lead the write out of the checkout, and replacing the file would break the link itself.
+  const real = fs.realpathSync(abs);
+  if (real !== path.join(fs.realpathSync(root), file)) throw new FlowEditError(`${file} is reached through a link: name the file it leads to, ${real}, inside its own checkout`);
   const m = /^(\w+)=(true|false)$/.exec(setting);
   if (!m || !(STATION_SETTINGS as readonly string[]).includes(m[1])) throw new FlowEditError(`"${setting}" is not a setting this writes: ${STATION_SETTINGS.map((k) => `${k}=true or ${k}=false`).join(", ")}`);
   if (!findNodeStmt(src, station)) throw new FlowEditError(`${file} declares no station "${station}"; it declares ${nodeStmtIds(src).join(", ")}`);
-  const node = parse(abs, read).nodes.get(station);
+  const node = parse(abs, readDisk).nodes.get(station);
   if (node?.backend !== "session") throw new FlowEditError(`${station} starts no session (backend=session), so ${m[1]} would do nothing there`);
   // The same value in other quotes is the same setting.
   const next = nodeAttrRaw(src, station, m[1])?.replace(/"/g, "") === m[2] ? src : setNodeAttr(src, station, m[1], m[2]);
-  const errors = validateWorkflow(parse(abs, (f) => (f === abs ? next : read(f))));
+  const after = parse(abs, (f) => (f === abs ? next : readDisk(f)));
+  const errors = validateWorkflow(after);
   if (errors.length) throw new FlowEditError(`the flow would not run: ${errors.join("; ")}`);
+  // A station that writes the setting twice, or is declared twice, runs with the last one.
+  if (String(after.nodes.get(station)?.one_brief ?? false) !== m[2]) throw new FlowEditError(`${file} sets ${m[1]} for ${station} more than once, so this edit would not decide it: leave one`);
   const changed = next !== src;
   return { writes: changed ? [{ file: abs, content: next }] : [], changed, diff: changed ? generateUnifiedPatch(file, src, next) : "", root, file };
 }
