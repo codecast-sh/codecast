@@ -180,9 +180,13 @@ describe("a stopped change stays owed", () => {
       const w = await world(room);
       const run = await w.newRun();
       await w.cancel(run, extra);
+      if ("reserved_for" in room) {
+        await expect(w.t.mutation(api.failedRunResume.resumeFromCli, { api_token: TOKEN, run_id: run, at: "check" })).rejects.toThrow("kept for its records");
+        expect((await w.get(run)).cancel_then).toBe("requeue");
+        await w.t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { reserved_for: undefined }); });
+      }
       await w.t.mutation(api.failedRunResume.resumeFromCli, { api_token: TOKEN, run_id: run, at: "check" });
       expect((await w.get(run)).cancel_then).toBeUndefined();
-      await w.t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { reserved_for: undefined }); });
       await w.fail(run, "review said changes");
       // Owed, and its session's to fix: nothing restarts it unfixed.
       expect(await w.get(run)).toMatchObject({ status: "failed", owed: { step: "session", restarts: 0 } });
