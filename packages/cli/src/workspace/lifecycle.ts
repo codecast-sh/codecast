@@ -32,7 +32,6 @@ import {
   launchChrome,
   stopChrome,
 } from "./chrome.js";
-import { recordAgentFiles } from "./agentFiles.js";
 import { copyFiles } from "./copy.js";
 import {
   WORKSPACES_STATE_DIR,
@@ -312,7 +311,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       await runHook("after-create", ctxBase, opts.onStep);
     }
     // Without the record the cleanup compares with the main checkout, so a start does not fail over it.
-    if (seed && freshWorktree) await recordAgentFiles(repoRoot, name, created.path).catch(() => {});
+    if (seed && freshWorktree) await import("./agentFiles.js").then((m) => m.recordAgentFiles(repoRoot, name, created.path)).catch(() => {});
 
     // Validate contract and persist final state.
     const ws: Workspace = {
