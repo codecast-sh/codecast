@@ -88,7 +88,9 @@ export function codecastAuthConfig() {
     async onUserUpdated(ctx, { userId, patch }) {
       // An address proven for the first time: what the account handed out before that ends (lib/accountAccess.ts).
       // The sign-in that proves it makes its session after this.
-      if ("emailVerificationTime" in patch) await endUnprovenAccess(ctx, userId as any);
+      if ("emailVerificationTime" in patch) {
+        await endUnprovenAccess(ctx, await ctx.db.get(userId));
+      }
       // A sign-in only fills fields that are empty. A person who holds a token
       // from before scopes were recorded keeps it (and its wide grant), so the
       // basic scopes of this sign-in must not be written beside it.

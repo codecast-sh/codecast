@@ -248,16 +248,17 @@ export const mediaSign = httpAction(async (ctx, request) => {
     const cfg = mediaBucketFromEnv();
     if (!cfg) return json({ error: "Media hosting is not configured on this server" }, 501);
     const key = `media/${sha256}.${ext}`;
-    const sign = (method: "HEAD" | "PUT", expiresSeconds: number) => r2Presign(cfg, method, key, expiresSeconds);
     const url = `${cfg.publicBase}/${key}`;
     // Same bytes already stored: nothing to upload.
-    const head = await fetch(await sign("HEAD", 60), { method: "HEAD" });
+    const head = await fetch(await r2Presign(cfg, "HEAD", key, 60), { method: "HEAD", redirect: "manual" });
     if (head.ok && Number(head.headers.get("content-length")) === size) return json({ url, exists: true });
     // Pages already show what is stored here, so it is never signed for writing again: these are not the bytes the hash names.
     if (head.ok) return json({ error: "A different file is already stored under this file's address" }, 409);
     // A store in trouble may be hiding a file that is there.
-    if (head.status >= 500 || head.status === 429) return json({ error: "Media hosting did not answer, try again" }, 503);
-    return json({ url, exists: false, upload_url: await sign("PUT", MEDIA_UPLOAD_SECONDS), content_type: contentTypeFor(`x.${ext}`) });
+    if (head.status !== 404) return json({ error: "Media hosting did not answer, try again" }, 503);
+    // Several publishers can observe the same 404. Bind create-only to the signature.
+    const upload_url = await r2Presign(cfg, "PUT", key, MEDIA_UPLOAD_SECONDS, undefined, undefined, { "if-none-match": "*" });
+    return json({ url, exists: false, upload_url, content_type: contentTypeFor(`x.${ext}`) });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Internal error" }, 500);
   }

@@ -6,10 +6,12 @@
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 
-export async function endCallSeats(ctx: { db: any; scheduler: any }, userId: Id<"users">, which: (seat: Doc<"call_members">) => boolean): Promise<void> {
+export async function endCallSeats(ctx: { db: any; scheduler: any }, userId: Id<"users">, which: (seat: Pick<Doc<"call_members">, "room_key" | "team_id">) => boolean): Promise<void> {
   const seats: Doc<"call_members">[] = await ctx.db.query("call_members").withIndex("by_user", (q: any) => q.eq("user_id", userId)).collect();
+  const grants: Doc<"call_media_grants">[] = await ctx.db.query("call_media_grants")
+    .withIndex("by_user_room", (q: any) => q.eq("user_id", userId)).collect();
   const rooms = new Set<string>();
-  for (const seat of seats) {
+  for (const seat of [...seats, ...grants]) {
     if (!which(seat)) continue;
     await ctx.db.delete(seat._id);
     rooms.add(seat.room_key);
