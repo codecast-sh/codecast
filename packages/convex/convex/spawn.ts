@@ -400,6 +400,8 @@ export const createSessionFromCli = mutation({
     stashed: v.optional(v.boolean()),
     // `cast spawn --ship`: fire and forget a change (startFireAndForget).
     fire_and_forget: v.optional(v.boolean()),
+    // `cast spawn --one-brief`, a one_brief=true station: recovery never continues it (lib/recordsHold.ts keepsToBrief).
+    one_brief: v.optional(v.boolean()),
     // `cast spawn --as <name>`: a definition in the caller's workspace.
     definition: v.optional(v.string()),
     // A flow station's subagents (`subagent_of=`): helpers its session may start, folded into the definition the
@@ -572,6 +574,7 @@ export const createSessionFromCli = mutation({
     if (subagentFields && !(roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await inheritRunOwners(ctx, subagentFields.parent_conversation_id, conversationId);
     if (roleGate) await recordHandStart(ctx, roleGate, conversationId, roleStarted);
     if (roleGate || args.unattended) await ctx.db.patch(conversationId, { unattended: true });
+    if (args.one_brief) await ctx.db.patch(conversationId, { one_brief: true });
     if (args.fire_and_forget) await markFireAndForget(ctx, userId, conversationId);
     // A team-owned session keeps each person's stash on their own triage row, as `cast stash` writes it.
     else if (args.stashed) {

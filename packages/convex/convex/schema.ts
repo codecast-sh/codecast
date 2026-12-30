@@ -1361,6 +1361,9 @@ export default defineSchema({
     // born out of sight and in no list until it needs its person
     // (@codecast/shared fireAndForget.ts).
     fire_and_forget: v.optional(v.boolean()),
+    // Started on the promise that nothing reaches it after its brief (`cast spawn --one-brief`, a one_brief=true
+    // station): account recovery never continues it (lib/recordsHold.ts keepsToBrief). Set at launch only.
+    one_brief: v.optional(v.boolean()),
     cli_flags: v.optional(v.string()),
     // LEGACY: now written to conversation_context.stable_context (off the hot
     // doc). Still declared so pre-diet rows validate; readers fall back to it
