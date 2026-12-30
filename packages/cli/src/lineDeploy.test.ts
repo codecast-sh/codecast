@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
-import { CLI_SEND_MS, FINALIZE_PUBLISHING, LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
+import { CLI_SEND_MS, FINALIZE_PUBLISHING, DEPLOY_CANCELLED, LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
 import { checkoutTargets, deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep as realRunDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
 import { diskProbe } from "./diskFull";
 import { awaitFinalize, LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
@@ -348,6 +348,26 @@ describe("watch and return", () => {
     expect(s.posts).toHaveLength(1);
     expect(s.posts[0][1]).toMatchObject({ status: "failed", no_runner: true });
     expect(s.posts[0][1].note.split("\n")[0]).toBe(`Stopped at Live: ${why}`);
+  });
+
+  // dp-9543 and dp-9546, Dec 29: stopped by hand while they waited behind another run of the same commit, and recorded failed.
+  test("a Gate whose run was cancelled before it rolled out ends the deploy cancelled, and files no regression", async () => {
+    const run = { run: { node_statuses: [{ node_id: "send", status: "completed" }, { node_id: "gate", status: "failed" }] } };
+    const gate = async (code: number) => {
+      const s = fakeServer({ sha: "abc1234def", status: "running", target: "production" });
+      const step = await runDeployStep({ step: "gate", deploy: "dp-3", root: tmp(), profile: { command: "x", gate: `echo '==> run dp-3: cancelled: stopped by Ana'; exit ${code}` }, runId: "r", read: s.read, post: s.post, log: () => {} });
+      s.posts.length = 0;
+      return { s, r: await returnDeploy({ deploy: "dp-3", runId: "r", note: step.note!, read: s.read, readRun: async () => run, post: s.post }) };
+    };
+    const { s, r } = await gate(DEPLOY_CANCELLED);
+    expect(r).toEqual({ step: "gate", signal: null, cancelled: true });
+    expect(s.posts).toHaveLength(1);
+    expect(s.posts[0][1]).toMatchObject({ status: "cancelled" });
+    expect(s.posts[0][1].note.split("\n")[0]).toBe("Stopped at Gate: ==> run dp-3: cancelled: stopped by Ana");
+    // Any other exit is still a failure the line hears of.
+    const failed = await gate(3);
+    expect(failed.s.posts[0][1]).toMatchObject({ status: "failed" });
+    expect(failed.s.posts.some(([p]) => p === "/cli/signal/add")).toBe(true);
   });
 
   test("Linux gets only the remaining Send time and a claim hands the wait to Live", async () => {

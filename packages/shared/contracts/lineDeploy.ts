@@ -195,6 +195,13 @@ export const CLI_SEND_MS = 90 * 60_000;
  */
 export const LIVE_NO_RUNNER = 76;
 
+/**
+ * The exit a deploy's step uses for "this deploy was cancelled before anything rolled out": stopped by hand, or replaced
+ * by a newer one while it waited. The Returned station then reports it cancelled and files no regression. Its commit
+ * stays held like a failed one's, so the automatic deploys do not at once send again what somebody stopped.
+ */
+export const DEPLOY_CANCELLED = 79;
+
 /** The finding a failed step files (DP9): one problem per project, target and step, whatever the deploy. */
 export function deployFailureSignal(d: any, step: LineDeployStep | null, note: string | null) {
   const label = step ? LINE_DEPLOY_STEP_LABELS[step] : "a step";

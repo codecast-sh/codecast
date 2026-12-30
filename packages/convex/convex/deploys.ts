@@ -334,6 +334,8 @@ export const tellDroppedWork = internalMutation({
 export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true): Promise<void> {
   const d: Doc<"deploys"> | null = await ctx.db.get(id);
   // The Linux job is a step of its parent. Only the CLI release carries changes or files failures.
+  // A newer commit may have waited behind the cancelled one, as behind a failed one.
+  if (d?.path_cancelled && d.repository) await kickAutoDeploy(ctx, d.repository);
   if (!d || (d.status !== "live" && d.status !== "failed")) return;
   if (d.finalize_parent) {
     const cut = d.status === "failed" && await ctx.db.get(d.finalize_parent);
@@ -674,6 +676,7 @@ export const report = mutation({
     // A marker may have finished it already; a report never moves a deploy backwards (reportSettles).
     Object.assign(patch, reportSettles(d, args.status, now));
     if (args.no_runner && (patch.status ?? d.status) === "failed") patch.no_runner = true;
+    if (patch.status === "cancelled" && d.sent_at) patch.path_cancelled = true;
     // Record the actual runner's promise atomically with the first running report.
     // A subsequent legacy Send supersedes CI's promise before it can run its command.
     if (args.status === "running" && (d.status === "requested" || args.entering === "send") &&

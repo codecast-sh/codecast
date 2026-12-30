@@ -349,6 +349,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const { LINE_DEPLOY_STEP_LABELS } = await import("@codecast/shared/contracts/lineDeploy");
       if (r.waitingFor) return void console.log(`${ref} is waiting for ${r.waitingFor} to finish publishing`);
       if (r.movedTo) return void console.log(`${ref} could not be sent from this machine; ${r.movedTo} sends it`);
+      if (r.cancelled) return void console.log(`${ref} was cancelled at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"} before anything rolled out`);
       if (!r.signal) return void console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}: ${r.step === "live" ? "no GitHub runner took its run, so nothing was tried" : "its commit's CI is red, which CI reports"}`);
       console.log(`${ref} stopped at ${r.step ? LINE_DEPLOY_STEP_LABELS[r.step] : "a step"}; ${r.signal?.task_short_id ? `the line has it as ${r.signal.task_short_id}` : `filed as ${r.signal?.short_id ?? "a finding"}`}`);
     });
