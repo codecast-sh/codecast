@@ -605,6 +605,7 @@ import type * as lib_orgTemplateBindNote from "../lib/orgTemplateBindNote.js";
 import type * as lib_originatorChain from "../lib/originatorChain.js";
 import type * as lib_outboundUrlGuard from "../lib/outboundUrlGuard.js";
 import type * as lib_owedRules from "../lib/owedRules.js";
+import type * as lib_owedWork from "../lib/owedWork.js";
 import type * as lib_ownedChildRows from "../lib/ownedChildRows.js";
 import type * as lib_ownerDevice from "../lib/ownerDevice.js";
 import type * as lib_ownersAudit from "../lib/ownersAudit.js";
@@ -1932,6 +1933,7 @@ declare const fullApi: ApiFromModules<{
   "lib/originatorChain": typeof lib_originatorChain;
   "lib/outboundUrlGuard": typeof lib_outboundUrlGuard;
   "lib/owedRules": typeof lib_owedRules;
+  "lib/owedWork": typeof lib_owedWork;
   "lib/ownedChildRows": typeof lib_ownedChildRows;
   "lib/ownerDevice": typeof lib_ownerDevice;
   "lib/ownersAudit": typeof lib_ownersAudit;
