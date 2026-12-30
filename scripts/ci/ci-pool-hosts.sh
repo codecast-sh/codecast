@@ -169,13 +169,19 @@ if [ "$(/opt/ownci/git/bin/git version 2>/dev/null)" != "git version $GIT_VERSIO
     && sudo make -s prefix=/opt/ownci/git NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 install >/dev/null)
   rm -rf "$tmp"
 fi
-if [ "$(/opt/ownci/bun/$BUN_VERSION/bin/bun --version 2>/dev/null)" != "$BUN_VERSION" ]; then
+# Re-provision even an existing version: older runners populated this directory
+# from the network without checking the archive.
+install_bun() {
+  local BUN_VERSION=$1 BUN_SHA256=$2 tmp bin="/opt/ownci/bun/$1/bin"
   tmp=$(mktemp -d)
   fetch_checked "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip" "$BUN_SHA256" "$tmp/bun.zip"
   unzip -q "$tmp/bun.zip" -d "$tmp"
-  sudo install -D -m 755 "$tmp/bun-linux-x64/bun" "/opt/ownci/bun/$BUN_VERSION/bin/bun"
+  sudo install -D -m 755 "$tmp/bun-linux-x64/bun" "$bin/bun"
+  sudo ln -sfn bun "$bin/bunx"
   rm -rf "$tmp"
-fi
+}
+install_bun "$BUN_VERSION" "$BUN_SHA256"
+install_bun 1.5.0 a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
 sudo ln -sf "/opt/ownci/bun/$BUN_VERSION/bin/bun" /usr/local/bin/bun
 if [ "$(/opt/ownci/node/22/bin/node --version 2>/dev/null)" != "v$NODE_VERSION" ]; then
   tmp=$(mktemp -d)

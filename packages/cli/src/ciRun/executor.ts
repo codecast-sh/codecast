@@ -335,8 +335,11 @@ export class SlotExecutor implements Executor {
   }
 
   bunBin(version: string): string {
-    return installedTool(path.join(this.opt, "bun"), version, /^[0-9]+\.[0-9]+\.[0-9]+$/, "bun", (tmp) =>
-      sh("bash", ["-c", 'curl -fsSL https://bun.sh/install | BUN_INSTALL="$1" bash -s "bun-v$2" >/dev/null 2>&1', "_", tmp, version], { timeoutMs: 5 * 60_000 }));
+    // Only pool provisioning may download tools for the privileged runner.
+    if (version !== "1.4.4" && version !== "1.5.0") throw new Error(`unsupported CI bun version: ${version}`);
+    const bin = path.join(this.opt, "bun", version, "bin");
+    if (!existsSync(path.join(bin, "bun"))) throw new Error(`bun ${version} missing at ${bin}: rerun CI pool setup`);
+    return bin;
   }
 
   nodeBin(major: string): string {

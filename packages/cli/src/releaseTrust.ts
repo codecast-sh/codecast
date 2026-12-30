@@ -15,7 +15,7 @@ export const DARWIN_SIGNING_TEAM = "WRG9THCK9Q";
  * What codesign must confirm of a darwin release (`codesign --verify -R=<this>`): a chain to Apple and that team's
  * certificate. `TeamIdentifier` in `codesign -dv` is text the signer wrote, so it picks a message, never a verdict.
  */
-export const DARWIN_RELEASE_REQUIREMENT = `anchor apple generic and certificate leaf[subject.OU] = "${DARWIN_SIGNING_TEAM}"`;
+export const DARWIN_RELEASE_REQUIREMENT = `anchor apple generic and identifier "sh.codecast.cli" and certificate leaf[subject.OU] = "${DARWIN_SIGNING_TEAM}"`;
 
 /**
  * Public keys that may vouch for latest.json, by key id. Every publish signs
