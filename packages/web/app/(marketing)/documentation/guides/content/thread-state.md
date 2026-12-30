@@ -2,7 +2,7 @@ A long session is hard to walk back into. The transcript holds everything the ag
 
 With Thread State on, the agent keeps one short note pinned to the session that answers that question: what it is working on, where things stand, what comes next, and whether anything is yours to decide. It rewrites the note as the work moves and clears it when it stops being true. You see it on the composer the moment you open the session, and on the session's inbox card before you open anything.
 
-![The pinned state open on the composer: the headline, then the agent's ask, a Done checklist and a Next line; under it the same state as one line inside the composer](/documentation/thread-state/pinned-panel.webp "A pinned state in a conversation. At rest it is one line inside the composer. Click it and the whole note stands on top.")
+![The pinned state open on the composer: the headline, then the agent's ask, a Done checklist and a Next line; under it the same state as one line above the message box](/documentation/thread-state/pinned-panel.webp "A pinned state in a conversation. At rest it is one line above the message box. Click it and the whole note stands on top.")
 
 ## Turn it on
 
@@ -16,7 +16,7 @@ You don't need to ask for it once it is on, but you can steer it:
 
 ## What you see
 
-**In the conversation**, the note is one line inside the composer, beside the model:
+**In the conversation**, the note is one line above the message box, across from the model:
 
 - The mark says who acts next: in progress, needs you, complete or sleeping. When the session waits on you, the words are what it asks. Otherwise they are the headline, where the work stands. A yellow count says how many things it needs from you.
 - At the end, how old it is, such as *4m*. Once the thread has run well past the note, it turns yellow, and when messages are why, it counts them: *4h · 64 new messages*.
