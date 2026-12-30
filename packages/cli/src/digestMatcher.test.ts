@@ -131,7 +131,8 @@ test("a second pass changes nothing, also where one list's value is the other's 
 });
 
 test("what the server sends holds no value, and no two replies can be compared", () => {
-  const value = "made-up-Zz0-secret-88aa";
+  // No four characters of it are all hex, or a random salt would hold them by chance.
+  const value = "made-up-Zz0-secret-88zz";
   const [one, two] = [feedOf([{ name: "n", value }], newDigestSalt()), feedOf([{ name: "n", value }], newDigestSalt())];
   for (const feed of [one, two]) {
     const raw = Buffer.from(feed.digests[0]!.value, "base64").toString("latin1");
