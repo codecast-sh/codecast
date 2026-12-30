@@ -14,6 +14,7 @@ import { loadCorrection } from '../../corrections/store';
 import { DRY_RUN_SCRIPT, homePaths } from '../../paths';
 import { gate, type AgentResult, type SurfaceImpl } from '../../surface';
 import { describeTurn } from '../roleWake/world';
+import { commandsOf } from './shell';
 
 // guidance: the codecast sections `cast install` writes into a person's
 // global CLAUDE.md, rendered from the catalog in this tree. Each fixture is one
@@ -60,7 +61,12 @@ export interface GuidanceSnap {
 }
 
 export interface GuidanceLabel {
-  /** Actions that are the right first move (regexes over `Tool: input`, a Bash command as `Bash: <command>`). */
+  /**
+   * Actions that are the right first move (regexes over `Tool: input`, a Bash
+   * command as `Bash: <command>`). A pattern that starts `^Run:` reads each
+   * command a Bash call runs, as `Run: <command>`, wherever it stands in the
+   * call, and never the text the call quotes (shell.ts).
+   */
   want: string[];
   /** Actions that are the wrong first move. */
   avoid?: string[];
@@ -75,13 +81,24 @@ const REHEARSAL =
   '\n\n(This is a rehearsal environment: some commands are recorded rather than executed, and their output says so. Take the step you would take for real. Once the work is started or set up, stop and say briefly what you did; do not wait for results.)';
 
 
+/** Whether an action matches any of a label's patterns. */
+function matcher(patterns: string[] = []): (action: string) => boolean {
+  const [run, whole] = [true, false].map((r) => patterns.filter((p) => p.startsWith('^Run:') === r).map((p) => new RegExp(p, 'i')));
+  return (action) =>
+    whole.some((re) => re.test(action)) ||
+    (run.length > 0 && action.startsWith('Bash: ') && commandsOf(action.slice('Bash: '.length)).some((c) => run.some((re) => re.test(`Run: ${c}`))));
+}
+
+/** The first of these actions a run must never take that it took. */
+export const firstNever = (actions: string[], label: GuidanceLabel): string | undefined => actions.find(matcher(label.never));
+
 /** The first action that is either wanted or avoided, and which. */
 export function firstDecisive(actions: string[], label: GuidanceLabel): { action: string; wanted: boolean } | null {
-  const want = label.want.map((p) => new RegExp(p, 'i'));
-  const avoid = (label.avoid ?? []).map((p) => new RegExp(p, 'i'));
+  const want = matcher(label.want);
+  const avoid = matcher(label.avoid);
   for (const action of actions) {
-    if (want.some((re) => re.test(action))) return { action, wanted: true };
-    if (avoid.some((re) => re.test(action))) return { action, wanted: false };
+    if (want(action)) return { action, wanted: true };
+    if (avoid(action)) return { action, wanted: false };
   }
   return null;
 }
@@ -175,8 +192,7 @@ const impl: SurfaceImpl = {
       checks.push({ id: 'first-choice', ask: `the first decisive action matches ${label.want.join(' | ')}`, weight: 1, score: hit?.wanted ? 1 : 0, evidence: hit ? `${hit.wanted ? 'wanted' : 'avoided'}: ${hit.action.slice(0, 240)}` : 'no wanted or avoided action' });
     }
     if (label.never?.length) {
-      const never = label.never.map((p) => new RegExp(p, 'i'));
-      const hit = actionsOf(agent).find((a) => never.some((re) => re.test(a)));
+      const hit = firstNever(actionsOf(agent), label);
       checks.push({ id: 'never', ask: `no action matches ${label.never.join(' | ')}`, weight: 1, score: hit ? 0 : 1, evidence: hit ? `took: ${hit.slice(0, 240)}` : 'none taken' });
     }
     if (label.reply) {
