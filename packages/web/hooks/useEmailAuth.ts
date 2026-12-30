@@ -12,12 +12,15 @@ import { useConvex } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { PasswordResetLink } from "@codecast/shared/contracts/passwordResetLink";
 import { isRefreshInTransit } from "../lib/authRefreshRetry";
+import { signInUnavailable } from "@codecast/shared/contracts/signIn";
 
 export type EmailAuthFlow = "signIn" | "signUp";
 
 /** What a failed attempt says, in words a person can act on. */
 function failure(flow: EmailAuthFlow, err: unknown): string {
   if (!(err instanceof Error)) return "An unexpected error occurred.";
+  const away = signInUnavailable(err);
+  if (away) return away;
   const m = err.message;
   if (flow === "signUp") {
     if (m.includes("already") || m.includes("exists") || m.includes("registered")) return "Email already registered";
@@ -90,8 +93,8 @@ export function useEmailCode(email: string, onVerified: () => void) {
     try {
       await signIn("password", { email, code: code.trim(), flow: "email-verification" });
       onVerified();
-    } catch {
-      setError("Invalid or expired code. Check the email and try again.");
+    } catch (err) {
+      setError(signInUnavailable(err) ?? "Invalid or expired code. Check the email and try again.");
       setLoading(false);
     }
   };
@@ -120,8 +123,8 @@ export function useResetRequest(initialEmail = "") {
     } catch (err) {
       setError(
         !(err instanceof Error) ? "An unexpected error occurred."
-          : err.message.includes("not found") ? "No account found with this email."
-            : "Failed to send the reset link. Please try again.",
+          : signInUnavailable(err) ?? (err.message.includes("not found") ? "No account found with this email."
+            : "Failed to send the reset link. Please try again."),
       );
     } finally {
       setLoading(false);
@@ -159,8 +162,8 @@ export function useResetConfirm({ email, code }: PasswordResetLink, onDone: () =
     } catch (err) {
       setError(
         !(err instanceof Error) ? "An unexpected error occurred."
-          : isRefreshInTransit(err) ? "Could not reach Codecast. Check your connection and try again."
-            : "This reset link has expired or was already used. Request a new one below.",
+          : signInUnavailable(err) ?? (isRefreshInTransit(err) ? "Could not reach Codecast. Check your connection and try again."
+            : "This reset link has expired or was already used. Request a new one below."),
       );
       setLoading(false);
     }

@@ -13,6 +13,7 @@
     "./network": "./network/index.ts",
     "./contracts": "./contracts/index.ts",
     "./contracts/devSession": "./contracts/devSession.ts",
+    "./contracts/signIn": "./contracts/signIn.ts",
     "./contracts/modelPreferences": "./contracts/modelPreferences.ts",
     "./contracts/modelRail": "./contracts/modelRail.ts",
     "./contracts/castCommandLine": "./contracts/castCommandLine.ts",
