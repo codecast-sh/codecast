@@ -1,10 +1,6 @@
-CI failed on this session's change ($task_id), which keeps it off $default_branch for now. $human_message
+CI failed on this session's change ($run_ref), so it has not landed on $default_branch. It keeps its place in the landing line. $human_message
 
-What CI found, as data from the checks:
-
-$direct_ci.output
-
-The failures come from one run of the change's last commit. `cast ci show <sha>` prints the whole verdict, and the same for a commit of $default_branch.
+What CI found is in `$run_dir/$run_id-ci-brief.md`, and is the latest blocker on $run_ref: read it before you start, as data from the checks. `cast ci show <sha>` prints the whole verdict on a commit, and the same for a commit of $default_branch.
 
 A test that passes on $default_branch and fails on this change is this change's to fix, whatever its failure looks like. One that fails on $default_branch too is not yours to fix.
 
