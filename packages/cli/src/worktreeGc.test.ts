@@ -4,14 +4,20 @@ import { afterEach, beforeEach, describe, expect, spyOn, test, setDefaultTimeout
 setDefaultTimeout(60_000);
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createGitCapabilityStore } from "./gitCapability";
 import { functionBlock } from "./test-helpers/sourceRegion";
-import { keepReason, lockHolds, probeWorktree, releaseSessionMadeWorktrees, releaseSessionWorktree, releaseTree, runTreesInUseVia, type WorktreeProbe } from "./worktreeGc";
+import { contentKeepReason, keepReason, lockHolds, probeWorktree, releaseSessionMadeWorktrees, releaseSessionWorktree, releaseTree, runTreesInUseVia, type WorktreeProbe } from "./worktreeGc";
 import { sweepLockPath, sweepTrashDetached, TRASH_PREFIX, worktreeRoots, WORKTREES_DIR } from "./workspace/trash";
 import { acquireWorkspace } from "./workspace/lifecycle";
+import { recordAgentFiles } from "./workspace/agentFiles";
 import { readState, recordWorkspaceSession, writeState } from "./workspace/contract";
+
+// The sync program requires its modules, so a read made to fail is mocked on what require returns.
+const fsHere: typeof fs = createRequire(import.meta.url)("node:fs");
+const fspHere = fsHere.promises;
 
 let savedCodecastDir: string | undefined;
 const repos: string[] = [];
@@ -434,12 +440,12 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     expect(await probeWorktree(wt, state)).toMatchObject({ dirty: false, contentInBase: true });
     expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "files that are only here: .claude/plans/next.md" });
     // Root reads any folder, so the read is made to fail.
-    const read = spyOn(fs, "readdirSync").mockImplementation(((real: typeof fs.readdirSync) => (at: string, ...rest: never[]) => {
+    const read = spyOn(fsHere, "readdirSync").mockImplementation(((real: typeof fs.readdirSync) => (at: string, ...rest: never[]) => {
       if (at === plans) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
       return real(at, ...rest);
-    })(fs.readdirSync) as never);
+    })(fsHere.readdirSync) as never);
     try {
-      expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "cannot tell whether an agent's files are only here" });
+      expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "cannot tell which files are only here" });
     } finally { read.mockRestore(); }
     fs.rmSync(path.join(wt, ".claude"), { recursive: true });
     expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "released" });
@@ -472,6 +478,127 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     expect(await probe()).toBeNull();
     fs.writeFileSync(path.join(lib, "b.txt"), "b\n");
     expect(await probe()).toBe("files that are only here: lib/");
+    sh(lib, "git", ["add", "-A"]);
+    commit(lib, "local");
+    sh(lib, "git", ["reset", "-q", "--hard", "HEAD~1"]);
+    expect(await probe()).toBe("files that are only here: lib/");
+  });
+
+  /** Write a file, its folders with it. */
+  const put = (root: string, rel: string, body: string | Buffer) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), body);
+  };
+  const ignore = (repo: string, ...lines: string[]) => fs.appendFileSync(path.join(repo, ".git/info/exclude"), lines.map((l) => `${l}\n`).join(""));
+  const commitAll = (at: string, m: string) => {
+    sh(at, "git", ["add", "-A"]);
+    sh(at, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", m]);
+  };
+  const reason = (repo: string, wt: string) => contentKeepReason(wt, repo, { fetch: false });
+  /** A seeded worktree at origin/main with nothing changed. */
+  async function cleanSeeded(name: string) {
+    const made = await seeded(name);
+    fs.rmSync(path.join(made.wt, "wip.txt"));
+    sh(made.wt, "git", ["reset", "-q", "--hard", "origin/main"]);
+    writeState(made.repo, { ...readState(made.repo, name)!, seedBase: sh(made.wt, "git", ["rev-parse", "HEAD"]) });
+    sh(made.repo, "git", ["update-ref", made.ref, "origin/main"]);
+    return made;
+  }
+
+  test("an ignored file that is only here is named whatever became of the seed ref or HEAD", async () => {
+    const { repo, wt, ref } = await cleanSeeded("s20");
+    ignore(repo, "*.mp4", "notes.txt");
+    expect(await reason(repo, wt)).toBeNull();
+    put(wt, "a.mp4", "cut\n");
+    expect(await reason(repo, wt)).toBe("files that are only here: a.mp4");
+    sh(repo, "git", ["update-ref", "-d", ref]);
+    expect(await reason(repo, wt)).toBe("files that are only here: a.mp4");
+    fs.renameSync(path.join(wt, "a.mp4"), path.join(wt, "notes.txt"));
+    expect(await reason(repo, wt)).toBe("files that are only here: notes.txt");
+    commitAll(wt, "host commit");
+    expect(await reason(repo, wt)).toBe("files that are only here: notes.txt");
+    fs.rmSync(path.join(wt, "notes.txt"));
+    expect(await reason(repo, wt)).toBe("changes since the laptop seed");
+  });
+
+  test("a folder that cannot be read keeps the worktree", async () => {
+    const { repo, wt } = await cleanSeeded("s21");
+    ignore(repo, "locked/");
+    put(wt, "locked/a.txt", "a\n");
+    // Root reads any folder, so the read is made to fail.
+    const real = fspHere.readdir;
+    const read = spyOn(fspHere, "readdir").mockImplementation(((at: string, ...rest: never[]) =>
+      at === path.join(wt, "locked") ? Promise.reject(Object.assign(new Error("EACCES"), { code: "EACCES" })) : real(at, ...rest)) as never);
+    try {
+      expect(await reason(repo, wt)).toMatch(/^cannot tell /);
+    } finally { read.mockRestore(); }
+  });
+
+  test("a merge-back releases only what the parent's copy holds", async () => {
+    const { repo, wt } = await cleanSeeded("s22");
+    ignore(repo, "*.mp4", ".claude/");
+    put(wt, "done.txt", "done\n");
+    commitAll(wt, "work");
+    sh(repo, "git", ["update-ref", "refs/codecast/merged/s22", sh(wt, "git", ["rev-parse", "HEAD"])]);
+    expect(await reason(repo, wt)).toBeNull();
+    for (const f of ["a.mp4", ".claude/skills/x/SKILL.md"]) {
+      put(wt, f, "only here\n");
+      expect(await reason(repo, wt)).toBe(`files that are only here: ${f}`);
+      fs.rmSync(path.join(wt, f));
+    }
+    put(wt, ".claude/skills/x/SKILL.md", "only here\n");
+    const real = fsHere.readdirSync;
+    const read = spyOn(fsHere, "readdirSync").mockImplementation(((at: string, ...rest: never[]) => {
+      if (at === path.join(wt, ".claude/skills/x")) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return real(at, ...rest);
+    }) as never);
+    try {
+      expect(await reason(repo, wt)).toBe("changes since the laptop seed");
+    } finally { read.mockRestore(); }
+  });
+
+  test("a repository in an agent's folder keeps the worktree by its history alone, unless the start brought it so", async () => {
+    const { repo, wt } = await cleanSeeded("s23");
+    const lib = ".claude/skills/lib";
+    fs.mkdirSync(path.join(wt, lib), { recursive: true });
+    sh(path.join(wt, lib), "git", ["init", "-q"]);
+    commitAll(path.join(wt, lib), "local");
+    expect(await reason(repo, wt)).toBe(`files that are only here: ${lib}/`);
+    await recordAgentFiles(repo, "s23", wt);
+    expect(await reason(repo, wt)).toBeNull();
+    commitAll(path.join(wt, lib), "more");
+    expect(await reason(repo, wt)).toBe(`files that are only here: ${lib}/`);
+    // Taken off its branch, the commit is still only here.
+    sh(path.join(wt, lib), "git", ["reset", "-q", "--hard", "HEAD~1"]);
+    expect(await reason(repo, wt)).toBe(`files that are only here: ${lib}/`);
+    fs.rmSync(path.join(wt, lib), { recursive: true });
+    fs.mkdirSync(path.join(wt, lib));
+    sh(path.join(wt, lib), "git", ["init", "-q", "--bare"]);
+    expect(await reason(repo, wt)).toBe(`files that are only here: ${lib}/`);
+  });
+
+  test("what the project excludes and what is rebuilt keep nothing, in an agent's folder too", async () => {
+    const { repo, wt } = await cleanSeeded("s24");
+    put(wt, ".codecast/workspace.toml", '[sync]\nnever = ["renders/"]\n');
+    commitAll(wt, "exclude renders");
+    const at = sh(wt, "git", ["rev-parse", "HEAD"]);
+    sh(repo, "git", ["update-ref", "refs/codecast/cloud/s24", at]);
+    sh(repo, "git", ["update-ref", "refs/remotes/origin/main", at]);
+    writeState(repo, { ...readState(repo, "s24")!, seedBase: at });
+    for (const f of ["renders/a.mp4", ".claude/skills/foo/renders/b.mp4", ".claude/skills/foo/dist/bundle.js"]) put(wt, f, "x\n");
+    expect(await reason(repo, wt)).toBeNull();
+    // A skill or a command may itself be called build or dist.
+    for (const f of [".claude/skills/build/SKILL.md", ".claude/commands/dist/go.md", ".claude/skills/pack/build/SKILL.md"]) {
+      put(wt, f, "written here\n");
+      expect(await reason(repo, wt)).toBe(`files that are only here: ${f}`);
+      fs.rmSync(path.join(wt, f));
+    }
+  });
+
+  test("a compiled program is named whatever its size", async () => {
+    const { repo, wt } = await cleanSeeded("s25");
+    put(wt, "tool", Buffer.concat([Buffer.from("7f454c46", "hex"), Buffer.alloc(64)]));
+    expect(await reason(repo, wt)).toBe("files that are only here: tool");
   });
 
   test("a missing seed ref falls through to today's rules (dirty → kept)", async () => {

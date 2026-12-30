@@ -57,6 +57,8 @@ import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/tra
 import { agentFilesOnlyIn } from "./workspace/agentFiles.js";
 import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
 import { treeGitDir } from "./land/hold.js";
+import { isNativeBinary } from "./cloud/mirror/discovery.js";
+import { readSyncScope } from "./cloud/syncScope.js";
 import { runSide, type Skipped, type SnapshotResult } from "./cloud/syncSide.js";
 import { MERGED_REF_PREFIX, worktreeMatchesMergedBack } from "./mergeBack.js";
 import { lineRunsRoot, runTreeNames, runTreesOf } from "./workflow/runDirs.js";
@@ -95,6 +97,7 @@ async function git(cwd: string, args: string[], timeoutMs = 30_000): Promise<str
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
     encoding: "utf-8",
     timeout: timeoutMs,
+    maxBuffer: 256 * 1024 * 1024,
     // A credential prompt on a fetch would sit on an open stdin until the
     // timeout; a GC has no one to answer it.
     // GIT_OPTIONAL_LOCKS=0: judging a checkout never writes to it; a `git status`
@@ -116,7 +119,7 @@ export type WorktreeProbe = {
    * null = not seeded, or the seed ref is gone / git failed (today's rules apply).
    */
   hostOnlyWork?: boolean | null;
-  /** The files behind that work which no snapshot carries, so they are only here. null = an agent's files could not be read. */
+  /** Seeded worktrees only: files here that no commit and no other checkout holds. null = something could not be read. */
   onlyHere?: string[] | null;
 };
 
@@ -128,7 +131,7 @@ export function keepReason(probe: WorktreeProbe): string | null {
     if (!only.length) return "changes since the laptop seed";
     return `files that are only here: ${only.slice(0, 3).join(", ")}${only.length > 3 ? ` and ${only.length - 3} more` : ""}`;
   }
-  if (probe.onlyHere === null) return "cannot tell whether an agent's files are only here";
+  if (probe.onlyHere === null) return "cannot tell which files are only here";
   if (probe.dirty) return "uncommitted changes";
   // Why: a squash or rebase merge rewrites the commits, so the branch still
   // counts as ahead while its content is already on the base (ct-49542).
@@ -245,52 +248,77 @@ export async function probeWorktree(
   const work = await hostOnlyWorkSince(worktreePath, opts.startPoint, opts.seedBase);
   // Read apart from the rest: git may ignore an agent's file, so a worktree that looks clean says nothing about it.
   const agents = await agentFilesHere(worktreePath);
-  if (agents?.length) return { dirty, aheadOfOrigin, contentInBase, hostOnlyWork: true, onlyHere: [...(work.onlyHere ?? []), ...agents] };
-  return { dirty, aheadOfOrigin, contentInBase, ...(agents || work.hostOnlyWork ? work : { hostOnlyWork: null, onlyHere: null }) };
+  const named = [...(work.onlyHere ?? []), ...(agents ?? [])];
+  if (named.length) return { dirty, aheadOfOrigin, contentInBase, hostOnlyWork: true, onlyHere: named };
+  if (work.onlyHere && agents) return { dirty, aheadOfOrigin, contentInBase, ...work };
+  return { dirty, aheadOfOrigin, contentInBase, hostOnlyWork: work.hostOnlyWork || null, onlyHere: null };
 }
 
 /** What a snapshot leaves out that is no work: folders the host rebuilds, what the project excludes, and what a process leaves behind without content of its own. */
 const holdsNothing = (s: Skipped) => s.reason === "rebuilt" || s.reason === "never" || s.reason === "special" || (s.reason === "live" && /(?:\.sock|\.pid|-shm)$/.test(s.path));
 
+const isFile = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isFile();
+
+function isCompiled(file: string): boolean {
+  const head = Buffer.alloc(4);
+  const fd = fs.openSync(file, "r");
+  try { fs.readSync(fd, head, 0, 4, 0); } finally { fs.closeSync(fd); }
+  return isNativeBinary(head);
+}
+
+/**
+ * The worktree read whole (cloud/syncSide.ts, gitignored and credential files
+ * included, by the project's own sync patterns) against `baseTree`, whatever
+ * that is: the seed, or HEAD's tree when the seed is gone. `onlyHere` names
+ * what that read leaves out (a recording, a live database, a repository
+ * inside), and what it holds that git ignores or that is a compiled program.
+ * A file the start copied beside the seed is none while it is as it came.
+ * Throws when anything could not be read.
+ */
+async function readAgainst(worktreePath: string, baseTree: string): Promise<{ onlyHere: string[]; asStarted: boolean }> {
+  const { tree, skipped, unreadable } = await runSide<SnapshotResult>({ op: "snapshot", cwd: worktreePath, scope: readSyncScope(worktreePath), skippedLimit: Number.MAX_SAFE_INTEGER });
+  if (unreadable) throw new Error(`cannot read ${unreadable[0]}`);
+  const owner = worktreeOwner(worktreePath);
+  const inputs = owner && path.join(owner.repoRoot, ".codecast", "workspaces", owner.name, "inputs");
+  const asCopied = (f: string) => {
+    const [came, here] = [inputs && path.join(inputs, f), path.join(worktreePath, f)];
+    return !!came && isFile(came) && isFile(here) && fs.statSync(came).size === fs.statSync(here).size && fs.readFileSync(came).equals(fs.readFileSync(here));
+  };
+  const inBase = (f: string) => git(worktreePath, ["rev-parse", "--verify", "--quiet", `${baseTree}:${f}`]).catch(() => "");
+  const asSeeded = async (f: string) => {
+    const blob = isFile(path.join(worktreePath, f)) && (await inBase(f));
+    return !!blob && blob === (await git(worktreePath, ["hash-object", "--no-filters", "--", f]));
+  };
+  const onlyHere: string[] = [];
+  for (const s of skipped) {
+    if (holdsNothing(s) || asCopied(s.path) || (await asSeeded(s.path)) || (s.reason === "repo" && (await isCleanSubmodule(worktreePath, s.path)))) continue;
+    onlyHere.push(s.path);
+  }
+  if (tree === baseTree) return { onlyHere, asStarted: true };
+  const list = async (...args: string[]) => (await git(worktreePath, args)).split("\0").filter(Boolean);
+  const differ = (await list("diff", "--name-only", "--no-renames", "-z", baseTree, tree)).filter((f) => !asCopied(f));
+  const [tracked, seen] = [new Set(await list("ls-files", "-z")), new Set(await list("ls-files", "-z", "--others", "--exclude-standard"))];
+  const left = new Set(onlyHere);
+  onlyHere.push(...differ.filter((f) => !tracked.has(f) && !left.has(f) && isFile(path.join(worktreePath, f)) && (!seen.has(f) || isCompiled(path.join(worktreePath, f)))));
+  return { onlyHere, asStarted: !differ.length };
+}
+
 /**
  * Has the host made anything since the seed? A commit past the seed base is
- * work; otherwise the worktree is read whole (cloud/syncSide.ts, gitignored and
- * credential files included) and compared with the seed ref's tree. What that
- * read leaves out (a recording, a live database, a repository inside, an
- * agent's instructions or skill) is work too. A file the start copied beside
- * the seed is none while it is as it came. One the seed itself holds and the
- * read leaves out keeps the worktree, since the two trees differ by it. null
- * when the ref is gone or git fails: the caller falls through to the
- * dirty/ahead rules, which keep the worktree.
+ * work, and so is a tree that is not as the seed left it. A file the seed holds
+ * and the read leaves out keeps the worktree, since the two trees differ by it.
+ * `hostOnlyWork` is null when the ref is gone or nothing can be read, which
+ * leaves the verdict to the dirty/ahead rules; the files that are only here are
+ * looked for all the same.
  */
 async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedBase: string): Promise<Pick<WorktreeProbe, "hostOnlyWork" | "onlyHere">> {
+  const moved = (await git(worktreePath, ["rev-parse", "HEAD"])) !== seedBase;
+  const seedTree = await git(worktreePath, ["rev-parse", "--verify", "--quiet", `${startPoint}^{tree}`]).catch(() => "");
   try {
-    if ((await git(worktreePath, ["rev-parse", "HEAD"])) !== seedBase) return { hostOnlyWork: true };
-    const seedTree = await git(worktreePath, ["rev-parse", `${startPoint}^{tree}`]);
-    const { tree, skipped } = await runSide<SnapshotResult>({ op: "snapshot", cwd: worktreePath, skippedLimit: Number.MAX_SAFE_INTEGER });
-    const owner = worktreeOwner(worktreePath);
-    const inputs = owner && path.join(owner.repoRoot, ".codecast", "workspaces", owner.name, "inputs");
-    const isFile = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isFile();
-    const asCopied = (f: string) => {
-      const [came, here] = [inputs && path.join(inputs, f), path.join(worktreePath, f)];
-      return !!came && isFile(came) && isFile(here) && fs.statSync(came).size === fs.statSync(here).size && fs.readFileSync(came).equals(fs.readFileSync(here));
-    };
-    const inSeed = (f: string) => git(worktreePath, ["rev-parse", "--verify", "--quiet", `${seedTree}:${f}`]).catch(() => "");
-    const asSeeded = async (f: string) => {
-      const blob = isFile(path.join(worktreePath, f)) && (await inSeed(f));
-      return !!blob && blob === (await git(worktreePath, ["hash-object", "--no-filters", "--", f]));
-    };
-    const onlyHere: string[] = [];
-    for (const s of skipped) {
-      if (holdsNothing(s) || asCopied(s.path) || (await asSeeded(s.path)) || (s.reason === "repo" && (await isCleanSubmodule(worktreePath, s.path)))) continue;
-      onlyHere.push(s.path);
-    }
-    if (onlyHere.length) return { hostOnlyWork: true, onlyHere };
-    if (tree === seedTree) return { hostOnlyWork: false };
-    const differ = (await git(worktreePath, ["diff", "--name-only", "--no-renames", "-z", seedTree, tree])).split("\0").filter(Boolean);
-    return { hostOnlyWork: !differ.every(asCopied) };
+    const { onlyHere, asStarted } = await readAgainst(worktreePath, seedTree || (await git(worktreePath, ["rev-parse", "HEAD^{tree}"])));
+    return { hostOnlyWork: moved || onlyHere.length > 0 || (seedTree ? !asStarted : null), onlyHere };
   } catch {
-    return { hostOnlyWork: null };
+    return { hostOnlyWork: moved || null, onlyHere: null };
   }
 }
 
@@ -306,14 +334,14 @@ async function agentFilesHere(worktreePath: string): Promise<string[] | null> {
   }
 }
 
-/** A submodule at the commit the checkout records for it, with nothing changed inside. */
+/** A submodule at the commit the checkout records for it, with nothing changed inside and no commit only it holds. */
 async function isCleanSubmodule(worktreePath: string, folder: string): Promise<boolean> {
   const rel = folder.replace(/\/$/, "");
   try {
     const recorded = /^160000 ([0-9a-f]+) /.exec(await git(worktreePath, ["ls-files", "-s", "--", rel]))?.[1];
     if (!recorded) return false;
     const at = path.join(worktreePath, rel);
-    return (await git(at, ["rev-parse", "HEAD"])) === recorded && !(await git(at, ["status", "--porcelain", "--ignored"]));
+    return (await git(at, ["rev-parse", "HEAD"])) === recorded && !(await git(at, ["status", "--porcelain", "--ignored"])) && !(await git(at, ["rev-list", "-n1", "--all", "--reflog", "--not", "--remotes", recorded]));
   } catch {
     return false;
   }
@@ -409,8 +437,10 @@ export async function contentKeepReason(worktreePath: string, repoRoot: string, 
     return `git probe failed: ${(err as Error).message.split("\n")[0]}`;
   }
   // A worker whose every change is already in its parent's checkout
-  // (mergeBack.ts) holds nothing the parent lacks, pushed or not.
-  return (await worktreeMatchesMergedBack(worktreePath).catch(() => false)) ? null : keepReason(probe);
+  // (mergeBack.ts) holds nothing the parent lacks, pushed or not. That match
+  // does not see what git ignores, so a file that is only here still keeps it.
+  const nothingOnlyHere = probe.onlyHere === undefined || probe.onlyHere?.length === 0;
+  return nothingOnlyHere && (await worktreeMatchesMergedBack(worktreePath).catch(() => false)) ? null : keepReason(probe);
 }
 
 /**
