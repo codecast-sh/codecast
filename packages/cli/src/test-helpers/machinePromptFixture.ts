@@ -38,7 +38,7 @@ import { orcaPane } from "../orca";
 import { unreachableTerminalOf, UNREADABLE_SCREEN_HOLD_REASON } from "../../../shared/contracts/deliveryHold";
 import { isAccountCopyDialog } from "../accountCopyResume.js";
 import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR } from "../tmuxPaneState.js";
-import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "../tmuxPaneState.js";
+import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE, composerScrolledPastCaret, dropGreySuggestion, isClaudeRewindDialog } from "../tmuxPaneState.js";
 import * as interactivePrompt from "../interactivePrompt";
 import { planSessionTeardown } from "../sessionProcessMatcher";
 import { planHandoffTarget } from "../planHandoff";
@@ -219,7 +219,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null, 
     ensureTmuxPaneWide: async () => {}, glyphlessPromptPattern: () => null,
     classifyGlyphlessClientPaneState: fail("glyphless classification"), paneHasNoAgent: async () => false,
     acceptTrustPrompt: fail("trust input"), answerResumeCwdPicker: fail("cwd input"), DEAD_PANE_ERROR: "dead",
-    CLAUDE_OVERPAINTED_RULE, composerScrolledPastCaret,
+    CLAUDE_OVERPAINTED_RULE, composerScrolledPastCaret, dropGreySuggestion,
     // An agent is alive in the pane and it is not a headless run: the unknown-screen path's two questions.
     panePresenceVerdict: async () => "live", holdForHeadlessRun: async () => {},
     CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE,
