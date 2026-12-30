@@ -193,4 +193,26 @@ describe("cast flow edit <path.cast> set", () => {
     expect(() => planStationSet(gated.root, gated.file, "review", "one_brief=true")).toThrow("the flow would not run");
     expect(fs.readFileSync(gated.file, "utf8")).not.toContain("one_brief");
   });
+
+  test("refuses a graph reached through a link, and leaves the link and its target alone", () => {
+    const { root, file } = at();
+    const away = at();
+    fs.symlinkSync(path.dirname(away.file), path.join(root, "away"));
+    fs.symlinkSync(file, path.join(root, "lines/alias.cast"));
+    expect(() => planStationSet(root, path.join(root, "away/land.cast"), "review", "one_brief=true")).toThrow("reached through a link");
+    expect(() => planStationSet(root, path.join(root, "lines/alias.cast"), "review", "one_brief=true")).toThrow("reached through a link");
+    expect(fs.lstatSync(path.join(root, "lines/alias.cast")).isSymbolicLink()).toBe(true);
+    expect([file, away.file].map((f) => fs.readFileSync(f, "utf8"))).toEqual([LAND, LAND]);
+  });
+
+  test("keeps a comment beside the value, and refuses a setting written twice", () => {
+    const withAttr = (attr: string) => LAND.replace("timeout=5400,", `timeout=5400, ${attr},`);
+    const noted = at(withAttr("one_brief=false/*foo*/"));
+    applyFlowEdit(planStationSet(noted.root, noted.file, "review", "one_brief=true"));
+    expect(fs.readFileSync(noted.file, "utf8")).toBe(withAttr("one_brief=true/*foo*/"));
+    for (const attr of ["one_brief=false, one_brief=false", "one_brief=true, one_brief=false"]) {
+      const twice = at(withAttr(attr));
+      expect(() => planStationSet(twice.root, twice.file, "review", "one_brief=true")).toThrow("more than once");
+    }
+  });
 });
