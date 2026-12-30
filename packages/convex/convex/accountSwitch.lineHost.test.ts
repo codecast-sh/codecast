@@ -101,8 +101,36 @@ describe("a line host on its own fleet store", () => {
     expect(parkedOnActiveAccount({ cc_account: null }, f.host as any, f.now)).toBe(true);
   });
 
+  test("same-account recovery waits for room on the host even when another account has room", async () => {
+    const f = fixture();
+    f.tables.users[0].cc_recovery_mode = "resume";
+    expect((await f.run("line-host")).acted).not.toBe("switch");
+    expect(f.tables.daemon_commands).toHaveLength(0);
+    expect((await f.ahead("line-host")).acted).not.toBe("switch");
+    const current = f.laptop.cc_accounts.profiles[1];
+    current.usage.session.percent = 10;
+    current.usage.session.resets_at = f.now - 500;
+    current.usage.weekly.percent = 10;
+    expect(await f.run("line-host")).toMatchObject({ acted: "continue" });
+  });
+
+  test("a saved ask mode proposes the pool account without switching", async () => {
+    const f = fixture();
+    f.tables.users[0].cc_recovery_mode = "ask";
+    expect(await f.run("line-host")).toMatchObject({ acted: "proposed", profile: "pool-b" });
+    expect(f.tables.daemon_commands).toHaveLength(0);
+  });
+
+  test("a saved choice applies even without a laptop row", async () => {
+    const f = fixture();
+    f.tables.users[0].cc_recovery_mode = "auto";
+    f.tables.devices = [f.host];
+    expect((await f.run("line-host")).acted).not.toBe("off");
+  });
+
   test("a park on a spent pool account moves the host to the pool account with room", async () => {
     const f = fixture();
+    f.tables.users[0].cc_recovery_mode = "auto";
     const res = await f.run("line-host");
     expect(res).toMatchObject({ acted: "switch", profile: "pool-b" });
     expect(f.tables.daemon_commands).toHaveLength(1);
