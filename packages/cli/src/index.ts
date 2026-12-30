@@ -4470,7 +4470,9 @@ accountsCmd
         const setup = accountTokenInfo(p.name);
         // A minted token outranks the store at launch, so it is the note that
         // says what sessions on this profile actually run on.
-        const tokenNote = p.access_refused_at
+        const tokenNote = p.token_revoked
+          ? ` ${c.yellow}· token revoked — cast accounts token ${poolShown(p).name}${c.reset}`
+          : p.access_refused_at
           ? ` ${c.yellow}· organization refuses subscription access — not used for sessions${c.reset}`
           : setup
           ? (setup.expires_at <= Date.now()
