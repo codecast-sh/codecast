@@ -18,11 +18,14 @@
 // and goes on from the file it saved. After a change it says what production has,
 // as read back, or that it cannot be told.
 //
-// Convex cannot write a setting only if it still has a certain value. So run.sh
-// starts every verb that writes under codecast's turn (`cast repo lease`), and
-// each reads what it judged by once more right before it writes, and after.
-import { createHash, createHmac, createPrivateKey, timingSafeEqual } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, openSync, realpathSync, writeSync } from "node:fs";
+// Convex cannot write a setting only if it still has a certain value. So one
+// verb that writes runs at a time on a machine (LOCK), and each reads what it
+// judged by once more right before it writes, and after. `--hold <command>`
+// runs that command under the same lock.
+import { spawn } from "node:child_process";
+import { createHash, createHmac, createPrivateKey, createSign, timingSafeEqual } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { keyServiceFile, KEY_SERVICE_SETTINGS } from "./key-service-file.mjs";
 import { privateFile } from "./prod-call.mjs";
@@ -30,6 +33,7 @@ import { privateFile } from "./prod-call.mjs";
 const DAY = 86_400_000;
 const DAYS_IN_USE = 7; // the key service, before the key it replaces goes
 const DAYS_EMPTY = 1; // the old key set, before its private half goes
+const MINUTES_TO_FINISH = 35; // an action goes on for up to 30 with the settings it began with
 const DAYS_TO_COME_BACK = 14; // since the settings were sent, before old refresh tokens are refused
 const NO_KEYS = '{"keys":[]}';
 
@@ -41,7 +45,8 @@ const SWITCHES = {
   SIGN_IN_OLD_REFRESH_TOKENS: { on: "refuse", old: [] },
 };
 // The sign-in library keeps its key on one line, with spaces for line ends.
-const rsa = (pem) => createPrivateKey({ key: Buffer.from(pem.replace(/-----[A-Z ]+-----|\s/g, ""), "base64"), format: "der", type: "pkcs8" }).asymmetricKeyType === "rsa";
+const rsaKey = (pem) => createPrivateKey({ key: Buffer.from(pem.replace(/-----[A-Z ]+-----|\s/g, ""), "base64"), format: "der", type: "pkcs8" });
+const rsa = (pem) => rsaKey(pem).asymmetricKeyType === "rsa";
 // `like`: whether a saved value can be what it says. `with`: what goes with it. `leaves`: what stands there afterwards.
 const OLD_KEYS = {
   CONNECTION_SECRETS_KEY: { by: "VAULT_KEY_SOURCE", with: ["CONNECTION_SECRETS_KEY_PREVIOUS"], like: (v) => v.length >= 32 },
@@ -54,7 +59,7 @@ const mailKeyLike = (v) => /^re_[A-Za-z0-9_]{16,200}$/.test(v);
 const MAIL_FROM = "Codecast <support@codecast.sh>"; // EMAIL_FROM in convex/emails/send.ts
 
 const EVERY_MS = 5_000, SAME_READS = 24; // 2 minutes of the same answer, before a change that had no answer is judged
-const holder = process.ppid; // `cast repo lease`, which holds the turn
+const LOCK = join(homedir(), ".codecast", "key-move.lock");
 
 const stop = (why) => {
   console.error(`key-move: ${why}`);
@@ -63,9 +68,57 @@ const stop = (why) => {
 const print = (value) => createHash("sha256").update(value).digest("hex").slice(0, 12);
 const told = (name, value) => `${name}, ${value.length} characters, fingerprint ${print(value)}`;
 
+/** A new file of one's own, on the disk when this returns. */
+function writeNew(file, text) {
+  const fd = openSync(file, "wx", 0o600);
+  writeSync(fd, text);
+  fsyncSync(fd);
+  closeSync(fd);
+}
+let mine; // what this command wrote into the lock
+const held = () => {
+  try {
+    return readFileSync(LOCK, "utf-8");
+  } catch {}
+};
+/** Takes the machine's one lock until this command ends, or refuses at once and says who has it. */
+function hold(what) {
+  mkdirSync(dirname(LOCK), { recursive: true });
+  const text = JSON.stringify({ pid: process.pid, what, decision: process.env.CODECAST_PROD_YES ?? "", at: new Date().toISOString() });
+  try {
+    writeNew(LOCK, text);
+  } catch (error) {
+    if (error.code !== "EEXIST") stop(`its lock ${LOCK} cannot be made (${error.code}). Nothing was changed`);
+    let by;
+    try {
+      by = JSON.parse(held());
+    } catch {}
+    if (!by) stop(`the lock ${LOCK} is held by one that left no name. Nothing was changed. If no key-move runs on this machine, check with \`${asked("state")}\`, then delete that file`);
+    const who = `${by.what} (pid ${by.pid}, ${by.decision}, since ${by.at})`;
+    let runs = true;
+    try {
+      process.kill(by.pid, 0);
+    } catch (gone) {
+      runs = gone.code !== "ESRCH";
+    }
+    stop(runs ? `held by ${who}: one at a time on a machine. Nothing was changed` : `held by ${who}, which no longer runs, so its change may be half way. Nothing was changed. Check with \`${asked("state")}\`, then delete ${LOCK}`);
+  }
+  mine = text;
+  process.on("exit", () => held() === mine && unlinkSync(LOCK));
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
+    console.error(`key-move: stopped by ${signal}. Whether a change went through cannot be told: check with \`${asked("state")}\``);
+    process.exit(143);
+  });
+}
 const asked = (what) => `CODECAST_PROD_RUN=vault-key-move CODECAST_PROD_YES=${process.env.CODECAST_PROD_YES || "sd-N"} packages/convex/run.sh key-move ${what}`;
 
 const args = process.argv.slice(2);
+if (args[0] === "--hold") {
+  hold("connectionKeyRotation:run");
+  const child = spawn(args[1], args.slice(2), { stdio: "inherit" });
+  process.on("exit", () => child.kill());
+  process.exit(await new Promise((done) => child.on("error", () => done(127)).on("exit", (code) => done(code ?? 1))));
+}
 const local = args[0] === "--local" && !!args.shift();
 const [verb, ...rest] = args;
 const { CONVEX_SELF_HOSTED_URL: url, CONVEX_SELF_HOSTED_ADMIN_KEY: adminKey } = process.env;
@@ -97,7 +150,7 @@ async function call(kind, path, args) {
 }
 
 const SETTINGS = "_system/cli/queryEnvironmentVariables";
-const byName = (rows) => Object.fromEntries(rows.map((r) => [r.name, { value: r.value, days: (Date.now() - r._creationTime) / DAY }]));
+const byName = (rows) => Object.fromEntries(rows.map((r) => [r.name, { value: r.value, at: r._creationTime, days: (Date.now() - r._creationTime) / DAY }]));
 /** Production's settings: each value, and when it was last written. */
 const settings = async () => byName(await call("query", SETTINGS));
 
@@ -119,16 +172,12 @@ async function look() {
 
 let outstanding = false; // a change had no answer and was not seen to arrive
 const late = () => (outstanding ? `. The change had no answer and can still land, on top of a later one too. Before any other change, check with \`${asked("state")}\`` : "");
-process.on("SIGTERM", () => {
-  console.error(`key-move: stopped, most likely because codecast's turn was lost. Whether its last change went through cannot be told: check with \`${asked("state")}\``);
-  process.exit(143);
-});
 /**
  * Sends the change (null removes) and reads what production has then: `now` is null when that cannot be told. A change
  * without an answer may still arrive, so what is there is believed only once it has been the same for 2 minutes.
  */
 async function write(changes) {
-  if (process.ppid !== holder) stop("the process that held codecast's turn is gone. This change was not sent");
+  if (held() !== mine) stop(`its lock is gone from ${LOCK}, so another may run beside it. This change was not sent`);
   const names = Object.keys(changes);
   const { why, refused } = await send("/api/update_environment_variables", { changes: names.map((name) => ({ name, value: changes[name] })) });
   if (!why || refused) return { now: await look(), why };
@@ -179,6 +228,24 @@ async function works(...names) {
   const not = names.filter((n) => !got?.checked?.includes(n));
   if (!got?.ok || not.length) stop(`the key service does not answer for ${not.join(", ") || names.join(", ")}: ${got?.reason ?? "not set up"}`);
 }
+/** Refuses to go back to the App's old key unless GitHub itself says it takes it, as this App's. No answer is a no. */
+async function githubTakes(key, id) {
+  let why = "no App id is set";
+  if (id) {
+    const now = Math.floor(Date.now() / 1000), part = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const input = `${part({ alg: "RS256", typ: "JWT" })}.${part({ iat: now - 60, exp: now + 540, iss: id })}`;
+    try {
+      const signature = createSign("RSA-SHA256").update(input).sign(rsaKey(Buffer.from(key, "base64").toString("utf-8")), "base64url");
+      const res = await fetch("https://api.github.com/app", { redirect: "error", headers: { Authorization: `Bearer ${input}.${signature}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "key-move" }, signal: AbortSignal.timeout(15_000) }).catch(() => null);
+      const said = res?.ok ? await res.json().catch(() => null) : null;
+      if (said && String(said.id) === id) return;
+      why = !res ? "no answer" : res.ok ? "it is another App's" : `HTTP ${res.status}`;
+    } catch {
+      why = "it does not sign";
+    }
+  }
+  stop(`GitHub does not say that it still takes the old App key (${why}). This command changed nothing`);
+}
 /** Where every stored value is, however many calls it takes. */
 async function stored() {
   let got = {};
@@ -187,6 +254,18 @@ async function stored() {
     if (got.done) return got;
   }
   stop("the check of what is stored did not finish");
+}
+/** Refuses until every action that began before the setting was last changed has ended. Production keeps the time itself. */
+async function finished(name) {
+  const minDate = Date.now() - MINUTES_TO_FINISH * 60_000;
+  for (let cursor = null, i = 0; i < 200; i++) {
+    const got = await call("query", "_system/frontend/paginatedDeploymentEvents", { filters: { minDate }, paginationOpts: { numItems: 100, cursor } });
+    const last = got.page.find((e) => e.metadata?.variable_name === name);
+    if (last) stop(`${name} was changed ${Math.floor((Date.now() - last._creationTime) / 60_000)} minutes ago, and ${MINUTES_TO_FINISH} are needed: what still runs may store a value under the key service. This command changed nothing`);
+    if (got.isDone) return;
+    cursor = got.continueCursor;
+  }
+  stop(`when ${name} was last changed cannot be told. This command changed nothing`);
 }
 /** Refuses while a stored value opens under no key: the key it needs may be the one about to go. */
 function allOpen(got) {
@@ -198,13 +277,6 @@ function allOpen(got) {
 
 /** The record that the mail key put in place of the one in `file` was proven in production. That it exists is what counts. */
 const provenBy = (file) => `${file}.proven`;
-/** A new file of one's own, on the disk when this returns. */
-function writeNew(file, text) {
-  const fd = openSync(file, "wx", 0o600);
-  writeSync(fd, text);
-  fsyncSync(fd);
-  closeSync(fd);
-}
 function newFile(file) {
   if (!isAbsolute(file ?? "")) stop("name the file to save to by its full path");
   if (existsSync(file)) stop("the file to save to is there already: name a new one");
@@ -314,12 +386,15 @@ const VERBS = {
     }
   }],
   send: [1, async (file) => {
-    const held = keyServiceFile(file, stop);
+    const given = keyServiceFile(file, stop);
+    const written = statSync(file).mtimeMs;
     return async () => {
       const now = await settings();
-      for (const name of KEY_SERVICE_SETTINGS) if (/_ARN$|_JWKS$|RECOVERY/.test(name) && now[name] && now[name].value !== held[name]) stop(`${name} is set to another one. Replacing a key in use is not part of this run`);
-      const changed = Object.fromEntries(Object.entries(held).filter(([name, value]) => now[name]?.value !== value));
+      for (const name of KEY_SERVICE_SETTINGS) if (/_ARN$|_JWKS$|RECOVERY/.test(name) && now[name] && now[name].value !== given[name]) stop(`${name} is set to another one. Replacing a key in use is not part of this run`);
+      const changed = Object.fromEntries(Object.entries(given).filter(([name, value]) => now[name]?.value !== value));
       if (!Object.keys(changed).length) return console.log("all of it is set already");
+      const newer = Object.keys(changed).filter((name) => now[name] && now[name].at > written);
+      if (newer.length) stop(`the file is older than what production was last given for ${newer.join(" and ")}. This command changed nothing`);
       await change(now, changed, KEY_SERVICE_SETTINGS);
       for (const [name, value] of Object.entries(changed)) console.log(`set ${told(name, value)}`);
     };
@@ -332,6 +407,7 @@ const VERBS = {
     const busy = Object.values(got.places ?? {}).reduce((n, c) => n + (c.changed ?? 0), 0);
     if (busy) stop(`${busy} stored ${busy === 1 ? "value was" : "values were"} being written during the check: try again in half an hour`);
     if (got.needs_older !== 0) stop(`${got.needs_older} stored values are still under the key service: call connectionKeyRotation:run first`);
+    await finished("VAULT_KEY_SOURCE");
     // SIGN_IN_JWKS is public, and tokens signed by its key may still be out.
     const gone = KEY_SERVICE_SETTINGS.filter((n) => n !== "SIGN_IN_JWKS" && now[n]);
     if (gone.length) await change(now, Object.fromEntries(gone.map((n) => [n, null])), Object.keys(SWITCHES));
@@ -358,7 +434,9 @@ const VERBS = {
       const now = await settings();
       const gone = now[name] ? SWITCHES[name].old.filter((n) => !stands(now, n)) : [];
       if (gone.length) stop(`${gone.join(" and ")} has been retired, and nothing works without it: restore it first`);
-      if (now[name]) await change(now, { [name]: null }, SWITCHES[name].old);
+      const app = name === "GITHUB_APP_KEY_SOURCE" && !!now[name];
+      if (app) await githubTakes(now.GITHUB_APP_PRIVATE_KEY.value, now.GITHUB_APP_ID?.value);
+      if (now[name]) await change(now, { [name]: null }, [...SWITCHES[name].old, ...(app ? ["GITHUB_APP_ID"] : [])]);
       console.log(`${name} is off${name === "VAULT_KEY_SOURCE" ? ". Now call connectionKeyRotation:run with {\"dry\":false}" : ""}`);
     };
   }],
@@ -441,7 +519,8 @@ const VERBS = {
         if (now[MAIL] && !existsSync(beside)) save(beside, MAIL, { [MAIL]: now[MAIL].value });
         else if (now[MAIL] && savedIn(beside, MAIL).values[MAIL] !== now[MAIL].value) stop(`${beside} holds another key: move it away first`);
       }
-      await change(now, Object.fromEntries(missing), Object.keys(kept.values));
+      if (name === "GITHUB_APP_PRIVATE_KEY") await githubTakes(kept.values[name], now.GITHUB_APP_ID?.value);
+      await change(now, Object.fromEntries(missing), [...Object.keys(kept.values), "GITHUB_APP_ID"]);
       for (const [n, value] of missing) console.log(`restored ${told(n, value)}`);
     };
   }],
@@ -450,9 +529,8 @@ const VERBS = {
 const [takes, does] = Object.hasOwn(VERBS, verb ?? "") ? VERBS[verb] : stop("see the top of this file for what it does");
 if (rest.length !== takes) stop(`${verb} takes ${takes} more`);
 // A verb with something to check here first hands back the rest of its work.
-if (takes === 0) {
-  if (!local) await does();
-} else {
-  const go = await does(...rest);
-  if (!local) await go();
+const go = takes ? await does(...rest) : does;
+if (!local) {
+  if (verb !== "state") hold([verb, ...(verb === "send" ? [] : rest.slice(0, 1))].join(" "));
+  await go();
 }

@@ -2,8 +2,8 @@
 // A copy of the script runs in a checkout of its own with npx and cast stubbed, so nothing here reaches production.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,9 +34,8 @@ function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Ide
   const stub = (name: string, body: string) => { writeFileSync(join(root, "bin", name), `#!/bin/bash\n${body}\n`); chmodSync(join(root, "bin", name), 0o755); };
   // The last npx call's arguments, one by one.
   stub("npx", `echo npx >> "${root}/started"\nprintf '%s\\0' "$@" > "${root}/npx-argv"\n[ -f "${root}/packages/convex/.env.local" ] || : > "${root}/held"\necho "npx $*" >> "${root}/calls"\necho '{"ok":true}'`);
-  writeFileSync(join(root, "scripts/convex-base-remote.sh"), "#!/bin/bash\necho codecast-sh/codecast\n", { mode: 0o755 });
   // Asking who is signed in is no key fetched.
-  stub("cast", `echo cast >> "${root}/started"\nif [ "$1 $2" = "teams members" ]; then ${cast ?? (signedIn ? `echo '${members(signedIn)}'` : "echo 'not signed in' >&2; exit 1")}; exit; fi\nif [ "$1 $2" = "repo lease" ]; then echo "$*" >> "${root}/turns"; [ -z "$NO_TURN" ] || exit 75; while [ "$1" != -- ]; do shift; done; shift; "$@"; exit; fi\necho "key" >> "${root}/calls"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"`);
+  stub("cast", `echo cast >> "${root}/started"\nif [ "$1 $2" = "teams members" ]; then ${cast ?? (signedIn ? `echo '${members(signedIn)}'` : "echo 'not signed in' >&2; exit 1")}; exit; fi\necho "key" >> "${root}/calls"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"`);
   stub("git", `echo git >> "${root}/started"\ncase "$*" in *user.name) ${gitName ? `echo "${gitName}"` : "exit 1"} ;; *) echo someone@example.com ;; esac`);
   return root;
 }
@@ -411,6 +410,8 @@ const OLD: Record<string, string> = {
 };
 const NEW_MAIL = "re_inventedNewKey_0123456789";
 const SECRETS = [...Object.values(HELD), ...Object.values(OLD), NEW_MAIL];
+OLD.GITHUB_APP_ID = "7700077"; // public
+const APP_KEY = createPublicKey(Buffer.from(OLD.GITHUB_APP_PRIVATE_KEY!, "base64").toString());
 const ALL_ON = { VAULT_KEY_SOURCE: "kms", SIGN_IN_KEY_SOURCE: "kms", GITHUB_APP_KEY_SOURCE: "kms" };
 const YES = { short_id: "sd-7", category: "production", question: "Ship moving the keys?", context_md: "The run is vault-key-move.", status: "answered", answered_by: { kind: "user", id: "u" }, answer_label: "Ship", resolved_at: Date.now() - 3_600_000 };
 
@@ -424,6 +425,10 @@ function production(values: Record<string, string>, days = 30) {
     service: { ok: true, checked: ["vault", "sign-in", "github-app"] } as any,
     stored: [{ target: "kms", done: true, needs_older: 0, unreadable: 0, safe_to_remove: true }] as any[],
     resend: (key: string) => (key === NEW_MAIL ? "sending" : "full") as string,
+    // What GitHub says to a JWT the App's old key signed: which App it is, a refusal, or nothing.
+    github: (() => ({ id: 7700077 })) as () => { id: number } | "refused" | "down",
+    // Convex's own log of setting changes: minutes ago.
+    changed: [] as { name: string; ago: number }[],
     // What goes wrong with a call, by its path, asked before the call is served. A write can be `refused`, `dropped` (no
     // answer, not made), `lost` (made, and its answer did not arrive) or made that many ms after no answer came; a read
     // just fails.
@@ -442,6 +447,7 @@ const SAFE = "Running the same command again is safe";
 /** The run's call against that production, behind the decision given; no real server, key or mail. */
 async function move(prod: Production, args: string[], { decision = YES as any, yes = "sd-7", log = true, named = "vault-key-move", env = {} as Record<string, string> } = {}) {
   const root = checkout({ cast: undefined });
+  const lock = join(env.HOME ?? root, ".codecast/key-move.lock"), locked = existsSync(lock);
   const json = join(root, "decision.json");
   writeFileSync(json, typeof decision === "string" ? decision : JSON.stringify({ decision }));
   writeFileSync(join(root, "bin/cast"), readFileSync(join(root, "bin/cast"), "utf-8").replace("#!/bin/bash\n", `#!/bin/bash\nif [ "$1 $2 $4" = "decide show --json" ]; then cat "${json}"; exit; fi\n`));
@@ -454,6 +460,13 @@ async function move(prod: Production, args: string[], { decision = YES as any, y
       if (kind === "dead") return Response.json({ name: "validation_error" }, { status: 401 });
       if (path.endsWith("/emails")) { prod.mail.push(((await req.json()) as any).to); return kind === "sending" ? Response.json({ id: "m" }) : Response.json({}, { status: 403 }); }
       return kind === "full" ? Response.json({ name: "not_found" }, { status: 404 }) : Response.json({ name: "restricted_api_key" }, { status: 401 });
+    }
+    if (path === "/github/app") {
+      const [head, claims, signature] = key.split("."), said = prod.github();
+      const { iss, iat, exp } = JSON.parse(Buffer.from(claims!, "base64url").toString()), now = Date.now() / 1000;
+      const good = verify("RSA-SHA256", Buffer.from(`${head}.${claims}`), APP_KEY, Buffer.from(signature!, "base64url")) && iss === "7700077" && iat < now && exp > now && exp - iat <= 600;
+      prod.asked.push("github");
+      return said === "down" ? new Response("", { status: 503 }) : said === "refused" || !good ? Response.json({ message: "Bad credentials" }, { status: 401 }) : Response.json(said);
     }
     if (key !== "example") return new Response("", { status: 403 });
     const body = (await req.json()) as any;
@@ -472,20 +485,26 @@ async function move(prod: Production, args: string[], { decision = YES as any, y
     prod.asked.push(body.path);
     if (prod.trip(body.path)) return new Response("", { status: 502 });
     if (body.path === "_system/cli/queryEnvironmentVariables") return ok([...prod.env].map(([name, v]) => ({ _creationTime: v.at, _id: name, name, value: v.value })));
+    if (body.path === "_system/frontend/paginatedDeploymentEvents") {
+      const { filters: { minDate }, paginationOpts: { cursor } } = body.args, page = prod.changed.map((c) => ({ _creationTime: Date.now() - c.ago * 60_000, action: "delete_environment_variable", metadata: { variable_name: c.name } })).filter((e) => e._creationTime >= minDate);
+      const at = Number(cursor ?? 0); // one to a page
+      return ok({ page: page.slice(at, at + 1), isDone: at + 1 >= page.length, continueCursor: String(at + 1) });
+    }
     if (body.path === "connectionKeyRotation:keyServiceCheck") return ok(prod.service);
     if (body.path === "connectionKeyRotation:check") return ok(prod.stored.length > 1 ? prod.stored.shift() : prod.stored[0]);
     if (body.path === "mailKey:kind") return ok({ kind: prod.resend(prod.value("RESEND_API_KEY")!) });
     return Response.json({ status: "error" });
   } });
   // Resend's address goes to the stand-in, and every command line node was started with is kept.
-  writeFileSync(join(root, "resend.mjs"), `const later = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => later(f, ms / 100, ...a); const real = globalThis.fetch; globalThis.fetch = (u, i) => real(String(u).replace("https://api.resend.com/", "http://127.0.0.1:${server.port}/resend/"), i);`);
+  writeFileSync(join(root, "resend.mjs"), `const later = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => later(f, ms / 100, ...a); const real = globalThis.fetch; globalThis.fetch = (u, i) => real(String(u).replace("https://api.resend.com/", "http://127.0.0.1:${server.port}/resend/").replace("https://api.github.com/", "http://127.0.0.1:${server.port}/github/"), i);`);
   writeFileSync(join(root, "bin/node"), `#!/bin/bash\necho "node $*" >> "${root}/argv"\nexec "${Bun.which("node")}" --import "${root}/resend.mjs" "$@"\n`);
   chmodSync(join(root, "bin/node"), 0o755);
   const p = Bun.spawn(["bash", join(root, "packages/convex/run.sh"), ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, CLAUDECODE: "1", CODECAST_PROD_RUN: named, ...env, ...(yes ? { CODECAST_PROD_YES: yes } : {}), CONVEX_SELF_HOSTED_URL: `http://127.0.0.1:${server.port}`, CONVEX_SELF_HOSTED_ADMIN_KEY: "example" } });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   server.stop(true);
+  if (!locked) expect(existsSync(lock)).toBe(false); // it lets go, however it ends
   const read = (name: string) => (existsSync(join(root, name)) ? readFileSync(join(root, name), "utf-8") : "");
-  const r = { code, out, err, calls: read("calls"), argv: read("argv"), turns: read("turns") };
+  const r = { code, out, err, calls: read("calls"), argv: read("argv") };
   // Whatever happened, no value is shown, logged or on a command line.
   for (const value of SECRETS) expect(Object.values(r).join("\n")).not.toContain(value);
   return r;
@@ -901,25 +920,101 @@ test("key-move takes nothing away while a stored value opens under no key, and s
   expect(readdirSync(dir)).toEqual([]);
 }, MANY_RUNS_MS);
 
-test("everything that writes holds codecast's turn, on every machine the same", async () => {
+test("one verb at a time on a machine: the next is refused at once, and told by whom", async () => {
+  const home = folder(), lock = join(home, ".codecast/key-move.lock"), env = { HOME: home };
   const prod = production({ ...OLD, ...HELD });
-  const TURN = "repo lease --repo codecast-sh/codecast ";
-  const on = ["key-move", "switch", "VAULT_KEY_SOURCE"], off = ["key-move", "back", "VAULT_KEY_SOURCE"];
-  const none = { env: { NO_TURN: "1" } };
-  const refusedTurn = await move(prod, on, none);
-  expect([refusedTurn.code, prod.writes, refusedTurn.err.includes("nothing was changed")]).toEqual([75, 0, true]);
-  const r = await move(prod, on);
-  expect([r.code, r.turns.startsWith(TURN), r.turns.includes(" --strict --require -- node scripts/key-move.mjs switch VAULT_KEY_SOURCE")]).toEqual([0, true, true]);
-  // The move of what is stored waits in the same line; what only reads does not.
-  expect((await move(prod, ["connectionKeyRotation:run", '{"dry":false}'])).turns).toStartWith(TURN);
-  for (const args of [["key-move", "state"], ["connectionKeyRotation:check"], ["mailKey:kind"]]) expect((await move(prod, args)).turns).toBe("");
-  // Only a way back may go without, and only when told to: the line is kept by the backend that may be what is broken.
-  const alone = { env: { NO_TURN: "1", KEY_MOVE_NO_LEASE: "1" } };
+  const on = ["key-move", "switch", "VAULT_KEY_SOURCE"], off = ["key-move", "back", "VAULT_KEY_SOURCE"], run = ["connectionKeyRotation:run", '{"dry":false}'];
+  // While the first one reads, the others are started, from checkouts of their own.
+  const others: Awaited<ReturnType<typeof move>>[] = [];
+  const slow = production({ ...OLD, ...HELD });
+  slow.trip = (path) => (path === WRITE ? 800 : undefined); // it waits for an answer meanwhile
+  const running = move(slow, on, { env });
+  for (let i = 0; i < 300 && !existsSync(lock); i++) await Bun.sleep(10);
+  await Bun.sleep(100);
+  expect(JSON.parse(readFileSync(lock, "utf-8"))).toMatchObject({ what: "switch VAULT_KEY_SOURCE", decision: "sd-7" });
+  for (const args of [on, off, run]) others.push(await move(prod, args, { env }));
+  for (const r of others) {
+    expect([r.code, prod.writes]).toEqual([2, 0]);
+    expect(r.err).toMatch(/held by switch VAULT_KEY_SOURCE \(pid \d+, sd-7, since \d{4}-.*\)/);
+  }
+  expect(others[2]!.calls).not.toContain("npx convex run connectionKeyRotation:run");
+  // Reading needs no lock.
+  expect((await move(prod, ["key-move", "state"], { env })).code).toBe(0);
+  expect([(await running).code, slow.value("VAULT_KEY_SOURCE")]).toEqual([0, "kms"]);
+  expect([(await move(prod, on, { env })).code, prod.value("VAULT_KEY_SOURCE")]).toEqual([0, "kms"]);
+  expect((await move(prod, run, { env })).calls).toContain("npx convex run connectionKeyRotation:run");
+  // One that was killed leaves its lock: its change may be half way, so a person looks first. The way back is no exception.
+  writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 1, what: "retire JWKS", decision: "sd-7", at: "2026-12-30T00:00:00.000Z" }));
   prod.writes = 0;
-  expect([(await move(prod, off, none)).code, prod.writes]).toEqual([75, 0]);
-  const back = await move(prod, off, alone);
-  expect([back.code, prod.writes, back.turns, back.err.includes("without codecast's turn")]).toEqual([0, 1, "", true]);
-  expect([(await move(prod, on, alone)).code, prod.writes]).toEqual([75, 1]);
+  const left = await held(prod, off, "retire JWKS", { env });
+  expect(left.err).toContain("no longer runs");
+  expect(left.err).toMatch(/key-move state`, then delete/);
+  writeFileSync(lock, "");
+  await held(prod, off, "left no name", { env });
+  rmSync(lock);
+  // Taken away under a verb that runs: it writes nothing more.
+  const taken = production({ ...OLD, ...HELD });
+  let seen = 0;
+  taken.trip = (path) => { if (path === READ && ++seen === 2) rmSync(lock); return undefined; };
+  await held(taken, on, "its lock is gone", { env });
+  // The old exception is no more, and no landing is waited for.
+  expect(readFileSync(join(REPO, "packages/convex/run.sh"), "utf-8")).not.toMatch(/repo lease|NO_LEASE/);
+}, MANY_RUNS_MS);
+
+test("key-move returns to the App's old key only when GitHub says it still takes it", async () => {
+  const name = "GITHUB_APP_PRIVATE_KEY", file = join(folder(), "app"), off = ["key-move", "back", "GITHUB_APP_KEY_SOURCE"], restore = ["key-move", "restore", name, file];
+  const prod = production({ ...OLD, ...HELD, ...ALL_ON });
+  const NO = [["refused", "HTTP 401"], ["down", "HTTP 503"], [{ id: 5 }, "another App"]] as const;
+  for (const [said, why] of NO) {
+    prod.github = () => said as any;
+    const r = await held(prod, off, "GitHub does not say that it still takes the old App key");
+    expect(r.err).toContain(why);
+  }
+  const id = prod.env.get("GITHUB_APP_ID")!;
+  prod.env.delete("GITHUB_APP_ID");
+  await held(prod, off, "GitHub does not say");
+  prod.env.set("GITHUB_APP_ID", id);
+  // Taking it away needs no such answer.
+  expect((await move(prod, ["key-move", "retire", name, file])).code).toBe(0);
+  prod.writes = 0;
+  for (const [said] of NO) { prod.github = () => said as any; await held(prod, restore, "GitHub does not say"); }
+  prod.github = () => ({ id: 7700077 });
+  prod.asked = [];
+  expect([(await move(prod, restore)).code, prod.value(name), prod.asked.includes("github")]).toEqual([0, OLD[name], true]);
+  expect([(await move(prod, off)).code, prod.value("GITHUB_APP_KEY_SOURCE")]).toEqual([0, undefined]);
+  // The other ways back do not ask it.
+  prod.github = () => "down";
+  expect((await move(prod, ["key-move", "back", "VAULT_KEY_SOURCE"])).code).toBe(0);
+}, MANY_RUNS_MS);
+
+test("key-move does not send a settings file older than what production was given last", async () => {
+  const prod = production(OLD), first = keyFile();
+  expect((await move(prod, ["key-move", "send", first])).code).toBe(0);
+  const second = keyFile({ VAULT_KMS_ACCESS_KEY_ID: "B".repeat(20), VAULT_KMS_SECRET_ACCESS_KEY: "e".repeat(40) });
+  utimesSync(second, new Date(), new Date(Date.now() + 1000));
+  expect((await move(prod, ["key-move", "send", second])).code).toBe(0);
+  prod.writes = 0;
+  const r = await held(prod, ["key-move", "send", first], "is older than");
+  expect(r.err).toContain("VAULT_KMS_ACCESS_KEY_ID and VAULT_KMS_SECRET_ACCESS_KEY");
+  expect(prod.value("VAULT_KMS_SECRET_ACCESS_KEY")).toBe("e".repeat(40));
+  // Sending the newest once more is no trouble, whatever its age.
+  utimesSync(second, new Date(0), new Date(0));
+  expect([(await move(prod, ["key-move", "send", second])).code, prod.writes]).toEqual([0, 0]);
+  // What is not set there is no reason to refuse.
+  prod.env.delete("VAULT_RECOVERY_PUBLIC_KEY");
+  expect((await move(prod, ["key-move", "send", second])).code).toBe(0);
+}, MANY_RUNS_MS);
+
+test("key-move unsend waits 35 minutes after the switch went off, by production's own log", async () => {
+  const prod = production({ ...OLD, ...HELD });
+  prod.stored = [{ target: "legacy", done: true, needs_older: 0, unreadable: 0 }];
+  prod.changed = [{ name: "SITE_URL", ago: 1 }, { name: "VAULT_KEY_SOURCE", ago: 20 }];
+  await held(prod, ["key-move", "unsend"], "VAULT_KEY_SOURCE was changed 20 minutes ago, and 35 are needed");
+  prod.trip = (path) => (path.includes("DeploymentEvents") ? "dropped" : undefined);
+  await held(prod, ["key-move", "unsend"], "This command changed nothing");
+  prod.trip = () => undefined;
+  prod.changed = [{ name: "SITE_URL", ago: 1 }, { name: "VAULT_KEY_SOURCE", ago: 36 }];
+  expect((await move(prod, ["key-move", "unsend"])).code).toBe(0);
 }, MANY_RUNS_MS);
 
 /** Every verb that writes, from a production where it is due, and what stands there once it is done. */

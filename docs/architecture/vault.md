@@ -345,14 +345,14 @@ back in codecast, so to stop the run, tell the session that has it.
 | | Refused unless | Undo |
 |---|---|---|
 | `state` | Shows what is set and since when: names, lengths, fingerprints | |
-| `send <file>` | The file holds the seven settings of step 4 and nothing else, and names no other key than one already in use | `unsend`, while no switch is on, nothing is stored under KMS, and no stored value opens under no key |
-| `switch VAULT_KEY_SOURCE`, `SIGN_IN_KEY_SOURCE`, `GITHUB_APP_KEY_SOURCE` | `keyServiceCheck` names that key | `back <name>`, while the old key is set |
+| `send <file>` | The file holds the seven settings of step 4 and nothing else, and names no other key than one already in use. It is no older than what production has | `unsend`, while no switch is on, nothing is stored under KMS, no stored value opens under no key, and `VAULT_KEY_SOURCE` was last changed 35 minutes ago |
+| `switch VAULT_KEY_SOURCE`, `SIGN_IN_KEY_SOURCE`, `GITHUB_APP_KEY_SOURCE` | `keyServiceCheck` names that key | `back <name>`, while the old key is set, and for the App while GitHub takes it |
 | `switch SIGN_IN_OLD_REFRESH_TOKENS` | The settings of step 4 were sent 14 days ago, and `JWKS` is retired | `back` |
 | `replace RESEND_API_KEY <file> <save-to>` | The new key can only send, and does | `restore` |
 | `retire CONNECTION_SECRETS_KEY <save-to>` | `VAULT_KEY_SOURCE` has been on for 7 days, `check` says `safe_to_remove`, and a recovery key is set | `restore` |
 | `retire JWKS <save-to>` | `SIGN_IN_KEY_SOURCE` has been on for 7 days, and the new key signs | `restore` |
 | `retire JWT_PRIVATE_KEY <save-to>` | The same, and `JWKS` was retired a day ago | `restore` |
-| `retire GITHUB_APP_PRIVATE_KEY <save-to>` | `GITHUB_APP_KEY_SOURCE` has been on for 7 days, and the new key signs | `restore`, while the old key exists at GitHub |
+| `retire GITHUB_APP_PRIVATE_KEY <save-to>` | `GITHUB_APP_KEY_SOURCE` has been on for 7 days, and the new key signs | `restore`, while GitHub takes the old key |
 
 No `retire` goes through while a stored value opens under no key; it shows how many and where.
 `retire` and `replace` save the old value to a new file (mode 600, outside any checkout) and
@@ -360,12 +360,13 @@ read it back before production changes. `restore` takes only such a file, unalte
 overwrites something newer. Give the files and `<save-to>` by full path. No value is in an
 argument, the output or the access log, which gets each change and its decision.
 
-Everything here that writes, `connectionKeyRotation:run` included, first waits for codecast's turn
-(`cast repo lease`), the line every landing and deploy waits in on any machine. After 20 minutes
-without it, nothing is changed. That line is kept by the backend itself: when that is what is broken,
-`KEY_MOVE_NO_LEASE=1` lets `back`, `restore` and `unsend` go without. `npx convex env set` by hand,
-the dashboard, and anyone else with the admin key do not wait in that line, so nobody changes a
-setting that way during the move.
+One thing that writes runs at a time on a machine, `connectionKeyRotation:run` included: a second is
+refused at once and told which one holds `~/.codecast/key-move.lock`. One that was killed leaves that
+file, and the refusal says what to look at before you delete it. Make the whole move from one
+computer. The lock does not hold back `npx convex env set` by hand, the dashboard, or anyone else with
+the admin key, so nobody changes a setting that way during the move. A deploy changes no setting. When
+a setting changes in the middle of its push, Convex refuses the push ("Environment variables have
+changed during push"): deploy again.
 
 `key-move` reads what it judged by once more right before it writes, writes only the settings it
 names, and compares them after. **The gap that is left:** Convex cannot write a setting only if it
@@ -380,6 +381,11 @@ only what is still missing. When production's own check of a new mail key fails,
 old key back only if it wrote the new one itself in that same call, production still has exactly
 that one, it was never proven there (`<save-to>.proven` records that), and Resend still knows the
 old one. Otherwise it touches nothing and says which key production has.
+
+Three refusals against a step taken late: `restore` and `back` return to the App's old key only when
+GitHub says it still takes it; `send` takes no file older than what production was last given for a
+name that differs (a copy made today looks new, so delete old files); and `unsend` waits until 35
+minutes after `VAULT_KEY_SOURCE` was last changed, a time it reads from Convex's own log.
 
 Everything in AWS and at GitHub happens outside this run. A running action keeps the settings
 it started with for up to 30 minutes, which is why the steps wait. Every value is readable at
