@@ -397,3 +397,35 @@ test("an account switch restarts a limited session whatever its inbox says, and 
   expect(await f.hostAlive(second)).toBe(false);
   expect(fs.readdirSync(path.join(world.dir, "journal"))).toHaveLength(1);
 }, T);
+
+test("an account switch keeps a host that waits on a permission, or that moved while it was being checked", async () => {
+  const world = fakeWorld(["limit"]);
+  const f = fixture(world);
+  await f.backend.start(f.conv, world.spec({ conversationId: f.conv }));
+  await f.backend.deliver(f.conv, "m1", "Reply with exactly the word pong and nothing else.");
+  await idleAfterTurn(f, 1);
+  const pid = f.hostPid();
+  const real = f.backend.hostSnapshot.bind(f.backend);
+  let over = {};
+  f.backend.hostSnapshot = (conv) => { const state = real(conv); return state && { ...state, ...over }; };
+  const request = { requestId: "r", toolName: "Bash", toolUseId: "t", input: {}, createdAt: 1 };
+  for (const state of [{ status: "needs_input" }, { pending: [request] }, { status: "working" }, { status: "starting" }]) {
+    over = state;
+    expect(await restartForAccountSwitch(f.conv, f.sessionId, f.io)).toEqual({ stopped: false, held: "mid-turn" });
+  }
+  // The last look runs under the host's lock, after the transcript scan: each of these happens between the two.
+  over = {};
+  const during = (change: () => void) => ({ ...f.io, deliveryActive: () => { change(); return false; } });
+  const moved = { stopped: false, held: "evidence-changed" };
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, during(() => { over = { status: "working" }; }))).toEqual(moved);
+  over = {};
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, during(() => { over = { pending: [request] }; }))).toEqual(moved);
+  over = {};
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, during(() => { over = { pid: 1 }; }))).toEqual(moved);
+  over = {};
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, during(() => fs.appendFileSync(f.transcript, "\n")))).toEqual(moved);
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, { ...f.io, deliveryActive: () => true })).toEqual(moved);
+  expect(await f.hostAlive(pid)).toBe(true);
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, f.io)).toEqual({ stopped: true });
+  expect(await f.hostAlive(pid)).toBe(false);
+}, T);
