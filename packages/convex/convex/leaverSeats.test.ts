@@ -7,7 +7,8 @@ import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
 import { HOST, NOW, fixtures } from "./orgLine.testkit";
-import { startPlanned, sweepCore } from "./orgLine";
+import { lineQueueFor, startPlanned, sweepCore } from "./orgLine";
+import { lineSlugOf } from "./orgRoles";
 import { userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { reachableRole } from "./pendingMessages";
 import { deliverToAnchor } from "./anchors";
@@ -71,6 +72,21 @@ describe("a role whose host left the team", () => {
     expect(await startPlanned(ctx, { role_id: tables.org_roles[0]._id, task_id: "tasks_1" }, NOW)).toBeNull();
     expect(tables.daemon_commands).toHaveLength(0);
     tables.team_memberships = seats;
+    expect((await sweepCore(ctx, NOW)).started).toHaveLength(1);
+  });
+});
+
+describe("a role whose runner has two flows of its line's name", () => {
+  test("its line waits and says why without failing the sweep, and starts once one is renamed", async () => {
+    const { ctx, tables } = fixtures();
+    const role = tables.org_roles[0];
+    const slug = lineSlugOf(role);
+    const flow = (_id: string, workspace: string) => ({ _id, _creationTime: 1, user_id: HOST, slug, name: slug, workspace, nodes: [], edges: [], created_at: 1, updated_at: 1 });
+    tables.workflows = [flow("workflows_team", `team:${role.team_id}`), flow("workflows_own", `user:${HOST}`)];
+    expect((await sweepCore(ctx, NOW)).started).toEqual([]);
+    expect(await startPlanned(ctx, { role_id: role._id, task_id: "tasks_1" }, NOW)).toBeNull();
+    expect((await lineQueueFor(ctx, role, NOW)).waiting).toContain("more than one flow named");
+    tables.workflows[1].slug = "another";
     expect((await sweepCore(ctx, NOW)).started).toHaveLength(1);
   });
 });
