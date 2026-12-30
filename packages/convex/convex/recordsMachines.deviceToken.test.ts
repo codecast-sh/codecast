@@ -1,16 +1,17 @@
 import { expect, test } from "bun:test";
+import { DEVICE_BOUND_TOKEN_PREFIX, presentToken } from "@platform/auth/tokenFormat";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { ORIGIN, PATH, setup } from "./recordsMachines.testkit";
 
 async function boundTokens(t: any, user: any) {
-  const tokens = { rec: "records-bound-claimant", lap: "open-bound-claimant" };
+  const secrets = { rec: DEVICE_BOUND_TOKEN_PREFIX + "records-claimant", lap: DEVICE_BOUND_TOKEN_PREFIX + "open-claimant" };
   await t.run(async (ctx: any) => {
     for (const device of ["rec", "lap"] as const) {
-      await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(tokens[device]), name: "test", device_id: device, created_at: Date.now(), last_used_at: Date.now() });
+      await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(secrets[device]), name: "test", device_id: device, created_at: Date.now(), last_used_at: Date.now() });
     }
   });
-  return tokens;
+  return { rec: presentToken(secrets.rec, "rec"), lap: presentToken(secrets.lap, "lap") };
 }
 
 async function unassigned(t: any, user: any, fields: Record<string, unknown> = {}) {
