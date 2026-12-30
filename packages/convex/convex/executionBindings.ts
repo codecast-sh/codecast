@@ -421,8 +421,9 @@ export async function allocateFencedDeliveryMetadata(
   };
 }
 
-/** A parked delivery another message has taken the place of: it is over, and the next one is first. */
-export async function cancelParkedDelivery(ctx: DbCtx, message: any): Promise<void> {
+/** Ends a continue parked for a machine kept for its records, or about to be. After a fenced one the next in order is first. */
+export async function endParked(ctx: DbCtx, message: any): Promise<void> {
+  if (!isFencedPendingMessage(message)) return void (await ctx.db.patch(message._id, { status: "cancelled" as const }));
   await ctx.db.patch(message._id, { delivery_status: "cancelled-by-supersession" as const, status: "cancelled" as const });
   const head = await executionHead(ctx, message.conversation_id);
   if (head) await advanceNonterminalHead(ctx, head, Date.now());
