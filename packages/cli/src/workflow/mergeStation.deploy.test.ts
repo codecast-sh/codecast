@@ -67,6 +67,44 @@ describe("cast flow merge: before-merge steps", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a step a signal killed runs once more under the same lease; killed twice, nothing merges", async () => {
+    // Real processes: the step itself killed, and one it waits on (the shell then exits 143).
+    for (const [kill, kills] of [["kill -TERM $$", 1], ["kill -KILL $$", 1], ["sh -c 'kill -TERM $$'; exit $?", 1], ["kill -TERM $$", 2]] as const) {
+      const s = setup();
+      try {
+        const ran = join(s.root, "ran");
+        s.profile(`echo x >> ${ran}; [ $(wc -l < ${ran}) -gt ${kills} ] || { ${kill}; }`);
+        const head = s.branch("api/route.ts", "export {}\n");
+        s.ci(head);
+        const r = await s.run();
+        expect(readFileSync(ran, "utf-8").trim().split("\n")).toHaveLength(2);
+        expect(r.code, r.line).toBe(kills === 1 ? 0 : 2);
+        expect(s.merged()).toBe(kills === 1);
+        if (kills === 2) expect(r.line).toStartWith("before-merge step convex failed (exit 143): ");
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("main moving under a killed step: it is sent again from the new main only", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      const bases: string[] = [];
+      let moved = "";
+      const before = s.git(s.work, "rev-parse", "origin/main");
+      const r = await s.run({ runStep: async (_cmd, _cwd, _log, env) => {
+        bases.push(env!.CAST_SHIP_BASE!);
+        if (bases.length > 1) return { code: 0, output: "" };
+        moved = s.advanceMain("api/other.ts", "export {}\n");
+        return { code: 143, output: "Terminated" };
+      } });
+      expect(r.code, r.line).toBe(0);
+      expect(bases).toEqual([before, moved]);
+    } finally { s.done(); }
+  }, T);
+
   test("main changing what a step deployed while it ran: the change goes onto it and the step runs again before the merge", async () => {
     const s = setup();
     try {
