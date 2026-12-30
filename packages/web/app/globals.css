@@ -8081,6 +8081,9 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The live words end where they end, so the pin stands beside them. */
+.modern-style [data-cc-composer-stack="dock"] > [data-cc-status-live] > p,
+.modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > [data-cc-state-folded] ~ p { flex: 0 1 auto; }
 .modern-style [data-cc-composer-stack="dock"] [data-cc-composer-controls] { flex: none; }
 /* A model's name and a mode's words are not code: the interface face. */
 .modern-style [data-cc-composer-controls] :is([data-session-control-trigger], [data-composer-mode] > button > span) {

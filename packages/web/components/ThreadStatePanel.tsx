@@ -27,7 +27,7 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 // The pinned thread state: the agent's own standing answer to "where does this
 // thread stand?".
 //
-// At rest it is one line inside the composer, in the status line's place, so it
+// At rest it is one line on the composer's status row, in the status words' place, so it
 // takes no height of its own: the status mark, the words (the first ask while
 // the session waits on the person, the headline otherwise), how many asks there
 // are, and the age. Pressing it opens the whole state as a card standing on the
@@ -195,6 +195,8 @@ type ReadState = NonNullable<ReturnType<typeof readState>>;
 
 const MARK: Record<ThreadStateStatus, SessionStatus> = { blocked: "needs_you", working: "working", done: "done", dormant: "dormant" };
 
+const composerBox = (line: HTMLElement | null) => line?.closest("[data-cc-composer-stack]")?.querySelector<HTMLElement>("[data-cc-composer-box]") ?? null;
+
 const stampTone = (view: ReadState["view"]) => (view.freshness === "aging" ? "text-sol-yellow/80" : "text-sol-text-dim");
 
 /** The line and its card, drawn from props. ThreadStatePanel feeds it from the
@@ -228,18 +230,18 @@ export function ThreadStatePanelView({
   const [open, setOpen] = useState(false);
   useWatchEffect(() => setOpen(false), [conversationId]);
   const lineRef = useRef<HTMLDivElement>(null);
-  // The card stands on the composer's box, whole, so the box stays in view to
-  // type in; the strip has no box and the card stands on the line.
+  // The card lines up with the message box and stands on the status row above
+  // it, so it covers neither its own line nor the box; a strip has only the line.
   const anchor = useMemo(() => ({
-    get current() {
-      const line = lineRef.current;
-      const box = line?.closest("[data-cc-composer-stack]")?.querySelector<HTMLElement>("[data-cc-composer-box]");
-      const row = line?.closest<HTMLElement>("[data-cc-composer-meta]");
-      if (!box || !row) return line!;
-      // Classic keeps the status row above the box, Modern inside it: the higher one, so the card never covers its own line.
-      return row.getBoundingClientRect().top < box.getBoundingClientRect().top ? row : box;
-    },
+    get current() { return composerBox(lineRef.current) ?? lineRef.current!; },
   }), []);
+  const [lift, setLift] = useState(0);
+  const onOpenChange = (next: boolean) => {
+    const line = lineRef.current;
+    const box = composerBox(line);
+    if (next) setLift(line && box ? Math.max(0, box.getBoundingClientRect().top - line.getBoundingClientRect().top) : 0);
+    setOpen(next);
+  };
 
   const state = readState(fields);
   const otherPrs = prStatus ? linkedPrs.filter((p) => p.id !== String(prStatus.pr_id)) : linkedPrs;
@@ -250,7 +252,7 @@ export function ThreadStatePanelView({
   const line = (
     <div ref={lineRef} data-cc-state-line data-cc-state-folded={(state && folded && !strip) || undefined} className="flex min-w-0 items-center gap-2 text-meta">
       {state && (
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover open={open} onOpenChange={onOpenChange}>
           <PopoverTrigger asChild>
             <StateTrigger state={state} />
           </PopoverTrigger>
@@ -259,7 +261,7 @@ export function ThreadStatePanelView({
           <PopoverContent
             side="top"
             align="start"
-            sideOffset={8}
+            sideOffset={lift + 8}
             aria-label="Pinned state"
             data-cc-state-card
             className="w-[min(36rem,var(--radix-popover-trigger-width))] min-w-[min(20rem,calc(100vw-1rem))] overflow-hidden rounded-xl p-0"
