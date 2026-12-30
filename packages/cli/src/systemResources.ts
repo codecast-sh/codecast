@@ -9,7 +9,7 @@ import { execFileAsync } from "./proc.js";
 import { diskSpace } from "./diskFull.js";
 import type { ProcessInfo } from "./resourceMonitor.js";
 import type { SyncService } from "./syncService.js";
-import { waitingJobs, writeRanks } from "./checkCapacity.js";
+import { waitingJobs, writeRanks } from "./checkPlaces.js";
 import { RESOURCE_PROCESS_LIMIT, type MachineResourceSnapshot, type ResourceGroup, type ResourceKind, type ResourceProcess } from "@codecast/shared/contracts";
 
 export function resourceKind(command: string): ResourceKind {
