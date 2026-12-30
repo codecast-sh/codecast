@@ -1101,12 +1101,9 @@ export async function performRemoveDevices(
       result.skipped.push({ device_id: deviceId, reason: "unknown" });
       continue;
     }
-    if (now - device.last_seen < DEVICE_ONLINE_MS) {
-      result.skipped.push({ device_id: deviceId, reason: "online" });
-      continue;
-    }
-    if (device.reserved_for?.trim()) {
-      result.skipped.push({ device_id: deviceId, reason: "reserved" });
+    const kept = now - device.last_seen < DEVICE_ONLINE_MS ? "online" : device.reserved_for?.trim() ? "reserved" : null;
+    if (kept) {
+      result.skipped.push({ device_id: deviceId, reason: kept });
       continue;
     }
     // A machine that lists itself again comes back private: a share was
@@ -1298,8 +1295,7 @@ export const listAgentBoxes = query({
         hostname: d.hostname ?? undefined,
         platform: d.platform,
         is_remote: d.is_remote ?? false,
-        // Whether it is kept for a job, without the owner's note saying which.
-        infrastructure: isInfrastructureMachine({ ...d, line_host: hostsLineWork(d) }),
+        infrastructure: isInfrastructureMachine({ ...d, line_host: hostsLineWork(d) }), // kept for a job, without the owner's note saying which
         // Its name (deviceDisplayName reads cloud_host.name) and display fields only.
         cloud_host: teammateCloudHost(d.cloud_host),
         ssh_host: d.ssh_host ?? undefined,
