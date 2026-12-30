@@ -7,7 +7,6 @@ import { isTerminalTaskStatus, isUnblocked } from "@codecast/shared/tasks";
 import { readinessLookups } from "./lib/taskGraph";
 import type { Id } from "./_generated/dataModel";
 import { resolveScope } from "./org";
-import { pathUnderRoot } from "@codecast/shared/contracts";
 import { capsFor, countersFor, roleHandsToday, utcDay, withHandsToday } from "./lib/orgCaps";
 import { flowAdmits, flowHands, liveFlowFor, planLiveFlow } from "./liveFlows";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
@@ -497,86 +496,6 @@ export async function planSweep(ctx: Ctx, now = Date.now(), o: { loads?: boolean
     }
   }
   return result;
-}
-
-const QUEUED_RESUMES_READ = 200;
-
-/**
- * Failed runs queued to resume (cast workflow resume --queue), oldest first, each on its own machine while that
- * machine has a free slot. They plan before any new start in the pass and take its slots: finishing work comes before
- * starting it. A team whose live flow is off resumes nothing, as it starts nothing; a hold is for the flow's new runs, so
- * work queued to resume goes on through one. Flows or Org off (linesRunIn) holds every line's queued resume until both
- * are on again. Only a machine that offers the line's checkout (a pool slot) takes a queued resume. A run a person
- * started by hand on a machine with a line slot resumes there, counted from that machine's slot (queuedPlace); one
- * outside any line resumes at once.
- */
-async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: LineLoads, featureOn: Map<string, boolean>, flowsByTeam: Map<string, any>): Promise<Array<{ run_id: string; device: string }>> {
-  const queued: any[] = await ctx.db.query("workflow_runs").withIndex("by_resume_queued", (q: any) => q.gt("resume_queued.since", 0)).take(QUEUED_RESUMES_READ);
-  const out: Array<{ run_id: string; device: string }> = [];
-  const flowReads = readOnlyPass(ctx);
-  for (const run of queued) {
-    if (out.length >= MAX_STARTS_PER_SWEEP) break;
-    if (!run.runner_device) continue;
-    const role = run.org_role_id ? roles.find((r) => String(r._id) === String(run.org_role_id)) : null;
-    // Outside any line (a person's Ship): it resumes now, on its own machine, as `cast workflow resume` would, and
-    // never stands in the queue ahead of runs a line carries out.
-    if (!(await inLineScope(ctx, run, role))) {
-      out.push({ run_id: String(run._id), device: run.runner_device });
-      continue;
-    }
-    // A line's run waits while Flows or Org is off, as the line's starts do, and resumes from the queue once both are on.
-    if (!(await linesRunIn(ctx, queuedScope(run, role), featureOn))) continue;
-    if (run.org_role_id && role?.status !== "active") continue;
-    const flow = flowsByTeam.get(String((role ?? run).team_id ?? ""));
-    if (flow && !flow.on) continue;
-    if (!role) {
-      if (!out.some((o) => o.device === run.runner_device) && (await slotStillFree(ctx, null, queuedPlace(run)))) out.push({ run_id: String(run._id), device: run.runner_device });
-      continue;
-    }
-    // Its machines are those of the repository it was placed in: one whose role sits in another repository stands on a
-    // machine that is in no pool of the role's folder.
-    const repository = await repositoryOfRun(flowReads, role, run);
-    const load = await lineLoadFor(ctx, role, now, loads, roles, { repository });
-    const slot = load.pool?.slots.find((s) => s.device === run.runner_device);
-    if (repository && slot && !pathUnderRoot(run.project_path ?? "", slot.root)) continue;
-    if (!slot || slot.runs - slot.working <= 0) continue;
-    slot.working++;
-    out.push({ run_id: String(run._id), device: run.runner_device });
-  }
-  return out;
-}
-
-/** The repository a role's run was placed in, whatever its flow names now (workflow_runs.flow_repository). A run from
- *  before that record, of a flow that names one, reads the checkout it stands in on its machine. Its flow's row is read
- *  once a pass. */
-async function repositoryOfRun(ctx: Ctx, role: any, run: any): Promise<string | undefined> {
-  if (run.flow_repository || !run.workflow_id) return run.flow_repository;
-  const named = flowRepository(await readOnce(ctx, `flow:${run.workflow_id}`, () => ctx.db.get(run.workflow_id)));
-  return named && ((await lineSlotOf(ctx, role, queuedPlace(run)))?.slot.origin ?? named);
-}
-
-/** Where a queued run's lines would run: its role's workspace, else its own. */
-const queuedScope = (run: any, role: any) => role ?? { team_id: run.team_id, scope_user_id: run.team_id ? undefined : run.user_id };
-
-/** Whether a run's queued resume is a line's to carry out, whether or not lines run now: its role still exists or, for
- *  a run no role started, its machine offers a line slot for its checkout. */
-async function inLineScope(ctx: Ctx, run: any, role: any): Promise<boolean> {
-  return run.org_role_id ? !!role : !!(await lineSlotOf(ctx, null, queuedPlace(run)));
-}
-
-/** A queued run's own machine and checkout; with no role to seat it, counted for the run's owner. */
-const queuedPlace = (run: any): RunPlace => ({ device: run.runner_device, ...(run.org_role_id ? {} : { user: String(run.user_id) }), project_path: run.project_path ?? "" });
-
-/** One planned resume, checked again: still queued, and, for a line's run, lines still on and its machine's slot still
- *  free (slotStillFree); a run outside any line counts no slot (planQueuedResumes). */
-export async function resumePlanned(ctx: Ctx, runId: string, now = Date.now()): Promise<string | null> {
-  const run = await ctx.db.get(runId);
-  const role = run?.org_role_id ? await ctx.db.get(run.org_role_id) : null;
-  if (!run?.resume_queued || !run.runner_device) return null;
-  if (!(await inLineScope(ctx, run, role))) return resumeQueuedRun(ctx, run._id, now);
-  if (!(await linesRunIn(ctx, queuedScope(run, role), new Map()))) return null;
-  if (!(await slotStillFree(ctx, role, queuedPlace(run), role ? await repositoryOfRun(ctx, role, run) : undefined))) return null;
-  return resumeQueuedRun(ctx, run._id, now);
 }
 
 /**

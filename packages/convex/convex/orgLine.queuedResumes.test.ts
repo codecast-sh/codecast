@@ -75,21 +75,24 @@ describe("queued resumes in the line's sweep", () => {
 
   // "starts again in 2 minutes" for 13 runs that never did (ct-117625): no runner claimed them, so no row named a machine.
   // The line's machine is another account's than the role's runner, as the team's pool machines are.
-  test("a run no runner ever claimed resumes on the machine its command went to, and holds that machine's slot", async () => {
+  for (const recorded of [false, true]) test(`an unclaimed run resumes in its original repository on its command's machine (${recorded ? "recorded" : "legacy"}), holding its slot`, async () => {
     const t = convexTest(schema, allModules);
     const origin = "github.com/acme/app";
     const [first, second] = await t.run(async (ctx: any) => {
       const [lead, box] = [await ctx.db.insert("users", { name: "Ana" }), await ctx.db.insert("users", { name: "Box" })];
       const team = await ctx.db.insert("teams", { name: "Acme", created_at: T0, features: { line: true, org: true } });
       for (const user_id of [lead, box]) await ctx.db.insert("team_memberships", { user_id, team_id: team, role: "member", joined_at: T0 });
-      const standing = await ctx.db.insert("conversations", { user_id: lead, session_id: "lead-1", agent_type: "claude_code", status: "active", message_count: 1, started_at: T0, updated_at: T0, project_path: "/home/ana/app", git_root: "/home/ana/app", git_remote_url: `https://${origin}.git` });
+      const standing = await ctx.db.insert("conversations", { user_id: lead, session_id: "lead-1", agent_type: "claude_code", status: "active", message_count: 1, started_at: T0, updated_at: T0, project_path: "/home/ana/app", git_root: "/home/ana/app", git_remote_url: "https://github.com/acme/tool.git" });
       const anchor = await ctx.db.insert("anchors", { scope_type: "team", team_id: team, bot_user_id: lead, host_user_id: lead, conversation_id: standing, name: "Fixes", status: "active", created_at: T0, updated_at: T0 });
       const role = await ctx.db.insert("org_roles", { name: "Fixes", handle: "fixes", host_user_id: lead, anchor_id: anchor, team_id: team, scope: { project_ids: [], plan_ids: [] }, status: "active", created_at: T0, updated_at: T0 });
       await ctx.db.insert("devices", { user_id: box, device_id: "pool-1", platform: "linux", last_seen: T0, line_slots: [{ root: "/code/app", origin, runs: 1 }] });
+      // The role sits in tool, and the flow has been moved there since this run started in app.
+      const workflow = await ctx.db.insert("workflows", { user_id: lead, workspace: `team:${team}`, name: "onefix", slug: "onefix", nodes: [], edges: [], runs_from: "library", repository: "github.com/acme/tool", created_at: T0, updated_at: T0 });
       const out = [];
       for (const since of [T0 - 2_000, T0 - 1_000]) {
         const id = await ctx.db.insert("workflow_runs", {
           user_id: box, workspace: `team:${team}`, team_id: team, org_role_id: role, status: "failed", fail_reason: "No runner started it: a machine took the run 10 minutes ago and nothing claimed it. Rerun it.",
+          workflow_id: workflow, ...(recorded ? { flow_repository: origin } : {}),
           node_statuses: [], project_path: "/code/app", resume_queued: { at: "start", by: box, since }, created_at: T0 - 60_000, updated_at: T0,
         });
         await ctx.db.insert("daemon_commands", { user_id: box, command: "run_workflow", args: JSON.stringify({ workflow_run_id: id }), claimed_device: "pool-1", created_at: T0 - 60_000, executed_at: T0 - 50_000 });
