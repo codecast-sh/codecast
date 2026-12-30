@@ -236,6 +236,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/accountSpread.ts:accountOf", account(2)], // counts the machines on each login, on the server only
   ["lib/accountSpread.ts:placementOf", account(1)], // looks up how many machines are on the login; sends the count alone
   ["lib/accountSpread.ts:keptAccounts", account(1)], // the logins kept for a person's own computers, compared on the server only
+  ["lib/spendCaps.ts:refusedElsewhere", account(2)], // compares logins to tell whose limit a message names, on the server only
   ["lib/limitMarks.ts:accountAtLimit", account(4)], // finds which login a limit message is about, on the server only
   ["lib/limitMarks.ts:applyLimitMarks", account(1)], // finds the login a limit message is about, on the server only
   ["lib/limitMarks.ts:markLimits", account(3)], // matches a login to its share rows, which get the time its limit ends

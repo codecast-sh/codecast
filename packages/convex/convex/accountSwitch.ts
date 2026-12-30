@@ -84,7 +84,7 @@ import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, releaseInFlight, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { repin, usageMayBlockAnyModel } from "./lib/modelRoom";
-import { spendCapsOf } from "./lib/spendCaps";
+import { refusedElsewhere, spendCapsOf } from "./lib/spendCaps";
 import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
@@ -2049,10 +2049,10 @@ export const autoSwitchCheck = internalMutation({
 
     // A park is read as a fact about the account the session ran on: the
     // owning device's active login unless the row pins another account's
-    // token. Only the former can wait on the active account's windows.
+    // token or its banner names another's week. Only the former can wait on the active account's windows.
     const onlineById = new Map(online.map((d) => [d.device_id, d]));
     const parksOnActive = targets.filter((c) =>
-      parkedOnActiveAccount(c, (c.owner_device_id && onlineById.get(c.owner_device_id)) || primary, now),
+      parkedOnActiveAccount(c, (c.owner_device_id && onlineById.get(c.owner_device_id)) || primary, now) && !refusedElsewhere(c, activeEmail, activeProfiles),
     );
     // The models the fleet mostly runs, parked sessions included: an
     // account's model-scoped week counts only for those (fleetModels).

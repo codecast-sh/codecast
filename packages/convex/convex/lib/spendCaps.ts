@@ -28,16 +28,19 @@ function zonedWallToUtc(y: number, mo: number, d: number, h: number, mi: number,
  *  other banner. */
 export function spendCapUntil(content: string | null | undefined, bannerTs: number): number | undefined {
   if (!content || !/spend limit/i.test(content)) return undefined;
-  const m = content.match(/resets\s+([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i);
+  return datedReset(content, bannerTs);
+}
+
+/** The dated reset a banner prints: "resets Nov 19, 7pm (UTC)", "resets Dec 28 at 10am (UTC)", and with the year
+ *  once that is not the current one: "resets Jan 6, 2027 at 5am (UTC)". */
+function datedReset(content: string, bannerTs: number): number | undefined {
+  const m = content.match(/resets\s+([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?,?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i);
   if (!m) return undefined;
   const month = MONTHS.indexOf(m[1].toLowerCase());
   if (month < 0) return undefined;
-  return resetInstant(month, Number(m[2]), Number(m[3]), Number(m[4] ?? "0"), m[5], m[6], bannerTs);
-}
-
-function resetInstant(month: number, day: number, hour12: number, minute: number, ampm: string, zone: string, bannerTs: number): number | undefined {
-  const hour = (hour12 % 12) + (ampm.toLowerCase() === "pm" ? 12 : 0);
-  const at = (y: number) => zonedWallToUtc(y, month, day, hour, minute, zone);
+  const hour = (Number(m[4]) % 12) + (m[6].toLowerCase() === "pm" ? 12 : 0);
+  const at = (y: number) => zonedWallToUtc(y, month, Number(m[2]), hour, Number(m[5] ?? "0"), m[7]);
+  if (m[3]) return at(Number(m[3]));
   const year = new Date(bannerTs).getUTCFullYear();
   const t = at(year);
   return t !== undefined && t < bannerTs - 24 * 3600_000 ? at(year + 1) : t;
@@ -50,11 +53,7 @@ function resetInstant(month: number, day: number, hour12: number, minute: number
  *  account's week. Undefined for anything else, including a spend banner. */
 export function weeklyLimitUntil(content: string | null | undefined, bannerTs: number): number | undefined {
   if (!content || !/you['’]ve hit your weekly limit\b/i.test(content)) return undefined;
-  const m = content.match(/resets\s+([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i);
-  if (!m) return undefined;
-  const month = MONTHS.indexOf(m[1].toLowerCase());
-  if (month < 0) return undefined;
-  return resetInstant(month, Number(m[2]), Number(m[3]), Number(m[4] ?? "0"), m[5], m[6], bannerTs);
+  return datedReset(content, bannerTs);
 }
 
 const SESSION_WINDOW_MS = 5 * 3600_000;
@@ -171,6 +170,32 @@ export async function tailResets(ctx: { db: any }, conversationId: Id<"conversat
   return out;
 }
 
+/** The accounts whose week resets nearest to a banner's reset, within SPEND_CAP_MATCH_MS. */
+function nearestWeeks<P extends { usage?: any }>(profiles: readonly P[], cap: number): P[] {
+  const near = profiles
+    .map((p) => ({ p, d: Math.abs(cap - (p.usage?.weekly?.resets_at ?? Infinity)) }))
+    .filter((x) => x.d <= SPEND_CAP_MATCH_MS);
+  const best = Math.min(...near.map((x) => x.d));
+  return near.filter((x) => x.d === best).map((x) => x.p);
+}
+
+/** Whether a park's banners name other accounts than the one its machine is on. A running session keeps the account
+ *  it started with after its machine moves, and its row can already name the new one: on 2026-12-30 a session refused
+ *  on a spent account sent its Mac off the account it had just moved to, at 2% of its week. Only a reset that is
+ *  another account's proves it, and only while the machine's account shows its own. */
+export function refusedElsewhere(
+  conv: Pick<Doc<"conversations">, "limit_resets">,
+  activeEmail: string | undefined,
+  profiles: readonly { email?: string; usage?: any }[],
+): boolean {
+  const resets = conv.limit_resets ?? [];
+  if (!activeEmail || !resets.length || !profiles.some((p) => p.email === activeEmail && p.usage?.weekly?.resets_at)) return false;
+  return resets.every((cap) => {
+    const named = nearestWeeks(profiles, cap);
+    return named.length > 0 && named.every((p) => p.email !== activeEmail);
+  });
+}
+
 /** Each banner's reset blocks the one account whose week resets nearest to
  *  it, within SPEND_CAP_MATCH_MS. Several accounts can reset close together
  *  (mike and claude3 both at 09:00, claude2 at 10:00), so a looser match would
@@ -182,12 +207,8 @@ export function withSpendCap<P extends { usage?: any }>(profiles: P[], caps: num
   if (!caps.length) return profiles;
   const blocked = new Map<P, number>();
   for (const cap of caps) {
-    const near = profiles
-      .map((p) => ({ p, d: Math.abs(cap - (p.usage?.weekly?.resets_at ?? Infinity)) }))
-      .filter((x) => x.d <= SPEND_CAP_MATCH_MS);
-    const best = Math.min(...near.map((x) => x.d));
-    const nearest = near.filter((x) => x.d === best);
-    if (nearest.length === 1) blocked.set(nearest[0].p, Math.max(cap, blocked.get(nearest[0].p) ?? 0));
+    const nearest = nearestWeeks(profiles, cap);
+    if (nearest.length === 1) blocked.set(nearest[0], Math.max(cap, blocked.get(nearest[0]) ?? 0));
   }
   return profiles.map((p) => {
     const until = blocked.get(p);
