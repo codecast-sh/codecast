@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
+import { orchestratorStart } from "./lib/startBrief";
 import { mergeSessions } from "./prioritySessions";
 import { settleWorlds, SECRET, world, type Who, type World } from "./docLimits.testkit";
 
@@ -54,6 +55,8 @@ describe("what a limited doc would hand on by the way", () => {
       if (limited) await w.limit("owner", w.ids.note);
       const priority = { user_id: w.ids.member, team_id: w.ids.team, workspace: `team:${w.ids.team}`, status: "active", first_seen_at: 1, rank: 1 };
       const [a, b] = [await row(w, "priorities", { ...priority, short_id: "pr-1", title: "Pier", plan_id: plan }), await row(w, "priorities", { ...priority, short_id: "pr-2", title: "Boat" })];
+      const brief = await w.t.run(async (ctx) => orchestratorStart(ctx, (await ctx.db.get(a))! as any, "Go on, please"));
+      expect([brief.startsWith("Go on, please"), brief.includes(SECRET)]).toEqual([true, !limited]);
       await w.t.run(async (ctx) => { await mergeSessions(ctx, (await ctx.db.get(a))! as any, (await ctx.db.get(b))! as any); });
       const everything = await w.t.run(async (ctx) => JSON.stringify([await ctx.db.query("priority_notes").collect(), await ctx.db.query("pending_messages").collect()]));
       expect(everything.includes(SECRET)).toBe(!limited);

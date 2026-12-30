@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { buildTaskSpawnPrompt } from "@codecast/shared/tasks";
 import { buildOrchestratorStart, startLead } from "@codecast/shared/contracts/prioritySessionBrief";
+import { canAccessDoc } from "./access";
 import { priorityOfOwnSession } from "./prioritySessionRow";
 import { byQueueOrder } from "./sessionQueue";
 
@@ -53,13 +54,18 @@ export async function hasFirstMessage(ctx: { db: any }, conversation: { _id: Id<
   return queued.some((row) => !opts.exceptClientId || row.client_id !== opts.exceptClientId);
 }
 
+/** The body of a priority's spine plan, its session's memory: null when it has none, or its owner may not read the plan's doc. */
+export async function planBodyOf(ctx: { db: any }, p: Pick<Doc<"priorities">, "plan_id" | "user_id">): Promise<{ short_id: string; body: string } | null> {
+  const plan: Doc<"plans"> | null = p.plan_id ? await ctx.db.get(p.plan_id) : null;
+  const doc: Doc<"docs"> | null = plan?.doc_id ? await ctx.db.get(plan.doc_id) : null;
+  const body = doc && (await canAccessDoc(ctx, p.user_id, doc)) ? doc.content?.trim() : undefined;
+  return plan && body ? { short_id: plan.short_id, body } : null;
+}
+
 /** `content`, the owner's first message to the priority's orchestrator, with its brief under it. */
 export async function orchestratorStart(ctx: { db: any }, p: Doc<"priorities">, content: string): Promise<string> {
   const owner: Doc<"users"> | null = await ctx.db.get(p.user_id);
-  const plan: Doc<"plans"> | null = p.plan_id ? await ctx.db.get(p.plan_id) : null;
-  const doc: Doc<"docs"> | null = plan?.doc_id ? await ctx.db.get(plan.doc_id) : null;
-  const body = doc?.content?.trim();
-  return buildOrchestratorStart(content, { person: owner?.name?.trim() || "the person", title: p.title, id: p.short_id }, plan && body ? { short_id: plan.short_id, body } : null);
+  return buildOrchestratorStart(content, { person: owner?.name?.trim() || "the person", title: p.title, id: p.short_id }, await planBodyOf(ctx, p));
 }
 
 /** Whether `stored` is `content` with a brief under it (withStartBrief): how a resend of a session's first message
