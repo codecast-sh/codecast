@@ -31,7 +31,8 @@ import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
 import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
-import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isReviveSend, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
+import { refusesResume } from "./lib/resumeSends";
+import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import {
@@ -722,7 +723,7 @@ export const sendMessageToSession = mutation({
     }
     // A machine sends a switch's continues when it has room, up to hours later. One for a session killed meanwhile
     // would reopen it, so it goes nowhere; the machine then drops it. A message someone sends still reopens it.
-    if (args.human !== true && conversation.inbox_killed_at && isReviveSend(args.client_id)) return null;
+    if (args.human !== true && refusesResume(conversation, args.client_id)) return null;
 
     return await enqueuePendingMessage(ctx, conversation, authUserId, {
       content: args.content,
