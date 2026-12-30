@@ -36,8 +36,7 @@ import { assertMayDropOwnRoute, isOwnerOnlyRoom, ownRouteAdder } from "./callRoo
 import { isTeamMember } from "./privacy";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { performSessionSend } from "./pendingMessages";
-import { routableSession } from "./lib/callRouteAccess";
-import { canAccessChannel } from "./chatAccess";
+import { routableSession, slackTokenForRoute } from "./lib/callRouteAccess";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   agentSpokenNames,
@@ -2801,34 +2800,7 @@ export const deliverToDoc = internalMutation({
 
 export const slackTokenForChannel = internalQuery({
   args: { channel: v.string(), team_id: v.id("teams"), as_user: v.id("users") },
-  handler: async (ctx, args): Promise<string | null> => {
-    // A linked channel (anchor_channels) whose anchor belongs to the
-    // transcript's team, or to the person the route speaks for; its workspace
-    // installation holds the bot token. A private Slack channel mirrored here
-    // takes words only from someone who can open its room.
-    const rows = await ctx.db
-      .query("anchor_channels")
-      .withIndex("by_surface_channel", (q: any) =>
-        q.eq("surface", "slack").eq("channel_key", args.channel),
-      )
-      .collect();
-    for (const row of rows) {
-      const anchor = await ctx.db.get(row.anchor_id);
-      const theirs = !!anchor && (anchor.team_id ? String(anchor.team_id) === String(args.team_id) : String(anchor.scope_user_id) === String(args.as_user));
-      if (!theirs || (anchor.team_id && !(await isTeamMember(ctx, args.as_user, anchor.team_id)))) continue;
-      const mirror = await ctx.db
-        .query("slack_channel_links")
-        .withIndex("by_workspace_channel", (q: any) => q.eq("workspace_id", row.workspace_key).eq("slack_channel_id", args.channel))
-        .first();
-      if (mirror?.slack_channel_private && !(await canAccessChannel(ctx, args.as_user, await ctx.db.get(mirror.chat_channel_id)))) continue;
-      const install = await ctx.db
-        .query("slack_installations")
-        .withIndex("by_workspace", (q: any) => q.eq("workspace_id", row.workspace_key))
-        .first();
-      if (install?.bot_token) return install.bot_token;
-    }
-    return null;
-  },
+  handler: (ctx, args): Promise<string | null> => slackTokenForRoute(ctx, args),
 });
 
 export const deliverRoutes = internalAction({

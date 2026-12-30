@@ -186,7 +186,7 @@ describe("media before a seat", () => {
       expect(await mint()).toMatchObject({ user_id: w.ben });
       const [old] = await grants();
       expect(await mint()).not.toBeNull();
-      await w.t.mutation(internal.callGuests.forgetMediaGrant, { grant_id: old._id });
+      await w.t.mutation(internal.callMediaGrants.forgetMediaGrant, { grant_id: old._id });
       expect(await grants()).toHaveLength(1);
       expect(await w.t.run((ctx) => ctx.db.query("call_members").collect())).toEqual([]);
       if (removal === "team") {
@@ -197,9 +197,9 @@ describe("media before a seat", () => {
       expect(await mint()).toBeNull();
       expect(await grants()).toEqual([]);
       const jobs = await w.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
-      expect(jobs.filter((j) => j.name === "callGuests:putOutMember").map((j) => j.args[0]))
+      expect(jobs.filter((j) => j.name === "callMediaGrants:putOutMember").map((j) => j.args[0]))
         .toEqual([{ room_key, user_id: w.ben, tail: 0 }]);
-      const skipRemoval = () => w.t.mutation(internal.callGuests.afterSeatEnded, { room_key, user_id: w.ben });
+      const skipRemoval = () => w.t.mutation(internal.callMediaGrants.afterSeatEnded, { room_key, user_id: w.ben });
       expect(await skipRemoval()).toBe(false);
       if (removal === "channel") {
         await w.as(w.ada).mutation(api.chat.addChannelMembers, { channel_id, member_ids: [w.ben] });

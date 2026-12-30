@@ -32,7 +32,7 @@ import { requireUser } from "./lib/auth";
 import { keepsLateContinue, noteKept } from "./lib/recordsHold";
 import { runLocalCommand } from "./localFirstCommands";
 import { composerChannel, endedByDone, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
-import { answeredThreadStateFields, formatUserMessage, neutralizeFrameTags, opensFrame, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent, type KeptTag } from "@codecast/shared/contracts";
+import { answeredThreadStateFields, formatUserMessage, opensFrame, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import {
@@ -93,17 +93,6 @@ export const DONE_SEND_REFUSAL = "This session is done. Its owner can reopen it 
  *  team that owns it). Anyone else it would let send is refused. */
 export async function refusedAsDone(ctx: { db: any }, userId: Id<"users">, conversation: any): Promise<boolean> {
   return endedByDone(conversation) && (await checkConversationAccess(ctx, userId, conversation)) !== "owner";
-}
-
-/**
- * Words a person wrote outside the session (a code comment, a review, a doc),
- * as the session reads them. Bare text in a turn is the owner's own, so
- * anyone else's arrives under their name (formatUserMessage), and neither
- * can carry a frame. `keep` leaves live the fences codecast built into them.
- */
-export async function personWords(ctx: { db: any }, conversation: any, userId: Id<"users">, words: string, keep: readonly KeptTag[] = []): Promise<string> {
-  if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return neutralizeFrameTags(words, keep);
-  return formatUserMessage(publicPersonName(await ctx.db.get(userId)) ?? "a teammate", words, keep);
 }
 
 /** Exact intent comparison before legacy client-id dedupe may be trusted. */
