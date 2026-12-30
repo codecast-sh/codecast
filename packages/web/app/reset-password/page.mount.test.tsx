@@ -32,15 +32,13 @@ const jwt = (sub: string) =>
 let root: Root;
 let calls: any[];
 let answer: any;
-let requests: Array<{ url: string; init: any }>;
-const realFetch = globalThis.fetch;
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 30)); });
 async function show(path: string) {
   const client = new ConvexReactClient(CONVEX_URL, {
     webSocketConstructor: class { close() {} send() {} addEventListener() {} } as any,
   });
-  client.action = (async (_ref: any, args: any) => { calls.push(args); return answer; }) as any;
+  client.action = (async (_ref: any, args: any) => { calls.push(args); if (answer instanceof Error) throw answer; return answer; }) as any;
   await act(async () => root.render(
     <MemoryRouter initialEntries={[path]}>
       <CodecastAuthRoot client={client}>
@@ -69,15 +67,11 @@ async function submit() {
 beforeEach(() => {
   document.body.innerHTML = "<div id='root'></div>";
   root = createRoot(document.getElementById("root")!);
-  calls = []; requests = []; left.length = 0;
+  calls = []; left.length = 0;
   localStorage.clear();
   authPrincipal.check();
-  globalThis.fetch = (async (url: any, init: any) => {
-    requests.push({ url: String(url), init });
-    return new Response(JSON.stringify({ status: "success", value: null, logLines: [] }), { status: 200 });
-  }) as any;
 });
-afterEach(async () => { await act(async () => root.unmount()); globalThis.fetch = realFetch; });
+afterEach(async () => { await act(async () => root.unmount()); });
 afterAll(() => closeDomWindow(dom.window as any));
 
 test("a signed-in person who asks for a link sees it was sent and stays signed in", async () => {
@@ -95,7 +89,7 @@ test("a signed-in person who asks for a link sees it was sent and stays signed i
   expect(localStorage.getItem(AUTH_JWT_STORAGE_KEY)).toBe(token);
 });
 
-test("the link opens the new-password form, and saving signs in, sends the notice and leaves for the inbox", async () => {
+test("the link opens the new-password form, and saving signs in and leaves for the inbox", async () => {
   const token = jwt("user1|session2");
   answer = { tokens: { token, refreshToken: "refresh2" } };
   await show("/reset-password#email=ada%2Bdev%40example.com&token=X9Y8Z7");
@@ -106,10 +100,19 @@ test("the link opens the new-password form, and saving signs in, sends the notic
   expect(calls[0].params).toEqual({ email: "ada+dev@example.com", code: "X9Y8Z7", newPassword: "correct horse", flow: "reset-verification" });
   expect(localStorage.getItem(AUTH_JWT_STORAGE_KEY)).toBe(token);
   expect(left).toEqual(["/inbox"]);
-  const notice = requests.find((r) => r.url.endsWith("/api/mutation"))!;
-  expect(notice.init.headers.Authorization).toBe(`Bearer ${token}`);
-  expect(notice.init.keepalive).toBe(true);
-  expect(notice.init.body).toContain("notifyPasswordChanged");
+});
+
+test("only a refusal from the server blames the link; a dropped connection asks to try again", async () => {
+  await show("/reset-password#email=ada%40example.com&token=X9Y8Z7");
+  await type("newPassword", "correct horse");
+  await type("confirmPassword", "correct horse");
+  answer = new Error("[CONVEX A(auth:signIn)] [Request ID: abc] Server Error");
+  await submit();
+  expect(document.querySelector("[role=alert]")!.textContent).toContain("expired or was already used");
+  answer = new Error("Connection lost while action was in flight");
+  await submit();
+  expect(document.querySelector("[role=alert]")!.textContent).toContain("Check your connection");
+  expect(left).toEqual([]);
 });
 
 test("a link that lost its code offers a new one", async () => {

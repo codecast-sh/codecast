@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import { exportPKCS8, generateKeyPair } from "jose";
+import { readPasswordResetLink } from "@codecast/shared/contracts/passwordResetLink";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
@@ -47,16 +48,18 @@ const signIn = (t: any, params: Record<string, string>) =>
 const notices = (t: any) => t.run(async (ctx: any) =>
   (await ctx.db.system.query("_scheduled_functions").collect()).filter((s: any) => s.name.includes("sendPasswordChanged")));
 
-/** An account whose owner has asked for a reset, and the code mailed to them. */
+/** An account whose owner has asked for a reset, and the code in the link mailed to them. */
 async function awaitingReset() {
   const t = convexTest(schema, allModules);
   await signIn(t, { flow: "signUp", password: "old-password-1" });
   mails = [];
   await signIn(t, { flow: "reset" });
-  // The welcome mail lands here too; the reset mail is the one that carries a code.
-  const code = mails.map((m) => String(m.text).match(/^\s*([0-9A-Z]{6})\s*$/m)?.[1]).find(Boolean)!;
-  expect(code).toBeTruthy();
-  return { t, code };
+  // The welcome mail lands here too; the reset mail is the one that carries a reset link.
+  const url = mails.map((m) => String(m.text).match(/https:\/\/codecast\.sh\/reset-password#\S+/)?.[0]).find(Boolean)!;
+  expect(url).toBeTruthy();
+  const link = readPasswordResetLink(new URL(url).hash)!;
+  expect(link.email).toBe(EMAIL);
+  return { t, code: link.code };
 }
 
 test("a completed reset schedules one notice to the account's address, with nothing asked of the client", async () => {

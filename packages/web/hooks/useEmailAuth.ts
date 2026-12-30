@@ -9,11 +9,9 @@
 import { useState, type FormEvent } from "react";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvex } from "convex/react";
-import { ConvexHttpClient } from "convex/browser";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { PasswordResetLink } from "@codecast/shared/contracts/passwordResetLink";
-import { AUTH_JWT_STORAGE_KEY, CONVEX_URL } from "../lib/localAuth";
-import { durableAuthStorage } from "../lib/durableAuthStorage";
+import { isRefreshInTransit } from "../lib/authRefreshRetry";
 
 export type EmailAuthFlow = "signIn" | "signUp";
 
@@ -133,20 +131,6 @@ export function useResetRequest(initialEmail = "") {
   return { email, setEmail, error, loading, sent, submit, /** No mail arrived: back to the address. */ again: () => setSent(false) };
 }
 
-/** Tells the account its password changed. Over HTTP with the new session's
- *  token, because the socket is still changing accounts, and kept alive past
- *  the page load that follows. Best effort. */
-async function sendPasswordChangedNotice(): Promise<void> {
-  const token = await durableAuthStorage.getItem(AUTH_JWT_STORAGE_KEY);
-  if (!token) return;
-  const client = new ConvexHttpClient(CONVEX_URL, {
-    logger: false,
-    fetch: ((url: RequestInfo | URL, init?: RequestInit) => fetch(url, { ...init, keepalive: true })) as typeof fetch,
-  });
-  client.setAuth(token);
-  await client.mutation(api.emails.send.notifyPasswordChanged, {});
-}
-
 /** Step two: the link's code and a new password. Accepting them signs the
  *  person in, so `onDone` runs signed in. The app may have remounted for the
  *  new account by then: `onDone` leaves by a full load, never the old router. */
@@ -171,12 +155,12 @@ export function useResetConfirm({ email, code }: PasswordResetLink, onDone: () =
     setLoading(true);
     try {
       await signIn("password", { email, code, newPassword, flow: "reset-verification" });
-      sendPasswordChangedNotice().catch(() => {});
       onDone();
     } catch (err) {
       setError(
         !(err instanceof Error) ? "An unexpected error occurred."
-          : "This reset link has expired or was already used. Request a new one below.",
+          : isRefreshInTransit(err) ? "Could not reach Codecast. Check your connection and try again."
+            : "This reset link has expired or was already used. Request a new one below.",
       );
       setLoading(false);
     }
