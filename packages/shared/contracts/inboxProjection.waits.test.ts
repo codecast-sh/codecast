@@ -61,3 +61,22 @@ test("a queued machine turn leaves an unanswered request visible until the perso
   expect(placeProjectableRow({ ...row, thread_state: "Waiting on the runner" }, false, 7).work_state).toBe("working");
   expect(placeProjectableRow({ ...row, agent_status: "working" }, false, 7).work_state).toBe("working");
 });
+
+test("a machine turn that ends with only a resume hint keeps the dormant pin while a wake stands", () => {
+  const row = {
+    _id: "carried", updated_at: 5, message_count: 4, is_idle: true, agent_status: "idle",
+    thread_state_status: "dormant", thread_state_at: 4, last_turn_at: 5, last_turn_origin: "machine" as const,
+    settle_verdict: "needs_input", settle_verdict_at: 6, settle_ask: { text: "Tell the agent to check the landing" },
+    armed_trigger_kind: "once" as const,
+  };
+  const state = (patch: Record<string, unknown> = {}) => placeProjectableRow({ ...row, ...patch } as typeof row, false, 7).work_state;
+  expect(state()).toBe("dormant");
+  expect(state({ agent_status: "hibernated" })).toBe("dormant");
+  expect(state({ agent_status: "stopped" })).toBe("dormant");
+  expect(state({ settle_ask: { need: "decision", text: "Which date?" } })).toBe("needs_input");
+  expect(state({ settle_ask: null })).toBe("needs_input");
+  expect(state({ armed_trigger_kind: "none" })).toBe("needs_input");
+  expect(state({ last_turn_origin: "person" })).toBe("needs_input");
+  expect(state({ thread_state_status: "blocked" })).toBe("needs_input");
+  expect(state({ thread_state: "Waiting on the runner\nYou: approve access" })).toBe("needs_input");
+});

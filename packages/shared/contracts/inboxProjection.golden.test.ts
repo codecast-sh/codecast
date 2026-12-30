@@ -179,6 +179,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v50 (ct-117011): a session with no messages whose start was refused needs
   // input though its brief is queued (refused-start). No older fixture moved.
   50: "ae1823eb233b04c7",
+  // v51: a machine turn's resume hint leaves a dormant pin carried while a wake stands (hinted, new). No older row moved.
+  51: "fb4411d0e118d188",
 };
 
 type Expected = {
