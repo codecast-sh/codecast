@@ -15,11 +15,9 @@ import { collectInboxSessionsByIds, computeInboxSessions, computeSessionsLivenes
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { makeFakeDb } from "./testDb";
 
-// Under the owners model (team feature session_owners) an agent owner answers
-// a session's waits: its role through the route up, or the session that
-// started it, told directly. Nobody is rung. A wait the agent cannot hear, or
-// passes up (wait_up_at), reaches the person owners and rings them. Off the
-// flag every case is today's behaviour.
+// With session_owners, a role hears waits through its route up and a parent
+// session hears them directly. Only unheard or passed-up waits (wait_up_at)
+// ring the people who own the session. Flag-off cases cover legacy routing.
 describe("agent owners answer a session's waits", () => {
   const now = Date.now();
   const told = (tables: Record<string, Rec[]>, conv: string) => (tables.pending_messages ?? []).filter((m) => m.conversation_id === conv).map((m) => parseScheduledTask(m.content));
