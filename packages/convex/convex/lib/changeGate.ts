@@ -50,8 +50,9 @@ export const LANDING_MARK_MS = 10 * 60_000;
 export async function goingOntoMain(ctx: Ctx, change: Pick<CodeChange, "short_id" | "current_run">, now = Date.now()): Promise<string | null> {
   const run: Run | null = change.current_run ? await ctx.db.get(change.current_run) : null;
   if (!run?.landing_asked_at || run.merge) return null;
-  if (runLive(run)) return `${change.short_id} is going onto main now; try again in a minute`;
   const left = run.landing_asked_at + LANDING_MARK_MS - now;
+  // Another landing that carries the run asks again at each step it takes; one that died asks no more.
+  if (runLive(run)) return run.landing_carried && left <= 0 ? null : `${change.short_id} is going onto main now; try again in a minute`;
   return left > 0 ? `${change.short_id} was stopped while it was going onto main, and may still land; try again in ${Math.ceil(left / 60_000)} min` : null;
 }
 

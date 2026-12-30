@@ -13,6 +13,7 @@ import { noteOnRun } from "./lib/runNotes";
 import { startRoleRun } from "./orgLine";
 import { askLandingCore, checkMergeCore, clearForMergeCore, mergeProofCore } from "./orgLineMerge";
 import { BRANCH, SOURCE, EVAL, NODES, EDGES, LIVE, TASK_ENDS, refused, setUp, type W } from "./changeRules.testkit";
+import { LANDING_MARK_MS } from "./lib/changeGate";
 
 // ── The table ────────────────────────────────────────────────────────────────
 
@@ -702,9 +703,26 @@ describe("a Ship covers what its card showed", () => {
     await w.run((db) => db.delete(lapsed));
     await line();
     expect(await ask()).toEqual({ refused: null, shown: null, mark: (await w.get(run)).landing_asked_at });
-    await w.run((db) => db.patch(run, { landing_asked_at: undefined }));
+    // The holder's steps outlast the run's own visit to its station, so only the holder or time ends that mark.
+    await w.report(run, { node_status: "completed" });
+    expect(await refused(w.drop(change.short_id))).toBe("chg-1 is going onto main now; try again in a minute");
+    await w.run((db) => db.patch(run, { landing_asked_at: Date.now() - LANDING_MARK_MS }));
     await w.drop(change.short_id);
     expect(await ask()).toEqual({ refused: "its change may not land now", shown: null });
+  });
+
+  test("rule 9: a landing that asks again renews its own mark, and can still take it back", async () => {
+    const w = await setUp();
+    const { run_id: run } = await w.cast();
+    await w.report(run);
+    const ask = (going: boolean, mark?: number) => w.on((ctx) => askLandingCore(ctx, w.ann, { run_id: String(run), head_sha: X, going, mark }));
+    const first = await ask(true);
+    const again = await ask(true, first.mark);
+    expect(again.mark).toBeGreaterThan(first.mark!);
+    await ask(false, first.mark);
+    expect((await w.get(run)).landing_asked_at).toBe(again.mark);
+    await ask(false, again.mark);
+    expect((await w.get(run)).landing_asked_at).toBeUndefined();
   });
 });
 

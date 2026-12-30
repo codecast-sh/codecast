@@ -73,7 +73,7 @@ import { conflictBeforeTree, conflictLine, rebaseOnto } from "./rebaseOnto";
 import { diffsInteract } from "./diffsInteract";
 import { clearDirect } from "./directReview";
 import { clearPullRequest } from "./pullReview";
-import { askLanding, takeLandingBack } from "./landingAsk";
+import { landingMarks } from "./landingAsk";
 import { stationRef } from "./runNoteCmd";
 import type { LandingCiArgs } from "./landingCi";
 import { gateCameOn, judgeLanding, landingRound } from "./landSplit";
@@ -211,7 +211,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: stationRef(), log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}) }) : null;
   const stopping = new AbortController(), stepWatch = watchStationSteps(runDir);
   let holding: Promise<RepoLease> | null = null;
-  const offSignals = stopOnSignal(args, stopping, async () => { await holding?.then((l) => l.release(), () => {}); line?.cleanup(); });
+  // The runs told they may land (changes.md CH10, rules 8 and 9). Taken back under the lease, which is what lets a holder speak for its batch.
+  const marks = landingMarks(args.post);
+  const offSignals = stopOnSignal(args, stopping, async () => { await marks.release(); await holding?.then((l) => l.release(), () => {}); line?.cleanup(); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {}, park: async () => null };
   // Why the merge goes on without the lease: the server will not lease this repository to the run's workspace (a
   // personal one with no GitHub App, published checkout or deploy targets for it), has no lease at all, or the
@@ -366,10 +368,20 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     let pushedDirect = "";
     let landedOnto = "";
     let carried: StackedMate[] = []; // the landings that went with this one (landBatch.ts), for the deploy record
-    // The runs told they may land, and the mates told they may not (changes.md CH10, rules 8 and 9).
-    const going: Array<{ run: string; sha: string; mark?: number }> = [], refused = new Set<string>();
-    const takeBack = async () => { for (const l of going.splice(0)) await takeLandingBack(args.post, l.run, l.sha, l.mark); };
+    const refused = new Set<string>(); // the mates told they may not land
+    /** Asks for this run and each one it carries: this one's no, or "rebuild" when a mate's no takes it out of the batch. */
+    const mayAllLand = async (mates: StackedMate[]): Promise<{ no: string } | "rebuild" | null> => {
+      const no = await marks.ask({ run: args.runId, sha: head, confirm });
+      if (no) return { no };
+      for (const { mate } of mates) {
+        const held = await marks.ask({ run: mate.run, sha: mate.sha });
+        if (held) { refused.add(mate.run); log(`${runName(mate.run, mate.task)} stays out of the batch: ${held}`); }
+      }
+      return mates.some((b) => refused.has(b.mate.run)) ? "rebuild" : null;
+    };
+    const mayNot = async (no: string) => (await mergedMeanwhile()) ?? (await fail(2, `${no}, so nothing of it lands`));
     rounds: for (let round = 1; ; round++) {
+      await marks.release();
       if (round > ROUNDS) return await fail(2, `${into} kept moving under the before-merge steps for ${ROUNDS} rounds`);
       const onto = latest();
       // With the landing gate on, CI on the tree that lands replaces the judge, the regenerated recheck and checks.
@@ -506,6 +518,10 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         const step = steps[i];
         if (!(await leaseHeld())) return await fail(2, lostLease(step.name));
         if (latest() !== onto) { log(`${into} moved before ${step.name}; onto it again`); continue rounds; }
+        // Before anything of it reaches production, and renewed before each further step: a dropped change's code never runs there.
+        const asked = await mayAllLand(batch);
+        if (asked === "rebuild") continue rounds;
+        if (asked) return await mayNot(asked.no);
         log(`before the merge, ${step.name}: ${step.run}`);
         const r = await stepWatch.run(step.name, (env, onChild) => runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: top, ...(gated ? { CAST_LANDING_CI_SHA: top } : {}), ...env }, onChild));
         if (stepWatch.stalled() || stepWatch.cut()) return await fail(2, lostLease(step.name, true));
@@ -544,23 +560,18 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         const withdrawn = batchWithdrawn(exec, at, batch);
         if (withdrawn) { log(withdrawn); continue; }
         // The last question before the push, for this run and each one it carries.
-        const { no, mark } = await askLanding(args.post, args.runId, head, confirm);
-        if (no) return await fail(2, `${no}, so nothing of it lands`);
-        going.push({ run: args.runId, sha: head, mark });
-        for (const { mate } of batch) {
-          const { no: held, mark } = await askLanding(args.post, mate.run, mate.sha);
-          if (held) { refused.add(mate.run); log(`${runName(mate.run, mate.task)} stays out of the batch: ${held}`); } else going.push({ run: mate.run, sha: mate.sha, mark });
-        }
-        if (batch.some((b) => refused.has(b.mate.run))) { await takeBack(); continue; }
+        const asked = await mayAllLand(batch);
+        if (asked === "rebuild") continue;
+        if (asked) return await mayNot(asked.no);
         const push = pushDefaultBranch(exec, at, { tip: top, into, repository: args.repository, tokenCommand: args.pushTokenCommand });
         if (push.status !== 0) {
-          await takeBack();
           // Matched against the whole refusal: git prints the line naming a non-fast-forward before four advice hints,
           // so the tail the failure quotes never holds it. A push racing another comes back "cannot lock ref" (ct-112206).
           const said = tail(push.stderr || push.stdout);
           if (/\[rejected\]|non-fast-forward|fetch first|stale info|cannot lock ref/i.test(`${push.stderr}\n${push.stdout}`)) { log(`${into} moved before the push (${said}); onto it again`); continue; }
           return await fail(2, `git push origin ${short(top)}:${into} failed: ${said}`);
         }
+        marks.landed();
         pushedDirect = top;
         landedOnto = onto;
         if ((carried = batch).length) log(`${into} is at ${short(top)} with ${names}`);
@@ -570,13 +581,11 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
 
     if (!(await leaseHeld())) return await fail(2, lostLease("the merge"));
     if (unleased && pr !== null) log(`warning: merging without the repository's turn: ${unleased}`);
-    const asked: Awaited<ReturnType<typeof askLanding>> = pr === null ? { no: null } : await askLanding(args.post, args.runId, head, confirm);
-    if (asked.no) return (await mergedMeanwhile()) ?? (await fail(2, `${asked.no}, so nothing of it lands`));
+    const no = pr === null ? null : await marks.ask({ run: args.runId, sha: head, confirm });
+    if (no) return await mayNot(no);
     const landed = pr === null ? { sha: pushedDirect } : mergePullRequest(exec, at, { pr: String(pr), branch, head, into, wait: args.wait });
-    if ("reason" in landed) {
-      await takeLandingBack(args.post, args.runId, head, asked.mark);
-      return await fail(2, landed.reason);
-    }
+    if ("reason" in landed) return await fail(2, landed.reason);
+    marks.landed();
     // In a batch this landing's own commit is its tip, under the mates' on the pushed top: merge.json names it.
     const mine = pr === null ? tip : landed.sha;
     const landedUrl = pr === null ? commitUrl(args.repository, mine) : url;
@@ -600,6 +609,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     return await recordLanded(args, afterLease, landedUrl, mine, outcomes, { from: pr === null ? landedOnto : `${landed.sha}^` },
       batchPass(exec, at, { tip, onto: landedOnto, runId: args.runId, task: stationRef() }, carried, landed.sha));
   } finally {
+    await marks.release();
     if (!stray) { back ? keepPlaceIn(tokenFile, await lease.park()) : await lease.release(); }
     offSignals();
     if (tree && !stray) await tree.release();
