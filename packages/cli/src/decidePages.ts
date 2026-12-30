@@ -94,10 +94,11 @@ export function pageAccessLine(published: Array<{ slug?: string; url?: string; c
   // Published open, before the decision was posted.
   const before = files.filter((p) => !p.card_only);
   const notOpen = before.filter((p) => !p.slug || !open.includes(p.slug));
+  const publicUrls = before.flatMap((p) => p.slug && open.includes(p.slug) ? [p.url ?? pageShareUrl(p.slug)] : []);
   const lines: string[] = [];
   if (files.length && !before.length) lines.push("  Page opens for: you, this card's team (a personal card has none) and anyone it asks, signed in. For anyone else: --public.");
-  else if (notOpen.length) lines.push(`  Published from its file before: ${notOpen.map((p) => p.url).join(", ")}. The link alone did not open it when the decision was posted. Check its access settings and expiry before sharing it.`);
-  else if (files.length && asked) lines.push("  Page opens for: anyone with the link (--public), unless it carries another lock.");
+  if (notOpen.length) lines.push(`  Published from its file before: ${notOpen.map((p) => p.url).join(", ")}. The link alone did not open it when the decision was posted. Check its access settings and expiry before sharing it.`);
+  if (asked && publicUrls.length) lines.push(`  Published pages open to anyone with the link (--public): ${publicUrls.join(", ")}.`);
   if (open.length && !asked) lines.push(`  Page stays open to anyone with the link, later versions too: ${open.map(pageShareUrl).join(", ")}. For a page only this card's team can open, attach the file itself, not a link, under a file name never published before.`);
   if (shut.length && asked) lines.push(`  --public opens the pages this command publishes from a file. Attached as already published, and still closed: ${shut.map(pageShareUrl).join(", ")}. To open one to anyone with the link: cast publish set ${shut[0]} --public. A password on it stays.`);
   return lines.join("\n") || null;

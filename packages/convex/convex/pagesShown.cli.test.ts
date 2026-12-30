@@ -73,6 +73,31 @@ for (const requestedPublic of [false, true]) test(`an expired public file republ
   expect((await w.serve(slug)).status).toBe(200);
 });
 
+test("an expired report does not hide the confirmed public option page in the access notice", async () => {
+  const w = await world();
+  const session = await w.session("team");
+  const source_path = "/w/expired-report.html";
+  const report = await w.publish(session, { source_path, access: undefined });
+  const row = await w.page(report.slug);
+  await w.t.run((ctx) => ctx.db.patch(row._id, { expires_at: 1 }));
+  const republished = await w.publish(session, { source_path, access: { card_only: false } });
+  const option = await w.publish(session, { source_path: "/w/public-option.html", access: { card_only: false } });
+  const posted = await w.post("/cli/decide", { session_id: String(session), question: "Which?", report_slug: report.slug, options: [{ ...OPTIONS[0], page_slug: option.slug }, OPTIONS[1]], blocking: true });
+  expect(posted.body.error).toBeUndefined();
+  const published = [republished, option].map((page) => ({ ...page, url: `https://codecast.sh/a/${page.slug}` }));
+  const { open, shut } = attachedPages(posted.body, published.map((page) => page.slug), published);
+  expect([open, shut]).toEqual([[option.slug], []]);
+  const lines = pageAccessLine(published, true, open, shut)!.split("\n");
+  const publicLine = lines.find((line) => line.includes("anyone with the link (--public)"));
+  expect(publicLine).toContain(published[1].url);
+  expect(publicLine).not.toContain(published[0].url);
+  const unavailableLine = lines.find((line) => line.includes("The link alone did not open it"));
+  expect(unavailableLine).toContain(published[0].url);
+  expect(unavailableLine).not.toContain(published[1].url);
+  expect((await w.serve(report.slug)).status).toBe(410);
+  expect((await w.serve(option.slug)).status).toBe(200);
+});
+
 test("a real list with an unreadable team decision changes no pages, while named closes still work", async () => {
   const w = await world();
   const slugs = [await page(w, "/w/first.html"), await page(w, "/w/second.html")];
