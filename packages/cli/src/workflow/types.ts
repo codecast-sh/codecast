@@ -62,10 +62,11 @@ export interface WorkflowNode {
   // Session nodes: the hand reviews the bound task (the-line.md L3). It is
   // spawned as the task's reviewer, never as the running role's hand.
   reviewer?: boolean;
-  // Session nodes: the run sends the hand nothing after its brief. One out of usage waits for its limit instead of
-  // going on as the other agent, one that ends with no verdict or handoff is not asked for it, and one that died is not
-  // woken: the station ends without its answer. For a reviewer whose verdict counts only when nothing reached it.
-  // It binds the run alone: account recovery and a crash revive may still send the session a "continue".
+  // Session nodes: nothing automatic reaches the hand after its brief. One out of usage does not go on as the other
+  // agent, one that ends with no verdict or handoff is not asked for it, and one that stopped or died is not woken by
+  // the run, account recovery or the crash revive: the station fails minutes later, so the flow can start another. For
+  // a reviewer whose verdict counts only when nothing reached it. A person's Continue on that one session, and a
+  // message somebody sends it, still get through.
   one_brief?: boolean;
   // A named agent definition (cast agent ls): client, model, effort, tools
   // and prompt. Node-level agent/model/reasoning_effort override its parts.
