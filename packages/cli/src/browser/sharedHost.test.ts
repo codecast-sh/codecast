@@ -43,7 +43,7 @@ describe("generated scripts", () => {
   for (const [name, script] of all) {
     test(`${name} parses and leaves no template placeholder`, () => {
       expect(parses(script)).toBe("");
-      expect(script).not.toContain("${");
+      expect(script.replaceAll("${CODECAST_DIR:-", "")).not.toContain("${"); // the shell's own default (agyUpdates.ts)
       expect(script).not.toContain("undefined");
     });
   }
