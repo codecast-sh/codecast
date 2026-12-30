@@ -578,17 +578,11 @@ async function handoffTaskThread(
   await dropThreadRead(ctx, actorId, "task", String(taskId));
 }
 
-// A task has a new assignee: tell them. ONE path for every writer (create,
-// update, the board, bulk assign), so a person and a role are each told the
-// same way wherever the assignment came from.
-//
-// A person is subscribed, the assigner's follow is handed over when a human
-// did it, and they are notified; assigning yourself is not an event. A role
-// (org-roles-run-work.md R5) is woken with the task as the cause, a fold row
-// on its wake rail. The rail's loop rules decide who counts as somebody else:
-// a role's own session or hand taking a task never wakes it, a person or the
-// role above it does. The assigner keeps their follow, since a person who
-// hands work to a role wants to hear how it went.
+// All assignment writers come here. Notify and subscribe a person, handing
+// over the assigner's follow on human assignments. Self-assignment is silent.
+// For a role, keep the assigner's follow and send a fold row to the wake rail
+// (org-roles-run-work.md R5). Its loop rules suppress wakes from the role's
+// own session or hand, but allow a person or the role above it.
 async function announceAssignment(
   ctx: any,
   o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string; quiet?: boolean },
