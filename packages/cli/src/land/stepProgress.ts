@@ -126,10 +126,11 @@ export function watchSteps(dir: string, track: (child: ChildProcess) => void, st
   let running = 0;
   let cut = false;
   let lostWhy = "";
+  let stopping: Promise<boolean> | undefined;
   return {
     progress,
-    onStalled: (said: string) => { why = said; return stop(); },
-    onLost: (said: string) => { lostWhy = said; if (running > 0) { cut = true; void stop(); } },
+    onStalled: (said: string) => { why = said; return stopping = stop(); },
+    onLost: (said: string) => { lostWhy = said; if (running > 0) cut = true; return stopping = stop(); },
     stalled: () => why,
     /** Whether a lost lease stopped a step while it ran; cleared by asking. */
     cut: () => { const was = cut; cut = false; return was; },
@@ -138,9 +139,10 @@ export function watchSteps(dir: string, track: (child: ChildProcess) => void, st
       ? `stopped at ${step}: ${why}, so the lease on ${repository}'s deploys went to the next in line once it had stopped; nothing merged, and the change can land again once the cause is clear`
       : `the lease on ${repository}'s deploys was lost ${during ? "while" : "before"} ${step}${during ? " ran, so it was stopped" : ""}${lostWhy ? ` (${lostWhy})` : ""}`,
     /** Run one step watched: `go` starts it with the env and child hook this watch needs. */
-    run<R>(name: string, go: (env: Record<string, string>, onChild: (child: ChildProcess) => void) => Promise<R>): Promise<R> {
+    async run<R>(name: string, go: (env: Record<string, string>, onChild: (child: ChildProcess) => void) => Promise<R>): Promise<R> {
       const w = this.watched(name);
-      return go(w.env, w.onChild);
+      try { return await go(w.env, w.onChild); }
+      finally { if (stopping) await stopping; }
     },
     watched(name: string) {
       const file = path.join(dir, `step-progress-${name.replace(/[^\w.-]/g, "_")}`);

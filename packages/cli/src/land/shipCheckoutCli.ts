@@ -9,21 +9,21 @@ import { formatAgeShort } from "../publishCommand.js";
 import { git } from "../wipSnapshot.js";
 import { inboxRoster } from "./cli.js";
 import { makePlan, planPath, runPlan, shipKeyRefusal, shipSpec, type Log, type ShipGroup, type ShipOutcome, type ShipPlan } from "./shipCheckout.js";
-import { holdRepoLease, leaseHolder, leaseRouteMissing, type LeasePost } from "./repoLease.js";
+import { holdRepoLease, leaseHolder, leaseRouteMissing, type LeasePost, type RepoLease } from "./repoLease.js";
 
 /** The repository's lease for the ship's before-push deploys and push. A server that cannot be asked about it (one older
  *  than the lease, with no route for it) does not stop a person's ship: it says so and goes on, as the ship did before
  *  there was a lease. Any other failure stops the ship rather than deploy beside another holder. */
-async function checkoutLease(root: string, post: LeasePost, log: Log, onLost: (why: string) => void): Promise<() => Promise<void>> {
+export async function checkoutLease(root: string, post: LeasePost, log: Log, onLost: (why: string) => void): Promise<Pick<RepoLease, "release" | "assertHeld">> {
   const { readLocalGitContext } = await import("../prCommand.js");
   const repository = readLocalGitContext(root).repository;
-  if (!repository) return async () => {};
+  if (!repository) return { release: async () => {}, assertHeld: async () => true };
   try {
-    return (await holdRepoLease(post, { repository, holder: leaseHolder("cast ship checkout"), log, onLost })).release;
+    return await holdRepoLease(post, { repository, holder: leaseHolder("cast ship checkout"), log, onLost });
   } catch (err) {
     if (!leaseRouteMissing(err)) throw err;
     log(`warning: this server has no lease on ${repository}'s deploys (it needs a newer deployment); a Merge station elsewhere may deploy between this deploy and its push`);
-    return async () => {};
+    return { release: async () => {}, assertHeld: async () => true };
   }
 }
 
