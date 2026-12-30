@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
+import { fakeLivekit } from "./livekit.testkit";
 import {
   CALL_MEMBER_STALE_MS,
   GUEST_CREATOR_NOTICE_ANY_LINK_MS,
@@ -21,9 +22,6 @@ import {
   acceptGuestNotice,
   admitGuest,
   authForGuestToken,
-  checkMediaGrant,
-  mediaGrant,
-  forgetMediaGrant,
   clampLinkTtl,
   createGuestLink,
   allowedGuestIdentities,
@@ -1002,29 +1000,6 @@ describe("the door sees who is really asking", () => {
 });
 
 describe("the media room is made to agree", () => {
-  test("after JWT expiry a connected prewarm stays revocable until LiveKit confirms departure", async () => {
-    const w = world();
-    await run(authForToken)(w.as("u2"), { room_key: ROOM });
-    const args = w.scheduled.pop();
-    const ctx = {
-      runQuery: (_fn: any, a: any) => run(mediaGrant)(w.as(null), a),
-      runMutation: (_fn: any, a: any) => run(forgetMediaGrant)(w.as(null), a),
-      scheduler: w.as(null).scheduler,
-    };
-    let listed = ["u2"];
-    const lk = fakeLivekit(() => listed);
-    try {
-      await run(checkMediaGrant)(ctx, args);
-      expect(w.scheduled).toEqual([args]);
-      expect(await run(mediaGrant)(w.as(null), args)).toMatchObject({ user_id: "u2" });
-      listed = [];
-      await run(checkMediaGrant)(ctx, args);
-      expect(await run(mediaGrant)(w.as(null), args)).toBeNull();
-    } finally {
-      lk.restore();
-    }
-  });
-
   test("leaving from inside and removing a guest who already left both check LiveKit", async () => {
     const w = world();
     const ada = await linkAndKnock(w);
@@ -1213,27 +1188,6 @@ describe("a guest's calls", () => {
     expect(w.db._tables.call_guest_attendance.map((r: any) => [r.transcript_id, r.name])).toEqual([["tr1", "Ada"], ["tr2", "Ada L"]]);
   });
 });
-
-// A fake LiveKit for the roster check: who is listed, and every call in order.
-function fakeLivekit(listed: () => string[]) {
-  const env = { ...process.env };
-  const realFetch = globalThis.fetch;
-  const calls: string[] = [];
-  process.env.LIVEKIT_URL = "wss://lk.test";
-  process.env.LIVEKIT_API_KEY = "k";
-  process.env.LIVEKIT_API_SECRET = "s".repeat(32);
-  globalThis.fetch = (async (url: string, init: any) => {
-    const body = JSON.parse(init.body);
-    const method = url.split("/").at(-1)!;
-    if (method === "ListParticipants") {
-      calls.push("list");
-      return new Response(JSON.stringify({ participants: listed().map((identity) => ({ identity, name: identity })) }));
-    }
-    calls.push(`${method}:${body.identity}${body.permission ? `:${JSON.stringify(body.permission)}` : ""}`);
-    return new Response("{}");
-  }) as any;
-  return { calls, restore: () => { globalThis.fetch = realFetch; process.env = env; } };
-}
 
 function rosterCtx(w: ReturnType<typeof world>, calls: string[]) {
   return {

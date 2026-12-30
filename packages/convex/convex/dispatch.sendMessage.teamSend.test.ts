@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { dispatch } from "./dispatch";
-import { performSessionSend, personWords } from "./pendingMessages";
+import { performSessionSend } from "./pendingMessages";
+import { personWords } from "./teamSuggestions";
 import { formatDecisionAnswer } from "@codecast/shared/contracts";
 
 // The web poll card (AskUserQuestionBlock) and the inline composer send through the
