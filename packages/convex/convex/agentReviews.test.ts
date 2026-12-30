@@ -517,7 +517,8 @@ describe("agent reviews", () => {
       const rowsOf = (table: "moments" | "agent_reviews") => t.run((ctx) => ctx.db.query(table).collect()) as Promise<any[]>;
       const lease = async () => (await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 }))[0];
       const done = (review: string, o: Record<string, unknown>) => t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review, ok: false, ...o });
-      const gz = (said: string) => btoa(String.fromCharCode(...gzipSync(strToU8(JSON.stringify({ turns: [[{ kind: "text", text: said }]] })))));
+      // No time in the header: the same words are the same bytes, also a second later.
+      const gz = (said: string) => btoa(String.fromCharCode(...gzipSync(strToU8(JSON.stringify({ turns: [[{ kind: "text", text: said }]] })), { mtime: 0 })));
       const r = await lease();
       const at = async () => ({ review: (await rowsOf("agent_reviews")).find((x) => x.short_id === r.review)!, moment: (await rowsOf("moments")).find((x) => x.subject === r.subject)! });
       const body: string = (await at()).moment.body_key;

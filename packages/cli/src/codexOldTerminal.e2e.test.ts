@@ -42,8 +42,9 @@ describe.skipIf(!hasTmux())("resuming a Codex session whose trigger run left its
     process.env.PATH = `${bin}:${saved.PATH}`;
     fs.mkdirSync(bin);
     fs.mkdirSync(path.join(home, ".codex"));
-    // Shows what the first argument names, else an empty input box.
-    fs.writeFileSync(path.join(bin, "codex"), `#!/bin/bash\nscreen='${EMPTY}'\n[ -f "$1" ] && screen="$(cat "$1")"\nprintf "\\n$screen\\n\\n  ? for shortcuts\\n"\nwhile sleep 1; do :; done\n`, { mode: 0o755 });
+    // Shows what the first argument names, else an empty input box. It waits in one long sleep: a new one every second can
+    // start between the two looks at the processes, and then reads as something else running in the terminal.
+    fs.writeFileSync(path.join(bin, "codex"), `#!/bin/bash\nscreen='${EMPTY}'\n[ -f "$1" ] && screen="$(cat "$1")"\nprintf "\\n$screen\\n\\n  ? for shortcuts\\n"\nwhile sleep 600; do :; done\n`, { mode: 0o755 });
     expect(tmuxRun(["new-session", "-d", "-s", KEEPALIVE]).status).toBe(0);
     tmuxRun(["set-option", "-g", "default-command", `HOME='${home}' PATH='${process.env.PATH}' exec bash --norc --noprofile`]);
   });
