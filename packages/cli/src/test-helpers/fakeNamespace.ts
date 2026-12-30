@@ -54,6 +54,7 @@ printf '%s' "$in" > "$FAKE_NS/stdin-$n"
 case "$in" in *"echo PROVISION-BASE-OK"*) echo PROVISION-BASE-OK;; esac
 case "$in" in *"CAST-RELEASE="*) echo "CAST-RELEASE=\${FAKE_CAST_VERSION:-1.2.3}";; esac
 case "$in" in *DAEMON-PREP-OK*) echo DAEMON-PREP-OK;; esac
+case "$last" in *"cast -V"*) echo CAST-NOT-INSTALLED;; esac
 case "$last" in *DAEMON-PID*) echo "DAEMON-PID=4242";; esac
 `;
 
