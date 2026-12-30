@@ -23,10 +23,10 @@ const useInboxStore = realInboxStore.useInboxStore as typeof import("../../store
 let token: string | null = "test-reader";
 const authReal = { ...(await import("@convex-dev/auth/react")) };
 mock.module("@convex-dev/auth/react", () => ({ ...authReal, useAuthToken: () => token }));
-const requests: Array<{ transport: string; args: any; resolve: (v: any) => void }> = [];
+const requests: Array<{ transport: string; args: any; resolve: (v: any) => void; reject: (e: Error) => void }> = [];
 function query(transport: string, fn: any, args: any): Promise<any> {
   if (getFunctionName(fn) !== "conversations:listMessages") return new Promise(() => {});
-  return new Promise(resolve => requests.push({ transport, args, resolve }));
+  return new Promise((resolve, reject) => requests.push({ transport, args, resolve, reject }));
 }
 const client = { query: (fn: any, args: any) => query("socket", fn, args) };
 const convexReal = { ...(await import("convex/react")) };
@@ -34,7 +34,14 @@ mock.module("convex/react", () => ({ ...convexReal, useConvex: () => client }));
 const httpReal = { ...(await import("../../lib/httpQuery")) };
 mock.module("../../lib/httpQuery", () => ({ ...httpReal, httpQuery: (fn: any, args: any) => query("http", fn, args) }));
 const queryReal = { ...(await import("../useQueryNoThrow")) };
-mock.module("../useQueryNoThrow", () => ({ ...queryReal, useQueryNoThrow: () => ({ data: undefined }) }));
+// The live tail: what it is subscribed with, and what it has delivered.
+let tailArgs: any = "skip";
+let tail: any;
+mock.module("../useQueryNoThrow", () => ({ ...queryReal, useQueryNoThrow: (fn: any, args: any) => {
+  if (getFunctionName(fn) !== "conversations:listMessagesTail") return { data: undefined };
+  tailArgs = args;
+  return { data: args === "skip" ? undefined : tail };
+} }));
 const warmReal = { ...(await import("../inboxWarm")) };
 mock.module("../inboxWarm", () => ({ ...warmReal, deepenConversation: async () => {}, readForward: () => new Promise(() => {}) }));
 const { useConversationMessages } = await import("../useConversationMessages");
@@ -48,6 +55,8 @@ function Probe() {
 }
 async function mount(warm = false) {
   requests.length = 0;
+  tailArgs = "skip";
+  tail = undefined;
   useInboxStore.setState({
     sessions: { [CONV]: { _id: CONV, message_count: 1, status: "active" } } as any,
     conversations: {}, messages: warm ? { [CONV]: [row] } : {}, pagination: {},
@@ -134,5 +143,34 @@ test("signed out while the page is read, its answer is dropped and nothing is as
     await act(async () => { requests[0].resolve({ page: [{ ...row, content: "The old answer" }], isDone: true }); });
     expect(requests).toHaveLength(1);
     expect(view.node.textContent).toBe("The existing reply");
+  } finally { await view.close(); }
+});
+
+test("a cold read that fails over HTTP is asked over the socket, and the live tail then follows edits", async () => {
+  token = "test-reader";
+  const view = await mount();
+  try {
+    await act(async () => { requests[0].reject(new Error("fetch failed")); });
+    expect(requests.map(r => r.transport)).toEqual(["http", "socket"]);
+    expect(tailArgs).toBe("skip");
+    await act(async () => { requests[1].resolve({ page: [row], isDone: true }); });
+    expect(view.node.textContent).toBe("The existing reply");
+    expect(tailArgs).toMatchObject({ conversation_id: CONV, after_timestamp: row.timestamp - 1 });
+    tail = { messages: [{ ...row, content: "The existing reply, now longer" }], last_timestamp: row.timestamp, has_more: false };
+    await view.rerender();
+    expect(view.node.textContent).toBe("The existing reply, now longer");
+  } finally { await view.close(); }
+});
+test("a read refused because the sign-in ran out ends on the page of the renewed one", async () => {
+  const view = await forkCopyFinished();
+  try {
+    token = "renewed-reader";
+    await view.rerender();
+    await act(async () => { requests[0].reject(new Error("Unauthenticated")); });
+    await act(async () => { requests[1].resolve(null); });
+    expect(requests.map(r => r.transport)).toEqual(["http", "socket", "http"]);
+    expect(view.node.textContent).toBe("The existing reply");
+    await act(async () => { requests[2].resolve({ page: [{ ...row, content: "The copied reply" }], isDone: true }); });
+    expect(view.node.textContent).toBe("The copied reply");
   } finally { await view.close(); }
 });
