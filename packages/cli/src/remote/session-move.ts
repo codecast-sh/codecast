@@ -526,7 +526,7 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
   const commit = merged === tree(sent) && head === local ? sent : commitOf(merged);
 
   // On another branch the host first checks out `start`, which can hold a file the merged tree does not.
-  const kept = (sameBranch ? [merged] : [tree(start), merged]).map((to) => keptOnHost([...sshBase(host), sshDestination(host)], localRoot, remotePath, tree(hostSnap), to)).find(Boolean);
+  const kept = (sameBranch ? [merged] : [tree(start), merged]).map((to) => keptOnHost([...sshBase(host), sshDestination(host)], localRoot, remotePath, tree(hostSnap), to, merged)).find(Boolean);
   if (kept) throw new Error(onlyThereReason(kept, `the host, in ${remotePath}`));
   const apply = [
     `cd ${q}`,

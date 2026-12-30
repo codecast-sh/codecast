@@ -494,11 +494,10 @@ def main():
                 dest = home_path(rel)
                 if not device_id or owners.get(rel) != device_id:
                     continue
-                if held(dest):
-                    if os.path.lexists(dest):
-                        kept.append("%s:held" % rel)
-                    continue
                 if os.path.lexists(dest):
+                    if held(dest):
+                        kept.append("%s:held" % rel)
+                        continue
                     if os.path.islink(dest) or not os.path.isfile(dest):
                         raise ValueError("not a regular file")
                     os.unlink(dest)
@@ -564,6 +563,8 @@ def main():
                     env = settings.get("env")
                     had_env = isinstance(env, dict)
                     env = dict(env) if had_env else {}
+                    # An equal value is not evidence that this device supplied the key.
+                    host_keys = set(env).difference(prior) if env_held else set()
                     changed = False
                     stay = [k for k in env if (env[k] != wanted[k] and not (k in prior and wanted[k]) if k in wanted else k in prior)] if env_held else []
                     kept.extend("%s:env-held" % k for k in stay)
@@ -579,7 +580,7 @@ def main():
                         settings["env"] = env
                     elif "env" in settings:
                         del settings["env"]
-                    mirrored = sorted(k for k in wanted if k in env and k not in stay)
+                    mirrored = sorted(k for k in wanted if k in env and k not in stay and k not in host_keys)
                     if changed or not exists:
                         indent = 4
                         if text is not None:
