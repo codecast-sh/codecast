@@ -15,6 +15,8 @@
 // account (a scoped account switch — never the whole blocked fleet), tracked
 // as the conversation's sessionCommands row like every daemon command.
 
+import { useState } from "react";
+import { SwitchReview } from "./consequential/ConsequentialSwitch";
 import Link from "next/link";
 import { Check, Hourglass, Loader2, RefreshCw, TimerReset, Zap } from "lucide-react";
 import { exhaustionBannerCopy, isExhaustionCurrent, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
@@ -52,7 +54,7 @@ export function LimitParkCard({
   const switchRow = useInboxStore((s) => (conversationId
     ? latestSessionCommand(s.sessionCommands, (r) => r.kind === "switch" && r.conversation_id === conversationId)
     : undefined));
-  const requestedTarget = switchRow && switchRow.result !== DISPATCH_REFUSED && !switchRow.error ? switchRow.profile : undefined;
+  const requestedTarget = switchRow && switchRow.result !== DISPATCH_REFUSED && !switchRow.error ? switchRow.profile?.replace(/^codex:/, "") : undefined;
   const { now, device, codex, ownLogin, onMachineLogin, login, spentWindow, resetAt, seenOpen, phase } = useLimitRecovery(conversationId, timestamp, live, requestedTarget, parseLimitResetAt(message, timestamp));
   const busy = switchPending(switchRow, now);
   const resetPassed = resetAt != null && now >= resetAt;
@@ -76,7 +78,7 @@ export function LimitParkCard({
   // The account the session ran on (its own token pin when it has one, else
   // the machine's fleet account) and the account the button continues on: one
   // rule, shared with the phone (lib/limitContinue).
-  const { fleetEmail, active, best } = limitContinueTarget(device, now, live, limitFamily, codex ? "codex" : undefined);
+  const { fleetEmail, active, best } = limitContinueTarget(device, now, live && !ownLogin, limitFamily, codex ? "codex" : undefined);
   const accountLabel = ownLogin ? undefined : accountDisplayName(profiles, pinnedAccount ?? (codex ? login : active)?.email ?? fleetEmail);
   const bestLabel = accountDisplayName(profiles, best?.email ?? best?.name);
   // The exhaustion stamp and the proposed switch are about the Claude accounts.
@@ -90,7 +92,10 @@ export function LimitParkCard({
   // so a device here means the choice is theirs to change.
   const { recovery } = useAccountRecoveryToggles(device ?? { auto_switch: false });
 
+  const [review, setReview] = useState<string>();
+  const reviewKey = best?.codexSwitch && JSON.stringify([conversationId, best.codexSwitch, best.name, best.email]);
   const switchAndContinue = () => {
+    if (reviewKey) return setReview(reviewKey);
     if (best && conversationId) continueOnAccount(conversationId, best);
   };
   const continueNow = () => {
@@ -145,6 +150,10 @@ export function LimitParkCard({
     next = `${windowLabel.replace(/ limit$/, "")} is out${best ? "" : " on every account"} — continue on ${otherModelLabel}, or it waits for the reset.`;
   } else if (!device) {
     next = "Parked until the window resets — send a message after that.";
+  } else if (best?.codexSwitch && canSwitch) {
+    next = device?.auto_switch
+      ? "Auto-switch is on. Codecast will try another ChatGPT login with room."
+      : "You can switch ChatGPT logins and continue this session now.";
   } else if (onMachineLogin && resumesByItselfAt(device, timestamp, resetAt)) {
     nextIcon = <TimerReset className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Resumes on its own when the window resets — nothing to do.";
@@ -253,6 +262,20 @@ export function LimitParkCard({
           </span>
         )}
       </div>
+      {reviewKey && review === reviewKey && best?.codexSwitch && conversationId && canSwitch && !resetPassed && (
+        <SwitchReview ledger={{
+          name: "Switch Codex and continue", subject: best.email ?? best.name, shift: null, figures: [],
+          rows: [
+            { k: "Current login", v: best.codexSwitch.from },
+            { k: "Applies to", v: "This machine and managed hosts" },
+            { k: "Continue", v: "This session" },
+          ],
+          confirm: "Switch and continue", keep: "Cancel",
+        }} onClose={() => setReview(undefined)} onConfirm={() => {
+          setReview(undefined);
+          continueOnAccount(conversationId, best);
+        }} />
+      )}
     </div>
   );
 }

@@ -144,8 +144,7 @@ export const CONTINUE_BANNER_KINDS: readonly string[] = ["limit", "throttle", "c
 //
 // codex earns the kinds whose cure needs no Claude credential. "limit" is the
 // plan window: a plain continue once it rolls, or a reset credit redeemed on
-// the same account (codex account SWITCHING does not exist yet, so the
-// recovery loop runs the codex decision with switching off). "throttle" is the
+// the same account, or a switch to a saved Codex login. "throttle" is the
 // per-minute cap, healed by the same paced continue. "safety" is a park with
 // no cure at all — it earns the badge and the hint, and every revive filters
 // it out. Auth is deliberately absent: a codex login is not fixed by the
