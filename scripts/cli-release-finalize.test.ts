@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { finalizeArgs, withPublishClaim } from "./cli-release-finalize";
+import { finalizeArgs, renewed, withPublishClaim } from "./cli-release-finalize";
 
 test("only workflow inputs travel from the cut and the manifest stays one argument", () => {
   const artifact_manifest = JSON.stringify({ name: "a b", version: "1.2.3" });
@@ -31,6 +31,77 @@ test("the workflow must win the publication claim before its first write", async
   }
 });
 
+const post = (socket: string, path: string, method = "POST") => fetch(`http://localhost${path}`, { method, unix: socket } as RequestInit);
+
+test("no new token before publication is claimed, after a lost claim, or a second time", async () => {
+  for (const claimed of [false, true]) {
+    let given = 0;
+    await withPublishClaim(async () => claimed, async socket => {
+      expect((await post(socket, "/token")).status).toBe(409);
+      expect((await post(socket, "/other")).status).toBe(409);
+      expect((await post(socket, "/publish")).status).toBe(claimed ? 204 : 409);
+      expect((await post(socket, "/token", "GET")).status).toBe(409);
+      expect((await post(socket, "/token")).status).toBe(claimed ? 200 : 409);
+      expect((await post(socket, "/token")).status).toBe(409);
+      return 0;
+    }, async () => { given++; return new Response("ghs_new"); });
+    expect(given).toBe(claimed ? 1 : 0);
+  }
+});
+
+test("a machine refused the second token stops, and one that got no answer goes on only while the first lasts", async () => {
+  const lasting = { token: "ghs_first", expires_at: Date.now() + 40 * 60_000 };
+  const ending = { token: "ghs_first", expires_at: Date.now() + 5 * 60_000 };
+  const status = (...a: Parameters<typeof renewed>) => renewed(...a).status;
+  expect(status(lasting, { refused: "moved" })).toBe(409);
+  expect(status(ending, null)).toBe(503);
+  expect(status(lasting, null)).toBe(204);
+  // It began on the App's key, whose token the server knows nothing of.
+  expect([status(null, null), status({ refused: "old server" }, { refused: "old server" })]).toEqual([204, 204]);
+  const got = renewed(ending, { token: "ghs_second", expires_at: 1 });
+  expect([got.status, await got.text()]).toEqual([200, "ghs_second"]);
+});
+
+test("the job asks for its new token right before the tag, and everything from the tag on uses it", async () => {
+  const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const workflow = Bun.YAML.parse(readFileSync(new URL("../.github/workflows/finalize-cli-release.yml", import.meta.url), "utf8")) as any;
+  const steps: any[] = workflow.jobs.finalize.steps;
+  const tag = steps.findIndex(s => s.name === "Tag the source commit");
+  const step = steps[tag - 1];
+  expect(step.name).toBe("Get a new GitHub token");
+  // GitHub's own fallback has no socket and no need of one: its token lasts as long as its job.
+  expect(step.if).toBe("${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER == 'codecast' && inputs.deploy != '' }}");
+  expect(steps.slice(tag).map(s => s.env?.GH_TOKEN).filter(Boolean).every(t => t === "${{ env.RELEASE_TOKEN || github.token }}")).toBe(true);
+
+  const answers: [Response, number, string][] = [
+    [new Response(null, { status: 409 }), 1, "old"], [new Response(null, { status: 503 }), 1, "old"], [new Response("<html>"), 1, "old"],
+    [new Response("ghs_a\nX=1"), 1, "old"], [new Response(null, { status: 204 }), 0, "old"], [new Response("ghs_new.a-b_c"), 0, "new"],
+  ];
+  for (const [answer, code, which] of answers) {
+    const root = mkdtempSync(join(tmpdir(), "release-token-"));
+    mkdirSync(join(root, "tmp"));
+    writeFileSync(join(root, "env"), "");
+    const git = (...a: string[]) => Bun.spawnSync(["git", "-C", root, ...a]).stdout.toString().trim();
+    git("init", "-q");
+    git("config", "--local", "http.https://github.com/.extraheader", "AUTHORIZATION: basic old");
+    await withPublishClaim(async () => true, async socket => {
+      await post(socket, "/publish");
+      const run = Bun.spawn(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], {
+        cwd: root, env: { PATH: process.env.PATH, HOME: root, PUBLISH_SOCKET: socket, RUNNER_TEMP: join(root, "tmp"), GITHUB_ENV: join(root, "env") }, stdout: "pipe", stderr: "pipe" });
+      const said = await new Response(run.stdout).text() + await new Response(run.stderr).text();
+      expect(await run.exited).toBe(code);
+      expect(said).not.toContain("ghs_");
+      return 0;
+    }, async () => answer);
+    const basic = which === "new" ? Buffer.from("x-access-token:ghs_new.a-b_c").toString("base64") : "old";
+    expect(git("config", "--get-all", "http.https://github.com/.extraheader")).toBe(`AUTHORIZATION: basic ${basic}`);
+    expect(readFileSync(join(root, "env"), "utf8")).toBe(which === "new" ? "RELEASE_TOKEN=ghs_new.a-b_c\n" : "");
+    expect(Array.from(new Bun.Glob("*").scanSync(join(root, "tmp")))).toEqual([]);
+  }
+});
+
 test.skipIf(process.platform !== "linux")("Linux runs the newer workflow on the older source and stops when its send moved", async () => {
   const { mkdtempSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -42,6 +113,7 @@ test.skipIf(process.platform !== "linux")("Linux runs the newer workflow on the 
   writeFileSync(join(root, "bun"), `#!/bin/bash
 [[ "$CODECAST_NO_AUTO_UPDATE" == 1 ]] || exit 4
 [[ "$*" == *"line deploy send-phase dp-2 preparing" ]] && { echo "$INPUTS"; exit 0; }
+[[ "$*" == *"line deploy release-token dp-2" ]] && { [[ -n "$ANSWER" ]] || { echo "No release token: dp-2 is not being sent" >&2; exit 3; }; echo "$ANSWER"; exit 0; }
 [[ "$*" == *"line deploy send-phase dp-2 publishing" && "$MOVED" == no ]]
 `, { mode: 0o755 });
   writeFileSync(join(root, "cast"), `#!/bin/bash
@@ -50,15 +122,21 @@ set -eu
 for arg in "$@"; do
   if [[ "$arg" == publish_socket=* ]]; then socket="\${arg#*=}"; fi
 done
+echo "token=\${CAST_RELEASE_TOKEN:-none}"
 curl -fs --unix-socket "$socket" -X POST http://localhost/publish
-echo published
+echo "published $(curl -s -w '%{http_code}' --unix-socket "$socket" -X POST http://localhost/token)"
 `, { mode: 0o755 });
-  for (const MOVED of ["no", "yes"]) {
+  for (const [MOVED, ANSWER] of [["no", ""], ["yes", ""], ["no", '{"token":"ghs_given","expires_at":9}']] as const) {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "cli-release-finalize.ts"), workflow], {
-      cwd: root, env: { HOME: root, PATH: root + ":/usr/bin:/bin", CAST_DEPLOY_ID: "dp-2", MOVED, INPUTS: JSON.stringify(inputs) },
+      cwd: root, env: { HOME: root, PATH: root + ":/usr/bin:/bin", CAST_DEPLOY_ID: "dp-2", MOVED, ANSWER, CAST_RELEASE_TOKEN: "ghs_inherited", INPUTS: JSON.stringify(inputs) },
       stdout: "pipe", stderr: "inherit",
     });
-    expect(await new Response(child.stdout).text()).toBe(MOVED === "no" ? "published\n" : "");
+    // A refused machine goes on with the App's key for now, and never with a token its environment happened to hold.
+    expect((await new Response(child.stdout).text()).trim().split("\n")).toEqual([
+      ANSWER ? "GitHub token: given by the server for this release" : "GitHub token: made from the App's key in the Vault (No release token: dp-2 is not being sent)",
+      `token=${ANSWER ? "ghs_given" : "none"}`,
+      ...(MOVED === "no" ? [`published ${ANSWER ? "ghs_given200" : "204"}`] : []),
+    ]);
     expect(await child.exited).toBe(MOVED === "no" ? 0 : 22);
   }
 });

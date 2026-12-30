@@ -34,6 +34,7 @@ const DRAFT_ASSERTION = "Verify the release is still a draft";
 const ASSET_CHECK = "Verify every required release asset is present";
 const PUBLISH = "Publish the GitHub release";
 const LATEST_JSON = "Publish latest.json last";
+const NEW_TOKEN = "Get a new GitHub token";
 
 describe("the job as a whole", () => {
   test("serializes against every other release run", () => {
@@ -174,7 +175,7 @@ describe("nothing publishes the release before the checks", () => {
     expect(step(ASSET_CHECK).run.trim()).toBe(
       'bun scripts/ci/verify-release-required-assets.ts "v$RELEASE_VERSION"',
     );
-    expect(step(ASSET_CHECK).env.GH_TOKEN).toBe("${{ github.token }}");
+    expect(step(ASSET_CHECK).env.GH_TOKEN).toBe("${{ env.RELEASE_TOKEN || github.token }}");
   });
 
   test("the publish step converges and is not a prerelease", () => {
@@ -971,9 +972,19 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
   test("a dry run writes nothing: every step that stages, tags or publishes is skipped", () => {
     const writes = ["Wait for the two darwin staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Tag the source commit", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
     for (const name of writes) expect(step(name).if, name).toBe("${{ !inputs.dry_run }}");
+    // The one step that asks for a token is skipped too, and it runs only for a release codecast itself sends.
+    expect(step(NEW_TOKEN).if).toBe("${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER == 'codecast' && inputs.deploy != '' }}");
     // Every step after the validation is either one of those, the build, or a gate.
     const free = new Set(["Use the host's own tools", "Validate immutable release identity and source", "Build the non-macOS binaries", "Wait for CI on the source commit", CODECAST_GATE]);
-    for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect(writes, s.name).toContain(s.name);
+    for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect([...writes, NEW_TOKEN], s.name).toContain(s.name);
+  });
+
+  test("no step goes on after the token is refused, and nothing before the tag uses the new one", () => {
+    const from = at(NEW_TOKEN);
+    expect(names[from + 1]).toBe("Tag the source commit");
+    expect(steps[from]["continue-on-error"]).toBeUndefined();
+    for (const s of steps.slice(from)) expect(String(s.if ?? ""), s.name).not.toMatch(/always\(\)|failure\(\)|cancelled\(\)/);
+    for (const s of steps.slice(0, from)) expect(JSON.stringify(s), s.name).not.toContain("RELEASE_TOKEN");
   });
 
   test("a dry run builds the non-macOS binaries too", () => {

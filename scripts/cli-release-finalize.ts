@@ -31,18 +31,53 @@ export async function queueFinalize(repo: string, inputs: FinalizeInputs): Promi
     { cwd: repo, env: sourceEnv(), stdin: new TextEncoder().encode(JSON.stringify(inputs)), stdout: "inherit", stderr: "inherit" }).exited;
 }
 
+/** The GitHub token for this release: the server's answer, its refusal, or nothing when it could not answer. */
+export type ReleaseToken = { token: string; expires_at: number } | { refused: string } | null;
+
+export async function askReleaseToken(deploy: string): Promise<ReleaseToken> {
+  const ask = Bun.spawn(["bun", "packages/cli/src/index.ts", "line", "deploy", "release-token", deploy], { env: sourceEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(ask.stdout).text(), new Response(ask.stderr).text(), ask.exited]);
+  if (code === 3) return { refused: err.trim() };
+  try {
+    const { token, expires_at } = JSON.parse(out);
+    if (code === 0 && typeof token === "string" && token && typeof expires_at === "number") return { token, expires_at };
+  } catch {}
+  return null;
+}
+
+const TAG_AND_PUBLISH_MS = 15 * 60_000;
+
+/** What the job hears when it asks for a new token before the tag. 204: go on with the one it has. */
+export function renewed(first: ReleaseToken, now: ReleaseToken): Response {
+  if (now && "token" in now) return new Response(now.token);
+  // Began on the App's key: that token is as good as it was.
+  if (!first || !("token" in first)) return new Response(null, { status: 204 });
+  if (now) return new Response(null, { status: 409 });
+  // The server or the key service does not answer: the first token serves while it lasts long enough.
+  return new Response(null, { status: first.expires_at - Date.now() > TAG_AND_PUBLISH_MS ? 204 : 503 });
+}
+
 // The workflow runs with a temporary HOME. Keep the machine's login outside it. A
-// private socket lets only this job ask the parent to claim publication for it.
-export async function withPublishClaim(claim: () => Promise<boolean>, run: (socket: string) => Promise<number>) {
+// private socket lets only this job ask the parent to claim publication for it, and
+// then once for a new GitHub token.
+export async function withPublishClaim(claim: () => Promise<boolean>, run: (socket: string) => Promise<number>, renew?: () => Promise<Response>) {
   const socket = join(mkdtempSync(join(tmpdir(), "cast-finalize-")), "publish.sock");
   let attempted = false;
+  let claimed = false;
+  let asked = false;
   const server = Bun.serve({
     unix: socket,
     idleTimeout: 90,
     async fetch(request) {
-      if (attempted || request.method !== "POST") return new Response(null, { status: 409 });
+      const path = request.method === "POST" ? new URL(request.url).pathname : null;
+      if (path === "/token" && renew && claimed && !asked) {
+        asked = true;
+        return renew();
+      }
+      if (path !== "/publish" || attempted) return new Response(null, { status: 409 });
       attempted = true;
-      return new Response(null, { status: await claim() ? 204 : 409 });
+      claimed = await claim();
+      return new Response(null, { status: claimed ? 204 : 409 });
     },
   });
   try {
@@ -61,12 +96,16 @@ async function finalize(sha: string, deploy: string) {
   if (await prep.exited !== 0) throw new Error("Could not take the Linux send");
   const inputs: FinalizeInputs = JSON.parse(data);
   if (inputs.workflow_ref !== sha) throw new Error("The cut and Linux name different workflow revisions");
+  const first = await askReleaseToken(deploy);
+  const given = first && "token" in first ? first.token : undefined;
+  console.log(given ? "GitHub token: given by the server for this release"
+    : `GitHub token: made from the App's key in the Vault (${first && "refused" in first ? first.refused : "the server gave none"})`);
   return withPublishClaim(async () => (await phase("publishing").exited) === 0, async socket => {
     const out = join(dirname(socket), "ci");
     const job = Bun.spawn(["cast", "ci", "run", inputs.workflow_ref, "--unsandboxed", "--out", out, "--repo", process.cwd(),
       "--workflow", ".github/workflows/finalize-cli-release.yml", "--config", join(process.cwd(), ".codecast/release/finalize.toml"),
       ...finalizeArgs(inputs), "--input", `deploy=${deploy}`, "--input", `publish_socket=${socket}`],
-      { stdout: "inherit", stderr: "inherit" });
+      { env: { ...process.env, CAST_RELEASE_TOKEN: given }, stdout: "inherit", stderr: "inherit" });
     const code = await job.exited;
     if (code !== 0) {
       // cast ci prints a verdict. The failing command's output stays in the masked job log.
@@ -79,7 +118,7 @@ async function finalize(sha: string, deploy: string) {
       if (cause) console.error(cause);
     }
     return code;
-  });
+  }, async () => renewed(first, await askReleaseToken(deploy)));
 }
 
 if (import.meta.main) process.exit(await finalize(process.argv[2] ?? "", process.env.CAST_DEPLOY_ID ?? ""));
