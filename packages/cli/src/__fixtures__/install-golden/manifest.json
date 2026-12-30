@@ -125,7 +125,7 @@
   "browser": {
     "config": {
       "browser_enabled": true,
-      "browser_version": "18"
+      "browser_version": "19"
     },
     "stdout": "* Browser — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
