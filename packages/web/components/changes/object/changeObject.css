@@ -213,7 +213,7 @@
   .cho-stage[data-stage="live"] + .cho-panel::before { bottom: 0; border-radius: 0 0 3px 3px; }
   /* What it is, where it stands, then what to do about it. */
   .cho-title-row { display: contents; }
-  .cho-now-row { order: 1; }
+  .cho-now-row, .cho-head [data-change-next] { order: 1; }
   .cho-head .chr-note { order: 2; }
   .cho-act { order: 3; align-self: flex-start; margin: 6px 0 0; }
   .cho-row { flex-wrap: wrap; }

@@ -149,7 +149,7 @@ function addExtras(c: CodeChangeDetail, sample: Sample): CodeChangeDetail {
     ] } };
     case "others_card": return { ...c, decision: { ...(c.decision as any), asked_user_ids: [PEOPLE.sarah._id] } };
     case "asks_in_words": return { ...c, runs: run ? [{ ...run, waiting_on_session: rewriteAsk(run, c) }] : c.runs };
-    case "resume": return { ...c, runs: run ? [{ ...run, stop_station: "ci", fail_reason: "Stopped: CI failed on this change: test-web, 2 of 418 tests" }] : c.runs };
+    case "resume": return { ...c, runs: run ? [{ ...run, stop_station: "ci", fail_reason: "Stopped: CI failed on this change: test-web, 2 of 418 tests", owed: { why: "Its session was told to ship it again", ...(c.writer ? { session: c.writer as any } : {}) } }] : c.runs };
     default: return c;
   }
 }

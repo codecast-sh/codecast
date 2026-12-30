@@ -10,7 +10,7 @@ import { isPrivateLink, type CodeChangePull } from '@codecast/shared/contracts/c
 import { useChangeAct } from '@codecast/web/hooks/useChangeAct';
 import type { ChangeRunRead } from '@codecast/web/hooks/useChangeRun';
 import { useT } from '@codecast/web/hooks/useI18n';
-import { LATER_WORD, laterOf, seen, settledTime } from '@codecast/web/lib/changes/page';
+import { LATER_WORD, laterOf, nextOf, seen, settledTime } from '@codecast/web/lib/changes/page';
 import type { CodeChangeView } from '@codecast/web/lib/changes/record';
 import { changeVehicle } from '@codecast/web/lib/changes/reference';
 import { MONO_VEHICLE, VEHICLE_GLYPH } from '@codecast/web/lib/changes/vehicleGlyph';
@@ -49,6 +49,7 @@ export function ChangeHead({ change, lifecycle, read, card, live }: Head) {
       {lifecycle ? (
         <>
           <ChangeStands now={lifecycle.now} at={settledTime(change, lifecycle.now)?.at} testID="change-now" />
+          <Next change={change} />
           <Later change={change} />
           {change.closed_note?.trim() ? <RNText style={styles.later} testID="change-closed-note">{change.closed_note.trim()}</RNText> : null}
           <ChangeAct change={change} lifecycle={lifecycle} read={read} card={card} live={live} />
@@ -93,6 +94,20 @@ function Vehicle({ kind, name, route, locked }: { kind: Lifecycle['vehicle']['ki
   return route
     ? <TouchableOpacity style={styles.vehicle} onPress={() => router.push(route as never)} hitSlop={{ top: 12, bottom: 12, left: 4, right: 8 }} activeOpacity={0.6} accessibilityRole="link" testID={`change-vehicle-${kind}`}>{body}</TouchableOpacity>
     : <RNView style={styles.vehicle} testID={`change-vehicle-${kind}`}>{body}</RNView>;
+}
+
+/** What happens next to one whose run stopped, opening the session that has it. */
+function Next({ change }: { change: CodeChangeView }) {
+  const Theme = useTheme();
+  const router = useRouter();
+  const next = nextOf(change);
+  if (!next) return null;
+  const { session } = next;
+  return (
+    <RNText style={styles.later} onPress={session ? () => router.push(`/session/${session.conversation_id}` as never) : undefined} accessibilityRole={session ? 'link' : undefined} testID="change-next">
+      {session ? <RNText style={{ color: Theme.blue }}>{next.why}</RNText> : next.why}
+    </RNText>
+  );
 }
 
 /** What a later change did to it, each opening that change, or its commit where no change holds it. */

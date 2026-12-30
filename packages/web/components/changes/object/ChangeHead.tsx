@@ -3,13 +3,14 @@
 // and under that where it stands, since when, and what a later change did to it.
 import type { RefObject } from "react";
 import Link from "next/link";
+import { ChevronRight } from "lucide-react";
 import { deployElapsed, nowElapsed, sentence, type Lifecycle } from "@codecast/shared/changeLifecycle";
 import { isPrivateLink } from "@codecast/shared/contracts/codeChange";
 import { entityRoute } from "@codecast/shared/entities";
 import { useNowWhen } from "../../../hooks/useCoarseNow";
 import type { ChangeAct } from "../../../hooks/useChangeAct";
 import { useT } from "../../../hooks/useI18n";
-import { LATER_WORD, laterOf, settledTime } from "../../../lib/changes/page";
+import { LATER_WORD, laterOf, nextOf, settledTime } from "../../../lib/changes/page";
 import type { CodeChangeView } from "../../../lib/changes/record";
 import { refused } from "../../../lib/changes/refused";
 import { STAGE_GLYPH } from "../../../lib/changes/stageGlyph";
@@ -52,6 +53,7 @@ export function ChangeHead({ change, lifecycle, act, live, titleRef, heading: He
           <Later change={change} word={lifecycle.now.word} />
         </div>
       ) : null}
+      <Next change={change} />
       <ChangeClosedNote change={change} />
     </div>
   );
@@ -72,6 +74,18 @@ function ChangeNow({ change, lifecycle, live }: { change: CodeChangeView; lifecy
       {elapsed && live ? <time aria-hidden>{elapsed}</time> : null}
       {settled ? <span className="cho-since" data-change-settled aria-hidden><When at={settled.at} />{settled.took ? <span>{t("took {time}", { time: deployElapsed(settled.took) })}</span> : null}</span> : null}
     </span>
+  );
+}
+
+/** What happens next to one whose run stopped, and the session that has it. */
+function Next({ change }: { change: CodeChangeView }) {
+  const next = nextOf(change);
+  if (!next) return null;
+  const { why, session } = next;
+  return (
+    <p className="cho-later" data-change-next>
+      {session ? <Link href={`/conversation/${session.conversation_id}`} className="cho-link" title={session.title ?? undefined}>{why}<ChevronRight aria-hidden /></Link> : why}
+    </p>
   );
 }
 

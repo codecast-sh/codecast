@@ -116,6 +116,13 @@ test('a card put away unanswered ends its run, so the change says it stopped and
   expect(act()).toBe('again');
 });
 
+test('one whose run stopped says who has it, and opens that session', async () => {
+  await page({ runs: [{ ...ended('Stopped: CI failed on this change'), owed: { why: 'A new session has it', session } }] });
+  expect(words(one('change-next'))).toBe('A new session has it');
+  await press('change-next');
+  expect(pushed).toEqual([`/session/${session.conversation_id}`]);
+});
+
 test('why a run stopped is said once: by the station that gave the reason', async () => {
   await page({ runs: [ended('Stopped: CI failed on this change', { node_statuses: [{ node_id: 'ci', label: 'Local CI', status: 'failed', outcome: 'failure', started_at: CHANGE_NOW - 9e5, completed_at: CHANGE_NOW, result_preview: 'CI failed on this change' }] })] });
   expect(words(one('change-stage-detail-check')).split('CI failed on this change')).toHaveLength(2);

@@ -39,6 +39,15 @@ export function stageOfAttempt(run: CodeChangeRun): "check" | "land" {
 
 export const runGoing = (run: Pick<CodeChangeRun, "status">): boolean => LIVE_RUN_STATUSES.has(run.status);
 
+/** What happens next to a change whose run stopped: who has it, or what it waits for. Null while its run goes on and once it landed or closed. */
+export function nextOf(change: Pick<CodeChangeView, "runs" | "landed_at" | "closed_at">): { why: string; session: CodeChangeSession | null } | null {
+  const run = attemptsOf(change).speaks;
+  if (!run?.owed || run.status !== "failed" || change.landed_at || change.closed_at) return null;
+  // The now above it says that it stopped.
+  const why = run.owed.why.replace(/^Its run stopped, and (.)/, (_, c: string) => c.toUpperCase());
+  return { why, session: seen<CodeChangeSession>(run.owed.session) };
+}
+
 /** The card a run asked that somebody answered: it folds into Land, the stage it settled. One withdrawn or set aside was answered by nobody. */
 export function settledCard(change: Pick<CodeChangeView, "runs">): string | null {
   const { speaks, older } = attemptsOf(change);
