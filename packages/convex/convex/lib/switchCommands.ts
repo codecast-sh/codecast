@@ -18,7 +18,7 @@ import {
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
 import { withSafetyBlock, isReservedDevice } from "@codecast/shared/contracts";
 import { repin } from "./modelRoom";
-import { keptStopped, recordsMachines } from "./recordsHold";
+import { keepsToBrief, keptStopped, recordsMachines } from "./recordsHold";
 
 export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: Id<"conversations">): Promise<boolean> {
   for (const status of ["pending", "injected"] as const) {
@@ -58,6 +58,8 @@ export async function insertSwitchCommands(
     switchFleetHosts?: boolean;
     // The one session the request named by its id (recordsHold.ts).
     only?: Id<"conversations">;
+    // Asked for by a person in the app (recordsHold.ts keepsToBrief).
+    person?: boolean;
     // conversation id -> the client_id the CALLER already painted its optimistic
     // "continue" bubble with (the web's revive buttons). Handed to the daemon so
     // its post-kill enqueue carries the same id and the server echo replaces that
@@ -91,7 +93,7 @@ export async function insertSwitchCommands(
     (opts.primary?.device_id === deviceId ? opts.primary : undefined);
   const switchRequested = !!(opts.profile || opts.email);
   const records = await recordsMachines(ctx, userId);
-  const blocked = opts.blocked.filter((c) => !keptStopped(records, c, { only: opts.only, move: switchRequested }));
+  const blocked = opts.blocked.filter((c) => !keptStopped(records, c, { only: opts.only, move: switchRequested }) && !keepsToBrief(c, opts));
   // Such a machine changes account only for the session it lets through.
   const staysPut = (id: string) => records.has(id) && !blocked.some((c) => c.owner_device_id === id);
   // The identity behind the request: an explicit email, or the email the

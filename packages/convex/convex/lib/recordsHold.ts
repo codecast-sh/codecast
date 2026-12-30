@@ -14,8 +14,18 @@ type Ctx = { db: any };
 type Device = Doc<"devices">;
 type Conv = Doc<"conversations">;
 
-/** Who asks. `only`: the one session a request named by its id. `move`: to another account, not a plain continue. */
-export type RecoveryAsk = { only?: Id<"conversations">; move?: boolean };
+/** Who asks. `only`: the one session a request named by its id. `move`: to another account, not a plain continue. `person`: signed in to the app, not a cast token. */
+export type RecoveryAsk = { only?: Id<"conversations">; move?: boolean; person?: boolean };
+
+// A session started with the promise that nothing reaches it after its brief (conversations.one_brief: `cast spawn
+// --one-brief`, a flow station with one_brief=true). Union's independent reviewers need it: a verdict given after any
+// message is refused, so a reviewer stopped on a limit is replaced, never continued. Account recovery reads the rule
+// where it picks stopped sessions, where it sends, and where a machine's own late send comes in (pendingMessageWrites.ts refusesResume). The
+// stop stays on the row, so whoever runs the session sees it. A message someone writes still gets through.
+/** Whether recovery leaves this session stopped. The one way through is a person's press on this session alone. */
+export function keepsToBrief(conv: Pick<Conv, "_id" | "one_brief">, ask: RecoveryAsk = {}): boolean {
+  return conv.one_brief === true && !(ask.person === true && ask.only === conv._id);
+}
 
 /** The person's machines kept for their records, by device id, offline ones included. */
 export async function recordsMachines(ctx: Ctx, userId: Id<"users">): Promise<Map<string, Device>> {
