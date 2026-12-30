@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { hashToken } from "./apiTokens";
 import { enqueueAgentToolSetupCommand, listAgentBoxes, setDeviceShares, watchedCommandOutcome } from "./devices";
-import { setCloudAutoscale } from "./cloud";
+import { autoscalePolicies, setCloudAutoscale } from "./cloud";
 import { makeFakeDb } from "./testDb";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 
@@ -97,6 +97,17 @@ describe("agent tool setup and its answer over an api token", () => {
 });
 
 describe("cast hosts autoscale over an api token", () => {
+  test.each(["t3.large", "t3.xlarge"])("older clients can disable a saved %s policy", async (size) => {
+    const db = await fixtures();
+    const ctx = ctxFor(db);
+    const auth = { api_token: OWNER_TOKEN };
+    const policy = { size, max_extra: 2 };
+    await db.patch("d2", { cloud_autoscale: { ...policy, enabled: true, at: Date.now() } });
+    expect(await run(autoscalePolicies, ctx, auth)).toEqual([{ device_id: "cloudhost", ...policy }]);
+    await run(setCloudAutoscale, ctx, { ...auth, host_device_id: "cloudhost", ...policy, enabled: false });
+    expect(await run(autoscalePolicies, ctx, auth)).toEqual([]);
+  });
+
   test("sets the policy on the owner's cloud host and refuses a machine that is not one", async () => {
     const db = await fixtures();
     const ctx = ctxFor(db);

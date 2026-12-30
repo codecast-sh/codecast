@@ -226,12 +226,18 @@ export function chooseCloudHost(
       return { host: sleeping, moved: true, from: asked, why };
     }
     const added = deps.hosts().filter((h) => h.autoscaled && deps.state(h) !== "missing").length;
-    if (added < opts.autoscale.maxExtra) {
-      const size = sizeFor(opts.need, opts.autoscale.size);
-      log(`${lead}: launching a ${size} like ${opts.autoscale.template.id} (autoscale, ${added + 1} of ${opts.autoscale.maxExtra})`);
-      return { host: opts.autoscale.template, moved: true, from: asked, why, launch: { like: opts.autoscale.template, size } };
+    const { template, maxExtra, size } = opts.autoscale;
+    if (added >= maxExtra) {
+      capped = `; autoscale already added ${added} of ${maxExtra} hosts`;
+    } else {
+      const required = sizeFor(opts.need, size);
+      if (required === size) {
+        log(`${lead}: launching a ${size} like ${template.id} (autoscale, ${added + 1} of ${maxExtra})`);
+        return { host: template, moved: true, from: asked, why, launch: { like: template, size } };
+      }
+      const rate = CLOUD_HOST_OFFERED_SIZES.find((s) => s.type === required)!.hourly_usd;
+      capped = `; autoscale allows ${size}. To confirm ${required} at $${rate}/hour per host, run cast hosts autoscale ${template.id} on --size ${required}`;
     }
-    capped = `; autoscale already added ${added} of ${opts.autoscale.maxExtra} hosts`;
   }
   if (room.fit) {
     log(`${asked.id} is ${why}, and no host that fits is awake${capped}: placing there anyway`);
