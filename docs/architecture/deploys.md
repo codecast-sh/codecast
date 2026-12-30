@@ -1101,14 +1101,20 @@ already runs the release latest.json names waits for a newer one rather
 than reinstall the same binary and restart below the floor on every
 check.
 
-A CLI release forces nothing when it goes live: the floor moves only to a
-release that has been live 8h with no rollback (sd-4745), so a bad build
-never reaches every daemon. Codecast's `cli` target has no `finish`. Once a
-release has soaked above the workspace's floor, `cast release sweep` lists it
-(`soaked`), which wakes the hourly check of a team's Release Captain, and the
-captain runs `cast force-update <version> --deploy dp-N` (releaseFinish.ts). In
-a team without one, codecast included, a team admin runs it. Forcing restarts every daemon, so it is
-worth it only when the daemon changed: the command compares the daemon build id
+Every CLI release of codecast's own is forced as it goes live (Ashot,
+2026-12-29): the `cli` target's `finish` runs `cast force-update $version
+--team Codecast`, so the floor moves with each release and the team's machines
+update within minutes. It moves only that team's floor. The floor never moves
+down by itself: a bad release is answered by a newer one, and a team admin
+lowers the floor when none can go out. A release cut by GitHub's fallback
+(DP13) runs no finish, and one whose finish failed leaves the floor where it
+was; the next release makes up for either. When none has come for 8h, `cast
+release sweep` lists the release (`soaked`) for a team admin or the team's
+Release Captain to force.
+
+`cast force-update <version> --deploy dp-N` (releaseFinish.ts) is the way to
+force by hand and record it on the deploy. It forces only when the daemon
+changed: it compares the daemon build id
 (daemonBuildIdCompute) of the tree at the deploy's sha with the one at the
 release the team's machines were last forced onto: the live deploy of the
 same target whose version is the team's effective floor, else the global
