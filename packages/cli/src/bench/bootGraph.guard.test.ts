@@ -131,6 +131,10 @@ describe("command groups stay off the boot graph", () => {
   test("the daemon carries no CLI command group either", () => {
     const graph = assertOffGraph(path.join(SRC, "daemon.ts"));
     assertLazyProviderModulesOffGraph(graph, path.join(SRC, "daemon.ts"));
+    // Settings are built on the heartbeat, not at startup; simulator locks are only needed when simulators exist.
+    for (const module of ["deviceSettings.ts", "sim/pool.ts"]) {
+      expect(graph.nodes.has(path.join(SRC, module)), `${module} must stay off the daemon's boot graph`).toBe(false);
+    }
     // The daemon is the process that RUNS the workers, so the `workers/*`
     // modules are work it actually does rather than a graph it carries by
     // accident; the command groups are not its work, which is what
