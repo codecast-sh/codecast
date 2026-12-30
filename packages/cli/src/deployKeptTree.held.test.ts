@@ -256,6 +256,22 @@ describe("a deploy step on a held machine", () => {
     expect(git(repo, "rev-parse", "codecast/deploy-web")).toBe(made);
   });
 
+  test("a commit only the bookmark of a branch origin deleted still names is not the step's", async () => {
+    holdHost();
+    const next = land({ "app.txt": "two\n" });
+    let made = "";
+    await step(next, (d) => {
+      write(d, "other.txt", "by the step\n");
+      git(d, "commit", "-qam", "made by the step");
+      made = git(d, "rev-parse", "HEAD");
+      git(d, "push", "-q", "origin", "HEAD:refs/heads/short");
+      git(path.join(root, "origin.git"), "update-ref", "-d", "refs/heads/short");
+    });
+    expect(git(repo, "rev-parse", "refs/remotes/origin/short")).toBe(made);
+    expect(await step(next)).toBe(tree(2));
+    expect(git(repo, "rev-parse", "codecast/deploy-web")).toBe(made);
+  });
+
   test("two steps at once share no tree: the second waits for the name the first one took", async () => {
     const next = land({ "app.txt": "two\n" });
     await step(first);

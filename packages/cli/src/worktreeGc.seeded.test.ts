@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as path from "node:path";
+import { ownReservationIs } from "./test-helpers/ownReservation";
 import { makeRepo, sh, useWorktreeRepos } from "./test-helpers/worktreeRepos";
 import { contentKeepReason, keepReason, probeWorktree, releaseSessionWorktree } from "./worktreeGc";
 import { recordAgentFiles } from "./workspace/agentFiles";
@@ -28,6 +29,7 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     const { repo } = makeRepo();
     before?.(repo);
     process.env.CODECAST_DIR = path.join(repo, "host-state");
+    ownReservationIs(null);
     sh(repo, "git", ["checkout", "-qb", "feat/x"]);
     fs.writeFileSync(path.join(repo, "feature.txt"), "feature\n");
     sh(repo, "git", ["add", "feature.txt"]);
@@ -221,7 +223,7 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     sh(at, "git", ["add", "-A"]);
     sh(at, "git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", m]);
   };
-  const reason = (repo: string, wt: string) => contentKeepReason(wt, repo, { fetch: false });
+  const reason = (repo: string, wt: string) => contentKeepReason(wt, repo);
   /** A seeded worktree at origin/main with nothing changed. */
   async function cleanSeeded(name: string) {
     const made = await seeded(name);

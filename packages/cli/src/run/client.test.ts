@@ -20,6 +20,7 @@ import {
 } from "./client.js";
 import { parseRunArgs, parseVerbArgs, registeredHostId, shieldCommandArgv } from "./cli.js";
 import type { HostInfoWire, RunStateWire } from "./hostRunner.js";
+import { hardwareId } from "../machineKey.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 
 const git = (cwd: string, ...args: string[]) => {
@@ -43,6 +44,15 @@ const runnerJson = <T>(args: string[], input?: string): T => {
   const r = input === undefined ? t.run(runnerCommand(args), { input: runnerProgram().text, timeoutMs: 30_000 }) : t.run(runnerCommand(args, { install: false }), { input, timeoutMs: 30_000 });
   if (r.status !== 0) throw new Error(r.stderr);
   return JSON.parse(r.stdout.toString().trim().split("\n").pop()!) as T;
+};
+
+/** What the host last read of its own reservation: a label, null for none, or "unread". */
+const hostReservation = (label: string | null | "unread") => {
+  const dir = path.join(host, ".codecast");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, ".device_binding.json"), JSON.stringify({ hw: hardwareId() || "none", id: "stand-in" }));
+  if (label === "unread") fs.rmSync(path.join(dir, "own-reservation.json"), { force: true });
+  else fs.writeFileSync(path.join(dir, "own-reservation.json"), JSON.stringify({ device_id: "stand-in", reserved_for: label, read_at: 1 }));
 };
 
 async function start(argv: string[], env: Record<string, string> = {}, reservedWhy?: string) {
@@ -82,6 +92,7 @@ outputs = ["out/**", "gen.txt"]
   git(laptop, "commit", "-qm", "init");
   git(root, "clone", "-q", laptop, path.join(host, "src", "demo"));
   t = localTransport(host);
+  hostReservation(null);
 });
 
 afterAll(() => {
@@ -118,6 +129,22 @@ describe("cast run over a local stand-in host", () => {
     expect(state.deps).toMatchObject({ warm: false });
     expect(state.timings.runMs).toBeGreaterThanOrEqual(0);
     git(laptop, "checkout", "-q", "--", "gen.txt", "src.txt");
+  }, 60_000);
+
+  test("a record names the session that started it, or the checkout when there was none", async () => {
+    const names = Object.keys(process.env).filter((k) => /SESSION|THREAD_ID|ANTIGRAVITY_CONVERSATION/.test(k));
+    const kept = names.map((k) => [k, process.env[k]!] as const);
+    try {
+      for (const k of names) delete process.env[k];
+      const alone = await start(["true"]);
+      process.env.CODECAST_SESSION_ID = "a-session";
+      const mine = await start(["true"]);
+      expect([readRecord(alone.id)?.caller, readRecord(mine.id)?.caller]).toEqual([alone.seedCwd, "a-session"]);
+      for (const r of [alone, mine]) await awaitRun(t, r, capture(), { quiet: true });
+    } finally {
+      delete process.env.CODECAST_SESSION_ID;
+      for (const [k, v] of kept) process.env[k] = v;
+    }
   }, 60_000);
 
   test("a second run reuses the warm dependency tree, and notes print unless quiet", async () => {
@@ -249,8 +276,120 @@ describe("cast run over a local stand-in host", () => {
     expect(answer.state?.phase).toBeDefined();
   }, 60_000);
 
-  test("a held host keeps old run folders, snapshots and runners and still settles a lost run; unheld they go", async () => {
-    const list = path.join(host, ".codecast", "host-trees.json");
+  test("prep keeps the bookmark of a branch that went from the checkout, whatever fetch.prune says", () => {
+    const want = path.join(root, "bookmarks");
+    git(root, "init", "-q", "-b", "main", want);
+    git(want, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one");
+    git(want, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(want, "update-ref", "refs/remotes/origin/gone", "HEAD");
+    const { repo } = runnerJson<{ repo: string }>(["prep", want]);
+    git(want, "update-ref", "-d", "refs/remotes/origin/gone");
+    for (const key of ["fetch.prune", "remote.origin.prune"]) git(repo, "config", key, "true");
+    runnerJson(["prep", want]);
+    expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/remotes")).toBe("refs/remotes/origin/gone\nrefs/remotes/origin/main");
+  });
+
+  const setting = (repo: string, key: string) => spawnSync("git", ["-C", repo, "config", "--local", "--get-all", key], { encoding: "utf-8" }).stdout.trim();
+  const settings = (repo: string) => ["gc.auto", "maintenance.auto", "gc.pruneExpire"].map((k) => setting(repo, k));
+
+  test("prep switches git's own clean-up off: before the first fetch, once in an old mirror, never over a value set by hand", () => {
+    // Every git the runner starts, with what the mirror's config held at that moment.
+    const bin = fs.mkdtempSync(path.join(root, "bin-"));
+    const real = Bun.which("git")!;
+    const calls = path.join(bin, "calls");
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" fetch "*) echo "fetch $("${real}" -C "$2" config --local --get-regexp '^(gc|maintenance)\\.' | sort | tr '\\n' ' ')" >> "${calls}" ;; *"config --local gc"*|*"config --local maint"*) echo "write $*" >> "${calls}" ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const prep = (want: string) => {
+      fs.rmSync(calls, { force: true });
+      const was = process.env.PATH;
+      process.env.PATH = `${bin}:${was}`;
+      try {
+        const { repo } = runnerJson<{ repo: string }>(["prep", want]);
+        return { repo, calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf-8").trim().split("\n").map((l) => l.trim()) : [] };
+      } finally { process.env.PATH = was; }
+    };
+    const off = ["0", "false", "never"];
+    const want = path.join(root, "settled");
+    git(root, "init", "-q", "-b", "main", want);
+    git(want, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one");
+    const first = prep(want);
+    // The clone itself writes them, so nothing is left to write before the fetch.
+    expect(first.calls).toEqual(["fetch gc.auto 0 gc.pruneexpire never maintenance.auto false"]);
+    expect(settings(first.repo)).toEqual(off);
+
+    for (const key of ["gc.auto", "maintenance.auto", "gc.pruneExpire"]) git(first.repo, "config", "--unset", key);
+    const old = prep(want);
+    expect(old.calls.map((l) => l.split(" ")[0])).toEqual(["write", "write", "write", "fetch"]);
+    expect(old.calls[3]).toBe("fetch gc.auto 0 gc.pruneexpire never maintenance.auto false");
+    expect(prep(want).calls.map((l) => l.split(" ")[0])).toEqual(["fetch"]);
+    expect(settings(first.repo)).toEqual(off);
+
+    git(first.repo, "config", "gc.auto", "500");
+    git(first.repo, "config", "--unset", "gc.pruneExpire");
+    prep(want);
+    expect(settings(first.repo)).toEqual(["500", "false", "never"]);
+
+    // No checkout to clone: the empty mirror has them as well.
+    expect(settings(prep(path.join(root, "nowhere")).repo)).toEqual(off);
+
+    // The others lying there, which no run asked for: one another program made, one put aside. An older runner's prep takes
+    // gc.auto out again, so the next pass writes it back.
+    const beside = ["host-run-seed-0a1b2c.git", "settled.git.kept-1"].map((n) => path.join(path.dirname(first.repo), n));
+    for (const at of beside) git(root, "init", "-q", "--bare", at);
+    git(beside[1]!, "config", "maintenance.auto", "true");
+    prep(want);
+    expect(beside.map(settings)).toEqual([off, ["0", "true", "never"]]);
+    git(beside[0]!, "config", "--unset", "gc.auto");
+    prep(want);
+    expect(settings(beside[0]!)).toEqual(off);
+  }, 60_000);
+
+  test("an old mirror takes the borrowed objects in only where the machine is known not to be kept for its records, and drops nothing", () => {
+    const want = path.join(root, "borrowed");
+    git(root, "init", "-q", "-b", "main", want);
+    git(want, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one");
+    const { repo } = runnerJson<{ repo: string }>(["prep", want]);
+    fs.renameSync(repo, `${repo}.new`);
+    git(root, "clone", "-q", "--bare", "--shared", want, repo);
+    const unreferenced = (message: string) => git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", "-m", message, "HEAD^{tree}");
+    // One in a pack, one loose; no name leads to either.
+    const packed = unreferenced("packed");
+    git(repo, "update-ref", "refs/heads/passing", packed);
+    git(repo, "repack", "-q", "-a", "-d", "-l");
+    git(repo, "update-ref", "-d", "refs/heads/passing");
+    const loose = unreferenced("loose");
+    const alternates = path.join(repo, "objects", "info", "alternates");
+    const objects = () => fs.readdirSync(path.join(repo, "objects"), { recursive: true }).map(String).sort();
+    const before = objects();
+    try {
+      for (const label of ["records, until further notice", "unread"]) {
+        hostReservation(label);
+        runnerJson(["prep", want]);
+        expect(objects()).toEqual(before);
+        expect(fs.existsSync(alternates)).toBe(true);
+        expect(settings(repo)).toEqual(["0", "false", "never"]);
+      }
+      hostReservation("build line");
+      runnerJson(["prep", want]);
+      expect(fs.existsSync(alternates)).toBe(false);
+      expect(objects()).not.toEqual(before);
+      for (const sha of [packed, loose, "HEAD"]) expect(git(repo, "cat-file", "-t", sha)).toBe("commit");
+    } finally {
+      hostReservation(null);
+    }
+  }, 60_000);
+
+  const holdList = (text: string) => fs.writeFileSync(path.join(host, ".codecast", "host-trees.json"), text);
+  const free = () => { fs.rmSync(path.join(host, ".codecast", "host-trees.json"), { force: true }); hostReservation(null); };
+  // Each way a host may clear nothing; every name has a length of its own, which the made-up ids below use.
+  const HOLDS: Array<[string, () => void]> = [
+    ["a host", () => holdList(JSON.stringify({ hold: { host: "records are being kept" } }))],
+    ["an unreadable", () => holdList("{ not json")],
+    ["a records machine's", () => hostReservation("records, until further notice")],
+    ["an unread reservation's", () => hostReservation("unread")],
+  ];
+
+  test.each(HOLDS)("%s hold keeps old run folders, snapshots and runners and still settles a lost run; unheld they go", async (what, hold) => {
+    const [OLD, LOST, DIED] = ["roldfinished", "rlostlongago", "rdiedmidsubmit"].map((id) => `${id}${what.length}`);
     const runs = path.join(host, ".codecast", "run", "runs");
     // Snapshots land in the repository the runner answered with (a mirror of its own), named in every spec.
     const earlier = await start(["true"]);
@@ -264,37 +403,88 @@ describe("cast run over a local stand-in host", () => {
     const oldRunner = path.join(host, ".codecast", "run", "bin", "0ld.js");
     const ref = (id: string) => `refs/codecast/run/${id}`;
     const refs = () => git(host, "-C", repo, "for-each-ref", "--format=%(refname)", "refs/codecast/run/");
-    fs.writeFileSync(list, JSON.stringify({ hold: { host: "records are being kept" } }));
+    // A dependency tree of another repository, unused for longer than a week.
+    const tree = path.join(host, ".codecast", "run", "deps", String(what.length).padStart(24, "0"));
+    fs.mkdirSync(tree, { recursive: true });
+    fs.writeFileSync(path.join(tree, ".cast-golden.json"), JSON.stringify({ lastUsed: longAgo - 7 * 86_400_000, repo: "/elsewhere" }));
+    hold();
     try {
-      place("roldfinished1", { phase: "done", finishedAt: longAgo, code: 0 });
-      place("rlostlongago1", { phase: "queued" });
-      git(host, "-C", repo, "update-ref", ref("roldfinished1"), earlier.sha);
+      place(OLD, { phase: "done", finishedAt: longAgo, code: 0 });
+      place(LOST, { phase: "queued" });
+      git(host, "-C", repo, "update-ref", ref(OLD), earlier.sha);
       fs.writeFileSync(oldRunner, "");
       fs.utimesSync(oldRunner, new Date(longAgo - 7 * 86_400_000), new Date(longAgo - 7 * 86_400_000));
       const held = await start(["true"]);
       expect(await awaitRun(t, held, capture(), { quiet: true })).toBe(0);
-      await pollUntil(() => runnerJson<RunStateWire>(["status", "rlostlongago1"]).phase === "done", "the lost run to be settled", { ms: 20_000, every: 200 });
-      expect(["roldfinished1", "rlostlongago1", held.id].map((id) => fs.existsSync(path.join(runs, id)))).toEqual([true, true, true]);
-      expect(refs()).toContain(ref("roldfinished1"));
+      await pollUntil(() => runnerJson<RunStateWire>(["status", LOST]).phase === "done", "the lost run to be settled", { ms: 20_000, every: 200 });
+      expect([OLD, LOST, held.id].map((id) => fs.existsSync(path.join(runs, id)))).toEqual([true, true, true]);
+      expect(refs()).toContain(ref(OLD));
       expect(refs()).toContain(ref(held.id));
-      expect(fs.existsSync(oldRunner)).toBe(true);
+      expect([oldRunner, tree].map((p) => fs.existsSync(p))).toEqual([true, true]);
 
-      const died = "rdiedmidsubmit2";
+      const died = DIED;
       const spec = JSON.parse(fs.readFileSync(path.join(runs, held.id, "spec.json"), "utf-8"));
       fs.mkdirSync(path.join(runs, died));
       fs.writeFileSync(path.join(runs, died, "submit.pid"), "0");
       expect(runnerJson<{ accepted: boolean }>(["submit"], JSON.stringify({ ...spec, id: died, argv: ["true"] })).accepted).toBe(true);
       expect(fs.readdirSync(runs).filter((n) => n.startsWith(`${died}.kept-`))).toHaveLength(1);
 
-      fs.rmSync(list);
-      const free = await start(["true"]);
-      expect(await awaitRun(t, free, capture(), { quiet: true })).toBe(0);
-      await pollUntil(() => !fs.existsSync(path.join(runs, "roldfinished1")) && !refs().includes(ref("roldfinished1")), "the old run to go", { ms: 20_000, every: 200 });
+      free();
+      const cleared = await start(["true"]);
+      expect(await awaitRun(t, cleared, capture(), { quiet: true })).toBe(0);
+      await pollUntil(() => !fs.existsSync(path.join(runs, OLD)) && !refs().includes(ref(OLD)) && !fs.existsSync(tree), "the old run and tree to go", { ms: 20_000, every: 200 });
       expect(fs.existsSync(oldRunner)).toBe(false);
     } finally {
-      fs.rmSync(list, { force: true });
+      free();
     }
   }, 120_000);
+
+  test.each(HOLDS)("%s hold: prep fetches, repacks and removes nothing in a mirror; unheld it takes the borrowed objects in", (what, hold) => {
+    const want = path.join(root, `mirror-${what.length}`);
+    const commit = (message: string) => { git(want, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", message); git(want, "update-ref", "refs/remotes/origin/main", "HEAD"); return git(want, "rev-parse", "HEAD"); };
+    git(root, "init", "-q", "-b", "main", want);
+    commit("one");
+    const { repo } = runnerJson<{ repo: string }>(["prep", want]);
+    // As an older runner left it: objects borrowed from the checkout, and a pack of its own.
+    fs.renameSync(repo, `${repo}.new`);
+    git(root, "clone", "-q", "--bare", "--shared", want, repo);
+    git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "update-ref", "refs/codecast/run/rold", git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", "-m", "kept", "HEAD^{tree}"));
+    git(repo, "repack", "-q", "-d");
+    const alternates = path.join(repo, "objects", "info", "alternates");
+    const newer = commit("two");
+    // All of the mirror but its settings, where only git's own tidying is switched off.
+    const all = () => fs.readdirSync(repo, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name !== "config").map((e) => path.join(e.parentPath, e.name)).sort().map((p) => `${p} ${fs.statSync(p).mtimeMs} ${fs.readFileSync(p).toString("base64")}`);
+    const before = all();
+    expect(before.some((l) => l.includes(".pack "))).toBe(true);
+    const upstream = path.join(root, `upstream-${what.length}.git`);
+    git(root, "clone", "-q", "--bare", want, upstream);
+    git(want, "remote", "add", "origin", upstream);
+    // On origin alone, so a mirror that may fetch goes and gets it.
+    const there = git(upstream, "-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", "-m", "three", "-p", newer, "HEAD^{tree}");
+    git(upstream, "update-ref", "refs/heads/main", there);
+    hold();
+    try {
+      expect(runnerJson<{ hasBase: boolean }>(["prep", want, "", there]).hasBase).toBe(false);
+      expect(all()).toEqual(before);
+      expect(fs.existsSync(alternates)).toBe(true);
+      expect(settings(repo)).toEqual(["0", "false", "never"]);
+      // A mirror half made is put aside, not removed.
+      fs.renameSync(path.join(repo, "HEAD"), path.join(repo, "HEAD.away"));
+      runnerJson(["prep", want]);
+      const aside = fs.readdirSync(path.dirname(repo)).filter((n) => n.startsWith(`${path.basename(repo)}.kept-`));
+      expect(aside).toHaveLength(1);
+      fs.renameSync(repo, `${repo}.second`);
+      fs.renameSync(path.join(path.dirname(repo), aside[0]), repo);
+      fs.renameSync(path.join(repo, "HEAD.away"), path.join(repo, "HEAD"));
+    } finally {
+      free();
+    }
+    expect(runnerJson<{ hasBase: boolean }>(["prep", want, "", there]).hasBase).toBe(true);
+    expect(fs.existsSync(alternates)).toBe(false);
+    expect(git(repo, "rev-parse", "refs/remotes/origin/main")).toBe(there);
+    expect(git(repo, "cat-file", "-t", "refs/codecast/run/rold")).toBe("commit");
+    expect(settings(repo)).toEqual(["0", "false", "never"]);
+  }, 60_000);
 
   test("a host whose shell prints at startup is reported, not silently swallowed", async () => {
     const rec = await start(["bash", "-c", "echo real-output"]);

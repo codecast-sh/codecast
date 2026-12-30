@@ -417,6 +417,23 @@ describe("b. a place with anything of somebody's in it stays exactly where it is
     await two.done();
   }, T);
 
+  test("a recorded commit only on a branch origin deleted keeps the place, though a bookmark here still names the branch", async () => {
+    const r = repository();
+    await (await landing(r.root, r.main())).done();
+    const tree = r.place("land-place-1");
+    write(tree, "d.txt", "d\n");
+    git(tree, "add", "-A");
+    git(tree, "commit", "-qm", "was on a branch");
+    git(tree, "push", "-q", "origin", "HEAD:refs/heads/gone");
+    git(r.root, "fetch", "-q", "origin");
+    git(path.join(r.dir, "origin.git"), "update-ref", "-d", "refs/heads/gone");
+    fs.writeFileSync(path.join(r.records(), "land-place-1.head"), `${git(tree, "rev-parse", "HEAD")}\n`);
+    const two = await landing(r.root, r.main());
+    expect(two.tree.path).toBe(r.place("land-place-2"));
+    expect(two.lines.some((l) => /land-place-1 where it is: its commit \w+ is not on origin/.test(l))).toBe(true);
+    await two.done();
+  }, T);
+
   test("a landing that leaves an untracked file keeps that place as it is and unrecorded, so the next takes another", async () => {
     const r = repository();
     const one = await landing(r.root, r.main());

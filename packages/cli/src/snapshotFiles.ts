@@ -22,6 +22,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { beyond } from "./remoteNow.js";
 import { CREDENTIAL_NAME_PATTERNS } from "./secretPatterns.js";
 import { git, gitTry } from "./wipSnapshot.js";
 import { execFileSync } from "./proc.js";
@@ -219,7 +220,7 @@ export function heldElsewhere(root: string, out: string, mark: string): { differ
 }
 
 /**
- * The held files that commits `tip` reaches, and `not` does not, add or
+ * The held files that commits `tip` reaches, and none of `not` does, add or
  * change: a push of `tip` sends them whatever its newest tree holds. A merge
  * counts only for what neither of its sides had. Null when git cannot tell.
  * The names are matched here: as pathspecs they keep git from skipping
@@ -229,7 +230,7 @@ export async function heldInCommits(cwd: string, tip: string, not: readonly stri
   const out = await gitTry(cwd, [
     "-c", "log.showSignature=false", "-c", "log.follow=false", "-c", "log.showRoot=true",
     "log", "-z", "--format=", "--name-only", "--no-renames", "--no-relative", "--full-history", "--diff-filter=ACMRT", "--diff-merges=combined",
-    tip, "--not", ...not, "--",
-  ]);
+    "--stdin", "--",
+  ], undefined, beyond([tip], not));
   return out === null ? null : [...new Set(out.split("\0").map((p) => p.trim()).filter((p) => p && isHeldPath(p)))].sort();
 }

@@ -19,6 +19,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { heldAt } from "./fetchHold.js";
 import { git, gitTry, wipRef } from "./wipSnapshot.js";
 import { heldReason } from "./workspace/treePolicy.js";
 
@@ -168,7 +169,8 @@ export async function holdHead(gitDir: string, tip: string, parent?: string): Pr
  *
  * The fetch lands on a ref of its own, so the session's stays on the old chain
  * until one update moves it and keeps the old tip together: when either cannot
- * be written, or another fetch moved the ref meanwhile, neither is.
+ * be written, or another fetch moved the ref meanwhile, neither is. In a held
+ * repository (fetchHold.ts) nothing moves either where the old tip may have no ref.
  */
 export async function fetchWipRef(cwd: string, remote: string, conversationId: string): Promise<void> {
   const ref = wipRef(conversationId);
@@ -181,8 +183,11 @@ export async function fetchWipRef(cwd: string, remote: string, conversationId: s
       const before = await readRef(gitDir, ref);
       if (before === tip) return;
       const grew = !before || (await gitTry(cwd, ["merge-base", "--is-ancestor", before, tip])) !== null;
-      // Where the old tip may have no ref (noRefFor), the session's moves on without it.
-      const keep = !grew && !(await noRefFor(gitDir, before, false));
+      const noRef = grew ? null : await noRefFor(gitDir, before, false);
+      // Where the old tip may have no ref, the session's moves on without it, but never in a held repository.
+      const held = noRef && (await heldAt(cwd));
+      if (held) throw new Error(`${held}, and the snapshot this fetch would replace cannot be kept: ${noRef}`);
+      const keep = !grew && !noRef;
       const moves = [...(keep ? [`update ${REPLACED_REF_PREFIX}${before} ${before}`] : []), `update ${ref} ${tip} ${before ?? "0".repeat(tip.length)}`];
       try {
         await git(gitDir, inDir(gitDir, ["update-ref", "--no-deref", "--stdin"]), undefined, `${moves.join("\n")}\n`);

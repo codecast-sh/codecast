@@ -298,7 +298,10 @@ test("a tree git gave another name is known by its folder: no sweep deletes it, 
   git(tree(), "checkout", "-qb", "a-branch-of-its-own");
   fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
   noteWhileItStands();
-  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD"); // a run's end keeps a branch not its own unless origin has it
+  // A run's end keeps a branch not its own unless origin has it.
+  const origin = `${repo}-origin.git`;
+  git(repo, "clone", "-q", "--bare", repo, origin);
+  git(repo, "remote", "add", "origin", origin);
   await endRun();
   const [t] = trash();
   hold(tree());
