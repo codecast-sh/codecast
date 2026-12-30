@@ -15,6 +15,7 @@ import { ownersModelOn } from "./sessionOwners";
 import { retainSessionCreator } from "./sessionLaunch";
 import { insertTaskComment, moveTaskStatus } from "./tasks";
 import { RUN_RELEASED } from "./lib/runHold";
+import { holdRowOf } from "./lib/machineChange";
 import { checkoutDevice, createRunCore, isLiveRunStatus, queueRunOnDaemon } from "./workflow_runs";
 import { planQueuedResumes, resumePlanned } from "./orgLineResumes";
 import { verifyApiToken } from "./apiTokens";
@@ -23,7 +24,7 @@ import { flowsOf, isLineRunSlug, lineRouteFor, liveFlowOn, workspaceFlows } from
 import { seatPlace, seatRunnerStands } from "./lib/seatPlace";
 import { knowsChanges } from "./lib/runChange";
 import { deviceWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns } from "./lib/linePlacement";
-import { askOfFlow, claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineTakes, seatOf, type LineLoad, type LineLoads, type RunAsk, type RunPlace } from "./lib/lineLoad";
+import { askOfFlow, claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineHold, ownMachineTakes, seatOf, shutWords, type LineLoad, type LineLoads, type RunAsk, type RunPlace } from "./lib/lineLoad";
 import { flowRepository } from "./lib/flowRoute";
 import { allRolesInBoundary, projectLeadRole, resolveRoleRef, userCanAccessRole } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
@@ -519,7 +520,8 @@ export async function planSweep(ctx: Ctx, now = Date.now(), o: { loads?: boolean
 /**
  * One planned start, checked again against the rows it changes: the role may
  * still start a hand, the task is still an open cause with no run, and a pool
- * machine still has a free slot. Null when any of that moved since the plan;
+ * machine still has a free slot, or the role's own machine still takes new
+ * work. Null when any of that moved since the plan;
  * the next pass plans again.
  */
 export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: string; place?: RunPlace; live_flow_id?: string }, now = Date.now()): Promise<string | null> {
@@ -539,7 +541,7 @@ export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: stri
   const { workflow, clash } = await roleFlow(ctx, role, task);
   if (clash) return null;
   const repository = flowRepository(workflow);
-  if (p.place ? !(await slotStillFree(ctx, role, p.place, repository)) : !(await ownMachineTakes(ctx, role, now, repository))) return null;
+  if (p.place ? !(await slotStillFree(ctx, role, p.place, repository)) : !(await ownMachineTakes(ctx, role, now, repository)) || !!(await ownMachineHold(ctx, role))) return null;
   const runId = String(await startLineRun(ctx, role, task, now, p.place));
   if (flow) await ctx.db.patch(flow._id, { counters: { day: utcDay(now), hands: flowHands(flow, now) + 1 } });
   return runId;
@@ -557,7 +559,7 @@ export async function lineSlotOf(ctx: Ctx, role: any, place: RunPlace): Promise<
 export async function slotStillFree(ctx: Ctx, role: any, place: RunPlace, repository?: string): Promise<boolean> {
   const at = await lineSlotOf(ctx, role, place);
   if (!at || (repository && at.slot.origin !== repository)) return false;
-  return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, at.user))) < slotRuns(at.device, at.slot);
+  return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, at.user))) < slotRuns({ ...at.device, reserved_for: (await holdRowOf(ctx, at.device)).reserved_for }, at.slot);
 }
 
 /** The pass in one transaction, as the tests drive it; `dry` plans only (orgLine.explain). */
@@ -643,7 +645,7 @@ export async function lineQueueFor(ctx: Ctx, role: any, now = Date.now()): Promi
   const load = await lineLoadFor(reads, role, now, loads, undefined, await askOfStart(reads, role));
   const working = loadWorking(load);
   const hands = await roleHandsToday(ctx, role, now);
-  const fullWait = (at: LineLoad) => (!at.pool && at.gap) || admissionWaitWords("runs", loadWorking(at), !!at.pool);
+  const fullWait = (at: LineLoad) => shutWords(at) || admissionWaitWords("runs", loadWorking(at), !!at.pool);
   const wait = admissionWait({ ...role, counters: { ...countersFor(role, now), hands } }, working, now, load.cap);
   const held = wait && wait !== "runs" ? admissionWaitWords(wait, working) : null;
   const idle = wait === "runs" ? fullWait(load) : held;

@@ -1,4 +1,5 @@
 import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
+import { refuseNewWorkOn, requirePlaceable } from "./lib/recordsMachine";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { sessionRunning } from "./lib/sessionSettle";
@@ -32,7 +33,6 @@ import { cloudPlacementFor,
   titleLine,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
-import { requireTakeable } from "./lib/machineChange";
 import { forkedFromDetails } from "./lib/forkedFromDetails";
 import { SHARE_LINK_CONVERSATION_FIELDS } from "./lib/shareLinkFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
@@ -1850,6 +1850,7 @@ export const createQuickSession = mutation({
     const sessionId = args.session_id || crypto.randomUUID();
     const agentType = args.agent_type || "claude_code";
 
+    // Also refuses a host reserved for its records: the row is born owned there, which the start would read as a restart.
     if (args.cloud_device_id) await resolveCloudDevice(ctx, userId, args.cloud_device_id);
     const cloudWorkspace = args.cloud_device_id ? (args.cloud_workspace ?? "isolated") : undefined;
     const cloudStartFrom = args.cloud_device_id ? effectiveStartFrom(cloudWorkspace, args.cloud_start_from, undefined) : undefined;
@@ -6329,6 +6330,8 @@ export const forkFromMessage = mutation({
       gitRoot: original.git_root,
       ownerDeviceId: original.owner_device_id ?? null,
     });
+    // A fork is a new session: refused when it would itself run on a machine reserved for its records.
+    await refuseNewWorkOn(ctx, userId, ownerTarget);
     const forkProjectPath = args.cloud_project_path ?? original.project_path;
     // Fast path applies when the fork's history is the parent's transcript
     // verbatim AND the same claude binary will resume it — the daemon copies
@@ -12950,7 +12953,7 @@ export const reconfigureSession = mutation({
     }
     if (args.cloud_device_id) {
       if (userId !== conv.user_id) throw new Error("Only the session's runner can move it to the cloud");
-      await resolveCloudDevice(ctx, conv.user_id, args.cloud_device_id);
+      await resolveCloudDevice(ctx, conv.user_id, args.cloud_device_id, conv);
     }
     // Re-pointing a parked row is the runner's call, like parking it: a
     // co-owner may pick a model on a preparing row but not cancel or move
@@ -12959,7 +12962,7 @@ export const reconfigureSession = mutation({
       throw new Error("Only the session's runner can move it off the cloud");
     }
     const namedMachine = args.cloud_device_id ?? args.target_device_id;
-    if (namedMachine) await requireTakeable(ctx, conv, namedMachine);
+    if (namedMachine) await requirePlaceable(ctx, conv, namedMachine);
     // Un-park: a row parked on the cloud host pointed back at a laptop. The
     // placement is cancelled (a late `cast cloud start` is fenced by the
     // token and removes the worktree it acquired), the live cloud_spawn is

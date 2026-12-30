@@ -1,11 +1,12 @@
 import { namerFor } from "./lib/personNaming";
+import { claimRefusedOnRecords, dropRefusalLine, triggerRefusalOnRecords, withRefusal } from "./lib/recordsMachine";
 import { closeReturnsOnDone, FINISHED_HISTORY_CAP, triggerStoppedByClose } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { normalizeRepository } from "./lib/gitRefs";
 import { mutation, query, internalMutation, internalAction, internalQuery, type MutationCtx } from "./functions";
 import { internal } from "./_generated/api";
-import { verifyApiToken } from "./apiTokens";
+import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Doc, Id } from "./_generated/dataModel";
 import { extractTitleJson } from "./lib/titleText";
@@ -34,8 +35,7 @@ import { ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor } from "./lib/orgRoutine";
 import { listOnlineDevices, parkedAccountResetAt, recoveryModeOf } from "./ccAccountsShared";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { canReadCall } from "./lib/callReadAccess";
-import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers } from "./lib/triggerMatch";
-import { triggerMatchArgs } from "./lib/triggerMatchArgs";
+import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers, triggerMatchArgs } from "./lib/triggerMatch";
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
@@ -955,7 +955,7 @@ export const getDueTasks = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const auth = await verifyApiToken(ctx, args.api_token, false);
+    const auth = await deviceTokenCaller(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
 
     const now = Date.now();
@@ -982,6 +982,9 @@ export const getDueTasks = query({
       if (await cloudTriggerConversation(ctx, task)) continue;
       if (await roleTriggerHeld(ctx, task)) continue;
       if (projectRunsInline(task)) continue;
+      // Handed out once per refusal, so its claim can say why (last_run_summary, which `cast trigger show` prints).
+      const records = await triggerRefusalOnRecords(ctx, task, auth.boundDeviceId);
+      if (records && (!task.created_device_id || task.last_run_summary === withRefusal(task.last_run_summary, records, task.records_refusal_line))) continue;
       window.set(device, taken + 1);
       dueTasks.push(task);
     }
@@ -998,7 +1001,7 @@ export const claimTask = mutation({
     delivery_protocol: v.optional(v.literal("claim-v1")),
   },
   handler: async (ctx, args) => {
-    const auth = await verifyApiToken(ctx, args.api_token);
+    const auth = await deviceTokenCaller(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
 
     const task = await ctx.db.get(args.task_id);
@@ -1011,6 +1014,7 @@ export const claimTask = mutation({
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
     if (projectRunsInline(task)) return null;
+    if (await claimRefusedOnRecords(ctx, task, auth.boundDeviceId)) return null;
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).
@@ -1020,6 +1024,7 @@ export const claimTask = mutation({
     }
 
     const now = Date.now();
+    await dropRefusalLine(ctx, task);
     const claim = nextFiringClaim(task, args.daemon_id, now, LEASE_DURATION_MS, args.delivery_protocol);
     const continues = triggerFiringContinues(firingClaimReply(task));
     // Through patchTask (scheduled → running are both armed statuses, so the

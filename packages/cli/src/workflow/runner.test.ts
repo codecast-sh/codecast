@@ -1446,6 +1446,7 @@ describe("workflow/runner (LE1.4: a refused or failed registration stops a cause
     expect(runRegistrationIsFatal({ taskId: "ct-7" })).toBe(true);
     expect(runRegistrationIsFatal({ planId: "pl-3" })).toBe(true);
     expect(runRegistrationIsFatal({ detach: true })).toBe(true);
+    expect(runRegistrationIsFatal({ answered: true })).toBe(true);
   });
   test("an unbound local run carries on unregistered", () => {
     expect(runRegistrationIsFatal({})).toBe(false);

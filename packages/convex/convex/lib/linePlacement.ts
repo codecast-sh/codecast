@@ -10,14 +10,14 @@
 // account's machine runs and bills as that account, the way any session placed
 // on a teammate's machine does, and the seat's person stays its owner, so its
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
-import { fromConvexAgentType, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
+import { fromConvexAgentType, isRecordsReservation, machineHoldRow, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
 import { pickOwnerDevice } from "../deviceRouting";
 import { graphOfVersion, versionToPin } from "./runGraph";
 
 type Ctx = { db: any };
 
-/** `held`: an operator holds the machine from line runs (devices.line_hold), so its `runs` is 0. `no_rounds`: its owner
+/** `held`: an operator holds the machine from line runs (devices.line_hold), or it is reserved for its records, so its `runs` is 0. `no_rounds`: its owner
  *  set it to take no check rounds, so it is 0 for a flow that has one. */
 export type LineSlot = { device: string; user: string; root: string; runs: number; working: number; held?: true; no_rounds?: true };
 /** A machine that offers the checkout and takes no runs now: `missing` is the sign-in it lacks, null when it is offline. */
@@ -178,7 +178,9 @@ export function missingAgentOn(device: { cloud_agent_blocks?: any[] | null; cc_a
 }
 
 /** The runs a device's line slot takes at once: none while an operator holds the device (linePool.holdLine). */
-export const slotRuns = (device: { line_hold?: unknown }, slot: { runs: number }): number => (device.line_hold ? 0 : slot.runs);
+export const slotRuns = (device: { line_hold?: unknown; reserved_for?: string | null }, slot: { runs: number }): number => (lineHeld(device) ? 0 : slot.runs);
+/** Held from line runs: by an operator (devices.line_hold), or as a machine reserved for its records, which takes no new run. */
+export const lineHeld = (device: { line_hold?: unknown; reserved_for?: string | null }): boolean => !!device.line_hold || isRecordsReservation(device);
 
 /** The runner's devices that offer any line checkout: their runs are counted by the pool, not the runner's own cap. */
 export async function poolDeviceIds(ctx: Ctx, runner: string): Promise<Set<string>> {
@@ -292,7 +294,9 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
 async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, needs?: readonly string[], known?: Map<string, LineSlot>): Promise<LineSlot[]> {
   const waiting = new Map<string, Set<string>>();
   const slots: LineSlot[] = [];
-  for (const d of devices) {
+  for (const row of devices) {
+    // Kept for its records under any of its device ids (machineHoldRow), as the run's start asks (runMachine.queueRunOnDaemon).
+    const d = { ...row, reserved_for: machineHoldRow(row, devices).reserved_for };
     if (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now)) continue;
     // As a held machine is: in the pool with no room, for this flow alone, so what the pass knows of it stays as it is.
     const add = (s: LineSlot) => slots.push(takesNoRounds(d, needs) ? { ...s, runs: 0, no_rounds: true } : s);
@@ -306,7 +310,7 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
     const user = String(d.user_id);
     // A run's decisions are asked by its sessions, which run as the machine's account.
     if (!waiting.has(user)) waiting.set(user, await runsWaitingOnAPerson(ctx, user));
-    const read: LineSlot = { device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!), ...(d.line_hold ? { held: true as const } : {}) };
+    const read: LineSlot = { device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!), ...(lineHeld(d) ? { held: true as const } : {}) };
     known?.set(`${d.device_id}|${origin}`, read);
     add(read);
   }

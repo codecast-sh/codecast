@@ -1561,9 +1561,11 @@ function repoNameOf(cwd: string): string {
 // LE1.4 one live run per cause: a run the server could not register must not
 // execute when it is bound to a cause (the refusal of a second live run, or
 // any failure that would leave a cause-bound run invisible) or handed to the
-// daemon. Only an unbound local run may carry on unregistered.
-export function runRegistrationIsFatal(opts: { detach?: boolean; taskId?: string; planId?: string; changeId?: string }): boolean {
-  return !!(opts.detach || opts.taskId || opts.planId || opts.changeId);
+// daemon. Nor may one the server answered with a refusal (`answered`: a machine
+// reserved for its records takes no run, ct-119967). Only an unbound local run
+// whose server gave no answer may carry on unregistered.
+export function runRegistrationIsFatal(opts: { detach?: boolean; taskId?: string; planId?: string; changeId?: string; answered?: boolean }): boolean {
+  return !!(opts.detach || opts.taskId || opts.planId || opts.changeId || opts.answered);
 }
 
 // A workflow push: the stored stations and routes (graphPayload.ts), with the
