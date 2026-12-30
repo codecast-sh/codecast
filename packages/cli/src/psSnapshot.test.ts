@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,10 +24,10 @@ describe.if(process.platform === "darwin")("the process table read in-process", 
   });
 
   it("fails for a pid nothing runs under, as ps exits 1", async () => {
-    const gone = spawn("/usr/bin/true");
-    await new Promise((r) => gone.on("close", r));
-    expect(darwinProcess(gone.pid!)).toBeNull();
-    expect(psOne("comm=", gone.pid!, refuse)).rejects.toThrow("no process");
+    // Reaped when this returns. A wait for `close` once never ended on a runner, and bun then killed the program every test here reads.
+    const { pid } = spawnSync("/usr/bin/true");
+    expect(darwinProcess(pid)).toBeNull();
+    await expect(psOne("comm=", pid, refuse)).rejects.toThrow("no process");
   });
 
   // Under `script` a program has a terminal, as an agent has.
@@ -56,7 +56,7 @@ describe.if(process.platform === "darwin")("the process table read in-process", 
     const many = await onTerminal("/bin/sh", "-c", "sleep 600; :", "line one\n1 1 tmux has-session\ttab", "--resume", "abc");
     try {
       const rows = (await nativePsLines(PS_AUX))!;
-      expect(rows.filter((l) => !/^\d+ \d+ /.test(l) || l.includes("\n"))).toEqual([]);
+      expect(rows.filter((l) => !/^-?\d+ \d+ /.test(l) || l.includes("\n"))).toEqual([]); // `nobody` is uid -2
       const ps = execFileSync("ps", ["-ww", "-o", "command=", "-p", String(many.pid)], { encoding: "utf8" }).trim();
       expect(ps).toContain("line one\\0121 1 tmux has-session\\011tab --resume abc");
       expect(rows.find((l) => l.split(" ")[1] === String(many.pid))).toEndWith(` ${ps}`);
