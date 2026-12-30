@@ -4,7 +4,8 @@
 
 import { Id, Doc } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import { enqueuePendingMessage } from "../pendingMessages";
+import { enqueuePendingMessage, getAuthenticatedActor } from "../pendingMessages";
+import { distinctShortRef, findConversationBySessionReference } from "../conversationSessionLookup";
 import { blockedContinueClientId } from "../inboxFilters";
 import {
   resolveDeviceProfile,
@@ -16,6 +17,7 @@ import {
   runsOwnFleet,
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
+import { RESUME_TEXT } from "../pendingMessageWrites";
 import { withSafetyBlock, isReservedDevice } from "@codecast/shared/contracts";
 import { repin } from "./modelRoom";
 import { keepsToBrief, keptStopped, recordsMachines } from "./recordsHold";
@@ -31,6 +33,42 @@ export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: I
   return false;
 }
 
+/**
+ * Where a switch_account command came from, stored in its args as `cause`, which the machine prints on
+ * its own command log lines (cli commandLogContext), so two switches there can be told apart. The server decides which kind it is: "app" is a signed-in window,
+ * "cast" an API token. The session behind `cast` is the one the CLI names; it is recorded only when it is the caller's
+ * own, and an unnamed or unknown one stays plain "cast".
+ */
+export type SwitchOrigin = "app" | "cast" | `cast in ${string}` | `automatic: ${string}`;
+
+export async function switchOriginOf(ctx: { db: any }, args: { api_token?: string; from_session?: string }): Promise<SwitchOrigin> {
+  const actor = await getAuthenticatedActor(ctx, args.api_token);
+  if (!actor?.tokenId) return "app";
+  const byId = args.from_session ? ctx.db.normalizeId("conversations", args.from_session) : null;
+  const session = byId ? await ctx.db.get(byId) : args.from_session ? await findConversationBySessionReference(ctx, args.from_session, actor.userId) : null;
+  return session && String(session.user_id) === String(actor.userId) ? `cast in ${await distinctShortRef(ctx, session)}` : "cast";
+}
+
+/** The one way a switch_account command is queued: always with its origin. */
+export async function insertSwitchCommand(
+  ctx: { db: any },
+  userId: Id<"users">,
+  origin: SwitchOrigin,
+  deviceId: string,
+  args: Record<string, unknown>,
+  now: number,
+  requestId?: string,
+): Promise<Id<"daemon_commands">> {
+  return await ctx.db.insert("daemon_commands", {
+    user_id: userId,
+    command: "switch_account" as const,
+    args: JSON.stringify({ ...args, cause: origin }),
+    created_at: now,
+    target_device_id: deviceId,
+    ...(requestId ? { request_id: requestId } : {}),
+  });
+}
+
 // The switch/revive execution plan shared by the manual mutation and the
 // auto-switch loop: route each blocked conversation to its online owner device
 // (primary as fallback — it can reclaim sessions whose owner died, same rule
@@ -40,6 +78,8 @@ export async function insertSwitchCommands(
   ctx: { db: any },
   userId: Id<"users">,
   opts: {
+    // Who or what asked for this (SwitchOrigin).
+    origin: SwitchOrigin;
     // Machine-local profile name (device-pinned callers: Settings, auto-switch
     // deciding from the primary's inventory). Resolved to an identity below.
     profile?: string;
@@ -66,6 +106,10 @@ export async function insertSwitchCommands(
     // bubble instead of doubling it. Absent for server-initiated revives (the
     // login-flow confirm, the auto-switch loop) — the daemon mints its own.
     continueClientIds?: Record<string, string>;
+    // The auto-switch loop's own ids for the plain continues it sends here. A
+    // restart does not get one: the daemon's id names the command, which is how
+    // the server knows that continue for codecast's own (pendingMessageWrites.ts switchOfResumeSend).
+    loopContinueIds?: Record<string, string>;
   },
 ): Promise<{
   devices: number;
@@ -121,10 +165,13 @@ export async function insertSwitchCommands(
     // id per minute; that must not bypass this check or the same backlog
     // comes back through the limit path.
     if (await hasUndeliveredContinue(ctx, conv._id)) return;
+    const painted = opts.continueClientIds?.[conv._id];
     await enqueuePendingMessage(ctx, conv, userId, {
-      content: "continue",
+      content: RESUME_TEXT,
       recovery: true,
-      client_id: opts.continueClientIds?.[conv._id] ?? blockedContinueClientId(conv._id, opts.now),
+      client_id: painted ?? opts.loopContinueIds?.[conv._id] ?? blockedContinueClientId(conv._id, opts.now),
+      // A painted id is a person's press in the app: that continue is theirs.
+      codecast_resume: !painted || undefined,
     });
     sentIds.push(conv._id);
     messaged++;
@@ -263,31 +310,25 @@ export async function insertSwitchCommands(
     sentIds.push(...restart.map((c) => c._id));
     restarted += restart.length;
     commandIds.push(
-      await ctx.db.insert("daemon_commands", {
-        user_id: userId,
-        command: "switch_account" as const,
-        args: JSON.stringify({
-          // Remotes never swap locally — their credential arrives via the
-          // primary's push. They only recycle their blocked sessions.
-          profile: isRemote ? undefined : localProfile,
-          conversation_ids: restart.map((c) => c._id),
-          session_ids: Object.fromEntries(restart.map((c) => [c._id, c.session_id])),
-          continue_blocked: opts.continueBlocked,
-          // What was asked, for the server alone: the machine sends its continues later (recordsHold.ts keepsLateContinue).
-          ...(opts.only ? { only: opts.only, move: switchRequested } : {}),
-          ...(opts.continueClientIds
-            ? {
-                client_ids: Object.fromEntries(
-                  restart
-                    .map((c) => [c._id, opts.continueClientIds![c._id]] as const)
-                    .filter(([, clientId]) => !!clientId),
-                ),
-              }
-            : {}),
-        }),
-        created_at: opts.now,
-        target_device_id: deviceId,
-      }),
+      await insertSwitchCommand(ctx, userId, opts.origin, deviceId, {
+        // Remotes never swap locally — their credential arrives via the
+        // primary's push. They only recycle their blocked sessions.
+        profile: isRemote ? undefined : localProfile,
+        conversation_ids: restart.map((c) => c._id),
+        session_ids: Object.fromEntries(restart.map((c) => [c._id, c.session_id])),
+        continue_blocked: opts.continueBlocked,
+        // What was asked, for the server alone: the machine sends its continues later (recordsHold.ts keepsLateContinue).
+        ...(opts.only ? { only: opts.only, move: switchRequested } : {}),
+        ...(opts.continueClientIds
+          ? {
+              client_ids: Object.fromEntries(
+                restart
+                  .map((c) => [c._id, opts.continueClientIds![c._id]] as const)
+                  .filter(([, clientId]) => !!clientId),
+              ),
+            }
+          : {}),
+      }, opts.now),
     );
     // The daemon reports `continued` before it enqueues, then does the enqueue
     // after this handler has already returned. When that loop never lands, the
