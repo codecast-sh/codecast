@@ -69,10 +69,12 @@ LISTED="$($EAS channel:list --json --non-interactive)"
 CHANNELS="$(printf '%s' "$LISTED" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).currentPage.filter(c=>!c.isPaused).map(c=>c.name).join(" ")))')"
 [ -n "$CHANNELS" ] || { echo "No EAS channels to publish to"; exit 1; }
 
-# An update that ends on a network error is tried three times in all, 30 s and then 60 s apart; any other
+# An update that ends on a network error or on a cut-off build is tried three times in all, 30 s and then 60 s apart; any other
 # failure (the build, the config, the sign-in) stops the send at once. Only the last lines are read, where
 # eas says why it stopped. Publishing the same commit twice leaves phones on the same code.
 NETWORK_ERROR='request to https?://[^ ]+ failed, reason:|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|socket hang up'
+# The build ended partway with no error of its own, eas said "Exported bundle(s)", and there was nothing to upload (dp-9839).
+CUT_OFF_BUILD="Can't read JSON file: .*/dist/metadata\.json"
 # Only the first publish bundles the app, which takes minutes. The rest send the same bundle (dist/): the channel and
 # the app version are in the update's manifest, which eas writes at each publish, and not in the JavaScript.
 BUNDLED=
@@ -80,8 +82,8 @@ publish() {
   local try
   for try in 1 2 3; do
     if OTA_APP_VERSION="$2" $EAS update --channel "$1" --platform "$PLATFORM" $BUNDLED --message "$MESSAGE" --non-interactive 2>&1 | tee "$WT.out"; then BUNDLED=--skip-bundler; return 0; fi
-    if [ "$try" = 3 ] || ! tail -n 15 "$WT.out" | grep -E "$NETWORK_ERROR" >/dev/null; then return 1; fi
-    echo "The network failed on try $try of 3; trying again in $((try * 30))s"
+    if [ "$try" = 3 ] || ! tail -n 15 "$WT.out" | grep -E "$NETWORK_ERROR|$CUT_OFF_BUILD" >/dev/null; then return 1; fi
+    echo "The network failed or the build was cut off on try $try of 3; trying again in $((try * 30))s"
     sleep $((try * 30))
   done
 }
