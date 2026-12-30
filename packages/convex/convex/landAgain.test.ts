@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { landAgainRefusal } from "./workflow_runs";
+import { landAgainRefusal } from "./lib/landAgain";
 
 const behind = { node_id: "ship", status: "failed", result_preview: "line: codecast/line-ct-58259 is behind origin/main; rebase it first, so the squash carries only this change\nthe ship command exited 1" };
 
