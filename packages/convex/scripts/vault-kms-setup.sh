@@ -1,22 +1,26 @@
 #!/bin/bash
 # Sets up the key service in AWS: a KMS key for the Vault, a KMS key that signs
-# sign-in tokens, one user that may only make and unwrap data keys with the
-# first and sign with the second, from the backend's address, and the alarms.
+# sign-in tokens, one that holds the GitHub App's private key, one user that may
+# only make and unwrap data keys with the first and sign with the others, from
+# the backend's address, and the alarms.
 # docs/architecture/vault.md "Moving to the key service" says when to run it.
 #
-#   scripts/vault-kms-setup.sh --profile <aws profile> --account <12 digits> --ip <backend address> --alarm-email <address> --env-file <new file> [--apply]
+#   scripts/vault-kms-setup.sh --profile <aws profile> --account <12 digits> --ip <backend address> --alarm-email <address> --env-file <new file> [--github-app-key <file.pem>] [--apply]
 #
 # Without --apply it reads who it would run as and prints the policies, and
 # creates nothing. With it, each thing that exists already is kept as it is, so
 # a run that stopped half way can be repeated. The user's access key goes from
 # AWS straight into --env-file (mode 600, for `convex env set --from-file`) and
-# is never printed. Undo: "Undoing it" in the same document.
+# is never printed. GitHub makes the App's key and hands it out as a file, so that
+# one is imported: scripts/github-app-key.mjs wraps it here for KMS alone. Without
+# --github-app-key there is no third key. Undo: "Undoing it" in the same document.
 set -euo pipefail
 
 NAME=codecast-vault
 SIGN_NAME=codecast-sign-in
+APP_NAME=codecast-github-app
 REGION=us-east-1
-PROFILE="" ACCOUNT="" IP="" EMAIL="" ENV_FILE="" APPLY=no
+PROFILE="" ACCOUNT="" IP="" EMAIL="" ENV_FILE="" APP_PEM="" APPLY=no
 # Unwraps in five minutes that set off the volume alarm. A guess until a week of
 # real use is on the graph: then set it to about three times the busiest five minutes.
 VOLUME=20000
@@ -30,6 +34,7 @@ while [ $# -gt 0 ]; do
         --ip) IP="${2:-}"; shift 2 ;;
         --alarm-email) EMAIL="${2:-}"; shift 2 ;;
         --env-file) ENV_FILE="${2:-}"; shift 2 ;;
+        --github-app-key) APP_PEM="${2:-}"; [ -n "$APP_PEM" ] || usage; shift 2 ;;
         --region) REGION="${2:-}"; shift 2 ;;
         --volume) VOLUME="${2:-}"; shift 2 ;;
         --signing) SIGNING="${2:-}"; shift 2 ;;
@@ -46,6 +51,10 @@ done
 if git -C "$(dirname "$ENV_FILE")" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "--env-file is inside a checkout, where a commit could publish it" >&2; exit 2
 fi
+
+APP_KEY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/github-app-key.mjs"
+APP_PRINT=""
+if [ -n "$APP_PEM" ]; then APP_PRINT=$(node "$APP_KEY" fingerprint "$APP_PEM") || exit 2; fi
 
 cloud() { aws --profile "$PROFILE" --region "$REGION" --output text "$@"; }
 here=$(cloud sts get-caller-identity --query Account)
@@ -89,6 +98,9 @@ cat > "$work/sign.json" <<EOF
       "StringEquals": { "kms:SigningAlgorithm": "RSASSA_PKCS1_V1_5_SHA_256", "kms:MessageType": "RAW" } } }
 ] }
 EOF
+# The App's key has the same policy. Its administrators may also import it: KMS
+# takes no other key's material for it once it has been imported.
+sed 's/"kms:CancelKeyDeletion"\]/"kms:CancelKeyDeletion", "kms:GetParametersForImport", "kms:ImportKeyMaterial", "kms:DeleteImportedKeyMaterial"]/; s/"BackendSignIns"/"BackendGitHubApp"/' "$work/sign.json" > "$work/app.json"
 cat > "$work/bucket.json" <<EOF
 { "Version": "2012-10-17", "Statement": [
   { "Effect": "Allow", "Principal": { "Service": "cloudtrail.amazonaws.com" }, "Action": "s3:GetBucketAcl", "Resource": "arn:aws:s3:::$BUCKET", "Condition": { "StringEquals": { "aws:SourceArn": "$TRAIL_ARN" } } },
@@ -107,6 +119,11 @@ if [ "$APPLY" = no ]; then
     cat "$work/key.json"
     echo "The signing key's policy:"
     cat "$work/sign.json"
+    if [ -n "$APP_PEM" ]; then
+        echo "The GitHub App key's policy:"
+        cat "$work/app.json"
+        echo "The key in $APP_PEM would be imported. GitHub shows this fingerprint beside it: SHA256:$APP_PRINT"
+    fi
     echo "Also: user $NAME with one access key, trail $TRAIL to bucket $BUCKET and log group $LOGS, topic $NAME to the address given, and five alarms: refused, elsewhere, changed, volume (over $VOLUME unwraps in 5 minutes), signing (over $SIGNING tokens in 5 minutes)."
     exit 0
 fi
@@ -136,6 +153,22 @@ JWKS=$(cloud kms get-public-key --key-id "$SIGN_ID" --query PublicKey | node -e 
     const jwk = require("crypto").createPublicKey({ key: der, format: "der", type: "spki" }).export({ format: "jwk" });
     console.log(JSON.stringify({ keys: [{ kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", use: "sig", kid: process.argv[1] }] }));' "$SIGN_ID")
 
+APP_ARN=""
+if [ -n "$APP_PEM" ]; then
+    APP_ID=$(key "$APP_NAME" "Codecast GitHub App" "$work/app.json" --key-spec RSA_2048 --key-usage SIGN_VERIFY --origin EXTERNAL)
+    if [ "$(cloud kms describe-key --key-id "$APP_ID" --query KeyMetadata.KeyState)" = PendingImport ]; then
+        cloud kms get-parameters-for-import --key-id "$APP_ID" --wrapping-algorithm RSA_AES_KEY_WRAP_SHA_256 --wrapping-key-spec RSA_4096 --query "[PublicKey,ImportToken]" > "$work/import"
+        cut -f1 "$work/import" > "$work/wrapping-key"
+        cut -f2 "$work/import" | node -e 'process.stdout.write(Buffer.from(require("fs").readFileSync(0, "utf8").trim(), "base64"))' > "$work/token"
+        node "$APP_KEY" wrap "$APP_PEM" "$work/wrapping-key" "$work/material"
+        cloud kms import-key-material --key-id "$APP_ID" --encrypted-key-material "fileb://$work/material" --import-token "fileb://$work/token" --expiration-model KEY_MATERIAL_DOES_NOT_EXPIRE >/dev/null
+    fi
+    cloud kms get-public-key --key-id "$APP_ID" --query PublicKey > "$work/app-public"
+    [ "$(node "$APP_KEY" fingerprint-public "$work/app-public")" = "$APP_PRINT" ] || { echo "alias/$APP_NAME holds another key than $APP_PEM: see \"Replacing the GitHub App's key\" in the document" >&2; exit 1; }
+    APP_ARN="arn:aws:kms:$REGION:$ACCOUNT:key/$APP_ID"
+    echo "The GitHub App's key is in KMS as $APP_ARN, fingerprint SHA256:$APP_PRINT."
+fi
+
 echo "trail"
 if ! cloud s3api head-bucket --bucket "$BUCKET" >/dev/null 2>&1; then
     if [ "$REGION" = us-east-1 ]; then cloud s3api create-bucket --bucket "$BUCKET" >/dev/null
@@ -164,9 +197,9 @@ alarm() { # name, threshold, filter pattern
 # The user's key tried from another address, on another key, or for anything else.
 alarm refused 0 "{ (\$.userIdentity.arn = \"$USER_ARN\") && (\$.errorCode = \"*AccessDenied*\") }"
 # Anyone else unwrapping or signing with these keys.
-alarm elsewhere 0 "{ (\$.eventSource = \"kms.amazonaws.com\") && (\$.eventName = \"Decrypt\" || \$.eventName = \"Sign\") && (\$.resources[0].ARN = \"$KEY_ARN\" || \$.resources[0].ARN = \"$SIGN_ARN\") && (\$.userIdentity.arn != \"$USER_ARN\") }"
+alarm elsewhere 0 "{ (\$.eventSource = \"kms.amazonaws.com\") && (\$.eventName = \"Decrypt\" || \$.eventName = \"Sign\") && (\$.resources[0].ARN = \"$KEY_ARN\" || \$.resources[0].ARN = \"$SIGN_ARN\"${APP_ARN:+ || \$.resources[0].ARN = \"$APP_ARN\"}) && (\$.userIdentity.arn != \"$USER_ARN\") }"
 # A key's policy or life, the user's access keys, or the trail itself changed.
-alarm changed 0 "{ (\$.eventName = \"PutKeyPolicy\") || (\$.eventName = \"DisableKey\") || (\$.eventName = \"ScheduleKeyDeletion\") || (\$.eventName = \"CreateGrant\" && \$.eventSource = \"kms.amazonaws.com\") || (\$.eventName = \"CreateAccessKey\" && \$.requestParameters.userName = \"$NAME\") || (\$.eventName = \"StopLogging\") || (\$.eventName = \"DeleteTrail\") || (\$.eventName = \"UpdateTrail\") }"
+alarm changed 0 "{ (\$.eventName = \"PutKeyPolicy\") || (\$.eventName = \"DisableKey\") || (\$.eventName = \"ScheduleKeyDeletion\") || (\$.eventName = \"ImportKeyMaterial\") || (\$.eventName = \"DeleteImportedKeyMaterial\") || (\$.eventName = \"CreateGrant\" && \$.eventSource = \"kms.amazonaws.com\") || (\$.eventName = \"CreateAccessKey\" && \$.requestParameters.userName = \"$NAME\") || (\$.eventName = \"StopLogging\") || (\$.eventName = \"DeleteTrail\") || (\$.eventName = \"UpdateTrail\") }"
 alarm signing "$SIGNING" "{ (\$.eventName = \"Sign\") && (\$.userIdentity.arn = \"$USER_ARN\") }"
 alarm volume "$VOLUME" "{ (\$.eventName = \"Decrypt\") && (\$.userIdentity.arn = \"$USER_ARN\") }"
 
@@ -178,7 +211,8 @@ else
     (umask 077; printf "VAULT_KMS_KEY_ARN='%s'\nSIGN_IN_KMS_KEY_ARN='%s'\nSIGN_IN_JWKS='%s'\n" "$KEY_ARN" "$SIGN_ARN" "$JWKS" > "$ENV_FILE"
      cloud iam create-access-key --user-name "$NAME" --query "AccessKey.[AccessKeyId,SecretAccessKey]" |
         while IFS=$'\t' read -r id secret; do printf "VAULT_KMS_ACCESS_KEY_ID='%s'\nVAULT_KMS_SECRET_ACCESS_KEY='%s'\n" "$id" "$secret"; done >> "$ENV_FILE")
-    [ "$(grep -c "='..*'$" "$ENV_FILE")" = 5 ] || { echo "$ENV_FILE is incomplete: delete the user's access key and run this again" >&2; exit 1; }
-    echo "Wrote the two keys' addresses, the public signing key and the access key to $ENV_FILE. Delete it once it is set."
+    [ -z "$APP_ARN" ] || printf "GITHUB_APP_KMS_KEY_ARN='%s'\n" "$APP_ARN" >> "$ENV_FILE"
+    [ "$(grep -c "='..*'$" "$ENV_FILE")" = "$([ -n "$APP_ARN" ] && echo 6 || echo 5)" ] || { echo "$ENV_FILE is incomplete: delete the user's access key and run this again" >&2; exit 1; }
+    echo "Wrote the keys' addresses, the public signing key and the access key to $ENV_FILE. Delete it once it is set."
 fi
 echo "Done. Confirm the subscription AWS just mailed to $EMAIL, or the alarms reach nobody."
