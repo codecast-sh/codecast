@@ -6,7 +6,7 @@ digraph ship {
   start [shape=Mdiamond]
   rebase [label="Rebase", shape=parallelogram, max_visits=3, timeout=3600, script="@line/rebase.sh"]
   // Quiet by design: ship.sh prints once the change has merged, after its CI.
-  ship [label="Land", shape=parallelogram, timeout=4500, silent=0, max_free_visits=3, script="@line/ship.sh"]
+  ship [label="Land", shape=parallelogram, timeout=4500, silent=0, max_free_visits=24, script="@line/ship.sh"]
   shipped  [shape=Msquare, label="Merged"]
   landed   [shape=Msquare, label="Already merged"]
   conflict [shape=Msquare, label="Conflict", stop="The change does not rebase cleanly or fails the check on the default branch. $rebase.output"]
@@ -19,8 +19,8 @@ digraph ship {
   rebase -> ship     [condition="outcome = failure and rebase.exit_code != 1"]
   ship -> shipped    [condition="outcome = success"]
   ship -> rebase     [condition="outcome = failure and ship.exit_code = 3", label="default branch moved"]
-  // Still in line: straight back to Land, which asks in the place it kept (the server holds it for a minute).
-  ship -> ship       [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", label="still in line", free_visit="ship"]
+  // Still in line: straight back to Land, which asks in the place it kept, for up to 24 more asks of 40 minutes. A run that stops here and is resumed is rebased again, and a group already carrying it has to be made anew.
+  ship -> ship       [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits < 24", label="still in line", free_visit="ship"]
   ship -> in_line    [condition="outcome = failure and ship.exit_code = 4", label="line still long"]
   ship -> unshipped  [condition="outcome = failure and ship.exit_code != 3"]
 }

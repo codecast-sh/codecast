@@ -92,9 +92,12 @@ describe.each(["line", "prototype"] as const)("%s: an approved change Ship does 
     expect(calls.some((c) => c.route === "/cli/work/create")).toBe(false);
   }, 30_000);
 
-  test("a line still long after three more asks fails the run at Still in line, and its owner hears", async () => {
-    expect(await runWorkflow(fromShip([4, 4, 4, 4, 4]), options())).toBe("failed");
-    expect(shipRuns()).toBe(4);
+  test("a line still long after the last free ask fails the run at Still in line, and its owner hears", async () => {
+    // The shipped count is 24 (condition.test.ts holds it); two asks run the same way out in a tenth of the time.
+    const graph = fromShip([4, 4, 4, 4]);
+    for (const e of graph.edges) if (e.from === "ship" && e.condition) e.condition = e.condition.replaceAll("24", "2");
+    expect(await runWorkflow(graph, options())).toBe("failed");
+    expect(shipRuns()).toBe(3);
     expect(end()).toMatchObject({ node_id: "in_line", run_status: "failed" });
     expect(calls.find((c) => c.route === "/cli/work/create")?.body).toMatchObject({ labels: [`machine-stop:${flow}:in_line`] });
   }, 30_000);
