@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "../lib/publicDns.testkit";
 import { getFunctionName } from "convex/server";
 import schema from "../schema";
 import { makeFakeDb, schemaIndexes } from "../testDb";
@@ -101,7 +102,8 @@ async function world(opts: { manifest?: unknown; token?: (call: Call) => Respons
 const TEAM = { workspace: "team" as const, team_id: "team_1" as any };
 const mint = (w: Awaited<ReturnType<typeof world>>, ref: string, user = "u1", workspace: string | null = "team:team_1") => appViews.mintProductView(w.actionCtx(user), { ref, ...(workspace ? { workspace } : {}) }, w.fetchImpl);
 
-beforeEach(() => {
+beforeEach(async () => {
+  await knowPublicHosts(new URL(BASE).hostname);
   process.env.CONNECTION_SECRETS_KEY = KEY;
 });
 afterEach(() => {

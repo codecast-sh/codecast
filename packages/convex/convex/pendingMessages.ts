@@ -647,13 +647,19 @@ export async function enqueuePendingMessage(
 // cannot be reached: retired, no live session, a session on the machine of
 // someone who left its team, or its workspace has the org feature off (nothing
 // shows the role, so nothing runs under its name).
-export async function reachableRole(ctx: any, roleId: Id<"org_roles">): Promise<{ role: any; standing: any } | null> {
+export async function reachableRole(ctx: any, roleId: Id<"org_roles">, runnerChecks?: Map<string, boolean>): Promise<{ role: any; standing: any } | null> {
   const role = await ctx.db.get(roleId);
   if (!role || role.status === "retired" || !role.anchor_id) return null;
   if (!(await workspaceHasFeature(ctx, { team_id: role.team_id, user_id: role.scope_user_id }, "org"))) return null;
   const anchor = await ctx.db.get(role.anchor_id);
   const standing = anchor?.conversation_id && anchor.status !== "decommissioned" ? await ctx.db.get(anchor.conversation_id) : null;
-  if (!standing || !(await seatRunnerStands(ctx, role, standing.user_id))) return null;
+  if (!standing) return null;
+  // Batch assignment never moves seats or changes membership. Reuse only the
+  // membership decision, rereading the standing session after each enqueue.
+  const key = `${role.team_id ?? ""}|${standing.user_id}`;
+  const allowed = runnerChecks?.get(key) ?? await seatRunnerStands(ctx, role, standing.user_id);
+  runnerChecks?.set(key, allowed);
+  if (!allowed) return null;
   return { role, standing };
 }
 
@@ -667,8 +673,9 @@ export async function tellRole(
   ctx: any,
   roleId: Id<"org_roles">,
   fields: { content: string; client_id?: string; from_user_id?: Id<"users">; from_conversation_id?: Id<"conversations">; human?: boolean },
+  runnerChecks?: Map<string, boolean>,
 ): Promise<Id<"pending_messages"> | null> {
-  const conversation = (await reachableRole(ctx, roleId))?.standing;
+  const conversation = (await reachableRole(ctx, roleId, runnerChecks))?.standing;
   if (!conversation) return null;
   const { from_user_id, ...rest } = fields;
   if (!opensFrame(fields.content)) {
