@@ -28,7 +28,7 @@ test("one Continue reflects selections across machines and changing the account 
     launch_profile: "current", active_email: "current@example.com",
     profiles: ["current", "ashley"].map(name => ({
       name, email: name + "@example.com",
-      usage: { fetched_at: now, weekly: { percent: name === "current" ? 100 : 30, resets_at: now + 3600000 } },
+      usage: { fetched_at: now, session: { percent: name === "current" ? 81 : 0, resets_at: name === "current" ? now - 1000 : now + 3600000 }, weekly: { percent: name === "current" ? 100 : 30, resets_at: now + 3600000 } },
     })),
   }));
   const blocked = ["Mac", "Mac", "Linux"].map((owner_device_id, i) => ({
@@ -49,6 +49,9 @@ test("one Continue reflects selections across machines and changing the account 
       </ConvexProvider>,
     ));
     expect(host.querySelectorAll("[data-blocked-lane]").length).toBe(2);
+    const lane = host.querySelector("[data-blocked-lane]")!;
+    expect(lane.textContent).toContain("5h 0%");
+    expect(lane.textContent).toContain("Week 30%");
     expect(buttons("Continue ").map(b => b.textContent)).toEqual(["Continue 3"]);
     await act(async () => buttons("Show list")[0].click());
     await act(async () => host.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
@@ -57,6 +60,9 @@ test("one Continue reflects selections across machines and changing the account 
     await act(async () => buttons("currentashley")[0].click());
     await act(async () => buttons("Stay on")[0].click());
     expect(buttons("currentashley")).toHaveLength(1);
+    expect(lane.textContent).toContain("Week 100%");
+    expect(lane.textContent).not.toContain("81%");
+    expect(lane.textContent).not.toContain("5h 0%");
     expect(buttons("Continue ")[0].textContent).toBe("Continue 1");
   } finally {
     await act(async () => root.unmount());
@@ -275,6 +281,7 @@ test("a session signed out on another Mac continues on an account that Mac holds
     expect(host.textContent).toContain("Sign in as me@example.com");
     expect(host.textContent).toContain("bea used up");
     expect(host.textContent).not.toContain("me used up");
+    expect(host.querySelector("[data-blocked-lane=wait]")?.textContent).toContain("Week 100%");
   });
   // The same Mac after /logout names no account of its own, and signing in still helps.
   await withBanner([laptop, { ...rented, profiles: [dead, { ...spentCopy, pool_share_id: "s1" }] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
