@@ -394,6 +394,10 @@ test("a card is every member's when its session is shared in full, or the proble
   expect(await may({}, { priority_card: { person: "Ana" } })).toBe(false);
   expect(await may(PRIVATE_LOCK, run)).toBe(true);
   expect(await may(PRIVATE_LOCK, run, { workspace: `user:${w.ana}` })).toBe(false);
+  // A card about a code change is read by the change's readers alone, whoever may open the session or the task.
+  const changeIn = (workspace: string) => w.t.run((ctx: any) => ctx.db.insert("code_changes", { workspace } as any));
+  expect(await may({}, { ...run, change_id: await changeIn(`user:${w.ana}`) })).toBe(false);
+  expect(await may(PRIVATE_LOCK, { change_id: await changeIn(`team:${w.team}`) })).toBe(true);
 });
 
 test("no report without its task: missing, a person's own, or one short id in two workspaces", async () => {
