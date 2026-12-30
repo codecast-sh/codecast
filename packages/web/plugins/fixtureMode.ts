@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { Plugin } from "vite";
-import { cliIdentity } from "./devSignIn";
+import { cliIdentity, webConvexUrl } from "./devSignIn";
 
 /**
  * Fixture mode: the web app over the invented Acme world (lib/docsShots,
@@ -27,6 +27,8 @@ export const isFixtureMode = (env: Env): boolean => env.VITE_DOCS_SHOTS === "1";
 export function fixtureEnv(base: Env, webDir: string): Env {
   return {
     ...base,
+    // lib/docsShots/flag.ts takes the invented data in development only, and a shell can hold NODE_ENV=production.
+    NODE_ENV: "development",
     VITE_DOCS_SHOTS: "1",
     VITE_CONVEX_URL: NO_BACKEND,
     CONVEX_SITE_URL: NO_BACKEND,
@@ -38,14 +40,11 @@ export function fixtureEnv(base: Env, webDir: string): Env {
 }
 
 /** Why a fixture server with this environment must not start, or null when it may. */
-export function fixtureRefusal(env: Env, signedIn: boolean): string | null {
-  let host = "";
-  try {
-    host = new URL(env.VITE_CONVEX_URL ?? "").hostname;
-  } catch {
-    // Unset or malformed: the app then falls back to production.
-  }
-  if (!host.endsWith(".invalid")) return `it would reach a real backend (${host || "production, since VITE_CONVEX_URL is not set"})`;
+export function fixtureRefusal(env: Env & { DEV?: unknown }, signedIn: boolean): string | null {
+  if (env.DEV !== true) return "it is not a development server (NODE_ENV or the mode says production), so the app would leave the invented data out";
+  // The address the app will use: production in place of one that is unset or that it cannot read.
+  const host = URL.parse(webConvexUrl(env.VITE_CONVEX_URL))?.hostname ?? "an unreadable address";
+  if (!host.endsWith(".invalid")) return `it would reach a real backend (${host})`;
   if (signedIn) return "it finds a signed-in cast on this machine";
   const reports = REPORT_KEYS.filter((key) => env[key]);
   if (reports.length) return `it would send usage or error reports (${reports.join(", ")})`;
