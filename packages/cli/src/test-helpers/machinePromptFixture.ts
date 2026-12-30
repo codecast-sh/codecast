@@ -38,7 +38,7 @@ import { orcaPane } from "../orca";
 import { unreachableTerminalOf, UNREADABLE_SCREEN_HOLD_REASON } from "../../../shared/contracts/deliveryHold";
 import { isAccountCopyDialog } from "../accountCopyResume.js";
 import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR } from "../tmuxPaneState.js";
-import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE, composerScrolledPastCaret, dropGreySuggestion, isClaudeRewindDialog } from "../tmuxPaneState.js";
+import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "../tmuxPaneState.js"; import { dropGreySuggestion } from "../greySuggestion.js";
 import * as interactivePrompt from "../interactivePrompt";
 import { planSessionTeardown } from "../sessionProcessMatcher";
 import { planHandoffTarget } from "../planHandoff";
