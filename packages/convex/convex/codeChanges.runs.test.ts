@@ -1,6 +1,7 @@
 // A run that carries a change, a task, or both, from its start to the deploy that takes it live
 // (docs/architecture/changes.md CH7 to CH11).
 import { describe, expect, test } from "bun:test";
+import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { api, internal } from "./_generated/api";
 import { REPO, makeWorld, type World } from "./codeChanges.testkit";
 import { recordChangeLanded } from "./lib/codeChangeLanded";
@@ -494,4 +495,47 @@ test("a deploy is credited to the session whose change its run carries, and with
   };
   const change_id = (await w.change()).change_id;
   expect([await credited({}), await credited({ change_id })]).toEqual([w.session, subject] as any);
+});
+
+describe("a run with a change that codecast finds the machine for", () => {
+  const box = (device_id: string, cli_version: string) => ({
+    device_id, label: device_id, platform: "linux", is_remote: true, last_seen: Date.now(), cli_version,
+    git_plane: [{ root: `/src/${device_id}`, origin: `https://github.com/${REPO}`, origin_ok: true }],
+  });
+  /** A change's run placed by codecast among machines, some with a cast that does not know changes. */
+  async function placed(boxes: Array<[string, string]>) {
+    const w = await world({ minting: true });
+    for (const [id, version] of boxes) await w.run((db) => db.insert("devices", { user_id: w.ann, ...box(id, version) } as any));
+    const made = await w.change();
+    const go = () => w.create({ change_id: made.short_id, branch: BRANCH, repository: REPO, detach: true, run_on_device: "mac", place_device: "any", place_origin: `https://github.com/${REPO}`, placed_change: { branch: BRANCH, worktree: "change-one" } });
+    const fails = (run: any, runner_device: string) => w.report(run, { current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: "disk 97% full", runner_device });
+    return { ...w, made, go, fails };
+  }
+
+  test("goes to one whose cast knows changes, and starts nowhere when none does", async () => {
+    const w = await placed([["old", "1.1.900"], ["new", CHANGE_MIN_CLI]]);
+    expect(await w.row((await w.go()).run_id)).toMatchObject({ runner_device: "new", change_id: w.made.change_id });
+    const none = await placed([["old", "1.1.900"]]);
+    expect(await refused(none.go())).toContain("no machine can take the change right now");
+  });
+
+  test("moves only to another that knows them, and fails when none is left", async () => {
+    const w = await placed([["old", "1.1.900"], ["one", CHANGE_MIN_CLI], ["two", CHANGE_MIN_CLI]]);
+    const { run_id } = await w.go();
+    const first = (await w.row(run_id)).runner_device;
+    const next = first === "one" ? "two" : "one";
+    await w.fails(run_id, first);
+    expect(await w.row(run_id)).toMatchObject({ status: "pending", runner_device: next, change_id: w.made.change_id });
+    await w.fails(run_id, next);
+    expect(await w.row(run_id)).toMatchObject({ status: "failed", fail_reason: "disk 97% full" });
+  });
+
+  test("moves nowhere once its change was dropped", async () => {
+    const w = await placed([["one", CHANGE_MIN_CLI], ["two", CHANGE_MIN_CLI]]);
+    const { run_id } = await w.go();
+    const first = (await w.row(run_id)).runner_device;
+    await w.run((db) => db.patch(w.made.change_id, { closed_at: Date.now() }));
+    expect(await w.fails(run_id, first)).toMatchObject({ ended: { status: "failed", reason: `${w.made.short_id} was dropped` } });
+    expect(await w.row(run_id)).toMatchObject({ status: "failed", runner_device: first });
+  });
 });
