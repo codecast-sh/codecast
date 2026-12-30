@@ -16,9 +16,9 @@
 //   - sessions whose change is live everywhere and that nothing keeps, yet are
 //     still in the inbox (retireOnLive.liveRetireRefusal answers null), in a
 //     workspace with the `retire_on_live` feature on;
-//   - the live release of codecast's own CLI, once it has soaked SOAK_MS with
-//     no rollback and the workspace's floor is still below it (sd-4745: only
-//     the Release Captain raises the floor, with `cast force-update`).
+//   - the live release of codecast's own CLI, when the workspace's floor is
+//     still below it SOAK_MS on: a release forces itself as it goes live
+//     (deploys.md DP20), so this one's finish failed or did not run.
 // Reads only. A public action runs each kind in queries of its own, so no kind
 // spends another's read budget, and the heavy reads are cut finer still: a
 // `commits` row carries its files' patches (tens of KB each on a busy repo),
@@ -65,7 +65,7 @@ export const RETIRE_SESSIONS_MAX = 12;
 export const RETIRE_JUDGMENTS_MAX = 40;
 /** A target with no deploy open and none in a week is dormant (deployReach): it ships rarely and holds nothing up. */
 const DORMANT_MS = 7 * DAY;
-/** A CLI release live this long with no rollback may become the floor (sd-4745). */
+/** A live CLI release the floor has not reached after this long is listed to be forced by hand. */
 export const SOAK_MS = 8 * 3600_000;
 
 // What the sweep answers is an agent's input (`--new` puts it in the message that wakes @release), so it carries only
@@ -339,8 +339,8 @@ export const laggardsOf = internalQuery({
   handler: async (ctx, { workspace, viewer, now, from_session }): Promise<Laggard[]> => await laggards(ctx, workspace, viewer, now, from_session),
 });
 
-/** The live release of codecast's own CLI, at most one, once it has soaked and the workspace's floor is still below
- *  it: the Release Captain raises the floor to it with `cast force-update` (releaseFinish.ts). */
+/** The live release of codecast's own CLI, at most one, once it has been live SOAK_MS and the workspace's floor is
+ *  still below it: someone who holds the floor raises it with `cast force-update` (releaseFinish.ts). */
 export const soakedOf = internalQuery({
   args: { workspace: v.string(), now: v.number() },
   handler: async (ctx, { workspace, now }): Promise<Soaked[]> => {
