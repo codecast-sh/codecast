@@ -18,6 +18,14 @@ const watchQuery = spyOn(client, "watchQuery").mockImplementation((() => ({
 })) as never);
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/inbox" });
+const resizeObservers = new Set<FrameResizeObserver>();
+class FrameResizeObserver {
+  targets = new Set<Element>();
+  constructor(readonly callback: ResizeObserverCallback) { resizeObservers.add(this); }
+  observe(target: Element) { this.targets.add(target); }
+  unobserve(target: Element) { this.targets.delete(target); }
+  disconnect() { this.targets.clear(); }
+}
 // jsdom has no Element.moveBefore; a move that keeps the node is all the pool needs from it.
 (dom.window.Element.prototype as any).moveBefore = function (this: Element, node: Node, child: Node | null) {
   this.insertBefore(node, child);
@@ -28,6 +36,7 @@ const restoreGlobals = replaceGlobals({
   navigator: dom.window.navigator,
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
+  ResizeObserver: FrameResizeObserver,
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   IS_REACT_ACT_ENVIRONMENT: true,
@@ -64,6 +73,24 @@ async function mount(slug: string) {
 }
 
 describe("a page embed's frame outlives the embed", () => {
+  test("parking uses the last observed frame size without forcing layout during a switch", async () => {
+    seed({ Size12345678: { _id: "Size12345678", slug: "Size12345678", gated: false, title: "A page", version: 1 } });
+    const embed = await mount("Size12345678");
+    const frame = embed.frame()!;
+    for (const observer of resizeObservers) {
+      if (observer.targets.has(frame)) observer.callback([
+        { target: frame, borderBoxSize: [{ inlineSize: 720, blockSize: 480 }] } as unknown as ResizeObserverEntry,
+      ], observer as unknown as ResizeObserver);
+    }
+    const bounds = spyOn(frame, "getBoundingClientRect");
+    try {
+      await embed.unmount();
+      expect(bounds).not.toHaveBeenCalled();
+      expect(frame.style.width).toBe("720px");
+      expect(frame.style.height).toBe("480px");
+    } finally { bounds.mockRestore(); }
+  });
+
   test("mounting the same page again moves the same frame back", async () => {
     seed({ Same12345678: { _id: "Same12345678", slug: "Same12345678", gated: false, title: "A page", version: 2 } });
     const first = await mount("Same12345678");

@@ -8,6 +8,7 @@ import { isConvexId } from "../lib/entityLinks";
 import { useInboxStore } from "../store/inboxStore";
 import type { Comment } from "../lib/commentThread";
 import { commentsFromReviewOn } from "../lib/commentSource";
+import { conversationCommentRows } from "../lib/commentRows";
 
 // The comment feeder and the raw reader, in a leaf (no sonner, no DOM) so the
 // phone's session screen mounts the same feed and reads the same rows as the
@@ -40,7 +41,7 @@ export function useConversationCommentsSync(conversationId: string | undefined):
 export function useConversationCommentRows(conversationId: string | undefined): Comment[] {
   return useInboxStore(
     useShallow((s) =>
-      (Object.values(s.comments) as Comment[]).filter((c) => c.conversation_id === conversationId),
+      conversationCommentRows(s.comments as Record<string, Comment>, conversationId),
     ),
   );
 }

@@ -253,6 +253,23 @@ export function latestLoadedTriggerMessage(
 // just those (agentTasks.webListForConversations).
 const ARMED_TRIGGER_KINDS = new Set(["standing", "once"]);
 
+// The rail and each newly opened conversation read the same immutable
+// snapshot. Share the session scan, keeping each reader's own roster separate.
+const armedHomes = new WeakMap<Record<string, InboxSession>, string[]>();
+function armedHomeIds(sessions: Record<string, InboxSession>): string[] {
+  const cached = armedHomes.get(sessions);
+  if (cached) return cached;
+  const ids: string[] = [];
+  for (const id in sessions) {
+    const row = sessions[id];
+    if (row && ARMED_TRIGGER_KINDS.has(row.armed_trigger_kind ?? "none")) ids.push(row._id);
+  }
+  // The subscription key must stay stable across changes in store push order.
+  ids.sort();
+  armedHomes.set(sessions, ids);
+  return ids;
+}
+
 export function foreignTriggerConvIds(
   sessions: Record<string, InboxSession>,
   ownTasks: TaskRow[] | undefined,
@@ -264,16 +281,7 @@ export function foreignTriggerConvIds(
       explained.add(t.originating_conversation_id);
     }
   }
-  const ids: string[] = [];
-  for (const id in sessions) {
-    const s = sessions[id];
-    if (!s || !ARMED_TRIGGER_KINDS.has(s.armed_trigger_kind ?? "none")) continue;
-    if (explained.has(s._id)) continue;
-    ids.push(s._id);
-  }
-  // Sorted before the cap: this array IS the subscription key, so an order
-  // that follows store push order would resubscribe on every heartbeat.
-  ids.sort();
+  const ids = armedHomeIds(sessions).filter(id => !explained.has(id));
   return ids.length > limit ? ids.slice(0, limit) : ids;
 }
 
@@ -378,6 +386,22 @@ export function compareTriggerRoster(a: TaskRow, b: TaskRow): number {
   return b.created_at - a.created_at;
 }
 
+// Focus, read watermarks and visible runs change the rows on every switch,
+// but the order of real schedules depends only on the immutable task roster.
+// Cache indices so the caller still gets fresh rows and the kill list keeps
+// its original input order. Session loops are inserted after this pass.
+const rosterOrder = new WeakMap<TaskRow[], number[]>();
+
+function orderedScheduleRows(tasks: TaskRow[] | undefined, rows: TriggerRow[]): TriggerRow[] {
+  if (!tasks || rows.length < 2) return rows;
+  let order = rosterOrder.get(tasks);
+  if (!order) {
+    order = rows.map((_, i) => i).sort((a, b) => compareTriggerRoster(rows[a].task, rows[b].task));
+    rosterOrder.set(tasks, order);
+  }
+  return order.map(i => rows[i]);
+}
+
 export function partitionTriggerInbox(
   tasks: TaskRow[] | undefined,
   sessions: Record<string, InboxSession>,
@@ -419,7 +443,7 @@ export function partitionTriggerInbox(
     runs.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
   }
 
-  const rows: TriggerRow[] = [];
+  const schedules: TriggerRow[] = [];
   const absorbedIds = new Set<string>();
   const armedInjectByConv = new Map<string, TaskRow[]>();
 
@@ -464,7 +488,7 @@ export function partitionTriggerInbox(
           absorbedIds.add(convId);
         }
       }
-      rows.push({ task, openId: convId, unread });
+      schedules.push({ task, openId: convId, unread });
       continue;
     }
 
@@ -486,13 +510,15 @@ export function partitionTriggerInbox(
     }
     // A spawn trigger that has never run opens the session that created it —
     // the only conversation that can explain the trigger before a run exists.
-    rows.push({
+    schedules.push({
       task,
       openId: newestAbsorbed?._id ?? task.last_run_conversation_id ?? task.created_by_conversation_id,
       unread,
     });
   }
 
+  const rows = orderedScheduleRows(tasks, schedules);
+  const scheduleCount = rows.length;
   // -- Pseudo rows: loops from the session cache --
   for (const sess of sessList) {
     const loop = sess.loop_state;
@@ -522,7 +548,7 @@ export function partitionTriggerInbox(
       absorbedIds.add(sess._id);
     }
   }
-  rows.sort((a, b) => compareTriggerRoster(a.task, b.task));
+  if (rows.length > scheduleCount) rows.sort((a, b) => compareTriggerRoster(a.task, b.task));
 
   return { rows, absorbedIds, armedInjectByConv };
 }

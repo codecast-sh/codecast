@@ -1,6 +1,25 @@
 import { isTaggedDecisionAnswer } from "@codecast/shared/contracts";
 import type { Message } from "./useConversationMessages";
 
+// Confirmed transcript arrays are immutable. Queued sends can change many
+// times before that transcript does, so their identity checks share its index.
+const confirmedIds = new WeakMap<Message[], { ids: Set<string>; clientIds: Set<string> }>();
+function identitiesOf(messages: Message[]) {
+  let known = confirmedIds.get(messages);
+  if (!known) {
+    const ids = new Set<string>();
+    const clientIds = new Set<string>();
+    for (const message of messages) {
+      ids.add(message._id);
+      const clientId = message.client_id;
+      if (clientId) clientIds.add(clientId);
+    }
+    known = { ids, clientIds };
+    confirmedIds.set(messages, known);
+  }
+  return known;
+}
+
 /**
  * The rendered list: every row the session has taken, in transcript order,
  * then every row it has not taken yet, in send order. A pending row NEVER
@@ -19,10 +38,9 @@ import type { Message } from "./useConversationMessages";
  * placed there, so two answers given together keep their order.
  */
 export function mergeUnconfirmedMessages(storeMessages: Message[], storePending: Message[], hosted = false): Message[] {
-  if (storePending.length === 0) return storeMessages;
+  if (storePending.length === 0 || storePending.every((m) => m._isLocalQueue)) return storeMessages;
   // Dedup by both _id (optimistic messages now live in messages[]) and client_id (server-confirmed)
-  const storeIds = new Set(storeMessages.map((m) => m._id));
-  const serverClientIds = new Set(storeMessages.filter((m) => m.client_id).map((m) => m.client_id));
+  const { ids: storeIds, clientIds: serverClientIds } = identitiesOf(storeMessages);
   const unconfirmed = storePending.filter((m) =>
     !m._isLocalQueue && !storeIds.has(m._id) && (!m._clientId || !serverClientIds.has(m._clientId))
   ).sort((a, b) => a.timestamp - b.timestamp);
