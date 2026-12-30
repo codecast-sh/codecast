@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { spawnSync } from "../proc.js";
 import { T, setup } from "./mergeStation.testkit";
 import { defaultExec, type Exec } from "../lineMerge";
-import { withRunTrailer } from "./landBatch";
+import { BATCH_MAX, withRunTrailer } from "./landBatch";
 import { MATE_HOLDER, RUN, fast, holderClone, line, mate, mateLands, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 
 // The waiting half of Land as a merge queue (landBatch.ts): a `cast ship land` that waits in line leaves its head on
@@ -457,16 +457,17 @@ describe("cast ship land holding the lease: a batch", () => {
     } finally { s.done(); }
   }, T);
 
-  test("a batch takes at most 7 mates, and an invalid note stops it there", async () => {
+  test("a batch takes at most 23 mates, and an invalid note stops it there", async () => {
     const s = setup();
     try {
       const head = s.branch("feature.txt", "new\n");
-      const m = [2, 3, 4, 5, 6, 7, 8, 9].map((i) => `run_${i}`).map((run) => mate(s, run, [[`${run}.txt`, `${run}\n`]]));
+      const behind = Array.from({ length: BATCH_MAX }, (_, i) => i + 2);
+      const m = behind.map((i) => `run_${i}`).map((run) => mate(s, run, [[`${run}.txt`, `${run}\n`]]));
       line(s, m.map((x) => x.place));
       const r = await s.land(head, fast);
       expect(r.code).toBe(0);
-      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual([2, 3, 4, 5, 6, 7, 8].map((i) => `run_${i}: run_${i}.txt`));
-      expect(onOrigin(s, `refs/heads/land/run_9`)).toBe(m[7].sha);
+      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual(behind.slice(0, -1).map((i) => `run_${i}: run_${i}.txt`));
+      expect(onOrigin(s, `refs/heads/land/run_${behind.at(-1)}`)).toBe(m.at(-1)!.sha);
     } finally { s.done(); }
 
     const t = setup();
@@ -536,6 +537,33 @@ describe("cast ship land holding the lease: a batch", () => {
       expect(s.logged.some((l) => l.startsWith("run run_2 stopped waiting after it was stacked"))).toBe(true);
     } finally { s.done(); }
   }, T);
+
+  for (const same of [true, false]) {
+    test(`a stacked mate whose run waits on another commit by then ${same ? "lands when it is the same change rebased, with no second CI run" : "goes out of the batch when it dropped part of the change"}`, async () => {
+      const s = setup();
+      try {
+        s.advanceMain("two.txt", "a\nb\nc\nd\ne\nf\ng\nh\n");
+        const old = s.originMain();
+        const head = s.branch("feature.txt", "new\n");
+        const two = mate(s, "run_2", [["two.txt", "A\nb\nc\nd\ne\nf\ng\nH\n"]]);
+        const waiting = [two.place];
+        s.advanceMain("other.txt", "main moved\n");
+        const p = line(s, waiting, "success", (n) => {
+          if (n > 1) return;
+          const dir = holderClone(s);
+          if (!same) s.git(dir, "checkout", "-q", "--detach", old);
+          s.write(dir, "two.txt", same ? "A\nb\nc\nd\ne\nf\ng\nH\n" : "A\nb\nc\nd\ne\nf\ng\nh\n");
+          s.git(dir, "commit", "-qam", "run_2: two.txt");
+          s.git(dir, "push", "-q", "--force", "origin", "HEAD:refs/heads/land/run_2");
+          if (!same) waiting.length = 0;
+        });
+        const r = await s.land(head, fast);
+        expect(r.code).toBe(0);
+        expect(subjects(s, `${old}..${s.originMain()}`).includes("run_2: two.txt")).toBe(same);
+        expect(p.asks.length).toBe(same ? 1 : 2);
+      } finally { s.done(); }
+    }, T);
+  }
 
   test("a batch with no deploy step still writes one ship pass naming every landing it carried", async () => {
     const s = setup();

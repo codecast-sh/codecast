@@ -100,21 +100,26 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
-  test("one that came to conflict while it waited gives its turn back without making a tree", async () => {
+  test("one that came to conflict while it waited keeps its place for the rebased change, without making a tree", async () => {
     const s = setup();
     try {
       const head = s.branch("a.txt", "mine\n");
-      const ops: string[] = [];
+      const ops: string[] = [], tokens: string[] = [];
       s.answers["/cli/repo-lease"] = (body) => {
         ops.push(String(body.op));
+        tokens.push(String(body.token));
         if (body.op === "release") return { released: true };
+        if (body.op === "park") return { parked: true, until: Date.now() + 600_000 };
         if (ops.length === 1) s.advanceMain("a.txt", "theirs\n", "main rewrites a");
         return { held: true, expires_at: Date.now() + 600_000 };
       };
       const r = await s.land(head, { scratch: noTree });
       expect(r.code).toBe(1);
       expect(r.line).toStartWith("change conflicts with main in a.txt;");
-      expect(ops.at(-1)).toBe("release");
+      expect(ops.at(-1)).toBe("park");
+      // The next visit asks as the same waiter.
+      await s.land(head, { scratch: noTree });
+      expect(new Set(tokens).size).toBe(1);
     } finally { s.done(); }
   }, T);
 

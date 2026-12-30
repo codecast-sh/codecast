@@ -61,6 +61,7 @@ import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../lan
 import type { ShipDeployStep } from "../workspace/types.js";
 import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
+import { uncommittedContents } from "./uncommittedContents.js";
 import { LEASE_LINE_MS, LeaseLineWait, LeftLine, holdRepoLease, keepPlaceIn, leaseAccessRefused, leaseHolder, leaseRouteMissing, takeKeptPlace, type RepoLease } from "../land/repoLease.js";
 import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, treeWithRetries, type ScratchTree, watchStationSteps, type StepTiming } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
@@ -262,7 +263,13 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       const late = line?.waited() ? line.check(true) : null;
       if (late) { await lease.release(); return await settle(late); }
       const now = conflict();
-      if (now) { await lease.release(); offSignals(); return { code: 1, line: now }; }
+      if (now) {
+        // The session rebases it and the run comes back to Land: in the place it had, not behind everyone who came since.
+        const place = await lease.park();
+        if (place) keepPlaceIn(tokenFile, place);
+        offSignals();
+        return { code: 1, line: now };
+      }
     }
   }
   const needsLease = (steps: ShipDeployStep[]) => `${steps.map((s) => s.name).join(", ")} must go out before the merge, and only under the lease on ${args.repository ?? "the repository"}'s deploys, which could not be taken: ${unleased}`;
@@ -382,14 +389,14 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         await work.setup();
         setUpFrom ||= rebased.sha;
         // What setup itself left uncommitted (an install rewriting a lockfile, say) is not the generators' doing.
-        const before = uncommitted(exec, at);
+        const before = uncommittedContents(exec, at);
         for (const g of gens) {
           const r = await runStep(g.run, at, log, {}, trackStep);
           if (r.code !== 0) return await fail(1, `${branch} conflicts with ${into} in ${rebased.taken.join(", ")}, and their generator failed on the rebased tree (${g.run}, exit ${r.code}): ${tail(r.output) || "no output"}`);
         }
         const moved = git(at, "rev-parse", "HEAD").stdout.trim();
         if (moved !== rebased.sha) return await fail(2, `regenerating ${rebased.taken.join(", ")} moved the tree off the rebased ${short(rebased.sha)} to ${short(moved)}: a generator must only write files`);
-        const after = uncommitted(exec, at);
+        const after = uncommittedContents(exec, at);
         const written = [...new Set([...before.keys(), ...after.keys()])].filter((f) => before.get(f) !== after.get(f));
         const stray = written.filter((f) => !writtenBy(gens, f));
         if (stray.length) return await fail(2, `regenerating ${rebased.taken.join(", ")} changed files ${GENERATED_FILE} does not list for its generators: ${stray.slice(0, 5).join(", ")}`);
@@ -670,13 +677,13 @@ async function proveRegenerated(args: MergeStationArgs, exec: Exec, r: Regenerat
   try {
     log(`checking that ${r.files.join(", ")} at ${short(r.link.to)} are what ${r.generators.map((g) => g.run).join(", ")} write`);
     await tree.setup();
-    const before = uncommitted(exec, tree.path);
+    const before = uncommittedContents(exec, tree.path);
     for (const g of r.generators) {
       const run = await (args.runStep ?? runShell)(g.run, tree.path, log, {}, trackStep);
       if (run.code !== 0) return `${g.run} failed there (exit ${run.code}): ${tail(run.output) || "no output"}`;
     }
     if (git(tree.path, "rev-parse", "HEAD").stdout.trim() !== r.link.to) return "a generator moved the tree off it";
-    const after = uncommitted(exec, tree.path);
+    const after = uncommittedContents(exec, tree.path);
     const written = [...new Set([...before.keys(), ...after.keys()])].filter((f) => before.get(f) !== after.get(f));
     return written.length ? `their generators write ${written.slice(0, 5).join(", ")} differently` : null;
   } catch (err) {
@@ -684,21 +691,6 @@ async function proveRegenerated(args: MergeStationArgs, exec: Exec, r: Regenerat
   } finally {
     await tree.release();
   }
-}
-
-/** Every uncommitted path in the tree, staged, unstaged or untracked, with a hash of what it holds now (empty when
- *  it is gone): two readings differ exactly where something wrote between them. */
-function uncommitted(exec: Exec, at: string): Map<string, string> {
-  const entries = exec("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all"], at).stdout.split("\0");
-  const out = new Map<string, string>();
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    if (!entry) continue;
-    out.set(entry.slice(3), "");
-    if (entry[0] === "R" || entry[0] === "C") out.set(entries[++i], "");
-  }
-  for (const f of out.keys()) out.set(f, exec("git", ["hash-object", "--", f], at).stdout.trim());
-  return out;
 }
 
 /** merge.json, written the moment the merge lands, before anything else can stop the station. */
