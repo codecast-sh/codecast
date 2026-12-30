@@ -9,7 +9,7 @@
 // fields, the PR and the review verdict.
 import { v } from "convex/values";
 import { query } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { linkedSessionsFor } from "./tasks";
@@ -92,6 +92,13 @@ export async function resolveEvidenceBinding(
     }
   }
   return { binding, error: null };
+}
+
+/** Whether this binding would move someone else's page off the work it is on. The binding decides the page's workspace, so
+ *  moving a page that has one is its owner's to do. */
+export function movesOthersPage(page: Pick<Doc<"artifacts">, "user_id" | "task_id" | "plan_id">, userId: Id<"users">, binding: EvidenceBinding): boolean {
+  if (page.user_id === userId) return false;
+  return page.task_id ? page.task_id !== binding.task_id : !!page.plan_id && page.plan_id !== binding.plan_id;
 }
 
 /** The stored fields of a binding, for a patch or an insert. */

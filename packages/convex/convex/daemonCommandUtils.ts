@@ -1,6 +1,7 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, WORK_STARTING_DAEMON_COMMANDS, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
-import { enqueuePendingMessage, personSendContent, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
+import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
+import { personSendContent } from "./teamSuggestions";
 import { parkOnCloudHost } from "./cloudPlacement";
 import { startQueuedForResume } from "./lib/startQueue";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
