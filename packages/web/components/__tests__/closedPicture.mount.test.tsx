@@ -231,6 +231,7 @@ test("while a sign-in that ran out is renewed nobody is told the picture is not 
 
 test("a canvas with a script never gets a closed picture, whoever reads it", async () => {
   const { HtmlSnippet } = await import("../HtmlSnippet");
+  await import("../LiveCanvas"); // Loaded lazily: on a busy machine its first load outlasts the wait below.
   const { ThemeContext } = await import("../ThemeProvider");
   const { MemoryRouter } = await import("react-router");
   const restore = replaceGlobals({ getComputedStyle: dom.window.getComputedStyle.bind(dom.window), DOMParser: dom.window.DOMParser, ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: dom.window.MutationObserver, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} });
