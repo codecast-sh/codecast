@@ -14,6 +14,7 @@ import { askAnywhere, checkFlowStart } from "./flowStartChecks";
 import { parseWorkflowSource } from "./workflow/parser";
 import { lineRunsRoot } from "./workflow/runDirs";
 import { claimCheckoutRun } from "./workflow/checkoutRunHold";
+import { headRef, readHead } from "./snapshotRefs.js";
 
 setDefaultTimeout(60_000);
 
@@ -118,10 +119,18 @@ async function run(w: World, ...args: string[]): Promise<Ran> {
 const indexes = (root: string) => git(root, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9)).filter((t) => fs.existsSync(t))
   .map((t) => createHash("sha256").update(fs.readFileSync(git(t, "rev-parse", "--path-format=absolute", "--git-path", "index"))).digest("hex"));
 
+/** The ref on this checkout's snapshot chain, when it stands where the chain's own file says; any other ref counts as a change. */
+const chainRef = (root: string) => {
+  const ref = headRef(path.join(root, ".git"));
+  const head = readHead(path.join(root, ".git", "codecast"));
+  return head && git(root, "for-each-ref", "--format=%(objectname)", ref) === head.sha ? ref : "";
+};
+
 /** Everything a dry run must leave alone: refs, worktrees with their branches, and the files under .git/codecast, but for
- *  the scratch index a read of the uncommitted files keeps there (wipSnapshot.ts). */
+ *  what a read of the uncommitted files keeps: its snapshot chain's files there (treeSnapshot.ts) and the one ref on
+ *  that chain's head, which keeps git from clearing it away (snapshotRefs.ts). */
 const state = (root: string, origin: string) => JSON.stringify([
-  git(root, "for-each-ref"), indexes(root), git(root, "worktree", "list", "--porcelain"), git(origin, "for-each-ref"),
+  git(root, "for-each-ref").split("\n").filter((l) => !l.endsWith(`\t${chainRef(root)}`)).join("\n"), indexes(root), git(root, "worktree", "list", "--porcelain"), git(origin, "for-each-ref"),
   fs.existsSync(path.join(root, ".git", "codecast")) ? fs.readdirSync(path.join(root, ".git", "codecast"), { recursive: true }).map(String).filter((f) => !f.startsWith("wip.")).sort() : [],
   fs.existsSync(path.join(root, ".git", "worktrees")) ? fs.readdirSync(path.join(root, ".git", "worktrees")).sort() : [],
 ]);
