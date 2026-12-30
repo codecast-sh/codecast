@@ -360,6 +360,29 @@ describe("foldExternalEventRuns", () => {
     expect(runs.get("a")!.phrases.map((p) => p.text)).toEqual(["1 check failed", "reviewed", "opened", "merged", "1 commit"]);
   });
 
+  it("never reads a check that did not pass as passed", () => {
+    const line = (meta: Record<string, string>) => {
+      const { runs } = foldExternalEventRuns([git("p", "push", 1), git("k", "pr_check", 2, { meta })]);
+      const { text, accent } = runs.get("p")!.phrases.find((p) => p.kind.startsWith("pr_check"))!;
+      return [text, accent];
+    };
+    for (const conclusion of ["failure", "timed_out", "cancelled", "action_required", "stale", "startup_failure"]) {
+      expect([conclusion, ...line({ status: "completed", conclusion })]).toEqual([conclusion, "1 check failed", "red"]);
+    }
+    expect(line({ status: "completed", conclusion: "success" })).toEqual(["checks passed", "green"]);
+    expect(line({ status: "in_progress" })).toEqual(["1 check", undefined]);
+    expect(line({})).toEqual(["1 check", undefined]);
+  });
+
+  it("says when a review asked for changes", () => {
+    const { runs } = foldExternalEventRuns([
+      git("p", "push", 1), git("r1", "pr_review", 2, { meta: { review_state: "changes_requested" } }), git("r2", "pr_review", 3, { meta: { review_state: "approved" } }),
+    ]);
+    const phrases = runs.get("p")!.phrases;
+    expect(phrases.map((p) => p.text)).toEqual(["changes requested", "reviewed", "pushed"]);
+    expect(phrases[0].accent).toBe("red");
+  });
+
   it("leaves a lone event and an issue's news on rows of their own", () => {
     const { runs, folded } = foldExternalEventRuns([git("a", "commit", 1), git("i", "issue_opened", 2), git("b", "push", 3)]);
     expect(runs.size + folded.size).toBe(0);
