@@ -118,6 +118,7 @@ import { OverviewAheadFeeder } from "../hooks/useOverviewAhead";
 import { useSyncLineDecisionsEverywhere } from "../hooks/useSyncSessionDecisions";
 import { useSyncOpenDecisionDetails } from "../hooks/useSyncDecisionDetail";
 import { DecisionPagesFeeder, DecisionPagesPreload } from "./decisions/DecisionPagePrefetch";
+import { SessionPagesFeeder } from "../hooks/SessionPagesFeeder";
 import { useSyncCallsAhead } from "../hooks/useSyncCalls";
 import { useSyncPlanDetailsAhead } from "../hooks/useSyncPlans";
 import { useSyncDocs } from "../hooks/useSyncDocs";
@@ -503,7 +504,7 @@ function HostFeeders() {
   // Machine resource reports (one feeder per device): the pressure notice and /resources read them.
   // Installed apps: each one's page facts (version, relation, policy) handed to the desktop's main process, which has no sign-in.
   // The work queue's places: every inbox card's "Waiting to start · Nth" reads them.
-  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /><InstalledAppsFacts /><DecisionPagesFeeder /><CallsAheadFeeder /><PlanDetailsAheadFeeder /><WorkQueuePlacesFeeder /></>;
+  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /><InstalledAppsFacts /><DecisionPagesFeeder /><SessionPagesFeeder /><CallsAheadFeeder /><PlanDetailsAheadFeeder /><WorkQueuePlacesFeeder /></>;
 }
 
 // A leaf, so each change of place re-renders nothing else.

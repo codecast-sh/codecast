@@ -66,3 +66,12 @@ export function pagePreviewUrl(slug: string, version: number, keys = ""): string
 export function pagePreviewSrc(slug: string, version: number): string {
   return `${pageFrameSrc(slug)}?preview=1&r=v${version}`;
 }
+
+/** The address the pane frames: the serving page with its own bar, so comments
+ *  go where they go on the page itself. `r` changes with the version, which
+ *  remounts the frame on a republish. It carries no token of any kind (gate
+ *  keys, identity): the pane shows, copies and opens this address, so a gated
+ *  page asks for its gate in the pane as it does anywhere else. */
+export function canvasPageUrl(slug: string, version: number | undefined): string {
+  return `${pageFrameSrc(slug)}${version != null ? `?r=v${version}` : ""}`;
+}

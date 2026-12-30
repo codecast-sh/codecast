@@ -24,7 +24,7 @@ import { copyToClipboard } from "../lib/utils";
 import { CopyLinkButton } from "./CopyLinkButton";
 import { isDesktop } from "../lib/desktop";
 import { openBrowserPane } from "../lib/stage";
-import { pageEmbedSrc, pageFrameSrc, pageOpenUrl, pageShareUrl } from "../lib/publishedPageUrls";
+import { pageEmbedSrc, canvasPageUrl, pageOpenUrl, pageShareUrl } from "../lib/publishedPageUrls";
 import { claudeArtifactUrl, entityRoute } from "../lib/entityLinks";
 import { FeatureUpsell } from "./agentFeatures/FeatureUpsell";
 import { ClaudeIcon } from "./BrandIcons";
@@ -253,7 +253,8 @@ function Tool({ label, onClick, pressed, className = "", children }: {
 /** A page's verbs: comment on it (where the viewer can reply in this thread),
  *  copy its share link, open it beside your work, open it in a tab, install
  *  it as a desktop app. */
-export function PublishedPageActions({ slug, title, notes }: {
+export function PublishedPageActions({ slug, title, notes, version }: {
+  version?: number;
   slug: string;
   /** The page's title, for the install fallback when the app info has not come. */
   title?: string;
@@ -288,7 +289,7 @@ export function PublishedPageActions({ slug, title, notes }: {
       </Tool>
       {/* The pane frames the SERVING origin, so the page arrives under its own
           sandbox CSP and the share page's chrome does not wrap it twice. */}
-      <Tool label="Open beside your work" onClick={() => openBrowserPane({ kind: "url", url: pageFrameSrc(slug) })}>
+      <Tool label="Open beside your work" onClick={() => openBrowserPane({ kind: "url", url: canvasPageUrl(slug, version) })}>
         <Columns2 className="h-3.5 w-3.5" />
       </Tool>
       <Tool label="Open in a new tab" onClick={() => window.open(pageOpenUrl(slug), "_blank", "noopener,noreferrer")}>
@@ -582,7 +583,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
         setLoadedSrc(null);
         setCollapsed((v) => !v);
       }}
-      actions={<PublishedPageActions slug={slug} title={meta?.title} notes={notes} />}
+      actions={<PublishedPageActions slug={slug} version={meta?.version} title={meta?.title} notes={notes} />}
       expand={canToggle && !(whole && reported) && !fill ? { expanded: tall, onToggle: toggleExpand } : undefined}
       grip={
         <span className="page-embed__grip" onDoubleClick={() => { setDragged(null); setExpanded(false); }} title="Drag to resize, double-click to fit">
@@ -667,7 +668,7 @@ export function PublishedPagePill({ slug, href, label }: { slug: string; href: s
       title={meta?.title || href}
       href={pageOpenUrl(slug, href)}
       hoverClass="hover:border-sol-violet/50"
-      pane={{ url: pageFrameSrc(slug) }}
+      pane={{ url: canvasPageUrl(slug, meta?.version) }}
     />
   );
 }
