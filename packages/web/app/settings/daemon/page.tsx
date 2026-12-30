@@ -11,6 +11,7 @@ import { Button } from "../../../components/ui/button";
 import { SettingsCallout, SettingsRow, SettingsSection } from "../../../components/settings/ui";
 import { DeviceSettingsFrame } from "../../../components/settings/DeviceSettingsFrame";
 import { useDeviceSettingsPanel } from "../../../components/settings/useDeviceSettingsPanel";
+import { deviceUpdateHeld } from "../../../lib/deviceRow";
 import { relativeSeen, type Device } from "../../../components/DeviceBadge";
 import { useT } from "../../../hooks/useI18n";
 import { useDaemonHealth } from "../../../hooks/useDaemonHealth";
@@ -80,10 +81,6 @@ function versionLine(d: Device): string {
   if (d.update_available) return `v${d.update_available} is available.`;
   return "Up to date.";
 }
-
-// A request the daemon has not picked up in this long no longer holds the
-// button: an older daemon reports no run, and pressing again is the retry.
-const REQUEST_HOLD_MS = 10 * 60 * 1000;
 
 function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDeviceSettingsPanel> }) {
   const { pending, run, setSnippet } = panel;
@@ -163,9 +160,7 @@ function UpdatesSection({ d, panel }: { d: Device; panel: ReturnType<typeof useD
   const newest = newestRelease(latest, d.update_available);
   const behind = behindRelease(d.cli_version, newest);
   const target = newest ? `v${newest}` : "the latest release";
-  const held =
-    d.update_state === "installing" ||
-    (d.update_state === "requested" && Date.now() - (d.update_requested_at ?? 0) < REQUEST_HOLD_MS);
+  const held = deviceUpdateHeld(d, Date.now());
 
   return (
     <SettingsSection title="Updates" icon={RefreshCw}>
