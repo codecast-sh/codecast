@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { blockedLanes, type LanePoolRow } from "./blockedLanes";
-import { blockedForPerson, continuable, laneExecutor, movableWaits, RECOVERY_TIME_MS, waitsForPerson, type RecoveryAccounts } from "./needsPerson";
+import { blockedForPerson, continuable, laneExecutor, movableWaits, RECOVERY_TIME_MS, waitsForPerson, WAKE_LINE_MS, type RecoveryAccounts } from "./needsPerson";
 import type { HeldRow } from "./machineWait";
 
 const now = Date.parse("2026-12-28T05:20:00Z");
@@ -21,7 +21,7 @@ test("with recovery on, a limit park is recovery's until it has had its time", (
   expect(asked(rows, [mac])).toEqual(["late", "safety", "auth", "dropped"]);
 });
 
-test("a park still in its machine's wake line is recovery's, however long the line is, while the line moves", () => {
+test("a park still in its machine's wake line is recovery's while the line moves, for two hours at most", () => {
   const line = (next: number, since = 60) => machine("mac", { current: 100, other: 30 }, {
     ...auto, auto_switch_state: { releasing: { ids: ["waiting", "refused"], since: now - since * 60_000, next_at: now - next * 60_000 } },
   });
@@ -31,6 +31,11 @@ test("a park still in its machine's wake line is recovery's, however long the li
   // Jobs run late, so a step a few minutes overdue is still coming.
   expect(asked(rows, [line(20)])).toEqual(["refused", "outside"]);
   expect(asked(rows, [line(RECOVERY_TIME_MS / 60_000)])).toEqual(["waiting", "refused", "outside"]);
+  // A wake that got lost is not hidden for as long as a long line runs.
+  expect(asked(rows, [line(-10, WAKE_LINE_MS / 60_000)])).toEqual(["waiting", "refused", "outside"]);
+  // Recovery drops a park at eight days, so one the line may not reach in time is asked for.
+  expect(asked([parked("waiting", "limit", 191 * 60)], [line(-10)])).toEqual(["waiting"]);
+  expect(asked([parked("waiting", "limit", 189 * 60)], [line(-10)])).toEqual([]);
   // A cloud host's line counts too, and only its own sessions.
   const host = { ...line(-10), device_id: "host", is_remote: true };
   expect(asked([parked("waiting", "limit", 300, "host"), parked("here", "limit", 300)], [machine("mac", { current: 100, other: 30 }, auto), host])).toEqual(["here"]);

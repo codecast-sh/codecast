@@ -4,7 +4,7 @@
 //   - a session parked on a usage limit while recovery switches accounts by
 //     itself, until recovery has had its time and an account has room. While a
 //     machine wakes its parks a few at a time, those still in line are
-//     recovery's for as long as the line moves (inWakeLine). A signed-out machine whose own login has room waits for a sign-in, which
+//     recovery's while the line moves, for two hours at most (inWakeLine). A signed-out machine whose own login has room waits for a sign-in, which
 //     recovery cannot do, so its parks are listed at once;
 //   - a session another error stopped, while every account its machine can use
 //     is spent: a continue would only stop again, until one reopens;
@@ -20,7 +20,7 @@
 //     One it holds for a cause the person can end (heldForPerson) stays.
 import type { MachineWait, RecoveryDecision } from "@codecast/shared/contracts";
 import { isRecordsReservation, pendingProposal, recoveryModeOf, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
-import { runsOwnFleet } from "@codecast/convex/convex/ccAccountsShared";
+import { BLOCKED_WINDOW_MS, runsOwnFleet } from "@codecast/convex/convex/ccAccountsShared";
 import { blockedLanes, loginMachine, switchView, type BlockedLane, type LaneDevice, type LanePoolRow } from "./blockedLanes";
 import { codexSessionLogin, isCodexAgent } from "./limitContinue";
 import { heldForPerson, machineWaitReason, type HeldRow } from "./machineWait";
@@ -28,6 +28,10 @@ import { heldForPerson, machineWaitReason, type HeldRow } from "./machineWait";
 /** How long a limit park is recovery's to end before the banner asks for it: a
  *  switch takes up to 10 minutes to land, and its continues are paced. */
 export const RECOVERY_TIME_MS = 30 * 60 * 1000;
+
+/** The longest the banner leaves a park to its machine's wake line. A wake that
+ *  got lost is not told apart from one still to come, so the line's word ends. */
+export const WAKE_LINE_MS = 2 * 60 * 60 * 1000;
 
 /** The account rows as `accountSwitch.listAccountProfiles` reports them. */
 type AccountDevice = LaneDevice & {
@@ -101,14 +105,19 @@ export function fullContexts<S extends Parked>(full: S[], devices: readonly Lane
 }
 
 /** The parks a machine is about to wake. One refused again since the release
- *  began has left the line, and a line whose next step is overdue has stopped. */
+ *  began has left the line, and a line whose next step is overdue has stopped.
+ *  One the line may not reach before recovery gives it up for old
+ *  (BLOCKED_WINDOW_MS) is the person's while they can still continue it. */
 function inWakeLine(accounts: RecoveryAccounts, now: number): (s: Parked) => boolean {
   const since = new Map<string, number>();
   for (const { auto_switch_state: state } of accounts) {
     const line = state?.releasing;
-    if (line && now - line.next_at < RECOVERY_TIME_MS) for (const id of line.ids) since.set(id, line.since);
+    if (line && now - line.next_at < RECOVERY_TIME_MS && now - line.since < WAKE_LINE_MS) for (const id of line.ids) since.set(id, line.since);
   }
-  return (s) => (s.pending_api_error_at ?? s.updated_at ?? 0) <= (since.get(s._id) ?? -1);
+  return (s) => {
+    const at = s.pending_api_error_at ?? s.updated_at ?? 0;
+    return at <= (since.get(s._id) ?? -1) && now - at < BLOCKED_WINDOW_MS - WAKE_LINE_MS;
+  };
 }
 
 /** `rows`: the parks that are the person's now. `atReset`: some wait for an
