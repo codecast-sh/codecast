@@ -50,16 +50,26 @@ export const checkMediaGrant = internalAction({
 export const putOutMember = internalAction({
   args: { room_key: v.string(), user_id: v.id("users"), tail: v.number() },
   handler: async (ctx, args): Promise<void> => {
+    // Arm the next check before contacting LiveKit. Even a timed-out action
+    // must leave a retry behind. Once the token has expired, keep the last
+    // backoff until removal (including not_found) or readmission is confirmed.
+    const next = GUEST_ROSTER_TAIL_MS[args.tail];
+    const retry = await ctx.scheduler.runAfter(
+      next ?? GUEST_ROSTER_TAIL_MS[GUEST_ROSTER_TAIL_MS.length - 1],
+      internal.callMediaGrants.putOutMember,
+      { ...args, tail: next === undefined ? args.tail : args.tail + 1 },
+    );
     const seated: boolean = await ctx.runMutation(internal.callMediaGrants.afterSeatEnded, { room_key: args.room_key, user_id: args.user_id });
+    if (seated) return ctx.scheduler.cancel(retry);
     const cfg = livekitConfigFromEnv();
-    if (seated || !cfg) return;
+    if (!cfg) return;
     try {
       await putOutOfRoom(cfg, args.room_key, String(args.user_id));
     } catch (err) {
       console.warn(`[callMediaGrants] could not put a member out of ${args.room_key}:`, err);
+      return;
     }
-    const next = GUEST_ROSTER_TAIL_MS[args.tail];
-    if (next !== undefined) await ctx.scheduler.runAfter(next, internal.callMediaGrants.putOutMember, { ...args, tail: args.tail + 1 });
+    if (next === undefined) await ctx.scheduler.cancel(retry);
   },
 });
 
