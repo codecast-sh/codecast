@@ -6,7 +6,7 @@ import { dom, restoreGlobals } from "./fixtures/composeDom";
 import { freshDictationHarness, flush, mountComposer } from "./fixtures/dictationComposer";
 import { act } from "react";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { useInboxStore } from "../../store/inboxStore";
+import { useInboxStore, whenCacheHydrated } from "../../store/inboxStore";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 // A real session's 32 characters, a new one per test: a sent draft stays cleared for its session.
@@ -17,12 +17,9 @@ let calls: Array<[string, unknown]> = [];
 
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
-// The store's boot read ends by clearing a signed-out cache, which would empty
-// a test's own rows and user from under it.
-beforeAll(async () => {
-  for (let i = 0; i < 400 && !useInboxStore.getState().clientStateInitialized; i++) await new Promise((r) => setTimeout(r, 25));
-  expect(useInboxStore.getState().clientStateInitialized).toBe(true);
-}, 15_000);
+// The store's boot read clears a signed-out cache, and a test's own rows and user with it, so a send after it is
+// refused. The store counts as initialized before that read is over, so wait for all of it.
+beforeAll(() => whenCacheHydrated(), 15_000);
 
 beforeEach(() => {
   freshDictationHarness();
