@@ -369,7 +369,7 @@ export async function clientAnswerRefusal(
   const list = (row.kind === "multi" || row.kind === "rank") && Array.isArray(patch.answer_json) ? patch.answer_json : [];
   const indexes = new Set([patch.answer_index, ...list]);
   for (const index of indexes) {
-    if (index != null && (!Number.isInteger(index) || index < 0 || index >= row.options.length)) return "answer_index out of range";
+    if (row.kind !== "form" && index != null && (!Number.isInteger(index) || index < 0 || index >= row.options.length)) return "answer_index out of range";
   }
   for (const index of indexes) {
     const refusal = await answerRefusal(ctx, row, by, { status: patch.status, answer_index: index ?? undefined, answer_text: patch.answer_text });
