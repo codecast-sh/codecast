@@ -3,7 +3,8 @@
 import { v } from "convex/values";
 import { query } from "./functions";
 import { getAuthenticatedUserId } from "./permissions";
-import { arriveRefusal, copyRefusalBetween, holdRowOf, leaveRefusal, machineHold, moveRefusalTo, takeRefusal } from "./lib/machineChange";
+import { arriveRefusal, copyRefusalBetween, holdRowOf, leaveRefusal, machineHold, moveRefusalTo } from "./lib/machineChange";
+import { placeRefusal } from "./lib/recordsMachine";
 import { ownDevice } from "./lib/ownDevice";
 import { templateMoveRefusal } from "./lib/templateHost";
 import { checkConversationAccess } from "./privacy";
@@ -23,7 +24,7 @@ export const copyRefusal = query({
   },
 });
 
-/** Why `cast cloud start` may not place this session on one of these machines, or null: takeRefusal, which the placement
+/** Why `cast cloud start` may not place this session on one of these machines, or null: placeRefusal, which the placement
  *  asks again at its end, for the session as it is now. A host known by several ids may be any of them. `from_device_id`
  *  is the machine that runs the start and sends its checkout there. */
 export const placementRefusal = query({
@@ -36,7 +37,7 @@ export const placementRefusal = query({
     const sender = leaveRefusal(await machineHold(ctx, userId, args.from_device_id));
     if (sender) return sender;
     for (const id of new Set(args.device_ids)) {
-      const refusal = await takeRefusal(ctx, conv, id);
+      const refusal = await placeRefusal(ctx, conv, id);
       if (refusal) return refusal;
     }
     return null;

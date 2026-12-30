@@ -8,6 +8,8 @@ import { flowRepository } from "./flowRoute";
 import { graphOfVersion, versionToPin } from "./runGraph";
 import { findLinePool, flowAgents, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, readOnce, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
 import { poolGapWords } from "./poolGap";
+import { recordsHoldOn } from "./recordsMachine";
+import { checkoutDevice } from "./runMachine";
 import { seatPlace } from "./seatPlace";
 
 type Ctx = { db: any };
@@ -100,7 +102,7 @@ async function countRunnerLoad(ctx: Ctx, runner: string, roles?: any[]): Promise
  * A pool's working runs live only on its slots, which a pass shares among every pool on the same machines, so a pool
  * load keeps no count of its own (loadWorking reads it); the runner's own machine keeps its count on the load.
  */
-export type LineLoad = { runner: string; cap: number; pool: LinePool } | (RunnerLoad & { pool: null; /** Why nothing takes a run whose flow names its repository, the runner's own machine included (heldGap): it waits. */ gap?: string });
+export type LineLoad = { runner: string; cap: number; pool: LinePool } | (RunnerLoad & { pool: null; /** Why nothing takes a run whose flow names its repository, the runner's own machine included (heldGap): it waits. */ gap?: string; /** Why this role's runs may not start on the runner's own machine (ownMachineHold): they wait. */ closed?: string });
 export const loadWorking = (load: LineLoad): number => (load.pool ? poolWorking(load.pool) : load.working);
 /** Loads read once per pass and shared by every start in it, keyed by runner, folder and what the run asks. */
 export type LineLoads = Map<string, LineLoad>;
@@ -121,13 +123,33 @@ export async function ownMachineTakes(ctx: Ctx, role: any, now: number, reposito
 }
 
 /**
+ * Why a run of the role with no pool machine picked for it waits, or null: the machine it would go to (checkoutDevice,
+ * as runMachine.queueRunOnDaemon picks it) is kept for its records. Told by role, since two roles of one runner can sit
+ * on different machines.
+ */
+export async function ownMachineHold(ctx: Ctx, role: any, at?: Awaited<ReturnType<typeof seatOf>>): Promise<string | null> {
+  const { runner, project_path, standing } = at ?? await seatOf(ctx, role);
+  const user = runner as Id<"users">;
+  return project_path ? recordsHoldOn(ctx, user, await checkoutDevice(ctx, user, project_path, standing)) : null;
+}
+
+/**
  * The load a role's next run meets: its pool's slots when a machine of its runner, else of its team, offers its
  * checkout; else its runner's own machine. Every pool machine must be able to start the agents the run needs. A run
  * whose flow names its repository takes that repository's machines, or the runner's own when none is declared for it
- * and the role works in it; else it has no room anywhere (`gap`).
+ * and the role works in it; else it has no room anywhere (`gap`). Nor has a role whose runs would go to a machine of
+ * the runner's that is kept for its records (`closed`).
  */
 export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineLoads = new Map(), roles?: any[], ask: RunAsk = {}): Promise<LineLoad> {
   const seat = await seatOf(ctx, role);
+  const load = await sharedLoad(ctx, role, seat, now, loads, roles, ask);
+  if (load.pool || load.gap) return load;
+  const closed = await readOnce(ctx, `own_hold:${role._id}`, () => ownMachineHold(ctx, role, seat));
+  return closed ? { runner: seat.runner, working: 0, cap: 0, pool: null, closed } : load;
+}
+
+/** The load every role of this seat's runner, folder and ask shares in a pass. */
+async function sharedLoad(ctx: Ctx, role: any, seat: Awaited<ReturnType<typeof seatOf>>, now: number, loads: LineLoads, roles: any[] | undefined, ask: RunAsk): Promise<LineLoad> {
   const key = `${seat.runner}|${seat.project_path ?? ""}|${role.team_id ?? ""}|${ask.needs?.join(",") ?? ""}|${ask.repository ?? ""}`;
   const known = loads.get(key);
   if (known) return known;
@@ -160,9 +182,12 @@ function passSlots(loads: LineLoads): Map<string, LineSlot> {
 
 export const freeSlots = (load: LineLoad): number => (load.pool ? poolFree(load.pool) : load.cap - load.working);
 
+/** Why nothing takes a run at this load however many others end, or undefined when it only waits for room. */
+export const shutWords = (load: LineLoad): string | undefined => (load.pool ? undefined : load.gap ?? load.closed);
+
 /** Why a run waits at a load with no room. */
 export const fullWords = (load: LineLoad, role: any): string =>
-  (!load.pool && load.gap) || `${loadWorking(load)} run${loadWorking(load) === 1 ? " is" : "s are"} working on @${role.handle}'s machine${load.pool ? "s" : ""}`;
+  shutWords(load) || `${loadWorking(load)} run${loadWorking(load) === 1 ? " is" : "s are"} working on @${role.handle}'s machine${load.pool ? "s" : ""}`;
 
 /** Takes a slot for one run: the pool machine it goes to, or none (the runner's own machine). Counts the run on the load. */
 export function claimSlot(load: LineLoad): RunPlace | undefined {
@@ -183,6 +208,6 @@ export async function admitRoleRun(ctx: Ctx, role: any, now: number, loads: Line
   const gap = !load.pool && !!load.gap;
   // A run no machine can take still belongs to the pool: it waits for one, never on the machine that asked.
   const at = { runner: load.runner, pooled: !!load.pool || gap };
-  if (freeSlots(load) <= 0) return { ...at, waiting: fullWords(load, role), until: gap ? "once a machine can take it" : "when a run finishes" };
+  if (freeSlots(load) <= 0) return { ...at, waiting: fullWords(load, role), until: shutWords(load) ? "once a machine can take it" : "when a run finishes" };
   return { ...at, place: claimSlot(load) };
 }

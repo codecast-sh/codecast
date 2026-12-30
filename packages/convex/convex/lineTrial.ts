@@ -18,6 +18,7 @@
 //    Codex logins: tokens and quota, with their API list price as an
 //    equivalent only). The dispatcher's cap reads billed money; quota holds runs.
 
+import { recordsHoldOn, refuseNewWorkOn } from "./lib/recordsMachine";
 import { poolMasks } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
@@ -1652,7 +1653,9 @@ export const runsForCli = query({
  * from (cli daemonGraph.ts), so the run proves against unfixed code with the
  * stations as they are now.
  */
-async function queueTrialRun(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, like: Doc<"workflow_runs">, device: string, now: number): Promise<Id<"workflow_runs">> {
+export async function queueTrialRun(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, like: Doc<"workflow_runs">, device: string, now: number): Promise<Id<"workflow_runs">> {
+  // A new run: none on a machine reserved for its records (lib/recordsMachine).
+  await refuseNewWorkOn(ctx as any, userId, device, task.short_id);
   const { run_id } = await createRunCore(ctx as any, userId, {
     workflow_name: like.workflow_name ?? "workflow",
     ...(like.workflow_id ? { workflow_id: like.workflow_id } : {}),
@@ -1767,11 +1770,15 @@ export async function dispatchPass(ctx: Ctx, project: Doc<"projects">, now: numb
   const gathering: string[] = [];
   if (!dry) for (const w of waits.slice(0, g)) gathering.push((await answerTrialCardCore(ctx, project.line_trial!.by, w.short_id, "R", GATHER_NOTE, now, true)).short_id);
   // Each problem starts its own route's graph, copied from that route's newest run with a machine.
-  const startable = due.filter((d) => like[d.route]);
+  // A route whose machine is kept for its records waits; the other starts as usual.
+  const closed: Partial<Record<DueProblem["route"], string | null>> = {};
+  for (const route of new Set(due.map((d) => d.route))) closed[route] = await recordsHoldOn(ctx, project.line_trial!.by, like[route]?.runner_device);
+  const startable = due.filter((d) => like[d.route] && !closed[d.route]);
   const n = Math.max(0, Math.min(slots - r - g, startable.length, affordable - r - g, runsLeft));
   let held: string | undefined;
   const unstarted = [...new Set(due.filter((d) => !like[d.route]).map((d) => d.route))];
   if (unstarted.length) held = `no earlier ${unstarted.map((r) => (r === "judge" ? "judge-route" : "product")).join(" or ")} run names a machine: start one with cast flow trial run`;
+  else if (Object.values(closed).some(Boolean)) held = [...new Set(Object.values(closed).filter(Boolean))].join("; ");
   else if (waitQuota && (startable.length || lost.length || waits.length)) held = waitQuota;
   else if (startable.length > n && n === runsLeft) held = `${spend.runs} of ${dispatch.max_runs} runs used: the trial starts no more`;
   else if (startable.length > n && n < slots) held = capHold(spend.billed.usd, dispatch.cap_usd, perRun);
@@ -2103,7 +2110,7 @@ export const rebuildForCli = mutation({
     const graph = current && current.workflow_id !== run.workflow_id ? { workflow_id: current.workflow_id, workflow_name: current.workflow_name } : {};
     await restartRunFresh(ctx, run._id, graph, args.from ?? "fresh", now);
     await ctx.db.patch(row._id, { rebuild_at: now, updated_at: now });
-    await queueRunOnDaemon(ctx as any, userId, run._id, { device: run.runner_device, now });
+    await queueRunOnDaemon(ctx as any, userId, run._id, { device: run.runner_device, now, existingRun: true });
     return { short_id: row.short_id, run_id: run._id, stale: stale.detail };
   },
 });

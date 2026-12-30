@@ -1,11 +1,12 @@
 import { namerFor } from "./lib/personNaming";
+import { triggerRefusalOnRecords, withRefusal, withoutRefusal } from "./lib/recordsMachine";
 import { closeReturnsOnDone, FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { normalizeRepository } from "./lib/gitRefs";
 import { mutation, query, internalMutation, internalAction, internalQuery, type MutationCtx } from "./functions";
 import { internal } from "./_generated/api";
-import { verifyApiToken } from "./apiTokens";
+import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Doc, Id } from "./_generated/dataModel";
 import { extractTitleJson } from "./lib/titleText";
@@ -934,7 +935,7 @@ export const getDueTasks = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const auth = await verifyApiToken(ctx, args.api_token, false);
+    const auth = await deviceTokenCaller(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
 
     const now = Date.now();
@@ -961,6 +962,9 @@ export const getDueTasks = query({
       if (await cloudTriggerConversation(ctx, task)) continue;
       if (await roleTriggerHeld(ctx, task)) continue;
       if (projectRunsInline(task)) continue;
+      // Handed out once per refusal, so its claim can say why (last_run_summary, which `cast trigger show` prints).
+      const records = await triggerRefusalOnRecords(ctx, task, auth.boundDeviceId);
+      if (records && (!task.created_device_id || task.last_run_summary === withRefusal(task.last_run_summary, records, task.records_refusal_line))) continue;
       window.set(device, taken + 1);
       dueTasks.push(task);
     }
@@ -976,7 +980,7 @@ export const claimTask = mutation({
     daemon_id: v.string(),
   },
   handler: async (ctx, args) => {
-    const auth = await verifyApiToken(ctx, args.api_token);
+    const auth = await deviceTokenCaller(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
 
     const task = await ctx.db.get(args.task_id);
@@ -989,6 +993,15 @@ export const claimTask = mutation({
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
     if (projectRunsInline(task)) return null;
+    // On a machine reserved for its records a trigger starts no session for one living elsewhere (lib/recordsMachine).
+    const records = await triggerRefusalOnRecords(ctx, task, auth.boundDeviceId);
+    if (records) {
+      // A refusal for one claimant must not hide an unassigned trigger from an open machine.
+      if (!task.created_device_id) return null;
+      const said = withRefusal(task.last_run_summary, records, task.records_refusal_line);
+      if (task.last_run_summary !== said || task.records_refusal_line !== records) await ctx.db.patch(task._id, { last_run_summary: said, records_refusal_line: records });
+      return null;
+    }
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).
@@ -998,6 +1011,13 @@ export const claimTask = mutation({
     }
 
     const now = Date.now();
+    // A refusal on a machine reserved for its records stood in front of the last run's summary; this run reads that summary.
+    const summary = withoutRefusal(task.last_run_summary, task.records_refusal_line);
+    if (task.records_refusal_line !== undefined) {
+      await ctx.db.patch(task._id, { last_run_summary: summary, records_refusal_line: undefined });
+      task.records_refusal_line = undefined;
+      task.last_run_summary = summary;
+    }
     const sourceFields = claimRunSourceFields(task);
     const continues = triggerFiringContinues(task);
     // Through patchTask (scheduled → running are both armed statuses, so the
