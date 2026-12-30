@@ -16470,7 +16470,7 @@ trigger
       ? `into ${String(t.originating_conversation_id).slice(0, 7)}${t.originating_conversation_title ? ` (${t.originating_conversation_title})` : ""}`
       : t.project_id && !t.project_spawn
         ? "into the project's main session"
-        : `a fresh ${await triggerRunsIn(t)} session per run${t.mode === "propose" ? ", read-only" : ""}`;
+        : `a fresh ${await triggerRunsIn(t)} session per run${t.mode !== "propose" ? "" : t.agent_type === "codex" ? ", set to read-only but not held to it: codex runs unfenced. Run it as claude to keep it read-only" : ", read-only"}`;
     console.log(`  ${fmt.muted("runs")}      ${runs}`);
     if (t.project_path) console.log(`  ${fmt.muted("project")}   ${t.project_path.replace(process.env.HOME || "~", "~")}`);
     if (t.watch) console.log(`  ${fmt.muted("watch")}     ${t.watch_alert_id ? "overdue" : "on"}`);

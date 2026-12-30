@@ -7,26 +7,41 @@ import { activeStampPath, claudeJsonPath, type launchAccountPrefix, readActiveSt
 import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStateMark } from "./ccFleetState.js";
 import { launchOnlyIf, requireSourced } from "./providerKeyLaunch.js";
 
+/** A store the shell inherited holds some other login. It goes first, so the agent reads the one the launch sources, or the
+ *  machine's own when it sources none. */
+const DROP_INHERITED_STORE = "unset CLAUDE_SECURESTORAGE_CONFIG_DIR; ";
+
 /** `launch`'s prefix in the form that starts the agent on the account `pin` names, or not at all. */
 export function fixedPinPrefix(launch: Pick<ReturnType<typeof launchAccountPrefix>, "prefix" | "account">, pin: string): string {
-  const held = requireSourced(launch.prefix);
+  const sourced = requireSourced(launch.prefix);
+  const held = `${DROP_INHERITED_STORE}${sourced}`;
   if (launch.account === FLEET_GATE_ACCOUNT) {
     const mark = fleetStateMark(pin);
     return `${held}${launchOnlyIf('grep -qF -- "$2" "$1" 2>/dev/null && ! grep -qF -- "$3" "$1"', fleetStatePath(), mark.holds, mark.moving)}`;
   }
-  if (held !== launch.prefix) return held;
+  if (sourced !== launch.prefix) return held;
   // Nothing is sourced: the run would start on the login the machine is signed in with.
-  return `${held}${loginMarks(pin).map(([file, pattern]) => launchOnlyIf('grep -qE -- "$2" "$1" 2>/dev/null', file, pattern)).join("") || launchOnlyIf("false")}`;
+  return `${held}${loginChecks(pin)}`;
 }
 
-/** The files that say now that the machine is signed in to `pin`'s account, and the text of each that says so: codecast's
- *  own record, and Claude's, which a person's own sign-in changes first. None when neither says it. */
-function loginMarks(pin: string): [file: string, pattern: string][] {
+/** The shell checks that the machine is signed in to `pin`'s account. Two files say who is signed in: codecast's own record,
+ *  and Claude's, which a person's own sign-in changes first. At least one must name the account, and neither may name
+ *  another, now or when the line runs: when they disagree, nothing here can tell which one the login follows. */
+function loginChecks(pin: string): string {
   const { uuid, email } = readProfileIndex().profiles[pin] ?? {};
-  const says = (field: string, value: string) => `"${field}": *"${value.replace(/[^\w@-]/g, "\\$&")}"`;
-  const key = readActiveStamp()?.key;
-  return [
-    ...(key && (key === uuid || key === email) ? [[activeStampPath(), says("key", key)] as [string, string]] : []),
-    ...(uuid && readOauthAccount()?.accountUuid === uuid ? [[claudeJsonPath(), says("accountUuid", uuid)] as [string, string]] : []),
-  ];
+  const claude = readOauthAccount();
+  const records = [
+    { file: activeStampPath(), field: "key", now: readActiveStamp()?.key, pinned: [uuid, email] },
+    // Claude's file has both. The id is the account; the email stands in for one that was saved without it.
+    uuid ? { file: claudeJsonPath(), field: "accountUuid", now: claude?.accountUuid, pinned: [uuid] }
+      : { file: claudeJsonPath(), field: "emailAddress", now: claude?.emailAddress, pinned: [email] },
+  ].map((r) => ({ ...r, pinned: r.pinned.filter((v): v is string => !!v) }));
+  const names = records.filter((r) => r.now);
+  if (!names.length || names.some((r) => !r.pinned.includes(r.now))) return launchOnlyIf("false");
+  return records.map(({ file, field, now, pinned }) => {
+    const named = `"${field}": *"(${pinned.map((v) => v.replace(/[^\w@-]/g, "\\$&")).join("|")})"`;
+    // A record that says nothing yet may go on saying nothing.
+    return now ? launchOnlyIf('grep -qE -- "$2" "$1" 2>/dev/null', file, named)
+      : launchOnlyIf('{ ! grep -qF -- "$3" "$1" 2>/dev/null || grep -qE -- "$2" "$1" 2>/dev/null; }', file, named, `"${field}":`);
+  }).join("");
 }
