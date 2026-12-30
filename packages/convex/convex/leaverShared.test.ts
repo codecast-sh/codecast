@@ -55,10 +55,78 @@ describe("a flow published to a team its author left", () => {
     expect(await w.as(w.ana).query(api.workflows.webGetBySlug, { slug: "ship-it" })).toMatchObject({ goal: "fourth" });
   });
 
+  test("rejoining never lets an ambiguous push or removal choose between copies", async () => {
+    const w = await world();
+    await published(w);
+    await w.leaves();
+    await push(w, "personal");
+    await w.t.run((ctx) => ctx.db.insert("team_memberships", { user_id: w.ana, team_id: w.team, role: "member", joined_at: NOW }));
+    await expect(push(w, "replacement")).rejects.toThrow("More than one flow");
+    await expect(w.as(w.ana).mutation(api.workflows.webRemove, { slug: "ship-it" })).rejects.toThrow("More than one flow");
+    const rows = await w.t.run((ctx) => ctx.db.query("workflows").collect());
+    expect(rows.map((r) => r.goal)).toEqual(["first", "personal"]);
+  });
+
+  test("history and location require membership or a readable run", async () => {
+    const w = await world();
+    const workflow_id = await published(w);
+    const origin = { device_id: "dev", root: "/repo", file: "team.cast", files: [], graph_hash: "g", nodes: [] };
+    await w.t.mutation(api.workflows.upsert, { api_token: ANA, ...flowSourceTexts("ship-it", "team"), origin });
+    const viewer = w.as(w.ana);
+    const versions = () => viewer.query(api.lineActions.versions, { workflow_id });
+    const edit = () => viewer.query(api.lineActions.editability, { workflow_id });
+    expect(await versions()).toHaveLength(1);
+    expect(await edit()).toMatchObject({ home: { file: "team.cast" } });
+    await w.leaves();
+    expect(await versions()).toEqual([]);
+    expect(await edit()).toMatchObject({ editable: false, home: null });
+    await w.t.mutation(api.workflows.upsert, { api_token: ANA, ...flowSourceTexts("ship-it", "personal"), origin: { ...origin, file: "personal.cast" } });
+    expect(JSON.stringify(await edit())).not.toContain("team.cast");
+    await w.t.run((ctx) => ctx.db.insert("workflow_runs", {
+      workflow_id, user_id: w.ana, workspace: `user:${w.ana}`, status: "completed", node_statuses: [], created_at: NOW, updated_at: NOW,
+    }));
+    expect(await versions()).toHaveLength(1);
+    expect(await edit()).toMatchObject({ editable: false, home: { file: "team.cast" } });
+  });
+
+  test("CLI routing checks the task, the live flow and the runner's fallback", async () => {
+    const w = await world();
+    const workflow_id = await published(w);
+    const route = (task: string) => w.t.query(api.workflows.lineVersionForCli, { api_token: ANA, task });
+    await w.t.run(async (ctx) => {
+      const workspace = `team:${w.team}`;
+      await ctx.db.patch(workflow_id, { serves: ["review"] });
+      await ctx.db.insert("live_flows", { workspace, team_id: w.team, workflow_id, on: true, changed_by: w.ana, changed_at: NOW, created_at: NOW });
+      const task = (short_id: string, user_id: typeof w.ana, workspace: string) => ctx.db.insert("tasks", {
+        short_id, user_id, workspace, title: "Review", source: "signal", status: "open", created_at: NOW, updated_at: NOW,
+      });
+      await task("ct-1", w.ben, workspace);
+      await task("ct-2", w.ana, workspace);
+      for (const [short_id, user_id] of [["ct-3", w.ana], ["ct-4", w.ben]] as const) {
+        const workspace = `user:${user_id}`;
+        const task_id = await task(short_id, user_id, workspace);
+        await ctx.db.insert("signals", { task_id, user_id, workspace, short_id: `sg-${short_id}`, source: "review",
+          kind: "bug", fingerprint: short_id, title: "Review", observed_at: NOW, created_at: NOW, attach: "new" });
+      }
+    });
+    expect(await route("ct-4")).toEqual({ version: null }); // Another person’s task, even with an accessible fallback.
+    for (const task of ["ct-1", "ct-2", "ct-3"]) expect(await route(task)).toMatchObject({ version: { slug: "ship-it" } });
+    await w.leaves();
+    for (const task of ["ct-1", "ct-2", "ct-3"]) expect(await route(task)).toEqual({ version: null });
+  });
+
   test("they can neither read it by slug nor delete it", async () => {
     const w = await world();
     const id = await published(w);
+    const viewer = w.as(w.ana);
+    const cli = () => w.t.mutation(api.workflows.list, { api_token: ANA });
+    expect(await viewer.query(api.workflows.webGet, { id })).toMatchObject({ goal: "first" });
+    expect(await viewer.query(api.workflows.webList, {})).toHaveLength(1);
+    expect((await cli()).workflows).toHaveLength(1);
     await w.leaves();
+    expect(await viewer.query(api.workflows.webGet, { id })).toBeNull();
+    expect(await viewer.query(api.workflows.webList, {})).toEqual([]);
+    expect(await cli()).toEqual({ workflows: [] });
     expect(await w.as(w.ana).query(api.workflows.webGetBySlug, { slug: "ship-it" })).toBeNull();
     expect(await w.as(w.ana).mutation(api.workflows.webRemove, { slug: "ship-it" })).toEqual({ removed: false });
     expect(await w.t.run((ctx) => ctx.db.get(id))).not.toBeNull();
