@@ -3,11 +3,15 @@ import { allModules } from "./testModules.testkit";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { internal } from "./_generated/api";
+import { agentSetupMarker } from "@codecast/shared/contracts";
+import { buildPassRuns } from "../../web/lib/passRuns";
+import { shownContent } from "../../web/components/conversation/classify";
+import { classifyUserRows } from "../../web/lib/userRowKinds";
 import schema from "./schema";
 import { isNavigableUserMessage } from "./userMessagesFilter";
 import { slowModel } from "./lib/modelClock.testkit";
 import { captureFetch, goldenBody, recordGolden, loadGolden, type GoldenCase } from "./__golden__/golden.testkit";
-import { placedNeedsInput, buildSettlePrompt, parseSettleReply, parseSettleVerdict, settleRequest, settleRequests, shapeFinalMessage, shapeSettleTail, unansweredAsk, SETTLE_FINAL_HEAD_CHARS, SETTLE_FINAL_TAIL_CHARS, SETTLE_CONTEXT_CHARS, SETTLE_TAIL_MESSAGES } from "./idleSummary";
+import { placedNeedsInput, buildSettlePrompt, parseSettleReply, parseSettleVerdict, settleRequest, settleRequests, shapeFinalMessage, shapeSettleTail, unansweredAsk, SETTLE_FINAL_HEAD_CHARS, SETTLE_FINAL_TAIL_CHARS, SETTLE_CONTEXT_CHARS, SETTLE_SCAN_ROWS, SETTLE_TAIL_MESSAGES } from "./idleSummary";
 
 // The settle classifier's pure half. What the model is asked, and how its
 // answer is read, must be stable: the settle eval (`./evals check settle`)
@@ -70,6 +74,85 @@ describe("shapeSettleTail", () => {
     ]);
     expect(out.map((m) => m.content)).toEqual(["shipped it"]);
   });
+});
+
+describe("a passed turn", () => {
+  const ask = { role: "assistant", content: "Which price, new customers or everyone?" };
+  const wake = { role: "user", content: '<session-message from="jx7bm3n" intent="inform">\nCI is green.\n</session-message>' };
+  const call = { role: "assistant", content: "", tool_calls: [{}] };
+  const result = { role: "user", content: "", tool_results: [{}] };
+  const pass = { role: "assistant", content: "[pass]" };
+
+  test("leaves the session where its last real message left it", () => {
+    const out = shapeSettleTail([pass, wake, pass, result, call, wake, ask, { role: "user", content: "Set the price" }]);
+    expect(out.map((m) => [m.content, m.isFinal])).toEqual([["Set the price", false], [ask.content, true]]);
+  });
+
+  test("progress words of a passed turn are never the last word", () => {
+    const say = { role: "assistant", content: "Checking." };
+    expect(shapeSettleTail([pass, say, wake, ask]).map((m) => [m.content, m.isFinal])).toEqual([[ask.content, true]]);
+    expect(shapeSettleTail([pass, say, result, call, wake, ask]).map((m) => m.content)).toEqual([ask.content]);
+    // The window starts inside the turn: it still adds nothing.
+    expect(shapeSettleTail([pass, say, result, call])).toEqual([]);
+  });
+
+  test("an answer the person was owed stays the last word", () => {
+    const out = shapeSettleTail([pass, { role: "assistant", content: "It costs $40." }, wake, { role: "user", content: "What does it cost?" }]);
+    expect(out.find((m) => m.isFinal)?.content).toBe("It costs $40.");
+  });
+
+  test("never drops a person's message, or a wake the agent answered", () => {
+    expect(shapeSettleTail([pass, { role: "user", content: "Everyone" }, ask]).map((m) => m.content)).toEqual([ask.content, "Everyone"]);
+    expect(shapeSettleTail([ask, wake])).toHaveLength(2);
+  });
+});
+
+// One transcript through both readers: what the thread folds away is what the
+// settle check skips, so neither hides a question the other still shows.
+describe("the thread and the settle check agree on a passed turn", () => {
+  const wake = { role: "user", content: '<session-message from="jx7bm3n" intent="inform">\nCI is green.\n</session-message>' };
+  const person = { role: "user", content: "Set the price" };
+  const say = (content: string) => ({ role: "assistant", content });
+  const pass = say("[pass]");
+  const ran = (command: string, output = "ok") => [
+    { role: "assistant", content: "", tool_calls: [{ id: "t1", name: "Bash", input: JSON.stringify({ command }) }] },
+    { role: "user", content: "", tool_results: [{ tool_use_id: "t1", content: output }] },
+  ];
+  const cases: Record<string, { rows: any[]; kept: string[]; tail?: string[]; final: string }> = {
+    "progress words fold": { rows: [say("Done."), wake, ...ran("gh run list"), say("Checking."), pass], kept: ["Done."], final: "Done." },
+    "a question on a card stays": { rows: [say("Done."), wake, say("Should I ship it?"), ...ran('cast decide "Ship it?" -o "Ship" -o "No"'), pass], kept: ["Done.", wake.content, "Should I ship it?"], final: "Should I ship it?" },
+    "a setup card stays": { rows: [say("Done."), wake, say("The browser is not paired."), ...ran("cast browser snapshot -i", agentSetupMarker("browser")), pass], kept: ["Done.", wake.content, "The browser is not paired."], final: "The browser is not paired." },
+    "words sent with cast say stay": { rows: [say("Done."), wake, say("Telling them."), ...ran('cast say "It is live"'), pass], kept: ["Done.", wake.content, "Telling them."], final: "Telling them." },
+    "a picture stays": { rows: [say("Done."), wake, { ...say("Here it is."), images: [{ media_type: "image/png" }] }, pass], kept: ["Done.", wake.content, "Here it is."], final: "Here it is." },
+    "an owed answer stays": { rows: [person, wake, say("It costs $40."), pass], kept: [person.content, wake.content, "It costs $40."], final: "It costs $40." },
+    "thinking alone leaves the answer owed": { rows: [person, { ...say(""), thinking: "Hm" }, wake, say("It costs $40."), pass], kept: [person.content, wake.content, "It costs $40."], final: "It costs $40." },
+  };
+  cases["a question beside the token stays"] = { rows: [say("Done."), wake, say("Two seats are left."), { ...pass, tool_calls: [{ id: "t1", name: "AskUserQuestion", input: "{}" }] }], kept: ["Done.", wake.content, "Two seats are left."], final: "Two seats are left." };
+  // No words of theirs to summarize, and still the person: what the agent says next is for them.
+  const chart = { ...person, images: [{ media_type: "image/png" }] };
+  for (const [name, theirs] of Object.entries({
+    "a picture with no words": { ...chart, content: "" },
+    "a picture sent as [image]": { ...chart, content: "[image]" },
+    "an interruption": { ...person, content: "[Request interrupted by user]" },
+  })) {
+    const asked = "The chart is missing December. Should I add it?";
+    cases[`an answer owed to ${name} stays`] = { rows: [say("All done."), theirs, wake, say(asked), pass], kept: ["All done.", ...(theirs.content ? [theirs.content] : []), wake.content, asked], tail: ["All done.", wake.content, asked], final: asked };
+  }
+  // It draws nothing in the thread, so it stands outside the run there.
+  const reminder = { ...person, content: "<system-reminder>Mind the budget.</system-reminder>" };
+  cases["a row of reminders opens no turn"] = { rows: [say("Done."), wake, reminder, say("Checking."), pass], kept: ["Done.", reminder.content], tail: ["Done."], final: "Done." };
+  for (const [name, { rows, kept, tail: read = kept, final }] of Object.entries(cases)) {
+    test(name, () => {
+      const messages = rows.map((r, i) => ({ _id: `m${i}`, timestamp: 1000 + i, ...r }));
+      const timeline = messages.map((data) => ({ type: "message" as const, data, timestamp: data.timestamp }));
+      const kinds = classifyUserRows(timeline as any, messages as any, {});
+      const { headOf } = buildPassRuns(timeline as any, (id) => kinds.get(id), messages as any);
+      expect(messages.filter((m) => shownContent(m) && !headOf.has(m._id)).map((m) => m.content)).toEqual(kept);
+      const tail = shapeSettleTail([...rows].reverse());
+      expect(tail.filter((m) => m.role !== "note").map((m) => m.content)).toEqual(read);
+      expect(tail.find((m) => m.isFinal)?.content).toBe(final);
+    });
+  }
 });
 
 describe("buildSettlePrompt / parseSettleReply", () => {
@@ -385,3 +468,112 @@ for (const status of ["waiting", "dormant"]) {
     expect((await t.run(ctx => ctx.db.get(conversation_id)))!.settle_verdict).toBe("needs_input");
   });
 }
+
+// Turns the agent passed on, over the real query and action: a settle reads past them, however many there are.
+describe("a session whose newest turns were passed on", () => {
+  const wake = '<session-message from="jx7bm3n" intent="inform">\nCI is green.\n</session-message>';
+  const row = (role: string, content: string, over = {}) => ({ role, content, ...over });
+  const passed = [row("user", wake), row("assistant", "[pass]")];
+  const passes = (n: number) => Array(n).fill(passed).flat();
+  const working = row("assistant", "", { tool_calls: [{ id: "t1", name: "Bash", input: "{}" }] });
+  const person = row("user", "Approved, go on");
+  const at = Date.now() - 3 * 3_600_000;
+
+  /** A question the pin was set on, then `rows`, one a second. */
+  async function seeded(rows: any[], over = {}) {
+    const t = convexTest(schema, allModules);
+    const conversation_id = await t.run(async (ctx) => {
+      const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+      const id = await ctx.db.insert("conversations", {
+        user_id, agent_type: "claude_code", session_id: "pin", started_at: at, updated_at: at + rows.length * 1000, message_count: rows.length + 1, is_private: true, status: "active",
+        thread_state_status: "blocked", thread_state: "Waiting for approval", thread_state_at: at, last_turn_at: at + 1000, last_turn_origin: "machine", ...over,
+      } as any);
+      await ctx.db.insert("messages", { conversation_id: id, role: "assistant", content: "Shall I ship it?", timestamp: at - 1000 } as any);
+      for (const [i, r] of rows.entries()) await ctx.db.insert("messages", { conversation_id: id, ...r, timestamp: at + (i + 1) * 1000, ...(r.role === "user" ? { nav_prompt: true } : {}) } as any);
+      return id;
+    });
+    const snapshot = async () => (await t.query(internal.idleSummary.getMessagesForSummary, { conversation_id }))!;
+    return { t, conversation_id, snapshot, conv: async () => (await t.run((ctx) => ctx.db.get(conversation_id)))! };
+  }
+
+  test("the pin and the last words both stand, on either side of the tail's edge", async () => {
+    // The first pass took a step, so the answered wake is what falls off the edge first.
+    const answered = [row("user", wake), row("assistant", "The release is live."), row("user", wake), working, row("assistant", "[pass]")];
+    for (const more of [0, 11, 12, 13, 14, 29, SETTLE_TAIL_MESSAGES * 2]) {
+      const { tail, context } = await (await seeded([...answered, ...passes(more)])).snapshot();
+      expect([more, tail.find((m) => m.isFinal)?.content, context.pin?.text]).toEqual([more, "The release is live.", "Waiting for approval"]);
+    }
+  });
+
+  test("an ask from before verdicts named their wording is read past the passes up to that verdict", async () => {
+    const asked = [row("assistant", "Which of the two dates should I book?"), ...passes(SETTLE_TAIL_MESSAGES)];
+    const later = [row("user", wake), row("assistant", "Logged the box.")];
+    const { tail, context } = await (await seeded([...asked, ...later], { settle_verdict: "needs_input", settle_verdict_at: at + asked.length * 1000, settle_ask: { need: "decision", text: "Choose a date" } })).snapshot();
+    expect(tail.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual(["Shall I ship it?", "Which of the two dates should I book?", "Logged the box."]);
+    expect(context.openAsk).toBeNull();
+  });
+
+  test("a provider's stop among the passes is not the agent's last word", async () => {
+    // One tail holds the stop and the passes after it, and not the words before.
+    const stop = [row("user", wake), row("assistant", "You've hit your weekly limit · resets Jan 6, 2027, 10am (UTC)")];
+    const { tail } = await (await seeded([row("user", wake), row("assistant", "The release is live."), ...stop, ...passes(SETTLE_TAIL_MESSAGES / 2 - 1)])).snapshot();
+    expect(tail.find((m) => m.isFinal)?.content).toBe("The release is live.");
+  });
+
+  const model = (text: string) => slowModel(() => new Response(JSON.stringify({ content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } })));
+  async function settle(rows: any[], over = {}) {
+    const s = await seeded(rows, over);
+    const asked = model("VERDICT: done\nNEED: none\nSUMMARY: Shipped the release.");
+    asked.install();
+    try { await s.t.action(internal.idleSummary.generateIdleSummary, { conversation_id: s.conversation_id, silent: true }); } finally { asked.restore(); }
+    return { calls: asked.calls.length, conv: await s.conv() };
+  }
+
+  test("a tail of nothing but passes still gets a verdict on the words before it", async () => {
+    const { calls, conv } = await settle([person, row("assistant", "The release is live."), ...passes(SETTLE_TAIL_MESSAGES)]);
+    expect([calls, conv.settle_verdict, conv.idle_summary]).toEqual([1, "done", "Shipped the release."]);
+    expect(conv.settle_verdict_at!).toBeGreaterThanOrEqual(conv.updated_at);
+  });
+
+  test("past the furthest read the verdict reached among the passes holds, and an older one does not", async () => {
+    const rows = passes(SETTLE_SCAN_ROWS / 2 + 10);
+    const ask = { need: "decision" as const, text: "Approve the release" };
+    const was = { settle_verdict: "needs_input", settle_ask: ask, idle_summary: "A headline" };
+    const held = await settle(rows, { ...was, settle_verdict_at: at + (rows.length - 1) * 1000 });
+    expect([held.calls, held.conv.settle_verdict, held.conv.settle_ask]).toEqual([0, "needs_input", ask]);
+    expect(held.conv.settle_verdict_at!).toBeGreaterThanOrEqual(held.conv.updated_at);
+    // What the agent stopped short of keeps saying so: a wake may still resume it.
+    const stalled = { stalled: true, text: "Tell it to finish the release" };
+    expect((await settle(rows, { ...was, settle_ask: stalled, settle_verdict_at: at + (rows.length - 1) * 1000 })).conv.settle_ask).toEqual(stalled);
+    // It was judged by the wording it names, or by one from before they had names, so the current one still has it to judge.
+    for (const settle_verdict_wording of [undefined, 1]) {
+      const { conv } = await settle(rows, { ...was, settle_verdict_at: at + (rows.length - 1) * 1000, settle_verdict_wording });
+      expect([conv.settle_verdict_wording, conv.settle_verdict_at! >= conv.updated_at]).toEqual([settle_verdict_wording, true]);
+    }
+    const old = await settle(rows, { ...was, settle_verdict_at: at + 1000 });
+    expect([old.calls, old.conv.settle_verdict_at]).toEqual([0, at + 1000]);
+  });
+
+  // Enough passes to fill one tail, then a turn that ended with no words to read.
+  const picture = { ...person, content: "", images: [{ media_type: "image/png", storage_id: "s1" }] };
+  for (const [name, after] of Object.entries({
+    "a picture the agent stopped working on": [picture, working],
+    "a picture nobody answered": [picture],
+    "an interruption": [{ ...person, content: "[Request interrupted by user]" }],
+    "a call that never returned": [working],
+  })) {
+    test(`a done verdict from before is not renewed over ${name}`, async () => {
+      const quiet = passes(SETTLE_TAIL_MESSAGES);
+      const settle_verdict_at = at + quiet.length * 1000;
+      const { calls, conv } = await settle([...quiet, ...after], { settle_verdict: "done", settle_verdict_at });
+      expect([calls, conv.settle_verdict_at]).toEqual([0, settle_verdict_at]);
+      expect(conv.settle_verdict_at!).toBeLessThan(conv.updated_at);
+    });
+  }
+
+  test("a wake the agent stopped working on is judged afresh", async () => {
+    const quiet = passes(SETTLE_TAIL_MESSAGES);
+    const { calls } = await settle([...quiet, row("user", wake), working], { settle_verdict: "done", settle_verdict_at: at + quiet.length * 1000 });
+    expect(calls).toBe(1);
+  });
+});

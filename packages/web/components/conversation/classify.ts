@@ -2,6 +2,7 @@ import { parseGoalMessage } from "@codecast/shared/contracts/sessionGoal";
 import { isCommandMessage, isStrippedCommand, isSkillExpansion, isBackgroundAgentStoppedNotice, backgroundAgentStoppedName, parseBashInput, parseBashOutput, commandExpansionName, isCodexTurnAbortedMessage, isInterruptNotice } from "../../lib/conversationProcessor";
 import { hasAgentSetupMarker, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
+import { isPassReply, isPassRow } from "@codecast/shared/contracts/passReply";
 import { isAskTool, isExitPlanTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
 import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitorRows";
 import { isCompactionSummaryMessage, stripPastedContent } from "@codecast/shared/contracts";
@@ -18,18 +19,28 @@ import type { Message, ParsedApiError, ParsedContextBlock, TeammateMessagePart, 
 
 export { stripSystemTags };
 
-// Assistant stub the timeline renders as nothing (see renderTimelineItem).
+// Assistant stub the timeline renders as nothing (see renderTimelineItem). A
+// pass draws as the gray line on its turn (lib/passRuns), never as its own text.
 // Fork-point selection and branch-chip anchoring must treat it as invisible:
 // a fork recorded against it would have no message to render its chips under.
-export function isHiddenStubMessage(msg: { role?: string; content?: string }): boolean {
-  return msg.role === "assistant" && isNoResponseStub(stripSystemTags(msg.content || ""));
+export function isHiddenStubMessage(msg: AgentRow): boolean {
+  if (msg.role !== "assistant") return false;
+  const text = stripSystemTags(msg.content || "");
+  return isNoResponseStub(text) || isPassRow(text, msg);
+}
+
+type AgentRow = { role?: string; content?: string; tool_calls?: readonly unknown[] | null; images?: readonly unknown[] | null };
+
+/** A row's words as both apps draw them: a pass beside a tool call or a picture is dropped, and the rest of the row stays. */
+export function shownContent(msg: AgentRow): string | undefined {
+  return msg.role === "assistant" && isPassReply(stripSystemTags(msg.content || "")) && !isHiddenStubMessage(msg) ? "" : msg.content;
 }
 
 // Can this message host branch chips? Only user/assistant blocks render a
 // BranchSelector, and hidden stubs render nothing at all. Both picking a fork
 // point and placing the chips must agree on this, or a fork lands on a message
 // with no UI to show it.
-export function canAnchorForkChips(msg: { role?: string; content?: string; message_uuid?: string }): boolean {
+export function canAnchorForkChips(msg: AgentRow & { message_uuid?: string }): boolean {
   if (!msg.message_uuid || isHiddenStubMessage(msg)) return false;
   return msg.role === "assistant" || (msg.role === "user" && !!msg.content?.trim());
 }

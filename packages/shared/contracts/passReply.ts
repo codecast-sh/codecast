@@ -1,0 +1,25 @@
+// The reply an agent gives when a machine woke it (another session's message,
+// a trigger, a worker's report) and it has nothing to tell the person. The
+// guidance teaches it (snippets.ts MESSAGING_SNIPPET); the thread folds the
+// whole turn into one gray line (web lib/passRuns), and the settle classifier
+// reads past it. Both take the turn's bounds from passTurns.ts.
+
+export const PASS_REPLY = "[pass]";
+
+// A model sometimes sets the token as code or bold, or ends it with a period.
+const PASS_REPLY_RE = /^[`*\s]*\[pass\][`*.\s]*$/i;
+
+export function isPassReply(content: string | null | undefined): boolean {
+  return !!content && content.length < 40 && PASS_REPLY_RE.test(content);
+}
+
+/** An assistant row that is a pass and nothing else. Beside a tool call or a picture the token is not the agent's last word: the row stays, without it. */
+export function isPassRow(text: string | null | undefined, row: { tool_calls?: readonly unknown[] | null; images?: readonly unknown[] | null }): boolean {
+  return isPassReply(text) && !row.tool_calls?.length && !row.images?.length;
+}
+
+/** Text still being written that can only be the start of a pass, so a live reply does not flash it. */
+export function isPassReplyStart(content: string | null | undefined): boolean {
+  const text = (content ?? "").trim().replace(/^[`*]+/, "").toLowerCase();
+  return !!text && (PASS_REPLY.startsWith(text) || isPassReply(content));
+}

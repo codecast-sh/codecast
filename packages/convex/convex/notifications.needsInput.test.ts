@@ -41,6 +41,14 @@ describe("needs-input push — settled idle", () => {
     // is scheduled from here for this conversation.
   });
 
+  test("a pass as the last reply is never the alert's words", async () => {
+    const { ctx, tables } = settledIdleWorld();
+    Object.assign(tables.messages.at(-1)!, { role: "assistant", content: "[pass]" });
+    tables.conversations[0].idle_summary = "Approve the release";
+    expect((await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" })).notified).toBe(true);
+    expect(tables.push_outbox[0].body).toContain("Approve the release");
+  });
+
   // Assignment moves the alert with the inbox row: the account that RUNS a
   // session it no longer owns is not the one being asked (sessionOwnership,
   // isAssignedAwayFromOwnerSet). Without this the row left the runner's inbox

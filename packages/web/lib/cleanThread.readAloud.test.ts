@@ -48,6 +48,8 @@ describe("the voice on a clean row", () => {
 
   test("a row that is not a clean row reads its stored content", () => {
     expect(readAloudSourceOf({ content: "Raw." }, undefined)).toBe("Raw.");
+    // A pass beside a question shows no words, so there are none to read.
+    expect(readAloudSourceOf({ role: "assistant", content: "[pass]", tool_calls: [{}] }, undefined)).toBe(false);
   });
 });
 

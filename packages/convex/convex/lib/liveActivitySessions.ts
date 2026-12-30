@@ -4,7 +4,8 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { listLiveManagedSessions } from "./liveSessions";
 import { maskedSessionError, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./poolLogins";
-import { auqQuestionPreview, notifPreview } from "../notifications";
+import { auqQuestionPreview } from "../notifications";
+import { agentWordsPreview } from "./notifPreview";
 import { deriveConversationVerdict } from "./conversationVerdict";
 import { needsInputKind, HEARTBEAT_ALIVE_MS } from "../inboxFilters";
 import { isAgentSpawnedConversation } from "../ccAccountsShared";
@@ -82,7 +83,7 @@ export function liveActivitySessionOf(
   if (status === "waiting") {
     detail =
       auqQuestionPreview(verdict.lastMsg) ??
-      (verdict.lastMsg?.role === "assistant" ? notifPreview(verdict.lastMsg.content, LIVE_ACTIVITY_DETAIL_LIMIT) : null) ??
+      agentWordsPreview(verdict.lastMsg, LIVE_ACTIVITY_DETAIL_LIMIT) ??
       conv.idle_summary ??
       "Waiting for your input";
   } else if (status === "failed") {

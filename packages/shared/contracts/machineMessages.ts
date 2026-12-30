@@ -425,7 +425,7 @@ export function isScheduledTaskMessage(rawContent: string | null | undefined): b
   return !!rawContent && /^<scheduled-task[\s>]/.test(stripInjectionNoise(rawContent));
 }
 
-export { WORKER_SETTLE_WORDS, formatScheduledTask, parseScheduledTask, type ScheduledTaskFrame, type WaitingSession } from "./roleCard";
+export { WORKER_SETTLE_WORDS, isQuietWorkerSettle, formatScheduledTask, parseScheduledTask, type ScheduledTaskFrame, type WaitingSession } from "./roleCard";
 
 // The prompt convex/chatWakePrompts.ts buildAnchorWake hands the anchor session when a
 // teammate mentions it in team chat. Plain text, no wrapper tag — the header

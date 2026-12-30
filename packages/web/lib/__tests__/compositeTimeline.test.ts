@@ -16,6 +16,26 @@ const event = (id: string, created_at: number, extra: Record<string, unknown> = 
 
 const typesOf = (items: TimelineItem[]) => items.map((i) => i.type);
 
+describe("the same words twice within a minute", () => {
+  const fyi = '<session-message from="jx7bm3n" intent="inform">\nChecks are green.\n</session-message>';
+  const user = (id: string, timestamp: number, content: string) => ({ ...msg(id, timestamp), content });
+  const agent = (id: string, timestamp: number, content: string, tool_calls?: any[]) => ({ _id: id, role: "assistant", content, timestamp, tool_calls });
+  const ids = (rows: any[]) => buildCompositeTimeline(rows, [], []).map((i) => i.data._id);
+
+  it("is one delivery while the agent has not finished a turn since", () => {
+    expect(ids([user("a", 1000, fyi), user("b", 2000, fyi)])).toEqual(["a"]);
+    expect(ids([user("a", 1000, fyi), agent("t", 1500, "", [{ id: "1", name: "Bash", input: "{}" }]), user("b", 2000, fyi)])).toEqual(["a", "t"]);
+  });
+
+  it("is two messages when a machine sent it again after the agent answered", () => {
+    expect(ids([user("a", 1000, fyi), agent("r", 1500, "Noted."), user("b", 2000, fyi)])).toEqual(["a", "r", "b"]);
+  });
+
+  it("stays one when a person's own words come back", () => {
+    expect(ids([user("a", 1000, "continue"), agent("r", 1500, "On it."), user("b", 2000, "continue")])).toEqual(["a", "r"]);
+  });
+});
+
 describe("mergeTimelineMessages", () => {
   it("places a persisted interruption before newer replies so the tail keeps the latest activity time", () => {
     const latest = 1_790_000_000_000;

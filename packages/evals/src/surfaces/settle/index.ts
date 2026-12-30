@@ -1,6 +1,6 @@
 import type { ConvoMessage, GateResult } from '@platform/evals';
 
-import { parseSettleReply, SETTLE_TAIL_MESSAGES, settleRequest, settleRequests, shapeSettleTail, withAskSource, type SettleContext, type SettleVerdict } from '../../../../convex/convex/idleSummary';
+import { parseSettleReply, SETTLE_TAIL_MESSAGES, settleRequest, settleRequests, settleTailDone, shapeSettleTail, withAskSource, type SettleContext, type SettleVerdict } from '../../../../convex/convex/idleSummary';
 import type { SettleNeed } from '../../../../shared/contracts/settleAsk';
 import { isNavigableUserMessage } from '../../../../convex/convex/userMessagesFilter';
 import { isMachineDeliveredMessage } from '../../../../shared/contracts/machineMessages';
@@ -17,7 +17,7 @@ import type { Captured, SurfaceImpl } from '../../surface';
 type SettleRow = Pick<MessageRow, 'role' | 'content'> & Partial<Omit<MessageRow, 'role' | 'content'>>;
 
 export interface SettleSnap {
-  /** The rows prod's getMessagesForSummary hands shapeSettleTail: the newest SETTLE_TAIL_MESSAGES, newest first. */
+  /** The rows prod's getMessagesForSummary hands shapeSettleTail: the newest SETTLE_TAIL_MESSAGES, or more past turns the agent passed on, newest first. */
   newestFirst: SettleRow[];
   /** The rows an earlier check read, newest first, when it found an ask no person has answered and named no wording. */
   rowsThen?: SettleRow[];
@@ -54,15 +54,18 @@ const FIXTURE_CLOCK = Date.parse('2026-09-01T12:00:00.000Z');
 
 /**
  * A session moment as prod's settle query reads it: the newest
- * SETTLE_TAIL_MESSAGES rows up to the moment, newest first. /cli/read numbers
+ * SETTLE_TAIL_MESSAGES rows up to the moment, newest first, and further back
+ * past turns the agent passed on (settleTailDone). /cli/read numbers
  * only non-empty rows, so the window can reach a few stored rows further back
  * than prod's; the shaper drops empty rows either way.
  */
 export function settleCapture(moment: SessionMoment): Captured {
   const id = moment.conversation.id;
   const newestFirst = [...moment.rows].reverse();
+  let read = SETTLE_TAIL_MESSAGES;
+  while (read < newestFirst.length && !settleTailDone(newestFirst.slice(0, read))) read += SETTLE_TAIL_MESSAGES;
   const snapshot: SettleSnap = {
-    newestFirst: newestFirst.slice(0, SETTLE_TAIL_MESSAGES),
+    newestFirst: newestFirst.slice(0, read),
     context: { requests: settleRequests(newestFirst, moment.rows.find((r) => isNavigableUserMessage(r as never))), pin: pinAt(newestFirst) },
   };
   return {

@@ -166,6 +166,10 @@ export const WORKER_SETTLE_WORDS: Record<string, string> = {
   dialog: "shows a dialog only a person can answer",
 };
 
+/** Whether a worker's report is routine. One that is blocked, has stopped or
+ *  waits on a permission stays in front of the person, whatever its parent says. */
+export const isQuietWorkerSettle = (why: string): boolean => why === "done" || why === "ended";
+
 /** The one reader. Tolerates a missing closing tag: a preview slice can cut the body. */
 export function parseScheduledTask(rawContent: string | null | undefined): ScheduledTaskFrame | null {
   if (!rawContent) return null;

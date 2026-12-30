@@ -577,7 +577,7 @@ export const MESSAGING_SNIPPET = `
 
 Every message costs the recipient a turn over its whole context. Read before you write: \`cast read <id>\` and \`cast diff <id>\` cost it nothing. Sessions found by search or the feed are history to read, not colleagues to ask; message an old session only when it still owns work that must change.
 
-After accepting work from another session, send one result (commit or artifact, verification, caveats, required action), with \`--done\` if nothing is asked back; report earlier only for blockers or material changes. An inbound \`<session-message from="…">\` needs a reply only when it asks something, never when marked \`intent="inform"\` or \`"done"\`, and never just to acknowledge. A \`<user-message from="…">\` is a human: answer in this thread.
+After accepting work from another session, send one result (commit or artifact, verification, caveats, required action), with \`--done\` if nothing is asked back; report earlier only for blockers or material changes. An inbound \`<session-message from="…">\` needs a reply only when it asks something, never when marked \`intent="inform"\` or \`"done"\`, and never just to acknowledge. When a wake (message, trigger, worker report) leaves nothing the person needs to hear, a check that found all well included, your whole reply is \`[pass]\`, with no words around it: the turn folds to one gray line and your pin stands. Never pass on a person's message. A \`<user-message from="…">\` is a human: answer in this thread.
 
 Check a session's diff before attributing changes to it, and its machine and checkout before assuming it explains your local tree. Multi-line bodies go through \`cast send <id> - <<'EOF'\`, never \`"$(cat file)"\`.
 
@@ -1739,8 +1739,19 @@ export function guideTopics(): SnippetDescriptor[] {
  * asking for a saved login from 0 of 8 to 7 of 8 in the guidance replay.
  * Both versions passed 8 of 8 when the agent needed the login itself and
  * 8 of 8 when the key was missing (overall p = 0.0113).
+ * 39.3k: `[pass]` as the whole reply to a wake that gives the person nothing
+ * new (Messaging). Opus 5.5 over thirteen guidance freezes, six of them real
+ * wakes, at least 8 reps a side. On seven quiet wakes a clean pass went from 0
+ * of 57 to 55 of 57, no case under 7 of 8: message, trigger, worker report, a
+ * release already told, a place in the queue, and two results a lead had
+ * already taken. On six wakes that carry news both versions told it every time
+ * (53 of 53, 50 of 50). One quiet case has its status update answered as the
+ * real command does; where the dry run refused it, the agent reported the
+ * refusal and passed 2 of 8. All reps are graded under the final labels. A
+ * shorter sentence passed 1 of 4 on the trigger, so "a check that found all
+ * well" and "no words around it" earn their place.
  */
-export const GUIDANCE_MAX_CHARS = 39_000;
+export const GUIDANCE_MAX_CHARS = 39_300;
 /** Each section body's budget, so detail stays in the reference `cast guide` serves. */
 export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 

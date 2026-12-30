@@ -205,6 +205,7 @@ import { useSessionRestart, ghostRestartContextFor } from "../hooks/useSessionRe
 import { devRenderCount, devCountElements } from "../lib/devRenderCount";
 import { MessageInput } from "./MessageInput";
 import { PlanBlock } from "./conversation/blocks/planBlock";
+import { PassLine } from "./conversation/blocks/passLine";
 import { JumpEdgeButton } from "./conversation/JumpEdgeButton";
 import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext, LiveTailContext, type DecisionReview } from "../lib/conversationBlockContexts";
 import { UserIcon } from "./conversation/blocks/shared";
@@ -215,7 +216,7 @@ import { CompactTurnCard } from "./conversation/blocks/compactTurnCard";
 import { AgentWorkingBubble, AssistantBlock, CompactCollapsedTurn, ForkSeedMark, GitDiffPanel, StoryTimelineView, ThreadSummaryView, UserPrompt } from "./conversation/blocks/turnBlocks";
 import { canSetCleanChat, cleanChatOf, cleanKeepsSystemRow, cleanMainLines, readAloudSourceOf, sessionCleanChat, type MainLine } from "../lib/cleanThread";
 import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES } from "../lib/conversationTurnDefaults";
-import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, stripSystemTags } from "./conversation/classify";
+import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, shownContent, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
 import { PeerTransferStrip } from "./conversation/PeerTransferStrip";
 import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, MessagesUnavailableState, RestartStatusStrip, SummaryOnlyState, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
@@ -1417,10 +1418,12 @@ const ConversationViewInner = (
       });
     }
   }, [handleForkFromMessage, conversation, effectiveIsOwner, convCommand, convexConvId]);
-  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, passRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
   const { getPreviousNonToolResultMessage, nextMessage, retryFold, isRecoveryContinue, drawsNothing, gitRuns } = useRowVisibility({
-    timeline, agentType: conversation?.agent_type, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded: !!workflowRun,
+    timeline, agentType: conversation?.agent_type, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, passRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded: !!workflowRun,
   });
+  // How a jump finds the row that stands for a folded message (jumpRowForMessage).
+  const jumpAggregates = useMemo(() => ({ ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf, passRuns }), [turnAggregates, nudgeRuns, passRuns]);
   // The fork chips' origin line: named by its next prompt after the fork point
   // and sized by its messages since, or, in a clean thread, by what that
   // thread draws there (cleanMainLines).
@@ -1793,10 +1796,10 @@ const ConversationViewInner = (
     if (feedDensity === "full") return base;
     if (item?.type !== "message") return base;
     const msg = item.data as Message;
-    const groupKey = foldTurns ? turnAggregates.turnKeyOf.get(msg._id) : msg._id;
+    const groupKey = passRuns.headOf.get(msg._id) ?? (foldTurns ? turnAggregates.turnKeyOf.get(msg._id) : msg._id);
     const expanded = groupKey ? expandedGroups.has(groupKey) : false;
     return `${base}:${expanded ? "e" : "c"}`;
-  }, [feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, gitRuns, expandedGroups, modernStyle]);
+  }, [feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, gitRuns, passRuns, expandedGroups, modernStyle]);
 
   const estimateUncachedSize = useCallback((index: number) => {
     const item = timeline[index];
@@ -1815,6 +1818,8 @@ const ConversationViewInner = (
     if (item.type === 'reply_stream') return 200;
 
     const msg = item.data as Message;
+    const passHead = passRuns.headOf.get(msg._id);
+    if (passHead && (!expandedGroups.has(passHead) || passRuns.replies.has(msg._id))) return passHead === msg._id ? 28 : 0;
     if (cleanRows && msg.role === "assistant") return cleanRows.has(msg._id) ? 120 : 0;
     if (cleanRows && msg.role === "system" && !cleanKeepsSystemRow(msg.content, msg.subtype)) return 0;
     // Compact: a collapsed turn is one card on the first assistant message; the
@@ -1884,7 +1889,7 @@ const ConversationViewInner = (
       return 200;
     }
     return 40;
-  }, [timeline, feedDensity, foldTurns, foldWorkingTurns, cleanRows, userMsgKindMap, commandExpansionMap, nudgeRuns, gitRuns, turnAggregates, expandedGroups]);
+  }, [timeline, feedDensity, foldTurns, foldWorkingTurns, cleanRows, userMsgKindMap, commandExpansionMap, nudgeRuns, gitRuns, passRuns, turnAggregates, expandedGroups]);
 
   const estimateSize = useCallback((index: number) => {
     const estimate = estimateUncachedSize(index);
@@ -2709,12 +2714,11 @@ const ConversationViewInner = (
   const scrollToMessageById = useCallback((messageId: string, timestamp?: number) => {
     // Open whatever group hides the message: walk the jump until nothing more
     // needs opening, and open it all at once.
-    const aggregates = { ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf };
     const opened = new Set(expandedGroups);
-    let jump = jumpRowForMessage(messageId, feedDensity, aggregates);
+    let jump = jumpRowForMessage(messageId, feedDensity, jumpAggregates);
     while (jump.expandKey && !opened.has(jump.expandKey)) {
       opened.add(jump.expandKey);
-      jump = jumpRowForMessage(messageId, feedDensity, aggregates);
+      jump = jumpRowForMessage(messageId, feedDensity, jumpAggregates);
     }
     if (opened.size !== expandedGroups.size) setExpandedGroups((prev) => new Set([...prev, ...opened]));
     const itemIndex = timeline.findIndex(item =>
@@ -2730,7 +2734,7 @@ const ConversationViewInner = (
       // A known timestamp lets the jump fetch its window straight away.
       useInboxStore.getState().requestNavigate(conversation._id, { scrollToMessageId: messageId, scrollToMessageTimestamp: timestamp ?? null });
     }
-  }, [timeline, virtualizer, conversation?._id, feedDensity, turnAggregates, nudgeRuns, expandedGroups]);
+  }, [timeline, virtualizer, conversation?._id, feedDensity, jumpAggregates, expandedGroups]);
 
   useImperativeHandle(ref, () => ({
     scrollToMessage: scrollToMessageById,
@@ -3383,7 +3387,7 @@ const ConversationViewInner = (
       const hit = pendingHitRef.current;
       const container = containerRef.current;
       if (!hit || !container) return;
-      const jump = jumpRowForMessage(hit.messageId, feedDensity, { ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf });
+      const jump = jumpRowForMessage(hit.messageId, feedDensity, jumpAggregates);
       const rowIndex = timeline.findIndex((item) => item.type === 'message' && item.data._id === jump.scrollToId);
       // The virtualizer's wrapper, not `#msg-<id>`: command cards, plan and
       // skill blocks and system rows carry no message id, but their marks
@@ -3482,9 +3486,9 @@ const ConversationViewInner = (
   // message that re-rendered, comes back with plain marks.
   const activeRowIndex = useMemo(() => {
     if (!activeHit) return -1;
-    const rowId = jumpRowForMessage(activeHit.messageId, feedDensity, { ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf }).scrollToId;
+    const rowId = jumpRowForMessage(activeHit.messageId, feedDensity, jumpAggregates).scrollToId;
     return timeline.findIndex((item) => item.type === 'message' && item.data._id === rowId);
-  }, [activeHit, timeline, feedDensity, turnAggregates, nudgeRuns]);
+  }, [activeHit, timeline, feedDensity, jumpAggregates]);
   useWatchEffect(() => {
     const container = containerRef.current;
     if (!activeHit || activeRowIndex < 0 || !container) return;
@@ -3498,7 +3502,7 @@ const ConversationViewInner = (
       return;
     }
 
-    const jump = jumpRowForMessage(targetMessageId, feedDensity, { ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf });
+    const jump = jumpRowForMessage(targetMessageId, feedDensity, jumpAggregates);
     // A target folded inside a turn or a receipt group opens its group, and
     // the settle below lands on the row in the same pass: the row exists
     // folded too, the opening only grows what sits under its head, and the
@@ -3550,7 +3554,7 @@ const ConversationViewInner = (
         },
       });
     }
-  }, [targetMessageId, targetNonce, timeline, getItemKey, virtualizer, feedDensity, turnAggregates, expandedGroups, nudgeRuns]);
+  }, [targetMessageId, targetNonce, timeline, getItemKey, virtualizer, feedDensity, jumpAggregates, expandedGroups]);
 
   // Land a branch switch scroll-stable: once the target conversation renders,
   // find the fork-point message (same message_uuid — fork copies preserve it)
@@ -4070,7 +4074,7 @@ const ConversationViewInner = (
     const pr = allPullRequests.find((p) => p._id === id);
     return pr ? prCard(pr) : null;
   };
-  const renderItem = (item: TimelineItem, index: number) => {
+  const renderItem = (item: TimelineItem, index: number, insidePass = false): React.ReactNode => {
     if (!item || index < 0 || index >= timeline.length) return null;
     if (item.type === 'reply_stream') return renderReplyStream(item, index);
     if (isGitItem(item)) {
@@ -4095,7 +4099,14 @@ const ConversationViewInner = (
     }
 
     const msg = item.data as Message;
-    if (drawsNothing(msg, index)) return null;
+    if (drawsNothing(msg, index, insidePass)) return null;
+    // Turns the agent passed on: one gray line on the first wake, opening to
+    // the rows it stands for, each in its own place.
+    const passRun = insidePass ? undefined : passRuns.runs.get(msg._id);
+    if (passRun) {
+      const open = expandedGroups.has(passRun.head);
+      return <PassLine key={msg._id} run={passRun} open={open} onToggle={toggleReceipt}>{open && renderItem(item, index, true)}</PassLine>;
+    }
     if (msg.role === "system") {
       return <SystemBlock key={msg._id} content={msg.content || ""} subtype={msg.subtype} timestamp={msg.timestamp} messageUuid={msg.message_uuid} messageId={msg._id} conversationId={conversation?._id} onStartShareSelection={startShareSelection} />;
     }
@@ -4284,8 +4295,9 @@ const ConversationViewInner = (
         return <CompactTurnCard key={msg._id} preview={stats?.preview || ""} messageCount={stats?.messages || 0} toolCount={stats?.tools || 0} workedMs={stats ? stats.endedAt - stats.startedAt : 0} onExpand={() => toggleGroup(turnKey)} />;
       }
       // An expanded compact turn renders at full density (nothing clipped); the
-      // collapse control sits on its first message.
-      const effectiveDensity: MessageFeedDensity = feedDensity === "compact" ? "full" : feedDensity;
+      // collapse control sits on its first message. So does a row of an opened
+      // pass line, which no turn or receipt holds.
+      const effectiveDensity: MessageFeedDensity = feedDensity === "compact" || passRuns.headOf.has(msg._id) ? "full" : feedDensity;
       const isTurnFirst = turnKey ? turnAggregates.firstAssistOf.get(turnKey) === msg._id : false;
       // Condensed: this message's segment tools fold into one receipt rendered
       // inline right after its text — where the activity happened. Opening it
@@ -4298,7 +4310,7 @@ const ConversationViewInner = (
       const assistantBlock = (
         <AssistantBlock
           key={msg._id}
-          content={clean ? clean.text : msg.content}
+          content={clean ? clean.text : shownContent(msg)}
           storedContent={readAloudSourceOf(msg, clean)}
           timestamp={msg.timestamp}
           thinking={clean ? undefined : msg.thinking}

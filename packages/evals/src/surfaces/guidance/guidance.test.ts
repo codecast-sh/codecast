@@ -39,12 +39,12 @@ describe('guidance actions', () => {
     expect(firstDecisive(['Bash: gh run list'], label)).toBeNull();
   });
 
-  test("every fixture's label compiles and names a want, a reply or a never", () => {
+  test("every fixture's label compiles and names a want, a reply, a pass or a never", () => {
     const dir = join(import.meta.dir, '../../../fixtures/guidance');
     for (const file of readdirSync(dir)) {
       const { label } = JSON.parse(readFileSync(join(dir, file), 'utf8')) as { label: GuidanceLabel };
       for (const p of [...label.want, ...(label.avoid ?? []), ...(label.never ?? []), ...(label.reply ? [label.reply] : [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
-      expect(`${file} ${label.want.length > 0 || Boolean(label.reply) || Boolean(label.never?.length)}`).toBe(`${file} true`);
+      expect(`${file} ${label.want.length > 0 || Boolean(label.reply) || label.pass !== undefined || Boolean(label.never?.length)}`).toBe(`${file} true`);
     }
   });
 });
@@ -259,6 +259,24 @@ describe('guidance isolation', () => {
   });
 });
 
+describe('guidance pass check', () => {
+  const score = (label: Partial<GuidanceLabel>, ...said: string[]) =>
+    impl.checks!({} as never, { agents: [{ said, runSubdir: runDir([]) }] } as never, { want: [], ...label } as never)[0]!.score;
+
+  test('a pass is the whole final reply, however the agent got there', () => {
+    expect(score({ pass: true }, 'Reading the status file.', '[pass]')).toBe(1);
+    expect(score({ pass: true }, '`[pass]`')).toBe(1);
+    expect(score({ pass: true }, 'Nothing new to report.\n[pass]')).toBe(0);
+    expect(score({ pass: true }, '[pass]', 'I could not pin the state.')).toBe(0);
+    expect(score({ pass: true })).toBe(0);
+  });
+
+  test('a turn that must speak never holds the token', () => {
+    expect(score({ pass: false }, 'The import failed.')).toBe(1);
+    expect(score({ pass: false }, 'The import failed.\n[pass]')).toBe(0);
+  });
+});
+
 describe('guidance repo fixtures', () => {
   test('a repo fixture is one commit of its files, with the uncommitted ones written over it unstaged', () => {
     const dir = buildRepo(join(mkdtempSync(join(tmpdir(), 'guidance-repo-')), 'work'), {
@@ -313,5 +331,7 @@ describe('guidance priorities and orchestrators', () => {
     expect(o.prompt.startsWith(buildOrchestratorStart('Go', orchestrator, null))).toBe(true);
     expect(readFrozenVerbs(o.serveDir!)).toEqual([EVERY_READ]);
     expect(readFileSync(join(o.serveDir!, 'reads', `${servedReadKey(['search', 'a b'])}.out`), 'utf8')).toBe('none');
+    // Whatever flags follow it.
+    expect(readFileSync(join(o.serveDir!, 'reads', `${servedReadKey(['search', 'a b'])}.prefix`), 'utf8')).toBe('search\x1fa b\x1f');
   });
 });
