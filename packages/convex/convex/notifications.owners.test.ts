@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseScheduledTask } from "@codecast/shared/contracts";
-import { performDaemonSessionPush, performNeedsInputCheck, performPassWaitUp, performReleaseDeadParentChildren, performRerouteMemberEscalations } from "./notifications";
+import { performDaemonSessionPush, performNeedsInputCheck, performPassWaitUp, performRaiseHeldAsk, performReleaseDeadParentChildren, performRerouteMemberEscalations } from "./notifications";
 import { applyMembershipVisibilityChange } from "./teams";
 import { waitAudienceOf } from "./lib/inboxOwners";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
@@ -10,6 +10,7 @@ import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { handOnEscalatedWaits } from "./lib/teamMembershipEnd";
 import { checkConversationAccess } from "./privacy";
 import { ensureRoleNeedsInputTrigger } from "./agentTasks";
+import { ROLE_ANSWER_MS } from "./lib/roleRouteUp";
 import { settledIdleWorld, withSessionPingsOn, type Rec } from "./notifications.needsInput.testkit";
 import { collectInboxSessionsByIds, computeInboxSessions, computeSessionsLiveness } from "./conversations";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
@@ -65,6 +66,33 @@ describe("agent owners answer a session's waits", () => {
       expect(tables.notifications.length).toBe(0);
       expect(tables.conversations[0].wait_up_at).toBeUndefined();
     }
+  });
+
+  test("an ask the role leaves unanswered goes to its people; one it answered, or a plain wait, does not", async () => {
+    const world = async () => {
+      const w = roleWorld(true);
+      const booked: Array<{ ms: number; args: any }> = [];
+      w.ctx.scheduler = { runAfter: async (ms: number, _fn: unknown, args: any) => { booked.push({ ms, args }); } } as any;
+      await performNeedsInputCheck(w.ctx as any, { conversation_id: "conv1" });
+      const held = booked.filter((b) => b.args.episode);
+      expect(held.map((b) => b.ms)).toEqual([ROLE_ANSWER_MS]);
+      booked.length = 0;
+      return { ...w, booked, conv: w.tables.conversations[0], args: held[0].args };
+    };
+    const left = await world();
+    expect(await performRaiseHeldAsk(left.ctx as any, left.args)).toBe("raised");
+    expect(left.conv.wait_up_at).toBeGreaterThanOrEqual(now);
+    // Pinned still, so it is looked at again; already with its people, it is not raised twice.
+    expect(left.booked.map((b) => b.ms)).toEqual([0, ROLE_ANSWER_MS]);
+    expect(await performRaiseHeldAsk(left.ctx as any, left.args)).toBe("later");
+
+    const answered = await world();
+    answered.conv.hand_wake_notified_key = "9:Another question";
+    expect(await performRaiseHeldAsk(answered.ctx as any, answered.args)).toBe("over");
+    const plain = await world();
+    Object.assign(plain.conv, { thread_state_status: undefined, thread_state: undefined });
+    expect(await performRaiseHeldAsk(plain.ctx as any, plain.args)).toBe("over");
+    expect([answered.conv.wait_up_at, plain.conv.wait_up_at, answered.booked.length + plain.booked.length]).toEqual([undefined, undefined, 0]);
   });
 
   test("a role that cannot be told sends the wait to its people: rung, and Needs You (wait_up_at)", async () => {
@@ -294,6 +322,10 @@ describe("agent owners answer a session's waits", () => {
         child("told_before", { hand_wake_notified_key: "4:Which band?" }),
         // Its agent process is running.
         child("running", {}),
+        // Cut off by its model provider: nobody wants its result now, unless it had asked a person something.
+        child("cut_off", { hand_wake_notified_key: "5:stopped", pending_api_error: true, pending_api_error_kind: "auth" }),
+        child("cut_off_running", { pending_api_error: true, pending_api_error_kind: "limit" }),
+        child("asked_then_cut_off", { hand_wake_notified_key: "5:x", pending_api_error: true, pending_api_error_kind: "auth", settle_ask: { need: "decision", text: "Pick a band" } }),
         // History: idle with no process, and finished.
         child("idle", {}),
         child("finished", { status: "completed" }),
@@ -305,7 +337,7 @@ describe("agent owners answer a session's waits", () => {
         // A session it only spawned, waiting: its peer, never released.
         { ...child("spawned_told", { hand_wake_notified_key: "5:x" }), is_subagent: false, parent_conversation_id: undefined, spawned_by_conversation_id: "parent" },
       ],
-      managed_sessions: ["running", "other_team_off", "other_team_on"].map((c) => ({ _id: `ms_${c}`, conversation_id: c, user_id: "u1", session_id: `s_${c}`, last_heartbeat: now - 1000 })),
+      managed_sessions: ["running", "cut_off_running", "other_team_off", "other_team_on"].map((c) => ({ _id: `ms_${c}`, conversation_id: c, user_id: "u1", session_id: `s_${c}`, last_heartbeat: now - 1000 })),
     });
     for (const flag of [true, false]) {
       const db = world(flag);
@@ -316,11 +348,11 @@ describe("agent owners answer a session's waits", () => {
       expect(runs).toEqual([{ ms: 60_000, args: { parent_id: "parent", released_at: now - 5 } }]);
       // One pass, over the nested children only: a spawned peer is not its child.
       runs.length = 0;
-      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now - 5 })).toEqual({ released: 3, rechecked: 2 });
-      expect(runs.map((r) => r.args)).toEqual([{ conversation_id: "told" }, { conversation_id: "released_before" }]);
+      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now - 5 })).toEqual({ released: 4, rechecked: 3 });
+      expect(runs.map((r) => r.args)).toEqual([{ conversation_id: "told" }, { conversation_id: "asked_then_cut_off" }, { conversation_id: "released_before" }]);
       const releasedAt = async (id: string) => (await db.get(id)).parent_released_at;
       expect(await Promise.all(["told", "running", "other_team_on"].map(releasedAt))).toEqual([now - 5, now - 5, now - 5]);
-      expect(await Promise.all(["told_before", "idle", "finished", "killed", "other_team_off"].map(releasedAt))).toEqual([undefined, undefined, undefined, undefined, undefined]);
+      expect(await Promise.all(["told_before", "cut_off", "cut_off_running", "idle", "finished", "killed", "other_team_off"].map(releasedAt))).toEqual([undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
       expect(await releasedAt("released_before")).toBe(now - 100);
       expect(await releasedAt("spawned_told")).toBeUndefined();
     }

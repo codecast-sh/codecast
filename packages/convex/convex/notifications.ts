@@ -7,7 +7,7 @@ import { notifyNeedsInputWatchers } from "./lib/sessionWatchers";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
 import { focusHolds } from "./lib/priorityFocus";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
-import { routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
+import { ROLE_ANSWER_MS, routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
 import { agentOwnerFor, agentOwnerHears, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { escalateWait } from "./lib/inboxOwners";
 import { ownersModelOnMemo, rerouteEscalatedWait } from "./lib/inboxOwners";
@@ -759,7 +759,7 @@ export async function performNeedsInputCheck(
   // dead parent's, until its release is written, or a released subagent its
   // runner did not start) has no agent: its wait escalates, as an unreachable
   // parent's would, so its person lists it.
-  if (model?.orphaned && state === "needs_input" && !model.reachedPeople) await escalateWait(ctx, conv);
+  if (model?.orphaned && state === "needs_input" && !model.reachedPeople && !cutOffForDeadLead(conv)) await escalateWait(ctx, conv);
 
   // ── The stall rule ─────────────────────────────────────────────────────────
   // Only the HARD kinds count as a stall: the machine cannot proceed (open
@@ -1103,6 +1103,15 @@ function standingWait(child: any): boolean {
   return told || waitReachedPeople(child);
 }
 
+// Its model provider cut the worker off (a usage limit, a dead sign-in) before
+// it asked a person anything. The lead that wanted its result is gone, so the
+// stop is nobody's to clear: a finished run left seven stopped reviewers in its
+// person's Needs You (ct-122138).
+function cutOffForDeadLead(child: any): boolean {
+  return child.parent_released_at == null && child.pending_api_error === true &&
+    (child.pending_api_error_kind === "limit" || child.pending_api_error_kind === "auth") && !child.settle_ask?.need;
+}
+
 // The child's agent process is alive: its daemon row's heartbeat is fresh.
 async function processAlive(ctx: { db: any }, child: any, now: number): Promise<boolean> {
   const managed = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", child._id)).first();
@@ -1123,6 +1132,7 @@ export async function performReleaseDeadParentChildren(
   const shared = sharedOwnersReads(ctx);
   for (const child of page.page) {
     if (child.inbox_killed_at || child.status !== "active" || !(await ownersModelOnMemo(ctx, child))) continue;
+    if (cutOffForDeadLead(child)) continue;
     const waiting = standingWait(child);
     if (!waiting && !(await processAlive(ctx, child, now))) continue;
     if (child.parent_released_at == null) {
@@ -1175,6 +1185,33 @@ export const releaseDeadParentChildren = internalMutation({
   // is another index's, so it ends here.
   args: { parent_id: v.string(), released_at: v.number(), spawned: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())) },
   handler: (ctx, { spawned, ...args }) => (spawned ? Promise.resolve({ released: 0, rechecked: 0 }) : performReleaseDeadParentChildren(ctx, args)),
+});
+
+// The ask a session's role was told about (routeUpWaitingSession), still
+// unanswered after ROLE_ANSWER_MS, goes to its people as if the role had
+// passed it up. Only a real ask: a declared block, or a turn the settle check
+// read as needing the person. A block the session keeps pinned over later
+// turns is the same ask and is not told again, so it is looked at again.
+export async function performRaiseHeldAsk(ctx: any, args: { conversation_id: Id<"conversations">; episode: string }): Promise<"raised" | "later" | "over"> {
+  const conv = await ctx.db.get(args.conversation_id);
+  if (!conv || conv.inbox_killed_at || isClosedSession(conv) || conv.hand_wake_notified_key !== args.episode) return "over";
+  const blocked = conv.thread_state_status === "blocked";
+  const model = await agentOwnerFor(ctx, conv);
+  if (model?.agent?.kind !== "role") return "over";
+  const asks = declaredBlocked(conv) || (conv.settle_verdict === "needs_input" && !!conv.settle_ask?.need && isSettleVerdictCurrent(conv));
+  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+  const raise = asks && !model.reachedPeople && (await deriveConversationVerdict(ctx, conv, session, Date.now())).state === "needs_input";
+  if (raise) {
+    await escalateWait(ctx, conv);
+    await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
+  }
+  if (blocked) await ctx.scheduler.runAfter(ROLE_ANSWER_MS, internal.notifications.raiseHeldAsk, args);
+  return raise ? "raised" : blocked ? "later" : "over";
+}
+
+export const raiseHeldAsk = internalMutation({
+  args: { conversation_id: v.id("conversations"), episode: v.string() },
+  handler: (ctx, args) => performRaiseHeldAsk(ctx, args),
 });
 
 // A session's agent owner (its role, or the session it works for) passes

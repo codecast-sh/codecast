@@ -7,7 +7,7 @@ import schema from "./schema";
 import { isNavigableUserMessage } from "./userMessagesFilter";
 import { slowModel } from "./lib/modelClock.testkit";
 import { captureFetch, goldenBody, recordGolden, loadGolden, type GoldenCase } from "./__golden__/golden.testkit";
-import { placedNeedsInput, buildSettlePrompt, parseSettleReply, parseSettleVerdict, settleRequest, settleRequests, shapeFinalMessage, shapeSettleTail, SETTLE_FINAL_HEAD_CHARS, SETTLE_FINAL_TAIL_CHARS, SETTLE_CONTEXT_CHARS, SETTLE_TAIL_MESSAGES } from "./idleSummary";
+import { placedNeedsInput, buildSettlePrompt, parseSettleReply, parseSettleVerdict, settleRequest, settleRequests, shapeFinalMessage, shapeSettleTail, unansweredAsk, SETTLE_FINAL_HEAD_CHARS, SETTLE_FINAL_TAIL_CHARS, SETTLE_CONTEXT_CHARS, SETTLE_TAIL_MESSAGES } from "./idleSummary";
 
 // The settle classifier's pure half. What the model is asked, and how its
 // answer is read, must be stable: the settle eval (`./evals check settle`)
@@ -88,6 +88,25 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     expect(p).toContain("The status the agent pinned (done)\nLogin fixed");
     expect(p.indexOf("Login fixed")).toBeLessThan(p.indexOf("[FINAL MESSAGE"));
     expect(buildSettlePrompt(tail)).not.toContain("The status the agent pinned");
+  });
+
+  test("names the person, the ask they have not answered, and another agent's message", () => {
+    const wake = shapeSettleTail([{ role: "assistant", content: "Noted, the build is green." }, { role: "user", content: '<session-message from="jx7abcd">green</session-message>' }]);
+    const p = buildSettlePrompt(wake, { requests: [], people: ["Ada"], openAsk: "Choose blue or green for the sign" });
+    expect(p).toContain("The person is Ada.");
+    expect(p).toContain("they have not written since\nChoose blue or green for the sign");
+    expect(p).toContain("Another agent: <session-message");
+    expect(p).not.toContain("User: ");
+  });
+
+  test("an ask stays open over a machine's turn, until its person writes", () => {
+    const row = { settle_verdict: "needs_input", settle_verdict_at: 10, settle_ask: { need: "decision", text: "Pick one" }, last_turn_origin: "machine" } as const;
+    expect(unansweredAsk(row)).toBe("Pick one");
+    expect(unansweredAsk({ ...row, last_person_turn_at: 5 })).toBe("Pick one");
+    expect(unansweredAsk({ ...row, last_person_turn_at: 11 })).toBeNull();
+    expect(unansweredAsk({ ...row, last_turn_origin: "person" })).toBeNull();
+    expect(unansweredAsk({ ...row, settle_ask: { text: "Tell the agent to go on" } })).toBeNull();
+    expect(unansweredAsk({ ...row, settle_verdict: "machine_wait" })).toBeNull();
   });
 
   test("parses the reply and ignores anything but the four verdicts, a stall being its person's to restart", () => {
@@ -297,7 +316,7 @@ describe("settle request from rows", () => {
     for (const fx of settleFixtures) {
       const newestFirst = [...fx.rows].reverse().slice(0, SETTLE_TAIL_MESSAGES);
       const prompts = fx.rows.filter(isPrompt);
-      const context = { requests: settleRequests([...prompts].reverse(), prompts[0]), pin: null };
+      const context = { requests: settleRequests([...prompts].reverse(), prompts[0]), pin: null, people: ["Fixture"] };
       const body = goldenBody(settleRequest(shapeSettleTail(newestFirst), context));
       expect(body).toBe(golden.find((g) => g.case === fx.name)!.body);
     }
@@ -356,6 +375,7 @@ for (const status of ["waiting", "dormant"]) {
     expect(jobs.some(j => j.name.includes("classifySettle"))).toBe(true);
     expect(await t.mutation(internal.idleSummary.classifySettle, { conversation_id, status_ts: at })).toEqual({ scheduled: true });
     const snapshot = await t.query(internal.idleSummary.getMessagesForSummary, { conversation_id });
+    expect(snapshot!.context.people).toEqual(["Fixture"]);
     const { verdict, need, summary } = parseSettleReply("VERDICT: needs_input\nNEED: decision\nSUMMARY: Choose a date to book");
     const args = { conversation_id, revision: snapshot!.revision, silent: true };
     await t.mutation(internal.idleSummary.setIdleSummary, { ...args, settle_verdict: verdict!, settle_need: need!, idle_summary: summary });
