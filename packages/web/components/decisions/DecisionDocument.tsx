@@ -1,4 +1,5 @@
 "use client";
+import { DecisionHtmlLayout, DecisionHtmlAnswers } from "./DecisionHtml";
 
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { type ReactNode } from "react";
@@ -105,12 +106,12 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   // A card's attached doc that only restates the card ("What is wrong: ...")
   // is said once, by the card.
   const restated = !!decision.card && restatesCard(gateDoc(detail.doc?.content ?? ""), decision.card);
-  // The report is drawn on its own, under the team's comments, so the words
-  // that frame the question stay with it and the comments sit near the top.
-  const hasWords = !!(gateDoc(detail.doc?.content ?? "") || decision.context_md);
+  // A report carries the words beside it (DecisionReport).
+  const hasWords = !!(gateDoc(detail.doc?.content ?? "") || decision.context_md) && (!!decision.card || !decision.report_slug);
   const body = hasWords && !restated ? <DecisionBody decision={decision} detail={detail} report={false} /> : null;
 
   return (
+    <DecisionHtmlLayout>
     <div className={`h-full overflow-y-auto decision-doc${pager ? " decision-doc-nav" : ""}`} data-main-scroll>
       {/* One measure for every decision: a change card stacks its proof over its examples, so it needs no wider page. */}
       {/* A priority card sets its changes beside where your words went, so it takes a wider page. */}
@@ -166,6 +167,8 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {/* What the question is about, straight under the question. */}
         {!decision.card && !priorityCard && body && <section className="mt-6">{body}</section>}
 
+        <DecisionReport decision={decision} detail={detail} className="mt-6" />
+
         {/* The card asks, answers and records in one place: no option list or answer footer beside it. */}
         {priorityCard && <section className="mt-5" data-decision-priority-card><PriorityCardDecision decision={decision} card={priorityCard} onAnswer={onAnswer} /></section>}
 
@@ -179,7 +182,6 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
           </section>
         )}
 
-        <DecisionReport decision={decision} className="mt-6" />
 
         {/* A change card's lead verdict reads before its proof. A plain
             decision reads question, context, then the lead's call beside
@@ -216,7 +218,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
           <h2 className="decision-kicker mb-2">The answer</h2>
           <DecisionAnswerRecord decision={decision} a={a} />
         </section>}
-        {!settled && !verdictBar && !outcome && !priorityCard && <section className="mt-8">
+        {!settled && !verdictBar && !outcome && !priorityCard && <DecisionHtmlAnswers><section className="mt-8">
           <h2 className="decision-kicker">{!pending && a.changeable ? "Change your answer" : decision.card ? "Your call" : "Options"}{decision.kind && decision.kind !== "single" ? ` · ${decision.kind === "multi" ? "pick several" : decision.kind === "rank" ? "rank them" : "a form"}` : ""}</h2>
           {/* Option pages (L6) compare side by side above the list; a card's
               number answers on a single kind, where one option is the answer. */}
@@ -261,7 +263,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             </div>
           )}
           <RunFallbackLine run={pending ? decision.run : undefined} className="mt-3" />
-        </section>}
+        </section></DecisionHtmlAnswers>}
 
         {/* ── Answer ── */}
         {/* What follows a settled answer (reopen, a grant offer); the answer itself is said above. */}
@@ -273,6 +275,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {!pending && !nav && <DecisionNext decision={decision} step={step} openSession={priorityCard ? undefined : jumpToAsk} />}
       </div>
     </div>
+    </DecisionHtmlLayout>
   );
 }
 

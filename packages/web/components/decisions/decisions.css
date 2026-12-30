@@ -109,8 +109,7 @@
   cursor: pointer;
 }
 
-/* The sheet (SessionDecisionCard, full): the card that owns the conversation
-   pane. One scroll for the whole read, in the conversation column. The sheet
+/* The expanded decision in a conversation. One scroll for the whole read, in the conversation column. The sheet
    is a container, so the layout follows the PANE's width, not the window's:
    the same card sits in a narrow inbox split and in a wide stage pane. Wide
    enough, the reasoning and the options seat side by side and the options
@@ -118,6 +117,21 @@
    for them, and the reasoning keeps its reading measure. The question is
    sized for the sheet's smaller canvas and never runs the whole width. */
 .decision-sheet { container-type: inline-size; }
+
+/* Give the live feed one share and the question four. Resizing the feed
+   keeps its last message above the question, including in a split pane.
+   The answer field takes the place of the thread composer until folded. */
+[data-cc-conversation] > .decision-sheet[data-with-thread] {
+  position: relative;
+  inset: auto;
+  flex: 4 1 0%;
+  min-height: 0;
+  border-top: 1px solid var(--sol-border);
+  box-shadow: 0 -4px 14px color-mix(in srgb, var(--sol-text) 4%, transparent);
+}
+[data-cc-conversation] > .decision-sheet[data-with-thread] ~ div:has([data-chat-input]) {
+  display: none;
+}
 .decision-sheet-col { max-width: var(--conv-col-w, 56rem); }
 .decision-sheet .decision-question {
   font-size: clamp(1.25rem, 1rem + 1vw, 1.7rem);

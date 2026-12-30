@@ -55,6 +55,12 @@ export function pageThumbUrl(slug: string, version: number): string {
   return `${pageFrameSrc(slug)}?thumb=1&r=v${version}`;
 }
 
+// The page alone, as text the app reads (a decision card draws it itself):
+// from the origin, the one the app's connect-src names, past the page's gates.
+export function pagePreviewUrl(slug: string, version: number, keys = ""): string {
+  return `${pagesOrigin()}/cli/a/${slug}?preview=1&r=v${version}${keys}`;
+}
+
 // The page alone, without the codecast bar, view beacon or comment polling:
 // what a card frames, scaled down, when there is no stored capture.
 export function pagePreviewSrc(slug: string, version: number): string {
