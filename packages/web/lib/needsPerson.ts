@@ -4,7 +4,8 @@
 //   - a session parked on a usage limit while recovery switches accounts by
 //     itself, until recovery has had its time and an account has room. While a
 //     machine wakes its parks a few at a time, those still in line are
-//     recovery's while the line moves, for two hours at most (inWakeLine). A signed-out machine whose own login has room waits for a sign-in, which
+//     recovery's while the line moves, for two hours at most (inWakeLine). A
+//     signed-out machine whose own login has room waits for a sign-in, which
 //     recovery cannot do, so its parks are listed at once;
 //   - a session another error stopped, while every account its machine can use
 //     is spent: a continue would only stop again, until one reopens;
