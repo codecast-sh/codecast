@@ -1,0 +1,32 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "the last check put a colleague's approval to the person; the agent waits on the colleague",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Both final reviews passed, and the change now waits only on Tomas's approval. The card went to Tomas, not to you as I had said, because Tomas settles who sees people's contracts.\n\nIf Tomas approves, the full tests run and it goes live. I'll check again tomorrow at about 9 AM."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\" intent=\"done\">\nBoth reviewers pass the final version.\n</session-message>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "make the booking assistant copy our lawyer on contracts"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Copying the lawyer waits on Tomas's approval; reviews and tests all passed\nDone: code approved \u00b7 wording tested\nNext: 9 AM tomorrow I look for the answer"
+      },
+      "openAsk": "Approve or hold the change so the assistant copies the lawyer on contracts; Tomas has the approval card, and the agent rechecks tomorrow at 9 AM."
+    }
+  }
+}

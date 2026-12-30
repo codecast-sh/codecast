@@ -370,11 +370,12 @@ export function continueTargetPin(device: ContinueDevice | undefined, now: numbe
  * (switch ahead moves it with nothing parked), and a running Claude Code keeps
  * the credential it started with, so a message retries the spent account. */
 export function continueNeedsRestart(
-  conv: { pending_api_error_kind?: string | null; cc_account?: string | null },
+  conv: { pending_api_error_kind?: string | null; cc_account?: string | null; agent_type?: string | null },
   device: ContinueDevice | undefined,
   now: number,
 ): boolean {
-  if (conv.pending_api_error_kind === "auth") return true;
+  // A Codex message opens on the login now on disk.
+  if (conv.pending_api_error_kind === "auth") return conv.agent_type !== "codex";
   if (runsPushedLogin(device)) return false;
   if (conv.pending_api_error_kind === "limit" && device?.cc_accounts?.fleet_store === true) return true;
   // An unpinned process runs on the keychain login. That is the fleet account
@@ -1327,11 +1328,11 @@ export function isCurrentBlock(conv: { pending_api_error_at?: number | null; upd
  * so limit-kind and local owners are out of scope). Callers pre-filter with
  * isBlockedConversation, which carries the dismissed/agent-type gates. */
 export function isRemoteAuthBlocked(
-  conv: { pending_api_error_kind?: string | null; owner_device_id?: string | null },
+  conv: { pending_api_error_kind?: string | null; owner_device_id?: string | null; agent_type?: string | null },
   remoteDeviceIds: ReadonlySet<string>,
 ): boolean {
   return (
-    conv.pending_api_error_kind === "auth" &&
+    conv.pending_api_error_kind === "auth" && conv.agent_type !== "codex" &&
     !!conv.owner_device_id &&
     remoteDeviceIds.has(conv.owner_device_id)
   );

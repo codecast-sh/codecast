@@ -104,8 +104,11 @@ describe("auth recovery through the backend handler", () => {
       f.conversation("conversations_dismissed", "auth", { inbox_dismissed_at: f.now }),
       f.conversation("conversations_sub", "auth", { is_subagent: true, runs_in_parent: true }),
       f.conversation("conversations_codex", "auth", { agent_type: "codex" }));
-    expect(await f.run()).toEqual({ acted: "nothing_blocked", dismissed: 1 });
+    // The signed-out Codex session waits for its own account, and gets no Claude restart.
+    expect(await f.run()).toMatchObject({ acted: "exhausted" });
+    expect(f.tables.conversations.find((c) => c._id === "conversations_sub")!.pending_api_error).toBe(false);
     expect(f.tables.daemon_commands).toHaveLength(0);
+    expect(f.tables.pending_messages).toHaveLength(0);
   });
 
   test("remote credential recovery handles a fleet without remote devices", async () => {

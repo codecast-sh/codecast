@@ -100,7 +100,7 @@ describe("buildSettlePrompt / parseSettleReply", () => {
   });
 
   test("an ask stays open over a machine's turn, until its person writes", () => {
-    const row = { settle_verdict: "needs_input", settle_verdict_at: 10, settle_ask: { need: "decision", text: "Pick one" }, last_turn_origin: "machine" } as const;
+    const row = { settle_verdict: "needs_input", settle_verdict_wording: 1, settle_verdict_at: 10, settle_ask: { need: "decision", text: "Pick one" }, last_turn_origin: "machine" } as const;
     expect(unansweredAsk(row)).toBe("Pick one");
     expect(unansweredAsk({ ...row, last_person_turn_at: 5 })).toBe("Pick one");
     expect(unansweredAsk({ ...row, last_person_turn_at: 11 })).toBeNull();

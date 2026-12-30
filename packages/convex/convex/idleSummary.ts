@@ -325,10 +325,12 @@ export type SettleContext = {
 };
 
 /** The ask the last check found, while no person has written since: a turn a machine opened seldom repeats it.
- *  Before verdicts named their wording an ask was never carried over, so one on this very turn is what is being asked again. */
-export function unansweredAsk(conv: Pick<Doc<"conversations">, "settle_verdict" | "settle_verdict_at" | "settle_verdict_wording" | "updated_at" | "settle_ask" | "last_turn_origin" | "last_person_turn_at">): string | null {
-  if (conv.settle_verdict !== "needs_input" || !conv.settle_ask?.need || conv.last_turn_origin !== "machine") return null;
-  if (conv.settle_verdict_wording === undefined && (conv.settle_verdict_at ?? 0) >= conv.updated_at) return null;
+ *  Not one from before verdicts named their wording: that classifier also put a colleague's asks to the person, and the
+ *  model holds on to any ask it is handed (24 of 24 replies on such a row, against none without it). */
+export function unansweredAsk(conv: Pick<Doc<"conversations">, "settle_verdict" | "settle_verdict_at" | "settle_verdict_wording" | "thread_state_status" | "thread_state_at" | "settle_ask" | "last_turn_origin" | "last_person_turn_at">): string | null {
+  if (conv.settle_verdict !== "needs_input" || conv.settle_verdict_wording === undefined || !conv.settle_ask?.need || conv.last_turn_origin !== "machine") return null;
+  // The agent has said since that the work is done.
+  if (conv.thread_state_status === "done" && (conv.thread_state_at ?? 0) > (conv.settle_verdict_at ?? 0)) return null;
   return (conv.last_person_turn_at ?? 0) > (conv.settle_verdict_at ?? 0) ? null : conv.settle_ask.text;
 }
 
