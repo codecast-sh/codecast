@@ -9,7 +9,7 @@ import { parsePageTarget } from "./publishApps.js";
 export const SET_AUDIENCE_NOTE =
   "--team closes a decision's page to you, its decision's team and whoever may read the decision; every version closes with it, and --public opens it again. " +
   "With - as the page it reads a list from stdin: one page per line, or the --json of an earlier run, which is a line per page, written as each is done. " +
-  "A list leaves open every page that another decision shows too, since its readers would lose it, and every page it could not find that out for; name such a page alone to close it. " +
+  "A list leaves open every page that another decision shows too, since its readers would lose it, one with more decisions than the twenty a closed page holds, and every page it could not find that out for; name such a page alone to close it. " +
   "Run --dry-run first. A page with a password or email gate, and one no decision was asked with, stays as it is. " +
   "To undo a run: cast publish set - --public < run.json opens the pages it closed. If the run was cut off, give it the --json of the dry run before it: that opens every page the run would have closed, also one somebody closed by hand in between.";
 
@@ -48,6 +48,7 @@ const SAYS: Record<string, string> = {
   own_lock: "stays: has a lock of its own",
   no_decision: "stays: found no decision asked with it",
   shown_elsewhere: "stays: another decision shows it too, and its readers would lose it",
+  too_many_decisions: "stays: closed, it would hold only its newest twenty decisions, and the readers of the others would lose it",
   not_known: "stays: could not find out whether another decision shows it",
   not_found: "no page of yours",
   failed: "FAILED",
@@ -168,12 +169,21 @@ export async function runSetAudience(
   const work = async () => {
     for (let i = next++; i < slugs.length; i = next++) {
       const slug = slugs[i];
-      const held = heldBy(slug);
+      let held = heldBy(slug);
       let row: AudienceRow | null = null;
       let why = "The server's answer was empty.";
       try {
-        row = await apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(options.dryRun || held ? { dry_run: true } : {}) }, { exitOnError: false });
-        if (held && row?.result === "would_close") row.result = held;
+        const ask = (dry: boolean) => apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(dry ? { dry_run: true } : {}) }, { exitOnError: false });
+        // A page of a list is asked about before it closes: its answer says whether it can hold all its decisions.
+        row = await ask(!!(options.dryRun || look));
+        if (look && row?.result === "would_close") {
+          if (!held && row.older_decisions) held = "too_many_decisions";
+          if (held) row.result = held;
+          else if (!options.dryRun) {
+            row = null;
+            row = await ask(false);
+          }
+        }
       } catch (err) {
         why = err instanceof Error ? err.message : String(err);
       }

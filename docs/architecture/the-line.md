@@ -168,7 +168,8 @@ the open decisions by `by_task`.
   asking session is told once which pages closed or could not be closed.
   `cast publish set <page> --team` closes a page by hand
   (`audienceChange`; `set -` takes a list, `--dry-run` changes nothing). A list
-  leaves open a page that another decision shows too, since that decision's
+  leaves open a page that another decision shows too, or that has more
+  decisions than the twenty a closed page holds, since those decisions'
   readers would lose it (`lib/pagesShown.ts`).
   A file published again updates its closed page only from the session that
   filed it; another session's card gets a page of its own (`pageToUpdate`),
