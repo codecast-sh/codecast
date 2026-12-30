@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DEV_SESSION_HEADER, devSessionFile } from "../../shared/contracts/devSession";
 import { EventEmitter } from "node:events";
-import { REFUSED, adminCheckout, cliIdentity, devSessionHandler, devSignInPlugin, endCalls, refusal as refusalFor, writeDevSession, type HeldSession } from "./devSignIn";
+import { REFUSED, adminCheckout, cliIdentity, devSessionHandler, devSignInPlugin, endCalls, refusal as refusalFor, writeDevSession, endOwed, HeldSessions } from "./devSignIn";
 
 const PROD = "https://convex.codecast.sh";
 const SECRET = "invented-secret";
@@ -130,7 +130,7 @@ describe("devSessionHandler", () => {
     return handler(incoming as never, res as never).then(() => ({ status, body: JSON.parse(body) }));
   }
   const minted = { token: "jwt", refreshToken: "ref", user: { _id: "u1" } };
-  const base = { secret: () => SECRET, port: () => 3401, held: [] as HeldSession[] };
+  const base = { secret: () => SECRET, port: () => 3401, get held() { return new HeldSessions(tmp()); } };
 
   test("mints once for tabs that ask together", async () => {
     let mints = 0;
@@ -199,7 +199,7 @@ describe("devSessionHandler", () => {
   });
 
   test("marks each session as this server's, keeps a page on one it holds, and replaces one it does not", async () => {
-    const held: HeldSession[] = [];
+    const held = new HeldSessions(tmp());
     let n = 0;
     const handler = devSessionHandler(() => PROD, () => [], {
       ...base,
@@ -215,9 +215,9 @@ describe("devSessionHandler", () => {
     expect((await call(handler)).body.session).toBe("s1");
     expect(await asking("s1")).toEqual({ status: 200, body: { keep: true } });
     expect((await asking("from-before-the-restart")).body.session).toBe("s2");
-    held[0].endsAt = Date.now();
+    held.sessions[0].endsAt = Date.now();
     expect((await asking("s1")).body.session).toBe("s3");
-    expect(held.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
+    expect(held.sessions.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
   });
 
   test("a page keeps its session only while cast is signed in to the same account and deployment", async () => {
@@ -226,7 +226,7 @@ describe("devSessionHandler", () => {
     let n = 0;
     const handler = devSessionHandler(() => web, () => [], {
       ...base,
-      held: [],
+      held: new HeldSessions(tmp()),
       identity: () => me,
       checkout: () => "/repo",
       mint: async (_root, user) => ({ ...minted, user: { _id: user }, session_id: `s${++n}`, ends_at: Date.now() + 3_600_000 }),
@@ -250,7 +250,7 @@ describe("devSessionHandler", () => {
     let userId = "u1";
     const handler = devSessionHandler(() => PROD, () => [], {
       ...base,
-      held: [],
+      held: new HeldSessions(tmp()),
       identity: () => ({ userId, convexUrl: PROD }),
       checkout: () => "/repo",
       mint: async (_root, user) => { await Bun.sleep(5); return { ...minted, user: { _id: user } }; },
@@ -282,9 +282,9 @@ test("a stopped server's call to end its sessions outlives the server's whole pr
   checkout(root, "");
   // Slower than the server's own exit, as the real call is.
   fs.writeFileSync(path.join(root, "packages/convex/run.sh"), `sleep 0.5; echo "$2" > "${root}/ended.tmp"; mv "${root}/ended.tmp" "${root}/ended"`);
-  const held = JSON.stringify({ id: "a", endsAt: Date.now() + 3_600_000, root, mark: { kind: "dev_server", machine: "box", port: 3401 } });
-  const script = `const { heldSessions } = await import(${JSON.stringify(path.join(import.meta.dir, "devSignIn.ts"))}); heldSessions().push(${held}); console.log("up"); setInterval(() => {}, 1000);`;
-  const server = spawn(process.execPath, ["--no-env-file", "-e", script], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  const held = JSON.stringify({ id: "a", endsAt: Date.now() + 3_600_000, root, mark: { kind: "dev_server", machine: "box", port: 3401 }, for: { userId: "u1", convexUrl: PROD } });
+  const script = `const { heldSessions } = await import(${JSON.stringify(path.join(import.meta.dir, "devSignIn.ts"))}); heldSessions().hold(${held}); console.log("up"); setInterval(() => {}, 1000);`;
+  const server = spawn(process.execPath, ["--no-env-file", "-e", script], { detached: true, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, CODECAST_DIR: root } });
   await new Promise((resolve) => server.stdout!.once("data", resolve));
   process.kill(-server.pid!, "SIGTERM");
   await new Promise((resolve) => setTimeout(resolve, 200));
@@ -292,3 +292,112 @@ test("a stopped server's call to end its sessions outlives the server's whole pr
   for (let i = 0; i < 50 && !fs.existsSync(path.join(root, "ended")); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   expect(JSON.parse(fs.readFileSync(path.join(root, "ended"), "utf-8"))).toEqual({ session_ids: ["a"], made_by: { kind: "dev_server", machine: "box", port: 3401 } });
 }, 20_000);
+
+describe("a session's end that did not work the first time", () => {
+  const mark = { kind: "dev_server" as const, machine: "box", port: 3401 };
+  const session = (root: string, id = "a") => ({ id, endsAt: Date.now() + 3_600_000, root, mark, for: { userId: "u1", convexUrl: PROD } });
+  const owed = (dir: string) => { try { return fs.readdirSync(path.join(dir, "dev-session", "owed")).sort(); } catch { return []; } };
+  /** A checkout whose run.sh writes down its calls, prints something it should not, and exits with what the file `code` says. */
+  function backend(code: number) {
+    const root = tmp();
+    checkout(root, "");
+    fs.writeFileSync(path.join(root, "code"), String(code));
+    fs.writeFileSync(path.join(root, "packages/convex/run.sh"), `echo "$2" >> "${root}/calls"; echo "key-that-must-stay-out" >&2; exit "$(cat "${root}/code")"`);
+    return { root, answers: (c: number) => fs.writeFileSync(path.join(root, "code"), String(c)), calls: () => { try { return fs.readFileSync(path.join(root, "calls"), "utf-8").trim().split("\n").map((l) => JSON.parse(l)); } catch { return []; } } };
+  }
+  const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await Bun.sleep(50); expect(check()).toBe(true); };
+  /** As if the process that wrote them were gone. */
+  const orphan = (dir: string) => {
+    const gone = Bun.spawnSync(["true"]).pid;
+    for (const name of owed(dir)) {
+      const file = path.join(dir, "dev-session", "owed", name);
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf-8")), pid: gone }));
+    }
+  };
+
+  test("refused when the server stops, it is ended by the next one, which says so while it cannot", async () => {
+    const [dir, b] = [tmp(), backend(2)];
+    const held = new HeldSessions(dir);
+    held.hold(session(b.root));
+    held.hold(session(b.root, "b"));
+    const file = path.join(dir, "dev-session", "owed", "a.json");
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    held.stop();
+    await until(() => b.calls().length === 1);
+    expect(owed(dir)).toEqual(["a.json", "b.json"]);
+
+    // Still this process's own: another server's look leaves them.
+    const said: string[] = [];
+    await endOwed((l) => said.push(l), dir);
+    expect([b.calls().length, said]).toEqual([1, []]);
+
+    orphan(dir);
+    await endOwed((l) => said.push(l), dir);
+    expect(owed(dir)).toEqual(["a.json", "b.json"]);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain("2 sign-ins of an earlier dev server could not be ended (packages/convex/run.sh refuses the call here)");
+    expect(said[0]).not.toContain("key-that-must-stay-out");
+
+    b.answers(0);
+    await endOwed((l) => said.push(l), dir);
+    expect(b.calls().at(-1)).toEqual({ session_ids: ["a", "b"], made_by: mark });
+    expect([owed(dir), said.length]).toEqual([[], 1]);
+  });
+
+  test("a call that fails is made again after a while, apart from the server", async () => {
+    const [dir, b] = [tmp(), backend(1)];
+    // The waits between two tries, cut short and written down.
+    const bin = tmp();
+    fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\necho "$1" >> "${b.root}/waits"; [ "$1" = 300 ] && echo 0 > "${b.root}/code"; exit 0\n`, { mode: 0o755 });
+    const before = process.env.PATH;
+    process.env.PATH = `${bin}:${before}`;
+    try {
+      const held = new HeldSessions(dir);
+      held.hold(session(b.root));
+      held.stop();
+    } finally {
+      process.env.PATH = before;
+    }
+    await until(() => owed(dir).length === 0);
+    expect(b.calls()).toHaveLength(3);
+    expect(fs.readFileSync(path.join(b.root, "waits"), "utf-8").trim().split("\n")).toEqual(["0", "30", "300"]);
+  });
+
+  test("one that is over by itself is forgotten without a call", async () => {
+    const [dir, b] = [tmp(), backend(0)];
+    new HeldSessions(dir).hold({ ...session(b.root), endsAt: Date.now() - 1 });
+    await endOwed(() => {}, dir);
+    expect([owed(dir), b.calls()]).toEqual([[], []]);
+  });
+
+  test("a session minted while the server is told to stop reaches no page and is ended", async () => {
+    const [dir, b] = [tmp(), backend(0)];
+    const held = new HeldSessions(dir);
+    let release = () => {};
+    const handler = devSessionHandler(() => PROD, () => [], {
+      secret: () => SECRET, port: () => 3401, held,
+      identity: () => ({ userId: "u1", convexUrl: PROD }),
+      checkout: () => b.root,
+      mint: async () => { await new Promise<void>((r) => { release = r; }); return { token: "jwt", refreshToken: "ref", user: { _id: "u1" }, session_id: "late", ends_at: Date.now() + 3_600_000 }; },
+    });
+    const ask = async () => {
+      let status = 0, body = "";
+      const res = { statusCode: 0, setHeader() {}, end(t: string) { status = this.statusCode; body = t; } };
+      await handler({ method: "POST", headers: ok.headers, socket: { remoteAddress: ok.peer } } as never, res as never);
+      return { status, body: JSON.parse(body) };
+    };
+    const asked = ask();
+    await until(() => release.toString() !== "() => {}");
+    held.stop();
+    release();
+    const stopping = { status: 503, body: { error: "this dev server is stopping" } };
+    expect(await asked).toEqual(stopping);
+    expect(await ask()).toEqual(stopping);
+    await until(() => owed(dir).length === 0);
+    expect(b.calls()).toEqual([{ session_ids: ["late"], made_by: { ...mark, machine: os.hostname() } }]);
+    // The process's own exit after it asks for nothing twice.
+    held.stop();
+    await Bun.sleep(200);
+    expect(b.calls()).toHaveLength(1);
+  });
+});
