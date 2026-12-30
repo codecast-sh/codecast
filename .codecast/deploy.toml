@@ -130,6 +130,9 @@ unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/
 run = "bash scripts/deploy-phase.sh mobile $sha"
 policy = "auto"
 after = ["backend"]
+# A send took about 45 minutes on 2026-12-30, and a change can wait behind one already going out: at the default 30 the
+# changes it was carrying ended as "Deploy stuck".
+deadline = "2h"
 
 # Sent by the server once CI on main is green (auto). The send cuts the release in CI
 # (scripts/cut-desktop-release.sh dispatches cut-desktop-release.yml), which builds, signs and
