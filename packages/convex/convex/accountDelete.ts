@@ -236,7 +236,7 @@ export async function addressHolders(ctx: QueryCtx, ids: Id<"users">[], address_
 /** Takes a deleted account out of the log. A row stands for an address, so it stays with the accounts that still have
  *  the address, and goes when there is none. */
 export async function forgetNoticeAccount(ctx: MutationCtx, userId: Id<"users">): Promise<void> {
-  // No index reaches into same_address. The table holds one mail per person of one send.
+  // No index reaches into same_address. The table holds one mail per person and send, of two sends.
   const rows = await ctx.db.query("account_notice_mails").collect();
   for (const row of rows) {
     const ids = [row.user_id, ...(row.same_address ?? [])];

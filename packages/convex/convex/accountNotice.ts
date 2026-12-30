@@ -4,6 +4,8 @@
 //   send   one mail per address, once ever
 //   status how far the send is
 //   stop   takes every mail still waiting off the queue; resume puts those and the refused ones back and carries on
+// sendNamed mails a second text to named accounts, once ever, after its own test copy. It has a queue of its own (kind
+// "named"), which status, stop and resume take as `kind`, and leaves the daily limit of the first send alone.
 // The text is an argument, never in this file, and must match the sum of the approved text. So is the list of test
 // accounts: the content of one file with its sum, the same for count, test and send. Every function returns
 // numbers only. An address is read at the moment its mail goes out, and is neither logged nor stored: the log
@@ -13,7 +15,7 @@ import { v, type Infer } from "convex/values";
 import { escapeHtml, resendTransportForBrand } from "@platform/email";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { QueryCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalQuery } from "./_generated/server";
 import { internalAction, internalMutation } from "./functions";
 import { BRAND } from "./emails/render";
@@ -37,12 +39,16 @@ export const FIRST_NAME = "[first name]";
 const groupValidator = v.union(v.literal("normal"), v.literal("opted_out"), v.literal("deleted"), v.literal("never_signed_in"));
 /** `used`: people who synced a conversation, connected GitHub or opened team chat. `everyone`: every account. */
 const scopeValidator = v.union(v.literal("used"), v.literal("everyone"));
+/** The two sends. Left out it is "send", which passes already scheduled rely on. */
+const kindValidator = v.union(v.literal("send"), v.literal("named"));
+const kindArgs = { kind: v.optional(kindValidator) };
 const textArgs = { subject: v.string(), body: v.string(), sum: v.string() };
 /** `test_list`: a file's content, one domain or users id per line, `#` starts a comment. `test_list_sum`: its sha256. */
 const testListArgs = { test_list: v.string(), test_list_sum: v.string() };
 
 type Group = Infer<typeof groupValidator>;
 type Scope = Infer<typeof scopeValidator>;
+type Kind = Infer<typeof kindValidator>;
 type Listed = { user_ids: Id<"users">[]; address_hash: string; group: Group; used: boolean };
 type Claimed = { id: Id<"account_notice_mails">; to: string; name?: string };
 type Page = { listed: Listed[]; tests: number; no_address: number; cursor: string; done: boolean };
@@ -371,6 +377,31 @@ export const send = internalAction({
   },
 });
 
+async function assertFirstStart(ctx: QueryCtx, kind: Kind): Promise<void> {
+  const earlier = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", kind)).first();
+  if (earlier) throw new Error("The send was started before; see status");
+}
+
+async function queueMails(
+  ctx: MutationCtx, kind: Kind, { subject, body, sum }: { subject: string; body: string; sum: string },
+  { mails, scope, groups, per_day }: { mails: { user_ids: Id<"users">[]; address_hash: string }[]; scope: Scope; groups: Group[]; per_day?: number },
+): Promise<{ queued: number }> {
+  const tests = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "test").eq("state", "sent")).collect();
+  if (!tests.some((t) => t.sum === sum)) throw new Error("No test copy of this text went out");
+  let queued = 0;
+  for (const { user_ids, address_hash } of mails) {
+    // An account deleted since the list was read must not come back through its id or its address's hash.
+    const [first, ...rest] = await addressHolders(ctx, user_ids, address_hash);
+    if (!first) continue;
+    queued++;
+    await ctx.db.insert("account_notice_mails", {
+      kind, user_id: first._id, same_address: rest.map((u) => u._id), address_hash, scope, groups, sum, state: "queued", per_day, pass_no: 1, updated_at: Date.now(),
+    });
+  }
+  await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject, body, sum, kind, pass_no: 1 });
+  return { queued };
+}
+
 export const start = internalMutation({
   args: {
     ...textArgs, test_list_sum: v.string(), scope: scopeValidator, groups: v.array(groupValidator), approved_number: v.number(),
@@ -380,33 +411,40 @@ export const start = internalMutation({
   handler: async (ctx, args): Promise<{ queued: number }> => {
     assertPerDay(args.per_day);
     if (args.mails.length > MAX_MAILS) throw new Error(`More than ${MAX_MAILS} mails`);
-    const earlier = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send")).first();
-    if (earlier) throw new Error("The send was started before; see status");
+    await assertFirstStart(ctx, "send");
     const counted = (await lastCount(ctx, args.test_list_sum))[args.scope];
     const number = GROUPS.filter((g) => args.groups.includes(g)).reduce((sum, g) => sum + counted[g], 0);
     if (args.approved_number > number) throw new Error(`The approved ${args.approved_number} is above the ${number} counted`);
-    const tests = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "test").eq("state", "sent")).collect();
-    if (!tests.some((t) => t.sum === args.sum)) throw new Error("No test copy of this text went out");
-    let queued = 0;
-    for (const { user_ids, address_hash } of args.mails) {
-      // An account deleted since the list was read must not come back through its id or its address's hash.
-      const [first, ...rest] = await addressHolders(ctx, user_ids, address_hash);
-      if (!first) continue;
-      queued++;
-      await ctx.db.insert("account_notice_mails", {
-        kind: "send", user_id: first._id, same_address: rest.map((u) => u._id), address_hash, scope: args.scope, groups: args.groups, sum: args.sum, state: "queued", per_day: args.per_day, pass_no: 1, updated_at: Date.now(),
-      });
+    return await queueMails(ctx, "send", args, args);
+  },
+});
+
+/** One mail to each address of these accounts. The final yes was for this list, so more or fewer addresses, or an
+ *  account without one, sends nothing. An opt-out does not count, as in the first send; an account without a sign-in gets none. */
+export const sendNamed = internalMutation({
+  args: { ...textArgs, user_ids: v.array(v.id("users")), approved_number: v.number() },
+  handler: async (ctx, args): Promise<{ queued: number }> => {
+    await assertApprovedText(args);
+    assertCanMail();
+    await assertFirstStart(ctx, "named");
+    const listed: Listed[] = [];
+    for (const id of new Set(args.user_ids)) {
+      const user = await ctx.db.get(id);
+      if (!user?.email) throw new Error("A named account is gone or has no address");
+      listed.push({ user_ids: [id], address_hash: await sha256Hex(normalAddress(user.email)), group: await groupOf(ctx, user, await hasSynced(ctx, id)), used: true });
     }
-    await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum, pass_no: 1 });
-    return { queued };
+    const mails = onePerAddress(listed);
+    if (mails.length !== args.approved_number) throw new Error(`${mails.length} addresses, not the approved ${args.approved_number}`);
+    return await queueMails(ctx, "named", args, { scope: "everyone", groups: ["normal", "opted_out"], mails });
   },
 });
 
 /** Takes the next mail off the queue before it is sent, so a pass that dies never sends it again. */
 export const claimNext = internalMutation({
-  args: { pass_no: v.number() },
+  args: { ...kindArgs, pass_no: v.number() },
   handler: async (ctx, args): Promise<Claimed | { wait_ms: number } | "skipped" | null> => {
-    const next = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send").eq("state", "queued")).first();
+    const kind = args.kind ?? "send";
+    const next = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", kind).eq("state", "queued")).first();
     // A resume hands the queue to a new pass, and the one before it ends here.
     if (!next || next.pass_no !== args.pass_no) return null;
     // The day's mails are counted by their times alone, so deleting an account gives none of the day back.
@@ -434,7 +472,7 @@ export const claimNext = internalMutation({
       return "skipped";
     }
     await ctx.db.patch(next._id, { state: "claimed", updated_at: Date.now() });
-    await ctx.db.insert("account_notice_slots", { taken_at: Date.now() });
+    if (kind === "send") await ctx.db.insert("account_notice_slots", { taken_at: Date.now() });
     return claimed;
   },
 });
@@ -448,13 +486,13 @@ export const settle = internalMutation({
 });
 
 export const pass = internalAction({
-  args: { ...textArgs, pass_no: v.number() },
+  args: { ...textArgs, ...kindArgs, pass_no: v.number() },
   handler: async (ctx, args): Promise<void> => {
     await assertApprovedText(args);
     assertCanMail();
     let failures = 0;
     for (let i = 0; i < MAILS_PER_PASS; i++) {
-      const next: Claimed | { wait_ms: number } | "skipped" | null = await ctx.runMutation(internal.accountNotice.claimNext, { pass_no: args.pass_no });
+      const next: Claimed | { wait_ms: number } | "skipped" | null = await ctx.runMutation(internal.accountNotice.claimNext, { kind: args.kind, pass_no: args.pass_no });
       if (!next) return;
       if (next === "skipped") continue;
       if ("wait_ms" in next) {
@@ -476,9 +514,9 @@ export const pass = internalAction({
 });
 
 export const status = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<Status> => {
-    const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send")).collect();
+  args: kindArgs,
+  handler: async (ctx, args): Promise<Status> => {
+    const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", args.kind ?? "send")).collect();
     const out: Status = { queued: 0, claimed: 0, sent: 0, failed: 0, stopped: 0, changed: 0, total: rows.length };
     for (const row of rows) out[row.state]++;
     return out;
@@ -487,9 +525,9 @@ export const status = internalQuery({
 
 /** Halts the send: every waiting mail becomes "stopped", so a running pass finds nothing more. One already handed over still goes. */
 export const stop = internalMutation({
-  args: {},
-  handler: async (ctx): Promise<{ stopped: number }> => {
-    const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send").eq("state", "queued")).collect();
+  args: kindArgs,
+  handler: async (ctx, args): Promise<{ stopped: number }> => {
+    const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", args.kind ?? "send").eq("state", "queued")).collect();
     for (const row of rows) await ctx.db.patch(row._id, { state: "stopped", updated_at: Date.now() });
     return { stopped: rows.length };
   },
@@ -497,16 +535,16 @@ export const stop = internalMutation({
 
 /** Queues the stopped and the refused mails again and carries on, with this daily limit or none. One pass at a time: the new one takes over. */
 export const resume = internalMutation({
-  args: { ...textArgs, per_day: v.optional(v.number()) },
+  args: { ...textArgs, ...kindArgs, per_day: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ queued: number }> => {
-    const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", "send")).collect();
+    const rows = await ctx.db.query("account_notice_mails").withIndex("by_kind_state", (q) => q.eq("kind", args.kind ?? "send")).collect();
     if (!rows.length) throw new Error("Nothing was started");
     if (rows.some((r) => r.sum !== args.sum)) throw new Error("The text is not the one the send started with");
     assertPerDay(args.per_day);
     const waiting = rows.filter((r) => r.state === "queued" || r.state === "failed" || r.state === "stopped");
     const pass_no = Math.max(...rows.map((r) => r.pass_no ?? 0)) + 1;
     for (const row of waiting) await ctx.db.patch(row._id, { state: "queued", per_day: args.per_day, pass_no, updated_at: Date.now() });
-    await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum, pass_no });
+    await ctx.scheduler.runAfter(0, internal.accountNotice.pass, { subject: args.subject, body: args.body, sum: args.sum, kind: args.kind, pass_no });
     return { queued: waiting.length };
   },
 });
