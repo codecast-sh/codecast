@@ -323,4 +323,12 @@ test("a failed write is uncertain and gets a second look, unlike a failed prefli
   expect(asked.some((b) => b.slug === "latebroken" && !b.dry_run)).toBe(true);
   expect(looked.length).toBe(2);
   expect(run.err).toContain("Closed or possibly closed");
+  expect(rows(run.out).find((r: any) => r.slug === "plain1").result).toBe("closed");
+
+  asked = [];
+  const undo = await castPublish(["set", "-", "--public", "--json"], run.out);
+  expect(undo.code).toBe(1);
+  expect(undo.err).toContain("Not opened, because that run never learned whether it closed them: latebroken");
+  expect(rows(undo.out).map((r: any) => [r.slug, r.result])).toEqual([["plain1", "opened"]]);
+  expect(sent()).toEqual([["plain1", "public", false]]);
 }, 60_000);
