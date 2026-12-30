@@ -88,6 +88,18 @@ test("a parked continue does not come back to a session killed since, or held to
   }
 });
 
+test("a continue whose session has a person's message waiting is over, whichever came first", async () => {
+  for (const order of ["before", "after"]) {
+    const w = world();
+    if (order === "before") await w.say(w.first, "please go on");
+    await w.continueAll();
+    if (order === "after") await w.say(w.first, "please go on");
+    await w.reserve("records");
+    const status = (content: string) => w.rows().filter((r) => r[0] === w.first._id && r[1] === content).map((r) => r[2]);
+    expect([order, status("please go on"), status("continue")]).toEqual([order, ["pending"], ["cancelled"]]);
+  }
+});
+
 // A host nobody reserved is asked to start as soon as a message waits for it, so the wake is out before it becomes records.
 const woken = (w: ReturnType<typeof world>) => wakeDevicesFor([w.host], Date.now()).length > 0;
 
@@ -128,7 +140,8 @@ test("a continue from before the recovery mark is known by its id, never by its 
     content: "continue", status: "pending", created_at: 1, retry_count: 0, client_id, ...extra,
   });
   const sent = ["auto-switch-continue-1", "acct-switch-1", "continue-blocked-1", "acct-revive-1", "revive-1"].map((id) => row(id));
-  const left = [row("typed-1"), row("cli-send-1"), row("continue-blocked-2", { human: true }), row("continue-blocked-3", { queued: true })];
+  const other = { conversation_id: w.second._id };
+  const left = [row("typed-1", other), row("cli-send-1", other), row("continue-blocked-2", { ...other, human: true }), row("continue-blocked-3", { ...other, queued: true })];
   w.tables.pending_messages!.push(...sent, ...left);
   await w.reserve("records");
   expect(sent.map((r) => r.status)).toEqual(sent.map(() => "held"));
