@@ -58,8 +58,9 @@ test("a new trigger shows none, and an edit shows the pin it carries with the co
   await edit.unmount();
 });
 
+let review = ""; // what the confirm sheet said
 // The server takes the pin off the original the copy names: the form sends that name, and only while the copy shows a pin.
-async function submitted(props: Record<string, unknown>, switchToCodex = false, removePin = false) {
+async function submitted(props: Record<string, unknown>, switchToCodex = false, removePin = false, whileReviewing?: () => void) {
   const sent: any[] = [];
   const real = convex.mutation.bind(convex);
   (convex as any).mutation = async (_ref: unknown, args: any) => { sent.push(args); return { task_id: "new", short_id: "tr-9" }; };
@@ -68,6 +69,8 @@ async function submitted(props: Record<string, unknown>, switchToCodex = false, 
     if (switchToCodex) await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "codex") as HTMLButtonElement).click());
     if (removePin) await act(async () => (f.host.querySelector('button[aria-label="Remove the pin"]') as HTMLButtonElement).click());
     await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Set trigger") as HTMLButtonElement).click());
+    review = document.body.querySelector("[data-switch-row]")?.parentElement?.textContent ?? "";
+    if (whileReviewing) await act(async () => whileReviewing());
     const confirm = [...document.body.querySelectorAll("button")].find((b) => /^(Set trigger|Confirm|Start|Arm)/.test(b.textContent?.trim() ?? "") && !f.host.contains(b));
     await act(async () => (confirm as HTMLButtonElement).click());
     await f.unmount();
@@ -78,13 +81,46 @@ async function submitted(props: Record<string, unknown>, switchToCodex = false, 
 }
 
 test("a copy of my pinned trigger names the original so the server copies its pin, and a copy that dropped the pin does not", async () => {
-  expect((await submitted({ seedTask: pinned }))[0]).toMatchObject({ copy_pins_from: "tr1", agent_type: "claude" });
-  expect((await submitted({ seedTask: pinned }, true))[0].copy_pins_from).toBeUndefined();
-  expect((await submitted({ seedTask: { ...pinned, user_id: "users_other", cc_account: undefined, pinned: true } }))[0].copy_pins_from).toBeUndefined();
+  expect((await submitted({ seedTask: pinned }))[0]).toMatchObject({ copy_of: { task_id: "tr1", cc_account: "work" }, agent_type: "claude" });
+  expect((await submitted({ seedTask: pinned }, true))[0].copy_of).toEqual({ task_id: "tr1" });
+  expect((await submitted({ seedTask: { ...pinned, user_id: "users_other", cc_account: undefined, pinned: true } }))[0].copy_of).toEqual({ task_id: "tr1" });
 });
 
 test("a copy whose pin the person took off carries no account: the pin decides who pays", async () => {
   const sent = (await submitted({ seedTask: pinned }, false, true))[0];
   expect(sent).toMatchObject({ agent_type: "claude" });
-  expect([sent.copy_pins_from, sent.cc_account, sent.claude_profile]).toEqual([undefined, undefined, undefined]);
+  expect([sent.copy_of, sent.cc_account, sent.claude_profile]).toEqual([{ task_id: "tr1" }, undefined, undefined]);
+});
+
+test("a copy sends the pin its review showed, though the original's changes while the review is open", async () => {
+  const sent = (await submitted({ seedTask: pinned }, false, false, () => useInboxStore.setState({ agentTasks: { tr1: { ...pinned, cc_account: "spare" } } } as any)))[0];
+  expect(review).toContain("account work");
+  expect(sent.copy_of).toEqual({ task_id: "tr1", cc_account: "work" });
+  // The next review shows the pin as it is by then.
+  await submitted({ seedTask: pinned });
+  expect(review).toContain("account spare");
+  useInboxStore.setState({ agentTasks: {} } as any);
+});
+
+test("a copy keeps the definition its original runs as, leaves the agent to it, and says what it holds the runs to", async () => {
+  const user = "users_samvit";
+  const scout = { _id: "ad1", short_id: "ad-1", name: "scout", description: "d", mode: "propose", disallowed_tools: ["WebFetch"], user_id: user, workspace: `user:${user}`, created_at: 1, updated_at: 1 };
+  useInboxStore.setState({ agentDefinitions: { ad1: scout } } as any);
+  const seedTask = { ...pinned, agent_type: undefined, agent_definition: "scout" };
+  const f = await mount({ seedTask });
+  expect(f.host.textContent).toContain("scout");
+  expect(f.host.textContent).toContain("read-only");
+  expect(f.host.textContent).toContain("without: WebFetch");
+  await f.unmount();
+  const [sent] = await submitted({ seedTask });
+  expect(sent).toMatchObject({ mode: "apply", agent_definition: "scout", copy_of: { task_id: "tr1", cc_account: "work" } });
+  expect("agent_type" in sent).toBe(false);
+  expect(review).toContain("scout, read-only");
+  expect(review).toContain("Reports only");
+  // Another agent, picked by hand, cannot hold a read-only definition: the form says so and sets nothing.
+  const g = await mount({ seedTask });
+  await act(async () => ([...g.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "codex") as HTMLButtonElement).click());
+  expect(g.host.querySelector('[role="alert"]')?.textContent).toContain('definition "scout" is read-only');
+  await g.unmount();
+  useInboxStore.setState({ agentDefinitions: {} } as any);
 });
