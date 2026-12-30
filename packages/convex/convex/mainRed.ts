@@ -23,10 +23,10 @@ import { internalAction, internalMutation, internalQuery, query } from "./functi
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
-import { computeWorkspaceKey, parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
-import { conversationFromSessionTrailer, normalizeRepository } from "./lib/gitRefs";
+import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
+import { normalizeRepository } from "./lib/gitRefs";
 import { isFailedConclusion } from "./lib/ciRunRead";
-import { announce, brief, linkScope, runThatMerged } from "./lib/mainRedBrief";
+import { announce, brief, culpritWork } from "./lib/mainRedBrief";
 import { recordExternalEventOnce } from "./externalEvents";
 import { commitBySha, mainCommitsAfter } from "./deployTargetsState";
 import { failureValidator, jobValidator } from "./lib/mainRedValidators";
@@ -717,15 +717,7 @@ async function raiseOrMerge(ctx: any, h: Doc<"main_ci_runs">, fresh: string[], c
 /** A new culprit: fire main_red with its payload, and brief. */
 async function raiseRed(ctx: any, h: Doc<"main_ci_runs">, jobs: JobRef[], failing: CiFailure[], c: { culprit_sha: string; culprit_exact: boolean; candidates: string[] }, now: number): Promise<void> {
   const commit = await commitBySha(ctx, h.repository, c.culprit_sha);
-  const session = commit ? await conversationFromSessionTrailer(ctx, commit.message, linkScope(h)) : undefined;
-  const run = await runThatMerged(ctx, h.workspace, c.culprit_sha, commit?.main_at ?? commit?.timestamp ?? h.at);
-  // The change that merge landed, where its workspace is the one the red is told in; its writer hears when the commit names no session.
-  const merged: Doc<"code_changes"> | null = run?.change_id ? await ctx.db.get(run.change_id) : null;
-  const change = merged?.workspace === h.workspace ? merged : null;
-  const writer: Doc<"conversations"> | null = !session && change?.writer_conversation_id ? await ctx.db.get(change.writer_conversation_id) : null;
-  const told = session ?? (writer && computeWorkspaceKey({ user_id: writer.user_id }, writer) === h.workspace ? writer._id : undefined);
-  const taskId = run?.task_id ?? change?.task_id ?? commit?.task_ids?.[0];
-  const task = taskId ? await ctx.db.get(taskId) : null;
+  const { run, change, told, task } = await culpritWork(ctx, h, c.culprit_sha, commit);
   const payload: MainRedPayload = {
     repo: h.repository,
     branch: h.branch,

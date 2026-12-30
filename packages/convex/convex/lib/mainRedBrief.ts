@@ -3,7 +3,7 @@
 // at most once per culprit commit. convex/mainRed.ts judges and places reds;
 // this tells them.
 import type { Doc, Id } from "../_generated/dataModel";
-import { parseWorkspaceKey, workspaceGrantsAccess } from "./accessKeys";
+import { computeWorkspaceKey, parseWorkspaceKey, workspaceGrantsAccess } from "./accessKeys";
 import { commitRecordedBy, conversationFromSessionTrailer } from "./gitRefs";
 import { scheduleTriggerMatch } from "./triggerMatch";
 import { recordExternalEventOnce } from "../externalEvents";
@@ -29,6 +29,20 @@ export async function runThatMerged(ctx: any, workspace: string, sha: string, ar
 export function linkScope(row: Pick<Doc<"main_ci_runs">, "workspace" | "team_id">) {
   const ws = parseWorkspaceKey(row.workspace);
   return row.team_id ? { teamId: row.team_id, current: undefined } : { userId: ws?.type === "personal" ? ws.userId : undefined, current: undefined };
+}
+
+/** What a red's culprit commit came from: the run that merged it, its change and task, and the session to tell. */
+export async function culpritWork(ctx: any, h: Doc<"main_ci_runs">, sha: string, commit: Awaited<ReturnType<typeof commitBySha>>) {
+  const session = commit ? await conversationFromSessionTrailer(ctx, commit.message, linkScope(h)) : undefined;
+  const run = await runThatMerged(ctx, h.workspace, sha, commit?.main_at ?? commit?.timestamp ?? h.at);
+  // The change that merge landed, where its workspace is the one the red is told in; its writer hears when the commit names no session.
+  const merged: Doc<"code_changes"> | null = run?.change_id ? await ctx.db.get(run.change_id) : null;
+  const change = merged?.workspace === h.workspace ? merged : null;
+  const writer: Doc<"conversations"> | null = !session && change?.writer_conversation_id ? await ctx.db.get(change.writer_conversation_id) : null;
+  const told = session ?? (writer && computeWorkspaceKey({ user_id: writer.user_id }, writer) === h.workspace ? writer._id : undefined);
+  const taskId = run?.task_id ?? change?.task_id ?? commit?.task_ids?.[0];
+  const task: Doc<"tasks"> | null = taskId ? await ctx.db.get(taskId) : null;
+  return { run, change, told, task };
 }
 
 /** The event's row (cast events ls) and its triggers, in the workspace it belongs to. */

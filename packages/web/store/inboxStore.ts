@@ -1492,8 +1492,7 @@ const SHARE_COLLECTIONS: Record<PublicShareKind, string[]> = {
   stack: ["decisionStacks"],
   trigger: ["agentTasks", "foreignTriggers"],
   run: ["workflowRuns"],
-  card: ["weeklyCards"],
-  change: ["codeChangeDetails"],
+  card: ["weeklyCards"], change: ["codeChangeDetails"],
 };
 
 /** A close parked behind the open-subtasks dialog (lib/taskActions closeTaskWithGuard). */
@@ -16888,8 +16887,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createLineSlice(),
   // A person's priorities (store/prioritiesSlice.ts): rank, tier, set aside, restore.
   ...createPrioritiesSlice(),
-  // A code change's words, its task, a drop and its link (store/codeChangesSlice.ts).
-  ...createCodeChangesSlice(),
+  ...createCodeChangesSlice(), // a code change's words, its task, a drop and its link
   // Trial cards (store/trialSlice.ts): a trial run's gate, answered on /trial.
   ...createTrialSlice(),
   ...createExpectationsSlice(answerDecisionDraft),
