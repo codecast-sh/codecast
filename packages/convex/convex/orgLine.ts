@@ -15,6 +15,7 @@ import { ownersModelOn } from "./sessionOwners";
 import { retainSessionCreator } from "./sessionLaunch";
 import { insertTaskComment, moveTaskStatus } from "./tasks";
 import { RUN_RELEASED } from "./lib/runHold";
+import { holdRowOf } from "./lib/machineChange";
 import { createRunCore, isLiveRunStatus, queueRunOnDaemon } from "./workflow_runs";
 import { planQueuedResumes, resumePlanned } from "./orgLineResumes";
 import { verifyApiToken } from "./apiTokens";
@@ -536,7 +537,7 @@ export async function lineSlotOf(ctx: Ctx, role: any, place: RunPlace): Promise<
 export async function slotStillFree(ctx: Ctx, role: any, place: RunPlace, repository?: string): Promise<boolean> {
   const at = await lineSlotOf(ctx, role, place);
   if (!at || (repository && at.slot.origin !== repository)) return false;
-  return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, at.user))) < slotRuns(at.device, at.slot);
+  return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, at.user))) < slotRuns({ ...at.device, reserved_for: (await holdRowOf(ctx, at.device)).reserved_for }, at.slot);
 }
 
 /** The pass in one transaction, as the tests drive it; `dry` plans only (orgLine.explain). */

@@ -1,3 +1,6 @@
+import type { Id } from "../_generated/dataModel";
+import { resolveOwnerDevice } from "./startQueue";
+import { refuseNewWorkOn } from "./recordsMachine";
 import { findConversationByAnyRef } from "../conversationSessionLookup";
 
 type Ctx = { db: any };
@@ -39,4 +42,44 @@ async function machineSentTo(ctx: Ctx, run: any): Promise<string | undefined> {
     if (device) return device;
   }
   return undefined;
+}
+
+// Hand a run to a daemon of its owner, which executes it in tmux with
+// `cast workflow run-daemon` (daemon.ts run_workflow). `device` pins it to
+// one machine (the one that asked, for `cast workflow run --detach`); without
+// it the run goes to the machine that holds its checkout, picked the way a
+// session start is (deviceRouting.pickOwnerDevice, the spawner's machine as
+// the sticky owner). Left to whichever daemon polled first, a cloud host took
+// a role's run on a laptop folder it does not have, and every isolated
+// station it spawned was parked on itself and prepared from the laptop's
+// shared tree (Union's Prove failures, 2026-10-14). `slug` names a shipped
+// template for a run with no workflows row (orgLine.startLineRun).
+export async function queueRunOnDaemon(
+  ctx: Ctx,
+  userId: Id<"users">,
+  runId: Id<"workflow_runs">,
+  opts: { slug?: string; device?: string; now?: number; existingRun?: boolean } = {},
+): Promise<void> {
+  const device = opts.device ?? (await runCheckoutDevice(ctx, userId, runId));
+  // The sticky checkout owner can be reserved even when other machines are open.
+  // Check the resolved destination for new work; an existing run may continue there.
+  if (!opts.existingRun) await refuseNewWorkOn(ctx, userId, device);
+  await ctx.db.insert("daemon_commands", {
+    user_id: userId,
+    command: "run_workflow",
+    args: JSON.stringify({ workflow_run_id: runId, ...(opts.slug ? { workflow_slug: opts.slug } : {}) }),
+    ...(device ? { target_device_id: device } : {}),
+    created_at: opts.now ?? Date.now(),
+  });
+}
+
+async function runCheckoutDevice(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">): Promise<string | undefined> {
+  const run = await ctx.db.get(runId);
+  if (!run?.project_path) return undefined;
+  const spawner = run.spawner_conversation_id ? await ctx.db.get(run.spawner_conversation_id) : null;
+  return (await resolveOwnerDevice(ctx, userId, {
+    projectPath: run.project_path,
+    gitRoot: spawner?.project_path === run.project_path ? spawner?.git_root : undefined,
+    ownerDeviceId: spawner?.owner_device_id ?? null,
+  })) ?? undefined;
 }

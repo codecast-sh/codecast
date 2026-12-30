@@ -1,7 +1,8 @@
 // Whether a machine takes a run placed on it by name (`cast flow run --device`): the one answer createFromCli starts by
 // and `cast flow run` asks for before it makes anything, dry run included (ct-117714).
+import { recordsRefusal } from "./lib/recordsMachine";
 import { v } from "convex/values";
-import { agentDisplayName, deviceDisplayName, normalizeGitOrigin } from "@codecast/shared/contracts";
+import { agentDisplayName, deviceDisplayName, machineHoldRow, normalizeGitOrigin } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
 import type { Id } from "./_generated/dataModel";
 import { query } from "./functions";
@@ -39,6 +40,9 @@ export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: Ru
   const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const place = placeRunOnDevice({ devices, target: o.target, asker: o.asker, project_path: o.project_path, origin: o.origin, now: o.now });
   if ("refusal" in place) return place;
+  // A machine reserved for its records takes no new run (lib/recordsMachine), named by --device or by a setting.
+  const records = recordsRefusal(machineHoldRow(place.row, devices));
+  if (records) return { refusal: records };
   const checkout = normalizeGitOrigin(o.origin ?? "") ?? (o.repository ? await askedCheckout(ctx, place.row, userId, place.project_path) : null);
   const unfit = unfitFor(place.row, { ...o, checkout, folder: place.project_path });
   return unfit ? { refusal: unfit } : place;
