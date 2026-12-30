@@ -41,11 +41,11 @@ export function uncoveredShip(exec: Exec, cwd: string, into: string, shown: Show
  * `mark` is what takes that back, absent where another landing of the run was marked already. A yes
  * may rest on recorded rebases (`shown`), which `confirm` checks, and one git does not find is a no that takes the mark
  * back. A batch's holder passes none for the runs it carries: each checked its own before it joined the line. No answer
- * is a no. A server from before the question has nothing more to say.
+ * is a no. `held` is the mark an earlier yes gave this caller: the new yes renews it. A server from before the question has nothing more to say.
  */
-export async function askLanding(post: Post, runId: string, head: string, confirm?: Confirm): Promise<{ no: string | null; mark?: number }> {
+export async function askLanding(post: Post, runId: string, head: string, confirm?: Confirm, held?: number): Promise<{ no: string | null; mark?: number }> {
   let answer: { refused?: string | null; shown?: Shown | null; mark?: number } | null;
-  try { answer = await post("/cli/workflow-runs/ask-landing", { run_id: runId, head_sha: head, going: true }); }
+  try { answer = await post("/cli/workflow-runs/ask-landing", { run_id: runId, head_sha: head, going: true, ...(held === undefined ? {} : { mark: held }) }); }
   catch (err) { return /has no \/cli\/workflow-runs\/ask-landing route/.test(said(err)) ? { no: null } : { no: `whether it may land could not be asked (${said(err)})` }; }
   if (answer?.refused) return { no: answer.refused };
   const mark = answer?.mark;
@@ -61,4 +61,33 @@ export async function askLanding(post: Post, runId: string, head: string, confir
 /** Take the mark a yes gave back when the push or the merge did not go through, so a Drop waits for nothing. The station's end clears it too, so a call that fails is let go. */
 export async function takeLandingBack(post: Post, runId: string, head: string, mark: number | undefined): Promise<void> {
   await post("/cli/workflow-runs/ask-landing", { run_id: runId, head_sha: head, going: false, ...(mark === undefined ? {} : { mark }) }).catch(() => {});
+}
+
+/** One run a landing carries, by the commit asked about: its own, with `confirm`, or one of its batch. */
+export type Landing = { run: string; sha: string; confirm?: Confirm };
+
+/**
+ * The runs one landing was told may land, and their marks. They are asked before the first step that reaches production,
+ * so a Drop accepted by then keeps its code out of it and a later one waits, and again straight before the push.
+ */
+export function landingMarks(post: Post) {
+  const held = new Map<string, { sha: string; mark?: number }>();
+  return {
+    /** Why this one may not land, or null, which marks it or renews its mark. */
+    async ask({ run, sha, confirm }: Landing): Promise<string | null> {
+      const was = held.get(run)?.mark;
+      const { no, mark } = await askLanding(post, run, sha, confirm, was);
+      // A no leaves the mark of an earlier yes, which is taken back with the rest.
+      if (!no) held.set(run, { sha, mark: mark ?? was });
+      return no;
+    },
+    /** Nothing of it lands now: every mark is taken back. */
+    async release(): Promise<void> {
+      const all = [...held];
+      held.clear();
+      for (const [run, l] of all) await takeLandingBack(post, run, l.sha, l.mark);
+    },
+    /** It landed: the marks stay until each run's own station ends. */
+    landed: () => held.clear(),
+  };
 }

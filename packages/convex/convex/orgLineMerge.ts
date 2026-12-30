@@ -565,11 +565,13 @@ export async function askLandingCore(ctx: any, userId: Id<"users">, args: { run_
   }
   const { refused } = said;
   const standing = run.landing_asked_at;
+  // Given to a caller with no mark standing, or one that renews its own by naming it.
   let given: { mark?: number } = {};
   if (args.going && !refused && run.change_id) {
     const at = Math.max(now, (standing ?? 0) + 1);
-    await ctx.db.patch(run._id, { landing_asked_at: at });
-    if (standing === undefined) given = { mark: at };
+    // A run waiting in line is asked for by the landing that carries it, so its own station's end says nothing of that landing.
+    await ctx.db.patch(run._id, { landing_asked_at: at, landing_carried: (await carriesRun(ctx, userId, run, now)) || undefined });
+    if (standing === undefined || standing === args.mark) given = { mark: at };
   } else if (!args.going && standing !== undefined && standing === args.mark) await ctx.db.patch(run._id, { landing_asked_at: undefined });
   // Whose change another person's run ships is not the holder's to read.
   return { ...(merges ? said : { refused: refused ? "its change may not land now" : null, shown: null }), ...given };

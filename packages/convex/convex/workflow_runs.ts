@@ -1249,7 +1249,7 @@ export const updateProgress = mutation({
         : {}),
       // A place at a capped station is the run's until it reports another station or ends.
       // The station that asked the last question before a push ended, so nothing of the run is going onto main now (changes.md CH10).
-      ...(run.landing_asked_at !== undefined && (ending || args.current_node_id !== run.current_node_id || (args.node_id === run.current_node_id && args.node_status && args.node_status !== "running")) ? { landing_asked_at: undefined } : {}),
+      ...(run.landing_asked_at !== undefined && !run.landing_carried && (ending || args.current_node_id !== run.current_node_id || (args.node_id === run.current_node_id && args.node_status && args.node_status !== "running")) ? { landing_asked_at: undefined } : {}),
       ...(run.station_place && (args.current_node_id !== run.station_place.node_id || args.run_status === "completed" || args.run_status === "failed") ? { station_place: undefined } : {}),
       updated_at: now,
     });

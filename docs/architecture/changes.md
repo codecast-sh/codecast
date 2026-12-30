@@ -528,7 +528,12 @@ push under way and will not say so: for ten minutes after the yes it holds off a
 and another run's start (`goingOntoMain`).
 
 Land asks it at `/cli/workflow-runs/ask-landing` with the commit it cleared, for
-its own run and then for each run in its batch. The server answers whoever may merge the
+its own run and then for each run in its batch. It asks before each step that reaches
+production ahead of the merge (a backend deploy), and again straight before the push: a change
+dropped by then never runs in production, and a Drop pressed later waits (`landingMarks` in the
+CLI's `workflow/landingAsk.ts`). A caller that names the mark it holds renews it. The mark on a
+run carried in another's batch (`landing_carried`) outlasts the run's own visit to its station,
+and holds for ten minutes after the last time it was asked for. The server answers whoever may merge the
 run with `cast line merge`: its owner, whoever may use the role behind it, and for a run
 with no role whoever reads it. It answers anyone else only while they hold the
 repository's lease and that run waits in its line, and then says no more than yes or no. A run told no stays out, and the batch is made again without it.

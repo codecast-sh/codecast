@@ -8981,6 +8981,8 @@ export default defineSchema({
     change_id: v.optional(v.id("code_changes")),
     // When the last question before its push was answered yes: a Drop waits while it is live (changes.md CH10).
     landing_asked_at: v.optional(v.number()),
+    // That yes was given to the landing that carries the run in its batch, while the run itself waits in line.
+    landing_carried: v.optional(v.boolean()),
     status: v.union(v.literal("pending"), v.literal("running"), v.literal("paused"), v.literal("completed"), v.literal("failed")),
     current_node_id: v.optional(v.string()),
     node_statuses: v.array(v.object({
