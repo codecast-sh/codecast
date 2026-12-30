@@ -30,6 +30,11 @@ beforeEach(() => {
 });
 
 const sends = () => calls.filter(([a]) => a === "sendMessage" || a === "queueMessage");
+// A new dispatch binding first reads the outbox from IndexedDB, and a send made during that read waits for it.
+const sent = async (n: number) => {
+  for (let i = 0; i < 100 && sends().length < n; i++) await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  await flush();
+};
 
 for (const [name, mods] of [["Enter", {}], ["⌘↵", { metaKey: true }], ["Ctrl+↵", { ctrlKey: true }]] as const) {
   test(`${name} during a turn sends at once`, async () => {
@@ -37,7 +42,7 @@ for (const [name, mods] of [["Enter", {}], ["⌘↵", { metaKey: true }], ["Ctrl
     await act(async () => { c.textarea().focus(); });
     expect(c.container.querySelector("[data-cc-queue-send]")).toBeNull();
     await c.key("Enter", mods);
-    await flush();
+    await sent(1);
     expect(sends()).toEqual([["sendMessage", `go left (${name})`]]);
     expect(c.textarea().value).toBe("");
     await c.unmount();
@@ -47,7 +52,7 @@ for (const [name, mods] of [["Enter", {}], ["⌘↵", { metaKey: true }], ["Ctrl
 test("texts an earlier build held go out in order while the agent is still working", async () => {
   useInboxStore.getState().setQueuedMessagesFor(CONV, ["first", "second"]);
   const c = await mountComposer({ props: midTurn() });
-  for (let i = 0; i < 100 && sends().length < 2; i++) await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  await sent(2);
   expect(sends()).toEqual([["sendMessage", "first"], ["sendMessage", "second"]]);
   expect(useInboxStore.getState().getQueuedMessages(CONV)).toEqual([]);
   expect(c.container.textContent).not.toMatch(/queued/i);
