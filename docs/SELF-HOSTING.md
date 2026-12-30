@@ -710,8 +710,8 @@ The GitHub App links pull requests and commits to the sessions that wrote them, 
 ### Configure
 
 ```bash
-# Base64-encode the private key
-cat your-app.pem | base64 | tr -d '\n'
+# Base64-encode the private key, as PKCS #8 (GitHub hands it out as PKCS #1)
+openssl pkcs8 -topk8 -nocrypt -in your-app.pem | base64 | tr -d '\n'
 
 # Set the env vars
 npx convex env set GITHUB_APP_ID "your-app-id"
@@ -918,7 +918,8 @@ A backend on a raw `<name>.convex.cloud` URL answers HTTP actions on `<name>.con
 | `CODECAST_CHEAP_MODEL` | Optional | Model for titles, summaries, briefs, ask and triage (default `claude-haiku-5-5`) |
 | `CODECAST_STRONG_MODEL` | Optional | Model for the heavier calls: Changes page stories and problem grounding (default `claude-sonnet-5-5`) |
 | `GITHUB_APP_ID` | For PR integration | GitHub App numeric ID |
-| `GITHUB_APP_PRIVATE_KEY` | For PR integration | GitHub App RSA private key (base64) |
+| `GITHUB_APP_PRIVATE_KEY` | For PR integration | GitHub App RSA private key (PKCS #8 PEM, base64) |
+| `GITHUB_APP_KEY_SOURCE`, `GITHUB_APP_KMS_KEY_ARN` | No | Sign as the App with an AWS KMS key instead ([vault.md](architecture/vault.md#the-github-apps-key)) |
 | `GITHUB_APP_WEBHOOK_SECRET` | For PR integration | Webhook signature verification |
 | `GITHUB_APP_SLUG` | For PR integration | GitHub App install link |
 | `GITHUB_APP_CLIENT_ID` | For PR integration | Verifies who completes an install |
