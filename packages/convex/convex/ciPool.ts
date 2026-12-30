@@ -57,8 +57,13 @@ export const QUEUE_WINDOW_MS = 60 * 60_000;
  * ct-112575), woken before any other type of the same market.
  */
 export const FAST_TYPES = ["c8id.16xlarge"];
-/** Hosts awake at once, whatever the queue: the budget's ceiling (sd-5197: 2 to 4 hosts). */
-export const MAX_AWAKE = 4;
+/**
+ * Hosts awake at once, whatever the queue: every host the pool has, with room for one more. It was 4 (sd-5197) until
+ * six commits waited up to 12 minutes with stopped hosts to spare (2026-12-30; Ashot: "just autoscale up as needed").
+ * A run costs the same on any host and an idle one stops, so more at once buys time, not hours; what bounds the bill
+ * is the month's on-demand hours.
+ */
+export const MAX_AWAKE = 8;
 
 export type PoolHost = {
   id: string;

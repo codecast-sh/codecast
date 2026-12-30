@@ -92,7 +92,7 @@ describe("planCiPool", () => {
   });
 
   test("never more than MAX_AWAKE awake", () => {
-    const hosts = Array.from({ length: 6 }, (_, i) => host(`codecast-ci-${i + 1}`, i < MAX_AWAKE - 1 ? { state: "running" } : {}));
+    const hosts = Array.from({ length: MAX_AWAKE + 2 }, (_, i) => host(`codecast-ci-${i + 1}`, i < MAX_AWAKE - 1 ? { state: "running" } : {}));
     const busy = hosts.filter((h) => h.state === "running").map((h) => h.name);
     expect(planCiPool(hosts, { queued: 10, busy, lastActivity: {} }, now).want).toBe(1);
   });
