@@ -15,9 +15,8 @@ import { isHostedAgentType } from "./agentClients";
 import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSession";
 import { doneClaimRefuted, type WorkState } from "./workState";
 import { isUnservedSession, type MachineWaitRow } from "./machineWait";
-import { finishedChild, type FinishedChildFacts } from "./finishedChild";
 import { runsInParentProcess, type RunsInParentFacts } from "./runsInParent";
-import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
+import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow, finishedChild, type FinishedChildFacts } from "./inboxMembership";
 // Field ownership (design C1): which channel writes which row field.
 export * from "./inboxFields";
 // Membership identity (subagents, rollups, stacked asks).
@@ -25,7 +24,6 @@ export * from "./inboxMembership";
 // The activity line under a session row.
 export * from "./activityLine";
 export * from "./machineWait";
-export * from "./finishedChild";
 
 // ── Buckets ──────────────────────────────────────────────────────────────────
 
