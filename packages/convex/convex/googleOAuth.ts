@@ -570,23 +570,19 @@ export const finishConfirm = internalMutation({
     const r = row as any;
     // Already confirmed — a re-clicked link is a no-op, not an error.
     if (!r.pending_confirm_hash) return { ok: true };
-    if (typeof r.pending_expires_at === "number" && Date.now() > r.pending_expires_at) {
-      // Expired pending rows are dead weight AND a live grant on the user's
-      // Google account — delete here, revoke upstream (via the action).
-      await ctx.db.delete(rowId);
-      return { ok: false, error: "expired", revoke_enc: r.refresh_token_enc, revoke_place: googlePlace(r.scope_user_id, r.email, "refresh_token_enc") };
-    }
-    if (r.pending_confirm_hash !== args.token_hash) {
-      // Wrong token, e.g. guessed. The row stays pending — the browser holding
-      // the real token may still confirm.
+    const expired = typeof r.pending_expires_at === "number" && Date.now() > r.pending_expires_at;
+    if (!expired && r.pending_confirm_hash !== args.token_hash) {
+      // A guessed token cannot destroy a grant the real browser can still confirm.
       return { ok: false, error: "bad_token" };
     }
-    if (r.scope_user_id.toString() !== args.user_id) {
-      // The relay, caught: the consenting browser's signed-in user is NOT the
-      // user the state named. The row binds the confirmer's Gmail to someone
-      // else's account — destroy it and revoke the grant.
+    if (expired || r.scope_user_id.toString() !== args.user_id) {
+      // Expired or relayed to a different user. Revoke only the pending row's grant.
       await ctx.db.delete(rowId);
-      return { ok: false, error: "wrong_account", revoke_enc: r.refresh_token_enc, revoke_place: googlePlace(r.scope_user_id, r.email, "refresh_token_enc") };
+      return {
+        ok: false, error: expired ? "expired" : "wrong_account",
+        revoke_enc: r.refresh_token_enc,
+        revoke_place: googlePlace(r.scope_user_id, r.email, "refresh_token_enc"),
+      };
     }
     await (ctx.db as any).patch(rowId, {
       pending_confirm_hash: undefined,

@@ -17,3 +17,10 @@ export const secretExtraFields = {
   // different value; a kept version carries its own copy, so a restore puts it back.
   exposed_at: v.optional(v.number()),
 };
+
+export const valueFieldValidators = {
+  fingerprint: v.optional(v.string()),
+  value_digest: v.optional(v.string()),
+  signin_expires_at: v.optional(v.number()),
+  has_otp: v.optional(v.boolean()),
+};

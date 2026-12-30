@@ -203,6 +203,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["githubWebhooks.ts:matchPRToConversation", row(1, "the conversation rows of the sessions already linked to the pull request")],
   ["githubWebhooks.ts:processPushEvent", git(1)],
   ["googleOAuth.ts:connectionScopesForUser", google(1)],
+  ["googleOAuth.ts:disconnect", google(1)],
+  ["googleOAuth.ts:finishConfirm", other(1, "the pending Google grant's address binds revocation to that grant, even on a wrong-account confirmation")],
   ["googleOAuth.ts:googleAccessTokenForUser", google(6)],
   ["googleOAuth.ts:getOwnedConnection", google(1)], // internal: the row a refresh reads, its email naming where its tokens are sealed
   ["googleOAuth.ts:refreshConnection", google(3)],

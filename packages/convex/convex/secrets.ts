@@ -34,6 +34,7 @@ import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDeci
 import { renewalOf } from "./lib/secretRenewal";
 import { countUses, dropUses, usesOf } from "./lib/secretUses";
 import { notifyAsked } from "./lib/secretAskNotice";
+import { valueFieldValidators } from "./lib/secretFields";
 import { decryptSecret, digestText, encryptSecret, otherDigestsOf, sealRowOf, secretDigestOf } from "./lib/secretCrypto";
 import { orKeyServiceError } from "./lib/keyService";
 import { consumePresence } from "./lib/presence";
@@ -324,13 +325,6 @@ function valueFields(kind: SecretKind, payload: SecretPayload) {
     has_otp: kind === "login" ? !!(payload as LoginPayload).totp_seed : undefined,
   };
 }
-
-const valueFieldValidators = {
-  fingerprint: v.optional(v.string()),
-  value_digest: v.optional(v.string()),
-  signin_expires_at: v.optional(v.number()),
-  has_otp: v.optional(v.boolean()),
-};
 
 async function namesOf(ctx: any, viewer: Id<"users">, ids: (Id<"users"> | undefined)[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
