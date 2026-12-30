@@ -33,7 +33,7 @@ export function makingWithin<T>(ms: number, run: () => Promise<T>): Promise<T> {
 
 /**
  * Run `run` with every making inside it ahead of other makers, in the place kept beyond the cap too, and waiting however
- * long: a landing's tree (mergeScratch.ts), made while it holds the repository's lease. On 2026-12-29 one waited over 28
+ * long: a landing's tree (landPlace.ts), made while it holds the repository's lease. On 2026-12-29 one waited over 28
  * minutes for a place behind other sessions' worktrees, with 24 landings waiting behind it.
  */
 export function makingFirst<T>(run: () => Promise<T>): Promise<T> {

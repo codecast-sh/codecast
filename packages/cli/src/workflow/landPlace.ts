@@ -200,7 +200,8 @@ async function openPlace(repo: string, name: string, at: string, records: string
   };
   const acquireWorkspace = acquire ?? (await import("../workspace/lifecycle.js")).acquireWorkspace;
   const purpose = { kind: "land-place" as const, pid: process.pid, started_at: Date.now() };
-  const { workspace, created } = await acquireWorkspace(repo, name, { branch, purpose, skipPool: true, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true })
+  const { makingFirst } = await import("../workspace/materializeSlot.js");
+  const { workspace, created } = await makingFirst(() => acquireWorkspace(repo, name, { branch, purpose, skipPool: true, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true }))
     .catch((err) => { giveBack(); throw err; });
   if (!created) return { why: "somebody else made it meanwhile" };
   // Off its branch, so a rebase in it never moves one.
@@ -234,7 +235,8 @@ function heldPlace(repo: string, name: string, opened: Opened, records: string, 
       installed = true;
       if (from === null && !setUp) {
         const heal = opts.heal ?? (async (r: string, n: string) => (await import("../workspace/lifecycle.js")).healWorkspace(r, n));
-        await heal(repo, name);
+        const { makingFirst } = await import("../workspace/materializeSlot.js");
+        await makingFirst(() => heal(repo, name));
       } else {
         const { installKey, readInstallStamp } = await import("../workspace/installStamp.js");
         const { install } = manifest.setup;
