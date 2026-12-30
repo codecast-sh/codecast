@@ -3,7 +3,7 @@ import { isClosedSession } from "@codecast/shared/contracts";
 import { UNCONFIRMED_DELIVERY_REASON, isMidWorkReviveNotice, isMoveInterruptNotice, isRecoveryContinueClientId, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
-import { steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
+import { parkForAttendingOwner, personSendContent, steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
 import { unreachableTerminalOf } from "@codecast/shared/contracts/deliveryHold";
@@ -55,7 +55,7 @@ import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendR
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
-import { composerSendContent, jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
+import { jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
@@ -812,7 +812,7 @@ export const sendMessageV2 = mutation({
       // What the row stores. A redrive matches the row its first attempt
       // wrote, whichever form that took (rows queued before frame tags were
       // neutralized hold the content as sent).
-      const content = await composerSendContent(ctx, conversation._id, userId, args.content);
+      const content = await personSendContent(ctx, conversation, userId, args.content);
       if (existing && !pendingMessageMatchesProductIntent(
         existing,
         conversation,
@@ -847,8 +847,15 @@ export const sendMessageV2 = mutation({
         };
       }
 
+      let parked: Awaited<ReturnType<typeof parkForAttendingOwner>> = null;
+      try {
+        if (!existing) parked = await parkForAttendingOwner(ctx, conversation, userId, { content: args.content, clientId: args.client_id, images: imageStorageIds });
+      } catch (error) {
+        return { status: "rejected" as const, code: "OWNER_ATTENDING", message: error instanceof Error ? error.message : String(error) };
+      }
+
       const waiting = await quotesWaiting(ctx, conversation._id, quoteClientIds);
-      if (!existing) {
+      if (!existing && !parked) {
         // Session login only (requireUser).
         await enqueuePendingMessage(ctx, conversation, userId, {
           content: await withTaskBrief(ctx, conversation, content, args.client_id),
@@ -864,7 +871,7 @@ export const sendMessageV2 = mutation({
         status: "acknowledged" as const,
         coverageViews: [],
         coverageCommandIds: [messagesCommandCoverageTarget(conversation._id)],
-        ...(quotes ? { result: { quotes } } : {}),
+        ...(quotes || parked ? { result: { ...(quotes ? { quotes } : {}), ...parked } } : {}),
       };
     });
   },

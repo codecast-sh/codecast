@@ -29,6 +29,7 @@ import { lineAuthorFor } from "../../lib/chatViews";
 import { ChatAuthorFace } from "../../components/chat/ChatAuthorFace";
 import { useChatAuthorLookups } from "../../hooks/useChatSync";
 import { teamMembersOf } from "../../lib/activeTeam";
+import { searchSessionMenu } from "../../lib/searchSessionMenu";
 import { pageOpenUrl } from "../../lib/publishedPageUrls";
 
 // Right-click payloads: a session header row or one message match inside it.
@@ -189,20 +190,8 @@ export default function SearchPage() {
   // One menu instance for the whole result list; rows call open(e, payload).
   const ctxMenu = useContextMenu<SearchCtxPayload>();
 
-  // The full triage menu (pin, label, stash…) mutates the inbox-store row, so
-  // it needs both proof of ownership (server-computed isOwn: row user vs auth
-  // user) AND the session present in the store. An own session outside the
-  // inbox window falls back to the read-only foreign menu: honest, never
-  // broken verbs.
   const openSessionMenu = (e: React.MouseEvent, result: SessionHitRow) => {
-    const stored = useInboxStore.getState().sessions[result.conversationId];
-    const isForeign = !(result.isOwn === true && stored);
-    ctxMenu.open(e, {
-      kind: "session",
-      result,
-      session: stored ?? ({ _id: result.conversationId, title: result.title } as InboxSession),
-      isForeign,
-    });
+    ctxMenu.open(e, { kind: "session", result, ...searchSessionMenu(result) });
   };
 
   // Arrow keys drive selection while focus stays in the input; single-letter

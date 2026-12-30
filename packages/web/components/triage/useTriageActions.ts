@@ -1,5 +1,6 @@
 "use client";
 
+import { isSessionPinned, toggleSessionPin } from "../../lib/sessionPins";
 import { useCallback, useMemo } from "react";
 import { useInboxStore } from "../../store/inboxStore";
 import type { UserRest } from "@codecast/shared/contracts";
@@ -74,9 +75,9 @@ export function useTriageActions(isOnInboxPage: boolean) {
   }, [isOnInboxPage, closeOverlayIfCurrent]);
 
   const pin = useCallback((id: string) => {
-    const session = useInboxStore.getState().sessions[id];
-    if (session && !session.is_pinned) checkMilestone("m-first-pin");
-    useInboxStore.getState().pinSession(id);
+    const state = useInboxStore.getState();
+    if (!isSessionPinned(state, id)) checkMilestone("m-first-pin");
+    toggleSessionPin(id);
   }, []);
 
   // Dim leaves the row where it is, so nothing advances.
@@ -87,7 +88,7 @@ export function useTriageActions(isOnInboxPage: boolean) {
 
   const label = useCallback((id: string) => {
     const store = useInboxStore.getState();
-    const session = store.sessions[id];
+    const session = store.sessions[id] ?? store.conversations[id];
     if (session) store.openPalette({ targets: [session], targetType: "session", mode: "bucket" });
   }, []);
 

@@ -123,6 +123,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   markOptimisticAsFailed: LOCAL_ECHO,
   markOptimisticAsRetrying: LOCAL_ECHO,
   removeOptimisticMessage: LOCAL_ECHO,
+  retireSuggestedSend: LOCAL_ECHO,
   resolvePendingUploads: LOCAL_ECHO,
   stampPendingDispatchContent: LOCAL_ECHO,
   setQueuedMessagesFor: LOCAL_ECHO,

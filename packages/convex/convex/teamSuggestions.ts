@@ -25,7 +25,8 @@ import { checkConversationAccess, getOwnerMembership, resolveVisibilityMode } fr
 import { effectiveMembershipVisibility } from "./teamVisibility";
 import { derivePresenceState, PRESENCE_FRESH_MS } from "./presenceState";
 import { performSessionSend } from "./pendingMessages";
-import { isHostedAgentType } from "@codecast/shared/contracts";
+import { composerSendContent } from "./sendAttribution";
+import { formatUserMessage, isHostedAgentType, isPollResponsePayload, isUserMessage, parseDecisionAnswer } from "@codecast/shared/contracts";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 
 type Ctx = { db: any };
@@ -175,6 +176,7 @@ export async function suggestFromTeammate(
   author: Doc<"users">,
   ownerId: Id<"users">,
   body: string,
+  clientKey?: string,
 ): Promise<Id<"guest_suggestions">> {
   const text = body.trim();
   if (!text) throw new Error("Write a message first");
@@ -194,7 +196,72 @@ export async function suggestFromTeammate(
     body: text,
     status: "pending",
     created_at: Date.now(),
+    ...(clientKey ? { client_key: clientKey } : {}),
   });
+}
+
+/** Which of these composer sends became suggestions here, in any state and however old: client id to suggestion. */
+export async function suggestedSends(ctx: Ctx, authorId: Id<"users">, conversationId: Id<"conversations">, clientIds: string[]): Promise<Map<string, Id<"guest_suggestions">>> {
+  const found = await Promise.all([...new Set(clientIds)].map(async (clientId) => {
+    const rows: Doc<"guest_suggestions">[] = await ctx.db
+      .query("guest_suggestions")
+      .withIndex("by_author_client_key", (q: any) => q.eq("author_user_id", authorId).eq("conversation_id", conversationId).eq("client_key", clientId))
+      .collect();
+    const send = rows.find((r) => !r.kind);
+    return send ? [[clientId, send._id] as const] : [];
+  }));
+  return new Map(found.flat());
+}
+
+/**
+ * What a composer send stores (composerSendContent), under the sender's name
+ * when the session is someone else's: unwrapped text reads to the agent as its
+ * own user's words, and a leading slash runs as that user's command. A press
+ * on a card (a poll payload, a decision's answer) is a payload the daemon
+ * parses, and a joint turn already names its authors, so those stay as they are.
+ */
+export async function personSendContent(ctx: { db: any }, conversation: any, userId: Id<"users">, content: string): Promise<string> {
+  const stored = await composerSendContent(ctx, conversation._id, userId, content);
+  if (!content.trim() || isPollResponsePayload(content) || parseDecisionAnswer(content) || isUserMessage(stored)) return stored;
+  if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return stored;
+  return formatUserMessage(publicPersonName(await ctx.db.get(userId)) ?? "a teammate", content);
+}
+
+/**
+ * A composer send into a session whose owner is in it: the words wait as a
+ * suggestion for them instead of being queued. Null means
+ * the send goes in the ordinary way. Every composer rail asks this, at send
+ * time: a window's own roster can be loading, or behind. A replay of a send
+ * already decided keeps that decision, whoever is in the session by then. A
+ * press on a card is an answer, not a message, and is never held. Throws, with
+ * nothing written, when the words cannot wait (a picture, too many waiting).
+ */
+export async function parkForAttendingOwner(
+  ctx: { db: any },
+  conversation: any,
+  userId: Id<"users">,
+  send: { content: string; clientId?: string; images?: readonly unknown[] },
+): Promise<{ suggestion_id: Id<"guest_suggestions"> } | null> {
+  if (String(conversation.user_id) === String(userId) || isPollResponsePayload(send.content) || parseDecisionAnswer(send.content)) return null;
+  if ((await checkConversationAccess(ctx, userId, conversation)) !== "team") return null;
+  if (send.clientId) {
+    const parked = (await suggestedSends(ctx, userId, conversation._id, [send.clientId])).get(send.clientId);
+    if (parked) return { suggestion_id: parked };
+    for (const table of ["pending_messages", "messages"]) {
+      const sent = await ctx.db.query(table)
+        .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", send.clientId))
+        .first();
+      if (sent) return null;
+    }
+  }
+  const sender = await ctx.db.get(userId);
+  if (!sender || sender.is_bot) return null;
+  const owner = await steeringOwnerFor(ctx, conversation, userId, Date.now());
+  if (!owner) return null;
+  if (send.images?.length) {
+    throw new Error("The owner is in this session, so your message waits for them, and what waits holds words only. Remove the picture, or try again once they have left");
+  }
+  return { suggestion_id: await suggestFromTeammate(ctx, conversation, sender, owner, send.content, send.clientId) };
 }
 
 // `answers`: who presses the real card, refused as a proposer. Questions are
