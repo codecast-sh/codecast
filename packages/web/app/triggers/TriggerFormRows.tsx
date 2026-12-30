@@ -17,6 +17,17 @@ export function FormRow({ label, children, className = "" }: { label: string; ch
   );
 }
 
+/** The agent definition the runs start as, and what it holds them to. */
+export function RunsAsRow({ name, limits }: { name: string; limits: string[] }) {
+  const t = useT();
+  return (
+    <FormRow label={t("Runs as")}>
+      <span className="py-2 text-meta font-mono text-sol-text-muted">{name}</span>
+      {limits.map((l) => <span key={l} className="py-2 text-meta text-sol-text-dim break-words">{l}</span>)}
+    </FormRow>
+  );
+}
+
 /** Who pays for the runs. `label` is the pin the trigger carries ("account work"), which only its owner reads;
  *  `hidden` is a pin that exists and is not the viewer's to read; `none` is a copy that arrives with no pin. The control
  *  beside the name takes it off, and the save carries that with the rest. A picker for another account or a profile

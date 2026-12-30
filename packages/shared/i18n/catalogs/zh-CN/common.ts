@@ -79,6 +79,7 @@ export const commonZhCN: Record<string, string> = {
   "Runs on": "运行于",
   "Pinned by its owner": "由所有者固定",
   "no pin": "未固定",
+  "Runs as": "运行身份",
   "No pin": "未固定",
   "Remove the pin": "取消固定",
   "Keep the pin": "保留固定",

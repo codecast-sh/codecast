@@ -83,13 +83,13 @@ import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines } from
 import { refusesResume } from "./pendingMessageWrites";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, releaseInFlight, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
-import { oauthApprovalCode, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
-import { repin, usageMayBlockAnyModel } from "./lib/modelRoom";
+import { oauthApprovalCode, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
+import { repin } from "./lib/modelRoom";
 import { runningClaudeModels } from "./lib/runningModels";
 import { withRecoveryWaits } from "./lib/recoveryWait";
 import { refusedElsewhere, spendCapsOf } from "./lib/spendCaps";
 import { RESUME_TEXT, switchContinueClientId, switchOwesResume } from "./pendingMessageWrites";
-import { hasUndeliveredContinue, insertSwitchCommand, insertSwitchCommands, switchOriginOf, type SwitchOrigin, offlineOwnerLabels } from "./lib/switchCommands";
+import { hasUndeliveredContinue, insertSwitchCommand, insertSwitchCommands, switchOriginOf, type SwitchOrigin, offlineOwnerLabels, spentTargetRefusal } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
 
@@ -138,7 +138,7 @@ export const continueAllBlocked = mutation({
     // need a switch (plain continue re-fails) and error-kind (statusful
     // 429/5xx, self-retrying) never enters the selection at all.
     const kinds = new Set(args.kinds ?? CONTINUE_BANNER_KINDS);
-    const { blocked: candidates, skipped, kept, keptOn, topLevelCount, subagentCount, totalBlocked, leftPinned } =
+    const { blocked: candidates, skipped, kept, keptOn, topLevelCount, subagentCount, totalBlocked, onPins } =
       await listBlockedConversations(ctx, userId, args.include_subagents === true, false, null);
     const blocked = actedBlockedConversations(candidates, args.include_subagents === true)
       .filter((c) => kinds.has(c.pending_api_error_kind ?? "error"));
@@ -152,7 +152,7 @@ export const continueAllBlocked = mutation({
         total_blocked: totalBlocked,
         kept: kept.length,
         kept_on: keptOn,
-        left_pinned: leftPinned,
+        left_pinned: onPins.length,
       };
     }
     await noteKept(ctx, kept);
@@ -184,7 +184,7 @@ export const continueAllBlocked = mutation({
       total_blocked: totalBlocked,
       kept: kept.length,
       kept_on: keptOn,
-      left_pinned: leftPinned,
+      left_pinned: onPins.length,
     };
   },
 });
@@ -314,7 +314,7 @@ export const requestAccountSwitch = mutation({
     const move = !!(wanted.profile || wanted.email);
     const person = !args.api_token;
     const listed = reviveWanted
-      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null, { only, move, person })
+      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null, { only, move, person }, true)
       : { blocked: [], skipped: [], kept: [], keptOn: [], topLevelCount: 0, subagentCount: 0, totalBlocked: 0 };
     const { topLevelCount, subagentCount, totalBlocked } = listed;
     // A whole-banner request can also dismiss skipped workers. It still only
@@ -395,6 +395,7 @@ export const requestAccountSwitch = mutation({
     const dismissedSubagents = await dismissSkippedWorkers(ctx, skipped);
     const res = await insertSwitchCommands(ctx, userId, {
       origin: await switchOriginOf(ctx, args),
+      releasePins: named, // a person moving named runs on purpose: the ones that move are released from their trigger's pin
       profile: wanted.profile,
       email: wanted.email,
       blocked,
@@ -1566,7 +1567,7 @@ export const autoSwitchCheck = internalMutation({
     // reads every machine, so one that has gone offline since, is kept for its
     // records or has recovery off still tells the others.
     const sessionLimitOf = await recordLimits(ctx, args.user_id, hostPass ? devices.filter((d) => d.device_id === args.device_id) : devices,
-      [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept, ...listedAll.oneBrief], now);
+      [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept, ...listedAll.oneBrief, ...listedAll.onPins], now);
     // Every re-check this pass books is for the same machine.
     const again = { user_id: args.user_id, ...(args.sweep_at !== undefined ? { sweep_at: args.sweep_at } : {}), ...(args.device_id ? { device_id: args.device_id } : {}) };
     const primary = await recoveryFleet(ctx, args.user_id, args.device_id, online, laptop ?? freshest);
@@ -1682,7 +1683,7 @@ export const autoSwitchCheck = internalMutation({
     // (With auto-switch on the user opted into the wider BLOCKED_WINDOW_MS revive.)
     const recentEnough = (c: Doc<"conversations">): boolean =>
       allowSwitch || blockedAt(c) >= now - AUTO_CONTINUE_WINDOW_MS;
-    const actable = (c: Doc<"conversations">): boolean => onClaudeAccount(c) && recentEnough(c) &&
+    const actable = (c: Doc<"conversations">): boolean => onClaudeAccount(c) && c.cc_pin_fixed !== true && recentEnough(c) &&
       (c.agent_type === "codex" ? isCodexStop(c) : c.pending_api_error_kind === "limit" || c.pending_api_error_kind === "auth" && (!c.owner_device_id || c.owner_device_id === primary.device_id));
     const signedOut = (c: Doc<"conversations">) => isSignedOut(c) && c.agent_type !== "codex";
     // Let the paced batches finish before another pass can replace their probe.

@@ -59,6 +59,10 @@ export async function listBlockedConversations(
   // The default bounds every automatic caller.
   cap: number | null = MAX_REVIVE,
   ask: RecoveryAsk = {},
+  // A trigger's run is held to its pinned account (cc_pin_fixed) and no fleet-wide decision moves it, so it is left out
+  // of the set and the counts and listed in `onPins` alone: its limit is still a fact about the account. A caller that
+  // names runs asks to keep them in.
+  withPinned = false,
 ): Promise<{
   blocked: Doc<"conversations">[];
   // The same rows before the cap, for a caller that caps per machine.
@@ -69,6 +73,8 @@ export async function listBlockedConversations(
   keptOn: string[];
   // Left out of all the others: held to their brief (lib/recordsHold.ts keepsToBrief). Their stop still tells about the account.
   oneBrief: Doc<"conversations">[];
+  // Left out of all the others: a trigger's runs, each on the account its trigger pins.
+  onPins: Doc<"conversations">[];
   topLevelCount: number;
   subagentCount: number;
   totalBlocked: number;
@@ -90,7 +96,10 @@ export async function listBlockedConversations(
   const records = includeSafety ? new Map() : await recordsMachines(ctx, userId);
   const kept = current.filter((c) => keptStopped(records, c, ask));
   const oneBrief = includeSafety ? [] : current.filter((c) => !kept.includes(c) && keepsToBrief(c, ask));
-  const all = kept.length || oneBrief.length ? current.filter((c) => !kept.includes(c) && !oneBrief.includes(c)) : current;
+  // The machine's rule and the brief come first: a pinned run there counts under them, never as left on its pin.
+  const parked = kept.length || oneBrief.length ? current.filter((c) => !kept.includes(c) && !oneBrief.includes(c)) : current;
+  const onPins = withPinned ? [] : parked.filter((c) => c.cc_pin_fixed === true);
+  const all = onPins.length ? parked.filter((c) => c.cc_pin_fixed !== true) : parked;
   const topLevel = all.filter((c: Doc<"conversations">) => !runsInParentProcess(c));
   const subagents = all.filter(runsInParentProcess);
   // A pass acts on so many at a time, and a machine wakes them in the order it gets them: those a person waits for lead.
@@ -105,6 +114,7 @@ export async function listBlockedConversations(
     kept,
     keptOn: keptLabels(records, kept),
     oneBrief,
+    onPins,
     topLevelCount: topLevel.length,
     subagentCount: subagents.length,
     totalBlocked: all.length,

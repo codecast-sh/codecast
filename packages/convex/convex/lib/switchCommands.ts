@@ -20,9 +20,11 @@ import {
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
 import { RESUME_TEXT } from "../pendingMessageWrites";
-import { withSafetyBlock, isReservedDevice } from "@codecast/shared/contracts";
-import { repin } from "./modelRoom";
+import { withSafetyBlock, isReservedDevice, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
+import { repin, usageMayBlockAnyModel } from "./modelRoom";
 import { keepsToBrief, keptStopped, recordsMachines } from "./recordsHold";
+import { poolUsageOverlay } from "../accountPool";
+import { runsOnClaudeProfile } from "../sessionLaunch";
 
 export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: Id<"conversations">): Promise<boolean> {
   for (const status of ["pending", "injected"] as const) {
@@ -112,6 +114,9 @@ export async function insertSwitchCommands(
     // restart does not get one: the daemon's id names the command, which is how
     // the server knows that continue for codecast's own (pendingMessageWrites.ts switchOfResumeSend).
     loopContinueIds?: Record<string, string>;
+    // A person moving the runs they named: a trigger's pinned run is moved like any other, and only when it really moves
+    // (its machine has the account) is it released from the pin. One that stays where it is keeps it.
+    releasePins?: boolean;
   },
 ): Promise<{
   devices: number;
