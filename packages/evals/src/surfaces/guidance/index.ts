@@ -237,7 +237,7 @@ const impl: SurfaceImpl = {
       maxTurns: repo || seed || snap.orchestrator ? 40 : 20,
       serveDir: serveDirOf(snap, ctx.runDir),
       claudeMd,
-      promptSha: createHash('sha256').update([claudeMd, ...(snap.orchestrator ? [promptOf(snap)] : []), ...(cleanChat ? [cleanChatNote(true, 'codecast'), cleanChatNote(false, 'codecast')] : [])].join('\n')).digest('hex'),
+      promptSha: createHash('sha256').update([claudeMd, ...(snap.orchestrator ? [promptOf(snap)] : []), ...(cleanChat ? [cleanChatNote(true, 'codecast'), cleanChatNote(false, 'codecast')] : [])].join('')).digest('hex'),
       ...(repo ? { workdir: (scratch: string) => buildRepo(scratch, repo) } : {}),
       ...(seed ? { seed: join(homePaths().snapshots, seed.transcript), cwd: seed.cwd } : {}),
     });
