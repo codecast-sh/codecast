@@ -184,8 +184,8 @@ export type FileViewerDeps = {
   headersFor: (url: string) => Record<string, string> | null | undefined;
   /** The browser path every unviewable file takes. */
   fallback: (url: string) => void;
-  /** The viewer is about to cover the screen: a read-aloud voice under it could not be stopped. */
-  beforeCover?: () => void;
+  /** The viewer is about to cover the screen: a read-aloud voice under it could not be stopped. What it returns is called once the open is over, however it ended. */
+  cover?: () => () => void;
   now?: () => number;
 };
 
@@ -269,7 +269,7 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
     const id = `open-${now()}-${++counter}`;
     active = { key, id, startedAt: tappedAt };
     onState({ kind: 'loading' });
-    deps.beforeCover?.();
+    const uncover = deps.cover?.();
     let result: Awaited<ReturnType<FileViewerNative['open']>>;
     try {
       result = await native.open({
@@ -288,6 +288,7 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
       result = { status: 'failed', reason: 'error' };
     } finally {
       if (active?.id === id) active = null;
+      uncover?.();
     }
     if (result.status === 'closed') {
       onState({ kind: 'idle' });

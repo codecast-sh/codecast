@@ -25,12 +25,15 @@ const slot: {
   announced: boolean;
   /** The read now playing is a new reply read by itself. */
   auto: boolean;
+  /** The read now playing has been heard: a clip or the device's voice was started for it. */
+  heard: boolean;
 } = {
   player: null,
   convex: null,
   place: null,
   announced: false,
   auto: false,
+  heard: false,
 };
 
 /** The one line shown when a huddle is on: a reply is never spoken over a call. */
@@ -66,12 +69,13 @@ async function readAloudBusyAnywhere(first: boolean): Promise<string | null> {
 
 function player(): ReadAloud {
   if (slot.player) return slot.player;
-  const p = createReadAloud(webReadAloudHost(() => slot.convex, readAloudBusyAnywhere));
+  const p = createReadAloud(webReadAloudHost(() => slot.convex, readAloudBusyAnywhere, () => (slot.heard = true)));
   slot.player = p;
   p.subscribe((s) => {
     if (s.phase === "idle") {
       slot.place = null;
       slot.auto = false;
+      slot.heard = false;
       if (slot.announced) {
         slot.announced = false;
         releaseVoiceAcrossWindows();
@@ -108,6 +112,7 @@ export function startReadAloud(req: Asked): string | null {
   slot.place = { idNow: idNow ?? (() => conversationId), owner: owner ?? null };
   p.start({ ...rest, scope: conversationId });
   slot.auto = false;
+  slot.heard = false;
   slot.announced = true;
   claimVoiceAcrossWindows();
   return null;
@@ -138,6 +143,11 @@ export function startAutoReadAloud(req: Asked): boolean {
 /** Whether the read now playing is a new reply read by itself (turning that off ends it). */
 export function readAloudIsAuto(): boolean {
   return slot.auto && (slot.player?.state.phase ?? "idle") !== "idle";
+}
+
+/** The window was hidden: a new reply that is still loading must not begin to speak there. One that is being heard goes on, and so does a read someone pressed. */
+export function stopUnheardAutoRead(): void {
+  if (readAloudIsAuto() && !slot.heard) slot.player?.stop();
 }
 
 /** Where the message being read was asked for, or null when nothing plays. */
@@ -171,4 +181,5 @@ export function _resetReadAloudForTests(): void {
   slot.place = null;
   slot.announced = false;
   slot.auto = false;
+  slot.heard = false;
 }
