@@ -539,11 +539,9 @@ import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMe
 import { buildLaunchdKickstartCommand, buildLaunchdPlistReloadCommand, DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
 export { buildLaunchdKickstartCommand, buildLaunchdPlistReloadCommand, watchdogSupervisionAction };
 export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
-import { ensureKeepSessionsDropIn, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
-import { findSystemDaemonUnit } from "./systemdUnits.js";
-import { teamHostHeartbeat } from "./hosts/teamMarker.js";
+import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
+import { readTeamHostMarker, teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
-import { ensurePortBlocks } from "./hosts/portBlocks.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
 import { formatInstall, installHarnessCause, installOf } from "./installLog.js";
 import { applyManagedPolicy, effectivePolicy, managedExcludedPaths, policySnippetAvailability, writeEffectivePolicyFile } from "./config/managedPolicy.js";
@@ -6177,8 +6175,8 @@ async function sendHeartbeat(): Promise<void> {
     // A team machine member's git (the App credential helper, https origins),
     // whatever path made them a member; once per process, off the beat.
     ensureMemberGit(log);
-    // Each user's own loopback ports there, set by the admin's daemon.
-    ensurePortBlocks(log);
+    // Each user's own loopback ports there, set by the admin's daemon. Loaded only on such a machine.
+    if (process.platform === "linux" && readTeamHostMarker()) void import("./hosts/portBlocks.js").then((m) => m.ensurePortBlocks(log), (err) => log(`[PORT-BLOCKS] not loaded: ${String(err).slice(0, 300)}`));
     // Team-gated agent snippets follow the team feature flags: install when a
     // team turns chat/calls on, disable when the last team turns it off.
     // The team policy that applies to this device, mirrored like sync_mode;
