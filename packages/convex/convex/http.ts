@@ -52,6 +52,7 @@ import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
 import { heartbeatStringList, heartbeatUpdateStatus } from "./lib/heartbeatFields";
 import { recordProfileReports, withRestartQueue } from "./lib/heartbeatProfiles";
 import { recordHeartbeat } from "./lib/recordHeartbeat";
+import { reportRecordsCopies } from "./lib/recordsCopies";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -2443,6 +2444,8 @@ http.route({
         });
       }
 
+      // Beside the calls below, so the beat waits for it once at the end, a moment at most (lib/recordsCopies.ts).
+      const copiesReported = reportRecordsCopies(body.records_copies, !("telemetry_opt_out" in result) || result.telemetry_opt_out);
       // A cloud host's readiness (Settings > Machines), in its own call so a
       // shape this server does not know never fails the heartbeat.
       if (body.host_readiness && typeof body.host_readiness === "object" && typeof device_id === "string") {
@@ -2483,11 +2486,7 @@ http.route({
       // here must not fail presence, and the daemon resends what was not taken.
       if (Array.isArray(body.harness_changes) && body.harness_changes.length > 0 && body.device_id) {
         try {
-          await ctx.runMutation(api.harnessChanges.report, {
-            api_token,
-            device_id: body.device_id,
-            changes: body.harness_changes,
-          });
+          await ctx.runMutation(api.harnessChanges.report, { api_token, device_id: body.device_id, changes: body.harness_changes });
         } catch (err) {
           console.error("harness_changes ingest failed:", err);
         }
@@ -2498,10 +2497,7 @@ http.route({
       // a failure here must not fail presence.
       if (Array.isArray(body.capability_contents) && body.capability_contents.length > 0) {
         try {
-          await ctx.runMutation(api.capabilities.reportCapabilityContents, {
-            api_token,
-            items: body.capability_contents,
-          });
+          await ctx.runMutation(api.capabilities.reportCapabilityContents, { api_token, items: body.capability_contents });
         } catch (err) {
           console.error("capability_contents ingest failed:", err);
         }
@@ -2518,6 +2514,7 @@ http.route({
       // Sleeping cloud hosts to wake, for a local daemon only; a query for the
       // same reason as the commands (users.getWakeDevices).
       const wake_devices = is_remote_device === true ? [] : await ctx.runQuery(api.users.getWakeDevices, { api_token });
+      await copiesReported;
 
       return new Response(JSON.stringify({ ...result, wake_devices, commands }), {
         status: 200,
