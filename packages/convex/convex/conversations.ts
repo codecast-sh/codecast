@@ -82,7 +82,7 @@ import {
   type InboxTruncation,
   type SessionActivity,
 } from "@codecast/shared/contracts";
-import { PIN_TURN_SLACK_MS, rowLiveDeadlines, pinPredatesUserMessage, placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
+import { rowLiveDeadlines, pinPredatesUserMessage, placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
 import { Doc, Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
 import { verifyApiToken } from "./apiTokens";
@@ -9102,6 +9102,7 @@ async function inboxOwnerRowFields(ctx: any, conv: any): Promise<Record<string, 
     owner_session_id: owners.owner_session_id ?? null,
     role_started: conv.role_started ?? null,
     owners_changed_at: conv.owners_changed_at ?? null,
+    pin_reopened_at: conv.pin_reopened_at ?? null,
     adopted_at: conv.adopted_at ?? null,
     wait_up_at: conv.wait_up_at ?? null,
     wait_up_count: conv.wait_up_count ?? null,
@@ -9590,8 +9591,8 @@ export async function scanInboxConversations(
             q.or(
               q.neq(q.field("thread_state_status"), "done"),
               q.eq(q.field("thread_state_at"), undefined),
-              // The absent check goes first: adding to an absent field throws, and or/and stop at the first answer.
-              q.and(q.neq(q.field("last_turn_at"), undefined), q.gt(q.field("last_turn_at"), q.add(q.field("thread_state_at"), PIN_TURN_SLACK_MS))),
+              q.neq(q.field("pin_reopened_at"), undefined),
+              q.eq(q.field("has_pending_messages"), true),
               q.eq(q.field("last_turn_origin"), "person"),
               q.gte(q.field("owners_changed_at"), q.field("parent_released_at")),
               q.and(q.neq(q.field("wait_up_count"), undefined), q.lte(q.field("message_count"), q.field("wait_up_count"))),

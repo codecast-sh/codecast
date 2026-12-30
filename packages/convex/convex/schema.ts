@@ -1785,6 +1785,9 @@ export default defineSchema({
     // Stamped on every owner write under the feature (people, role, parent
     // release), so a client holding the owners refetches them.
     owners_changed_at: v.optional(v.number()),
+    // On a subagent pinned done: the time of the machine's turn it took since,
+    // while that turn runs (lib/pinReopened).
+    pin_reopened_at: v.optional(v.number()),
     // RETIRED (org-staffing.md S28): the escalation stamp `cast escalate` wrote.
     // Nothing reads or writes it. It stays in the schema only until
     // `migrations:clearEscalationStamps` has run in prod (rows still carry it,

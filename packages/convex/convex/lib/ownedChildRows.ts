@@ -61,6 +61,7 @@ export function parentOwnedChildFields(child: any, parentId: Id<"conversations">
     owner_session_id: parentId.toString(),
     role_started: child.role_started ?? null,
     owners_changed_at: child.owners_changed_at ?? null,
+    pin_reopened_at: child.pin_reopened_at ?? null,
     parent_released_at: null,
     adopted_at: child.adopted_at ?? null,
     wait_up_at: child.wait_up_at ?? null,

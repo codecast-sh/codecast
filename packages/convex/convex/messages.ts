@@ -33,6 +33,7 @@ import { storeHostedReplay } from "./hostedReplay";
 import { canSendProductMessage, failBypassedInjectedMessages } from "./pendingMessages";
 import { isOwnRow, legacyEchoRows, pendingRowsForEcho, settleEchoedPending, settleEchoesOn, stampedEchoRows } from "./lib/echoSettle";
 import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
+import { pinReopenedPatch } from "./lib/pinReopened";
 import { personTurnAnswersPinPatch, personTurnStampPatch, isPersonCommand, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
 import { recordUsageDays, type UsageTurn } from "./lib/usageDaily";
 import { validateCommandId } from "./localFirstCommands";
@@ -1257,6 +1258,7 @@ export const addMessage = mutation({
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
     const turnKind = pinTurnKind(sendMsg);
     Object.assign(convPatch, turnOpenerPatch(conversation, opener, turnKind ? msgTimestamp : null));
+    Object.assign(convPatch, await pinReopenedPatch(ctx, conversation, turnKind ? msgTimestamp : null));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, turnKind === "person" ? msgTimestamp : null));
     Object.assign(convPatch, personTurnStampPatch(conversation, turnKind === "person" || answeredAsk || isPersonCommand(sendMsg) ? msgTimestamp : null));
     if (args.role === "user" && contentToStore?.trim() && !isCompactionSummaryMessage(contentToStore)) {
@@ -2036,6 +2038,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     }
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
     Object.assign(convPatch, turnOpenerPatch(conversation, lastTurnOpener, lastTurnAt));
+    Object.assign(convPatch, await pinReopenedPatch(ctx, conversation, lastTurnAt));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, lastPersonTurnAt));
     Object.assign(convPatch, personTurnStampPatch(conversation, Math.max(lastPersonTurnAt ?? 0, lastAskAnswerAt) || null));
     const userMsgs = args.messages.filter((m) => m.role === "user");

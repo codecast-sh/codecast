@@ -20,8 +20,6 @@ type FilterExpr =
 function evalFilter(expr: FilterExpr, row: any): any {
   if (expr.kind === "field") return fieldValue(row, expr.name);
   if (expr.kind === "literal") return expr.value;
-  if (expr.op === "and") return expr.args.every((arg) => evalFilter(arg, row));
-  if (expr.op === "or") return expr.args.some((arg) => evalFilter(arg, row));
   const a = expr.args.map((arg) => evalFilter(arg, row));
   switch (expr.op) {
     case "eq": return a[0] === a[1];
@@ -30,10 +28,8 @@ function evalFilter(expr: FilterExpr, row: any): any {
     case "lte": return a[0] === undefined || (a[1] !== undefined && a[0] <= a[1]);
     case "gt": return a[1] === undefined ? a[0] !== undefined : a[0] !== undefined && a[0] > a[1];
     case "gte": return a[1] === undefined || (a[0] !== undefined && a[0] >= a[1]);
-    case "add":
-      // As the backend: arithmetic on an absent field throws.
-      if (typeof a[0] !== "number" || typeof a[1] !== "number") throw new Error("fake db: add takes two numbers");
-      return a[0] + a[1];
+    case "and": return a.every(Boolean);
+    case "or": return a.some(Boolean);
     case "not": return !a[0];
     default: throw new Error(`fake db: unsupported filter op ${expr.op}`);
   }
@@ -47,7 +43,6 @@ const filterBuilder = {
   lte: (l: any, r: any): FilterExpr => op("lte", l, r),
   gt: (l: any, r: any): FilterExpr => op("gt", l, r),
   gte: (l: any, r: any): FilterExpr => op("gte", l, r),
-  add: (l: any, r: any): FilterExpr => op("add", l, r),
   and: (...args: any[]): FilterExpr => op("and", ...args),
   or: (...args: any[]): FilterExpr => op("or", ...args),
   not: (arg: any): FilterExpr => op("not", arg),

@@ -1151,6 +1151,7 @@ export type InboxSession = ToolBlockerRow & {
   owner_session_id?: string | null;
   role_started?: boolean | null;
   owners_changed_at?: number | null;
+  pin_reopened_at?: number | null;
   parent_released_at?: number | null;
   // When a person dragged it under its parent: where its card sits (it still
   // runs its own process; process gates read runsInParentProcess).
@@ -2788,7 +2789,7 @@ function workingSetRowOf(s: InboxSession): WorkingSetRow {
     parent_released_at: s.parent_released_at ?? null,
     thread_state_status: s.thread_state_status ?? null,
     thread_state_at: s.thread_state_at ?? null,
-    last_turn_at: s.last_turn_at ?? null,
+    pin_reopened_at: s.pin_reopened_at ?? null,
     last_turn_origin: s.last_turn_origin ?? null,
     owners_changed_at: s.owners_changed_at ?? null,
     wait_up_at: s.wait_up_at ?? null,
@@ -3777,7 +3778,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     // a heartbeat.
     s.owners_model ? `m:${s.implicit_owner ?? ""}` : "-",
     // A released subagent's seat (shared nestedSeat): a bit, moved by a pin, a new turn or an owners change.
-    s.is_subagent && s.parent_released_at != null ? (finishedChild(s) ? "f" : "r") : "",
+    s.is_subagent && s.parent_released_at != null ? (finishedChild(s) && !s.has_pending ? "f" : "r") : "",
     s.owner_session_id || "",
     // The escalation's standing flips once, on the next message.
     `${s.wait_up_person ?? ""}:${waitReachedPeople(s) ? 1 : 0}:${escalatedAsks(s) ? 1 : 0}`,

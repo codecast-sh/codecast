@@ -1,5 +1,5 @@
 import { personNameFor } from "./lib/personNaming";
-import { ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, answeredThreadStateFields, closeReturnsOnDone, finishedChild, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, finishedChild, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
@@ -10,6 +10,7 @@ export { deliverSessionNotification, deliverSessionNotificationToParties, idleDi
 import { routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
 import { agentOwnerFor, agentOwnerHears, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { askingCard, escalateWait, ownersModelOnMemo, rerouteEscalatedWait } from "./lib/inboxOwners";
+import { AT_WORK_STATUSES } from "./lib/pinReopened";
 import { sessionOwnerRow } from "./sessionOwners";
 import {
   IDLE_DIGEST_WINDOW_MS,
@@ -1056,17 +1057,16 @@ async function liveProcess(ctx: { db: any }, child: any, now: number): Promise<a
   return managed?.last_heartbeat && now - managed.last_heartbeat < HEARTBEAT_ALIVE_MS ? managed : null;
 }
 
-// What the daemon reports for a child in a turn, coming up, or parked on something that will wake it.
-const AT_WORK_STATUSES: ReadonlySet<string> = new Set([...ACTIVE_AGENT_STATUSES, ...MID_TURN_AGENT_STATUSES, "waiting", "dormant"]);
+// A child whose turn opened after its done pin and is not known to have ended: at work, or no status reported yet.
+// Turns stamp this as they land (lib/pinReopened); a child from before the stamp is read here.
+function reopened(child: any, live: any): boolean {
+  return child.pin_reopened_at != null || ((child.last_turn_at ?? 0) > (child.thread_state_at ?? 0) && (!live.agent_status || AT_WORK_STATUSES.has(live.agent_status)));
+}
 
-// A live child whose turn is over by its own word: done, not at work, with no
-// message queued for it (the turn that opens comes after the pin), and finished
-// as the inbox reads it (shared finishedChild) or done before a machine's turn
-// that has ended since. Only a status says that turn ended: a process that has
-// reported none yet may be about to work on it.
+// A live child whose turn is over by its own word: not at work, and finished as the inbox reads it once released.
 function declaredOver(child: any, live: any, releasedAt: number): boolean {
-  if (child.thread_state_status !== "done" || child.has_pending_messages || AT_WORK_STATUSES.has(live.agent_status ?? "")) return false;
-  return (child.last_turn_origin === "machine" && !!live.agent_status) || finishedChild({ ...child, parent_released_at: child.parent_released_at ?? releasedAt });
+  if (AT_WORK_STATUSES.has(live.agent_status ?? "") || reopened(child, live)) return false;
+  return finishedChild({ ...child, parent_released_at: child.parent_released_at ?? releasedAt });
 }
 
 export async function performReleaseDeadParentChildren(
@@ -1084,17 +1084,13 @@ export async function performReleaseDeadParentChildren(
   for (const child of page.page) {
     if (child.inbox_killed_at || child.status !== "active" || !(await ownersModelOnMemo(ctx, child))) continue;
     const waiting = standingWait(child) || (await askingCard(ctx, child));
-    if (!waiting) {
-      const live = await liveProcess(ctx, child, now);
-      if (!live || declaredOver(child, live, args.released_at)) continue;
-    }
+    const live = await liveProcess(ctx, child, now);
+    if (!waiting && (!live || declaredOver(child, live, args.released_at))) continue;
     if (child.parent_released_at == null) {
       // Its parent no longer owns it: an owners change no person made, so its
       // runner is the actor and `parent_ended` says why (lib/ownersAudit).
-      // Released for work past its done pin, it loses the pin: only this job reads the live status, and a turn
-      // this close to the pin would read as finished (finishedChild). Its next done pin takes it off the list.
-      const pastPin = !waiting && child.thread_state_status === "done" && (child.has_pending_messages || (child.last_turn_at ?? 0) > (child.thread_state_at ?? 0));
-      await withOwnersAudit(ctx, child, { user_id: child.user_id }, "parent_ended", () => ctx.db.patch(child._id, { parent_released_at: args.released_at, ...(pastPin ? answeredThreadStateFields() : {}) }), {
+      const pin_reopened_at = child.pin_reopened_at ?? (child.is_subagent && child.thread_state_status === "done" && live && reopened(child, live) ? child.last_turn_at : undefined);
+      await withOwnersAudit(ctx, child, { user_id: child.user_id }, "parent_ended", () => ctx.db.patch(child._id, { parent_released_at: args.released_at, pin_reopened_at }), {
         rowsUnchanged: true, ownersModel: true, read: shared.read,
       });
       released++;
