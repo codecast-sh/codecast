@@ -73,7 +73,7 @@ live = "github-status:codecast - web"
 # Sent by the server the moment a CLI commit lands on main (auto, start = "merge"), so every change that
 # reaches main goes out without anyone pressing: the cut runs while CI runs, and finalize publishes nothing
 # until codecast's CI verdict on the commit it built is green. Live once
-# dl.codecast.sh/latest.json names the commit (CLAUDE.md, CLI releases). Then its finish makes the team's machines update to it.
+# dl.codecast.sh/latest.json names the commit (CLAUDE.md, CLI releases). The server then makes the team's machines update to it.
 [[target]]
 name = "cli"
 ci_workflow = "runner:codecast-ci"
@@ -98,9 +98,8 @@ live = "json:https://dl.codecast.sh/latest.json#sourceCommit,version"
 policy = "auto"
 # A send waits for the cut in flight on the Mac, then up to an hour for CI on its commit before finalize.
 deadline = "4h"
-# Every release is forced (Ashot, 2026-12-29): the team's floor moves to it as soon as it is live, so each of the team's
-# machines updates within minutes. Only the team's floor: other teams keep their own (deploys.md DP20).
-finish = "cast force-update $version --team Codecast"
+# No finish: the server moves the team's floor to every release as it reads it from latest.json, whichever machine cut it
+# (teamCliFloor.forcePublishedRelease, deploys.md DP20).
 
 # Only the signing deploy supplies this job's manifest. The server shares mobile's standby list.
 [[target]]
