@@ -24,7 +24,7 @@ const BUDGETS: Record<string, number> = {
   "messages.ts": 151,
   "idleSummary.ts": 150,
   "notifications.ts": 160,
-  "teams.ts": 150,
+  "teams.ts": 152, // 2026-12-30: main sat at 150. The two more are what removing a member ends: the seat in a running call (lib/callSeatEnd) and the rows that act as an account (lib/accountAccess), leaves that load no other convex file
   "cloud.ts": 126, // 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
