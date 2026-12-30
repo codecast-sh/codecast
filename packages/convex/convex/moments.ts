@@ -37,7 +37,8 @@ import { agentJudgeFields, judgeInputs } from "./momentsSchema";
 import { judgeRunRow, liveBodyKey, momentRefs, momentView, readKeptBody } from "./lib/momentBody";
 import { putChunk } from "./lib/replayChunks";
 import { deleteHeldObjects } from "./lib/replayWrites";
-import { letGo, namesText } from "./lib/momentText";
+import { dropMomentText, letGo, namesText } from "./lib/momentText";
+export { dropMomentText } from "./lib/momentText";
 import type { ModelCallResult } from "@codecast/shared/contracts/modelCall";
 import { linesSince, renderExpectations, type ExpectationsVersion } from "@codecast/shared/contracts/expectations";
 import {
@@ -362,14 +363,6 @@ export const markReady = internalMutation({
     return true;
   },
 });
-
-/** A moment's stored text let go (lib/momentText.ts), and nothing reads it from here on; its row stays, with what was found on it. */
-export async function dropMomentText(ctx: any, momentId: Id<"moments">): Promise<void> {
-  const moment: Doc<"moments"> | null = await ctx.db.get(momentId);
-  if (!moment) return;
-  if (moment.body_key) await ctx.db.patch(moment._id, { body_key: undefined, body_expires_at: undefined });
-  await letGo(ctx, moment._id, [], moment.body_key);
-}
 
 /** A body's keep is over, reviewed or not, and whether or not its row still names it (prune unhooks an expired one first). A later reading's body has its own. */
 export const endKeep = internalMutation({
