@@ -403,6 +403,9 @@ describe("send", () => {
       ...text, test_list_sum: NO_TESTS.test_list_sum, scope: "everyone", groups: ["normal"], approved_number: 2, mails: listed,
     });
     expect(started).toEqual({ queued: 1 });
+    // Finish this send before the next test takes over the mail transport.
+    await settled();
+    expect(mails.map((m) => m.to[0])).toEqual(["P3@people.dev"]);
     const rows = await t.run((ctx) => ctx.db.query("account_notice_mails").collect());
     expect(rows.filter((r) => r.kind === "send").map((r) => [r.user_id, r.same_address])).toEqual([[ids[3], []]]);
     await settled(); // start schedules a pass; left running, it mails inside the next test

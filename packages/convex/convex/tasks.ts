@@ -592,6 +592,7 @@ async function handoffTaskThread(
 async function announceAssignment(
   ctx: any,
   o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string; quiet?: boolean },
+  runnerChecks?: Map<string, boolean>,
 ): Promise<void> {
   if (!o.assignee) return;
   const role = await roleAssigneeOf(ctx, o.assignee);
@@ -602,7 +603,7 @@ async function announceAssignment(
       client_id: `assigned:${o.task._id}:${role._id}`,
       from_user_id: o.actorUserId,
       from_conversation_id: o.fromConversationId,
-    });
+    }, runnerChecks);
     return;
   }
   const assigneeId = await resolveAssigneeToUserId(ctx, o.assignee, o.task.team_id);
@@ -4644,6 +4645,7 @@ export const batchAssign = mutation({
 
     // The handle resolves once per boundary, not once per task: resolving
     // reads the roster, and the whole batch usually sits in one workspace.
+    const runnerChecks = new Map<string, boolean>();
     const resolvedIn = new Map<string, Promise<string>>();
     const resolveFor = async (task: any): Promise<string> => {
       const boundary = await assigneeScopeOf(ctx, task);
@@ -4672,7 +4674,7 @@ export const batchAssign = mutation({
       await patchTask(ctx, task, { assignee: resolvedAssignee, updated_at: now });
 
       if (resolvedAssignee !== task.assignee) {
-        await announceAssignment(ctx, { task, assignee: resolvedAssignee, actorUserId: auth.userId, via: "human" });
+        await announceAssignment(ctx, { task, assignee: resolvedAssignee, actorUserId: auth.userId, via: "human" }, runnerChecks);
       }
 
       results.push({ short_id, success: true });
