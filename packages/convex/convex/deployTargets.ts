@@ -355,7 +355,7 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     const failedAt = last?.status !== "failed" && !last?.path_cancelled ? undefined
       : last.sha === pick.sha ? pick.at
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
-    const failed = failedAt !== undefined && failedAt >= pick.at && last!.sha === pick.sha ? await ctx.db.get(last!._id) : null;
+    const failed = failedAt !== undefined && failedAt >= pick.at && last!.sha === ((pick as { send?: string }).send ?? pick.sha) ? await ctx.db.get(last!._id) : null;
     const again = failed && (await sentOnceMoreAt(ctx, failed));
     if (again && again > Date.now()) { out.push({ target: t.name, why: `${last!.short_id} failed on ${pick.sha.slice(0, 7)}; sent once more after ${new Date(again).toISOString().slice(11, 16)} UTC` }); continue; }
     if (!again && failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} ${last!.path_cancelled ? "was cancelled" : "failed"}${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
