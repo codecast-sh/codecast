@@ -209,9 +209,23 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   let probes: Probe[] = [], topRed: Show = {};
   /** The first stack above the longest green one is red on a test the top failed: that landing's change has failed CI
    *  twice, in two stacks, so neither the top's rerun nor a longer stack can say more. */
-  const decided = () => {
+  const blamed = () => {
     const first = probes[greenLength(probes)];
     return first?.state === "failed" && shareFailure(first.show, topRed);
+  };
+  /** Whether the split ends early on that. Only after one more look at the longer stacks: a run that passed since its
+   *  last poll would land the change about to be blamed. */
+  let settled = false;
+  const decided = () => settled;
+  const confirmBlame = async () => {
+    if (settled || !blamed()) return;
+    await Promise.all(probes.map(async (p, i) => {
+      if (p.state !== "unjudged" || i < greenLength(probes)) return;
+      const r: Show = await a.post("/cli/ci/show", { repository, sha: p.sha }).catch(() => ({}));
+      const request = landingRequest(r);
+      if (passed(r, gate.name ?? null) || (request?.status === "completed" && request.conclusion === "success")) probes[i] = { ...p, state: "passed", show: r };
+    }));
+    settled = blamed();
   };
   /** Asks for the stacks longer than the holder's own, once, when the pool has the top's rerun. */
   let longer = () => {};
@@ -219,7 +233,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
     probes = prefixes.map((sha, i) => ({ sha, branch: `land-probe/${a.runId}/${i + 1}`, state: "unjudged", show: {}, why: "the batch was judged without it" }));
     let settle = () => {};
     const enough = new Promise<void>((r) => { settle = r; });
-    const run = (i: number, asked?: () => void) => probe(prefixes[i], i + 1, asked).then((p) => { probes[i] = p; if (decided()) settle(); });
+    const run = (i: number, asked?: () => void) => probe(prefixes[i], i + 1, asked).then(async (p) => { probes[i] = p; await confirmBlame(); if (decided()) settle(); });
     let own: Promise<void> = Promise.resolve();
     await new Promise<void>((asked) => { own = run(0, asked).then(asked); });
     const rest = new Promise<void>((done) => {
@@ -232,7 +246,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
     if (!probing) return hold(line);
     await probing;
     a.log(decided() ? `CI (${runner}) says which landing made the batch red without the top's second run` : `${line}; the batch goes by its shorter stacks`);
-    return { split: { top: topRed, reds, probes, runner } };
+    return { split: { top: topRed, reds, probes: [...probes], runner } };
   };
   /** The probes' branches on origin now. */
   const probeBranches = new Set<string>();
@@ -259,7 +273,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
         if (++reds >= 2 && probing) {
           a.log(`CI (${runner}) failed twice on the batch's top ${short(a.tip)}; its shorter stacks say which landing made it red`);
           await probing;
-          return { split: { top: r, reds, probes, runner } };
+          return { split: { top: r, reds, probes: [...probes], runner } };
         }
         if (reds >= maxReds) {
           const brief = redBrief(r, a, runner, maxReds === 1 ? `CI (${runner}) failed on this change merged onto main (${short(a.tip)}).` : undefined);
@@ -305,8 +319,8 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
         if (probesOver) return unjudged("the batch was judged without it");
         const state = await ask(sha, to, again, () => probesOver, asked);
         if (!state) return unjudged(`the CI pool (${runner}) did not answer within ${minutes} min`);
+        if (state.conclusion === "success") return { sha, branch: to, state: "passed", show: {} };
         const r = await a.post("/cli/ci/show", { repository, sha });
-        if (state.conclusion === "success") return { sha, branch: to, state: "passed", show: r };
         if (state.conclusion === "failure") return { sha, branch: to, state: "failed", show: r };
         if (asks >= UNJUDGED_ASKS) return unjudged(`the CI pool (${runner}) ended ${asks} runs without a verdict (last: ${state.conclusion ?? "none"})`, r);
         a.log(`CI (${runner}) ended the first ${n}'s run ${state.conclusion ?? "without a conclusion"}, which says nothing about them; asking again`);
