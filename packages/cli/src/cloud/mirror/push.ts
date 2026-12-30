@@ -13,7 +13,7 @@ import { defaultConfigDir } from "../../config/configDir.js";
 import { isCloudMirrorEnabled, type Config } from "../../config/types.js";
 import { deviceId as localDeviceId } from "../../remote/device.js";
 import { claudeProjectDirName } from "../../projectPathResolver.js";
-import { copiesTo } from "../../remote/recordsHost.js";
+import { homeRefused } from "../../remote/recordsHost.js";
 import { remoteHome, sshBase, sshDestination, type RemoteHost } from "../../remote/session-move.js";
 import { withMirrorLock, type ApplyResult, type MirrorStamp } from "./apply.js";
 import { featureSwitches } from "./features.js";
@@ -462,7 +462,7 @@ export interface MirrorHomeOptions {
 }
 
 export interface MirrorHomeOutcome extends MirrorPushOutcome {
-  /** Set when verification succeeds, a failed fast tick is backing off, or the host takes no home (copiesTo; `reason` says why). */
+  /** Set when verification succeeds, a failed fast tick is backing off, or the host takes no home (recordsHost.ts; `reason` says why). */
   skipped?: "in step" | "refused earlier" | "takes no home";
   changed: number;
 }
@@ -537,8 +537,8 @@ export function resetBuildCache(): void {
 }
 
 export async function mirrorHomeToHost(host: RemoteHost, opts: MirrorHomeOptions = {}): Promise<MirrorHomeOutcome> {
-  const { home, why } = copiesTo(host);
-  if (!home) return { pushed: false, skipped: "takes no home", reason: why, changed: 0 };
+  const why = homeRefused(host);
+  if (why) return { pushed: false, skipped: "takes no home", reason: why, changed: 0 };
   const deps = resolveDeps(opts.deps, opts.signal);
   return deps.lock(hostKey(host), async () => {
     const first = await mirrorUnderLock(host, opts, deps);

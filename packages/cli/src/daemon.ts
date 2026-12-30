@@ -127,6 +127,7 @@ import { folderFetchGate } from "./folderFetchGate.js";
 import { startHostWorkTicks } from "./hostWorkTicks.js";
 import { execGitIn, getCheckoutLocation, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
 import { bundleToSend } from "./remote/recordsHost.js";
+import { takeCopies } from "./remote/recordsCounts.js";
 import { copyAgentAuthToRemoteAsync, currentBranch, listScalewayHosts, remoteHome, type RemoteHost } from "./remote/session-move.js";
 import { LoginRounds, readKeyStore } from "./remote/loginRounds.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush } from "./remote/agentAuth.js";
@@ -5922,6 +5923,8 @@ async function sendHeartbeat(): Promise<void> {
   logNewHarnessChanges(harnessChanges);
   void refreshUpdateAvailable();
 
+  // Counts about machines kept for their records, gone from here once the server took them (remote/recordsCounts.ts).
+  const copies = takeCopies(logSwitch?.logUploadsOff());
   try {
     const deviceHostname = await stableHostnameAsync();
     // A slow tailscaled never holds the beat: past the wait this beat says
@@ -6037,6 +6040,7 @@ async function sendHeartbeat(): Promise<void> {
         // This machine's place on its tailnet (peer-transport.md); null when it is on none.
         tailnet,
         ...await syncHealthFields(),
+        records_copies: copies?.counts,
     }));
     // Bound the request: an untimed fetch here can hang indefinitely (observed
     // on a long-running daemon), starving device presence. Fail fast + retry.
@@ -6046,6 +6050,7 @@ async function sendHeartbeat(): Promise<void> {
       signal: AbortSignal.timeout(15000),
       body,
     });
+    copies?.done(response.ok);
     if (!response.ok) {
       const text = await response.text().catch(() => "");
       // A rejected token is the daemon's own sign-in, not an outage: count it
@@ -6241,6 +6246,7 @@ async function sendHeartbeat(): Promise<void> {
       }
     }
   } catch (err) {
+    copies?.done(false);
     log(`Heartbeat error: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
