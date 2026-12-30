@@ -1083,6 +1083,11 @@ export async function performSetCloudAutoscale(ctx: any, userId: Id<"users">, ho
   const host = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).filter((q: any) => q.eq(q.field("device_id"), hostDeviceId)).first();
   if (!host?.is_remote) throw new Error("Not a cloud host of yours");
   if (!/linux/i.test(host.platform ?? "")) throw new Error("Autoscale adds Linux hosts; a Mac needs a dedicated host first");
+  if (!policy.enabled) {
+    // Older clients echo the saved size. Stopping never needs a new size or cap.
+    if (host.cloud_autoscale) await ctx.db.patch(host._id, { cloud_autoscale: { ...host.cloud_autoscale, enabled: false, at: Date.now() } });
+    return;
+  }
   if (!(CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES as readonly number[]).includes(policy.max_extra)) throw new Error(`autoscale adds 1 to ${Math.max(...CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES)} hosts`);
   if (!isOfferedCloudHostSize(policy.size)) throw new Error(`host size ${policy.size} is not offered: cloud hosts get at least ${CLOUD_HOST_MIN_MEMORY_GB} GB`);
   await ctx.db.patch(host._id, { cloud_autoscale: { enabled: policy.enabled, max_extra: policy.max_extra, size: policy.size, at: Date.now() } });

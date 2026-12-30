@@ -159,9 +159,19 @@ test("a host too small for the repo yields to one that fits, even with room of i
   expect(said.at(-1)).toContain("placing there anyway");
 });
 
+test("autoscale requires confirmation before a legacy or repo-driven price increase", () => {
+  const choose = (size: string, memory = 12) => chooseCloudHost("a", () => {}, {
+    fallback: true, need: { memoryBytes: memory * GiB }, autoscale: { template: host("a"), maxExtra: 1, size },
+  }, deps([host("a")], { a: full }));
+  expect(() => choose("t3.large")).toThrow("confirm");
+  expect(() => choose("t3.xlarge")).toThrow("confirm");
+  expect(() => choose("t3.2xlarge", 40)).toThrow("confirm r7i.2xlarge at $0.5292/hour per host");
+  expect(choose("r7i.2xlarge", 40).launch?.size).toBe("r7i.2xlarge");
+});
+
 test("autoscale launches a host big enough for the repo; a shared checkout lands with the reason", () => {
   const rooms = { small: { fit: true, memoryAvailable: 2 * GiB, memoryTotal: 3.7 * GiB } };
-  const r = chooseCloudHost("small", () => {}, { fallback: true, need, autoscale: { template: host("small"), maxExtra: 1, size: "t3.large" } }, deps([host("small")], rooms));
+  const r = chooseCloudHost("small", () => {}, { fallback: true, need, autoscale: { template: host("small"), maxExtra: 1, size: "t3.2xlarge" } }, deps([host("small")], rooms));
   expect(r.launch?.size).toBe("t3.2xlarge");
   const shared = chooseCloudHost("small", () => {}, { fallback: false, need }, deps([host("small")], rooms));
   expect(shared).toMatchObject({ host: host("small"), moved: false });
