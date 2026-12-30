@@ -73,23 +73,25 @@ export function applyLimitMarks<P extends Metered>(profiles: P[], marks: LimitMa
  *  counts, since the only one that names an account can be older than a burst
  *  of others. `readProfiles` gives the machine's accounts with their meters as
  *  read, without marks: the reset in a mark is a banner's own, so it says
- *  nothing about whose the next banner is. It is called only when a park names a reset still ahead. */
+ *  nothing about whose the next banner is. It is called only when a park names a reset still ahead.
+ *  Returns the account each such park names, by conversation; one that names none is left out. */
 export async function markLimits(
   ctx: { db: any },
   machine: Doc<"devices">,
   parks: readonly Doc<"conversations">[],
   readProfiles: () => Promise<(Metered & { pool_share_id?: string })[]>,
   now: number,
-): Promise<void> {
+): Promise<Map<string, string>> {
+  const named = new Map<string, string>();
   const limits = parks
     .filter((c) => c.owner_device_id === machine.device_id && c.pending_api_error_kind === "limit" && c.agent_type !== "codex" && !runsOnClaudeProfile(c))
-    .flatMap((c) => (c.session_limit && c.session_limit.until > now ? [{ ...c.session_limit, pin: c.cc_account }] : []));
-  if (!limits.length) return;
+    .flatMap((c) => (c.session_limit && c.session_limit.until > now ? [{ ...c.session_limit, pin: c.cc_account, id: c._id }] : []));
+  if (!limits.length) return named;
   const profiles = await readProfiles();
   const fleet = fleetAccount(machine.cc_accounts, now);
   const marks: LimitMarks = new Map();
   const fleetSince = machine.cc_accounts?.active_since;
-  for (const { until, at, pin, repinned } of limits) {
+  for (const { until, at, pin, repinned, id } of limits) {
     // A pooled copy runs only while it is the machine's own account, so a pin
     // on one the machine is off says no more than no pin.
     const pinned = pooledPinOffStore(pin, machine.cc_accounts?.profiles, fleet.profile) ? undefined : pin;
@@ -99,7 +101,9 @@ export async function markLimits(
         // A pin this machine has no login for says nothing about its own account.
         ? { until, at, profiles, pinned: machine.cc_accounts?.profiles.find((p) => p.name === pinned)?.email }
         : { until, at, profiles, fleetEmail: fleet.email, fleetSince });
-    if (email) noteMark(marks, email, { limit_until: until, limit_seen_at: at });
+    if (!email) continue;
+    named.set(id, email);
+    noteMark(marks, email, { limit_until: until, limit_seen_at: at });
   }
   for (const [email, mark] of marks) {
     // A machine can hold the login twice: its person's own, and a copy of the
@@ -125,4 +129,5 @@ export async function markLimits(
       else if (row.limit_seen_at < mark.limit_seen_at) await ctx.db.patch(row._id, mark);
     }
   }
+  return named;
 }

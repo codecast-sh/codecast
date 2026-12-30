@@ -182,14 +182,20 @@ function nearestWeeks<P extends { usage?: any }>(profiles: readonly P[], cap: nu
 /** Whether a park's banners name other accounts than the one its machine is on. A running session keeps the account
  *  it started with after its machine moves, and its row can already name the new one: on 2026-12-30 a session refused
  *  on a spent account sent its Mac off the account it had just moved to, at 2% of its week. Only a reset that is
- *  another account's proves it, and only while the machine's account shows its own. */
+ *  another account's proves it. A week does so only while the machine's account shows its own. A 5 hour window is
+ *  judged by `sessionAccount`, the account its message was found to be about (limitMarks.ts); one found to be about
+ *  none proves nothing. Every limit of the park has to name another account: an older one of an account the session
+ *  left can stand beside a refusal on this one. */
 export function refusedElsewhere(
-  conv: Pick<Doc<"conversations">, "limit_resets">,
+  conv: StoredLimits,
   activeEmail: string | undefined,
   profiles: readonly { email?: string; usage?: any }[],
+  sessionAccount: string | undefined,
 ): boolean {
   const resets = conv.limit_resets ?? [];
-  if (!activeEmail || !resets.length || !profiles.some((p) => p.email === activeEmail && p.usage?.weekly?.resets_at)) return false;
+  if (!activeEmail || (!resets.length && !conv.session_limit)) return false;
+  if (conv.session_limit && (!sessionAccount || sessionAccount === activeEmail.trim().toLowerCase())) return false;
+  if (resets.length && !profiles.some((p) => p.email === activeEmail && p.usage?.weekly?.resets_at)) return false;
   return resets.every((cap) => {
     const named = nearestWeeks(profiles, cap);
     return named.length > 0 && named.every((p) => p.email !== activeEmail);
