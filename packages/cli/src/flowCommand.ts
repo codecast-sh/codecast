@@ -7,7 +7,7 @@
 // Claude Code workflow script into a flow (lineCommand.ts adds the flows'
 // working commands).
 import { registerIntentCommands } from "./workflow/intentCommands.js";
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { commandGroup } from "./commandGroupLookup.js";
 import { spawnSync } from "./proc.js";
 import * as fs from "node:fs";
@@ -28,7 +28,7 @@ import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, libraryForWrite, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
 import { boundOpenTask, branchSessions, callingSubject, changeTaskDescription, changeTitleOf, pendingStart, spawnerArgs, taskChange, writersOf } from "./flowRunSubject.js";
-import { checkFlowStart, workspaceTree } from "./flowStartChecks.js";
+import { askAnywhere, checkFlowStart, workspaceTree } from "./flowStartChecks.js";
 import { runLiveVia } from "./workflow/liveRuns.js";
 import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
 
@@ -324,7 +324,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     .option("--only <paths>", "With a session's edits: only these files belong to the change (comma-separated paths or globs)")
     .option("--hold <groups>", "With --checkout: these groups of the pass stay uncommitted in the checkout (comma-separated, as cast ship checkout --dry-run names them: s:jx7abc1, unattributed)")
     .option("--foreground", "Run here and wait, rather than handing the run to this machine's daemon")
-    .option("--device <name>", "Run the whole flow on this machine of yours (id, label or hostname), in its checkout of this repository; \"here\" keeps it on this one. Default: cast config flow.device, or a machine that has finished runs here lately when that one cannot take it")
+    .addOption(new Option("--device <name>", "Run on this machine of yours; \"here\" is this one. Codecast picks the machine when none is named").hideHelp())
     .option("--dry-run", "Say what would run on what, start nothing, and refuse (exit 1) whatever the real start would refuse")
     .option("--carry-unpushed", "With a session's edits: start even though the change carries the checkout's unpushed commits another session (or none) wrote")
     .option("--team <name>", "Read this team's pool (default: the workspace this directory reads)")
@@ -378,10 +378,6 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       }
       const top = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
       if (!top) { console.error("cast flow run works inside a git checkout"); process.exit(1); }
-      // The machine the whole run goes to (ct-98920, workflow/placedChange.ts); null is here.
-      const placed = await (await import("./workflow/placedChange.js")).runDeviceFor(opts.device, deps.flowDeviceConfig?.(), top, opts.foreground,
-        async () => (await deps.cliPost("/cli/workflow-runs/list", { limit: 200, slim: true }))?.runs ?? []);
-      if (placed && opts.checkout) { console.error(`--checkout runs this checkout's own pass, which only this machine can freeze again: pass --device here to run it here`); process.exit(1); }
 
       // Which change: a branch or PR names its own; else a session's edits, unless only a task was named.
       let sessionRef = opts.checkout ? undefined : typeof opts.session === "string" ? opts.session : opts.session === true || (!opts.task && !opts.branch && !opts.pr) ? asker || undefined : undefined;
@@ -405,6 +401,10 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // The task the run binds to: the one named, else a new one for this change.
       const { runSlug, lineRunDir } = await import("./workflow/runner.js");
       const graph = parseWorkflowSource(found.source, found.file ? path.dirname(found.file) : cwd);
+      // The machine the whole run goes to (ct-98920, workflow/placedChange.ts); null is here.
+      const placed = await (await import("./workflow/placedChange.js")).runDeviceFor(opts.device, deps.flowDeviceConfig?.(), top, opts.foreground,
+        async () => (await deps.cliPost("/cli/workflow-runs/list", { limit: 200, slim: true }))?.runs ?? [], opts.checkout ? undefined : (origin) => askAnywhere(graph, top, origin, deps));
+      if (placed && opts.checkout) { console.error(`--checkout runs this checkout's own pass, which only this machine can freeze again: pass --device here to run it here`); process.exit(1); }
       let task = opts.task;
       // A task named alone, when the flow works on a change: the branch an earlier run of it left, else the calling
       // session's own edits, bound to that task rather than a new one, so its description and requester stay the run's.
@@ -598,7 +598,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const result = { run_id: runId, task, flow: found.slug, branch: change?.branch ?? null, worktree: change ? worktree : null, files: change?.paths ?? [], shared: change?.shared ?? [], held: change?.held ?? [], ...(change?.left_out?.length ? { left_out: change.left_out } : {}), ...(change?.unpushed?.length ? { unpushed: change.unpushed.map(({ files, ...c }) => ({ ...c, files: files.length })) } : {}), ...(freed ? { freed } : {}), ...(placed ? { device: placed.device_id } : {}) };
       if (opts.json) { console.log(JSON.stringify(result)); return; }
       const stages = (await import("./flowStagePath.js")).flowStagePath(found, top);
-      console.log(`${bold(found.label)} started on ${task}${placed ? ` on ${placed.name}` : ""}${stages ? `: ${stages}` : ""}`);
+      console.log(`${bold(found.label)} started on ${task}${placed && placed.from !== "picked by codecast" ? ` on ${placed.name}` : ""}${stages ? `: ${stages}` : ""}`);
       if (change?.source === "session") {
         console.log(`  ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} from session ${change.session} on ${change.branch}`);
         for (const s of change.shared) console.log(`  ${s.path} also holds edits from ${s.also.join(", ")}`);

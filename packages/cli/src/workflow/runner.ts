@@ -2090,7 +2090,7 @@ async function reportProgress(options: RunOptions, payload: Record<string, any>)
   const post = (p: Record<string, any>) => fetch(`${options.convexSiteUrl}/cli/workflow-runs/progress`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: options.apiToken, run_id: options.runId, ...p }),
+    body: JSON.stringify({ api_token: options.apiToken, run_id: options.runId, runner_device: deviceId(), ...p }), // named each time: the server refuses a machine the run has left
   });
   try {
     let res = await post(payload);
@@ -2465,7 +2465,7 @@ async function driveRun(
   // dies (runResume.ts). Its own report: a server without the arg rejects it.
   if (options.runId && !options.dryRun) await reportRunner(options, state.currentNodeId, { runner_device: deviceId(), ...(state.context["branch"] ? { branch: state.context["branch"] } : {}) });
   if (options.runId && !options.dryRun && subjectOf(state.context)) await reportRunner(options, state.currentNodeId, { subject_conversation_id: subjectOf(state.context)!.conversationId });
-
+  stopIfEnded(options);
   if (options.runId && !resumeAt) {
     await reportProgress(options, {
       current_node_id: startNode.id,

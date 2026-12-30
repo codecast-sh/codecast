@@ -3228,6 +3228,8 @@ export default defineSchema({
     // is the person's own word, so newSessionDefaults.defaultDeviceFor and web's intendedMachineId honor it
     // on a reserved machine on purpose. Absent means any work may land here.
     reserved_for: v.optional(v.string()),
+    // When a change last failed to start here and moved to another machine (lib/anyMachine.ts).
+    start_failed_at: v.optional(v.number()),
     // On a machine kept for its records: the sessions that may still go on over a usage limit, each only when a
     // request names it alone (lib/recordsHold.ts). `move`: also onto another account; absent means a continue only.
     // No list lets no session through. It ends with the reservation.
@@ -9026,6 +9028,9 @@ export default defineSchema({
     // A run placed on another of its owner's machines (`cast flow run --device`): the change it works on, pushed to
     // origin, which that machine fetches and freezes in its own checkout before the run starts (cli workflow/placedChange.ts).
     placed_change: v.optional(v.any()),
+    // Codecast chose the run's machine (lib/anyMachine.ts), so a start that fails there moves on: what the next machine
+    // must have, the ones already tried, and the one that said it is preparing the run.
+    anywhere: v.optional(v.object({ origin: v.string(), needs: v.array(v.string()), tried: v.array(v.string()), bound: v.optional(v.string()) })),
     // The last time a person asked for the run to be resumed (the trace's Resume).
     resume_requested_at: v.optional(v.number()),
     // A rerun from the trial page: its runner sets the earlier run's branch

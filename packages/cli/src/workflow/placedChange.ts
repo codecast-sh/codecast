@@ -16,6 +16,8 @@ import type { RunHands } from "../lineTrialBranch.js";
 
 /** The words that keep a run on the asking machine, whatever default is set. */
 const HERE = new Set(["here", "local", "this"]);
+/** The placement codecast makes itself (convex lib/anyMachine.ts). */
+export const ANY_MACHINE = "any";
 
 export type FlowDeviceConfig = { device?: string; devices?: Record<string, string> };
 
@@ -43,6 +45,12 @@ export function originOf(dir: string): string | null {
   const r = spawnSync("git", ["-C", dir, "remote", "get-url", "origin"], { encoding: "utf-8" });
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
 }
+
+/** The origin a placement is asked with: only the repository's name when codecast picks, since the run keeps it. */
+export const placeOrigin = (dir: string, device: string): string | undefined => {
+  const origin = originOf(dir);
+  return (origin && device === ANY_MACHINE ? normalizeGitOrigin(origin) : origin) ?? undefined;
+};
 
 /** What choosing a machine reads of a `devices.listDevices` row. */
 export type RunDevice = {
@@ -159,7 +167,7 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     throw new Error(`Could not fetch ${placed.branch} from origin into ${projectPath}: ${err instanceof Error ? err.message.trim().split("\n").pop() : err}`);
   }
   const noPush = placed.lands ? pushDenied(projectPath, placed.branch, tip) : null;
-  if (noPush) throw new Error(`This machine cannot push to origin, so the change could not land from here (${noPush}). Start it on another machine: cast flow run --device <machine>`);
+  if (noPush) throw new Error(`This machine cannot push to origin, so the change could not land from here (${noPush}).`);
   const nothing = placed.lands ? await nothingBeyondMain(projectPath, placed.branch, tip) : null;
   if (nothing) throw new Error(nothing);
   // Origin held this tip: without that on record, the first fix sent back had the whole frozen change replayed onto it
@@ -235,12 +243,18 @@ export async function refreezePlacedChange(top: string, placed: FrozenChange, si
 /**
  * The machine `cast flow run` places the run on, or null to run here: --device, else the configured default, else, when
  * that default cannot take a run (unfitForRuns), one that can (standInDevice). A machine named with --device is never
- * swapped. Exits with why when no machine can, or when --foreground (which runs here) meets a placement.
+ * swapped. With none named or configured, any machine codecast picks (`anywhere` asks whether one can take this graph), and
+ * here when none can. Exits with why when no machine can, or when --foreground (which runs here) meets a placement.
  */
-export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground: boolean | undefined, recentRuns: () => Promise<any[]>): Promise<{ device_id: string; name: string; from: string } | null> {
+export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground: boolean | undefined, recentRuns: () => Promise<any[]>, anywhere?: (origin: string) => Promise<any>): Promise<{ device_id: string; name: string; from: string } | null> {
   const origin = originOf(top);
   const choice = flowDeviceChoice(explicit, config, origin);
-  if (!choice) return null;
+  if (!choice) {
+    if (!anywhere || foreground || !origin || explicit !== undefined || config?.device || Object.keys(config?.devices ?? {}).some((k) => repoKeyMatches(k, normalizeGitOrigin(origin) ?? ""))) return null;
+    const repo = normalizeGitOrigin(origin);
+    const place = repo ? await anywhere(repo).catch(() => null) : null;
+    return place?.project_path ? { device_id: ANY_MACHINE, name: "codecast's machines", from: "picked by codecast" } : null;
+  }
   let target = await resolveOwnDevice(choice.name, choice.from);
   const repo = origin ? normalizeGitOrigin(origin) : null;
   const unfit = explicit === undefined && repo ? unfitForRuns(target.row, repo) : null;

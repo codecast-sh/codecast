@@ -8,6 +8,7 @@ import { query } from "./functions";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { flowRepository } from "./lib/flowRoute";
 import { checkoutOriginOf, flowAgents, missingAgentOn } from "./lib/linePlacement";
+import { ANY_MACHINE, placeAnywhere } from "./lib/anyMachine";
 import { placeRunOnDevice, type DevicePlace } from "./lib/runDevicePlace";
 import { isLineRunSlug } from "./workflows";
 
@@ -34,8 +35,12 @@ export function unfitFor(device: any, o: RunNeeds & { checkout: string | null; f
   return `${o.flow} runs in ${o.repository}, and ${o.checkout ? `it was asked for from a checkout of ${o.checkout}` : `nothing says which repository ${o.folder || "the folder it was asked for from"} is in`}`;
 }
 
-/** The run's place on the caller's machine `target`, in its checkout of `origin`, or why it takes no part of the run. */
+/** The run's place on the caller's machine `target` (or on any that can: ANY_MACHINE), in its checkout of `origin`, or why it takes no part of the run. */
 export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string }): Promise<DevicePlace> {
+  // No machine is picked for a checkout its flow does not belong to.
+  const foreign = o.target === ANY_MACHINE ? unfitFor(null, { ...o, checkout: normalizeGitOrigin(o.origin ?? "") }) : null;
+  if (foreign) return { refusal: foreign };
+  if (o.target === ANY_MACHINE) return placeAnywhere(ctx, userId, { origin: o.origin, needs: o.needs, tried: o.asker ? [o.asker] : [], now: o.now });
   const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const place = placeRunOnDevice({ devices, target: o.target, asker: o.asker, project_path: o.project_path, origin: o.origin, now: o.now });
   if ("refusal" in place) return place;
@@ -50,6 +55,7 @@ export const check = query({
     api_token: v.string(),
     place_device: v.string(),
     place_origin: v.optional(v.string()),
+    asker: v.optional(v.string()),
     workflow_name: v.string(),
     nodes: v.array(v.object({ type: v.optional(v.string()), agent: v.optional(v.string()) })),
     serves: v.optional(v.boolean()),
@@ -58,7 +64,7 @@ export const check = query({
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
     const place = await placeNamedRun(ctx, auth.userId, {
-      target: args.place_device, origin: args.place_origin,
+      target: args.place_device, asker: args.asker, origin: args.place_origin,
       needs: flowAgents(args.nodes), lineRun: isLineRunSlug(args.workflow_name) || !!args.serves, flow: args.workflow_name, repository: flowRepository(await flowNamed(ctx, auth.userId, args.workflow_name)), now: Date.now(),
     });
     return "refusal" in place ? place : { project_path: place.project_path };

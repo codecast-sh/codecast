@@ -1,0 +1,155 @@
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { api } from "../_generated/api";
+import { STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
+import { hashToken } from "../apiTokens";
+import schema from "../schema";
+import { allModules } from "../testModules.testkit";
+
+setDefaultTimeout(120_000);
+
+const ORIGIN = "git@github.com:codecast-sh/codecast.git";
+const box = (device_id: string, over: Record<string, unknown> = {}) => ({
+  device_id, label: device_id, platform: "linux", is_remote: true, last_seen: Date.now(), cli_version: "1.1.900",
+  git_plane: [{ root: `/src/${device_id}`, origin: "https://github.com/codecast-sh/codecast", origin_ok: true }], ...over,
+});
+
+async function world(boxes: Array<Record<string, unknown>>) {
+  const t = convexTest(schema, allModules);
+  const me = await t.run(async (ctx) => {
+    const me = await ctx.db.insert("users", { name: "Ada" } as any);
+    await ctx.db.insert("api_tokens", { user_id: me, token_hash: await hashToken("t"), name: "cli", created_at: 1, last_used_at: 1 });
+    for (const b of boxes) await ctx.db.insert("devices", { user_id: me, ...b } as any);
+    return me;
+  });
+  const start = (over: Record<string, unknown> = {}) => t.mutation(api.workflow_runs.createFromCli, {
+    api_token: "t", workflow_name: "change", detach: true, run_on_device: "laptop", project_path: "/home/me/codecast", place_device: "any", place_origin: ORIGIN, placed_change: { branch: "codecast/x", worktree: "x" }, ...over,
+  });
+  const run = (id: any) => t.run((ctx) => ctx.db.get(id)) as Promise<any>;
+  const orders = () => t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => !c.executed_at).map((c: any) => c.target_device_id));
+  const fails = (id: any, runner_device?: string, over: Record<string, unknown> = {}) => t.mutation(api.workflow_runs.updateProgress, {
+    api_token: "t", run_id: id, current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: "disk 97% full", ...(runner_device ? { runner_device } : {}), ...over,
+  } as any);
+  return { t, me, start, run, orders, fails };
+}
+
+describe("a change nobody named a machine for", () => {
+  test("goes to a free cloud machine, never a person's computer or one set aside, held, too old or without the repository", async () => {
+    const w = await world([
+      box("laptop", { is_remote: false }), box("set-aside", { reserved_for: "CI" }), box("held", { line_hold: { why: "disk", at: 1 } }),
+      box("old", { cli_version: "1.1.700" }), box("away", { last_seen: 1 }), box("other", { git_plane: [] }), box("free"),
+    ]);
+    const { run_id } = (await w.start()) as any;
+    expect(await w.run(run_id)).toMatchObject({ runner_device: "free", project_path: "/src/free", status: "pending" });
+  });
+
+  test("keeps the repository's name and nothing else of a remote that holds a password", async () => {
+    const w = await world([box("a")]);
+    const { run_id } = (await w.start({ place_origin: "https://ada:s3cr@t-word@github.com/codecast-sh/codecast.git" })) as any;
+    expect((await w.run(run_id)).anywhere.origin).toBe("github.com/codecast-sh/codecast");
+    await expect(w.start({ place_origin: "https://github.com/codecast-sh/codecast.git?token=s3cr@t" })).rejects.toThrow("no machine can take the change");
+    expect(JSON.stringify(await w.t.run(async (ctx) => [await ctx.db.query("workflow_runs").collect(), await ctx.db.query("daemon_commands").collect()]))).not.toMatch(/s3cr|t-word|token=/);
+  });
+
+  test("is refused from a checkout its library flow does not belong to, and starts from one it does", async () => {
+    const w = await world([box("a")]);
+    await w.t.run((ctx) => ctx.db.insert("workflows", { user_id: w.me, slug: "change", name: "change", source: "", nodes: [], edges: [], runs_from: "library", repository: "github.com/acme/product", created_at: 1, updated_at: 1 } as any));
+    await expect(w.start()).rejects.toThrow("change runs in github.com/acme/product, and it was asked for from a checkout of github.com/codecast-sh/codecast");
+    expect(await w.orders()).toEqual([]);
+    await w.t.run(async (ctx) => { for (const f of await ctx.db.query("workflows").collect()) await ctx.db.patch(f._id, { repository: "github.com/codecast-sh/codecast" }); });
+    expect(await w.run(((await w.start()) as any).run_id)).toMatchObject({ runner_device: "a" });
+  });
+
+  test("goes to the machine with fewer runs, and last to one that failed a start or is overloaded", async () => {
+    const sample = { at: 1, memoryTotal: 1, memoryAvailable: 1, memoryAvailableIsEstimate: false, pressure: "normal", load1: 73, logicalCpus: 16 };
+    const w = await world([box("failed", { start_failed_at: Date.now() }), box("loaded"), box("one"), box("two")]);
+    await w.t.run((ctx) => ctx.db.insert("machine_resources", { user_id: w.me, device_id: "loaded", received_at: Date.now(), history: [], snapshot: { version: 1, deviceId: "loaded", platform: "linux", sample, processes: [], groups: [], omittedProcessCount: 0, collectionDurationMs: 1, limitations: [] } } as any));
+    const got: string[] = [];
+    for (let i = 0; i < 3; i++) got.push((await w.run(((await w.start()) as any).run_id)).runner_device);
+    expect(got.slice(0, 2).sort()).toEqual(["one", "two"]);
+    expect(["one", "two"]).toContain(got[2]);
+  });
+
+  test("is refused, making no run, when no machine can take it", async () => {
+    const w = await world([box("laptop", { is_remote: false })]);
+    await expect(w.start()).rejects.toThrow("no machine can take the change right now");
+  });
+});
+
+describe("a start its machine could not make", () => {
+  test("moves on without failing, and the machine that failed is told nothing more is its", async () => {
+    const w = await world([box("a"), box("b")]);
+    const { run_id } = (await w.start()) as any;
+    const first = (await w.run(run_id)).runner_device;
+    const next = first === "a" ? "b" : "a";
+    expect(await w.fails(run_id, first)).toEqual({ ok: true } as any);
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", runner_device: next, project_path: `/src/${next}`, anywhere: { tried: [first] } });
+    expect((await w.run(run_id)).fail_reason).toBeUndefined();
+    expect(await w.orders()).toEqual([next]);
+    // The first machine reports again, late: the run stays with the next.
+    expect(await w.fails(run_id, first)).toMatchObject({ ended: { reason: "The run moved to another machine" } });
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", runner_device: next });
+  });
+
+  test("fails once no other machine is left", async () => {
+    const w = await world([box("a"), box("b")]);
+    const { run_id } = (await w.start()) as any;
+    for (let i = 0; i < 2; i++) await w.fails(run_id, (await w.run(run_id)).runner_device);
+    expect(await w.run(run_id)).toMatchObject({ status: "failed", fail_reason: "disk 97% full" });
+  });
+
+  test("stays where a person put it, and so does a run past its start", async () => {
+    const w = await world([box("a"), box("b")]);
+    const named = ((await w.start({ place_device: "a" })) as any).run_id;
+    await w.fails(named, "a");
+    expect(await w.run(named)).toMatchObject({ status: "failed", runner_device: "a" });
+    const going = ((await w.start()) as any).run_id;
+    const at = (await w.run(going)).runner_device;
+    await w.t.run((ctx) => ctx.db.patch(going, { status: "running", node_statuses: [{ node_id: "start", status: "completed" }, { node_id: "review", status: "running" }] } as any));
+    await w.fails(going, at);
+    expect(await w.run(going)).toMatchObject({ status: "failed", runner_device: at });
+  });
+});
+
+describe("a machine that took a start and went silent", () => {
+  const LATE = STRANDED_PENDING_MS + 60_000;
+  /** A run its first machine took (or not), silent past the wait a start is given, and what the sweep then does. */
+  async function silent(o: { took: boolean; binds: boolean }) {
+    const w = await world([box("a"), box("b")]);
+    const { run_id } = (await w.start()) as any;
+    const first = (await w.run(run_id)).runner_device;
+    const report = (over: Record<string, unknown>) => w.t.mutation(api.workflow_runs.updateProgress, { api_token: "t", run_id, current_node_id: "start", ...over } as any);
+    if (o.binds) expect(await report({ runner_device: first, binds: true })).toEqual({ ok: true } as any);
+    await w.t.run(async (ctx) => {
+      for (const c of await ctx.db.query("daemon_commands").collect()) if (o.took) await ctx.db.patch(c._id, { claimed_device: first, claimed_at: Date.now() - LATE, executed_at: Date.now() - LATE });
+      await ctx.db.patch(run_id, { created_at: Date.now() - LATE, updated_at: Date.now() - LATE });
+    });
+    await w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "a" });
+    return { ...w, run_id, first, next: first === "a" ? "b" : "a", report };
+  }
+  const start = { node_id: "start", node_status: "running", run_status: "running" };
+
+  test("loses the run when it had said it was preparing it, and cannot start it late", async () => {
+    const w = await silent({ took: true, binds: true });
+    expect(await w.run(w.run_id)).toMatchObject({ status: "pending", runner_device: w.next });
+    // The first runner comes back: its machine's report, then the start it would make, both named, are turned away.
+    for (const late of [{ runner_device: w.first }, { runner_device: w.first, ...start }, { runner_device: w.first, binds: true }]) expect(await w.report(late)).toMatchObject({ ended: {} });
+    expect(await w.run(w.run_id)).toMatchObject({ status: "pending", runner_device: w.next });
+    // The replacement starts it.
+    expect(await w.report({ runner_device: w.next, binds: true })).toEqual({ ok: true } as any);
+    expect(await w.report({ runner_device: w.next, ...start })).toEqual({ ok: true } as any);
+    expect(await w.run(w.run_id)).toMatchObject({ status: "running", runner_device: w.next });
+  });
+
+  test("keeps it when it is too old to say so: the run fails, which turns its late runner away", async () => {
+    const w = await silent({ took: true, binds: false });
+    expect(await w.run(w.run_id)).toMatchObject({ status: "failed", runner_device: w.first });
+    expect(await w.report(start)).toMatchObject({ ended: {} });
+  });
+
+  test("loses it when it never took the order, which is withdrawn", async () => {
+    const w = await silent({ took: false, binds: false });
+    expect(await w.run(w.run_id)).toMatchObject({ status: "pending", runner_device: w.next });
+    expect(await w.orders()).toEqual([w.next]);
+  });
+});
