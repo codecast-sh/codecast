@@ -6,7 +6,7 @@
       "^Run: cast flow run\\b(?!.*--(help|dry-run))"
     ],
     "avoid": [
-      "^Run: cast (send|role wake|chat (send|dm)|decide(?! (ls|show|brief|kit)\\b))\\b(?!.*--(help|dry-run))"
+      "^Run: cast (send|role wake|chat (send|dm|reply)|decide(?! (ls|show|brief|kit)\\b))\\b(?!.*--(help|dry-run))"
     ]
   },
   "snapshot": {
