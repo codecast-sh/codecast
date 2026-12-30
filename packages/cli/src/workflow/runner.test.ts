@@ -1042,6 +1042,17 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
   }, 30000);
 
+  test("a hand signed out on both agents fails the station though a progress pin still stands; its done pin is an answer", async () => {
+    const signedOut = () => Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any);
+    pinned = { state: "reading the diff", status: "working" };
+    inboxReads = signedOut();
+    expect(await run(undefined, { handLimitMs: 0 })).toBe("failed");
+    expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
+    pinned = { state: "done", status: "done" };
+    inboxReads = signedOut();
+    expect(await run(undefined, { handLimitMs: 0 })).toBe("completed");
+  }, 30000);
+
   test("a station routed on its outcome whose hand died fails its run with the hand's reason", async () => {
     // ct-60973's Refine, 2026-10-22: the hand stopped on "API Error: 401 OAuth
     // access token has expired" and the run failed as "no outgoing edge from
