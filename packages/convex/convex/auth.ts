@@ -10,8 +10,15 @@
 // the provider is never registered and signInProviders says so, so the web
 // button stays hidden.
 import { sealToken } from "./lib/sealed";
+import { KeyServiceError } from "./lib/keyService";
+import { admitRefreshToken, forgetEndedSessions, withSecret } from "./lib/refreshSecrets";
+import { finishTokens, readyToSignIn, signInKeySet, type StoredTokens } from "./lib/signInTokens";
+import { SIGN_IN_UNAVAILABLE } from "@codecast/shared/contracts/signIn";
+import { actionGeneric, httpActionGeneric, internalMutationGeneric } from "convex/server";
+import { ConvexError, v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
 import { githubUserPlace } from "./lib/sealedPlaces";
-import { convexAuth, type ConvexAuthConfig } from "@convex-dev/auth/server";
+import { convexAuth, getAuthSessionId, type ConvexAuthConfig } from "@convex-dev/auth/server";
 // The raw builder on purpose: this query reads only the environment, and
 // ./functions would put this module, which http.ts and lib/access.ts import,
 // on the wrapped builder's import graph.
@@ -152,7 +159,74 @@ function sealingGithubToken<C extends { providers: any[] }>(config: C): C {
   return config;
 }
 
-export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth(codecastAuthConfig());
+const library = convexAuth(codecastAuthConfig());
+export const { auth, signOut, isAuthenticated } = library;
+const libraryStore = (library.store as any)._handler;
+const librarySignIn = (library.signIn as any)._handler;
+
+/**
+ * The library's own mutation, with what makes its refresh tokens a secret
+ * (lib/refreshSecrets.ts) around it. The library calls it by name, always from
+ * an action, so tokens go back with the person and session they are for and
+ * the action signs them (lib/signInTokens.ts).
+ */
+export const store = internalMutationGeneric({
+  // The library's validator is not exported. Only our own code reaches this.
+  args: { args: v.any() },
+  handler: async (ctx: any, { args }): Promise<any> => {
+    if (args.type === "refreshSession" && !(await admitRefreshToken(ctx, args.refreshToken))) {
+      console.warn("[auth] a refresh token that was not handed out, or no longer counts, was refused");
+      return null;
+    }
+    // The sessions this call may end.
+    const sessions: Id<"authSessions">[] = [];
+    const current = await getAuthSessionId(ctx);
+    if (current) sessions.push(current as Id<"authSessions">);
+    if (args.type === "refreshSession") sessions.push(args.refreshToken.split("|")[1]);
+    if (args.type === "invalidateSessions") {
+      for (const s of await ctx.db.query("authSessions").withIndex("userId", (q: any) => q.eq("userId", args.userId)).collect()) sessions.push(s._id);
+    }
+    const result = await libraryStore(ctx, { args });
+    await forgetEndedSessions(ctx, sessions);
+    const tokens: StoredTokens | null | undefined = args.type === "refreshSession" ? result : result?.tokens;
+    if (!tokens?.refreshToken) return result;
+    const session = await ctx.db.get(tokens.refreshToken.split("|")[1]);
+    const made: StoredTokens = { token: tokens.token, refreshToken: await withSecret(ctx, tokens.refreshToken), subject: `${session.userId}|${session._id}` };
+    return args.type === "refreshSession" ? made : { ...result, tokens: made };
+  },
+});
+
+/** Signing in and refreshing: the library's action, with the token signed at the end. */
+export const signIn = actionGeneric({
+  args: {
+    provider: v.optional(v.string()),
+    params: v.optional(v.any()),
+    verifier: v.optional(v.string()),
+    refreshToken: v.optional(v.string()),
+    calledBy: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<any> => {
+    const refreshing = args.provider === undefined && !!args.refreshToken;
+    try {
+      // Before the emailed code is spent or the earlier session ended.
+      if (!refreshing) await readyToSignIn();
+      const result = await librarySignIn(ctx, args);
+      return result.tokens ? { ...result, tokens: await finishTokens(result.tokens as StoredTokens) } : result;
+    } catch (error) {
+      if (!(error instanceof KeyServiceError)) throw error;
+      // The client reads `tokens` off this answer. Off null that is a TypeError,
+      // which every client since November 2026 takes for a lost connection: it
+      // keeps both tokens and asks again later (patches/convex-auth-refresh-keep.mjs).
+      // Any other answer, or an error of ours, would sign the person out.
+      if (refreshing) return null;
+      throw new ConvexError(SIGN_IN_UNAVAILABLE);
+    }
+  },
+}) as unknown as typeof library.signIn;
+
+/** The public keys of the sign-in tokens the key service signs. */
+export const signInKeys = httpActionGeneric(async () =>
+  new Response(signInKeySet(), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=15, stale-while-revalidate=15, stale-if-error=86400" } }));
 
 /** The optional sign-in providers this deployment offers, for the sign-in
  *  buttons. Public and unauthenticated: it names configuration, not users. */

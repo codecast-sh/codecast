@@ -69,6 +69,7 @@ export const TEMPORARY_KEPT: Record<string, string> = {
   checkouts: "where a checkout stands, as its daemon reported it: asks[].conversation_id is an id and counts, no session content, overwritten by the next report",
   main_reds: "a red main's culprit: payload.culprit_session is a short id inside a CI record of a commit, no session content (a commit is a trace)",
   devices: "a device's auto-switch state: the limit probe's conversation_id is an id beside a status, overwritten by the next probe",
+  refresh_secrets: "a person's sign-in: session_id is an authSessions row, no coding session",
   temporary_sessions: "the session's own state row; the delete removes it last, once everything else is gone",
   deleted_sessions: "the tombstone that keeps the session from coming back",
   left_session_ids: "the ids a conversation left, the history the tombstone rule reads: the temporary purge removes its own session's rows (dropLeftIds) and every other conversation's stay",

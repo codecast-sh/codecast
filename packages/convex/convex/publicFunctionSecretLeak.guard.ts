@@ -37,6 +37,7 @@ export const SECRET_FIELDS = {
   slack_installations: ["bot_token"],
   slack_user_tokens: ["token"],
   data_keys: ["wrapped", "recovery"],
+  refresh_secrets: ["hashes"],
 } as const satisfies { [T in TableNames]?: readonly (keyof Doc<T>)[] };
 
 type SecretTable = keyof typeof SECRET_FIELDS;
