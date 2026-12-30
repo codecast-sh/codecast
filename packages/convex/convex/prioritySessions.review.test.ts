@@ -67,7 +67,9 @@ describe("a killed priority session", () => {
     expect((await w.t.query(pri.cliShow, { api_token: ADA, short_id: "pri-1" })).priority_session).toEqual({ short_id: "jx7pri1", state: "closed", host_offline: false });
     await ada.mutation((api as any).dispatch.dispatch, { action: "sendMessage", args: [String(a), "Where are we?", [], "m1"] });
     expect(await w.t.run(async (ctx: any) => sessionRun(ctx, await ctx.db.get(w.p1)))).toBe(true);
-    expect((await queued(w, a)).map((m) => m.content)).toEqual(["one more thing", "Where are we?"]);
+    // A Close that ended it is undone by her words, and it reads that its next look is armed again (lib/closedTriggers.ts).
+    const note = busy ? [] : [expect.stringContaining('"next look", next ')];
+    expect((await queued(w, a)).map((m) => m.content)).toEqual(["one more thing", ...note, "Where are we?"]);
   });
 
   test("a persistent session that is no priority's still sleeps on a kill: its schedules and queue stay", async () => {
