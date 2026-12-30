@@ -14,6 +14,7 @@ export const roleWorld = (flag: boolean) => {
     conv: { ...blocked, org_role_id: "role_r" },
     extra: {
       teams: teams(flag),
+      team_memberships: [member("u1")],
       org_roles: [{ _id: "role_r", handle: "growth", name: "Growth lead", status: "active", team_id: "team1", anchor_id: "anchor_r", reports_to: { kind: "user", user_id: "u1" } }],
       anchors: [{ _id: "anchor_r", conversation_id: "standing_r", status: "active" }],
       agent_tasks: [],

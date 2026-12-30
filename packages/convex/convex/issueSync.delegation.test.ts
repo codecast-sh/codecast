@@ -12,6 +12,7 @@ async function delegate(source: Record<string, any>, issue: any, task: Record<st
     tasks: [{ ...structuredClone(TASK), ...task }],
     issue_sync_sources: [{ ...SOURCE, ...source }],
     users: [ADA], task_history: [], task_comments: [],
+    team_memberships: [{ _id: "tm_owner", user_id: SOURCE.user_id, team_id: SOURCE.team_id }],
     app_installations: installs,
   });
   await apply(w.ctx, { source_id: "src_1", issue });
@@ -52,8 +53,14 @@ describe("maybeDelegate", () => {
       expect(await delegate({ auto_spawn: true }, delegatedTo("app_1"), {}, [teamConn()])).toHaveLength(1);
     });
 
-    test("with no team connection the personal connection's app user matches", async () => {
+    test("with no team connection a member's personal connection matches", async () => {
       expect(await delegate({ auto_spawn: true }, delegatedTo("app_2"), {}, [personalConn()])).toHaveLength(1);
+    });
+
+    test("a former member's personal connection cannot trigger a team session", async () => {
+      const former = "user_former";
+      const installs = [personalConn({ scope_user_id: former })];
+      expect(await delegate({ auto_spawn: true, user_id: former }, delegatedTo("app_2"), {}, installs)).toHaveLength(0);
     });
 
     test("a different delegate starts nothing", async () => {
