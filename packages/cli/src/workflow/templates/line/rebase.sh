@@ -84,7 +84,10 @@ install_since() {
 deps_back() { [ "$installed" = 1 ] && install_since "$upstream" "$dir/rebase-install-back.log"; return 0; }
 [ "${#aside[@]}" -eq 0 ] || cast task comment $task_id "Moved ${#aside[@]} untracked file(s) that $upstream tracks out of the run's worktree, into $back, so the rebase could check $upstream out; they go back if the branch stays as it was: ${aside[*]}" -t progress > /dev/null
 
-if ! git rebase --autostash "$upstream" > "$dir/rebase.log" 2>&1; then
+# A git killed mid-write leaves an index.lock that nobody holds, and the rebase then cannot start: `cast ws free-index`
+# removes one that is stale, and the rebase runs once more. One in use stays, and the refusal is reported below.
+start_rebase() { git rebase --autostash "$upstream" > "$dir/rebase.log" 2>&1; }
+if ! start_rebase && ! { grep -q 'index\.lock' "$dir/rebase.log" && cast ws free-index "$dir/rebase.log" > /dev/null 2>&1 && start_rebase; }; then
   conflicted=()
   while IFS= read -r f; do conflicted+=("$f"); done < <(git diff --name-only --diff-filter=U | head -20)
   git rebase --abort > /dev/null 2>&1
