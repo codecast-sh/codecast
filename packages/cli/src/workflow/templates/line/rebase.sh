@@ -163,7 +163,7 @@ undoes="$(cast flow set-back --branch "$br" --base "$target" 2>/dev/null)"
 if [ $? = 5 ] && [ -n "$undoes" ]; then
   git reset -q --keep "$was"
   restore
-  cast task comment $task_id "Not rebased: $undoes. The branch is as it was." -t review > /dev/null
+  cast flow note "Not rebased: $undoes. The branch is as it was." -t review > /dev/null
   answer false false "$undoes"
   exit 1
 fi
