@@ -45,8 +45,8 @@ afterAll(() => prodServer?.kill());
  *  the checkout fetches codecast-sh/codecast, whose line `cast repo lease` grants or, with `lease: "refused"`, refuses, or
  *  with `"lost"` takes back during the push, stopping the script as the real one does (`"killed"`: with a SIGKILL, which
  *  no trap sees; `"orphaned"`: by a SIGKILL of the lease's own process) and then waiting long enough for a push left behind to finish. That push is a child of npx's child, and
- *  every process lookup fails; `leased` is how it was asked for. `said` is the call it made to the Convex CLI. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string> } = {}) {
+ *  every process lookup fails; `leased` is how it was asked for. The first `kills` pushes die of `signal`, and with `fails` every one ends on an error; `pushes` counts them all. `said` is the call it made to the Convex CLI. */
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string>; kills?: number; signal?: "TERM" | "KILL"; fails?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -94,9 +94,10 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
   const pushing = join(dir, "pushing");
   const deep = o.lease === "lost" || o.lease === "killed" || o.lease === "orphaned";
-  shim("npx", deep ? "push-1; :" : `echo "$@" > '${pushed}'; echo "$NODE_OPTIONS|$CONVEX_DEPLOY_ALL_FILES" > '${pushed}.filter'`);
+  shim("npx", deep ? "push-1; :" : `echo x >> '${pushed}.count'; [ "$(wc -l < '${pushed}.count')" -le ${o.kills ?? 0} ] && kill -${o.signal ?? "TERM"} $$; ${o.fails ? "exit 1; " : ""}echo "$@" > '${pushed}'; echo "$NODE_OPTIONS|$CONVEX_DEPLOY_ALL_FILES" > '${pushed}.filter'`);
   shim("push-1", "push-2; :");
   shim("push-2", `trap '' TERM; touch '${pushing}'; sleep 2; touch '${pushed}'`);
+  shim("sleep", `[ "$1" = 20 ] || exec /bin/sleep "$@"`);
   for (const lookup of ["pgrep", "ps"]) shim(lookup, "exit 1");
   const leased = join(dir, "leased");
   const lose = `while [ "$1" != -- ]; do shift; done; shift; "$@" & while [ ! -e '${pushing}' ] && kill -0 $!; do sleep 0.05; done; ${o.lease === "orphaned" ? "kill -KILL $$" : `kill -${o.lease === "killed" ? "KILL" : "TERM"} $!`}; wait $!; code=$?; sleep 3; exit $code`;
@@ -104,7 +105,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   shim("cast", o.signInHangs ? `case "$1 $2" in "teams members") sleep 20 ;; "vault run") while [ "$1" != -- ]; do shift; done; shift; CONVEX_SELF_HOSTED_ADMIN_KEY=stand-in exec "$@" ;; esac`
     : `[ "$1 $2" = "repo lease" ] || exit 0\necho "$@" >> '${leased}'\n${o.lease === "refused" ? "exit 75" : deep ? lose : 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'}`);
   const r = spawnSync("bash", [join(work, "packages/convex/deploy.sh"), ...(o.args ?? [])], { cwd: work, env, encoding: "utf-8", timeout: 25_000 });
-  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, filter: existsSync(`${pushed}.filter`) ? readFileSync(`${pushed}.filter`, "utf-8").trim() : null, checked: existsSync(checked), leased: existsSync(leased) ? readFileSync(leased, "utf-8").trim().split("\n") : null, recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
+  return { code: r.status, stderr: r.stderr, pushed: existsSync(pushed), pushes: existsSync(`${pushed}.count`) ? readFileSync(`${pushed}.count`, "utf-8").trim().split("\n").length : 0, said: existsSync(pushed) ? readFileSync(pushed, "utf-8").trim() : null, filter: existsSync(`${pushed}.filter`) ? readFileSync(`${pushed}.filter`, "utf-8").trim() : null, checked: existsSync(checked), leased: existsSync(leased) ? readFileSync(leased, "utf-8").trim().split("\n") : null, recorded: env.CAST_PUSH_CHANGES_FILE && existsSync(env.CAST_PUSH_CHANGES_FILE) ? readFileSync(env.CAST_PUSH_CHANGES_FILE, "utf-8") : null };
 }
 
 describe("deploy.sh under a Land whose CI passed the tree (ct-116801)", () => {
@@ -169,6 +170,13 @@ describe("deploy.sh and the deploys of other machines", () => {
 
   test("a deploy killed outright takes its push along too", () => {
     expect(deploy("true", { upstream: true, lease: "killed" })).toMatchObject({ code: 137, pushed: false });
+  });
+
+  test("a push something else killed is sent again under the same turn, three times in all; any other failure is not", () => {
+    expect(deploy("true", { upstream: true, kills: 1 })).toMatchObject({ code: 0, pushed: true, pushes: 2 });
+    expect(deploy("true", { upstream: true, kills: 2, signal: "KILL" })).toMatchObject({ code: 0, pushed: true, pushes: 3 });
+    expect(deploy("true", { upstream: true, kills: 9 })).toMatchObject({ code: 143, pushed: false, pushes: 3 });
+    expect(deploy("true", { upstream: true, fails: true })).toMatchObject({ code: 1, pushed: false, pushes: 1 });
   });
 
   test("a build command that holds the words --dry-run is no dry run", () => {
