@@ -23,8 +23,10 @@ export const defaultExec: Exec = (cmd, args, cwd, env) => cmd === "git"
   ? withIndexLockRecoverySync(cwd, () => execOnce(cmd, args, cwd, env), (r) => (r.status === 0 ? null : r.stderr), env ? { ...process.env, ...env } : undefined)
   : execOnce(cmd, args, cwd, env);
 
+/** The default, 1 MB, stops git as it lists a long history (contentsHeld: 15 MB for 14,000 commits). */
+const EXEC_MAX_OUTPUT = 512 * 1024 * 1024;
 const execOnce: Exec = (cmd, args, cwd, env) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: EXEC_TIMEOUT_MS, ...(env ? { env: { ...process.env, ...env } } : {}) });
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: EXEC_TIMEOUT_MS, maxBuffer: EXEC_MAX_OUTPUT, ...(env ? { env: { ...process.env, ...env } } : {}) });
   // A command that never exited (the time limit's kill, the OOM killer, a spawn error) leaves no stderr of its own, and a
   // caller quoting it said nothing: Land's "git rebase failed: " on a loaded host (ct-111813, ct-112218).
   const ended = r.status != null ? "" : (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
@@ -257,6 +259,23 @@ const paths = (text: string) => text.split("\0").map((p) => p.replace(/^\n+/, ""
 /** The fields of a `--raw` line, with a file missing on a side as an empty blob. */
 const rawBlobs = (line: string) => line.split(" ").map((f) => (/^0{40,}$/.test(f) ? "" : f));
 
+/** Every content a file has had in the history of a commit, by blob: what `undoneChanges` can find a file set back to.
+ *  One git command reads the history, and later commits on it are added as they are asked about, so one reader serves
+ *  a whole batch. Null when git could not list it, which rules nothing out. */
+export function contentsHeld(exec: Exec, cwd: string): (at: string) => Set<string> | null {
+  const held = new Set<string>(), read: string[] = [];
+  return (at) => {
+    if (read.includes(at)) return held;
+    const r = exec("git", ["log", "-m", "--raw", "--no-abbrev", "--no-renames", "--format=", at, ...read.map((sha) => `^${sha}`)], cwd);
+    if (r.status !== 0) return null;
+    for (const m of r.stdout.matchAll(/^:\d+ \d+ ([0-9a-f]{40,}) ([0-9a-f]{40,}) /gm)) held.add(m[1]).add(m[2]);
+    read.push(at);
+    return held;
+  };
+}
+/** Up to this many files, asking each its own history costs less than reading all of it. */
+const FEW_FILES = 6;
+
 /** The files `landing` would set back to their content from before one of the default branch's own recent changes
  *  to them, each with the change it undoes. A commit squashed onto the default branch's head over a tree built on an
  *  older default branch carries all the work that landed in between back out, as a fast forward that every other
@@ -269,8 +288,11 @@ const rawBlobs = (line: string) => line.split(" ").map((f) => (/^0{40,}$/.test(f
  *  sets main's other recent changes back with them. So a deletion passes as the change's own when the branch's own
  *  commits, from where `head` left `onto`, deleted the file and the landing sets nothing else back. A file set back to
  *  before a commit the branch's own commits revert (branchReverts) is the branch's own too, and so is a generated
- *  Convex api that only lost the lines of modules the branch deleted (ownApiFiles). */
-export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: string, opts: { head?: string; depth?: number; most?: number } = {}): Array<{ file: string; commit: string }> {
+ *  Convex api that only lost the lines of modules the branch deleted (ownApiFiles).
+ *
+ *  A file with content the default branch never held sets nothing back, so its history is not asked for (`held`): at
+ *  about 0.2 s a file, that held the line eight minutes for a batch of six (2026-12-30). */
+export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: string, opts: { head?: string; depth?: number; most?: number; held?: ReturnType<typeof contentsHeld> } = {}): Array<{ file: string; commit: string }> {
   const { head = landing, depth = 8, most = 5 } = opts;
   const git = (...args: string[]) => exec("git", args, cwd);
   // `rev:path` reads the path from the repository's top, wherever in it the step runs; a missing file reads empty.
@@ -282,9 +304,10 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
   const dropped: Array<{ file: string; commit: string }> = [];
   const reverted = branchReverts(git, onto, head);
   const touched = git("diff", ...raw, "-z", onto, landing).stdout.split("\0");
+  const held = touched.length / 2 > FEW_FILES ? (opts.held ?? contentsHeld(exec, cwd))(onto) : null;
   for (let i = 0; i + 1 < touched.length; i += 2) {
     const file = touched[i + 1], [, , was, now] = rawBlobs(touched[i]);
-    if (now === was) continue;
+    if (now === was || (now && held && !held.has(now))) continue;
     // What `--raw` calls missing may be a directory where the file was: `blob` reads that apart from nothing at all.
     const mine = now || blob(landing, file);
     const changes: string[] = [], before: string[] = [];

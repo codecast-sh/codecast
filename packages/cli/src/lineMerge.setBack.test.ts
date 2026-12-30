@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { defaultExec, mergeBranch, undoneChanges, type Exec } from "./lineMerge";
+import { contentsHeld, defaultExec, mergeBranch, undoneChanges, type Exec } from "./lineMerge";
 import { gitRepo } from "./lineMerge.testkit";
 
 // The set-back check (undoneChanges): a landing that would put main's files back to what they were.
@@ -207,3 +207,41 @@ describe("a Convex module that landed recently, with its lines in the generated 
     } finally { r.done(); }
   });
 });
+
+// Asked file by file, the history of a batch's files held the landing line for eight minutes (2026-12-30).
+test("a change of many files reads main's history once, asks after only the files main held before, and names the one set back", () => {
+  const r = gitRepo();
+  try {
+    const FILES = Array.from({ length: 12 }, (_, i) => `f${i}.txt`);
+    for (const f of FILES) writeFileSync(join(r.work, f), `${f} first\n`);
+    r.git(r.work, "add", ".");
+    r.git(r.work, "commit", "-q", "-m", "files");
+    r.commit("f3.txt", "f3.txt second\n", "main's own change");
+    const onto = r.git(r.work, "rev-parse", "HEAD");
+    const land = (stale: boolean) => {
+      r.git(r.work, "checkout", "-q", "--detach", onto);
+      for (const f of FILES) writeFileSync(join(r.work, f), stale && f === "f3.txt" ? "f3.txt first\n" : `${f} landed\n`);
+      r.git(r.work, "commit", "-qam", "the change");
+      return r.git(r.work, "rev-parse", "HEAD");
+    };
+    const logs: string[][] = [];
+    const exec: Exec = (c, a, cwd, env) => { if (a[0] === "log") logs.push(a); return defaultExec(c, a, cwd, env); };
+    const held = contentsHeld(exec, r.work);
+    const asked = (landing: string) => { logs.length = 0; const undone = undoneChanges(exec, r.work, onto, landing, { held }).map((u) => u.file); return { undone, whole: logs.filter((a) => a.includes("-m")).length, files: logs.filter((a) => a.includes("-n")).length }; };
+    expect(asked(land(true))).toEqual({ undone: ["f3.txt"], whole: 1, files: 1 });
+    // The next change on the same main reads no history at all.
+    expect(asked(land(false))).toEqual({ undone: [], whole: 0, files: 0 });
+    // With no history to go by, each file is asked after, and the answer is the same.
+    const blind = undoneChanges(defaultExec, r.work, onto, land(true), { held: () => null });
+    expect(blind.map((u) => u.file)).toEqual(["f3.txt"]);
+  } finally { r.done(); }
+}, 30_000);
+
+test("git's answer is read whole past the 1 MB a command may print by default", () => {
+  const r = gitRepo();
+  try {
+    r.commit("big.txt", "x".repeat(3 * 1024 * 1024), "big");
+    const shown = defaultExec("git", ["show", "HEAD:big.txt"], r.work);
+    expect([shown.status, shown.stdout.length]).toEqual([0, 3 * 1024 * 1024]);
+  } finally { r.done(); }
+}, 30_000);

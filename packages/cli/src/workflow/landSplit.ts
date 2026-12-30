@@ -14,7 +14,7 @@ import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
-import { undoneChanges, type Exec } from "../lineMerge.js";
+import { contentsHeld, undoneChanges, type Exec } from "../lineMerge.js";
 import { failingJobs, failureLabels, greenLength, landingCi, ownPass, readGate, redBrief, shareFailure, type Gate, type LandingCiArgs, type Probe, type Show, type Split } from "./landingCi";
 import { batchMates, batchNames, forgetMates, makeBatch, redBranch, runName, type StackedMate } from "./landBatch";
 import { noteCommand } from "./runNoteCmd";
@@ -90,7 +90,8 @@ export async function judgeLanding(o: {
 }
 
 async function judgeOnce(o: Parameters<typeof judgeLanding>[0]): Promise<{ code: 2 | 4 | 7; line: string } | Kept> {
-  const undone = (base: string, landing: string, head: string) => undoneChanges(o.exec, o.at, base, landing, { head }).map((u) => u.file);
+  const held = contentsHeld(o.exec, o.at);
+  const undone = (base: string, landing: string, head: string) => undoneChanges(o.exec, o.at, base, landing, { head, held }).map((u) => u.file);
   const quick = o.gate?.on && o.repository ? quickJudge(o) : null;
   const ownRed = (own: QuickRed) => redAlone(o, own.brief(`A quick test fails on this change rebased onto main at ${short(o.onto)} (${short(o.tip)}), so nothing landed and CI was not asked. The landings behind it keep their places.`));
   const single = { top: o.tip, stacked: [], names: "" };
