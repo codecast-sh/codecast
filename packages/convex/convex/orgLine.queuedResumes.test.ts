@@ -109,8 +109,9 @@ describe("queued resumes in the line's sweep", () => {
     expect(await get(second)).toMatchObject({ status: "failed", resume_queued: { at: "start" } });
   });
 
-  // 13 such runs had waited for days: they must not all start at once, nor one whose problem was parked meanwhile.
-  test("unclaimed runs that waited over a day start one a pass of their own, and never one whose problem was closed, overtaken or parked", async () => {
+  // 13 such runs had waited for days: they must not all start at once, nor one whose problem was parked meanwhile. The
+  // oldest here is of someone who left the team: it stays, and the runs behind it still get their turn.
+  test("unclaimed runs that waited over a day start one a pass of their own, and never one whose problem was closed, overtaken or parked, or whose person left the team", async () => {
     const t = convexTest(schema, allModules);
     const long = T0 - OLD_RESUME_MS - 10_000;
     const ids = await t.run(async (ctx: any) => {
@@ -118,6 +119,7 @@ describe("queued resumes in the line's sweep", () => {
       const team = await ctx.db.insert("teams", { name: "Acme", created_at: T0, features: { line: true, org: true } });
       await ctx.db.insert("team_memberships", { user_id: me, team_id: team, role: "member", joined_at: T0 });
       await ctx.db.insert("devices", { user_id: me, device_id: "host", platform: "linux", last_seen: T0, line_slots: [{ root: "/code/app", runs: 9 }] });
+      const gone = await ctx.db.insert("users", { name: "Bo" });
       let n = 0;
       const task = (extra: Record<string, unknown> = {}) => ctx.db.insert("tasks", { user_id: me, team_id: team, workspace: `team:${team}`, short_id: `ct-${++n}`, title: "A fix", status: "in_progress", task_type: "task", priority: "high", source: "human", created_at: T0, updated_at: T0, ...extra });
       const queued = async (task_id: any, since: number, extra: Record<string, unknown> = {}) => {
@@ -125,12 +127,13 @@ describe("queued resumes in the line's sweep", () => {
           user_id: me, workspace: `team:${team}`, team_id: team, task_id, status: "failed", fail_reason: "No runner started it", node_statuses: [], project_path: "/code/app",
           resume_queued: { at: "start", by: me, since }, created_at: since, updated_at: since, ...extra,
         });
-        await ctx.db.insert("daemon_commands", { user_id: me, command: "run_workflow", args: JSON.stringify({ workflow_run_id: id }), claimed_device: "host", created_at: since, executed_at: since });
+        await ctx.db.insert("daemon_commands", { user_id: extra.user_id ?? me, command: "run_workflow", args: JSON.stringify({ workflow_run_id: id }), claimed_device: "host", created_at: since, executed_at: since });
         return id;
       };
       await task();
       const overtaken = await task();
       return {
+        left: await queued(await task(), long - 2, { user_id: gone }),
         overtaken: await queued(overtaken, long - 1),
         newer: await queued(overtaken, long, { resume_queued: undefined }),
         parked: await queued(await task({ blocked_by: ["ct-1"] }), long),
@@ -148,12 +151,12 @@ describe("queued resumes in the line's sweep", () => {
     });
     // The line's own passes take the two that are not old, one a pass on one machine.
     for (const at of [T0, T0 + 1_000, T0 + 2_000]) await t.run((ctx: any) => sweepCore(ctx, at));
-    expect(await waiting()).toEqual(["closed", "first", "overtaken", "parked", "second"]);
+    expect(await waiting()).toEqual(["closed", "first", "left", "overtaken", "parked", "second"]);
     expect(await t.run((ctx: any) => resumeOldCore(ctx, T0))).toBe(String(ids.first));
-    expect(await waiting()).toEqual(["closed", "overtaken", "parked", "second"]);
+    expect(await waiting()).toEqual(["closed", "left", "overtaken", "parked", "second"]);
     expect(await t.run((ctx: any) => resumeOldCore(ctx, T0))).toBe(String(ids.second));
     expect(await t.run((ctx: any) => resumeOldCore(ctx, T0))).toBeNull();
-    expect(await waiting()).toEqual(["closed", "overtaken", "parked"]);
+    expect(await waiting()).toEqual(["closed", "left", "overtaken", "parked"]);
   });
   test("a run no runner claimed, known only by the command sent to its machine, waits there too and starts again once it is released", async () => {
     const { t, ids, get } = await world();
