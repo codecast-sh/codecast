@@ -271,12 +271,12 @@ function isCompiled(file: string): boolean {
  * included, by the project's own sync patterns) against `baseTree`, whatever
  * that is: the seed, or HEAD's tree when the seed is gone. `onlyHere` names
  * what that read leaves out (a recording, a live database, a repository
- * inside), and what it holds that git ignores or that is a compiled program.
+ * inside, a local backend's folder), and what it holds that git ignores or that is a compiled program.
  * A file the start copied beside the seed is none while it is as it came.
  * Throws when anything could not be read.
  */
 async function readAgainst(worktreePath: string, baseTree: string): Promise<{ onlyHere: string[]; asStarted: boolean }> {
-  const { tree, skipped, unreadable } = await runSide<SnapshotResult>({ op: "snapshot", cwd: worktreePath, scope: readSyncScope(worktreePath), skippedLimit: Number.MAX_SAFE_INTEGER });
+  const { tree, skipped, machineData = [], unreadable } = await runSide<SnapshotResult>({ op: "snapshot", cwd: worktreePath, scope: readSyncScope(worktreePath), skippedLimit: Number.MAX_SAFE_INTEGER, machineData: true });
   if (unreadable) throw new Error(`cannot read ${unreadable[0]}`);
   const owner = worktreeOwner(worktreePath);
   const inputs = owner && path.join(owner.repoRoot, ".codecast", "workspaces", owner.name, "inputs");
@@ -289,7 +289,7 @@ async function readAgainst(worktreePath: string, baseTree: string): Promise<{ on
     const blob = isFile(path.join(worktreePath, f)) && (await inBase(f));
     return !!blob && blob === (await git(worktreePath, ["hash-object", "--no-filters", "--", f]));
   };
-  const onlyHere: string[] = [];
+  const onlyHere = [...machineData];
   for (const s of skipped) {
     if (holdsNothing(s) || asCopied(s.path) || (await asSeeded(s.path)) || (s.reason === "repo" && (await isCleanSubmodule(worktreePath, s.path)))) continue;
     onlyHere.push(s.path);

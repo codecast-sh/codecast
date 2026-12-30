@@ -322,6 +322,21 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     }
   });
 
+  test("a local backend's database at the root keeps the worktree, and codecast's own folders do not", async () => {
+    const { repo, wt } = await cleanSeeded("s26");
+    ignore(repo, ".convex/", ".conductor/", ".codecast/", ".claude/worktrees/");
+    for (const f of [".codecast/logs/setup.log", ".codecast/workspaces/x/state.json", ".convex/local/default/server.pid"]) put(wt, f, "x\n");
+    expect(await reason(repo, wt)).toBeNull();
+    for (const [f, named] of [[".convex/local/default/db.sqlite3-wal", ".convex/local/"], [".convex/local/default/db.sqlite3", ".convex/local/"], [".conductor/notes.md", ".conductor/"]]) {
+      put(wt, f, "only here\n");
+      expect(await reason(repo, wt)).toBe(`files that are only here: ${named}`);
+      fs.rmSync(path.join(wt, f));
+    }
+    put(wt, ".convex/local/default/db.sqlite3", "only here\n");
+    expect(await releaseSessionWorktree(wt)).toMatchObject({ action: "kept", reason: "files that are only here: .convex/local/" });
+    expect(fs.existsSync(path.join(wt, ".convex/local/default/db.sqlite3"))).toBe(true);
+  });
+
   test("a compiled program is named whatever its size", async () => {
     const { repo, wt } = await cleanSeeded("s25");
     put(wt, "tool", Buffer.concat([Buffer.from("7f454c46", "hex"), Buffer.alloc(64)]));
