@@ -62,8 +62,9 @@ type Relay = { conversationId: string; from?: string; id: string; limitMs?: numb
  * When the other is out of usage too it goes back after a longer wait, and so on, so the first to have room does the
  * work. An agent known to be out of usage is never moved to, and one known to have room is moved to at once when the
  * hand's own is known to have none: ct-122514's reviewer was moved back to a Codex login spent for a week, and its
- * review had not begun after 55 minutes. A switched session waits to be told to go on, so it is. A switch refused leaves it waiting for the limit, and is
- * asked again after the same wait.
+ * review had not begun after 55 minutes. While the other is known to be spent the hand stays and is told to go on after
+ * each wait, once its own is not known to be spent. A switched session waits to be told to go on, so it is. A switch
+ * refused leaves it waiting for the limit, and is asked again after the same wait.
  *
  * A login that fails does not come back by itself, so that hand goes on as the other agent at once. An agent whose
  * login failed is not gone back to: with both signed out nothing waits, and the station fails on the login.
@@ -71,7 +72,7 @@ type Relay = { conversationId: string; from?: string; id: string; limitMs?: numb
 export class HandRelay {
   private since = 0;
   private wait: number;
-  private moves = 0;
+  private words = 0;
   private unsent: Record<string, unknown> | null = null;
   private readonly signedOut = new Set<string>();
   private movedAt = -Infinity;
@@ -82,7 +83,7 @@ export class HandRelay {
   /** Read each poll: true at the one that moved the hand to the other agent. */
   async goesOn(parkedOn: string | null, agent: string): Promise<boolean> {
     await this.tell();
-    const { conversationId, from, id, call } = this.o;
+    const { conversationId, call } = this.o;
     const to = OTHER_AGENT[agent.toLowerCase()];
     this.waits = parkedOn === "auth" && Date.now() - this.movedAt < (this.o.limitMs ?? HAND_LIMIT_MS);
     if (this.waits) return false;
@@ -94,7 +95,12 @@ export class HandRelay {
       const waited = Date.now() - (this.since ||= Date.now()) >= this.wait;
       if (!first && !waited) return false;
       const rooms = to && this.o.rooms ? await this.o.rooms(OTHER_AGENT[to]).catch(() => null) : null;
-      if (rooms?.other === false) { if (waited) this.since = 0; return false; }
+      if (rooms?.other === false) {
+        // It stays, and nothing else is sure to wake it: told to go on after each wait, unless its own is known to be spent still.
+        if (waited) this.since = 0;
+        if (waited && rooms.own !== false) await this.goOn("You were out of usage and may have room again, so go on from here.");
+        return false;
+      }
       if (!waited && !(rooms?.own === false && rooms.other)) return false;
     }
     this.since = 0;
@@ -102,13 +108,18 @@ export class HandRelay {
     this.movedAt = Date.now();
     this.movedTo = to;
     this.waits = parkedOn === "auth";
+    await this.goOn(`Your last agent was ${OUT[parkedOn]}, so you go on from here as another one.`);
+    return true;
+  }
+  /** Wake the hand with why, and double the wait before the next move or word. */
+  private async goOn(why: string): Promise<void> {
+    const { conversationId, from, id } = this.o;
     this.wait = Math.min(this.wait * 2, HAND_LIMIT_MAX_MS);
     this.unsent = {
-      to: conversationId, ...(from ? { from } : {}), wake: true, client_id: `${id}:${conversationId}:${++this.moves}:${Date.now()}`,
-      body: `Your last agent was ${OUT[parkedOn]}, so you go on from here as another one. Your brief above still stands: finish it, and leave your outcome the way it asks.`,
+      to: conversationId, ...(from ? { from } : {}), wake: true, client_id: `${id}:${conversationId}:${++this.words}:${Date.now()}`,
+      body: `${why} Your brief above still stands: finish it, and leave your outcome the way it asks.`,
     };
     await this.tell();
-    return true;
   }
   /** The word to go on, sent again at the next poll while it did not get through. */
   private async tell(): Promise<void> {
