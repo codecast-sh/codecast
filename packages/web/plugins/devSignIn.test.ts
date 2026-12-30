@@ -219,6 +219,47 @@ describe("devSessionHandler", () => {
     expect((await asking("s1")).body.session).toBe("s3");
     expect(held.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
   });
+
+  test("a page keeps its session only while cast is signed in to the same account and deployment", async () => {
+    let me: { userId: string; convexUrl: string } | null = { userId: "u1", convexUrl: PROD };
+    let web = PROD;
+    let n = 0;
+    const handler = devSessionHandler(() => web, () => [], {
+      ...base,
+      held: [],
+      identity: () => me,
+      checkout: () => "/repo",
+      mint: async (_root, user) => ({ ...minted, user: { _id: user }, session_id: `s${++n}`, ends_at: Date.now() + 3_600_000 }),
+    });
+    const asking = (session: string) => call(handler, { ...ok, headers: { ...ok.headers, "x-dev-session": session } as typeof ok.headers });
+    await call(handler);
+    expect((await asking("s1")).body).toEqual({ keep: true });
+
+    me = { userId: "u2", convexUrl: PROD };
+    expect((await asking("s1")).body).toMatchObject({ user: "u2", session: "s2" });
+    me = null;
+    expect(await asking("s2")).toMatchObject({ status: 503, body: { error: expect.stringContaining("not signed in") } });
+    me = { userId: "u2", convexUrl: "https://elsewhere" };
+    expect(await asking("s2")).toMatchObject({ status: 503, body: { error: expect.stringContaining("signed in to") } });
+    // Both moved to the other deployment: the session made for the first is still not this one's.
+    web = "https://elsewhere";
+    expect((await asking("s2")).body).toMatchObject({ user: "u2", session: "s3" });
+  });
+
+  test("a tab that asks after an account switch does not share the mint of the account before", async () => {
+    let userId = "u1";
+    const handler = devSessionHandler(() => PROD, () => [], {
+      ...base,
+      held: [],
+      identity: () => ({ userId, convexUrl: PROD }),
+      checkout: () => "/repo",
+      mint: async (_root, user) => { await Bun.sleep(5); return { ...minted, user: { _id: user } }; },
+    });
+    const first = call(handler);
+    userId = "u2";
+    const [a, b] = await Promise.all([first, call(handler)]);
+    expect([a.body.user, b.body.user]).toEqual(["u1", "u2"]);
+  });
 });
 
 test("stopping ends what the server still holds, each under the mark it was made with", () => {

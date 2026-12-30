@@ -36,6 +36,16 @@ export const openToolSession = internalMutation({
   },
 });
 
+/** What getAuthUserId asks in an action, which has no database: a tool's session, or null once it has ended (patches/convex-auth-tool-sessions.mjs). */
+export const toolSessionOpen = internalQuery({
+  args: { session_id: v.string() },
+  handler: async (ctx, { session_id }): Promise<{ expirationTime: number } | null> => {
+    const id = ctx.db.normalizeId("authSessions", session_id);
+    const session = id && (await ctx.db.get(id));
+    return session ? { expirationTime: session.expirationTime } : null;
+  },
+});
+
 /** The line in the access log for a sign-in made here. */
 export const noteToolSignIn = internalMutation({
   args: { user_id: v.id("users"), session_id: v.id("authSessions"), made_by: v.optional(toolSessionMark) },
