@@ -18,7 +18,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { requireRole, userCanAccessRole } from "./lib/orgAccess";
 import { canReadRun } from "./workflow_runs";
-import { canAccessTask } from "./lib/access";
+import { canAccessTask, runnerLeft, RUNNER_LEFT } from "./lib/access";
 import { trialProjectOf } from "./lineTrial";
 import { countersFor } from "./lib/orgCaps";
 import { mergeReportLine } from "./lib/orgRoutine";
@@ -221,6 +221,7 @@ export async function personAuthorized(ctx: any, run: any, landing: Landing = {}
   // It cleared one commit. A run with no change is held to its attempt alone, as before changes.
   const at = run.change_id && !landing.merged ? landing.head ?? headOfRun(run) : undefined;
   if (at && stamp.head_sha && !coversHead(run, stamp.attempt, stamp.head_sha, at)) throw new Error(`No role started this run, its graph cleared ${stamp.head_sha.slice(0, 10)} to land, not ${at.slice(0, 10)}, and ${none}, ${NOTHING_AUTHORIZES}`);
+  await requireRunnerPresent(ctx, run);
   const starter: any = await ctx.db.get(run.user_id);
   if (!starter || starter.is_bot) throw new Error(`No role started this run, an agent account started it, and ${none}, ${NOTHING_AUTHORIZES}`);
   const name = publicPersonName(starter) ?? "a person";
@@ -261,6 +262,7 @@ export async function shipAsked(ctx: any, run: any, head?: string): Promise<{ re
 export async function clearForMergeCore(ctx: any, userId: Id<"users">, args: { run_id: string; why: string; head_sha?: string; merged_sha?: string; ci_changed?: boolean }, now = Date.now()): Promise<{ run_id: string; node_id: string; attempt: number }> {
   const run = await ctx.db.get(args.run_id as Id<"workflow_runs">);
   if (!run || String(run.user_id) !== String(userId)) throw new Error("Only the run's own runner clears it to land");
+  await requireRunnerPresent(ctx, run);
   const why = args.why.trim();
   if (!why) throw new Error("--why says what cleared the run to land");
   const refused = await mayLand(ctx, run, args.merged_sha, { merged: !!args.merged_sha });
@@ -386,6 +388,7 @@ export async function recordReviewVerdictCore(ctx: any, userId: Id<"users">, arg
   if (!found.length) throw new Error("This session is no running run's reviewer station in this attempt: only the reviewer station's own session records its review verdict");
   if (found.length > 1) throw new Error(`This session is the reviewer station of ${found.length} running runs; pass --run to name one`);
   const { run, node_id, attempt } = found[0];
+  await requireRunnerPresent(ctx, run);
   // A verdict that names no commit is on the one the run last said, or on none: then it answers the flow and covers no landing.
   const head_sha = args.head_sha ?? headOfRun(run) ?? "";
   const note_id = await fileVerdict(ctx, userId, run, { verdict: args.verdict, head_sha, note: args.note, session: String(args.session_id) });
@@ -415,10 +418,15 @@ export async function recordStationRebaseCore(ctx: any, userId: Id<"users">, arg
   return { attempt };
 }
 
+async function requireRunnerPresent(ctx: any, run: Doc<"workflow_runs">): Promise<void> {
+  if (await runnerLeft(ctx, run)) throw new Error(RUNNER_LEFT);
+}
+
 /** Only the run's own runner, from the script station running now: what a station's own report must come from. */
 async function runningScriptStation(ctx: any, userId: Id<"users">, runId: string, what: string): Promise<any> {
   const run = await ctx.db.get(runId as Id<"workflow_runs">);
   if (!run || String(run.user_id) !== String(userId)) throw new Error(`Only the run's own runner records ${what}`);
+  await requireRunnerPresent(ctx, run);
   const station = (run.node_statuses ?? []).find((s: any) => s.node_id === run.current_node_id);
   const node = ((await runWorkflowOf(ctx, run))?.nodes ?? []).find((n: any) => n.id === run.current_node_id);
   if (run.status !== "running" || station?.status !== "running" || station.session_id || node?.type !== "command") {
@@ -571,6 +579,7 @@ export async function askLandingCore(ctx: any, userId: Id<"users">, args: { run_
   if (!run || !(merges || (await carriesRun(ctx, userId, run, now)))) throw new Error("Only whoever may merge the run, or the landing that carries it, asks whether it may land");
   let said: { refused: string | null; shown: Shown | null } = { refused: null, shown: null };
   if (args.going) {
+    if (run.user_id === userId) await requireRunnerPresent(ctx, run);
     const refused = (await mayLand(ctx, run, args.head_sha)) ?? (run.change_id && !LIVE_RUN_STATUSES.has(run.status) ? `the run is ${run.status}` : null);
     said = refused ? { refused, shown: null } : await shipAsked(ctx, run, args.head_sha);
   }
@@ -622,6 +631,7 @@ export const recordStationRebase = mutation({
 export async function recordCiVerdictCore(ctx: any, userId: Id<"users">, args: { run_id: string; node_id: string; green: boolean; head_sha: string; ci_changed?: boolean; ci_files?: string[] }, now = Date.now()): Promise<{ attempt: number }> {
   const run = await ctx.db.get(args.run_id as Id<"workflow_runs">);
   if (!run || String(run.user_id) !== String(userId)) throw new Error("Only the run's own runner records its CI verdict");
+  await requireRunnerPresent(ctx, run);
   if (run.status !== "running") throw new Error(`The run is ${run.status}: only a running CI station records a verdict`);
   if (!/^[0-9a-f]{40}$/.test(args.head_sha)) throw new Error(`${args.head_sha} is not a commit sha`);
   const attempt = runAttempt(run);
@@ -698,12 +708,14 @@ export async function recordMergeCore(ctx: any, userId: Id<"users">, args: { run
     const run = await ctx.db.get(args.run_id as Id<"workflow_runs">);
     if (!run) throw new Error(`No run ${args.run_id}`);
     if (run.user_id !== userId) throw new Error("Forbidden");
+    await requireRunnerPresent(ctx, run);
     if (run.merge) return { observed: true, kept: run.merge.sha };
     await ctx.db.patch(run._id, { merge: { sha: args.sha, branch: args.branch, into: args.into, at: now, ...(args.pr_url ? { pr_url: args.pr_url } : {}) } });
     await landRunsChange(ctx, run, args, now);
     return { observed: true };
   }
   const { run, role, authorizedBy } = await runAndRole(ctx, userId, args.run_id, { merged: args.sha });
+  if (run.user_id === userId) await requireRunnerPresent(ctx, run);
   if (!role) {
     // Authorized by a person: record the merge, who authorized it and why on the run and the task, no role to count it against.
     const by = authorizedBy!;
