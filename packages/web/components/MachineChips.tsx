@@ -44,7 +44,7 @@ function chipLabel(d: SessionMachine, roster: SessionMachine[], load?: HostLoad,
   return (
     <>
       {deviceDisplayName(d)}
-      {missing && <span className="text-sol-orange" data-machine-lacks={missing}>{` · no ${missing}`}</span>}
+      {missing && <span className="text-sol-orange" data-machine-lacks={missing}>{` · no ${missing} folder`}</span>}
       {d.bot_name !== undefined && ` · ${d.runner_name || d.bot_name || "agent box"}`}
       {note && <span className={note === "gone" ? "text-sol-red/80" : "opacity-70"}>{` · ${note}`}</span>}
       {load && <span className={load.tight || load.busy ? "text-sol-yellow" : "opacity-70"} title={formatHostLoad(load)}>{load.busy ? ` · CPU ${load.cpuPct}%` : ` · ${load.freeGb < 10 ? load.freeGb.toFixed(1) : Math.round(load.freeGb)} GB free`}</span>}

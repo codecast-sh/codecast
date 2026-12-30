@@ -127,6 +127,16 @@ test("a teammate's shared machine is announced on the pill and grouped under tea
   unmount();
 });
 
+test("a machine without the project says its folder is missing, on the pill and on its chip", () => {
+  for (const open of [false, true]) {
+    const { host, unmount } = mount(
+      <MachineChips machines={[laptop, cloud]} selectedDeviceId="laptop" open={open} onOpen={() => {}} onPick={() => {}} lacksProject={(d) => d === laptop} projectName="codecast" />,
+    );
+    expect(Array.from(host.querySelectorAll("[data-machine-lacks]"), (el) => el.textContent)).toEqual([" · no codecast folder"]);
+    unmount();
+  }
+});
+
 test("a team that turned cloud hosting off locks the cloud chip and names why", () => {
   const picks: SessionMachine[] = [];
   const refusal = "Cloud hosting is turned off by Acme's admins.";
