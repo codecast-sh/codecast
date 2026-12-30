@@ -83,15 +83,17 @@ export function parseSettleVerdict(raw: string | null | undefined): SettleVerdic
 // Split the classifier's reply. Tolerates a missing VERDICT line by returning
 // the whole text as the summary with no verdict. A need is read only beside a
 // needs_input verdict: nothing else asks the person for anything.
-export function parseSettleReply(raw: string): { verdict: SettleVerdict | null; need: SettleNeed | null; summary: string } {
+export function parseSettleReply(raw: string): { verdict: SettleVerdict | null; need: SettleNeed | null; stalled?: true; summary: string } {
   const text = raw.replace(/^```(?:\w+)?\s*/i, "").replace(/\s*```$/i, "").trim();
   let verdict: SettleVerdict | null = null;
   let need: SettleNeed | null = null;
+  let stalled = false;
   const summaryLines: string[] = [];
   for (const line of text.split("\n")) {
     const v = line.match(/^\s*verdict\s*:\s*(.+)$/i);
     if (v && verdict === null) {
       verdict = parseSettleVerdict(v[1]);
+      stalled = /^\s*stalled\s*$/i.test(v[1]);
       continue;
     }
     const n = line.match(/^\s*need\s*:\s*(.*)$/i);
@@ -109,7 +111,7 @@ export function parseSettleReply(raw: string): { verdict: SettleVerdict | null; 
     .replace(/\s*\.{3,}\s*$/, "")
     .replace(/\s+to\s*$/, "")
     .trim();
-  return { verdict, need: verdict === "needs_input" ? need : null, summary };
+  return { verdict, need: verdict === "needs_input" ? need : null, ...(stalled && !need ? { stalled } : {}), summary };
 }
 
 function revisionOf(conv: {
@@ -127,6 +129,7 @@ export const setIdleSummary = internalMutation({
     idle_summary: v.optional(v.string()),
     settle_verdict: v.optional(v.union(...SETTLE_VERDICTS.map((s) => v.literal(s)))),
     settle_need: v.optional(v.string()),
+    settle_stalled: v.optional(v.boolean()),
     // Correct the row and tell nobody (modelOutageBackfill).
     silent: v.optional(v.boolean()),
   },
@@ -163,13 +166,13 @@ export async function refutedDone(ctx: any, conv: any): Promise<boolean> {
 /** The ask a needs_input verdict carries, in its own field: idle_summary is
  *  rewritten by every session insight, which used to replace what the person
  *  has to do with a headline about the work. */
-function settleAskOf(args: { settle_verdict?: SettleVerdict; settle_need?: string; idle_summary?: string }): SettleAsk | undefined {
+function settleAskOf(args: { settle_verdict?: SettleVerdict; settle_need?: string; settle_stalled?: boolean; idle_summary?: string }): SettleAsk | undefined {
   if (args.settle_verdict !== "needs_input" || !args.idle_summary) return undefined;
   const need = parseSettleNeed(args.settle_need);
-  return { ...(need ? { need } : {}), text: args.idle_summary };
+  return { ...(need ? { need } : args.settle_stalled ? { stalled: true } : {}), text: args.idle_summary };
 }
 
-export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; silent?: boolean }): Promise<void> {
+export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; settle_stalled?: boolean; silent?: boolean }): Promise<void> {
   {
     if (args.revision) {
       const current = await ctx.db.get(args.conversation_id);
@@ -384,7 +387,7 @@ export function settleRequest(tail: SettleTailMessage[], context?: SettleContext
 }
 
 /** What one settle check cost and said. `answered` is null when there was nothing to ask. */
-export type SettlePass = { cost_usd: number; answered: boolean | null; verdict?: SettleVerdict; need?: SettleNeed; summary?: string };
+export type SettlePass = { cost_usd: number; answered: boolean | null; verdict?: SettleVerdict; need?: SettleNeed; stalled?: boolean; summary?: string };
 
 async function askSettle(ctx: any, conversationId: any, messages: SettleTailMessage[], context: SettleContext | undefined, timeout_ms: number): Promise<SettlePass> {
   if (messages.length === 0) return { cost_usd: 0, answered: null };
@@ -394,8 +397,8 @@ async function askSettle(ctx: any, conversationId: any, messages: SettleTailMess
   const billed = usage ?? (transient ? estimatedUsage(request.system, request.prompt) : null);
   const pass: SettlePass = { cost_usd: billed ? cheapModelCost(billed) : 0, answered: !!reply };
   if (!reply) return pass;
-  const { verdict, need, summary } = parseSettleReply(reply.text);
-  return { ...pass, verdict: verdict ?? undefined, need: need ?? undefined, summary: summary && isUsableIdleSummary(summary) ? summary : undefined };
+  const { verdict, need, stalled, summary } = parseSettleReply(reply.text);
+  return { ...pass, verdict: verdict ?? undefined, need: need ?? undefined, stalled, summary: summary && isUsableIdleSummary(summary) ? summary : undefined };
 }
 
 async function classifySettledTail(ctx: any, conversationId: any, silent?: boolean): Promise<void> {
@@ -406,7 +409,7 @@ async function classifySettledTail(ctx: any, conversationId: any, silent?: boole
   if (!snapshot) return;
 
   try {
-    const { verdict, need, summary } = await askSettle(ctx, conversationId, snapshot.tail, snapshot.context, modelCallMs(job_ends_at));
+    const { verdict, need, stalled, summary } = await askSettle(ctx, conversationId, snapshot.tail, snapshot.context, modelCallMs(job_ends_at));
 
     // The verdict is written even when the summary line fails the prose
     // guards — the two are independent claims about the same settle. A
@@ -418,6 +421,7 @@ async function classifySettledTail(ctx: any, conversationId: any, silent?: boole
         idle_summary: summary,
         settle_verdict: verdict,
         settle_need: need,
+        settle_stalled: stalled,
         ...(silent ? { silent } : {}),
       });
     }
@@ -528,7 +532,7 @@ export const settleSilently = internalAction({
     const pass = await askSettle(ctx, conversation_id, snapshot?.tail ?? [], snapshot?.context, MODEL_CALL_MS);
     if (run === undefined || !pass.verdict) return { ...pass, waiting, owner };
     try {
-      const left: string | null = await ctx.runMutation(internal.idleSummary.correctSettle, { conversation_id, run, updated_at, idle_summary: pass.summary, settle_verdict: pass.verdict, settle_need: pass.need });
+      const left: string | null = await ctx.runMutation(internal.idleSummary.correctSettle, { conversation_id, run, updated_at, idle_summary: pass.summary, settle_verdict: pass.verdict, settle_need: pass.need, settle_stalled: pass.stalled });
       return { ...pass, ...(left ? { left } : {}), waiting, owner };
     } catch (error) {
       // The call is paid for either way.
@@ -565,15 +569,16 @@ export const correctSettle = internalMutation({
     idle_summary: v.optional(v.string()),
     settle_verdict: v.union(...SETTLE_VERDICTS.map((s) => v.literal(s))),
     settle_need: v.optional(v.string()),
+    settle_stalled: v.optional(v.boolean()),
   },
-  handler: async (ctx, { conversation_id, run, updated_at, idle_summary, settle_verdict, settle_need }): Promise<string | null> => {
+  handler: async (ctx, { conversation_id, run, updated_at, idle_summary, settle_verdict, settle_need, settle_stalled }): Promise<string | null> => {
     const conv = await ctx.db.get(conversation_id);
     if (!conv || conv.updated_at !== updated_at) return "moved_on";
     const refusal = await settleCheckRefusal(ctx, conv, { silent: true });
     if (refusal) return refusal.reason;
     const viewers = await viewerRows(ctx, conversation_id);
     const was_waiting = await placedNeedsInput(ctx, conv);
-    await performSetIdleSummary(ctx, { conversation_id, idle_summary, settle_verdict, settle_need, silent: true });
+    await performSetIdleSummary(ctx, { conversation_id, idle_summary, settle_verdict, settle_need, settle_stalled, silent: true });
     const after = (await ctx.db.get(conversation_id))!;
     const changes = [];
     for (const viewer of viewers) {

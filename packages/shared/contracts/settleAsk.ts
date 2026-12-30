@@ -5,8 +5,10 @@
 export const SETTLE_NEEDS = ["decision", "answer", "access", "step"] as const;
 export type SettleNeed = (typeof SETTLE_NEEDS)[number];
 
-/** `text` tells the person what to do, in one sentence. */
-export type SettleAsk = { need?: SettleNeed; text: string };
+/** `text` tells the person what to do, in one sentence. `stalled`: the
+ *  classifier said the agent stopped with its own work left, so the text only
+ *  says how to resume it. An ask with neither field may be a real question. */
+export type SettleAsk = { need?: SettleNeed; stalled?: boolean; text: string };
 
 /** Said on the card before the ask. */
 export const SETTLE_NEED_WORD: Record<SettleNeed, string> = {

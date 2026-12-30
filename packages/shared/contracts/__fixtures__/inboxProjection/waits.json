@@ -98,6 +98,7 @@
       "settle_verdict": "needs_input",
       "settle_verdict_at": "E-1m",
       "settle_ask": {
+        "stalled": true,
         "text": "Resume the work"
       }
     }

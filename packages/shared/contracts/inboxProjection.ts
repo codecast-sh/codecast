@@ -1416,7 +1416,7 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   settle_verdict_at?: number | null;
   thread_state_status?: string | null;
   thread_state?: string | null;
-  settle_ask?: { need?: string | null; text: string } | null;
+  settle_ask?: { need?: string | null; stalled?: boolean; text: string } | null;
   owner_told?: boolean | null; // the settle reached its lead (ownerToldThisEpisode), answered by the server
   pending_api_error?: boolean | null;
   pending_api_error_kind?: string | null;

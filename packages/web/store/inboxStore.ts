@@ -3792,7 +3792,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     // row as DORMANT in the shared placement (placeInboxRows). Both change on
     // rare data writes (arm/cancel, a new turn), never on heartbeats.
     s.armed_trigger_kind || "",
-    s.pending_api_error_kind ?? "", s.settle_verdict_at ?? 0, s.settle_ask?.need ?? "", s.thread_state_at ?? 0,
+    s.pending_api_error_kind ?? "", s.settle_verdict_at ?? 0, s.settle_ask?.need ?? "", s.settle_ask?.stalled ? 1 : 0, s.thread_state_at ?? 0,
     // A server-seen wake (a run, blocker or wait) keeps a pinned dormant
     // parked unless a turn opened after the pin, and a fresh pin speaks over a
     // settled idle. Bits, not the stamps: each flips at most once per turn,

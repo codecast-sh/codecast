@@ -205,13 +205,13 @@ test("Continue sends once from a stopped session and defers to questions and pen
   };
   try {
     for (const patch of [{ awaiting_input: true }, { pending_api_error: true }, { has_pending: true },
-      { settle_ask: { need: "decision", text: "Which date?" } }, { agent_status: "working" }, {}]) {
+      { settle_ask: { need: "decision", text: "Which date?" } }, { settle_ask: { text: "Which date?" } }, { agent_status: "working" }, { settle_ask: { stalled: true, text: "Tell it to run the build" } }]) {
       await act(async () => {
         useInboxStore.setState({ sessions: { [ID]: { ...row, ...patch } }, sessionDecisions: {} } as any);
         placeInboxRows(useInboxStore.getState() as any, { now: NOW });
         root.render(<ContinueSession id={ID} send={send} />);
       });
-      if (Object.keys(patch).length) expect(host.textContent).toBe("");
+      if (!(patch as any).settle_ask?.stalled) expect(host.textContent).toBe("");
     }
     const button = host.querySelector("button")!;
     expect(button?.textContent).toBe("Continue");

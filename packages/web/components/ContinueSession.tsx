@@ -1,6 +1,7 @@
 import React, { useSyncExternalStore } from "react";
 import { Button } from "./ui/button";
 import { Play } from "lucide-react";
+import { useT } from "../hooks/useI18n";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useT } from "../hooks/useI18n";
 import { agentStatusAt } from "../lib/liveness";
@@ -9,7 +10,7 @@ import { convHasPendingSend, placedInboxVersion, sidebarStatusOf, subscribePlace
 function canContinue(state: ReturnType<typeof useInboxStore.getState>, id: string, now: number) {
   const row = state.sessions[id];
   if (!row || row.has_pending || row.awaiting_input || row.pending_api_error || row.send_held ||
-      row.inbox_killed_at || row.thread_state_status === "blocked" || row.settle_ask?.need ||
+      row.inbox_killed_at || row.thread_state_status === "blocked" || (row.settle_ask && !row.settle_ask.stalled) ||
       convHasPendingSend(state.pendingMessages[id])) return false;
   return agentStatusAt(row, now) === "stopped" && sidebarStatusOf(state, row, now) === "blocked";
 }
