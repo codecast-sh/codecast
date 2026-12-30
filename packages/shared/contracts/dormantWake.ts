@@ -10,7 +10,7 @@
 // row shape. The words for a wake stay with each surface (web
 // components/inbox/dormantWake.ts dormantWakeLabel).
 import { DORMANT_CLAIM_TTL_MS } from "./agentStatus";
-import { rowParkedWakeLive } from "./inboxPlacement";
+import { rowParkedWakeLive, rowRecoveryWaits } from "./inboxPlacement";
 import { MACHINE_WAIT_SHOWN_MS, queueWaitSince } from "./machineWait";
 import { threadStateHeadline, threadStateRows } from "./threadState";
 
@@ -53,6 +53,9 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
   /** An armed `--spawn` trigger it created (parked_wake_kind "spawn"): each run
    *  is its worker and reports to it. */
   | { kind: "spawn" }
+  /** Stopped by a usage limit or a sign-in, and codecast continues it by
+   *  itself (recovery_until). `reason` is the stop's kind. */
+  | { kind: "recovery"; reason: "limit" | "auth" }
   /** Only waits stand (parked_wake_kind "wait"): on the held task, or set on
    *  another. The row does not say which wait, nor who set it. */
   | { kind: "wait" }
@@ -93,6 +96,9 @@ export interface DormantWakeSession {
   producing_until?: number | null;
   armed_trigger_kind?: string | null;
   parked_wake_kind?: string | null;
+  pending_api_error?: boolean | null;
+  pending_api_error_kind?: string | null;
+  recovery_until?: number | null;
   /** The pane's heartbeat, which vouches for the daemon's open-task report (sessionActivity). */
   last_heartbeat?: number | null;
   workflow_run_id?: string | null;
@@ -181,13 +187,14 @@ export function dormantWakeOf<T extends DormantTriggerRow>(
 }
 
 type ParkWake = Extract<DormantWake<never>, { kind: "run" | "blocker" | "worker" | "priority" | "spawn" | "wait" | "unconfirmed" }>;
-export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "arriving" | "undelivered" | "queued" }> | ParkWake;
+export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "recovery" | "arriving" | "undelivered" | "queued" }> | ParkWake;
 
 /** The wake of a row with no work of its own running: its start in the work
  *  queue (`queuePlace` from the queue's places), a trigger, a server-seen park,
  *  or the agent's unverified claim. */
 export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWakeSession, triggers: T[], now: number, queuePlace: number | null = null): SleepingWake<T> {
   if (session.start_queue_key != null) return { kind: "queued", place: queuePlace };
+  if (rowRecoveryWaits(session, now)) return { kind: "recovery", reason: session.pending_api_error_kind === "auth" ? "auth" : "limit" };
   const armed = triggers.filter((r) => isArmedTrigger(r) && !isSpawnOnlyTrigger(r, session));
   const next = soonest(armed);
   if (next) return { kind: "trigger", row: next, others: armed.length - 1 };

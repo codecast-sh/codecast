@@ -1,0 +1,29 @@
+{
+  "asOf": "2026-12-30T07:00:00.000Z",
+  "notes": "the provider stopped the agent mid work; its notice is not an ask",
+  "label": {
+    "verdict": "needs_input",
+    "need": "none"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "You've hit your usage limit · Error running remote compact task: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Jan 4th, 2027 6:24 PM."
+      },
+      {
+        "role": "assistant",
+        "content": "The export job now retries on a timeout. Next I'm running the integration tests, then I'll open the pull request."
+      },
+      {
+        "role": "user",
+        "content": "make the nightly export survive timeouts and open a PR"
+      }
+    ],
+    "context": {
+      "requests": [
+        "make the nightly export survive timeouts and open a PR"
+      ]
+    }
+  }
+}

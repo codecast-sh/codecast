@@ -75,8 +75,9 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountPool.ts:sealerFor", account(1)],
   ["accountPool.ts:setAccountDevices", arg(1)],
   ["accountPool.ts:setAccountShares", arg(1)],
-  ["accountSwitch.ts:autoSwitchCheck", account(33)], // the notice names the logins to the device's owner only
+  ["accountSwitch.ts:autoSwitchCheck", account(32)], // the notice names the logins to the device's owner only
   ["accountSwitch.ts:codexCommand", account(2)], // the logins the person chose are matched against their own machine's saved ones
+  ["accountSwitch.ts:codexMeterOf", account(2)],
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(4)],

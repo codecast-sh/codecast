@@ -84,7 +84,7 @@ describe("Codex limit parks through the backend handler", () => {
     f.tables.conversations.push(park);
     await f.run();
     await f.run();
-    expect(f.scheduled).toHaveLength(1);
+    expect(f.scheduled.filter((s) => s.at)).toHaveLength(1);
     park.pending_api_error_at = f.now - 1200000;
     expect(await f.run()).toMatchObject({ acted: "codex_continue" });
   });
@@ -131,10 +131,12 @@ describe("Codex limit parks through the backend handler", () => {
   // The booked checks run as the scheduler would run them: their own arguments, at their own time.
   const booked = (f: any) => {
     const jobs: { at: number; args: any }[] = [];
+    // The checks alone: a changed session row also books its sync delivery.
+    const book = (at: number, args: any) => { if (args?.user_id) jobs.push({ at, args }); };
     let clock = f.now;
     const scheduler = {
-      runAt: async (at: number, _fn: unknown, args: any) => { jobs.push({ at, args }); },
-      runAfter: async (ms: number, _fn: unknown, args: any) => { jobs.push({ at: clock + ms, args }); },
+      runAt: async (at: number, _fn: unknown, args: any) => book(at, args),
+      runAfter: async (ms: number, _fn: unknown, args: any) => book(clock + ms, args),
     };
     const auth = { async getUserIdentity() { return { subject: "users_owner|session" }; } };
     const at = async <T>(time: number, fn: () => Promise<T>): Promise<T> => {

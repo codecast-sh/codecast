@@ -181,6 +181,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   50: "ae1823eb233b04c7",
   // v51: a machine turn's resume hint leaves a dormant pin carried while a wake stands (hinted, new). No older row moved.
   51: "fb4411d0e118d188",
+  // v52 (ct-122138): stops codecast continues by itself. No older fixture moved.
+  52: "fb4411d0e118d188",
 };
 
 type Expected = {
