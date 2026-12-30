@@ -36,14 +36,18 @@ export async function tellSpawnerRunStopped(ctx: { db: any; scheduler?: any }, r
   await ctx.scheduler!.runAfter(0, internal.runStopTell.tell, { run: run._id, reason });
 }
 
+/** What the session of an owed change can do besides shipping it again (owedChanges.ts). */
+const owedWords = (task: Doc<"tasks">): string =>
+  `The change stays owed until it is live. If it has to wait, record what for: \`cast task dep ${task.short_id} --blocked-by <ref>\`. If the default branch has it already, or another change replaced it, close the task. Only a person drops it.`;
+
 /** What the stop leaves the session with. A change a session stopped is still owed (owedChanges.ts), so its stop never reads as the end of it. */
-async function whatIsLeft(ctx: any, run: Doc<"workflow_runs">): Promise<string> {
-  const owed = (run.cancel_then === "requeue" || run.cancel_then === "unsaid") && run.task_id && !run.merge
+async function whatIsLeft(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks"> | null): Promise<string> {
+  const owed = (run.cancel_then === "requeue" || run.cancel_then === "unsaid") && task && !run.merge
     && sourceTakesSessionChange((await runWorkflowOf(ctx, run) as { source?: string } | null)?.source);
-  if (!owed) return "Nothing more is waiting on this session for it.";
+  if (!owed || !task) return "Nothing more is waiting on this session for it.";
   return restartsItself({ then: run.cancel_then, restarts: run.owed?.restarts })
     ? "It starts again by itself on the same machine once that can take it."
-    : "Its change still has to ship: start it again when what stopped it is settled.";
+    : `Its change still has to ship: start it again when what stopped it is settled. ${owedWords(task)}`;
 }
 
 /**
@@ -63,7 +67,7 @@ export const tell = internalMutation({
     }
     const task: any = run.task_id ? await ctx.db.get(run.task_id) : null;
     const name = await runNameOf(ctx, run, task);
-    const text = `${name.replace(/^the /, "The ")} stopped: ${args.reason.replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. ${await whatIsLeft(ctx, run)}`;
+    const text = `${name.replace(/^the /, "The ")} stopped: ${args.reason.replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. ${await whatIsLeft(ctx, run, task)}`;
     // A send refused leaves the stop as it is.
     await tellSpawner(ctx, run, spawner, { name, text, clientId: `run:${run._id}:end:stopped` });
   },
@@ -116,9 +120,8 @@ async function failedWords(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks
     : run.merge?.sha ? "The change is on the default branch; what comes after that did not finish. Do not ship it again: finish or check the rest."
     : unstarted ? `The change was not shipped. Once what stopped it is dealt with, start it again with \`cast flow run ${run.workflow_name || "change"}${task?.short_id ? ` --task ${task.short_id}` : ""}\`.`
     : "No landing is recorded for the change. Read the report, and check whether the default branch already has the change before you start it again.";
-  // A change stays owed (owedChanges.ts): what its session can do besides shipping it again.
   const owed = task && !run.org_role_id && !run.merge && sourceTakesSessionChange(wf?.source)
-    ? ` The change stays owed until it is live. If it has to wait, record what for: \`cast task dep ${task.short_id} --blocked-by <ref>\`. If the default branch has it already, or another change replaced it, close the task. Only a person drops it.` : "";
+    ? ` ${owedWords(task)}` : "";
   return `${what}\n\n${fencedReport(run)}\n\n${next}${owed}`;
 }
 

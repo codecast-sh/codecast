@@ -86,12 +86,13 @@ describe("a stopped change stays owed", () => {
     const w = await world();
     const run = await w.newRun();
     await w.cancel(run, { reason: "no idea" });
-    // It may be about to start the replacement, so nothing is asked yet.
-    expect(await w.asks()).toHaveLength(0);
+    // The stop's own line is the ask: it says what the session can do, and nothing repeats it.
+    expect(await w.asks()).toHaveLength(1);
+    expect(String((await w.asks())[0].content)).toMatch(/still has to ship[\s\S]*cast task dep ct-1/);
     expect(await w.lookAfter(run, 16 * MINUTE)).toBe("asked");
     await w.t.mutation(internal.owedChanges.look, { run_id: run });
     expect(await w.get(run)).toMatchObject({ status: "failed", owed: { step: "session" } });
-    expect(await w.asks()).toHaveLength(1);
+    expect(await w.messages()).toHaveLength(1);
   });
 
   test("a person's own stop, and one another change replaced, are left alone", async () => {
@@ -166,11 +167,12 @@ describe("a stopped change stays owed", () => {
     const w = await world();
     const run = await w.newRun({ created_at: Date.now() - 60 * MINUTE });
     await w.cancel(run);
+    const heard = (await w.messages()).length;
     const at = Date.now();
     await w.t.run((ctx: any) => ctx.db.patch(w.ids.task, { landed: { sha: "a".repeat(40), at, url: "https://example.com/c", repository: "o/r", branch: "main", own_at: at } }));
     expect(await w.lookAfter(run, 5 * 60 * MINUTE)).toBe("settled");
     expect(await w.told()).toHaveLength(0);
-    expect(await w.asks()).toHaveLength(0);
+    expect(await w.messages()).toHaveLength(heard);
   });
 
   test("what a cancel said ends when the run is resumed by hand", async () => {
@@ -282,6 +284,46 @@ describe("a stopped change stays owed", () => {
     expect((await w.messages()).filter((m) => m.conversation_id === theirs)).toHaveLength(0);
   });
 
+  test("a session at work on the task keeps the change, though another was told of the stop", async () => {
+    for (const took_over of [false, true]) {
+      const w = await world();
+      const run = await w.newRun();
+      await w.fail(run, "tests failed");
+      await w.t.run(async (ctx: any) => {
+        const r = await ctx.db.get(run);
+        await ctx.db.patch(run, { owed: { ...r.owed, asked: w.ids.conv, asked_at: Date.now() - 180 * MINUTE, ...(took_over ? { took_over } : {}) } });
+        await ctx.db.patch(w.ids.conv, { active_task_id: undefined, updated_at: Date.now() - 24 * 60 * MINUTE });
+      });
+      const worker = await w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.ids.user, agent_type: "claude_code", session_id: "s-2", status: "active", message_count: 1, started_at: 1, updated_at: Date.now(), active_task_id: w.ids.task }));
+      expect(await w.t.mutation(internal.owedChanges.look, { run_id: run })).toBe("session");
+      expect((await w.get(worker)).active_task_id).toBe(w.ids.task);
+      expect(await w.handed()).toHaveLength(0);
+      await w.t.run((ctx: any) => ctx.db.patch(worker, { updated_at: Date.now() - 24 * 60 * MINUTE }));
+      expect(await w.t.mutation(internal.owedChanges.look, { run_id: run })).toBe(took_over ? "takeover" : "taken_over");
+    }
+  });
+
+  // Ada ran it and has left the team since; the task is Bob's.
+  test("an account that may no longer work on the task starts no session on it, and a person who can is told", async () => {
+    const w = await world();
+    const bob = await w.t.run(async (ctx: any) => {
+      const team = await ctx.db.insert("teams", { name: "T", invite_code: "TEAM1234", created_at: 1 });
+      const user = await ctx.db.insert("users", { name: "Bob", team_id: team });
+      await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: 1, visibility: "full" });
+      await ctx.db.patch(w.ids.task, { user_id: user, team_id: team, workspace: `team:${team}` });
+      return user;
+    });
+    const run = await w.newRun();
+    await w.fail(run, "tests failed");
+    await w.loseSession();
+    const before = await w.t.run(async (ctx: any) => (await ctx.db.query("conversations").collect()).length);
+    await w.t.mutation(internal.owedChanges.look, { run_id: run });
+    await w.t.mutation(internal.owedChanges.look, { run_id: run });
+    expect(await w.t.run(async (ctx: any) => (await ctx.db.query("conversations").collect()).length)).toBe(before);
+    expect((await w.get(run)).owed.took_over).toBeUndefined();
+    expect((await w.handed()).map((n) => n.recipient_user_id)).toEqual([bob]);
+  });
+
   test("stopping an older run of the task leaves the newest one's record", async () => {
     for (const extra of [{ then: "replaced", reason: "a newer run carries it" }, { from_session: undefined }]) {
       const w = await world();
@@ -342,7 +384,7 @@ describe("a stopped change stays owed", () => {
     const askedAt = (asked_at: number) => w.t.run(async (ctx: any) => { const r = await ctx.db.get(run); await ctx.db.patch(run, { owed: { ...r.owed, took_over: true, asked_at } }); });
     await askedAt(Date.now() - 3 * 60 * MINUTE);
     await w.t.mutation(internal.owedChanges.look, { run_id: run });
-    expect((await w.get(run)).owed.why).toBe("Its session is still on it");
+    expect((await w.get(run)).owed.why).toBe("A session is still on it");
     expect(await w.handed()).toHaveLength(0);
     await w.t.run((ctx: any) => ctx.db.patch(w.ids.conv, { updated_at: Date.now() - 24 * 60 * MINUTE }));
     await w.t.mutation(internal.owedChanges.look, { run_id: run });
