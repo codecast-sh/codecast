@@ -12,6 +12,7 @@ import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowCh
 import { refreezeSessionChange } from "./flowChange";
 import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
 import { lineRunDir } from "./runner";
+import { madeTree } from "../workspace/madeTree";
 import { runCopyRecord } from "./runOwnCopy";
 
 const ORIGIN = "git@github.com:codecast-sh/codecast.git";
@@ -86,7 +87,7 @@ function fakeCast(worktrees: string): CastRun {
     if (args[1] === "acquire") {
       const created = !fs.existsSync(dir);
       if (created) git(cwd, "worktree", "add", "-q", dir, args[4]);
-      return { code: 0, out: JSON.stringify({ path: dir, created }), err: "" };
+      return { code: 0, out: JSON.stringify({ path: dir, created, ...(created ? { made: madeTree(dir) } : {}) }), err: "" };
     }
     return { code: 1, out: "", err: `unexpected cast ${args.join(" ")}` };
   };

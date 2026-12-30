@@ -7,7 +7,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
 import { pollUntil } from "../test-helpers/pollUntil";
+import { madeTree } from "./madeTree";
 import { markOwnCopy, mayPassOver, removeOwnCopy } from "./ownCopy";
+import { withWorkspaceOperation } from "./portReservations";
 
 // Each case runs many git commands, which take longer on a loaded machine.
 setDefaultTimeout(60_000);
@@ -50,7 +52,6 @@ function setup() {
   const tree = path.join(repo, ".codecast/worktrees", name);
   git(repo, "worktree", "add", "-q", "-b", `codecast/${name}`, tree, "main");
   const record = path.join(repo, ".git/codecast/run-copies", `${name}.json`);
-  markOwnCopy(record, { run: "run-1", tree });
   const write = (rel: string, text = "x") => { fs.mkdirSync(path.dirname(path.join(tree, rel)), { recursive: true }); fs.writeFileSync(path.join(tree, rel), text); };
   write("node_modules/p/index.js");
   write("node_modules/p/README.md");
@@ -62,6 +63,10 @@ function setup() {
   const cast = path.join(repo, ".codecast/workspaces", name);
   fs.mkdirSync(cast, { recursive: true });
   fs.writeFileSync(path.join(cast, "state.json"), "{}");
+  // The setup is done here. The pauses keep what it wrote and what a test writes apart on the file system's clock.
+  Bun.sleepSync(30);
+  markOwnCopy(record, { run: "run-1", tree, made: madeTree(tree) });
+  Bun.sleepSync(30);
   const holds = (text: string) => fs.writeFileSync(path.join(home, ".codecast/host-trees.json"), text);
   holds(HELD);
   return { repo, bare, holds, tree, record, name, write, cast, branch: `codecast/${name}` };
@@ -77,9 +82,9 @@ function leaveOut(c: Copy, ...names: string[]) {
   git(c.tree, "sparse-checkout", "set", "--no-cone", "/*", ...names.map((n) => `!/${n}`));
 }
 
-function expectStays(c: Copy, why: string | RegExp, act = () => remove(c)) {
+async function expectStays(c: Copy, why: string | RegExp, act: () => ReturnType<typeof remove> = () => remove(c)) {
   const before = [files(c.tree), git(c.repo, "worktree", "list"), git(c.repo, "rev-parse", c.branch), fs.readFileSync(c.record, "utf-8")];
-  const r = act();
+  const r = await act();
   expect(r.removed).toBe(false);
   if (typeof why === "string") expect(r).toEqual({ removed: false, why });
   else expect((r as { why: string }).why).toMatch(why);
@@ -87,10 +92,10 @@ function expectStays(c: Copy, why: string | RegExp, act = () => remove(c)) {
 }
 
 describe("a run's own copy goes", () => {
-  test("the folder goes; its branch stays, its log and cast's record are kept beside the marker", () => {
+  test("the folder goes; its branch stays, its log and cast's record are kept beside the marker", async () => {
     const c = setup();
     const head = git(c.tree, "rev-parse", "HEAD");
-    const r = remove(c);
+    const r = await remove(c);
     expect(r.removed && r.line).toMatch(new RegExp(`^Removed the run's own copy ${c.tree} at ${head}, \\d+ MB, 20\\S+Z\\.$`));
     expect(fs.existsSync(c.tree)).toBe(false);
     expect(git(c.repo, "worktree", "list")).not.toContain(c.name);
@@ -101,51 +106,87 @@ describe("a run's own copy goes", () => {
     expect(fs.existsSync(c.cast)).toBe(false);
   });
 
-  test("one that leaves files out by name goes", () => {
+  test("a package that another install linked again since is known by its other name", async () => {
+    const c = setup();
+    fs.linkSync(path.join(c.tree, "node_modules/p/index.js"), path.join(root, "cached.js"));
+    expect(await remove(c)).toMatchObject({ removed: true });
+    expect(fs.readFileSync(path.join(root, "cached.js"), "utf-8")).toBe("x");
+  });
+
+  test("one that leaves files out by name goes", async () => {
     const c = setup();
     leaveOut(c, "old/1.json", "old/2.json");
     expect(files(path.join(c.tree, "old"))).toEqual(["3.json"]);
-    expect(remove(c)).toMatchObject({ removed: true });
+    expect(await remove(c)).toMatchObject({ removed: true });
   });
 });
 
 describe("a run's own copy stays", () => {
-  for (const [what, machine] of [["a machine that is not listed", "f68a7744aaaaaaaa"], ["a machine that cannot say which it is", null]] as const) {
-    test(what, () => { const c = setup(); expectStays(c, "a run removes no copy on this machine", () => remove(c, "run-1", machine)); });
-  }
-  test("a machine whose record cannot be read", () => {
+  test("notes the main checkout has only as a link into it", async () => {
     const c = setup();
-    expectStays(c, /ENOENT/, () => removeOwnCopy(c.record, "run-1", [LISTED], { machine: () => fs.readFileSync(path.join(root, "none"), "utf-8"), nothingOpen: () => {} }));
+    c.write("notes/a", "mine");
+    fs.symlinkSync(path.join(c.tree, "notes"), path.join(c.repo, "notes"));
+    await expectStays(c, "it holds 1 ignored file not known to be rebuildable, the first is notes/a");
+    fs.rmSync(path.join(c.repo, "notes"));
+    fs.mkdirSync(path.join(c.repo, "notes"));
+    fs.writeFileSync(path.join(c.repo, "notes/a"), "mine");
+    expect(await remove(c)).toMatchObject({ removed: true });
+    expect(fs.readFileSync(path.join(c.repo, "notes/a"), "utf-8")).toBe("mine");
   });
-  test("a machine somebody has reserved since", () => {
+  test("one an acquire, a heal or a destroy is working on; it goes once that is done", async () => {
+    const c = setup();
+    await withWorkspaceOperation(c.repo, c.name, () => expectStays(c, /has an operation in progress/));
+    let during: unknown;
+    const r = await removeOwnCopy(c.record, "run-1", [LISTED], { machine: () => LISTED, reservedFor: () => null, nothingOpen: () => {
+      during ??= fs.readdirSync(path.join(root, "home/.codecast/workspace-ports/operations")).length;
+    } });
+    expect(r).toMatchObject({ removed: true });
+    expect(during).toBe(1);
+  });
+  test("a folder another one took the place of is not marked", () => {
+    const c = setup();
+    const made = madeTree(c.tree);
+    fs.renameSync(c.tree, `${c.tree}-was`);
+    fs.cpSync(`${c.tree}-was`, c.tree, { recursive: true });
+    expect(() => markOwnCopy(`${c.record}.other`, { run: "run-1", tree: c.tree, made })).toThrow("another folder stands where it was made");
+    expect(fs.existsSync(`${c.record}.other`)).toBe(false);
+  });
+  for (const [what, machine] of [["a machine that is not listed", "f68a7744aaaaaaaa"], ["a machine that cannot say which it is", null]] as const) {
+    test(what, async () => { const c = setup(); await expectStays(c, "a run removes no copy on this machine", () => remove(c, "run-1", machine)); });
+  }
+  test("a machine whose record cannot be read", async () => {
+    const c = setup();
+    await expectStays(c, /ENOENT/, () => removeOwnCopy(c.record, "run-1", [LISTED], { machine: () => fs.readFileSync(path.join(root, "none"), "utf-8"), nothingOpen: () => {} }));
+  });
+  test("a machine somebody has reserved since", async () => {
     const c = setup();
     const as = (reservedFor: () => string | null) => () => removeOwnCopy(c.record, "run-1", [LISTED], { machine: () => LISTED, reservedFor, nothingOpen: () => {} });
-    expectStays(c, "this machine is reserved: records, until lifted", as(() => "records, until lifted"));
+    await expectStays(c, "this machine is reserved: records, until lifted", as(() => "records, until lifted"));
     let asked = 0;
-    expectStays(c, "this machine is reserved: records", as(() => (++asked === 2 ? "records" : null)));
+    await expectStays(c, "this machine is reserved: records", as(() => (++asked === 2 ? "records" : null)));
     expect(asked).toBe(2);
-    expectStays(c, "no answer", as(() => { throw new Error("no answer"); }));
-    expect(as(() => "CI (own runner)")()).toMatchObject({ removed: true });
+    await expectStays(c, "no answer", as(() => { throw new Error("no answer"); }));
+    expect(await as(() => "CI (own runner)")()).toMatchObject({ removed: true });
   });
-  test.skipIf(process.getuid?.() === 0)("a folder that cannot be listed", () => {
+  test.skipIf(process.getuid?.() === 0)("a folder that cannot be listed", async () => {
     const c = setup();
     c.write("dist/shut/a.js");
     fs.chmodSync(path.join(c.tree, "dist/shut"), 0o000);
-    try { expect(remove(c).removed).toBe(false); } finally { fs.chmodSync(path.join(c.tree, "dist/shut"), 0o755); }
+    try { expect((await remove(c)).removed).toBe(false); } finally { fs.chmodSync(path.join(c.tree, "dist/shut"), 0o755); }
     expect(fs.existsSync(path.join(c.tree, "a.txt"))).toBe(true);
   });
-  test("another run's marker", () => { const c = setup(); expectStays(c, "another run made it", () => remove(c, "run-2")); });
-  test("no marker, as a copy from before has none", () => {
+  test("another run's marker", async () => { const c = setup(); await expectStays(c, "another run made it", () => remove(c, "run-2")); });
+  test("no marker, as a copy from before has none", async () => {
     const c = setup();
-    expect(removeOwnCopy(`${c.record}.none`, "run-1", [LISTED], { machine: () => LISTED, reservedFor: () => null, nothingOpen: () => {} })).toEqual({ removed: false, why: "no run left a marker for it" });
+    expect(await removeOwnCopy(`${c.record}.none`, "run-1", [LISTED], { machine: () => LISTED, reservedFor: () => null, nothingOpen: () => {} })).toEqual({ removed: false, why: "no run left a marker for it" });
     expect(fs.existsSync(c.tree)).toBe(true);
   });
-  test("a marker that cannot be read", () => { const c = setup(); fs.writeFileSync(c.record, "{ half"); expectStays(c, /JSON|parse/i); });
-  test("another checkout at the same path", () => {
+  test("a marker that cannot be read", async () => { const c = setup(); fs.writeFileSync(c.record, "{ half"); await expectStays(c, /JSON|parse/i); });
+  test("another checkout at the same path", async () => {
     const c = setup();
     fs.renameSync(c.tree, `${c.tree}-was`);
     fs.cpSync(`${c.tree}-was`, c.tree, { recursive: true });
-    expectStays(c, "it is not the copy the marker names");
+    await expectStays(c, "it is not the copy the marker names");
   });
 
   for (const [what, change, why] of [
@@ -180,49 +221,54 @@ describe("a run's own copy stays", () => {
     ["a file without an ending in a build folder", (c: Copy) => c.write("dist/notes"), "it holds 1 ignored file not known to be rebuildable, the first is dist/notes"],
     ["a repository in a build folder", (c: Copy) => { c.write("dist/own/a"); git(path.join(c.tree, "dist/own"), "init", "-q"); }, "another repository lies in it"],
     ["a file beside the packages", (c: Copy) => c.write("node_modules/note.txt"), "it holds 1 ignored file not known to be rebuildable, the first is node_modules/note.txt"],
+    ["a result among the packages", (c: Copy) => c.write("node_modules/.cache/experiments/results.json"), "it holds 1 ignored file not known to be rebuildable, the first is node_modules/.cache/experiments/results.json"],
+    ["a package edited since", (c: Copy) => c.write("node_modules/p/index.js", "patched"), "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/index.js"],
+    ["one with an old date", (c: Copy) => { c.write("node_modules/p/old.json"); fs.utimesSync(path.join(c.tree, "node_modules/p/old.json"), 1, 1); }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/old.json"],
+    ["one under two names, both in it", (c: Copy) => { c.write("node_modules/p/a.json"); fs.mkdirSync(path.join(c.tree, "node_modules/q")); fs.linkSync(path.join(c.tree, "node_modules/p/a.json"), path.join(c.tree, "node_modules/q/a.json")); }, "it holds 2 ignored files not known to be rebuildable, the first is node_modules/p/a.json"],
+    ["a result among packages in a build folder", (c: Copy) => c.write("dist/node_modules/p/results.json"), "it holds 1 ignored file not known to be rebuildable, the first is dist/node_modules/p/results.json"],
     ["an env file in a build folder", (c: Copy) => c.write("dist/server/.env", "KEY=1"), "it holds 1 ignored file not known to be rebuildable, the first is dist/server/.env"],
   ] as Array<[string, (c: Copy) => void, string]>) {
-    test(what, () => { const c = setup(); change(c); expectStays(c, why); });
+    test(what, async () => { const c = setup(); change(c); await expectStays(c, why); });
   }
 
-  test("a commit that is not on GitHub, now or before", () => {
+  test("a commit that is not on GitHub, now or before", async () => {
     const c = setup();
     git(c.tree, "commit", "-q", "--allow-empty", "-m", "own");
     const own = git(c.tree, "rev-parse", "HEAD");
-    expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
+    await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
     // Moved off it again, only git's own record of the copy still names it.
     git(c.tree, "reset", "-q", "--hard", "main");
-    expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
+    await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
   });
-  test("a commit only this machine's bookmark of GitHub has", () => {
+  test("a commit only this machine's bookmark of GitHub has", async () => {
     const c = setup();
     git(c.repo, "push", "-q", "-f", "origin", `${git(c.repo, "commit-tree", "main^{tree}", "-m", "other")}:refs/heads/main`);
     git(c.repo, "update-ref", "refs/remotes/origin/main", "main");
-    expectStays(c, /is not on GitHub$/);
+    await expectStays(c, /is not on GitHub$/);
   });
-  test("GitHub does not answer", () => { const c = setup(); process.env.GIT_SSH_COMMAND = "false"; expectStays(c, /^git failed/); });
-  test("an origin that is not GitHub", () => { const c = setup(); git(c.repo, "remote", "set-url", "origin", c.bare); expectStays(c, "its origin is not GitHub"); });
-  test("a commit this machine's own branch has, and GitHub does not", () => {
+  test("GitHub does not answer", async () => { const c = setup(); process.env.GIT_SSH_COMMAND = "false"; await expectStays(c, /^git failed/); });
+  test("an origin that is not GitHub", async () => { const c = setup(); git(c.repo, "remote", "set-url", "origin", c.bare); await expectStays(c, "its origin is not GitHub"); });
+  test("a commit this machine's own branch has, and GitHub does not", async () => {
     const c = setup();
     git(c.tree, "commit", "-q", "--allow-empty", "-m", "own");
     git(c.repo, "branch", "aside", c.branch);
-    expectStays(c, /is not on GitHub$/);
+    await expectStays(c, /is not on GitHub$/);
   });
 
-  test("a rebase under way, a lock, a session", () => {
+  test("a rebase under way, a lock, a session", async () => {
     const c = setup();
     git(c.repo, "worktree", "lock", c.tree);
-    expectStays(c, "git has work open there (locked)");
+    await expectStays(c, "git has work open there (locked)");
     git(c.repo, "worktree", "unlock", c.tree);
     fs.mkdirSync(path.join(c.repo, ".git/worktrees", c.name, "rebase-merge"));
-    expectStays(c, "git has work open there (rebase-merge)");
+    await expectStays(c, "git has work open there (rebase-merge)");
     fs.rmdirSync(path.join(c.repo, ".git/worktrees", c.name, "rebase-merge"));
     fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":["s"]}');
-    expectStays(c, "a session worked in it");
+    await expectStays(c, "a session worked in it");
     fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":"s"}');
-    expectStays(c, "cast's record of it cannot be read");
+    await expectStays(c, "cast's record of it cannot be read");
     fs.rmSync(path.join(c.cast, "state.json"));
-    expectStays(c, "cast has no record of it");
+    await expectStays(c, "cast has no record of it");
   });
   // git itself would refuse for the first, and say nothing about the others.
   for (const [what, change, why] of [
@@ -233,73 +279,78 @@ describe("a run's own copy stays", () => {
     ["another marker", (c: Copy) => fs.writeFileSync(c.record, fs.readFileSync(c.record, "utf-8").replace('"run":"run-1"', '"run":"run-2"')), "its marker changed meanwhile"],
     ["a session's start", (c: Copy) => fs.writeFileSync(path.join(c.cast, "state.json"), '{"sessions":["s"]}'), "a session worked in it"],
   ] as Array<[string, (c: Copy) => void, string]>) {
-    test(`${what} while it is judged`, () => {
+    test(`${what} while it is judged`, async () => {
       const c = setup();
-      expect(remove(c, "run-1", LISTED, () => change(c))).toEqual({ removed: false, why });
+      expect(await remove(c, "run-1", LISTED, () => change(c))).toEqual({ removed: false, why });
       expect(fs.existsSync(path.join(c.tree, "a.txt"))).toBe(true);
     });
   }
 
-  test("a hold on this very copy, on what it lies in or on something in it", () => {
+  test("a hold on this very copy, on what it lies in or on something in it", async () => {
     const c = setup();
     for (const held of [c.tree, path.dirname(c.tree), path.join(c.tree, "dist")]) {
       for (const entry of [held, { path: held, reason: "mine" }]) {
         c.holds(JSON.stringify({ hold: { host: "records", paths: [entry] } }));
-        expectStays(c, "the machine's hold list names it");
+        await expectStays(c, /^on this host's never-touch list/);
       }
     }
   });
-  test("a hold list that cannot be read, or says something unknown", () => {
+  test("a hold list that cannot be read, or says something unknown", async () => {
     const c = setup();
     for (const text of ['{"hold":{"host":true,"until":"x"}}', '{"hold":{"host":true,"paths":"/a"}}', '{"hold":{"host":true,"paths":[{"path":"/a","by":"x"}]}}', '{"hold":{"host":true,"paths":[1]}}', '{"other":1}', "[]"]) {
       c.holds(text);
-      expectStays(c, "the machine's hold list cannot be read");
+      await expectStays(c, /^this host's never-touch list cannot be read/);
     }
     c.holds("{ half");
-    expectStays(c, /JSON|parse/i);
+    await expectStays(c, /^this host's never-touch list cannot be read/);
+    // As it is refused for the whole host, a path that is not absolute may be meant for this copy.
+    for (const entry of [`.codecast/worktrees/${c.name}`, { path: `.codecast/worktrees/${c.name}`, reason: "mine" }]) {
+      c.holds(JSON.stringify({ hold: { host: true, paths: [entry] } }));
+      await expectStays(c, /is not an absolute path/);
+    }
   });
-  test("a hold list that is missing, or holds no machine, is not the one cast refused by", () => {
+  test("a hold list that is missing, or holds no machine, is not the one cast refused by", async () => {
     const c = setup();
-    for (const text of ['{"hold":{"host":false}}', '{"hold":{"host":" "}}', "{}"]) {
+    for (const text of ['{"hold":{"host":false}}', "{}"]) {
       c.holds(text);
-      expectStays(c, "the machine's hold list does not hold the machine");
+      await expectStays(c, "this host is not held as a whole");
     }
     fs.rmSync(path.join(root, "home/.codecast/host-trees.json"));
-    expectStays(c, /ENOENT/);
+    await expectStays(c, "this host is not held as a whole");
   });
-  test("a hold through a link, on something that is not there yet", () => {
+  test("a hold through a link, on something that is not there yet", async () => {
     const c = setup();
     fs.symlinkSync(c.tree, path.join(root, "link"));
     c.holds(JSON.stringify({ hold: { host: true, paths: [path.join(root, "link/later/notes")] } }));
-    expectStays(c, "the machine's hold list names it");
+    await expectStays(c, /^on this host's never-touch list/);
   });
-  test("the hold list is read where cast has its folder", () => {
+  test("the hold list is read where cast has its folder", async () => {
     const c = setup();
     const other = path.join(root, "cast-dir");
     fs.mkdirSync(other);
     fs.writeFileSync(path.join(other, "host-trees.json"), JSON.stringify({ hold: { host: true, paths: [c.tree] } }));
     process.env.CODECAST_DIR = other;
-    expectStays(c, "the machine's hold list names it");
+    await expectStays(c, /^on this host's never-touch list/);
   });
-  test("something opened while its files were read again", () => {
+  test("something opened while its files were read again", async () => {
     const c = setup();
     let looks = 0;
-    expectStays(c, "a process has it open", () => remove(c, "run-1", LISTED, () => { if (++looks === 2) throw new Error("a process has it open"); }));
+    await expectStays(c, "a process has it open", () => remove(c, "run-1", LISTED, () => { if (++looks === 2) throw new Error("a process has it open"); }));
     expect(looks).toBe(2);
   });
-  test("a hold on the whole machine, or on another folder, is not on the copy", () => {
+  test("a hold on the whole machine, or on another folder, is not on the copy", async () => {
     const c = setup();
     c.holds(JSON.stringify({ archive: { on: false, idle_days: 7 }, hold: { host: "records", paths: [`${c.tree}-other`, "~/elsewhere"] } }));
-    expect(remove(c)).toMatchObject({ removed: true });
+    expect(await remove(c)).toMatchObject({ removed: true });
   });
 
-  test.skipIf(process.getuid?.() === 0)("a removal git cannot finish is told as that, and never as a copy that stays", () => {
+  test.skipIf(process.getuid?.() === 0)("a removal git cannot finish is told as that, and never as a copy that stays", async () => {
     const c = setup();
     const stuck = path.join(c.tree, "node_modules/p");
     const head = git(c.tree, "rev-parse", "HEAD");
     fs.chmodSync(stuck, 0o555);
     try {
-      const r = remove(c);
+      const r = await remove(c);
       expect(r).toMatchObject({ removed: false, partly: true });
       expect((r as { why: string }).why).toStartWith(`The removal of the run's own copy ${c.tree} at ${head} began and did not finish: `);
       expect(fs.existsSync(c.record)).toBe(true);
@@ -320,8 +371,8 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
           : spawn("bash", ["-c", 'exec 5< "$1"; echo open; exec sleep 60 > /dev/null', "bash", at], { cwd: "/", stdio: ["ignore", "pipe", "ignore"] });
       const ended = new Promise((done) => p.on("exit", done));
       if (p.stdout) await new Promise((done) => p.stdout!.once("data", done));
-      try { expectStays(c, "a process has it open", () => act(c)); } finally { p.kill(); await ended; }
-      expect(act(c)).toMatchObject({ removed: true });
+      try { await expectStays(c, "a process has it open", () => act(c)); } finally { p.kill(); await ended; }
+      expect(await act(c)).toMatchObject({ removed: true });
     }, 30_000);
   }
 
@@ -334,21 +385,21 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
     try {
       await pollUntil(() => / Z /.test(fs.readFileSync(`/proc/${pid}/stat`, "utf-8")), "the process to end");
       const asked: string[] = [];
-      expect(act(c, ({ name }) => { asked.push(name); return true; })).toMatchObject({ removed: true });
+      expect(await act(c, ({ name }) => { asked.push(name); return true; })).toMatchObject({ removed: true });
       expect(asked).not.toContain("own-copy-ended");
       expect(fs.existsSync(`/proc/${pid}`)).toBe(true);
     } finally { p.kill(); }
   }, 30_000);
 
-  test("a process that cannot be read and is not on the list", () => {
+  test("a process that cannot be read and is not on the list", async () => {
     const c = setup();
     let hidden = false;
     try { fs.readlinkSync("/proc/1/cwd"); } catch { hidden = true; }
     const asked: string[] = [];
     const none = () => act(c, ({ name }) => { asked.push(name); return false; });
     // Everything is this user's to read in a bare container and for root; then there is nothing to keep it for.
-    if (hidden) expectStays(c, /^process \d+ \(.+\) cannot be read and is not on the list of system services$/, none);
-    else expect(none()).toMatchObject({ removed: true });
+    if (hidden) await expectStays(c, /^process \d+ \(.+\) cannot be read and is not on the list of system services$/, none);
+    else expect(await none()).toMatchObject({ removed: true });
     expect(asked.length > 0).toBe(hidden);
   });
 });
@@ -356,20 +407,20 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
 describe("a process whose open files are hidden", () => {
   const may = (p: { name: string; parent?: string; uid?: number | null; cgroup?: string | null }) =>
     mayPassOver({ parent: "1", uid: 0, cgroup: "0::/system.slice/x.service\n", ...p }, 1000, new Set(["cron", "systemd"]), new Set(["sshd"]));
-  test("a listed service in its place is passed over, and so is a kernel thread", () => {
+  test("a listed service in its place is passed over, and so is a kernel thread", async () => {
     expect(may({ name: "cron" })).toBe(true);
     expect(may({ name: "systemd", cgroup: "0::/init.scope\n" })).toBe(true);
     expect(may({ name: "systemd", uid: 1000, cgroup: "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n" })).toBe(true);
     expect(may({ name: "cron", cgroup: "0::/system.slice/system-postgresql.slice/postgresql@16-main.service\n" })).toBe(true);
     expect(may({ name: "kworker/0:1", parent: "2", cgroup: "0::/\n" })).toBe(true);
   });
-  test("a foreign name keeps the copy, wherever it runs", () => {
+  test("a foreign name keeps the copy, wherever it runs", async () => {
     for (const name of ["git", "cat", "kthreadd", "cron "]) expect(may({ name })).toBe(false);
   });
-  test("a listed name in the wrong place keeps the copy", () => {
+  test("a listed name in the wrong place keeps the copy", async () => {
     for (const cgroup of ["0::/user.slice/user-1000.slice/session-4.scope\n", "0::/user.slice/user-1001.slice/user@1001.service/x\n", "0::/docker/ab\n", "0::/system.slicex/a.service\n", "0::/system.slice/docker-ab.scope\n", "0::/system.slice/docker-ab.scope/a.service\n", "0::/system.slice/codecast-daemon.service\n", "0::/\n", "", null]) expect(may({ name: "cron", cgroup })).toBe(false);
   });
-  test("root's sshd of an SSH login is passed over, and only as root, by that name, in a session of this user", () => {
+  test("root's sshd of an SSH login is passed over, and only as root, by that name, in a session of this user", async () => {
     const session = "0::/user.slice/user-1000.slice/session-6157.scope\n";
     for (const name of ["sshd", "sshd-session"]) expect(may({ name, uid: 0, cgroup: session })).toBe(true);
     for (const uid of [1001, null]) expect(may({ name: "sshd", uid, cgroup: session })).toBe(false);
@@ -377,7 +428,7 @@ describe("a process whose open files are hidden", () => {
     for (const cgroup of ["0::/user.slice/user-1001.slice/session-1.scope\n", "0::/user.slice/user-1000.slice/session-1.scope/x\n", "0::/docker/ab\n", null]) expect(may({ name: "sshd-session", uid: 0, cgroup })).toBe(false);
   });
   // The list itself, against what a line machine hid from its user on Dec 28 with two people logged in (jx77maa's reading).
-  test("on a line machine nothing that runs by itself keeps the copy", () => {
+  test("on a line machine nothing that runs by itself keeps the copy", async () => {
     const user = "/user.slice/user-1000.slice";
     const seen: Array<[number, string, string]> = [
       ...["chronyd", "dbus-daemon", "polkitd", "postgres", "ModemManager", "acpid", "agetty", "amazon-ssm-agen", "cron", "fwupd", "irqbalance", "multipathd", "networkd-dispat", "snapd", "sshd", "systemd-journal",
@@ -390,7 +441,7 @@ describe("a process whose open files are hidden", () => {
     expect(pass(0, "kthreadd", "/", "0")).toBe(true);
     for (const name of ["git", "node", "bun", "claude", "cast", "sleep", "stat", "bash"]) expect(pass(1000, name, "/system.slice/codecast-daemon.service")).toBe(false);
   });
-  test("this user's own sshd goes by name; another user's does not", () => {
+  test("this user's own sshd goes by name; another user's does not", async () => {
     const cgroup = "0::/user.slice/user-1000.slice/session-4.scope\n";
     expect(may({ name: "sshd", uid: 1000, cgroup })).toBe(true);
     expect(may({ name: "sshd", uid: 1001, cgroup })).toBe(false);
