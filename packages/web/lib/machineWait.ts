@@ -5,7 +5,7 @@
 // the shared contract's (contracts/machineWait.ts); this file hands them a row
 // at the reader's own clock.
 import { tActive } from "@codecast/shared/i18n";
-import { DEAD_AGENT_STATUSES, DELIVERY_GRACE_MS, deriveLiveAt, describeHold, heldMessageOf, keepsPinUnserved, MACHINE_WAIT_SHOWN_MS, machineWaits, machineWaitSince, openDialogOf, rowMachineWaitHeld, type HoldFix, type MachineWait } from "@codecast/shared/contracts";
+import { DEAD_AGENT_STATUSES, DELIVERY_GRACE_MS, deriveLiveAt, describeHold, heldMessageOf, keepsPinUnserved, MACHINE_WAIT_SHOWN_MS, machineWaits, machineWaitSince, openDialogOf, rowMachineWaitHeld, type DialogStamps, type HoldFix, type MachineWait } from "@codecast/shared/contracts";
 import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
 import { OVERLOADED_HOUR_MS } from "./daemonHealthThresholds";
 import { liveFactsOf } from "./liveness";
@@ -19,7 +19,7 @@ export type PinRow = LiveRow & {
   last_turn_origin?: "person" | "machine" | null;
   settle_verdict?: string | null;
 };
-export type WaitRow = PinRow & {
+export type WaitRow = PinRow & DialogStamps & {
   pending_api_error?: boolean | null;
   session_error?: string | null;
   pending_hold_reason?: string | null;
@@ -30,9 +30,6 @@ export type WaitRow = PinRow & {
   migration_batch_id?: string | null;
   turn_completed_at?: number | null;
   message_count?: number | null;
-  dialog_count?: number | null;
-  dialog_key?: string | null;
-  dialog_machine?: string | null;
 };
 
 /** Since when a row waits on its machine at the reader's clock (machineWaitSince),

@@ -219,7 +219,7 @@ export function answerOpenToChange(d: ChangeableAnswerRow): boolean {
 // no owner list: whether it is the viewer's is owned_by_me (an owner row of
 // theirs, or a wait that escalated to them), or their being its implicit
 // starter. Who else owns it is the owners read (sessionOwnership listOwnersFor).
-export interface OwnersModelRow {
+export interface OwnersModelRow extends DialogStamps {
   /** The model applies to this row (the session's team, or its runner's, has session_owners). */
   owners_model?: boolean | null;
   /** The viewer holds an owner row (stampInboxViewerFields). */
@@ -241,15 +241,17 @@ export interface OwnersModelRow {
   user_rest?: string | null;
   /** The waiting episode the needs-input push last covered: "<message_count>:<kind>" (escalatedAsks). */
   needs_input_notified_key?: string | null;
-  /** The terminal's own dialog it shows (openDialogOf). */
+}
+
+/** The stamps of the terminal's own dialog a row shows (openDialogOf). */
+export interface DialogStamps {
   dialog_count?: number | null;
   dialog_key?: string | null;
   dialog_machine?: string | null;
   /** When its card was written: which opening of it this is, whatever count it stands at. */
   dialog_at?: number | null;
 }
-
-type DialogRow = Pick<OwnersModelRow, "message_count" | "dialog_count" | "dialog_key" | "dialog_machine" | "dialog_at">;
+type DialogRow = DialogStamps & { message_count?: number | null };
 
 /** The terminal's own dialog on the row's screen: which one on which machine,
  *  and the machine's name. A count, as waitReachedPeople is: the next message,
@@ -260,7 +262,7 @@ export function openDialogOf(row: DialogRow): { key: string; machine: string | n
 }
 
 /** The dialog stamps an inbox row carries: what openDialogOf reads, and which opening it is. */
-export const dialogRowFields = (conv: DialogRow) => ({
+export const dialogRowFields = (conv: DialogStamps) => ({
   dialog_count: conv.dialog_count ?? null,
   dialog_key: conv.dialog_key ?? null,
   dialog_machine: conv.dialog_machine ?? null,

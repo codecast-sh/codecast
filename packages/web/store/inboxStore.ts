@@ -11,7 +11,7 @@ import { approvesCommandRun } from "@codecast/shared/contracts/commandRun";
 import { GOAL_IDLE_LIMIT_MS, GOAL_MAX_ROUNDS, GOAL_MAX_STALLS, GOAL_RESUME_RESET, goalCanPause, goalCanResume, sessionGoalOf } from "@codecast/shared/contracts/sessionGoal";
 import { isHeadOfPeopleRole } from "@codecast/shared/contracts/orgLead";
 import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
-import { cleanReservationPurpose, pinnableAgentIds, toolBlockerSig, type ToolBlockerRow } from "@codecast/shared/contracts";
+import { cleanReservationPurpose, pinnableAgentIds, toolBlockerSig, type DialogStamps, type ToolBlockerRow } from "@codecast/shared/contracts";
 import { parseStagePinRef, stagePinRowId } from "@codecast/shared/contracts/stagePins";
 import type { InitiativeMetric } from "@codecast/shared/contracts/initiative";
 import { captureError } from "../lib/analytics";
@@ -683,7 +683,7 @@ export type SessionRoleSnapshot = { _id: string; short_id: string; name: string;
 
 export type CloudContextTooLarge = { total_bytes: number; cap_bytes: number; files: Array<{ path: string; bytes: number }> };
 
-export type InboxSession = ToolBlockerRow & {
+export type InboxSession = ToolBlockerRow & DialogStamps & {
   _id: string;
   session_id: string;
   title?: string;
@@ -1169,11 +1169,6 @@ export type InboxSession = ToolBlockerRow & {
   // The waiting episode the needs-input push last covered ("<count>:<kind>"):
   // a current escalation's kind (shared escalatedAsks).
   needs_input_notified_key?: string | null;
-  // The terminal's own dialog it shows (shared openDialogOf).
-  dialog_count?: number | null;
-  dialog_key?: string | null;
-  dialog_machine?: string | null;
-  dialog_at?: number | null;
   // Unacknowledged handoff: a teammate assigned this session to the current user
   // and they haven't acked it yet (session_owners.seen_at unset). Stamped by
   // computeInboxSessions; cleared by ackSessionAssignment (server) and

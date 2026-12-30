@@ -31,7 +31,7 @@
 //   - Process liveness (/sessions' "active / idle 2h+ / dead / hibernated") is
 //     a different axis; it stays on that page as process facts, not a status.
 
-import { DEAD_AGENT_STATUSES, deriveLiveAt, describeHold, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
+import { DEAD_AGENT_STATUSES, deriveLiveAt, describeHold, isExitAfterDone, personStateOf, type DialogStamps, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
 import { rowPinStale, rowRecoveryWaits, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { producingByOutput } from "@codecast/shared/contracts/subagentProducing";
 import type { PlanState } from "@codecast/shared/tasks";
@@ -143,7 +143,7 @@ export function bandOfStatus(status: SessionStatus): StatusBand | null {
 }
 
 /** The row fields the mapping reads. Every inbox row carries them. */
-export type StatusRow = {
+export type StatusRow = DialogStamps & {
   message_count?: number | null;
   /** A subagent child row's open tool call (shared openToolCallAt). */
   tool_call_open_at?: number | null;
@@ -207,9 +207,6 @@ export type StatusRow = {
   /** When a person dragged it under its parent: it runs its own process. */
   adopted_at?: number | null;
   wait_up_count?: number | null;
-  dialog_count?: number | null;
-  dialog_key?: string | null;
-  dialog_machine?: string | null;
   wait_up_person?: string | null;
   // The replicated facts the rail re-derives liveness from (lib/liveness liveFactsOf).
   status?: string | null;
