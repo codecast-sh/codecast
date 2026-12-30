@@ -52,7 +52,8 @@ export const WAITER_KEEP_MS = 15 * 60_000;
 
 /** How long a parked place keeps, from the park. A holder whose turn found something to fix before it can land (a
  *  conflict with main, a red check) parks (op "park"): the lease goes to the line, and the holder keeps the place it
- *  held while it fixes it, holding up nobody, until it asks again with its token. Otherwise a large change rejoined at
+ *  held while it fixes it, holding up nobody, until it asks again with its token. So does a waiter the batch ahead
+ *  found red. Otherwise a large change rejoined at
  *  the back after every fix while main landed about five changes an hour (ct-112284, three times on 2026-12-16). */
 export const PARK_MS = 4 * 60 * 60_000;
 
@@ -142,11 +143,18 @@ export async function leaseCore(
   const endTurn = () => (row.expires_at <= now ? endGrant(ctx, repository, args.token, row.expires_at, "lapsed") : endGrant(ctx, repository, args.token, now, "released"));
   // A holder whose turn found something to fix before it can land gives the lease to the line, as a release does, and
   // stays in the line at the place it held: the since its turn was asked with, away until it asks again or PARK_MS
-  // passes. Only a holder has a turn to park; a park asked again (its answer lost on the way) says the same.
+  // passes. A waiter a batch ahead found red parks the place it stands in the same way. A park asked again (its answer
+  // lost on the way) says the same; one from a token that is neither has nothing to park.
   if (args.op === "park") {
     if (!mine) {
-      const already = line.find((w) => w.token === args.token && w.parked_until !== undefined);
-      return already ? { parked: true, until: already.parked_until! } : { parked: false };
+      const waiting = line.find((w) => w.token === args.token);
+      if (!waiting) return { parked: false };
+      if (waiting.parked_until !== undefined) return { parked: true, until: waiting.parked_until };
+      const until = now + PARK_MS;
+      const away = line.map((w) => (w === waiting ? { ...w, seen_at: now, parked_until: until } : w));
+      await ctx.db.patch(row!._id, { waiters: away });
+      await dropStale();
+      return { parked: true, until };
     }
     const asked = await endTurn();
     const runId = row.holder_run_id ?? args.run_id;
