@@ -997,16 +997,12 @@ async function waitOnStation(
     // Still parked, it has not answered, whatever its pin reads now: a person's reply takes that down at once.
     if (heldAsleep && asleepOnItsWait(row, "dormant")) { await holdDormant(row); continue; }
     heldAsleep = false;
-    // A hand seen live that now reads not live, neither killed nor
-    // hibernated, has a daemon that went quiet: its heartbeat lapsed, and the
-    // row reads stopped and needs_input on that alone. That is the daemon's
-    // silence, not the hand's answer: a hand that exits is reported by its
-    // daemon while the row is still live, and the settle below catches it
-    // there. A daemon frozen for 199s under load settled a hand mid tool
-    // call and routed the run to failure (agentwatch Build, 2026-10-14).
-    // Wait for the daemon to come back, or for the hand's cap (its node's
-    // timeout): a dark row is no quiet hand; a hand that declared done before
-    // the silence keeps that answer.
+    // A hand seen live that now reads not live, neither killed nor hibernated, has a daemon that went quiet: its
+    // heartbeat lapsed, and the row reads stopped and needs_input on that alone. That is the daemon's silence, not the
+    // hand's answer: a hand that exits is reported by its daemon while the row is still live, and the settle below
+    // catches it there. A daemon frozen for 199s under load settled a hand mid tool call and routed the run to failure
+    // (agentwatch Build, 2026-10-14). Wait for the daemon to come back, or for the hand's cap (its node's timeout): a
+    // dark row is no quiet hand; a hand that declared done before the silence keeps that answer.
     // The same row reads so when the hand's process ended before it pinned an outcome, so it is woken, and given up
     // only once the wake has landed and it still does not come back.
     const dark = subject ? wasLive && !row.is_live && !row.is_killed && row.agent_status !== "hibernated" : (wasLive || row.agent_status === "stopped" || (row.message_count ?? 0) > 0) && handIsDown(row);
