@@ -5,7 +5,8 @@
 // so exactly one side is told. The answer is written on the row
 // (dialog_route), and both readers ask here: the needs-input check and a
 // worker's settle.
-import { openDialogOf } from "@codecast/shared/contracts";
+import { endedEscalationPatch, openDialogOf } from "@codecast/shared/contracts";
+import { internal } from "../_generated/api";
 import { notifPreview } from "./notifPreview";
 import { agentOwnerFor } from "./agentOwnerWaits";
 import { escalateWait, waitAudienceOf } from "./inboxOwners";
@@ -13,6 +14,7 @@ import { sessionLabel } from "./sessionLabel";
 import { deliverSessionNotificationToParties } from "./sessionNotify";
 import { notifyDialogWatchers } from "./sessionWatchers";
 import { dialogIn } from "./terminalDialog";
+import { isSpawnedWorker } from "./workerSettleTrigger";
 
 export function dialogMessage(conv: any, lastMsg: any): string {
   const machine = openDialogOf(conv)?.machine;
@@ -51,4 +53,24 @@ export async function dialogReachesPeople(ctx: any, conv: any): Promise<boolean>
   await ctx.db.patch(conv._id, stamp);
   Object.assign(conv, stamp);
   return reached;
+}
+
+/** The needs-input check's reading of an open dialog: "told" when it reached a
+ *  person now, "dup" when it had before, null when the check goes on. Only one
+ *  that reached nobody goes on to the agent side: a worker's lead hears it
+ *  through workerSettle, which routeWaitToAgentOwner counts on. Once the
+ *  process stops, the dialog is off the screen. */
+export async function routeOpenDialog(ctx: any, conv: any, now: { stopped: boolean; asking: boolean }): Promise<"told" | "dup" | null> {
+  if (!openDialogOf(conv)) return null;
+  if (now.stopped) {
+    const off = endedEscalationPatch(conv, Infinity);
+    await ctx.db.patch(conv._id, off);
+    Object.assign(conv, off);
+    return null;
+  }
+  if (!now.asking) return null;
+  const known = conv.dialog_route !== undefined;
+  if (await dialogReachesPeople(ctx, conv)) return known ? "dup" : "told";
+  if (!known && isSpawnedWorker(conv)) await ctx.scheduler.runAfter(0, internal.workerSettle.tellParent, { conversation_id: conv._id });
+  return null;
 }
