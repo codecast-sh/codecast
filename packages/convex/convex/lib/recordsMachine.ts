@@ -48,16 +48,17 @@ export function withoutRefusal(summary: string | undefined, previous?: string): 
 
 /**
  * Why a trigger made on a machine reserved for its records (created_device_id, where its daemon fires it) does not
- * fire, or null. One that runs into its session (originating_conversation_id) only sends that session a message, which
+ * fire, or null. An unassigned spawn uses the authenticated claiming machine. One that runs into its session (originating_conversation_id) only sends that session a message, which
  * the server delivers wherever the session lives: no new work. One that starts a new session goes on only when the
  * session it belongs to (created_by_conversation_id), by its own row, lives on that machine.
  */
-export async function triggerRefusalOnRecords(ctx: Ctx, task: { user_id: Id<"users">; created_device_id?: string; originating_conversation_id?: Id<"conversations">; created_by_conversation_id?: Id<"conversations"> }): Promise<string | null> {
-  if (task.originating_conversation_id || !task.created_device_id) return null;
-  const refusal = await recordsRefusalOn(ctx, task.user_id, task.created_device_id);
+export async function triggerRefusalOnRecords(ctx: Ctx, task: { user_id: Id<"users">; created_device_id?: string; originating_conversation_id?: Id<"conversations">; created_by_conversation_id?: Id<"conversations"> }, claimingDevice?: string): Promise<string | null> {
+  const device = task.created_device_id ?? claimingDevice;
+  if (task.originating_conversation_id || !device) return null;
+  const refusal = await recordsRefusalOn(ctx, task.user_id, device);
   if (!refusal) return null;
   const session = task.created_by_conversation_id ? await ctx.db.get(task.created_by_conversation_id) : null;
-  return session?.owner_device_id === task.created_device_id ? null : `Not started: ${refusal}`;
+  return session?.owner_device_id === device ? null : `Not started: ${refusal}`;
 }
 
 /**

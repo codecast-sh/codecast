@@ -4,7 +4,7 @@ import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { verifyApiToken } from "./apiTokens";
+import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, resolveCreationPrivacy } from "./privacy";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { queueRunOnDaemon, runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
@@ -859,7 +859,7 @@ export const createFromCli = mutation({
     workflow_version_id: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const result = await verifyApiToken(ctx, args.api_token);
+    const result = await deviceTokenCaller(ctx, args.api_token);
     if (!result) throw new Error("Unauthorized");
     const userId = result.userId;
 
@@ -945,8 +945,9 @@ export const createFromCli = mutation({
     const place = pooled && "place" in pooled ? pooled.place : undefined;
     // A run nobody placed starts on the asking machine, or on the machine of the session that named itself as its
     // starter: none on a machine reserved for its records. The task's lead session (projectLeadSession) is only a
-    // stand-in and says nothing about where the run starts. With neither known it starts, a known gap.
-    if (!chosen && !place) await refuseNewWorkOn(ctx, userId, unplacedRunMachine(args, spawner), taskRow?.short_id ?? workflowName);
+    // stand-in and says nothing about where the run starts. Older foreground clients omit the device, but their token may bind it.
+    const foregroundDevice = !args.detach ? result.boundDeviceId : undefined;
+    if (!chosen && !place) await refuseNewWorkOn(ctx, userId, foregroundDevice ?? unplacedRunMachine(args, spawner), taskRow?.short_id ?? workflowName);
     // A place on the team's pool runs as that machine's account, and the caller owns the run (orgLine.startRoleRun).
     const host = (place?.user ?? userId) as Id<"users">;
 
