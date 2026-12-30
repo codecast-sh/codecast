@@ -79,6 +79,19 @@ describe("reaskRunCore", () => {
     return w;
   }
 
+  test("records machines refuse a failed gate reask before writes, but keep a paused gate going", async () => {
+    for (const check of [true, false]) {
+      const { ctx, tables } = await waiting({ status: "failed" });
+      tables.devices = [{ _id: "devices_mini", user_id: HOST, device_id: "dev-mini", label: "Mini", reserved_for: "records, until released" }];
+      const before = structuredClone(tables);
+      await expect(reaskRunCore(ctx, HOST, RUN, { check }, NOW + 1)).rejects.toThrow("Mini is kept for its records");
+      expect(tables).toEqual(before);
+      tables.workflow_runs[0].status = "paused";
+      expect(await reaskRunCore(ctx, HOST, RUN, { check }, NOW + 1)).toMatchObject({ resumed_at: "decide" });
+      expect(tables.daemon_commands.length).toBe(check ? 0 : 1);
+    }
+  });
+
   test("a waiting decision is asked again by the station that presents it, and the old one is withdrawn without failing the run", async () => {
     const { ctx, tables } = await waiting();
     expect(await reaskRunCore(ctx, HOST, RUN, { asker: "card_write" }, NOW + 1)).toEqual({ run_id: RUN, task: "ct-9", resumed_at: "card_write", replaced: "sd-1" });
