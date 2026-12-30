@@ -15,7 +15,7 @@ import { isHostedAgentType } from "./agentClients";
 import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSession";
 import { doneClaimRefuted, type WorkState } from "./workState";
 import { isUnservedSession, type MachineWaitRow } from "./machineWait";
-import { finishedChild } from "./finishedChild";
+import { finishedChild, type FinishedChildFacts } from "./finishedChild";
 import { runsInParentProcess, type RunsInParentFacts } from "./runsInParent";
 import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
 // Field ownership (design C1): which channel writes which row field.
@@ -1141,7 +1141,7 @@ export const INBOX_FOLD_GAP_MS = 12 * 60 * 60 * 1000;
 
 // The row fields membership and fold read. Facts (updated_at) ride the
 // overlay, so the selection input is fresh for every covered row.
-export interface WorkingSetRow extends InboxVisibilityRow, RollupRow {
+export interface WorkingSetRow extends InboxVisibilityRow, RollupRow, FinishedChildFacts {
   _id: string | { toString(): string };
   updated_at: number;
   inbox_dismissed_at?: number | null;
@@ -1155,13 +1155,6 @@ export interface WorkingSetRow extends InboxVisibilityRow, RollupRow {
   /** Under the owners model: when a person released it from its parent (the nested seat). */
   parent_released_at?: number | null;
   implicit_owner?: string | null;
-  /** The agent's pin and the latest turn, which say whether a released subagent is finished (finishedChild). */
-  thread_state_status?: string | null;
-  thread_state_at?: number | null;
-  last_turn_at?: number | null;
-  last_turn_origin?: string | null;
-  /** When someone last changed its owners; a release its parent's end brought leaves it. */
-  owners_changed_at?: number | null;
   wait_up_at?: number | null;
   wait_up_count?: number | null;
   wait_up_person?: string | null;
@@ -1310,10 +1303,9 @@ export function escalatedSeat(row: WorkingSetRow, viewer: ViewerRef, epoch: numb
 
 /** The nested window's seat: a subagent the viewer runs, released from its
  *  parent (parent_released_at: a person released it, or its parent ended),
- *  that they own as its implicit starter. The server's
- *  by_user_subagent_released range reads exactly these. A child whose parent
- *  died with no release has no seat: its wait escalates to its person
- *  instead. A finished one (finishedChild) is history and holds no seat. */
+ *  that they own as its implicit starter (the server's
+ *  by_user_subagent_released range). A child whose parent died with no
+ *  release has no seat: its wait escalates. Nor has a finished one (finishedChild). */
 export function nestedSeat(row: WorkingSetRow, viewer: ViewerRef): boolean {
   if (!viewer || !underOwnersModel(row) || row.is_subagent !== true || row.parent_released_at == null) return false;
   if (finishedChild(row)) return false;

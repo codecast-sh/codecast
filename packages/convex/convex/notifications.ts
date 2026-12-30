@@ -9,8 +9,7 @@ import { focusHolds } from "./lib/priorityFocus";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
 import { routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
 import { agentOwnerFor, agentOwnerHears, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
-import { escalateWait } from "./lib/inboxOwners";
-import { ownersModelOnMemo, rerouteEscalatedWait } from "./lib/inboxOwners";
+import { askingCard, escalateWait, ownersModelOnMemo, rerouteEscalatedWait } from "./lib/inboxOwners";
 import { sessionOwnerRow } from "./sessionOwners";
 import {
   IDLE_DIGEST_WINDOW_MS,
@@ -703,6 +702,11 @@ export async function performNeedsInputCheck(
   // runner did not start) has no agent: its wait escalates, as an unreachable
   // parent's would, so its person lists it.
   if (model?.orphaned && state === "needs_input" && !model.reachedPeople) await escalateWait(ctx, conv);
+  // One pinned done with a card still open waits on its person too, whom the card itself rang.
+  else if (model?.orphaned && !model.reachedPeople && (await askingCard(ctx, conv))) {
+    await escalateWait(ctx, conv);
+    return { notified: false, reason: "decision_card" };
+  }
 
   // ── The stall rule ─────────────────────────────────────────────────────────
   // Only the HARD kinds count as a stall: the machine cannot proceed (open
@@ -1030,10 +1034,10 @@ export const checkNeedsInput = internalMutation({
 // which the cascade never takes. A child that is finished (declaredOver) is
 // history even while its process still heartbeats, like an idle one with no
 // process: it stays unreleased and in nobody's inbox, and cannot crowd out
-// the nested window's real releases. A wait
-// the parent was told stood "With <parent>" and rang nobody, and the
-// needs-input check runs only when the child's own status moves, so its
-// check runs again here and reaches the child's people.
+// the nested window's real releases. A wait the parent was told stood "With
+// <parent>" and rang nobody, and the needs-input check runs only when the
+// child's own status moves, so its check runs again here and reaches the
+// child's people, as it does for a card of the child's that is still open.
 // Paged, 50 children a call, over the sessions nested under it (a spawned
 // peer was never its child), so the kill or delete mutation never carries it.
 const DEAD_PARENT_PAGE = 50;
@@ -1058,10 +1062,11 @@ const AT_WORK_STATUSES: ReadonlySet<string> = new Set([...ACTIVE_AGENT_STATUSES,
 // A live child whose turn is over by its own word: done, not at work, with no
 // message queued for it (the turn that opens comes after the pin), and finished
 // as the inbox reads it (shared finishedChild) or done before a machine's turn
-// that has ended since.
+// that has ended since. Only a status says that turn ended: a process that has
+// reported none yet may be about to work on it.
 function declaredOver(child: any, live: any, releasedAt: number): boolean {
   if (child.thread_state_status !== "done" || child.has_pending_messages || AT_WORK_STATUSES.has(live.agent_status ?? "")) return false;
-  return child.last_turn_origin === "machine" || finishedChild({ ...child, parent_released_at: child.parent_released_at ?? releasedAt });
+  return (child.last_turn_origin === "machine" && !!live.agent_status) || finishedChild({ ...child, parent_released_at: child.parent_released_at ?? releasedAt });
 }
 
 export async function performReleaseDeadParentChildren(
@@ -1078,7 +1083,7 @@ export async function performReleaseDeadParentChildren(
   const shared = sharedOwnersReads(ctx);
   for (const child of page.page) {
     if (child.inbox_killed_at || child.status !== "active" || !(await ownersModelOnMemo(ctx, child))) continue;
-    const waiting = standingWait(child);
+    const waiting = standingWait(child) || (await askingCard(ctx, child));
     if (!waiting) {
       const live = await liveProcess(ctx, child, now);
       if (!live || declaredOver(child, live, args.released_at)) continue;

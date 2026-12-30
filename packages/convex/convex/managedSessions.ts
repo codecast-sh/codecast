@@ -62,7 +62,10 @@ export async function scheduleNeedsInputCheck(
           : null;
   // Parked and done turns can still ask a question in prose. Classify
   // them with idle turns, without sending the ordinary idle push.
-  if (delay !== null && agentStatus !== "done") {
+  // A subagent whose parent ended is checked at done as well: with a card still
+  // open, the check is what lists it for its person (notifications askingCard).
+  const alone = agentStatus === "done" ? await ctx.db.get(conversationId) : null;
+  if (delay !== null && (agentStatus !== "done" || (alone?.is_subagent && alone.parent_released_at != null))) {
     await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, {
       conversation_id: conversationId, status_ts: statusTs,
     });
