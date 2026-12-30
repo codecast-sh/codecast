@@ -189,7 +189,7 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
   "session_views", "session_reads", "session_viewer_triage", "chat_reads", "chat_thread_views", "thread_reads", "call_hangups",
   // What sessions leave behind; the session itself is held.
   "session_metrics", "session_recaps", "thread_state_events", "path_session_stats", "subagent_slots", "stable_context_spool",
-  "run_failed_tells", "conversation_execution_heads", "terminal_frames", "terminal_clipboards", "browser_frames", "session_browser_tabs",
+  "run_failed_tells", "left_session_ids", "conversation_execution_heads", "terminal_frames", "terminal_clipboards", "browser_frames", "session_browser_tabs",
   // Counts and digests.
   "user_sends", "user_send_daily", "session_send_daily", "user_usage_daily", "user_activity_daily", "weekly_cards", "digests",
   "day_timelines", "suggestion_outcomes", "suggestion_profiles",
