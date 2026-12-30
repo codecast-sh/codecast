@@ -2,12 +2,12 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { byQueueOrder, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 import { nameUntitledSession, titleWaitingSession } from "./lib/provisionalTitle";
 import { internal } from "./_generated/api";
-import { isHostedAgentType, isRecoveryContinueClientId } from "@codecast/shared/contracts";
+import { isHostedAgentType, isMachineWake, isRecoveryContinueClientId } from "@codecast/shared/contracts";
 import type { WakeCause } from "@codecast/shared/contracts/assistant";
 import { isConversationSafetyBlocked } from "./conversationSafety";
 import { hasSessionTagRefs } from "@codecast/shared/contracts/sessionTags";
 
-type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
+type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> }; runMutation?: (fn: any, args: any) => Promise<any> };
 
 /** A row queued for a conversation no device owns yet (schema pending_messages.target_device_id). */
 export const UNOWNED_TARGET_DEVICE = "none";
@@ -166,6 +166,28 @@ async function insertPendingMessageRow(
 }
 
 /**
+ * A message brings a stopped session back: arm the triggers its stop took
+ * (lib/agentTaskRows rearmStoppedTriggers). Every path where a message clears a
+ * stop calls this before it does, while the row still says which stop it was.
+ *
+ * A person's message also reaches a session a machine already woke, when
+ * triggers a person stopped are still down: stop_record is still there then. A
+ * send into any other session reads nothing here.
+ *
+ * Called by reference: agentTaskRows' imports would sit behind every entry that sends (entryClosure.test.ts).
+ */
+export async function rearmTriggersOnWake(
+  ctx: DbCtx,
+  conversation: any,
+  message: { human?: boolean; quiet?: boolean; origin?: string; content?: string; client_id?: string; from_user_id: Id<"users"> },
+): Promise<void> {
+  const person = message.human === true && !isMachineWake(message);
+  const stopped = conversation.inbox_killed_at || conversation.inbox_dismissed_at;
+  if (!stopped && !(person && conversation.stop_record)) return;
+  await ctx.runMutation?.(internal.agentTasks.rearmOnWake, { conversation_id: conversation._id, ...(person ? { person: message.from_user_id } : {}) });
+}
+
+/**
  * The DELIVERY-side twin of the enqueue wake-up rules (pendingMessages'
  * enqueuePendingMessage): if the system is injecting a message into a
  * conversation, that conversation is alive, whatever its inbox flags still say.
@@ -187,6 +209,7 @@ async function insertPendingMessageRow(
 export async function reviveConversationOnDelivery(
   ctx: DbCtx,
   conversationId: Id<"conversations">,
+  message: any,
 ): Promise<boolean> {
   const conversation = await ctx.db.get(conversationId);
   if (!conversation || endedByDone(conversation)) return false;
@@ -195,6 +218,9 @@ export async function reviveConversationOnDelivery(
   if (conversation.inbox_dismissed_at) revive.inbox_dismissed_at = undefined;
   if (conversation.status === "completed") revive.status = "active";
   if (Object.keys(revive).length === 0) return false;
+  // Words a person wrote before the stop are no answer to it.
+  const after = message.created_at > (conversation.inbox_killed_at ?? conversation.inbox_dismissed_at ?? 0);
+  await rearmTriggersOnWake(ctx, conversation, { ...message, human: message.human === true && after });
   await ctx.db.patch(conversationId, revive);
   return true;
 }
@@ -210,6 +236,47 @@ export async function reviveConversationOnDelivery(
 export function refusesResume(conv: Pick<Doc<"conversations">, "inbox_killed_at" | "one_brief">, clientId: string | null | undefined): boolean {
   if (isRecoveryContinueClientId(clientId)) return !!conv.inbox_killed_at || conv.one_brief === true;
   return !!conv.inbox_killed_at && !!clientId?.startsWith("acct-revive-");
+}
+
+/**
+ * Whether a send that carries a trigger's firing may go in. The daemon must carry the identity it got at claim time: a
+ * fresh claim on the same task, even by the same daemon, cannot admit an older send. `answer` is what the send returns
+ * without queueing anything: null when refused, or the message this firing already has. Otherwise the message is queued
+ * under `clientId` and noted on `taskId`; both are absent for a send that is no firing.
+ */
+export async function triggerSendAdmission(
+  ctx: DbCtx,
+  conversationId: Id<"conversations">,
+  args: { content: string; origin?: "scheduler"; trigger_claim?: { task_id: Id<"agent_tasks">; generation: number; daemon_id: string } },
+): Promise<{ answer?: Id<"pending_messages"> | null; clientId?: string; taskId?: Id<"agent_tasks"> }> {
+  const refused = { answer: null };
+  const triggerId = args.origin === "scheduler"
+    ? args.content.match(/^<scheduled-task\b[^>]*\btask-id="([^"]+)"/)?.[1] : undefined;
+  let claim = args.trigger_claim;
+  const envelope = args.content.match(/^<scheduled-task\b[^>]*\bclaim-v1="([^"]+)"/)?.[1];
+  if (!claim && envelope) {
+    try { claim = JSON.parse(decodeURIComponent(envelope)); } catch { return refused; }
+    if (!claim || typeof claim.task_id !== "string" || !Number.isSafeInteger(claim.generation)
+      || typeof claim.daemon_id !== "string") return refused;
+  }
+  if (!claim && !triggerId) return {};
+  if (!claim && triggerId) {
+    const legacyId = ctx.db.normalizeId("agent_tasks", triggerId);
+    const legacy = legacyId ? await ctx.db.get(legacyId) : null;
+    if (!legacy || legacy.firing_generation !== undefined || legacy.firing_protocol
+      || !legacy.lease_holder || legacy.firing_claimed_at === undefined) return refused;
+    claim = { task_id: legacy._id, generation: 0, daemon_id: legacy.lease_holder };
+  }
+  if (!claim || args.origin !== "scheduler" || triggerId !== claim.task_id) return refused;
+  if (!ctx.db.normalizeId("agent_tasks", claim.task_id)) return refused;
+  const task = await ctx.db.get(claim.task_id);
+  if (!task || task.originating_conversation_id !== conversationId
+    || (task.firing_generation ?? 0) !== claim.generation) return refused;
+  // The receipt survives completion, so retries never queue a second row.
+  if (task.firing_message_id) return { answer: task.firing_message_id };
+  if (task.status !== "running" || task.lease_holder !== claim.daemon_id
+    || task.firing_claimed_at === undefined || (task.lease_expires_at ?? 0) <= Date.now()) return refused;
+  return { clientId: `trigger:${claim.task_id}:${claim.generation}`, taskId: task._id };
 }
 
 /** The sole raw insertion path for a newly admitted product/legacy message. */

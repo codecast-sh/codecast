@@ -31,7 +31,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -352,7 +352,7 @@ export async function updatePendingMessageStatusForDaemon(
   // "injected" is self-reported and reversible (the healer re-pends it), so it
   // is only evidence of a landing when the DAEMON that owns the session says so.
   if (updated && (patch.status === "injected" || patch.status === "delivered")) {
-    await reviveConversationOnDelivery(ctx, message.conversation_id);
+    await reviveConversationOnDelivery(ctx, message.conversation_id, message);
   }
   return { updated, skipped: !updated };
 }
@@ -618,6 +618,7 @@ export async function enqueuePendingMessage(
   // four fields on its draft so the panel drops before this lands.
   const answersThreadState = fields.human === true && hasThreadState(conversation);
   const hideWake = isMachineWake(fields) || fields.human === false || !!fields.from_conversation_id;
+  await rearmTriggersOnWake(ctx, conversation, { ...fields, from_user_id: fromUserId });
   await ctx.db.patch(conversation._id, {
     updated_at: Date.now(),
     has_pending_messages: true,
@@ -714,12 +715,13 @@ export const sendMessageToSession = mutation({
     // "scheduler". Self-declared, but the only effect is LESS resurfacing
     // (a hidden stash survives), so a spoofed value can't grab attention.
     origin: v.optional(v.literal("scheduler")),
+    trigger_claim: v.optional(v.object({ task_id: v.id("agent_tasks"), generation: v.number(), daemon_id: v.string() })),
     // A person wrote this (see enqueuePendingMessage.human). The daemon's own
     // calls (account-switch revives, scheduler injections) leave it unset.
     human: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<Id<"pending_messages"> | null> => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
@@ -751,14 +753,19 @@ export const sendMessageToSession = mutation({
     // The same for a session held to its brief (lib/recordsHold.ts keepsToBrief).
     if (args.human !== true && refusesResume(conversation, args.client_id)) return null;
 
-    return await enqueuePendingMessage(ctx, conversation, authUserId, {
+    const firing = await triggerSendAdmission(ctx, conversation._id, args);
+    if (firing.answer !== undefined) return firing.answer;
+
+    const messageId = await enqueuePendingMessage(ctx, conversation, authUserId, {
       content: args.content,
       image_storage_id: args.image_storage_id,
       image_storage_ids: args.image_storage_ids,
-      client_id: args.client_id,
+      client_id: firing.clientId ?? args.client_id,
       origin: args.origin,
       human: args.human === true && args.origin !== "scheduler",
     });
+    if (firing.taskId) await ctx.db.patch(firing.taskId, { firing_message_id: messageId });
+    return messageId;
   },
 });
 

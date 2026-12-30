@@ -97,8 +97,10 @@ export const agentTaskTables = {
     // itself changes.
     precheck_state: v.optional(v.string()),
     // What the precheck reported when it woke the current run, for the run's
-    // frame. Set by passTaskPrecheck, cleared at every claim.
+    // frame. Kept across retries, cleared for a fresh firing.
     precheck_message: v.optional(v.string()),
+    // A passed inject gate still owes delivery even if its send never arrived.
+    precheck_delivery_pending: v.optional(v.boolean()),
     requested_run_source: v.optional(v.literal("manual")),
     // A focus a person gave the next run (org-staffing.md S24: "Plan the
     // goal tree" from the Head of People's thread): a key of
@@ -181,6 +183,12 @@ export const agentTaskTables = {
     last_precheck_skip_at: v.optional(v.number()),
     /** When the firing now holding the lease was claimed: a lapsed lease is judged only by a run started after it. */
     firing_claimed_at: v.optional(v.number()),
+    // Monotone across stops and retries, including claims in the same millisecond.
+    firing_generation: v.optional(v.number()),
+    // Absent on claims made by clients predating structured delivery identity.
+    firing_protocol: v.optional(v.literal("claim-v1")),
+    // The accepted inject send for this generation; also its retry receipt.
+    firing_message_id: v.optional(v.id("pending_messages")),
     last_precheck_skip_reason: v.optional(v.string()),
     /** That skip's gate never answered (triggerPrecheckErrored): a broken gate, not a "no". */
     last_precheck_skip_errored: v.optional(v.boolean()),
@@ -203,6 +211,10 @@ export const agentTaskTables = {
     // that from a natural completion, so restoring the session can re-arm
     // exactly the schedules its kill took down. Cleared on reactivation.
     canceled_on_kill_at: v.optional(v.number()),
+    // What it was when that stop came: one that was paused returns paused.
+    // Missing means the row is from before this field: its earlier state is
+    // unknown, so it is armed like any other and never taken for paused.
+    canceled_on_kill_from: v.optional(v.union(v.literal("scheduled"), v.literal("running"), v.literal("paused"))),
     // Public sharing: "anyone with the link" (publicShare.ts).
     share_token: v.optional(v.string()),
   })

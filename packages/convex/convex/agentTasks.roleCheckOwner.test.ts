@@ -76,7 +76,7 @@ async function fireAs(t: any, token: string, taskId: any, convId: any): Promise<
   const claimed = await t.mutation(anyApi.agentTasks.claimTask, { api_token: token, task_id: taskId, daemon_id: `daemon-${token}` });
   if (!claimed) return "claimed-none";
   try {
-    await t.mutation(anyApi.pendingMessages.sendMessageToSession, { api_token: token, conversation_id: convId, content: "<scheduled-task>check</scheduled-task>", origin: "scheduler" });
+    await t.mutation(anyApi.pendingMessages.sendMessageToSession, { api_token: token, conversation_id: convId, content: `<scheduled-task task-id="${taskId}">check</scheduled-task>`, origin: "scheduler", trigger_claim: { task_id: taskId, generation: claimed.firing_generation, daemon_id: `daemon-${token}` } });
     await t.mutation(anyApi.agentTasks.completeTaskRun, { api_token: token, task_id: taskId, daemon_id: `daemon-${token}`, conversation_id: convId });
     return "injected";
   } catch (err) {
