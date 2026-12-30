@@ -28,6 +28,22 @@ export const CLOSED_ROLE_DOC: Record<RoleDocKind, string> = {
 /** The standing session's state line while its brief is limited. */
 export const LIMITED_BRIEF_STATE = "Brief limited to its owner";
 
+type Pin = Pick<Doc<"thread_state_events">, "conversation_id" | "user_id" | "at" | "text">;
+
+/** Reads a row of the pin trail (thread_state_events) as it may be read now. The trail keeps each earlier state line, often
+ *  the brief's own, under the account the session ran as: while the brief is limited, another account's lines from before the
+ *  limit read as the fixed words. The rows stay as they were, so opening the brief opens them again. One reader per pass:
+ *  it looks each session up once. lib/roleDocs.guard.test.ts fails on a module that takes the words without it. */
+export function pinsAsRead(ctx: { db: any }): <P extends Pin>(pin: P) => Promise<P> {
+  const limits = new Map<string, Promise<Doc<"limited_briefs">[]>>();
+  return async (pin) => {
+    const key = String(pin.conversation_id);
+    if (!limits.has(key)) limits.set(key, ctx.db.query("limited_briefs").withIndex("by_conversation", (q: any) => q.eq("conversation_id", pin.conversation_id)).collect());
+    const closed = (await limits.get(key)!).some((l) => pin.at <= l.at && String(l.owner) !== String(pin.user_id));
+    return closed ? { ...pin, text: LIMITED_BRIEF_STATE } : pin;
+  };
+}
+
 export async function readRoleDoc(ctx: { db: any }, role: RoleRow, kind: RoleDocKind, viewer: RoleDocViewer): Promise<RoleDocRead> {
   const id = kind === "brief" ? role.brief_doc_id : role.charter_doc_id;
   const doc = id ? await ctx.db.get(id) : null;
