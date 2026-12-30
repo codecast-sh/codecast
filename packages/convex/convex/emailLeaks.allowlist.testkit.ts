@@ -72,15 +72,17 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountPool.ts:sealerFor", account(1)],
   ["accountPool.ts:setAccountDevices", arg(1)],
   ["accountPool.ts:setAccountShares", arg(1)],
-  ["accountSwitch.ts:autoSwitchCheck", account(22)], // the notice names the logins to the device's owner only
+  ["accountSwitch.ts:autoSwitchCheck", account(33)], // the notice names the logins to the device's owner only
+  ["accountSwitch.ts:codexCommand", account(2)], // the logins the person chose are matched against their own machine's saved ones
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(4)],
   ["accountSwitch.ts:listAccountProfiles", account(5)], // each read through the viewer's PoolMasks: a pooled copy whose sharer hides the login reads as their name,
       ["accountSwitch.ts:removeAccountProfile", account(3)],
   ["accountSwitch.ts:reportMintFlow", account(2)],
-  ["accountSwitch.ts:requestAccountSwitch", account(11)], // the target the person sent, resolved back from a pooled copy's label to the real login,
+  ["accountSwitch.ts:requestAccountSwitch", account(12)], // the target the person sent, resolved back from a pooled copy's label to the real login,
   ["accountSwitch.ts:requestLoginFlow", account(6)], // the login the person asked for is matched against their own machine's saved ones; the answer names a pooled copy by its sharer when they hide the login, the daemon is sent the real one,
+  ["accountSwitch.ts:settledCodexMove", account(1)], // compares the machine's own login with the one it was sent to
   ["accountSwitch.ts:spentTargetRefusal", account(7)],
   ["accountSwitch.ts:switchAheadCheck", account(7)],
   ["accountSwitch.ts:throttleContinueCheck", account(4)], // compares the owner's own logins to pick which stopped sessions may go on
@@ -120,11 +122,12 @@ export const ALLOWED = new Map<string, Allowed>([
   ["ccAccountsShared.ts:claudeSignedOut", account(1)],
   ["ccAccountsShared.ts:decideAutoSwitch", account(4)],
   ["ccAccountsShared.ts:fleetAccount", account(3)],
+  ["ccAccountsShared.ts:followsCodexLogin", account(3)], // compares the logins of the person's own machines
   ["ccAccountsShared.ts:isFleetProfile", account(5)],
-  ["ccAccountsShared.ts:listOnlineDevices", account(1)],
   ["ccAccountsShared.ts:normalizeCcAccounts", account(1)],
   ["ccAccountsShared.ts:parkedAccountResetAt", account(3)],
   ["ccAccountsShared.ts:parkedOnActiveAccount", account(4)],
+  ["ccAccountsShared.ts:primaryOnlineDevice", account(1)],
   ["ccAccountsShared.ts:resolveDeviceProfile", account(4)],
   ["ccAccountsShared.ts:splitAuthParks", account(3)],
   ["ccAccountsShared.ts:targetAccountEmail", account(3)],
