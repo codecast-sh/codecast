@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import kitJs from "../kit/decision-kit.js" with { type: "text" };
+import kitJs from "../../shared/decisionKit/decision-kit.js" with { type: "text" };
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, inlineDecisionKit, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
 import { buildPublishPayload } from "./publish.js";
 
