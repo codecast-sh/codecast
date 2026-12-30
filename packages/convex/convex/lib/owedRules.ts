@@ -90,8 +90,9 @@ export type OwedMove =
 
 /**
  * One look at an owed change. A blocker on its task comes first: it is the one way to hold a change, and nothing starts
- * under it. Only a cancel that said "requeue" restarts by itself, once per cause, on the machine that holds its work, and
- * waits for that machine as long as it takes. Everything else goes to the change's session, once; when there is none, it is
+ * under it. Two stops restart by themselves, once, on the machine that holds their work: a cancel that said "requeue",
+ * which waits for that machine as long as it takes, and a landing line that was too long, once nobody took the change up,
+ * which waits for it PERSON_AFTER_MS at most. Everything else goes to the change's session, once; when there is none, it is
  * out of usage, or it did nothing in time, one new session takes over. When that one is gone or did nothing in time too, a person decides.
  */
 export function nextOwedMove(f: OwedFacts): OwedMove {
@@ -100,7 +101,7 @@ export function nextOwedMove(f: OwedFacts): OwedMove {
   const takeOver = (why: string): OwedMove => {
     // Asking for its turn again takes no session: one started for it could be out of usage too (ct-119501, 2026-12-30).
     if (f.waited_out && !f.restarts && !f.machine) return { do: "restart" };
-    if (f.waited_out && !f.restarts && !f.machine_gone) return { do: "wait", step: "restart", why: `Goes back in the landing line by itself once it can: ${f.machine}` };
+    if (f.waited_out && !f.restarts && !f.machine_gone && f.now - f.since < PERSON_AFTER_MS) return { do: "wait", step: "restart", why: `Goes back in the landing line by itself once it can: ${f.machine}` };
     return f.took_over ? { do: "wait", step: "takeover", why: `${why}, and a new session already tried: a person decides`, decides: true } : { do: "take_over", why };
   };
   if (f.asked_at === undefined) {
@@ -118,11 +119,13 @@ export function nextOwedMove(f: OwedFacts): OwedMove {
   return { do: "wait", step: f.took_over ? "takeover" : "session", why: f.took_over ? "A new session has it" : "Its session was told to ship it again" };
 }
 
-/** The station a run goes on from when all that stopped it was the length of the landing line: the one that waited there
- *  (land__ship before land__in_line). Null for any other stop. */
-export function waitedOut(run: { current_node_id?: string | null }, graph: { edges?: Array<{ from: string; to: string }> } | null | undefined): string | null {
+/** The station a run goes on from when all that stopped it was the length of the landing line: the one its stop names
+ *  (a pull request's goes back to `pr`, since Merge takes only this attempt's CI and review), else the one that waited
+ *  there (land__ship before land__in_line). Null for any other stop. */
+export function waitedOut(run: { current_node_id?: string | null }, graph: { nodes?: Array<{ id: string; resume?: string }>; edges?: Array<{ from: string; to: string }> } | null | undefined): string | null {
   const at = run.current_node_id;
-  return at?.split("__").pop() === "in_line" ? graph?.edges?.find((e) => e.to === at)?.from ?? null : null;
+  if (at?.split("__").pop() !== "in_line") return null;
+  return graph?.nodes?.find((n) => n.id === at)?.resume ?? graph?.edges?.find((e) => e.to === at)?.from ?? null;
 }
 
 /** Whether the person who asked for the change should hear now: stopped long enough, not told yet, and held by nothing. */

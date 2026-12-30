@@ -46,6 +46,8 @@ describe("nextOwedMove", () => {
       expect(nextOwedMove(facts({ ...long, ...alone }))).toEqual({ do: "restart" });
       expect(nextOwedMove(facts({ ...long, ...alone, machine: "Worker 7 is offline" }))).toMatchObject({ do: "wait", step: "restart" });
       const other = nextOwedMove(facts(alone));
+      const late = { ...alone, since: NOW - PERSON_AFTER_MS };
+      expect(nextOwedMove(facts({ ...long, ...late, machine: "Worker 7 is reserved" }))).toEqual(nextOwedMove(facts(late)));
       expect(nextOwedMove(facts({ ...long, ...alone, restarts: 1 }))).toEqual(other);
       expect(nextOwedMove(facts({ ...long, ...alone, machine: "gone", machine_gone: true }))).toEqual(other);
     }

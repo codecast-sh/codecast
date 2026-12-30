@@ -530,12 +530,13 @@ describe("a stopped change stays owed", () => {
   });
 
   test("a change the line was too long for asks for its turn again by itself when its sessions are out of usage, at the station that waited", async () => {
-    for (const took_over of [false, true]) {
+    // A pull request's stop names where it goes on; codecast's own names nothing, and goes back to what waited.
+    for (const [took_over, waited, stop, resume] of [[false, "land__ship", "land__in_line"], [true, "land__ship", "land__in_line"], [false, "merge", "in_line", "pr"]] as const) {
       const w = await world();
-      const run = await w.newRun({ current_node_id: "land__in_line" });
+      const run = await w.newRun({ current_node_id: stop });
       await w.t.run((ctx: any) => ctx.db.patch(w.ids.change, {
-        nodes: [{ id: "start", type: "start", label: "Start" }, { id: "land__ship", type: "command", label: "Land" }, { id: "land__in_line", type: "command", label: "Still in line" }, { id: "exit", type: "exit", label: "Exit" }],
-        edges: [{ from: "start", to: "land__ship" }, { from: "land__ship", to: "land__in_line" }, { from: "land__ship", to: "exit" }],
+        nodes: [{ id: "start", type: "start", label: "Start" }, { id: "pr", type: "command", label: "PR" }, { id: waited, type: "command", label: "Land" }, { id: stop, type: "command", label: "Still in line", ...(resume ? { resume } : {}) }, { id: "exit", type: "exit", label: "Exit" }],
+        edges: [{ from: "start", to: "pr" }, { from: "pr", to: waited }, { from: waited, to: stop }, { from: waited, to: "exit" }],
       }));
       await w.fail(run, "Land waited its turns in line");
       const now = Date.now();
@@ -549,7 +550,7 @@ describe("a stopped change stays owed", () => {
       expect(await w.lookAfter(run, 20 * MINUTE)).toBe("restarted");
       const after = await w.get(run);
       expect(after.status).not.toBe("failed");
-      expect(after).toMatchObject({ current_node_id: "land__ship", owed: { restarts: 1 } });
+      expect(after).toMatchObject({ current_node_id: resume ?? waited, owed: { restarts: 1 } });
       expect([await sessions(), (await w.handed()).length]).toEqual([before, 0]);
     }
   });
