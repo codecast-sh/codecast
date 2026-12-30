@@ -5,7 +5,7 @@
 // brings back a card a live feed pruned earlier.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
-import { type AnsweredWalk, applyOlderPage, olderPageScope, walkReachedBack } from "../../lib/decisions/answeredReads";
+import { type AnsweredWalk, applyOlderPage, liveReach, olderPageScope, startWalk, walkReachedBack } from "../../lib/decisions/answeredReads";
 import { _releaseOlderAnswers } from "../../lib/decisions/answeredHeld";
 
 const WS = "team:t1";
@@ -75,5 +75,29 @@ describe("walking back through the store", () => {
     expect(held()).toEqual([]);
     applyOlderPage(walkAt(100), page([row(70)]));
     expect(held()).toEqual([id(70)]);
+  });
+});
+
+describe("where the walk starts", () => {
+  const DAY = 86_400_000;
+  const NOW = 1_800_000_000_000;
+
+  test("a live push that holds its whole week leaves the walk the week's edge", () => {
+    const reach = liveReach({ rows: [row(NOW - DAY)], capped: false });
+    expect(reach).toBe(-Infinity);
+    expect(startWalk(WS, NOW, reach).before).toBeLessThan(NOW - 6 * DAY);
+  });
+
+  test("a capped one leaves it its oldest answer, that millisecond included, whatever open rows it sent", () => {
+    const reach = liveReach({ rows: [row(NOW - DAY), row(NOW - 3 * DAY), row(0, { _id: id(1), status: "pending", created_at: NOW - 9 * DAY })], capped: true });
+    expect(startWalk(WS, NOW, reach).before).toBe(NOW - 3 * DAY + 1);
+  });
+
+  test("a capped one that sent no answer leaves it everything, and an answer that lands while the first page reads stays", () => {
+    const w = startWalk(WS, NOW, liveReach({ rows: [], capped: true }));
+    expect(w.before).toBeGreaterThan(NOW);
+    s().syncTable("sessionDecisions", [row(NOW)], { isDelta: true });
+    applyOlderPage(w, page([row(NOW - DAY), row(NOW - 2 * DAY)]));
+    expect(held()).toContain(id(NOW));
   });
 });

@@ -64,8 +64,9 @@ export type DecisionListProps = {
   publishOrder?: boolean;
   /** A search the server also answers (the Answered view's): the typed words go to it, and the rows it found match. */
   search?: { onChange: (typed: string) => void; alsoMatches: (d: SessionDecisionItem) => boolean; pending: (typed: string) => boolean };
-  /** Rows the server holds past what the store has (the Answered view's older answers): the list's Load more reads them. */
-  older?: { hasMore: boolean; load: () => void; loading: boolean };
+  /** Rows the server holds past what the store has (the Answered view's older answers): the list's Load more reads them, and tries a failed
+   *  read again only when pressed. */
+  older?: { hasMore: boolean; load: () => void; loading: boolean; failed: boolean };
 };
 
 /** A priority card is acted on only through the card (isPriorityCard), and a terminal ask only in its session: neither
@@ -202,6 +203,7 @@ export function DecisionList({ title, page, state, rows, tabs = ["mine", "team",
       hasMore={older?.hasMore}
       onLoadMore={older?.load}
       isLoadingMore={older?.loading}
+      loadMoreError={older?.failed ? t("Couldn't load older answers. Try again") : undefined}
       paletteTargetType="decision"
       paletteShortcuts={[{ action: "task.assign", mode: "assign", label: "assign" }]}
       emptyIcon={<Inbox className="w-8 h-8 opacity-30" />}
