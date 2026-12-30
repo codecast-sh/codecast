@@ -2,6 +2,7 @@ import React, { useSyncExternalStore } from "react";
 import { Button } from "./ui/button";
 import { Play } from "lucide-react";
 import { useCoarseNow } from "../hooks/useCoarseNow";
+import { useT } from "../hooks/useI18n";
 import { agentStatusAt } from "../lib/liveness";
 import { convHasPendingSend, placedInboxVersion, sidebarStatusOf, subscribePlacedInbox, useInboxStore } from "../store/inboxStore";
 
@@ -14,6 +15,7 @@ function canContinue(state: ReturnType<typeof useInboxStore.getState>, id: strin
 }
 
 export function ContinueSession({ id, send }: { id: string; send: (text: string) => void }) {
+  const t = useT();
   const now = useCoarseNow(30_000);
   useSyncExternalStore(subscribePlacedInbox, placedInboxVersion, placedInboxVersion);
   const visible = useInboxStore(s => canContinue(s, id, now));
@@ -25,7 +27,7 @@ export function ContinueSession({ id, send }: { id: string; send: (text: string)
         if (canContinue(useInboxStore.getState(), id, Date.now())) send("continue");
       }} className="min-h-11 w-full text-base">
         <Play className="size-4" fill="currentColor" aria-hidden="true" />
-        Continue
+        {t("Continue")}
       </Button>
     </div>
   );
