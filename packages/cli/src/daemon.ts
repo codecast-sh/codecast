@@ -18,7 +18,6 @@ import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryA
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
-import { buildDeviceSettingsPayload } from "./deviceSettings.js";
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, rewindEnabled, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
@@ -56,7 +55,6 @@ export { releasePidFileIfOwned, tryAcquirePidFileLock };
 import { countingSemaphore } from "./semaphore.js";
 import { setSlowSyncSink, timeSyncFs, stepTimes } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
-import { poolFile } from "./sim/pool.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerProgressSignature, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
 import { descendantRows, findOtherDaemonRows, isAgentCommand, killProcessTree, liveTmuxServerPid, parseProcessTable, reapTargets, restoreTmuxServerSocket, sameProcess, snapshotProcessTableAsync, staleTmuxServerKillPlan, terminalOfPath, type ProcRow } from "./processTable.js";
@@ -6052,7 +6050,7 @@ async function sendHeartbeat(): Promise<void> {
         cloud_agent_blocks: [...cloudAgents.setupBlocks(), ...vaultWaitBlock()],
         // Installed agent-feature snippets + stable mode, so the web Settings
         // page mirrors (and can toggle) this device's setup.
-        settings: buildDeviceSettingsPayload(config) ?? undefined,
+        settings: (await import("./deviceSettings.js")).buildDeviceSettingsPayload(config) ?? undefined,
         // A newer CLI release this machine has not installed, for the device
         // page: "" once checked and none is newer, absent until the first check.
         // From the updater's cached manifest check, refreshed off the beat.
@@ -23470,7 +23468,8 @@ async function reapOrphanEngines(ended?: string): Promise<void> {
 }
 
 async function reapIdleSimulators(): Promise<void> {
-  if (process.platform !== "darwin" || (!process.env.SIM_POOL && !fs.existsSync(poolFile()))) return;
+  if (process.platform !== "darwin") return;
+  if (!process.env.SIM_POOL && !fs.existsSync((await import("./sim/pool.js")).poolFile())) return;
   const { stdout } = await _execFileAsync(...commandOf(selfExecArgv("sim", "reap")), { timeout: 120_000, env: scrubAgentEnv({ ...process.env }) });
   for (const line of String(stdout ?? "").split("\n")) if (line.trim() && !/nothing to reap/.test(line)) reaperLog(`simulators: ${line.trim()}`);
 }
