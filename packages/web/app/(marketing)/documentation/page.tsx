@@ -143,7 +143,7 @@ const INBOX_GROUPS: [string, string, string][] = [
   ["Done", SOL.cyan, "Finished, ready for you to read"],
   ["Working", SOL.green, "Running right now"],
   ["Sleeping", SOL.base01, "Asleep until something wakes it, or a time you picked"],
-  ["Stashed", SOL.base01, "Put away; the agent keeps running"],
+  ["Hidden", SOL.base01, "Out of view; the agent keeps working"],
 ];
 
 /** Mac keys; on Windows and Linux, Cmd reads Ctrl. Settings > Keyboard lists
@@ -153,7 +153,7 @@ const SHORTCUTS: [string, string][] = [
   ["Ctrl+I", "Jump to the first session that needs you"],
   ["Ctrl+Shift+D", "Jump to the first decision"],
   ["Ctrl+Shift+O", "Jump to the first Done session"],
-  ["Ctrl+Backspace", "Stash the session (the agent keeps running)"],
+  ["Ctrl+Backspace", "Hide the session (the agent keeps working)"],
   ["Shift+Backspace", "Defer it and move to the next"],
   ["Option+Z", "Snooze until a time you pick"],
   ["Ctrl+Shift+P", "Pin or unpin"],
@@ -529,7 +529,7 @@ export default function DocsPage() {
           <P>
             Press <Kbd>Cmd+K</Kbd> anywhere. The palette searches sessions, tasks, plans, docs, people and pages, grouped
             by kind with the ones you touched most recently first. It also runs actions on the session you have open,
-            or on several you selected in the inbox: pin, stash, defer, close or kill them in one go.
+            or on several you selected in the inbox: pin, hide, defer or finish them in one go.
           </P>
           <Screenshot
             src="/docs/app/palette.webp"

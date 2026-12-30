@@ -1,6 +1,6 @@
 // An item's hover actions on a priority's list, the priority row's cluster
 // (controls PriorityRowActions) for what an item is: a session snoozes or
-// closes (the inbox's own verbs; no Stash, since a session that waits on
+// is done (the inbox's own verbs, Done with its review; no Hide, since a session that waits on
 // something should sleep by its own pin, not sit on a shelf); a task is done, dropped or moved
 // off the critical path ("Low priority": medium, the pass's own lowering); a
 // task off it, or a session standing for one, moves onto it ("High priority":
@@ -12,10 +12,11 @@
 // since those actions write by patching its row. Only the
 // viewer's own: their sessions, and the tasks and plans on their own
 // priority. Mouse only, as the row's: a touch screen opens the item. The
-// priority row's Clear finished closes every session it holds that is done.
+// priority row's Clear finished is Done for every session it holds that finished.
 import { Check, ChevronsDown, ChevronsUp, ListX, X } from "lucide-react";
 import { useConvex } from "convex/react";
 import { holdSessions } from "../../lib/holdSessions";
+import { requestDone } from "../../lib/requestDone";
 import { closeTaskWithGuard } from "../../lib/taskActions";
 import { finishedSessions, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { useInboxStore } from "../../store/inboxStore";
@@ -46,7 +47,7 @@ export function ItemActions({ item }: { item: ItemLine }) {
     return (
       <>
         <SnoozeButton onPick={(until) => then(() => s().snoozeSession(id, until))} />
-        <RowAct label="Close" act="close" icon={<X className={ICON} />} onClick={() => then(() => s().closeSession(id))} />
+        <RowAct label="Done" act="done" icon={<X className={ICON} />} onClick={() => then(() => requestDone([id]))} />
         {high}
       </>
     );
@@ -72,14 +73,14 @@ export function ItemActions({ item }: { item: ItemLine }) {
 
 /**
  * The priority row's Clear finished: a menu naming every session of the
- * priority the person is done with, and one press that closes them all
- * (closeSessions, one ⌘Z). Shown only when there is one.
+ * priority the person is done with, and one press that is Done for them all
+ * (one review when something would be lost, one ⌘Z). Shown only when there is one.
  */
 export function ClearFinished({ model }: { model: PriorityModel }) {
   const convex = useConvex();
   const ids = finishedSessions(model);
   if (!ids.length) return null;
-  const close = () => { void holdSessions(convex, ids.map((i) => i.id)).then((held) => useInboxStore.getState().closeSessions(held)); };
+  const finish = () => { void holdSessions(convex, ids.map((i) => i.id)).then(requestDone); };
   const n = ids.length;
   return (
     <span data-row-actions className="inline-flex [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden" onClick={stop} onKeyDown={stop}>
@@ -95,7 +96,7 @@ export function ClearFinished({ model }: { model: PriorityModel }) {
             ))}
           </ul>
           <DropdownMenuSeparator />
-          <DropdownMenuItem data-act="clear-confirm" onSelect={close}><X className={cn(ICON, "mr-2 text-sol-text-dim")} />{n === 1 ? "Close it" : `Close all ${n}`}</DropdownMenuItem>
+          <DropdownMenuItem data-act="clear-confirm" onSelect={finish}><X className={cn(ICON, "mr-2 text-sol-text-dim")} />{n === 1 ? "Done" : `Finish all ${n}`}</DropdownMenuItem>
         </DropdownMenuContent>
       </LazyMenu>
     </span>

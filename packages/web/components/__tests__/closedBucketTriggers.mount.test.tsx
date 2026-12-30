@@ -1,6 +1,6 @@
-// The Closed group, mounted over a seeded store: a closed session keeps its
+// The Archive, mounted over a seeded store: a session an older app closed keeps its
 // armed triggers, and they show under its card the way triggers show under
-// every card in the sidebar (CardBars). A killed session had them canceled,
+// every card in the sidebar (CardBars). Done canceled a session's triggers,
 // so nothing shows under it.
 import { replaceGlobals } from "../../test-helpers/globals";
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
@@ -107,10 +107,10 @@ const blockOf = (host: HTMLElement, sessionId: string) => host.querySelector(`[d
 
 beforeEach(() => { document.body.innerHTML = ""; seed(); });
 
-test("in the Closed group a closed card shows its armed trigger under it, and a killed card shows none", async () => {
+test("in the Archive a closed card shows its armed trigger under it, and a finished card shows none", async () => {
   const m = await mountInbox();
-  const head = [...m.host.querySelectorAll("[data-sv-hidden-label]")].find((el) => el.textContent?.startsWith("Closed"));
-  expect(head?.textContent).toBe("Closed (2)");
+  const head = [...m.host.querySelectorAll("[data-sv-hidden-label]")].find((el) => el.textContent?.startsWith("Archive"));
+  expect(head?.textContent).toBe("Archive (2)");
   await act(async () => { (head!.closest("button") as HTMLButtonElement).click(); });
 
   const closed = blockOf(m.host, CLOSED)!;
@@ -123,24 +123,24 @@ test("in the Closed group a closed card shows its armed trigger under it, and a 
   await m.unmount();
 });
 
-test("a closed card's X is a Kill that asks first (it would cancel the trigger); a killed card's X takes it off the list", async () => {
+test("a closed card's X is Done, which asks first (it would cancel the trigger); a finished card's X takes it off the list", async () => {
   const calls: unknown[][] = [];
   const realConvCommand = useInboxStore.getState().convCommand;
   useInboxStore.setState({ convCommand: (async (...args: unknown[]) => { calls.push(args); }) as any });
   try {
     const m = await mountInbox();
-    const head = [...m.host.querySelectorAll("[data-sv-hidden-label]")].find((el) => el.textContent?.startsWith("Closed"));
+    const head = [...m.host.querySelectorAll("[data-sv-hidden-label]")].find((el) => el.textContent?.startsWith("Archive"));
     await act(async () => { (head!.closest("button") as HTMLButtonElement).click(); });
     const xOf = (id: string, label: string) => blockOf(m.host, id)!.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement | null;
 
     expect(xOf(CLOSED, "Remove from list")).toBeNull();
-    await act(async () => { xOf(CLOSED, "Kill")!.click(); });
+    await act(async () => { xOf(CLOSED, "Done")!.click(); });
     const review = document.querySelector("[data-switch-review]");
     expect(review?.textContent).toContain("Check CI for");
     expect(calls).toEqual([]);
     await act(async () => { (document.querySelector("[data-switch-cancel]") as HTMLButtonElement).click(); });
 
-    expect(xOf(KILLED, "Kill")).toBeNull();
+    expect(xOf(KILLED, "Done")).toBeNull();
     await act(async () => { xOf(KILLED, "Remove from list")!.click(); });
     expect(calls.map((c) => [c[0], c[1], (c[2] as any)?.mark_completed])).toEqual([[KILLED, "killSession", true]]);
     await m.unmount();
@@ -149,10 +149,10 @@ test("a closed card's X is a Kill that asks first (it would cancel the trigger);
   }
 });
 
-// The Stashed header counts the cards it draws, as the live sections do: a
-// stashed lead's subagents fold under its card and add nothing until subagents
-// are shown. Before this, a bucket drawing 4 cards read "Stashed (46)".
-test("the Stashed count leaves out the subagents folded under a card", async () => {
+// The Hidden header counts the cards it draws, as the live sections do: a
+// hidden lead's subagents fold under its card and add nothing until subagents
+// are shown. Before this, a bucket drawing 4 cards read "(46)".
+test("the Hidden count leaves out the subagents folded under a card", async () => {
   const LEAD = id("lead");
   const stashed = (_id: string, title: string, extra: Record<string, unknown> = {}) => {
     const { inbox_dismissed_at: _dismissed, ...rest } = row(_id, title);
@@ -163,16 +163,16 @@ test("the Stashed count leaves out the subagents folded under a card", async () 
     [id("sub1")]: stashed(id("sub1"), "Worker one", { is_subagent: true, parent_conversation_id: LEAD }),
     [id("sub2")]: stashed(id("sub2"), "Worker two", { is_subagent: true, parent_conversation_id: LEAD }),
   };
-  const stashHead = (host: HTMLElement) => [...host.querySelectorAll("[data-sv-hidden-label]")].find((el) => el.textContent?.startsWith("Stashed"))?.textContent;
+  const stashHead = (host: HTMLElement) => [...host.querySelectorAll("[data-sv-hidden-label]")].find((el) => el.textContent?.startsWith("Hidden"))?.textContent;
 
   useInboxStore.setState({ sessions, agentTasks: {} } as any);
   let m = await mountInbox();
-  expect(stashHead(m.host)).toBe("Stashed (1)");
+  expect(stashHead(m.host)).toBe("Hidden (1)");
   await m.unmount();
 
   __resetInboxPlacementCacheForTests();
   useInboxStore.setState({ sessions, agentTasks: {}, clientState: { ui: { inbox_scope: "mine", show_old: true, card_bars: "full", show_subagents: true } } } as any);
   m = await mountInbox();
-  expect(stashHead(m.host)).toBe("Stashed (3)");
+  expect(stashHead(m.host)).toBe("Hidden (3)");
   await m.unmount();
 });
