@@ -932,6 +932,7 @@ export type InboxSession = ToolBlockerRow & {
   // When the block landed (the newest banner message's timestamp) — renders
   // the ticking "Xm ago" on the blocked-sessions banner and its rows.
   pending_api_error_at?: number | null;
+  recovery_until?: number | null; // codecast continues the stop by itself until then (rowRecoveryWaits)
   /** A hosted conversation whose last turn ended on a stop notice: the
    *  notice's kind (conversations.hosted_stop). lib/hostedNotice hostedStopOf. */
   hosted_stop?: string | null;
@@ -3789,7 +3790,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     // row as DORMANT in the shared placement (placeInboxRows). Both change on
     // rare data writes (arm/cancel, a new turn), never on heartbeats.
     s.armed_trigger_kind || "",
-    s.pending_api_error_kind ?? "", s.settle_verdict_at ?? 0, s.settle_ask?.need ?? "", s.thread_state_at ?? 0,
+    s.pending_api_error_kind ?? "", s.recovery_until ?? 0, s.settle_verdict_at ?? 0, s.settle_ask?.need ?? "", s.thread_state_at ?? 0,
     // A server-seen wake (a run, blocker or wait) keeps a pinned dormant
     // parked unless a turn opened after the pin, and a fresh pin speaks over a
     // settled idle. Bits, not the stamps: each flips at most once per turn,
@@ -4082,7 +4083,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     thread_state_status: s.thread_state_status ?? null,
     owner_told: s.owner_told ?? null,
     pending_api_error: s.pending_api_error === true,
-    pending_api_error_kind: s.pending_api_error_kind,
+    pending_api_error_kind: s.pending_api_error_kind, recovery_until: s.recovery_until,
     session_error: s.session_error ?? null,
     last_user_message: s.last_user_message ?? null,
     agent_status: live.agent_status,

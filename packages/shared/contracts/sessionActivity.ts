@@ -95,7 +95,7 @@ export type WorkingActivity = { state: "working"; kind: WorkKind; verb: WorkVerb
 export type ShippingActivity = { state: "shipping"; stage: ShipStage; failed: boolean; words: string; holder?: "you" | "other"; pr?: string; target?: string };
 export type SleepingActivity<T extends DormantTriggerRow = DormantTriggerRow> =
   /** `on` is null for a task blocker or wait whose task the caller could not name; `wake` then carries it. */
-  | { state: "sleeping"; flavor: "waiting"; on: Omit<WaitingOn, "at"> | null; since: number | null; wake: Extract<DormantWake<T>, { kind: "blocker" | "worker" | "priority" | "spawn" | "wait" | "arriving" | "undelivered" }> | null; hibernated: boolean }
+  | { state: "sleeping"; flavor: "waiting"; on: Omit<WaitingOn, "at"> | null; since: number | null; wake: Extract<DormantWake<T>, { kind: "blocker" | "worker" | "priority" | "spawn" | "wait" | "recovery" | "arriving" | "undelivered" }> | null; hibernated: boolean }
   /** A question, plan or permission is open, and an agent answers it: `by` is its role's @handle, null when a session owns the row. */
   | { state: "sleeping"; flavor: "asking"; by: string | null; wake: null; hibernated: boolean }
   /** An armed trigger, or (`background`) a command that only waits out a clock. */
@@ -445,6 +445,7 @@ function sleepingOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>,
     case "undelivered":
       return { state: "sleeping", flavor: "waiting", on: null, since: wake.since, wake: { ...wake, machine: input.machineName ?? null }, hibernated };
     case "arriving":
+    case "recovery":
     case "worker":
     case "priority":
     case "spawn":

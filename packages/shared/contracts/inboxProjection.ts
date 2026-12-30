@@ -159,7 +159,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 49 as const; // v49: a limited automatic tick keeps the verified wake.
+export const INBOX_PROJECTION_VERSION = 51 as const; // v51: a stop codecast continues by itself files dormant (recoveryWait). v49: a limited automatic tick keeps the verified wake.
 // v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
@@ -236,7 +236,7 @@ export interface WorkStateInput {
   ownerHanded?: boolean; // its agent owner (agentAnswersRow) was handed this settle (ownerToldThisEpisode): what is left is the owner's, so done; a declared block holds
   /** conversations.pending_api_error — the latest turn is an unresolved auth / API-error banner; the CLI is parked on the user (or a limit reset). */
   pendingApiError?: boolean;
-  limitWait?: boolean;
+  limitWait?: boolean; recoveryWait?: boolean; // recoveryWait: codecast continues it by itself (rowRecoveryWaits)
   machineQueued?: boolean;
   sessionError?: boolean;
   startQueued?: boolean;
@@ -417,6 +417,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   if (isExitAfterDone(input)) return hasMsgs ? doneRest() : "idle";
   if (isExitBeforeArmedWake(input)) return hasMsgs ? "dormant" : "idle";
   if (keepsPinUnserved(input) && hasMsgs) return input.declaredStatus === "done" ? doneRest() : "dormant";
+  if (input.recoveryWait && !declaredBlockHolds(input) && hasMsgs) return "dormant"; // the pass restarts it
   if (dead || isUnresponsive) return hasMsgs ? "needs_input" : "idle";
 
   // Settled with content: who acts next? A rest verdict names a machine (dormant)
@@ -514,12 +515,12 @@ export function keepsPinUnserved(input: Pick<WorkStateInput, "agentStatus" | "de
 // agent's own declared block. The one condition that surfaces an anchor row out
 // of `hidden`, and what keeps a standing trigger's home from collapsing under
 // its schedule row.
-export function isHardBlocked(input: Pick<WorkStateInput, "personAsk" | "prioritySleep" | "awaitingInput" | "sendHeld" | "limitWait" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn" | "machineWaitHeld" | "settleVerdict">): boolean {
+export function isHardBlocked(input: Pick<WorkStateInput, "personAsk" | "prioritySleep" | "awaitingInput" | "sendHeld" | "limitWait" | "recoveryWait" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn" | "machineWaitHeld" | "settleVerdict">): boolean {
   const hasMsgs = input.messageCount > 0;
   if (input.awaitingInput || input.sendHeld || (hasMsgs && input.personAsk && !input.prioritySleep)) return true;
   if (input.pendingApiError && !input.limitWait && hasMsgs) return true;
   if (input.agentStatus === "permission_blocked") return true;
-  if (keepsPinUnserved(input)) return false;
+  if (keepsPinUnserved(input) || (input.recoveryWait && !declaredBlockHolds(input))) return false;
   if (!!input.agentStatus && DEAD_AGENT_STATUSES.has(input.agentStatus) && hasMsgs && !isExitAfterDone(input) && !isExitBeforeArmedWake(input)) return true;
   if (declaredBlockHolds(input) && hasMsgs) return true;
   return input.isUnresponsive;
@@ -1417,7 +1418,7 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   settle_ask?: { need?: string | null; text: string } | null;
   owner_told?: boolean | null; // the settle reached its lead (ownerToldThisEpisode), answered by the server
   pending_api_error?: boolean | null;
-  pending_api_error_kind?: string | null;
+  pending_api_error_kind?: string | null; recovery_until?: number | null;
   session_error?: string | null;
   /** conversations.started_at — when the session was created. The creation grace in inboxSortTimeOfRow is its only reader. */
   started_at?: number | null;
@@ -1548,7 +1549,7 @@ export interface LiveFactsRow extends MachineWaitRow, RunsInParentFacts {
   last_heartbeat?: number | null;
   daemon_alive_until?: number | null;
   producing_until?: number | null;
-  child_asking_until?: number | null;
+  child_asking_until?: number | null; recovery_until?: number | null;
   last_role_is_user?: boolean | null;
   auq_open?: boolean | null;
   awaiting_input?: boolean | null;

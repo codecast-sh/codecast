@@ -1,0 +1,29 @@
+{
+  "asOf": "2026-12-30T07:00:00.000Z",
+  "notes": "a real question asked before the stop still stands",
+  "label": {
+    "verdict": "needs_input",
+    "need": "decision"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "You've hit your weekly limit · resets Jan 4, 2027, 6pm (UTC)"
+      },
+      {
+        "role": "assistant",
+        "content": "The invite can go out Tuesday or Thursday. Tuesday clashes with the board call, Thursday gives people a day less to reply. Which one should I send?"
+      },
+      {
+        "role": "user",
+        "content": "draft and send the customer dinner invite"
+      }
+    ],
+    "context": {
+      "requests": [
+        "draft and send the customer dinner invite"
+      ]
+    }
+  }
+}

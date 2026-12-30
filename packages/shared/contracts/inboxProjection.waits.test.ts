@@ -61,3 +61,27 @@ test("a queued machine turn leaves an unanswered request visible until the perso
   expect(placeProjectableRow({ ...row, thread_state: "Waiting on the runner" }, false, 7).work_state).toBe("working");
   expect(placeProjectableRow({ ...row, agent_status: "working" }, false, 7).work_state).toBe("working");
 });
+
+test("a stop codecast continues by itself is not the person's, until it has a question or the time runs out", () => {
+  const row = {
+    _id: "stopped", updated_at: 5, message_count: 4, is_idle: true, agent_status: "stopped",
+    pending_api_error: true, pending_api_error_kind: "limit", recovery_until: 100,
+  };
+  const at = (patch: Record<string, unknown> = {}, now = 7) => placeProjectableRow({ ...row, ...patch } as typeof row, false, now).work_state;
+  for (const agent_status of ["stopped", "idle", "hibernated"]) expect(at({ agent_status })).toBe("dormant");
+  expect(at({ is_unresponsive: true })).toBe("dormant");
+  expect(at({ pending_api_error_kind: "auth" })).toBe("dormant");
+  expect(at({ settle_verdict: "needs_input", settle_verdict_at: 6, settle_ask: { text: "Resume the work" } })).toBe("dormant");
+  // Nobody comes back for it.
+  expect(at({}, 101)).toBe("needs_input");
+  expect(at({ recovery_until: undefined })).toBe("needs_input");
+  expect(at({ pending_api_error_kind: "fatal" })).toBe("needs_input");
+  // A real question outlasts the stop, whether the classifier or the pin holds it.
+  expect(at({ settle_verdict: "needs_input", settle_verdict_at: 6, settle_ask: { need: "decision", text: "Which date?" } })).toBe("needs_input");
+  const pinned = { thread_state_status: "blocked", thread_state_at: 4, thread_state: "Ready\nYou: pick the plan" };
+  expect(at(pinned)).toBe("needs_input");
+  expect(at({ ...pinned, last_turn_at: 5, last_turn_origin: "machine" })).toBe("needs_input");
+  expect(at({ awaiting_input: true })).toBe("needs_input");
+  // An answered question does not: the person's turn came after the pin.
+  expect(at({ ...pinned, agent_status: "idle", thread_state_status: "dormant", last_turn_at: 5, last_turn_origin: "person" })).toBe("dormant");
+});

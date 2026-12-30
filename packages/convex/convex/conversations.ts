@@ -8958,6 +8958,7 @@ async function enrichInboxSessionRow(
     pending_api_error: conv.pending_api_error === true,
     pending_api_error_kind: conv.pending_api_error_kind ?? null,
     pending_api_error_at: conv.pending_api_error_at ?? null,
+    recovery_until: conv.recovery_until ?? null,
     hosted_stop: conv.hosted_stop ?? null,
     // The setup this session still waits on (contracts openToolBlocker): sent
     // only while open, so the next turn, whoever opens it, clears it everywhere.
@@ -9224,6 +9225,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     pending_api_error: child.pending_api_error === true,
     pending_api_error_kind: child.pending_api_error_kind ?? null,
     pending_api_error_at: child.pending_api_error_at ?? null,
+    recovery_until: child.recovery_until ?? null,
     hosted_stop: child.hosted_stop ?? null,
     // The setup this session still waits on (contracts openToolBlocker): sent
     // only while open, so the next turn, whoever opens it, clears it everywhere.
@@ -10699,7 +10701,7 @@ export const PLACEMENT_LIVENESS_FIELDS = [
 // leaves out files the same session two ways.
 export const PLACEMENT_ROW_FIELDS = [
   "thread_state_status", "thread_state_at", "last_turn_at", "pin_predates_user_message", "parked_wake_kind", "armed_trigger_kind", "pending_since", "person_waiting_since", "send_held",
-  "loop_state", "settle_verdict", "owner_told", "last_turn_origin", "pending_api_error", "session_error", "agent_type",
+  "loop_state", "settle_verdict", "owner_told", "last_turn_origin", "pending_api_error", "recovery_until", "session_error", "agent_type",
   "inbox_killed_at", "inbox_snoozed_until", "inbox_dismissed_at", "inbox_stashed_at", "inbox_pinned_at", "inbox_rest", "inbox_rest_at", "inbox_closed_at", "inbox_stash_hidden",
 ] as const;
 

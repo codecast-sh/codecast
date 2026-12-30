@@ -1457,6 +1457,9 @@ export default defineSchema({
     // cleared in lockstep with pending_api_error; the web blocked-sessions
     // banner and session rows render "Xm ago" from it.
     pending_api_error_at: v.optional(v.number()),
+    // Until when codecast vouches that it continues this stop by itself, written
+    // by each recovery pass (lib/recoveryWait.ts). Means nothing without the stop.
+    recovery_until: v.optional(v.number()),
     // The future resets the current park's spend-limit and weekly-limit banners
     // print (lib/spendCaps.ts limitResetsPatch), written as they arrive so account
     // readers never scan the transcript. Absent on a park stamped before this field

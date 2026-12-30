@@ -27,6 +27,7 @@ export async function onFreshApiErrorPark(
   conversationId?: Id<"conversations">,
 ): Promise<void> {
   if (kind === "limit" || kind === "auth") await scheduleAutoSwitchCheck(ctx, userId);
+  if (kind === "limit" && conversationId) await graceFreshStop(ctx, userId, conversationId, Date.now());
   if (PACED_CONTINUE_KINDS.has(kind)) await scheduleThrottleContinue(ctx, userId);
   // A full context heals by restarting the session fresh (handoff.ts); the
   // recovery re-checks the park when it fires, so a /compact typed first wins.
@@ -79,4 +80,14 @@ export async function scheduleThrottleContinue(
     user_id: userId,
   });
   if (primary) await ctx.db.patch(primary._id, { cc_auto_switch_state: { ...state, throttle_check_at: at } });
+}
+
+/** A stop that just landed, until the first pass has looked at it. */
+export const FRESH_STOP_GRACE_MS = 3 * 60 * 1000;
+
+/** A limit stop that just landed, for a person who has recovery on: the first
+ *  pass runs within the minute, and until then nothing is asked of them. */
+export async function graceFreshStop(ctx: { db?: any }, userId: Id<"users">, conversationId: Id<"conversations">, now: number): Promise<void> {
+  const mode = (await ctx.db?.get(userId))?.cc_recovery_mode;
+  if (mode && mode !== "off") await ctx.db.patch(conversationId, { recovery_until: now + FRESH_STOP_GRACE_MS });
 }

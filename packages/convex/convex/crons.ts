@@ -738,6 +738,9 @@ crons.interval("resume stalled data deletions", { minutes: 15 }, internal.regula
 // Dashboards with a refresh schedule read their queries while nobody has them open, so KPI alerts can fire (dataQueries.ts).
 crons.interval("refresh scheduled dashboards", { minutes: 10 }, internal.dataQueries.runSchedules, {});
 
+// Sessions waiting on their person with no word on what for (settleCatchUp.ts).
+crons.interval("judge settled sessions the live check missed", { minutes: 15 }, internal.settleCatchUp.run, {});
+
 // Replays texts the Linq webhook missed (channels/linqInbound.reconcile); the cursor holds on any error.
 crons.interval("reconcile linq line", { minutes: 10 }, internal.channels.linqInbound.reconcile, {});
 

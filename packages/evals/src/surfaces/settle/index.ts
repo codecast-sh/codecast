@@ -1,6 +1,7 @@
 import type { ConvoMessage, GateResult } from '@platform/evals';
 
 import { parseSettleReply, SETTLE_TAIL_MESSAGES, settleRequest, settleRequests, shapeSettleTail, type SettleContext, type SettleVerdict } from '../../../../convex/convex/idleSummary';
+import type { SettleNeed } from '../../../../shared/contracts/settleAsk';
 import { isNavigableUserMessage } from '../../../../convex/convex/userMessagesFilter';
 import { isMachineDeliveredMessage } from '../../../../shared/contracts/machineMessages';
 import { toConvoMessages, type MessageRow } from '../../adapters/convo';
@@ -25,6 +26,8 @@ export interface SettleSnap {
 export interface SettleLabel {
   /** Several when each places the moment the same way (done with an armed trigger, or machine_wait behind it). */
   verdict: SettleVerdict | SettleVerdict[];
+  /** What the card may ask of the person: a kind of need, or none (the row holds no ask of theirs). */
+  need?: SettleNeed | 'none';
 }
 
 const REF_FORMS = `settle@ takes a fixture or a session line, like settle@fixture:<case> or settle@jx7c6zk:142 (${SESSION_LINE_FORMS})`;
@@ -85,12 +88,14 @@ const settle: SurfaceImpl = {
   },
 
   gates(_snap: SettleSnap, out, label?: SettleLabel) {
-    const verdict = (out.parsed as ReturnType<typeof parseSettleReply> | undefined)?.verdict ?? null;
+    const parsed = out.parsed as ReturnType<typeof parseSettleReply> | undefined;
+    const verdict = parsed?.verdict ?? null;
     const gates = [gate('parse', verdict !== null, verdict ? `VERDICT: ${verdict}` : `no VERDICT line parsed from: ${out.reply.slice(0, 120)}`)];
     if (label?.verdict) {
       const accepted = [label.verdict].flat();
       gates.push(gate('label-match', !!verdict && accepted.includes(verdict), `expected ${accepted.join(' or ')}, got ${verdict ?? 'nothing'}`));
     }
+    if (label?.need) gates.push(gate('need-match', (parsed?.need ?? 'none') === label.need, `expected need ${label.need}, got ${parsed?.need ?? 'none'}`));
     return gates;
   },
 

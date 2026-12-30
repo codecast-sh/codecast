@@ -78,6 +78,8 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
     u + PARKED_WAKE_TTL_MS,
     // A pin outliving its hold over a machine that does not serve it (rowMachineWaitHeld).
     machineWaitEnds(row),
+    // A stop no recovery pass came back to (rowRecoveryWaits).
+    row.recovery_until ?? null,
   ];
 }
 
@@ -194,6 +196,12 @@ export function rowVerifiedWake(
   );
 }
 
+/** Codecast continues this stopped session by itself: the recovery pass wrote
+ *  when it looks again (convex lib/recoveryWait.ts), and that time is ahead. */
+export function rowRecoveryWaits(row: { pending_api_error?: boolean | null; pending_api_error_kind?: string | null; recovery_until?: number | null }, epoch: number): boolean {
+  return row.pending_api_error === true && (row.pending_api_error_kind === "limit" || row.pending_api_error_kind === "auth") && (row.recovery_until ?? 0) > epoch;
+}
+
 // conversations.start_queue_key: set while the session waits in the work queue
 // (convex/workQueue.ts). Only the wake inputs read it.
 export type QueueRow = { start_queue_key?: number | null };
@@ -205,7 +213,7 @@ export function sendHeldReason(row: Pick<MachineWaitRow, "has_pending_messages" 
   return trustedStatus === "working" || trustedStatus === "thinking" || trustedStatus === "compacting" ? null : row.send_held;
 }
 
-export type WakeInputs = Pick<WorkStateInput, "machineQueued" | "limitWait" | "personAsk" | "verifiedBlockWait" | "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld" | "sendHeld">;
+export type WakeInputs = Pick<WorkStateInput, "machineQueued" | "limitWait" | "recoveryWait" | "personAsk" | "verifiedBlockWait" | "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld" | "sendHeld">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -216,7 +224,7 @@ export type WakeInputs = Pick<WorkStateInput, "machineQueued" | "limitWait" | "p
 // with no verified wake, quiet past DORMANT_CLAIM_TTL_MS.
 export function rowWakeInputs(
   row: Parameters<typeof rowVerifiedWake>[0] & Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status">
-    & Partial<Pick<ProjectableInboxRow, "pin_predates_user_message" | "pending_api_error_kind" | "settle_ask" | "thread_state" | "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow & MachineWaitRow,
+    & Partial<Pick<ProjectableInboxRow, "pin_predates_user_message" | "pending_api_error" | "pending_api_error_kind" | "recovery_until" | "settle_ask" | "thread_state" | "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow & MachineWaitRow,
   status: { trusted: string | null | undefined; raw: string | null | undefined },
   epoch: number,
   childProducing = false,
@@ -230,20 +238,23 @@ export function rowWakeInputs(
   // A carried pin speaks over the daemon's idle too: the daemon reports idle
   // after any turn the agent did not re-pin, and that turn was a machine's.
   const pinSpeaks = status.trusted === "idle" && (carried || (status.raw === "working" && row.last_turn_at != null && !pinPredatesTurn));
+  const personAsk = (current && row.settle_verdict === "needs_input" && !!row.settle_ask?.need) ||
+    (machineQueued && !pinPredatesTurn && row.thread_state_status === "blocked" && pinAsks());
+  // An ask the person has not answered outlasts the stop: a machine's turn since the pin is no answer.
+  const recoveryWait = rowRecoveryWaits(row, epoch) && !personAsk && !((!pinPredatesTurn || row.last_turn_origin === "machine") && pinAsks());
   const claim = status.trusted === "dormant" || (pinSpeaks && row.thread_state_status === "dormant");
   return {
     verifiedWake,
     machineQueued,
     // An automatic tick can itself hit the limit. Its untyped resume hint
     // doesn't cancel the wake. A person's turn or a real question still wins.
-    limitWait: row.pending_api_error_kind === "limit" && verifiedWake &&
+    recoveryWait,
+    limitWait: recoveryWait || (row.pending_api_error_kind === "limit" && verifiedWake &&
       (!pinPredatesTurn || (row.last_turn_origin === "machine" && !row.pin_predates_user_message &&
         current && !!row.settle_ask && !row.settle_ask.need)) &&
-      row.thread_state_status === "dormant" && !pinAsks(),
+      row.thread_state_status === "dormant" && !pinAsks()),
     // A stalled verdict may also file as needs_input but has no human need.
-    personAsk: (current && row.settle_verdict === "needs_input" && !!row.settle_ask?.need) ||
-      (machineQueued && !pinPredatesTurn &&
-        row.thread_state_status === "blocked" && pinAsks()),
+    personAsk,
     verifiedBlockWait: verifiedWake && row.thread_state_status === "blocked" &&
       !!row.thread_state && !!row.thread_state_at && row.settle_verdict === "machine_wait" &&
       current &&

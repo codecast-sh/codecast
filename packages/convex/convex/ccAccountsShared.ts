@@ -1309,7 +1309,7 @@ export function isRemoteAuthBlocked(
 // dismiss button (acknowledgeBlocked), by leaving workers out of a revive
 // (dismissSkippedWorkers), or the daemon made it by refusing a worker's
 // continue (cancelPendingMessage). Only a NEW banner re-flags a cleared row.
-export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined, session_limit: undefined } as const;
+export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined, session_limit: undefined, recovery_until: undefined } as const;
 
 // A worker that runs inside its parent's process (a Task subagent, a workflow
 // agent) and is parked on a limit takes no message of its own once its parent

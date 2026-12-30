@@ -1133,6 +1133,7 @@ import type * as sessionTransfer from "../sessionTransfer.js";
 import type * as sessionViews from "../sessionViews.js";
 import type * as sessionVisibilityPreview from "../sessionVisibilityPreview.js";
 import type * as sessionWatch from "../sessionWatch.js";
+import type * as settleCatchUp from "../settleCatchUp.js";
 import type * as sheetQueries from "../sheetQueries.js";
 import type * as ship from "../ship.js";
 import type * as shipStatus from "../shipStatus.js";
@@ -2385,6 +2386,7 @@ declare const fullApi: ApiFromModules<{
   sessionViews: typeof sessionViews;
   sessionVisibilityPreview: typeof sessionVisibilityPreview;
   sessionWatch: typeof sessionWatch;
+  settleCatchUp: typeof settleCatchUp;
   sheetQueries: typeof sheetQueries;
   ship: typeof ship;
   shipStatus: typeof shipStatus;
