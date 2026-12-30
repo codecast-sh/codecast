@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { applyFlowEdit, planFlowEdit, type FlowEditRequest } from "./flowEdit.js";
+import { applyFlowEdit, planFlowEdit, planStationSet, type FlowEditRequest } from "./flowEdit.js";
 import { isolateCodecastDirEachTest } from "./test-helpers/codecastDir.js";
 isolateCodecastDirEachTest("cast-flow-edit-");
 import { graphHash, parseWorkflowFile } from "./workflow/parser.js";
@@ -150,5 +150,47 @@ describe("cast flow edit change", () => {
     expect(nodes.every((n) => !("prompt" in n) && !("script" in n) && !("shape" in n) && !("segment_label" in n))).toBe(true);
     // The file's other edits ride along, without their text.
     expect(plan.edit.variant).toContainEqual({ op: "guide", station: "review" });
+  });
+});
+
+describe("cast flow edit <path.cast> set", () => {
+  const LAND = `digraph land {
+  start [shape=Mdiamond]
+  // the one reviewer
+  review [label="Review", backend=session, agent=claude, reviewer=true, timeout=5400,
+    prompt="Review it."]
+  ship [shape=parallelogram, script="true"]
+  exit [shape=Msquare]
+  start -> review -> ship -> exit
+}
+`;
+  const at = (src = LAND) => { const root = repo({ "lines/land.cast": src }); return { root, file: path.join(root, "lines/land.cast") }; };
+
+  test("writes the one setting on the station and changes nothing else", () => {
+    const { root, file } = at();
+    const plan = planStationSet(root, file, "review", "one_brief=true");
+    applyFlowEdit(plan);
+    const now = fs.readFileSync(file, "utf8");
+    expect(now).toBe(LAND.replace(`prompt="Review it."]`, `prompt="Review it.", one_brief=true]`));
+    expect(parseWorkflowFile(file).nodes.get("review")!.one_brief).toBe(true);
+    expect(plan.diff).toContain("+++ b/lines/land.cast");
+    expect(planStationSet(root, file, "review", "one_brief=true").changed).toBe(false);
+    applyFlowEdit(planStationSet(root, file, "review", "one_brief=false"));
+    expect(parseWorkflowFile(file).nodes.get("review")!.one_brief).toBe(false);
+  });
+
+  test("refuses any other setting, station or place, and a graph that would not run", () => {
+    const { root, file } = at();
+    const set = (station: string, setting: string, f = file) => () => planStationSet(root, f, station, setting);
+    expect(set("review", "reviewer=false")).toThrow("is not a setting this writes");
+    expect(set("review", "one_brief=maybe")).toThrow("is not a setting this writes");
+    expect(set("nope", "one_brief=true")).toThrow('declares no station "nope"');
+    expect(set("ship", "one_brief=true")).toThrow("starts no session");
+    expect(set("review", "one_brief=true", path.join(root, "..", "x.cast"))).toThrow("outside this checkout");
+    expect(set("review", "one_brief=true", path.join(root, "x.cast"))).toThrow("no graph at x.cast");
+    // A gate writes to its asker after the brief, so that station cannot take one_brief.
+    const gated = at(LAND.replace("  exit [", `  gate [shape=hexagon, prompt="Ship?", asker="review"]\n  exit [`).replace("-> ship ->", "-> gate -> ship ->"));
+    expect(() => planStationSet(gated.root, gated.file, "review", "one_brief=true")).toThrow("the flow would not run");
+    expect(fs.readFileSync(gated.file, "utf8")).not.toContain("one_brief");
   });
 });
