@@ -2,12 +2,17 @@
 // runs, ⌘↵ sends at once exactly as Enter does, and texts an earlier build held
 // in this window until the turn ended go out as soon as their session opens.
 // Run: bun test components/__tests__/composerNeverQueues.mount.test.tsx
-import { dom, restoreGlobals } from "./fixtures/composeDom";
+import { dom, restoreGlobals, w } from "./fixtures/composeDom";
 import { freshDictationHarness, flush, mountComposer } from "./fixtures/dictationComposer";
 import { act } from "react";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
+
+// React's old-browser input path watches a focused field through these, which jsdom
+// lacks: a second test's focus threw, and in CI that now and then failed the test.
+w.HTMLElement.prototype.attachEvent = () => {};
+w.HTMLElement.prototype.detachEvent = () => {};
 
 // A real session's 32 characters, a new one per test: a sent draft stays cleared for its session.
 let run = 0;
