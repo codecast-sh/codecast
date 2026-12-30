@@ -57,6 +57,7 @@ const ALLOWED = new Map<string, string>([
   ["store/prioritiesSlice.ts", "the slice that owns priorities, finding the one row a write names by short_id and renumbering its owner's active rows in that row's own workspace; renders nothing"],
   ["lib/priorityWrites.ts", "copies every loaded priority row before a press so a refused write puts them back exactly; renders nothing"],
   ["store/priorityOrder.ts", "ranks every loaded priority within its own owner and workspace (priorityPositions groups by both) for the inbox's Priorities order; a session reads only the row its priority_id names; renders no row"],
+  ["store/closedDocCopies.ts", "takes a closed doc's words out of the trialCards of the decisions it is on, and puts them back, in any workspace; renders nothing"],
   ["store/trialSlice.ts", "the slice that owns trialCards, marking the cards of the one problem a write names; renders nothing"],
   ["components/consequential/lineStart.tsx", "the problems of one project (they share its workspace), with a short_id LOOKUP of their goals' priority"],
   ["components/org/orgSessionDetail.ts", "a role's own area: projects it leads (owner_role_id) and tasks under its scope's projects and plans, which share its workspace"],
