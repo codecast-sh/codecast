@@ -26,7 +26,7 @@ import { effectiveMembershipVisibility } from "./teamVisibility";
 import { derivePresenceState, PRESENCE_FRESH_MS } from "./presenceState";
 import { performSessionSend } from "./pendingMessages";
 import { composerSendContent, isSettledAnswer } from "./sendAttribution";
-import { formatUserMessage, isHostedAgentType, isPollResponsePayload, neutralizeFrameTags, parseDecisionAnswer, type KeptTag } from "@codecast/shared/contracts";
+import { formatUserMessage, isHostedAgentType, isPollResponsePayload, neutralizeFrameTags, type KeptTag } from "@codecast/shared/contracts";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 
 type Ctx = { db: any };
@@ -254,7 +254,8 @@ function namedAnswer(payload: string, name: string): string {
  * the send goes in the ordinary way. Every composer rail asks this, at send
  * time: a window's own roster can be loading, or behind. A replay of a send
  * already decided keeps that decision, whoever is in the session by then. A
- * press on a card is an answer, not a message, and is never held. Throws, with
+ * press on a card is an answer, not a message, and is never held; a decision's
+ * counts as one only when the server holds that answer. Throws, with
  * nothing written, when the words cannot wait (a picture, too many waiting).
  */
 export async function parkForAttendingOwner(
@@ -263,8 +264,9 @@ export async function parkForAttendingOwner(
   userId: Id<"users">,
   send: { content: string; clientId?: string; images?: readonly unknown[] },
 ): Promise<{ suggestion_id: Id<"guest_suggestions"> } | null> {
-  if (String(conversation.user_id) === String(userId) || isPollResponsePayload(send.content) || parseDecisionAnswer(send.content)) return null;
+  if (String(conversation.user_id) === String(userId) || isPollResponsePayload(send.content)) return null;
   if ((await checkConversationAccess(ctx, userId, conversation)) !== "team") return null;
+  if (await isSettledAnswer(ctx, conversation._id, send.content)) return null;
   if (send.clientId) {
     const parked = (await suggestedSends(ctx, userId, conversation._id, [send.clientId])).get(send.clientId);
     if (parked) return { suggestion_id: parked };
