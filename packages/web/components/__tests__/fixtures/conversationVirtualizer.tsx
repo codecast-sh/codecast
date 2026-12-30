@@ -63,6 +63,8 @@ const restore = replaceGlobals({ window: dom.window, Event: dom.window.Event, Cu
 afterAll(() => { repairTimer.mockRestore(); dom.window.close(); restore(); });
 const { ConversationView } = await import("../../ConversationView");
 const { useInboxStore } = await import("../../../store/inboxStore");
+const { ShortcutProvider, isMac } = await import("../../../shortcuts");
+const { getPaletteSessionCommands } = await import("../../../lib/paletteSessionCommands");
 const useAuth = () => ({ isLoading: false, isAuthenticated: false, fetchAccessToken: async () => null });
 const client = { clearAuth() {}, setAuth() {}, watchQuery() { return { onUpdate() { return () => {}; }, localQueryResult() { return undefined; }, journal() { return undefined; } }; }, connectionState() { return { isWebSocketConnected: true }; }, subscribeToConnectionState() { return () => {}; }, mutation() { throw Error("Unexpected mutation"); }, query() { return Promise.resolve(undefined); } } as any;
 const empty: never[] = [];
@@ -393,9 +395,10 @@ for (const isOwner of [true, false]) test(`a session with clean chat on reads ${
   } finally { await act(() => root.unmount()); host.remove(); }
 });
 
-// Clean chat draws its own rows, so no density folds one away or swaps its
-// words for the stored ones. The density picked is back once it is off.
-for (const density of ["full", "condensed", "compact"] as const) test(`clean chat shows every answer at ${density} density, and turning it off restores that density`, async () => {
+// Clean chat is a view of its own: whatever density is picked, it draws the
+// chat and folds nothing. The density shortcut rests meanwhile, so the pick is
+// what comes back once clean chat is off, and the shortcut works again.
+for (const density of ["full", "condensed", "compact", "story", "summary"] as const) test(`clean chat over ${density} shows every answer, and turning it off restores ${density}`, async () => {
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   const say = (id: string, words: string) => [{ id, name: "Bash", input: JSON.stringify({ command: `cast say "${words}"` }) }];
@@ -409,17 +412,34 @@ for (const density of ["full", "condensed", "compact"] as const) test(`clean cha
       { _id: `${density}-5`, role: "assistant", timestamp: 1_004_000, content: "Noting the test.", tool_calls: say("say-2", "The test passes.") },
     ],
   } as ConversationData;
-  const show = (clean_chat: boolean) => act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ConversationView conversation={{ ...session, clean_chat } as ConversationData} commits={empty} pullRequests={empty} backHref="/" hideHeader showMessageInput={false} isOwner initialDensity={density} /></MemoryRouter></ConvexProviderWithAuth>); });
+  const show = (clean_chat: boolean) => act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ShortcutProvider><ConversationView conversation={{ ...session, clean_chat } as ConversationData} commits={empty} pullRequests={empty} backHref="/" hideHeader showMessageInput={false} isOwner initialDensity={density} /></ShortcutProvider></MemoryRouter></ConvexProviderWithAuth>); });
+  const cycleDensity = () => act(async () => { dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "C", code: "KeyC", shiftKey: true, [isMac ? "metaKey" : "ctrlKey"]: true, bubbles: true, cancelable: true })); });
+  const drawn = () => host.querySelector("[data-sv-feed]")!.getAttribute("data-cc-density");
+  const palette = () => getPaletteSessionCommands(session._id).map((command) => command.key);
+  const expectClean = () => {
+    const text = host.textContent ?? "";
+    for (const words of ["How is the badge fix going?", "The badge counts stashed rows.", "Is it tested?", "The test passes."]) expect(text).toContain(words);
+    for (const note of ["Told them the cause.", "Noting the test."]) expect(text).not.toContain(note);
+    expect(palette()).not.toContain("view_density");
+  };
   try {
     await show(true);
     await opened();
-    let text = host.textContent ?? "";
-    for (const words of ["How is the badge fix going?", "The badge counts stashed rows.", "Is it tested?", "The test passes."]) expect(text).toContain(words);
-    for (const note of ["Told them the cause.", "Noting the test."]) expect(text).not.toContain(note);
+    expectClean();
+    for (let press = 0; press < 4; press++) await cycleDensity();
+    expectClean();
     await show(false);
     await opened();
-    text = host.textContent ?? "";
-    for (const note of ["Told them the cause.", "Noting the test."]) expect(text).toContain(note);
-    expect(host.querySelector("[data-sv-feed]")!.getAttribute("data-cc-density")).toBe(density);
+    const text = host.textContent ?? "";
+    if (density === "story" || density === "summary") {
+      expect(text).toMatch(density === "story" ? /story of this session|retell/ : /Distilling the session|summarize/);
+      expect(text).not.toContain("The badge counts stashed rows.");
+    } else {
+      for (const note of ["Told them the cause.", "Noting the test."]) expect(text).toContain(note);
+      expect(drawn()).toBe(density);
+    }
+    expect(palette()).toContain("view_density");
+    await cycleDensity();
+    expect(drawn()).toBe(({ full: "condensed", condensed: "compact", compact: "full", story: "condensed", summary: "condensed" } as const)[density]);
   } finally { await act(() => root.unmount()); host.remove(); }
 });

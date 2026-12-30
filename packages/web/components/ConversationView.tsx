@@ -361,7 +361,10 @@ const ConversationViewInner = (
     (): ConversationDensity => initialDensity ?? (guest ? "condensed" : defaultDensity()),
     [guest, initialDensity]
   );
-  const [density, setDensityState] = useState<ConversationDensity>(resolveDefaultDensity);
+  const [pickedDensity, setDensityState] = useState<ConversationDensity>(resolveDefaultDensity);
+  // Clean chat is a view of its own: it draws the whole chat whatever density is
+  // picked, and the pick (whose controls rest meanwhile) is back once it is off.
+  const density: ConversationDensity = foldWorkingTurns ? "full" : pickedDensity;
   const setDensity = useCallback((d: ConversationDensity) => {
     setDensityState(d);
     if (conversation?._id) DENSITY_BY_CONVERSATION.set(conversation._id, d);
@@ -379,8 +382,7 @@ const ConversationViewInner = (
   }, [simpleViewPref]);
   // Feed-rendering density: story/summary swap the feed out entirely, so the
   // virtualizer (and its height cache keys) only ever sees the first three.
-  // Clean chat picks its own rows, so it folds nothing by density.
-  const feedDensity: MessageFeedDensity = !foldWorkingTurns && (density === "condensed" || density === "compact") ? density : "full";
+  const feedDensity: MessageFeedDensity = density === "condensed" || density === "compact" ? density : "full";
   const condensedFeed = feedDensity !== "full";
   // Turn level folding is compact's own.
   const foldTurns = feedDensity === "compact";
@@ -3600,8 +3602,8 @@ const ConversationViewInner = (
   // handler, and every tooltip / help-panel mention all read from one definition —
   // rebind 'conv.cycleDensity' once and the binding and its docs move together.
   usePaneShortcutAction('conv.cycleDensity', useCallback(() => {
-    setDensity(FEED_DENSITY_CYCLE[(FEED_DENSITY_CYCLE.indexOf(feedDensity) + 1) % FEED_DENSITY_CYCLE.length]);
-  }, [feedDensity, setDensity]));
+    if (!foldWorkingTurns) setDensity(FEED_DENSITY_CYCLE[(FEED_DENSITY_CYCLE.indexOf(feedDensity) + 1) % FEED_DENSITY_CYCLE.length]);
+  }, [feedDensity, foldWorkingTurns, setDensity]));
 
   // A hosted conversation is called by the hosted rule (its ask until the
   // assistant names it), so a turn that failed before naming it never reads
@@ -3820,7 +3822,7 @@ const ConversationViewInner = (
     { key: "view_history", label: "Browse commit history", icon: PaletteBranch, available: !!codeRepository, run: () => { if (codeRepository) codeRouter.push(repoCommitsHref(codeRepository, conversation?.git_branch || "HEAD")); } },
     { key: "view_diff", label: diffExpanded ? "Hide git diff" : "Show git diff", icon: PaletteBranch, available: !!conversation?.git_branch, run: () => setDiffExpanded(s => !s) },
     { key: "view_branches", label: "Branch map", icon: PaletteBranch, shortcutAction: "conv.toggleTree", available: !!isOwner, run: toggleMap },
-    { key: "view_density", label: "Cycle message density", icon: PaletteRows, shortcutAction: "conv.cycleDensity", run: () => setDensity(DENSITY_OPTIONS[(DENSITY_OPTIONS.findIndex(o => o.value === density) + 1) % DENSITY_OPTIONS.length].value) },
+    { key: "view_density", label: "Cycle message density", icon: PaletteRows, shortcutAction: "conv.cycleDensity", available: !foldWorkingTurns, run: () => setDensity(DENSITY_OPTIONS[(DENSITY_OPTIONS.findIndex(o => o.value === density) + 1) % DENSITY_OPTIONS.length].value) },
   ]);
   // What this transcript is nested in, plus itself: the bound a reveal band
   // in it checks before showing a conversation (lib/revealHost).
@@ -4969,7 +4971,7 @@ const ConversationViewInner = (
                         {t("Clean chat")}
                       </DropdownMenuCheckboxItem>
                     )}
-                    <DropdownMenuSub>
+                    {!foldWorkingTurns && <DropdownMenuSub>
                       <DropdownMenuSubTrigger>
                         {(() => { const Icon = DENSITY_OPTIONS.find(o => o.value === density)!.icon; return <Icon className="w-3 h-3 mr-1.5" />; })()}
                         View density
@@ -4978,7 +4980,7 @@ const ConversationViewInner = (
                       <DropdownMenuSubContent className="w-72">
                         <DensityMenuOptions density={density} setDensity={setDensity} guest={guest} />
                       </DropdownMenuSubContent>
-                    </DropdownMenuSub>
+                    </DropdownMenuSub>}
                     {filePathBase && !guest && (
                       <DropdownMenuItem onSelect={() => setTimeout(() => openInEditor({ path: filePathBase, ctx: filePathCtx }))}>
                         <FolderTree className="w-3 h-3 mr-1.5" />

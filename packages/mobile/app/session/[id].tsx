@@ -4017,7 +4017,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       ...(hasForkFamily ? [{ key: 'tree', label: 'Fork tree', icon: 'git-merge' as const, onPress: () => setTreeModalVisible(true) }] : []),
       // Folding every message to a line is a way to skim a long agent run; a
       // hosted conversation is short prose with nothing to fold.
-      ...(internals ? [{ key: 'collapse', label: 'Collapse messages', icon: 'minimize-2' as const, on: collapsed, onPress: () => setCollapsed(c => !c) }] : []),
+      ...(internals && !cleanChatOn ? [{ key: 'collapse', label: 'Collapse messages', icon: 'minimize-2' as const, on: collapsed, onPress: () => setCollapsed(c => !c) }] : []),
     ],
     [
       ...(isRealConversation && internals ? [{ key: 'restart', label: isRestarting ? 'Restarting…' : 'Restart session', icon: 'rotate-cw' as const, onPress: () => { if (!isRestarting) restartSession(); } }] : []),
@@ -4535,7 +4535,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           userName={resolveMessageSender({ fromUserId: item.from_user_id ? String(item.from_user_id) : undefined, wireFrom: sender, pending: isPending }, senderContext).name}
           sender={sender}
           showToast={showToast}
-          collapsed={collapsed}
+          collapsed={collapsed && !cleanChatOn}
           childConversationMap={childConversationMap}
           bookmarkedSet={bookmarkedSet}
           toolRun={run ? { run, expanded: openRuns.has(run.head) || (!!highlightedMessageId && run.members.includes(highlightedMessageId)), justOpened: Date.now() - (runOpenedAt.current.get(run.head) ?? 0) < RUN_FADE_WINDOW_MS, onToggle: () => toggleRun(run.head) } : undefined}
