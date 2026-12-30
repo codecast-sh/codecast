@@ -390,12 +390,10 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       };
       const refused = (err: unknown): never => { if (!(err instanceof ChangeRefused)) throw err; console.error(`✗ ${err.message}`); process.exit(1); };
       if (opts.change) {
-        if (placed?.knows_changes === false) { console.error(`✗ The codecast on ${placed.name} does not know changes: run cast update there, or pass --device here`); process.exit(1); }
         // A named change says where its code is; a branch, pull request, session or checkout named beside it says so instead.
         const at = await namedChange(deps, opts.change, { top, session: asker || undefined, told: !!(opts.branch || opts.pr || opts.checkout || opts.session !== undefined), hasOwnEdits: ownEdits }).catch(refused);
         opts.change = at.short_id;
         Object.assign(opts, at.subject);
-        if (placed && opts.checkout) { console.error(`${at.short_id} is this checkout's own pass, which only this machine can freeze again: pass --device here`); process.exit(1); }
       }
 
       // Which change: a branch or PR names its own; else a session's edits, unless only a task was named.
@@ -422,7 +420,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // The machine the whole run goes to (ct-98920, workflow/placedChange.ts); null is here.
       const placed = await (await import("./workflow/placedChange.js")).runDeviceFor(opts.device, deps.flowDeviceConfig?.(), top, opts.foreground,
         async () => (await deps.cliPost("/cli/workflow-runs/list", { limit: 200, slim: true }))?.runs ?? [], opts.checkout ? undefined : (origin) => askAnywhere(graph, top, origin, deps));
-      if (placed && opts.checkout) { console.error(`--checkout runs this checkout's own pass, which only this machine can freeze again: pass --device here to run it here`); process.exit(1); }
+      if (opts.change && placed?.knows_changes === false) { console.error(`✗ The codecast on ${placed.name} does not know changes: run cast update there, or pass --device here`); process.exit(1); }
+      if (placed && opts.checkout) { console.error(`${opts.change ? `${opts.change} is` : "--checkout runs"} this checkout's own pass, which only this machine can freeze again: pass --device here to run it here`); process.exit(1); }
       let task = opts.task;
       // A task named alone, when the flow works on a change: the branch an earlier run of it left, else the calling
       // session's own edits, bound to that task rather than a new one, so its description and requester stay the run's.
