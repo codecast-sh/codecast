@@ -22,7 +22,7 @@ import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/share
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
 import { holdsFlow } from "./lib/flowOwner";
-import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, runsForWorkspace, workspaceGrantsAccess } from "./lib/access";
+import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, RUNNER_LEFT, runnerLeft, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
 import { approveHeld } from "./lib/unlandedChange";
 import { closeApprovedLanded } from "./lib/taskLanded";
@@ -725,13 +725,6 @@ export function runOver(run: { status: string; fail_reason?: string | null }): {
   if (isLiveRunStatus(run.status) || run.fail_reason === GATE_PRESENT_AGAIN) return null;
   return { ended: { status: run.status, reason: run.fail_reason ?? null } };
 }
-
-/** Whether a team's run is driven by the account of someone who left the team: it is over for that machine. */
-export async function runnerLeft(ctx: { db: any }, run: { workspace?: string; user_id?: any }): Promise<boolean> {
-  const ws = run.workspace ? parseWorkspaceKey(run.workspace) : null;
-  return ws?.type === "team" && !(await runsForWorkspace(ctx, run.user_id, run.workspace));
-}
-const RUNNER_LEFT = "The person whose machine drove this run left the team. Start it again from a member's machine.";
 
 // LE1.4: why a task may not get a new run now, or null when it may. The
 // task's bound run is the one that speaks for it; a second attempt waits for

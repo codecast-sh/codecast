@@ -305,6 +305,12 @@ export async function runsForWorkspace(ctx: AccessCtx, userId: Id<"users">, key:
   return !!account?.is_bot && String(account.team_id ?? "") === String(ws.teamId);
 }
 
+/** Whether a team's run is driven by the account of someone who left the team: it is over for that machine. */
+export async function runnerLeft(ctx: AccessCtx, run: { workspace?: string; user_id?: any }): Promise<boolean> {
+  return parseWorkspaceKey(run.workspace)?.type === "team" && !(await runsForWorkspace(ctx, run.user_id, run.workspace as WorkspaceKey));
+}
+export const RUNNER_LEFT = "The person whose machine drove this run left the team. Start it again from a member's machine.";
+
 // A temporary session that something outside it now points at becomes
 // permanent: nothing may ever point at a deleted session. These live in this
 // leaf so the write paths that leave such a trace (a commit trailer, a share,

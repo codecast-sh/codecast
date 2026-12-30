@@ -3,7 +3,7 @@
 import { internalMutation } from "./functions";
 import { recordsMachines } from "./lib/recordsHold";
 import { runMachine } from "./lib/runMachine";
-import { runnerLeft } from "./workflow_runs";
+import { runnerLeft } from "./lib/access";
 import { isTaskUnblocked } from "./taskWaits";
 import { resumeQueuedRun } from "./failedRunResume";
 import { standsForTask } from "./flowStops";
