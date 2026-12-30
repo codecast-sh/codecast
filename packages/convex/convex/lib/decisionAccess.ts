@@ -1,3 +1,5 @@
+import { decisionPageSlugs } from "./decisionPageReferences";
+export { decisionPageSlugs } from "./decisionPageReferences";
 // Who may read a session decision, act on one, and the pages filed on it. A leaf, so a
 // module sessionDecisions.ts itself imports (artifacts.ts) can ask the same
 // question without an import cycle.
@@ -59,11 +61,6 @@ export async function userMayRead(ctx: Ctx, userId: Id<"users">, row: DecisionRo
     if (task && (await canAccessTask(ctx as any, userId, task))) return true;
   }
   return false;
-}
-
-/** The published pages the asking session filed on the decision: its report and any option's page. */
-export function decisionPageSlugs(row: Pick<DecisionRow, "report_slug" | "options">): string[] {
-  return [row.report_slug, ...(row.options ?? []).map((o: { page_slug?: string }) => o.page_slug)].filter((s): s is string => !!s);
 }
 
 /** Whether the card filed this page and may open it for its readers: it names the page, and the page belongs to the
