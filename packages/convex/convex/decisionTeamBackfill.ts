@@ -15,7 +15,8 @@ import { decisionTeamFor } from "./lib/decisionTeam";
 
 const ANSWERED_REACH_MS = 14 * 24 * 60 * 60 * 1000;
 
-export type BackfillPage = { dryRun: boolean; status: "pending" | "answered"; scanned: number; stamped: number; team: number; personal: number; done: boolean; cursor: string };
+// stamped = set + changed + cleared: a team where there was none, another team, no team where there was one.
+export type BackfillPage = { dryRun: boolean; status: "pending" | "answered"; scanned: number; stamped: number; set: number; changed: number; cleared: number; team: number; personal: number; done: boolean; cursor: string };
 
 export async function backfillPage(
   ctx: { db: any },
@@ -24,15 +25,16 @@ export async function backfillPage(
   const page = await ctx.db.query("session_decisions")
     .withIndex("by_status_created", (q: any) => (args.status === "pending" ? q.eq("status", "pending") : q.eq("status", "answered").gte("created_at", args.since)))
     .paginate({ cursor: args.cursor, numItems: args.numItems });
-  let stamped = 0, team = 0, personal = 0;
+  let stamped = 0, set = 0, changed = 0, cleared = 0, team = 0, personal = 0;
   for (const row of page.page as Doc<"session_decisions">[]) {
     const stamp = await decisionTeamFor(ctx, row);
     if (stamp) team++; else personal++;
     if (String(stamp ?? "") === String(row.team_id ?? "")) continue;
+    if (!row.team_id) set++; else if (stamp) changed++; else cleared++;
     if (!args.dryRun) await ctx.db.patch(row._id, { team_id: stamp });
     stamped++;
   }
-  return { dryRun: args.dryRun, status: args.status, scanned: page.page.length, stamped, team, personal, done: page.isDone, cursor: page.continueCursor };
+  return { dryRun: args.dryRun, status: args.status, scanned: page.page.length, stamped, set, changed, cleared, team, personal, done: page.isDone, cursor: page.continueCursor };
 }
 
 export const run = internalMutation({
