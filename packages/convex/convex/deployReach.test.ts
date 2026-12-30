@@ -201,6 +201,25 @@ describe("a landed run's commit, by its full sha alone", () => {
   });
 });
 
+test("the last commit of a run's landing answers for all its commits, and not for the change stacked before it", async () => {
+  const { t, ctx, reach, reachMany, mark } = await world();
+  // One push: a change on api, then one whose fix is on web and whose last commit is only a test.
+  const push: Array<[number, string, string]> = [[20, "api/z.ts", "other\n\nCodecast-Run: th70"], [21, "web/fix.tsx", "the fix"], [22, "web/more.tsx", "more"], [23, "tests/fix.test.ts", "the test\n\nCodecast-Session: x\nCodecast-Run: th71"]];
+  for (const [n, name, message] of push) t.commits.push({ ...t.commits[0], _id: `commit_${n}`, sha: sha(n), message, files: [file(name)], main_at: undefined, main_push: undefined });
+  await stampMainOrder(ctx, push.map(([n]) => `commit_${n}` as any), NOW - 5_000);
+  await mark("api", 23);
+  expect((await reach(sha(23))).targets).toMatchObject([{ target: "web", state: "waiting" }]);
+  expect((await reachMany([sha(23)]))[0].state).not.toBe("live");
+  expect((await reach(sha(20))).targets.map((x: any) => x.target)).toEqual(["api"]);
+  // A commit in the middle ends no landing and answers for itself.
+  expect((await reach(sha(21))).targets.map((x: any) => x.target)).toEqual(["web"]);
+  await mark("web", 23);
+  expect((await reach(sha(23))).state).toBe("live");
+  // Files nobody recorded: it may touch any target.
+  delete t.commits.find((c: any) => c.sha === sha(22)).files;
+  expect((await reach(sha(23))).targets.map((x: any) => x.target).sort()).toEqual(["api", "web"]);
+});
+
 test("a full sha on main in two repositories reads from the one with targets", async () => {
   const w = await world();
   // The same commit mirrored into a fork with no targets, listed first.
