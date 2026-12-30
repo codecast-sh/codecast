@@ -151,6 +151,32 @@ test("count says how many filled Vault entries are other people's, and nothing a
   expect(JSON.stringify(counted)).not.toContain("made-up");
 });
 
+test("vaultUse adds the filled entries up per person and workspace, without a name, an address or an id of an entry", async () => {
+  const { t, ids } = await world([{ email: "owner@people.dev" }, { email: "user@people.dev" }, { email: "bot@example.test" }]);
+  await t.run(async (ctx) => {
+    const team = await ctx.db.insert("teams", { name: "Acme" } as any);
+    const entry = (created_by: any, fields: object = {}) =>
+      ctx.db.insert("secrets", { workspace: `user:${created_by}`, short_id: "sec-77", name: "made-up-name", kind: "key", status: "ready", created_by, created_at: 86_400_000, updated_at: 1, ...fields } as any);
+    await entry(ids[0]);
+    const read = await entry(ids[1]);
+    await ctx.db.insert("secret_uses", { secret_id: read, use_count: 4, last_used_at: 3 * 86_400_000 } as any);
+    await entry(ids[1], { kind: "login", created_at: 2 * 86_400_000 });
+    await entry(ids[1], { status: "requested" });
+    await entry(ids[1], { workspace: `team:${team}`, team_id: team, managed_by: "mcp_server" });
+    await entry(ids[2]);
+  });
+  const rows = await t.action(internal.accountNotice.vaultUse, { ...NO_TESTS, vault_owner: ids[0] });
+  expect(rows).toHaveLength(4);
+  expect(rows[0]).toMatchObject({
+    user_id: ids[1], test: false, owner: false, workspace: "personal", entries: 2, kinds: { key: 1, login: 1 }, managed: 0,
+    entries_read: 1, reads: 4, first_saved: "1970-01-02", last_saved: "1970-01-03", last_read: "1970-01-04",
+  });
+  expect(rows.find((r) => r.workspace === "Acme")).toMatchObject({ user_id: ids[1], entries: 1, managed: 1, reads: 0, last_read: null });
+  expect(rows.find((r) => r.user_id === ids[0])).toMatchObject({ owner: true, test: false });
+  expect(rows.find((r) => r.user_id === ids[2])).toMatchObject({ test: true });
+  for (const hidden of ["made-up", "sec-77", "@"]) expect(JSON.stringify(rows)).not.toContain(hidden);
+});
+
 test("one opt-out counts for every account with that address", async () => {
   const { t, ids } = await world([{ email: "sam@people.dev", optedOut: true }, { email: "Sam@people.dev", synced: true }]);
   const counted = await t.action(internal.accountNotice.count, { ...NO_TESTS, vault_owner: ids[0] });

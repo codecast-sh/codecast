@@ -12,6 +12,7 @@ import { call, privateFile } from "./prod-call.mjs";
 const APPROVED = "a40df7aeb4d93eb89765fe90af95fbda074d5fd748db258aefaef94db01796f9";
 const CALLS = {
   "accountNotice:count": { kind: "action", list: true, options: ["vault_owner"] },
+  "accountNotice:vaultUse": { kind: "action", list: true, options: ["vault_owner"] },
   "accountNotice:test": { kind: "action", text: true, list: true, options: ["user_id"] },
   "accountNotice:send": { kind: "action", text: true, list: true, options: ["scope", "groups", "approved_number", "per_day"] },
   "accountNotice:resume": { kind: "mutation", text: true, options: ["per_day"] },

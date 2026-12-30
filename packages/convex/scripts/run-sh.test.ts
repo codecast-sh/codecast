@@ -280,6 +280,7 @@ test("account-mail sends the text in the request alone, and logs the sum and the
   const list = { test_list: LIST, test_list_sum: sha256(LIST) };
   for (const [fn, kind, options, args] of [
     ["count", "action", { vault_owner: "u1" }, list],
+    ["vaultUse", "action", { vault_owner: "u1" }, list],
     ["test", "action", { user_id: "u1" }, { ...MAIL, ...list }],
     ["send", "action", { scope: "used", groups: ["normal"], approved_number: 3, per_day: 30 }, { ...MAIL, ...list }],
     ["resume", "mutation", { per_day: 5 }, MAIL],
