@@ -9,6 +9,7 @@
  * here; from that point every existing rail — start_session routing, pending
  * message delivery, resume on wake — treats it like any other device.
  */
+import { requirePlaceable } from "./lib/recordsMachine";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { action, internalQuery, mutation, query } from "./functions";
 import { v } from "convex/values";
@@ -27,7 +28,6 @@ import { enqueueStartSession } from "./lib/startQueue";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { releasePreviousOwner } from "./sessionRelease";
 import { requireClaudeProfileOn } from "./sessionLaunch";
-import { requireTakeable } from "./lib/machineChange";
 import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, CLOUD_HOST_MIN_MEMORY_GB, isOfferedCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, deviceDisplayName, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudPlacementProgress, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
@@ -106,7 +106,7 @@ export const placeConversation = mutation({
     requireClaudeProfileOn(conv, device);
     const fence = placementFence(conv, args.expect_token);
     if (fence) return { placed: false as const, reason: fence, command_id: null, owner_device_id: conv.owner_device_id ?? null };
-    await requireTakeable(ctx, conv, args.device_id);
+    await requirePlaceable(ctx, conv, args.device_id);
     const priorOwner: string | undefined = conv.owner_device_id;
     const mode: CloudWorkspaceMode | undefined = args.cloud_workspace
       ?? (conv.cloud_workspace as CloudWorkspaceMode | undefined)
@@ -207,7 +207,7 @@ export const claimSharedCheckout = mutation({
     if (conv.cloud_placement !== "pending") return { claimed: false as const, reason: "not_pending" as const };
     const fence = placementFence(conv, args.expect_token);
     if (fence) return { claimed: false as const, reason: fence };
-    await requireTakeable(ctx, conv, args.device_id);
+    await requirePlaceable(ctx, conv, args.device_id);
     const occupant = await findSharedCheckoutOccupant(ctx, userId, args.device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString() });
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
     requireClaudeProfileOn(conv, device);
