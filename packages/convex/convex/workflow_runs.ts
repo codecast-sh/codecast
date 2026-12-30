@@ -673,8 +673,7 @@ export async function queueRunOnDaemon(
   runId: Id<"workflow_runs">,
   opts: { slug?: string; device?: string; now?: number } = {},
 ): Promise<void> {
-  const queued = await ctx.db.get(runId);
-  if (queued && (await runnerLeft(ctx, queued))) throw new ConvexError(RUNNER_LEFT);
+  if (await runnerLeft(ctx, await ctx.db.get(runId))) throw new ConvexError(RUNNER_LEFT);
   const device = opts.device ?? (await runCheckoutDevice(ctx, userId, runId));
   await ctx.db.insert("daemon_commands", {
     user_id: userId,
@@ -914,9 +913,7 @@ export const createFromCli = mutation({
     if (workflowDocId) {
       const namedId = ctx.db.normalizeId("workflows", workflowDocId);
       const named: any = namedId ? await ctx.db.get(namedId) : null;
-      if (!named || !(await holdsFlow(ctx, userId, named))) {
-        throw new Error("Workflow not found");
-      }
+      if (!named || !(await holdsFlow(ctx, userId, named))) throw new Error("Workflow not found");
     }
     let workflowName = args.workflow_name;
     // A line run the daemon executes takes the problem's line version (workflows.lineRouteFor), and a teammate's own
@@ -1651,8 +1648,7 @@ export const pauseAtGate = mutation({
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: "Unauthorized" };
     const { api_token: _t, ...rest } = args;
-    const run = await ctx.db.get(args.run_id);
-    if (run && (await runnerLeft(ctx, run))) return { error: RUNNER_LEFT };
+    if (await runnerLeft(ctx, await ctx.db.get(args.run_id))) return { error: RUNNER_LEFT };
     return pauseAtGateCore(ctx, auth, rest);
   },
 });
