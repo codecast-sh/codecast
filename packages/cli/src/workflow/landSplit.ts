@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { undoneChanges, type Exec } from "../lineMerge.js";
 import { failingJobs, failureLabels, greenLength, landingCi, ownPass, readGate, redBrief, shareFailure, type Gate, type LandingCiArgs, type Probe, type Show, type Split } from "./landingCi";
 import { batchMates, batchNames, forgetMates, makeBatch, redBranch, runName, type StackedMate } from "./landBatch";
-import { quickJudge, type QuickStep } from "./quickTests";
+import { quickJudge, type QuickRed, type QuickStep } from "./quickTests";
 
 type Kept = { top: string; stacked: StackedMate[]; names: string };
 type Post = (path: string, body: Record<string, unknown>) => Promise<any>;
@@ -89,15 +89,18 @@ export async function judgeLanding(o: {
 async function judgeOnce(o: Parameters<typeof judgeLanding>[0]): Promise<{ code: 2 | 4 | 7; line: string } | Kept> {
   const undone = (base: string, landing: string, head: string) => undoneChanges(o.exec, o.at, base, landing, { head }).map((u) => u.file);
   const quick = o.gate?.on && o.repository ? quickJudge(o) : null;
-  const own = await quick?.(o.tip);
-  if (own) return redAlone(o, own.brief(`A quick test fails on this change rebased onto main at ${short(o.onto)} (${short(o.tip)}), so nothing landed and CI was not asked. The landings behind it keep their places.`));
+  const ownRed = (own: QuickRed) => redAlone(o, own.brief(`A quick test fails on this change rebased onto main at ${short(o.onto)} (${short(o.tip)}), so nothing landed and CI was not asked. The landings behind it keep their places.`));
   const single = { top: o.tip, stacked: [], names: "" };
   const batch = o.batching && o.gate?.on && o.repository ? { ...o, repository: o.repository, undone, quick } : null;
   const mates = batch ? await batchMates(batch) : [];
   const alone = !mates.length || (mates.length < WORTH_A_RUN && await ownPass({ ...batch!, runner: o.gate!.name }));
   if (alone) forgetMates(o.exec, o.at, mates);
   const made = alone ? single : await makeBatch({ ...batch!, mates });
+  if ("own" in made) return ownRed(made.own);
   if ("failed" in made) return { code: 2, line: made.failed };
+  // With nothing stacked the quick tests have not seen the change yet.
+  const own = made.stacked.length ? null : await quick?.(o.tip);
+  if (own) return ownRed(own);
   const prefixes = made.stacked.length ? [o.tip, ...made.stacked.slice(0, -1).map((b) => b.commit)] : undefined;
   const red = await landingCi({ repository: o.repository, runId: o.runId, tip: made.top, ...(o.unmarked ? { unmarked: o.unmarked } : {}), ...(o.gate ? { gate: o.gate } : {}),
     ...(prefixes ? { prefixes } : {}), onto: o.onto, at: o.at, post: o.post, exec: o.exec, log: o.log, taskId: o.task, ...o.ci });
