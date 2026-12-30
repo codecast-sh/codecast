@@ -199,6 +199,8 @@ export function tallyInboxRows(
     // is plumbing, not a question. The workflow runner waits out the kinds
     // that recover on their own instead of reading the park as settled.
     blocked_on: string | null;
+    // When that banner was written (ms), else null.
+    blocked_at: number | null;
     // Why the row's start failed (a machine's refusal, a cloud host's failed
     // preparation), else null: a hand that never started reads idle forever,
     // and the workflow runner fails its station on this instead of a timeout.
@@ -317,6 +319,7 @@ export function tallyInboxRows(
       awaiting_input: !!s.awaiting_input,
       start_queued: s.start_queue_key != null,
       blocked_on: s.pending_api_error ? (s.pending_api_error_kind ?? "error") : null,
+      blocked_at: s.pending_api_error ? (s.pending_api_error_at ?? null) : null,
       session_error: s.session_error || null,
       idle_summary: s.idle_summary || null,
       settle_ask: s.settle_ask ?? null,

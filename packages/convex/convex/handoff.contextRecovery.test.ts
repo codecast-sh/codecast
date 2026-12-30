@@ -182,4 +182,12 @@ describe("a context park holds until the agent answers or a compaction works", (
     expect(parkWalk([{ ...banner, content: "You've hit your session limit · resets 3pm" }, queued]).newest).toBe(queued);
     expect(parkWalk([queued], "limit").liftedAt).toBe(2);
   });
+
+  test("a background command's notice lifts no park, and the answer after it does", () => {
+    const limit = { ...banner, content: "You've hit your session limit · resets 3pm" };
+    const notice = { role: "user", content: "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>", timestamp: 2 };
+    expect(parkWalk([limit, notice]).newest).toBe(limit);
+    expect(parkWalk([notice], "limit")).toEqual({ newest: undefined, liftedAt: 0 });
+    expect(parkWalk([notice, { role: "assistant", content: "On it.", timestamp: 3 }], "limit").liftedAt).toBe(3);
+  });
 });
