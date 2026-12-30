@@ -8,6 +8,7 @@ import { enqueueTargetedResume } from "./sessionLaunch";
 import { ASKED_TO_START_THERE, ranSince } from "@codecast/shared/contracts/moveRehearsal";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { IN_FLIGHT_STATUSES } from "./lib/sessionMigrationPlan";
+import { sourceChanged } from "./lib/migrationUnderway";
 import { clearFence, getAuthenticatedUserId } from "./sessionMigrations";
 
 /**
@@ -27,6 +28,8 @@ export async function performResumeWithoutSource(
   if (!row || row.user_id.toString() !== userId.toString()) return { ok: false, reason: "no such migration" };
   if (!IN_FLIGHT_STATUSES.has(row.status)) return { ok: false, reason: `row is ${row.status}` };
   if (row.direction !== "to_local") return { ok: false, reason: "only a move back from a cloud host can go on without it" };
+  const changed = sourceChanged(row, await ctx.db.get(row.conversation_id));
+  if (changed) return { ok: false, reason: changed };
   // Nothing was stopped yet, so Cancel still holds, however late it came while the host was being woken.
   if ((await loadBatch(ctx, userId, row.batch_id))?.cancelled_at) return { ok: false, reason: "This move was cancelled before the session moved" };
   await clearFence(ctx, row);

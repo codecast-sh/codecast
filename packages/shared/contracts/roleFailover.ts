@@ -17,6 +17,8 @@ export type RoleFailover = {
   from: RoleFailoverHost;
   to?: RoleFailoverHost;
   cross_user?: boolean;
+  /** Why the session may not leave `from`, when a hold on that machine keeps it there. */
+  stays?: string;
 };
 
 /** Quiet this long, with work waiting, a standing session's host is taken
@@ -48,16 +50,19 @@ export function roleFailoverBillsUnder(f: RoleFailover, viewerId: string | null,
   return f.to.user_id === viewerId ? "you" : nameOf(f.to.user_id);
 }
 
-/** Why nothing moved. True with no always-on machine at all, and with ones
+/** Why nothing moved, with no hold on the host itself. True with no always-on machine at all, and with ones
  *  this session may not run on (a template role pinned to its checkout's
  *  machine, a provider profile they lack). */
-export const ROLE_FAILOVER_NO_HOST = "no always-on machine can run it";
+const ROLE_FAILOVER_NO_HOST = "no always-on machine can run it";
+
+/** Why nothing moved: the hold that keeps the session where it is, else that no machine can take it. */
+export const roleFailoverStays = (f: RoleFailover): string => f.stays ?? ROLE_FAILOVER_NO_HOST;
 
 /** The owner's one line. A move names from, to, why, and the account when it
  *  changed; no host names the old one and why nothing moved. */
 export function roleFailoverLine(handle: string, f: RoleFailover, viewerId: string | null, nameOf: (userId: string) => string): string {
   const why = roleFailoverReasonWords(f.reason);
-  if (!f.to) return `@${handle} is stuck: ${f.from.label} ${why} with work waiting, and ${ROLE_FAILOVER_NO_HOST}.`;
+  if (!f.to) return `@${handle} is stuck: ${f.from.label} ${why} with work waiting, and ${roleFailoverStays(f)}.`;
   const under = roleFailoverBillsUnder(f, viewerId, nameOf);
   return `@${handle} moved from ${f.from.label} to ${f.to.label}: ${f.from.label} ${why} with work waiting.${under ? ` It now runs and bills under ${under}.` : ""}`;
 }

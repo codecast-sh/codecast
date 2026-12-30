@@ -71,6 +71,8 @@ function world(opts: {
   moveNowAfterPolls?: number;
   deviceOnline?: boolean;
   prepareHostError?: Error;
+  /** A machine of the move is held from the moment this says so. */
+  heldWhen?: (did: string[]) => boolean;
 }) {
   const calls: Call[] = [];
   let now = 1_000_000;
@@ -80,6 +82,8 @@ function world(opts: {
   let commandSeq = 0;
   let polls = 0;
   let cancelledAtStop = false;
+  const HELD = "Linux box is kept for its records";
+  const held = () => (opts.heldWhen?.(calls.map((c) => c[0])) ? HELD : null);
   const rows = opts.rows ?? [row()];
   const batch: RunnerBatch = { batch_id: "mg-test", to_device_id: "box", cancelled_at: null, wait_for_idle_ms: 10 * 60_000, concurrency: 1, rows, ...(opts.batch ?? {}) };
   const io: RunnerIo = {
@@ -92,10 +96,12 @@ function world(opts: {
     facts: async (id) => {
       calls.push(["facts", id]);
       polls++;
-      return { status: "waiting_idle", batch_cancelled: cancelledAtStop || (opts.cancelAfterPolls !== undefined && polls >= opts.cancelAfterPolls), ...(opts.moveNowAfterPolls !== undefined && polls >= opts.moveNowAfterPolls ? { wait_for_idle_ms: 0, interrupt_on_timeout: true } : {}), owner_device_id: "laptop", owner_online: true, agent_status: statuses.length ? statuses.shift()! : null, fenced: true };
+      return { status: "waiting_idle", batch_cancelled: cancelledAtStop || (opts.cancelAfterPolls !== undefined && polls >= opts.cancelAfterPolls), ...(opts.moveNowAfterPolls !== undefined && polls >= opts.moveNowAfterPolls ? { wait_for_idle_ms: 0, interrupt_on_timeout: true } : {}), owner_device_id: "laptop", owner_online: true, agent_status: statuses.length ? statuses.shift()! : null, fenced: true, held: held() };
     },
+    hold: async () => held(),
     report: async (id, patch) => { calls.push(["report", id, patch.status, patch.stage]); },
     enqueueQuiesce: async (id, mode) => {
+      if (held()) throw new Error(held()!); // as the server does
       calls.push(["quiesce", id, mode]);
       if (opts.stopError) throw new Error(opts.stopError);
       if (opts.cancelAtStop) { cancelledAtStop = true; throw new Error("This move was cancelled before the session stopped"); }
@@ -151,6 +157,45 @@ function world(opts: {
   const kinds = () => calls.filter((c, i) => !["log", "sleep", "commandStatus", "noticeFacts", "noticeMissing", "rehearse", "bring"].includes(c[0] as string) && !(c[0] === "report" && PREPARING.test(String(c[3]))) && !beforeStop(i)).map((c) => c[0]);
   return { io, batch, calls, kinds, polled, clock: () => now };
 }
+
+describe("migrateRow: a machine put on hold after the move began", () => {
+  const away = () => row();
+  const home = () => row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" });
+  const homeFacts = (agent_status: string | null) => ({ m1: facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, owner_label: "Linux box", to_device_id: "laptop", to_label: "MacBook", agent_status }) });
+  const run = async (r: RunnerRow, o: Parameters<typeof world>[0]) => {
+    const w = world({ rows: [r], ...(r.direction === "to_local" ? { begin: homeFacts(o.statuses?.[0] ?? null) } : {}), ...o });
+    const out = await migrateRow(w.io, w.batch, r, new SharedTreeLedger());
+    expect(out).toMatchObject({ outcome: "failed", detail: expect.stringContaining("kept for its records") });
+    return w.calls.map((c) => c[0]);
+  };
+
+  for (const [name, make] of [["to the cloud", away], ["back home", home]] as const) {
+    test(`${name}: during the wait for the turn, it ends at the next look, with nothing stopped or copied`, async () => {
+      const did = await run(make(), { statuses: ["working", "working", "working", "working"], heldWhen: (d) => d.filter((k) => k === "facts").length >= 2 });
+      expect(did.filter((k) => k === "facts")).toHaveLength(2);
+      for (const k of ["quiesce", "transferToCloud", "transferToLocal", "finish", "restore"]) expect(did).not.toContain(k);
+      // A move back wakes its host as the wait begins, before the hold; nothing is woken after it.
+      expect(did.lastIndexOf("prepareHost")).toBeLessThan(did.indexOf("facts"));
+    });
+
+    test(`${name}: as the turn ends, no host is woken for it`, async () => {
+      const did = await run(make(), { statuses: ["idle"], heldWhen: (d) => d.includes("begin") });
+      for (const k of ["prepareHost", "rehearse", "quiesce", "transferToCloud", "transferToLocal"]) expect(did).not.toContain(k);
+    });
+
+    test(`${name}: once the agent is stopped, nothing is copied and it starts again where it was`, async () => {
+      const did = await run(make(), { statuses: ["idle"], quiesceResults: [{ quiesced: true, had_pane: true }], heldWhen: (d) => d.includes("quiesce") });
+      for (const k of ["transferToCloud", "transferToLocal", "finish"]) expect(did).not.toContain(k);
+      expect(did).toContain("restore");
+    });
+  }
+
+  test("while the host wakes after the stop, nothing is copied", async () => {
+    const did = await run(away(), { statuses: ["idle"], heldWhen: (d) => d.includes("deviceOnline") });
+    expect(did).toContain("quiesce");
+    expect(did).not.toContain("transferToCloud");
+  });
+});
 
 describe("migrateRow — a session to the cloud", () => {
   test("idle session: fence, stop, wake host, push, flip, notice, confirm", async () => {

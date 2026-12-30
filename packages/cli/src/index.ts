@@ -8666,19 +8666,22 @@ async function ensureLocalSession(
 async function launchSession(sessionId: string, agentType?: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null, reconCtx?: ReconstitutionContext): Promise<void> {
   const client = fromConvexAgentType(agentType);
   if (client === "codex") {
-    if (reconCtx) await (await import("./resumeOwnership.js")).adoptForForegroundResume(reconCtx.conversationId, projectPath);
+    if (reconCtx) await (await import("./resumeOwnership.js")).resumeHere(reconCtx.conversationId, projectPath, async () => {});
     launchCodex(sessionId, extraArgs, showArgsHint, projectPath);
     return;
   }
   if (client === "claude") {
-    const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(readConfig(), sessionId, reconCtx?.conversationId);
-    const { placed, problem } = (await import("./transcriptCopies.js")).placeTranscriptOrProblem({ sessionId, cwd: resumeFolder(projectPath), into: profile?.projectsDir });
-    if (problem) {
-      console.error(problem);
-      process.exit(1);
-    }
-    const resolvedId = placed ? sessionId : await ensureLocalSession(sessionId, resumeFolder(projectPath), reconCtx, profile?.projectsDir);
-    if (reconCtx) await (await import("./resumeOwnership.js")).adoptForForegroundResume(reconCtx.conversationId, projectPath);
+    // Everything that writes a transcript or a mapping here, so a resume the server refuses writes none (resumeHere).
+    const prepare = async () => {
+      const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(readConfig(), sessionId, reconCtx?.conversationId);
+      const { placed, problem } = (await import("./transcriptCopies.js")).placeTranscriptOrProblem({ sessionId, cwd: resumeFolder(projectPath), into: profile?.projectsDir });
+      if (problem) {
+        console.error(problem);
+        process.exit(1);
+      }
+      return { profile, resolvedId: placed ? sessionId : await ensureLocalSession(sessionId, resumeFolder(projectPath), reconCtx, profile?.projectsDir) };
+    };
+    const { profile, resolvedId } = reconCtx ? await (await import("./resumeOwnership.js")).resumeHere(reconCtx.conversationId, projectPath, prepare) : await prepare();
     launchClaude(resolvedId, extraArgs, showArgsHint, projectPath, profile);
     return;
   }

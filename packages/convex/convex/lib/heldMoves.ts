@@ -2,8 +2,9 @@
 // again (deviceReservation.ts). Apart from migrationReissue.ts, which every
 // heartbeat loads.
 import type { Id } from "../_generated/dataModel";
+import { machineHoldRow } from "@codecast/shared/contracts";
 import { DEVICE_ONLINE_MS, isOffReservation } from "../deviceRouting";
-import { batchRowsOf, enqueueRunner, recentBatches, runnersOnTheirWay, sourceOf, startedBy } from "./migrationReissue";
+import { batchRowsOf, enqueueRunner, machinesOf, offMachineRefusal, recentBatches, runnersOnTheirWay, sourceOf } from "./migrationReissue";
 import { IN_FLIGHT_STATUSES } from "./sessionMigrationPlan";
 
 /**
@@ -15,7 +16,11 @@ import { IN_FLIGHT_STATUSES } from "./sessionMigrationPlan";
  */
 export async function sendMovesHeldFor(ctx: { db: any }, userId: Id<"users">, deviceId: string, now = Date.now()): Promise<boolean> {
   const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-  if (isOffReservation(devices.find((d: any) => d.device_id === deviceId))) return false;
+  const lifted = devices.find((d: any) => d.device_id === deviceId);
+  if (lifted && isOffReservation(machineHoldRow(lifted, devices))) return false;
+  // Rows can name the machine by another of its device ids (machineHoldRow).
+  const instance = lifted?.cloud_host?.instance_id;
+  const ids = new Set([deviceId, ...devices.filter((d: any) => instance && d.cloud_host?.instance_id === instance).map((d: any) => d.device_id)]);
   const online = new Set(devices.filter((d: any) => now - d.last_seen < DEVICE_ONLINE_MS).map((d: any) => d.device_id));
   const onItsWay = await runnersOnTheirWay(ctx, userId, now);
   let left = false;
@@ -25,7 +30,8 @@ export async function sendMovesHeldFor(ctx: { db: any }, userId: Id<"users">, de
     const executors = new Set<string>();
     for (const row of rows) {
       if (row.status !== "queued" || !online.has(row.executor_device_id) || executors.has(row.executor_device_id)) continue;
-      if (startedBy(row, await sourceOf(ctx, row)) === deviceId) executors.add(row.executor_device_id);
+      const conv = await sourceOf(ctx, row);
+      if (machinesOf(row, conv).some((id) => ids.has(id)) && !offMachineRefusal(row, conv, devices)) executors.add(row.executor_device_id);
     }
     for (const executor of executors) {
       left = true;
