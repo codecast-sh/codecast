@@ -26,7 +26,9 @@ import { copyToClipboard } from '@/lib/clipboard';
 import { clearFinishedAlert, dayBar, dayLabel, moveToItems, priorityMenu, snoozeItems, type ItemStore, type MenuUi } from '@/lib/prioritiesList';
 import { openCompose } from '@/lib/compose';
 import { finishSessions, holdKill } from '@/lib/undoBar';
-import { killLosses, reviewedKill } from '@/lib/sessionVerbs';
+import { killLosses, offersDone, reviewedKill } from '@/lib/sessionVerbs';
+import { readStopLosses } from '@codecast/web/lib/stopLosses';
+import type { KillReviewFacts, StopLossesById } from '@codecast/web/components/consequential/killReview';
 import type { TaskRow } from '@codecast/web/components/triggerTasks';
 
 /** The owner's writes; a refusal puts the paint back and says the server's reason. */
@@ -37,15 +39,24 @@ export const writes = priorityWrites((message, error) => { if (!wasDispatchFailu
  * patches its inbox row, so one the store does not hold is fetched in first (web lib/holdSessions).
  */
 const held = (ids: string[], write: (ids: string[]) => void) => { void holdSessions(convex, ids).then((h) => { if (h.length) write(h); }); };
+/** The same, with the server's word on what stopping them loses: their rows here may be thin, their workers unknown. */
+const heldToFinish = async (ids: string[]): Promise<{ ids: string[]; losses: StopLossesById }> => {
+  const [h, losses] = await Promise.all([holdSessions(convex, ids), readStopLosses(convex, ids)]);
+  const st = useInboxStore.getState();
+  return { ids: h.filter((id) => offersDone(rowOf(st, id))), losses };
+};
+const factsOf = (st: { pendingMessages?: unknown }, losses: StopLossesById): KillReviewFacts => ({ pending: st.pendingMessages as KillReviewFacts['pending'], losses });
 const tasksOf = (st: { agentTasks?: unknown }) => Object.values(st.agentTasks ?? {}) as TaskRow[];
 /** The row holdSessions found: the inbox's, else the conversation's. */
 const rowOf = (st: any, id: string) => st.sessions[id] ?? st.conversations[id];
 export const itemStore: ItemStore = {
   snoozeSession: (id, until) => held([id], () => useInboxStore.getState().snoozeSession(id, until)),
-  finishSession: (id) => held([id], () => {
+  finishSession: (id) => void heldToFinish([id]).then(({ ids, losses }) => {
+    if (!ids.length) return;
     const st = useInboxStore.getState();
     reviewedKill(rowOf(st, id), tasksOf(st), {
       sessions: st.sessions,
+      facts: factsOf(st, losses),
       hold: holdKill,
       ask: (review, confirm) => appAlert(review.title, review.message, [
         { text: review.keep, style: 'cancel' },
@@ -166,9 +177,10 @@ export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => voi
       count: finished.length,
       press: () => {
         // Their rows come in first, so the confirm can say what ending them would lose.
-        void holdSessions(convex, finished.map((s) => s.id)).then((ids) => {
+        void heldToFinish(finished.map((s) => s.id)).then(({ ids, losses }) => {
+          if (!ids.length) return;
           const st = useInboxStore.getState();
-          const a = clearFinishedAlert(finished, itemStore, killLosses(ids.map((id) => rowOf(st, id)), tasksOf(st), st.sessions));
+          const a = clearFinishedAlert(finished.filter((s) => ids.includes(s.id)), itemStore, killLosses(ids.map((id) => rowOf(st, id)), tasksOf(st), st.sessions, factsOf(st, losses)));
           appAlert(a.title, a.message, a.buttons);
         });
       },

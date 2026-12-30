@@ -32,9 +32,10 @@ describe("parked convCommand caller policy", () => {
 
     // A session the server has: the command's own refusal takes the switch back, and only a refusal says it failed.
     expect(projectSwitch).toContain('if (isRefusedDispatchError(err)) toastWriteError(err, "Failed to switch project");');
-    // The sessions page kills through the shared gesture (the store's kill
+    // The sessions page finishes through the shared gestures (the store's kill
     // action and its undo), never a convCommand of its own.
-    expect(sessionsPage).toContain("killWithNotice(s.conversation_id)");
+    expect(sessionsPage).toContain("requestDone([String(s.conversation_id)], { ask: true })");
+    expect(sessionsPage).toContain("killManyWithNotice(kills.map(");
     expect(sessionsPage).not.toContain('"killSession"');
     expect(globalPanel).toContain(
       'if (isParkedDispatchError(err)) return;',

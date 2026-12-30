@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { InboxSession } from "../../../store/inboxStore";
 import type { TaskRow } from "../../triggerTasks";
-import { killReviewOf } from "../killReview";
+import { killReviewIn, killReviewOf } from "../killReview";
 import { assertGlance } from "./glance";
 
 // One Kill, one rule: the card menu, a selection and the palette all ask
@@ -68,8 +68,40 @@ describe("killReviewOf", () => {
     const read = (rel: string) => readFileSync(join(import.meta.dir, "..", "..", rel), "utf8");
     const palette = read("CommandPalette.tsx");
     const branch = palette.slice(palette.indexOf('actionKey === "session_kill"'), palette.indexOf("killManyWithNotice(ids);", palette.indexOf('actionKey === "session_kill"')));
-    expect(branch).toContain("killReviewOf(");
-    expect(read("BulkMoveSessions.tsx")).toContain("killReviewOf(");
+    expect(branch).toContain("killReviewIn(");
+    expect(read("BulkMoveSessions.tsx")).toContain("killReviewIn(");
+  });
+
+  test("a message just sent asks first, before its row says it is queued", () => {
+    const sent = (timestamp: number, extra = {}) => ({ _id: "m1", content: "one more thing", timestamp, ...extra });
+    const st = (id: string, m: object) => ({ sessions: { a: s("a"), w: s("w", { parent_conversation_id: "a" }) }, pendingMessages: { [id]: [m] } });
+    const unsent = (id: string, m: object) => killReviewIn(st(id, m), [s("a")])?.rows.find((r) => r.k === "Unsent")?.v;
+    expect(unsent("a", sent(Date.now()))).toBe("Messages dropped");
+    // One on its way to a worker the stop takes along counts too.
+    expect(unsent("w", sent(Date.now()))).toBe("Messages dropped");
+    // Landed, failed, or a copy another window left behind long ago: nothing is lost.
+    expect(unsent("a", sent(Date.now(), { _isSettled: true }))).toBeUndefined();
+    expect(unsent("a", sent(Date.now(), { _isFailed: true }))).toBeUndefined();
+    expect(unsent("a", sent(Date.now() - 24 * 3_600_000))).toBeUndefined();
+  });
+
+  test("the server's word on a session replaces its thin row, workers included", () => {
+    const loss = (id: string, extra = {}) => ({ _id: id, title: `Row ${id}`, reason: null, queued: false, ...extra });
+    const review = (losses: any) => killReviewOf([s("a")], [], Date.now(), {}, { losses: { a: losses } });
+    expect(review([loss("a")])).toBeNull();
+    expect(review([loss("a", { reason: "live", queued: true })])?.rows.map((r) => r.k)).toEqual(["Working", "Lost", "Unsent", "To undo"]);
+    const l = review([loss("a"), loss("w", { reason: "awaiting" })])!;
+    expect(l.name).toBe("Finish 2 sessions?");
+    expect(l.rows.find((r) => r.k === "Working")?.list).toEqual(["Row w"]);
+    // A worker the server says stays up is not counted from this window's rows.
+    expect(killReviewOf([s("a")], [], Date.now(), { w: s("w", { parent_conversation_id: "a", is_idle: false }) }, { losses: { a: [loss("a")] } })).toBeNull();
+    assertGlance(l);
+  });
+
+  test("a session the server could not vouch for asks first", () => {
+    const l = killReviewOf([s("a")], [], Date.now(), {}, { losses: { a: null } })!;
+    expect(l.rows.find((r) => r.k === "Not checked")?.v).toBe("May still be working");
+    assertGlance(l);
   });
 
   test("a session mid-turn asks first, for a selection too", () => {

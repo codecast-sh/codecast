@@ -1,9 +1,11 @@
+import { useConvex } from "convex/react";
 import { Archive, X } from "lucide-react";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useKillWithReview } from "../../hooks/useKillWithReview";
 import { useTriggerKillNotice } from "../../hooks/useTriggerKillNotice";
 import { selectionIdsFor } from "../../lib/inboxSelection";
 import { subscribeDone } from "../../lib/requestDone";
+import { readStopLosses } from "../../lib/stopLosses";
 import { animatedHideSessions } from "../../store/undoActions";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 
@@ -11,7 +13,11 @@ import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 export function SessionDoneHost() {
   const { killManyWithNotice } = useTriggerKillNotice({ feed: false });
   const { kill, dialog } = useKillWithReview(killManyWithNotice);
-  useMountEffect(() => subscribeDone(kill));
+  const convex = useConvex();
+  useMountEffect(() => subscribeDone((ids, { ask }) => {
+    if (!ask) return kill(ids);
+    void readStopLosses(convex, ids).then((losses) => kill(ids, losses));
+  }));
   return dialog;
 }
 

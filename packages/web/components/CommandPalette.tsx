@@ -243,8 +243,7 @@ import { SNOOZE_CHOICES, snoozeAtLabel, snoozeUntil, type SnoozeKey } from "@cod
 import { SnoozeDateForm } from "./SnoozeDateForm";
 import { hoverFocus } from "../shortcuts/focusSource";
 import { SwitchReview, type SwitchLedger } from "./consequential/ConsequentialSwitch";
-import { killReviewOf } from "./consequential/killReview";
-import type { TaskRow } from "./triggerTasks";
+import { killReviewIn } from "./consequential/killReview";
 import { permanentDeleteLedger, regulatedTeam, SESSION_REACHES } from "./consequential/deletionLedgers";
 import { teamMembersOf } from "../lib/activeTeam";
 import { DictationPaletteItem } from "./dictation/DictationPaletteItem";
@@ -1693,7 +1692,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // only the standalone palette window, which has no panel, feeds its own.
   const { killManyWithNotice } = useTriggerKillNotice({ feed: standalone });
   // A kill that would cut a turn off or cancel what the session waits on asks
-  // first, the same review the card menu shows (killReviewOf).
+  // first, the same review the card menu shows (killReviewIn).
   const [killReview, setKillReview] = useState<{ ids: string[]; ledger: SwitchLedger } | null>(null);
   const { user: currentUser } = useCurrentUser();
   const teamMembers = useInboxStore((s) => teamMembersOf(s).length > 0 ? teamMembersOf(s) : undefined);
@@ -2451,7 +2450,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       // (one undo, one sound, one notice), so it is never wrapped in a group
       // that closes before it lands.
       else if (actionKey === "session_kill") {
-        const ledger = killReviewOf(targets as InboxSession[], Object.values(state.agentTasks ?? {}) as TaskRow[], Date.now(), state.sessions);
+        const ledger = killReviewIn(state, targets as InboxSession[]);
         if (ledger) { setKillReview({ ids, ledger }); return; }
         killManyWithNotice(ids);
       }
