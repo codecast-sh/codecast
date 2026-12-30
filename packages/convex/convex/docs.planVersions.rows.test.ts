@@ -221,6 +221,22 @@ describe("a version row is read by the readers of its session's plan", () => {
     expect(await list(w, TOKEN, { plan_id: planId })).toHaveLength(1);
   });
 
+  test("a doc limited to its owner closes its versions to the plan's other readers, by either id, until it is opened again", async () => {
+    const w = await world(SHARED);
+    const one = await w.save("One", call("toolu_1", 1));
+    const planId = (await w.rows("plans"))[0]._id;
+    const limit = (off?: boolean) => w.t.withIdentity({ subject: `${w.ids.owner}|session` }).mutation(api.docLimits.limit, { id: one.id, confirm: true, ...(off ? { off } : {}) } as any);
+    const lengths = async (token: string) => [(await list(w, token, { plan_id: planId })).length, (await list(w, token, { doc_id: one.id })).length];
+    expect(await lengths(OTHER_TOKEN)).toEqual([1, 1]);
+    await limit();
+    await w.save("Two", call("toolu_2", 2));
+    expect(await w.t.query(api.plans.get, { api_token: OTHER_TOKEN, short_id: (await w.rows("plans"))[0].short_id })).not.toBeNull();
+    expect(await lengths(OTHER_TOKEN)).toEqual([0, 0]);
+    expect(await lengths(TOKEN)).toEqual([2, 2]);
+    await limit(true);
+    expect(await lengths(OTHER_TOKEN)).toEqual([2, 2]);
+  });
+
   test("no token reads nothing", async () => {
     const w = await world(SHARED);
     await expect(w.t.query(api.docs.planVersions, { api_token: "x".repeat(64), plan_id: (await (async () => { await w.save("One", call("toolu_1", 1)); return (await w.rows("plans"))[0]._id; })()) } as any)).rejects.toThrow();
