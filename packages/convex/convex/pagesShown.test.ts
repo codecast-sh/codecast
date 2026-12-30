@@ -102,18 +102,22 @@ test("the account is the token's: another's page gets no answer, whatever the re
   expect(unsigned.body.shown).toBeUndefined();
 });
 
-test("one call reads a hundred decisions at most, over as many calls as it takes, and refuses too long a list", async () => {
+test("one call bounds indexed references, continues over requested pages, and refuses too long a list", async () => {
   const w = await world();
-  const { slug } = await asked(w);
-  for (let i = 0; i < SHOWN_BATCH + 20; i++) await decision(w, { team_id: w.team, created_at: i + 1 });
-  await decision(w, { team_id: w.team, created_at: 9_999, ...beside(slug) });
-  const first = await look(w, [slug]);
-  expect([first.body.shown, typeof first.body.next]).toEqual([[slug], "string"]);
-  const all = await lookAll(w, [slug]);
-  expect(all.shown).toEqual([slug]);
+  const slugs = [];
+  const perPage = Math.floor(SHOWN_BATCH / 3) + 1;
+  for (let page = 0; page < 3; page++) {
+    const { slug } = await asked(w);
+    slugs.push(slug);
+    for (let i = 0; i < perPage; i++) await decision(w, { team_id: w.team, created_at: i + 1, ...beside(slug) });
+  }
+  const first = await look(w, slugs);
+  expect([first.body.shown, typeof first.body.next]).toEqual([slugs.slice(0, 2), "string"]);
+  const all = await lookAll(w, slugs);
+  expect(all.shown).toEqual([...slugs].sort());
   expect(all.calls).toBeGreaterThanOrEqual(2);
-  const step = await w.t.query(internal.pagesShown.stretch, { user_id: w.owner, slugs: [slug], limit: 50, at: { team: w.team, status: 2, cursor: null } });
-  expect([step.read, step.next?.cursor === null]).toEqual([50, false]);
+  const step = await w.t.query(internal.pagesShown.stretch, { user_id: w.owner, slugs, limit: 50, at: { page: 0 } });
+  expect([step.read, step.next]).toEqual([perPage + 1, { page: 1 }]);
   expect((await look(w, Array.from({ length: SHOWN_PAGES + 1 }, (_, i) => `p${i}`))).body.shown).toBeUndefined();
 });
 
@@ -142,8 +146,9 @@ test("a decision that is answered while the look is under way is still found", a
   const w = await world();
   const { slug } = await asked(w);
   const id = await decision(w, { team_id: w.team, status: "pending", ...beside(slug) });
-  // Past the first round of open ones, the card goes back to its readers: only the last round can meet it.
-  let at: any = { team: w.team, status: 2, cursor: null };
+  await finishPageIndex(w);
+  // Indexed references do not depend on status; read the current decision when its page is checked.
+  let at: any = { page: 0 };
   await w.t.run((ctx: any) => ctx.db.patch(id, { status: "checking" }));
   const shown: string[] = [];
   while (at) {

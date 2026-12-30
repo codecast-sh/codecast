@@ -7,25 +7,25 @@ import { readShown, SHOWN_BATCH, SHOWN_PAGES, type ShownAt } from "./lib/pagesSh
 
 /** One stretch of the look for this account's pages that another decision shows (lib/pagesShown). */
 export const stretch = internalQuery({
-  args: { user_id: v.id("users"), slugs: v.array(v.string()), limit: v.number(), at: v.object({ team: v.union(v.id("teams"), v.null()), status: v.number(), cursor: v.union(v.string(), v.null()), page: v.optional(v.number()) }) },
+  args: { user_id: v.id("users"), slugs: v.array(v.string()), limit: v.number(), at: v.object({ page: v.number() }) },
   handler: (ctx, args): Promise<{ shown: string[]; not_known: boolean; read: number; next: ShownAt | null }> => readShown(ctx, args.user_id, new Set(args.slugs), args.at, args.limit),
 });
 
 /**
  * Which of `slugs`, pages of the caller's own, a decision shows that the page was not asked with (lib/pagesShown). One
- * call reads up to SHOWN_BATCH decisions and hands back where to go on; `next` null means all were read. The account is
- * the token's. Direct shares are included; an unreadable team decision makes the list inconclusive.
+ * call reads up to SHOWN_BATCH references and hands back where to go on; `next` null means all were read. The account is
+ * the token's. Unrelated decisions are never enumerated; an unreadable reference makes the list inconclusive.
  */
 export const look = action({
   args: { api_token: v.string(), slugs: v.array(v.string()), next: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<{ shown: string[]; not_known: boolean; next: string | null }> => {
+  handler: async (ctx, args): Promise<{ shown: string[]; not_known: boolean; preparing?: boolean; next: string | null }> => {
     const who = await ctx.runQuery(internal.artifacts.verify, { api_token: args.api_token });
     if (!who) throw new Error("Unauthorized");
     if (args.slugs.length > SHOWN_PAGES) throw new Error(`At most ${SHOWN_PAGES} pages a call`);
-    if (!(await ctx.runMutation(internal.pagesShown.ensureIndex, {}))) return { shown: [], not_known: true, next: null };
+    if (!(await ctx.runMutation(internal.pagesShown.ensureIndex, {}))) return { shown: [], not_known: true, preparing: true, next: null };
     const shown = new Set<string>();
     let not_known = false;
-    let at: ShownAt | null = args.next ? JSON.parse(args.next) : { team: null, status: 0, cursor: null };
+    let at: ShownAt | null = args.next ? JSON.parse(args.next) : { page: 0 };
     for (let left = SHOWN_BATCH; at && left > 0; ) {
       const step: { shown: string[]; not_known: boolean; read: number; next: ShownAt | null } = await ctx.runQuery(internal.pagesShown.stretch, { user_id: who.user_id, slugs: args.slugs, limit: left, at });
       not_known ||= step.not_known;
@@ -33,11 +33,11 @@ export const look = action({
       left -= step.read;
       at = step.next;
     }
-    return { shown: [...shown], not_known, next: at && JSON.stringify(at) };
+    return { shown: not_known ? [] : [...shown], not_known, next: at && JSON.stringify(at) };
   },
 });
 
-/** Start or recover one slow legacy fill; an ordinary signed-in lookup needs no production admin key. */
+/** The deployed cron starts or recovers one slow legacy fill; signed-in lookups can recover it too. */
 export const ensureIndex = internalMutation({
   args: {},
   handler: async (ctx): Promise<boolean> => {
