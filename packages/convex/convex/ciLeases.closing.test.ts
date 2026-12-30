@@ -25,7 +25,7 @@ async function world() {
   const { host, team } = await t.run(async (ctx: any) => {
     const host = await ctx.db.insert("users", { name: "CI host", email: "ci@acme.dev" });
     const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1 });
-    await ctx.db.insert("team_memberships", { user_id: host, team_id: team, role: "member", joined_at: 1 });
+    await ctx.db.insert("team_memberships", { user_id: host, team_id: team, role: "admin", joined_at: 1 });
     await ctx.db.insert("github_app_installations", { installation_id: 1, account_login: "acme", account_type: "Organization", team_id: team });
     await ctx.db.insert("ci_pools", { workspace: `team:${team}`, team_id: team, repository: REPO, branch: "main", lanes: ["darwin", "linux"], last_host: "h1", registered_at: 1, updated_at: 1 });
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(TOKEN)))).map((b) => b.toString(16).padStart(2, "0")).join("");

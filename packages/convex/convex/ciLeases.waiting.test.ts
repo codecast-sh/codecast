@@ -22,7 +22,7 @@ async function world() {
     const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1 });
     // The team the repository was routed to before: its rows still wait under the same repository name.
     const old = await ctx.db.insert("teams", { name: "Before", invite_code: "BEFORE12", created_at: 1 });
-    await ctx.db.insert("team_memberships", { user_id: host, team_id: team, role: "member", joined_at: 1 });
+    await ctx.db.insert("team_memberships", { user_id: host, team_id: team, role: "admin", joined_at: 1 });
     await ctx.db.insert("github_app_installations", { installation_id: 1, account_login: "acme", account_type: "Organization", team_id: team });
     await ctx.db.insert("ci_pools", { workspace: `team:${team}`, team_id: team, repository: REPO, branch: "main", lanes: ["linux"], last_host: "h1", registered_at: 1, updated_at: 1 });
     const holder = await ctx.db.insert("workflow_runs", { user_id: host, workspace: `team:${team}`, team_id: team, workflow_name: "change", status: "running", node_statuses: [], created_at: 1, updated_at: 1 });
