@@ -42,6 +42,7 @@ import { claudeProjectDirName } from "../projectPathResolver.js";
 import type { BeginResult, RunnerIo, Say, TransferResult } from "./runner.js";
 import { sessionFootprint, type Footprint } from "./footprint.js";
 import { withReservation } from "../remote/recordsHost.js";
+import { makeWorktreesDir } from "../workspace/worktreesDir.js";
 import { hostLoginGap, hostResolver, hostRoom } from "./hosts.js";
 import { rehearsalNotice, rehearseMove } from "./rehearse.js";
 import { HostCastBehind } from "../hosts/installRelease.js";
@@ -367,7 +368,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         const ref = `refs/codecast/migrate/${remoteBranch}`;
         execFileSync("git", ["-C", dest.createIn, "fetch", "--force", gitSshUrl(host, remoteRoot ?? remoteCwd), `+refs/heads/${remoteBranch}:${ref}`], { env: gitEnv(host), stdio: "pipe" });
         const worktree = dest.worktree ?? dest.localCwd;
-        fs.mkdirSync(path.dirname(worktree), { recursive: true });
+        makeWorktreesDir(dest.createIn);
         try {
           execFileSync("git", ["-C", dest.createIn, "worktree", "add", "-B", remoteBranch, worktree, ref], { stdio: "pipe" });
         } catch {
