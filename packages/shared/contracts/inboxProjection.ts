@@ -236,8 +236,7 @@ export interface WorkStateInput {
   ownerHanded?: boolean; // its agent owner (agentAnswersRow) was handed this settle (ownerToldThisEpisode): what is left is the owner's, so done; a declared block holds
   /** conversations.pending_api_error — the latest turn is an unresolved auth / API-error banner; the CLI is parked on the user (or a limit reset). */
   pendingApiError?: boolean;
-  limitWait?: boolean; recoveryWait?: boolean; // recoveryWait: codecast continues it by itself (rowRecoveryWaits)
-  stoppedAfterDone?: boolean; // finished before an account stop cut off a machine's turn, which nobody continues
+  limitWait?: boolean; recoveryWait?: boolean; stoppedAfterDone?: boolean; // codecast continues it by itself (rowRecoveryWaits); finished before the stop, which nobody continues
   machineQueued?: boolean;
   sessionError?: boolean;
   startQueued?: boolean;
@@ -385,8 +384,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   if (input.snoozeDue) return "needs_input";
   // A manual filing wins until the next activity clears it (userRestOf).
   if (input.userRest) return input.userRest;
-  // Only a confirmed automatic wait can outlast a usage limit.
-  if (input.stoppedAfterDone && hasMsgs) return doneRest();
+  if (input.stoppedAfterDone && hasMsgs) return doneRest(); // below: only a confirmed automatic wait outlasts a usage limit
   if (!input.recoveryWait && ((input.pendingApiError && !input.limitWait) || (agentStatus === "hibernated" && input.sessionError)) && hasMsgs) return "needs_input";
 
   // Blocked on the user right now (open AskUserQuestion poll, or a tool-use

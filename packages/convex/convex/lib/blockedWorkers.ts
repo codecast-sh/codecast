@@ -1,5 +1,4 @@
-import { UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
-import { RECORDS_KEPT_NOTE } from "@codecast/shared/contracts/machineWait";
+import { RECORDS_KEPT_NOTE, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
 import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 
 // The rows a fleet revive acts on, those with a process of their own first.
