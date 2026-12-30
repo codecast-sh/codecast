@@ -255,6 +255,26 @@ describe("the fallback cut's run", () => {
     expect(await w.dp()).toMatchObject({ status: "live", sha: sha(3), version: "1.2.0" });
   });
 
+  test("a release of codecast's own CLI cut by the fallback forces its team's machines, the Mac still offline", async () => {
+    const OWN = "codecast-sh/codecast";
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1, repository: OWN, target: { ...CLI, live: { ...CLI.live, url: "https://dl.codecast.sh/latest.json" } } });
+    const other = await w.t.run(async (ctx) => {
+      await ctx.db.insert("github_app_installations", { team_id: w.team, installation_id: 7, account_login: "codecast-sh", account_type: "Organization", account_id: 1, repository_selection: "all", installed_at: 1, updated_at: 1 } as any);
+      return await ctx.db.insert("teams", { name: "Other", invite_code: "OTHR1234", created_at: 1, min_cli_version: "1.1.0" } as any);
+    });
+    const floor = (team: any) => w.t.run(async (ctx) => ((await ctx.db.get(team)) as any).min_cli_version ?? null);
+    await w.fallenBackAndSent();
+    // Asked for, not yet published: nothing is forced.
+    expect(await floor(w.team)).toBeNull();
+    expect(await w.readLive(3, "1.2.0")).toBe("dp-1");
+    expect(await w.dp()).toMatchObject({ status: "live", version: "1.2.0" });
+    expect(await floor(w.team)).toBe("1.2.0");
+    expect(await floor(other)).toBe("1.1.0");
+    // A release of the same commit, so with the daemon unchanged, is forced too.
+    await w.readLive(3, "1.2.1");
+    expect(await floor(w.team)).toBe("1.2.1");
+  });
+
   test("a release older than the deploy's commit does not finish it", async () => {
     const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
     await w.fallenBackAndSent();

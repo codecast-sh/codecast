@@ -8,7 +8,7 @@ import schema from "./schema";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 
 setDefaultTimeout(30_000);
 
@@ -514,5 +514,52 @@ describe("telling other teams' Release Captains about a daemon change", () => {
     expect(await t.mutation(api.teamCliFloor.tellOtherTeams, { api_token: tokens.bo, deploy: dp, version: "1.1.306" })).toEqual({ asked: 1 });
     await drain(t);
     expect((await told(t)).map((m: any) => m.conv)).toEqual([u.seat]);
+  });
+});
+
+describe("a published release of codecast's own CLI forces its team", () => {
+  const LATEST = "https://dl.codecast.sh/latest.json";
+  const target = (t: any, team: Id<"teams">, fields: Record<string, unknown> = {}) => t.run(async (ctx: any) => ctx.db.insert("deploy_targets", {
+    workspace: `team:${team}`, team_id: team, repository: "codecast-sh/codecast", name: "cli", command: "scripts/cut.sh $sha", runs: "here", policy: "auto", paths: [],
+    live: { kind: "json", url: LATEST, sha_field: "sourceCommit", version_field: "version" }, created_at: 1, updated_at: 1, ...fields,
+  }));
+  const installed = (t: any, team: Id<"teams">, names = ["codecast-sh/codecast"]) => t.run(async (ctx: any) => ctx.db.insert("github_app_installations", {
+    team_id: team, installation_id: Math.floor(Math.random() * 1e9), account_login: "codecast-sh", account_type: "Organization", account_id: 1,
+    repository_selection: "selected", repositories: names.map((full_name, id) => ({ id, name: full_name.split("/")[1], full_name, private: false })), installed_at: 1, updated_at: 1,
+  }));
+  const read = (t: any, target_id: any, version: string, sha: string) => t.mutation(internal.deployTargets.recordLiveRead, { target_id, version, sha: sha.repeat(40) });
+  const floorOf = (t: any, team: Id<"teams">) => t.run(async (ctx: any) => (await ctx.db.get(team)).min_cli_version ?? null);
+
+  test("each new release moves that team's floor and no other's; an older one never lowers it, and a floor an admin lowered holds until the next", async () => {
+    const { t, team, other, tokens } = await setup();
+    await installed(t, team);
+    const cli = await target(t, team);
+    await read(t, cli, "1.1.305", "a");
+    expect(await floorOf(t, team)).toBe("1.1.305");
+    expect(await t.query(api.systemConfig.getMinCliVersion, { api_token: tokens.bo })).toBe("1.1.305");
+    expect(await floorOf(t, other)).toBeNull();
+    expect(await t.query(api.systemConfig.getMinCliVersion, { api_token: tokens.out })).toBeNull();
+    await read(t, cli, "1.1.304", "b");
+    expect(await floorOf(t, team)).toBe("1.1.305");
+    await read(t, cli, "1.1.306", "c");
+    await t.mutation(api.teamCliFloor.lower, { api_token: tokens.ana, team_id: team, version: "1.1.305" });
+    await read(t, cli, "1.1.306", "c");
+    expect(await floorOf(t, team)).toBe("1.1.305");
+    await read(t, cli, "1.1.307", "d");
+    expect(await floorOf(t, team)).toBe("1.1.307");
+  });
+
+  test("a target a member could publish forces nothing: another address, repository or name, a version that is no release, or a team without the installation", async () => {
+    const { t, team, other } = await setup();
+    await installed(t, team);
+    await installed(t, other, ["codecast-sh/website"]);
+    const json = (url: string) => ({ live: { kind: "json", url, sha_field: "sourceCommit", version_field: "version" } });
+    await read(t, await target(t, team, json("https://dl.example.dev/latest.json")), "9.9.9", "a");
+    await read(t, await target(t, team, { repository: "acme/fork" }), "9.9.9", "a");
+    await read(t, await target(t, team, { name: "tool" }), "9.9.9", "a");
+    await read(t, await target(t, team), "9.9.9-beta", "a");
+    await read(t, await target(t, other), "9.9.9", "a");
+    expect(await floorOf(t, team)).toBeNull();
+    expect(await floorOf(t, other)).toBeNull();
   });
 });

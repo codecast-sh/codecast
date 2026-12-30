@@ -1113,15 +1113,18 @@ than reinstall the same binary and restart below the floor on every
 check.
 
 Every CLI release of codecast's own is forced as it goes live (Ashot,
-2026-12-29): the `cli` target's `finish` runs `cast force-update $version
---team Codecast`, so the floor moves with each release and the team's machines
-update within minutes. It moves only that team's floor. The floor never moves
-down by itself: a bad release is answered by a newer one, and a team admin
-lowers the floor when none can go out. A release cut by GitHub's fallback
-(DP13) runs no finish, and one whose finish failed leaves the floor where it
-was; the next release makes up for either. When none has come for 8h, `cast
-release sweep` lists the release (`soaked`) for a team admin or the team's
-Release Captain to force.
+2026-12-29). When the `cli` target's live reader reads a new release from
+latest.json, the server moves the floor of the team that ships it to that
+release (`teamCliFloor.forcePublishedRelease`), and the team's machines update
+within minutes. The reader sees every publication, so a release cut by
+GitHub's fallback (DP13) is forced like one cut by the Mac, and the daemon is
+not compared. Only a target of codecast's own repository, in the team whose
+GitHub App installation covers it, reading `https://dl.codecast.sh/latest.json`
+counts, because any member can publish a target. Other teams keep their own
+floor. The floor never moves down by itself: a bad release is answered by a
+newer one, and a team admin lowers the floor when none can go out. A live
+release the floor is still below 8h on is listed by `cast release sweep`
+(`soaked`) for a team admin or the team's Release Captain to force.
 
 `cast force-update <version> --deploy dp-N` (releaseFinish.ts) is the way to
 force by hand and record it on the deploy. It forces only when the daemon
