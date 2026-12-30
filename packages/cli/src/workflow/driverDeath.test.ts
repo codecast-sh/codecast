@@ -128,6 +128,16 @@ describe("workflow/runner (a driver that dies)", () => {
     expect(failReason()).toContain("died before it pinned an outcome and did not come back when woken");
   }, 30000);
 
+  test("a driver at a station with one brief is not woken: it has the grace to come back, then its station fails", async () => {
+    minutesAt = (n) => n <= 3 ? 0 : 2;
+    rowAt = (n) => n < 3 ? working : !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1", gone_at: Date.now() }) };
+    const g = flow();
+    for (const n of g.nodes.values()) if (n.backend === "session") n.one_brief = true;
+    expect(await run(g)).toBe("failed");
+    expect(wakes()).toEqual([]);
+    expect(failReason()).toMatch(/died before it pinned an outcome and did not come back$/);
+  }, 30000);
+
   test("a driver that dies again each time it is brought back is given up", async () => {
     minutesAt = () => 2;
     // Up for one read in every eight, then down again.
