@@ -156,12 +156,24 @@ export function printSendResult(result: any, print: (text: string) => void, opts
   } else {
     print(`${c.green}✓${c.reset} sent to ${to}${fromNote}${teamNote}${arrives ? `, arrives ${sendArrivalPhrase(arrives)}` : ""}`);
   }
+  if (result.sent_to_short_id) {
+    print(`${c.dim}${result.sent_to_short_id} is an earlier session of this role, so the message went to its current one: write to ${result.to_short_id} from now on${c.reset}`);
+  }
   if (opts.fromSession && unattributed) {
     print(`${c.yellow}!${c.reset} ${c.dim}the server took this message without resolving its sender; check --from before sending again${c.reset}`);
   }
   if (result.auto_owned) {
     print(`${c.dim}you now own this session — it'll sit in your inbox until dismissed (cast disown ${result.to_short_id || opts.target} to release)${c.reset}`);
   }
+}
+
+/** What a chat line's sender is told of each session it named, or answered, that is an earlier one of a role: the line
+ *  counted for the role's current session instead. */
+export function chatRedirectNotes(result: any): string[] {
+  const moved = new Map<string, string>((result.mention_wakes?.redirected ?? []).map((r: any) => [r.named, r.to]));
+  const relay = result.session_relay;
+  if (relay?.sent_to_short_id && !moved.has(relay.sent_to_short_id)) moved.set(relay.sent_to_short_id, relay.session_short_id);
+  return [...moved].map(([named, to]) => `${named} is an earlier session of its role, so the line was taken for its current one: name @${to} from now on`);
 }
 
 // The server's `arrives`; an older server sends only `target_live`.

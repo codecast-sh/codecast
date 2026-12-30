@@ -1,4 +1,5 @@
 // A run's call to one of codecast's /cli routes.
+import { isOlderBackendRefusal } from "../castApi.js";
 import { cliFetch } from "../cliHttp.js";
 import { serverErrorLine } from "../serverError.js";
 import type { RunOptions } from "./runner.js";
@@ -9,15 +10,24 @@ import type { RunOptions } from "./runner.js";
 // to other stations' writes and failed its node on the first 500 (2026-10-23).
 export async function cliCall(options: RunOptions, route: string, body: Record<string, any>, failed?: (why: string) => void): Promise<any | null> {
   if (!options.convexSiteUrl || !options.apiToken) return null;
-  try {
+  const post = async (sent: Record<string, any>) => {
     const resp = await cliFetch(`${options.convexSiteUrl}${route}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: options.apiToken, ...body }),
+      body: JSON.stringify({ api_token: options.apiToken, ...sent }),
     });
     const data = await resp.json().catch(() => null) as any;
-    if (resp.ok && !data?.error) return data;
-    failed?.(serverErrorLine(String(data?.error ?? data?.code ?? `HTTP ${resp.status}`)));
+    return { data, ok: resp.ok && !data?.error, status: resp.status };
+  };
+  try {
+    // A run watches the session it writes to, so its message stays there even when a role has moved on to a newer one
+    // (sendSessionMessage `exact`). A server older than the word refuses it, and moves no message: sent again without.
+    const exact = route === "/cli/messages/send";
+    let reply = await post(exact ? { ...body, exact: true } : body);
+    if (exact && !reply.ok && isOlderBackendRefusal(reply.data?.error, "exact")) reply = await post(body);
+    const { data } = reply;
+    if (reply.ok) return data;
+    failed?.(serverErrorLine(String(data?.error ?? data?.code ?? `HTTP ${reply.status}`)));
   } catch (err) {
     failed?.(err instanceof Error ? err.message : String(err));
   }

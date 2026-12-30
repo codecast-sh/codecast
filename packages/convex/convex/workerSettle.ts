@@ -5,7 +5,7 @@ import type { Id } from "./_generated/dataModel";
 import { WORKER_SETTLE_WORDS, formatScheduledTask, isToolResultCarrier, parseUserMessage, threadStateHeadline } from "@codecast/shared/contracts";
 import { hasUnreadWork, workerSettleWhy } from "./lib/sessionSettle";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
-import { enqueuePendingMessage } from "./pendingMessages";
+import { enqueuePendingMessage, seatHearingOf, sentToEarlierSeat } from "./pendingMessages";
 import { drainFleet } from "./subagentFleet";
 import { noteRefusedStart, refusedStartTold, refusedStartUntold } from "./lib/refusedStart";
 import { fleetSlotOf } from "./lib/fleetSlots";
@@ -114,7 +114,11 @@ export async function performTellParent(
   const parent = await ctx.db.get(worker.parent_conversation_id!);
   // A closed lead still hears its worker: a worker woken by its own trigger or a
   // send did real work, and its report is a wake for the lead (a real one).
-  if (!parent || String(parent.user_id) !== String(worker.user_id) || parent.inbox_killed_at) return { told: 0, reason: "no_parent" };
+  if (!parent || String(parent.user_id) !== String(worker.user_id)) return { told: 0, reason: "no_parent" };
+  // A lead that was a role's seat and stepped down: the current seat reads it.
+  const successor = await seatHearingOf(ctx, parent, worker);
+  const reader = successor ?? parent;
+  if (reader.inbox_killed_at) return { told: 0, reason: "no_parent" };
 
   const siblings: WorkerRow[] = await ctx.db
     .query("conversations")
@@ -125,6 +129,8 @@ export async function performTellParent(
   const told: Told[] = [];
   for (const c of candidates) {
     if (!isSpawnedWorker(c) || c.hand_wake_notified_key === episodeOf(c) || isClosedSession(c)) continue;
+    // One the current seat's person cannot read is left to its own check, which tells `parent`.
+    if (successor && c !== worker && !(await seatHearingOf(ctx, parent, c))) continue;
     if (!c.message_count) {
       const refused = await refusedStartUntold(ctx, c, now);
       if (!refused) continue;
@@ -155,8 +161,11 @@ export async function performTellParent(
     named.push({ ...t, typed, ref: await distinctShortRef(ctx, t.worker) });
   }
 
-  await enqueuePendingMessage(ctx, parent, worker.user_id, {
-    content: formatScheduledTask(workerSettleFrame(named, now)),
+  const frame = workerSettleFrame(named, now);
+  if (successor) frame.body += ` ${sentToEarlierSeat(await distinctShortRef(ctx, parent))}`;
+  await enqueuePendingMessage(ctx, reader, worker.user_id, {
+    content: formatScheduledTask(frame),
+    moved_from_conversation_id: successor ? parent._id : undefined,
     origin: "scheduler",
     client_id: `worker-settled:${told.map(({ worker: w, refused }) => `${w._id}@${refused ? `start-refused:${now}` : episodeOf(w)}`).join(",")}`,
   });

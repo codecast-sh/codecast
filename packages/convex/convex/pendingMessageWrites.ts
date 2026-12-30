@@ -42,6 +42,8 @@ export type PendingMessageInsertFields = {
   queued?: boolean;
   // Handed over out of sight (schema pending_messages.quiet).
   quiet?: boolean;
+  // The earlier role seat this was sent to (schema pending_messages.moved_from_conversation_id).
+  movedFromConversationId?: Id<"conversations">;
 };
 
 /**
@@ -131,6 +133,7 @@ async function insertPendingMessageRow(
     from_user_id: fields.fromUserId,
     owner_user_id: fields.ownerUserId,
     from_conversation_id: fields.fromConversationId,
+    ...(fields.movedFromConversationId ? { moved_from_conversation_id: fields.movedFromConversationId } : {}),
     content: fields.content,
     image_storage_id: fields.imageStorageId,
     image_storage_ids: fields.imageStorageIds,

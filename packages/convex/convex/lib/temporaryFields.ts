@@ -84,7 +84,7 @@ export const TRACE_FIELDS: Record<string, string> = {
   "session_guests.conversation_id": "found: by_conversation_created",
   "pending_messages.conversation_id": "found: by_conversation_status",
   "pending_messages.from_conversation_id": "found: by_from_conversation",
-  "pending_messages.moved_from_conversation_id": "away: only a role's failover writes it (orgRoles), and a role's session is a seat, which is never temporary",
+  "pending_messages.moved_from_conversation_id": "away: it only names a session that was a role's seat (orgRoles carrySeat, pendingMessages successorSeatOf), and a seat is never temporary",
   // Tables the delete purges by one key, with another field that names a session.
   "message_search_recent.conversation_id": "purged: through message_id, each row belongs to one of the session's messages",
   "user_sends.conversation_id": "purged: through message_id, each row belongs to one of the session's messages",
