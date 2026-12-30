@@ -208,6 +208,26 @@ describe("codecast's change flow: one review, one fix, CI, Land", () => {
     expect(await carried.land(false)).toMatchObject({ code: 3 });
   });
 
+  test("CI's script asks again when its wait is killed from outside, and takes CI's own answer; killed every time, Land asks", () => {
+    const script = path.resolve(import.meta.dir, "../../../../.codecast/flows/change/pool_ci.sh");
+    // `kills`: how many waits the machine kills before CI's answer, `then`, is read.
+    const ci = (kills: number, then: number, signal = "TERM") => {
+      const dir = fs.mkdtempSync(path.join(sandbox, "killed-"));
+      const bin = path.join(dir, "bin"), wt = path.join(dir, "wt"), asked = path.join(dir, "asked");
+      fs.mkdirSync(bin); fs.mkdirSync(path.join(wt, "packages/cli/src"), { recursive: true });
+      fs.writeFileSync(path.join(wt, "packages/cli/src/ciCommand.ts"), `command("judge")`);
+      fs.writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho x >> "${asked}"\n[ "$(wc -l < "${asked}")" -le ${kills} ] && kill -${signal} $$\nexit ${then}\n`, { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const outcome = path.join(dir, "outcome");
+      const code = spawnSync("sh", [script], { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_STATE: sandbox, FAKE_WT: wt, FAKE_GATE: JSON.stringify({ on: true, repository: "o/r" }, null, 2), CAST_STATION_OUTCOME: outcome, run_dir: dir }, encoding: "utf-8" }).status;
+      return [code, fs.readFileSync(asked, "utf-8").length / 2, fs.existsSync(outcome) ? fs.readFileSync(outcome, "utf-8").trim() : ""];
+    };
+    expect(ci(0, 0)).toEqual([0, 1, ""]);
+    expect(ci(1, 0)).toEqual([0, 2, ""]);
+    expect(ci(2, 1, "KILL")).toEqual([1, 3, ""]); // red stays red
+    expect(ci(3, 0)).toEqual([0, 3, "carried"]);
+  });
+
   test("a red CI goes back to the session even when the reviewer approves", async () => {
     const w = world({ verdicts: ["approve", "approve"] });
     const s = server(w);
