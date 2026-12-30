@@ -9,6 +9,7 @@ import { internalAction } from "./_generated/server";
 import { internalMutation, internalQuery } from "./functions";
 import { recordToolSignIn, recordToolSignOut } from "./lib/accessLog";
 import { sameTool, TOOL_SESSION_MS, toolSessionMark } from "./lib/toolSessions";
+import { finishTokens, type StoredTokens } from "./lib/signInTokens";
 import type { Id } from "./_generated/dataModel";
 
 type FoundUser = { _id: Id<"users">; email?: string; name?: string } | null;
@@ -70,7 +71,7 @@ export const mintSession = internalAction({
     const res: any = await ctx.runMutation(internal.auth.store, {
       args: { type: "signIn", userId: user._id, sessionId: session?.session_id, generateTokens: true },
     });
-    const tokens = res?.tokens;
+    const tokens = await finishTokens(res?.tokens as StoredTokens | null);
     if (!tokens?.token || !tokens?.refreshToken) throw new Error("auth store returned no tokens");
     // Before the tokens are handed out: a sign-in that could not be recorded is not given to anyone.
     await ctx.runMutation(internal.verification.noteToolSignIn, { user_id: user._id, session_id: res.sessionId, made_by });

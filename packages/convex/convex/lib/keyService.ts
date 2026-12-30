@@ -7,6 +7,9 @@
 // key opens only for the workspace it was made for, and each unwrap is in
 // CloudTrail under that name.
 //
+// A second KMS key signs sign-in tokens (lib/signInTokens.ts). Its private half
+// never leaves KMS either, and the same credential may only ask it to sign.
+//
 // Only an action can call it: queries and mutations have no network.
 // A leaf module with no Convex imports. Nothing here logs or throws a key.
 import { decodeBase64, encodeBase64 } from "@platform/crypto/base64";
@@ -70,7 +73,7 @@ function masterKeyById(id: string): MasterKey {
 // The answers that say this wrapped key is not one this workspace may open. Every other failure is the service's or the setup's.
 const REFUSED = new Set(["InvalidCiphertextException", "IncorrectKeyException"]);
 
-async function call(key: MasterKey, action: "GenerateDataKey" | "Decrypt", request: Record<string, unknown>): Promise<Record<string, any> | null> {
+async function call(key: MasterKey, action: "GenerateDataKey" | "Decrypt" | "Sign", request: Record<string, unknown>): Promise<Record<string, any> | null> {
   const accessKeyId = process.env[ACCESS_KEY_ENV]?.trim();
   const secretAccessKey = process.env[SECRET_KEY_ENV]?.trim();
   if (!accessKeyId || !secretAccessKey) throw notConfigured(`set ${ACCESS_KEY_ENV} and ${SECRET_KEY_ENV}`);
@@ -112,6 +115,15 @@ async function call(key: MasterKey, action: "GenerateDataKey" | "Decrypt", reque
   }
   console.error(`[vault] key service ${action}: ${code}`);
   throw new KeyServiceError(code);
+}
+
+/** An RS256 signature made by the KMS key `env` names, or a KeyServiceError. */
+export async function signRs256(env: string, bytes: Uint8Array): Promise<Uint8Array> {
+  const key = masterKey(env);
+  if (!key) throw notConfigured(`set ${env}`);
+  const got = await call(key, "Sign", { Message: encodeBase64(bytes), MessageType: "RAW", SigningAlgorithm: "RSASSA_PKCS1_V1_5_SHA_256" });
+  if (typeof got?.Signature !== "string") throw new KeyServiceError("BadAnswer");
+  return decodeBase64(got.Signature);
 }
 
 const contextOf = (scope: string, purpose: string) => ({ app: "codecast", workspace: scope, purpose });

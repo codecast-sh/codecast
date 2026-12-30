@@ -5,6 +5,7 @@
 #
 #   1. iss-fix  — OAuth callback "unexpected iss response parameter" (RFC 9207)
 #   2. reuse-window — widen refresh-token reuse window 10s -> 30 days
+#   7. signing — tokens are signed by the key service (see convex-auth-signing.mjs)
 #   3. ios-oauth — Chrome iOS GitHub sign-in (see convex-auth-ios-oauth.mjs)
 #   4. refresh-keep — a failed refresh keeps the refresh token (see convex-auth-refresh-keep.mjs)
 #   5. refresh-signout — no refresh token signs the library out too (see convex-auth-refresh.mjs)
@@ -59,6 +60,12 @@ set -euo pipefail
 # rewrite it. Remove if @convex-dev/auth ever exposes this as a config.
 
 bun "$(dirname "$0")/convex-auth-server.mjs"
+
+# ---------------------------------------------------------------------------
+# Patch 7: with SIGN_IN_KEY_SOURCE=kms the library leaves the token unsigned
+# and the action signs it. The rewrite lives in convex-auth-signing.mjs.
+
+bun "$(dirname "$0")/convex-auth-signing.mjs"
 
 # ---------------------------------------------------------------------------
 # Patch 3: Chrome iOS GitHub OAuth.

@@ -109,6 +109,7 @@ async function deleteOwned(
       if (table === "phone_links") await deletePhoneLink(ctx, row);
       else await ctx.db.delete(row._id);
     }
+    if (table === "authSessions") for (const row of rows) await ctx.scheduler.runAfter(0, internal.refreshSecrets.forget, { session_id: row._id });
     if (table === "daemon_logs") await noteRequestedLogDelete(ctx, userId, rows.length);
     budget -= rows.length;
   }

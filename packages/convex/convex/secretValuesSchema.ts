@@ -59,6 +59,18 @@ export const secretValueTables = {
     created_at: v.number(),
   }).index("by_scope", ["scope", "purpose", "master"]),
 
+  // The hashes of the random parts of refresh tokens handed out for one row of
+  // the sign-in library (lib/refreshSecrets.ts). `used_at`: when one of them
+  // was first sent back, after which its session takes none from before.
+  refresh_secrets: defineTable({
+    refresh_token_id: v.id("authRefreshTokens"),
+    session_id: v.id("authSessions"),
+    hashes: v.array(v.string()),
+    used_at: v.optional(v.number()),
+  })
+    .index("by_token", ["refresh_token_id"])
+    .index("by_session", ["session_id", "used_at"]),
+
   // Ask first, per session: an agent's read of an ask_first secret files a
   // decision on its conversation (pending); a person's Approve makes it
   // approved for that conversation while it is active, for
