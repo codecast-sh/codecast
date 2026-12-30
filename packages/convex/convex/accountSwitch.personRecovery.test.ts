@@ -17,6 +17,12 @@ test("a person's recovery mode applies to every machine they run", async () => {
     // Two laptops online that disagree: the fresher one says "off".
     await ctx.db.insert("devices", { user_id: id, device_id: "mac-a", last_seen: now - 10_000, cc_auto_continue: true, cc_accounts: { profiles: [] } } as any);
     await ctx.db.insert("devices", { user_id: id, device_id: "mac-b", last_seen: now - 1_000, cc_accounts: { profiles: [] } } as any);
+    for (const fleet_store of [true, false]) {
+      await ctx.db.insert("devices", {
+        user_id: id, device_id: fleet_store ? "cloud" : "pushed", is_remote: true,
+        last_seen: now, cc_accounts: { profiles: [], fleet_store },
+      } as any);
+    }
     return id;
   });
   const as = t.withIdentity({ subject: `${userId}|session` });
@@ -29,8 +35,10 @@ test("a person's recovery mode applies to every machine they run", async () => {
   expect((await as.query(api.accountSwitch.recoveryStatus, {}))?.mode).toBe("resume");
   const roster = await as.query(api.accountSwitch.listAccountProfiles, {});
   expect(roster?.devices.map((d) => [d.device_id, d.auto_continue]).sort()).toEqual([
+    ["cloud", true],
     ["mac-a", true],
     ["mac-b", true],
+    ["pushed", true],
   ]);
 });
 

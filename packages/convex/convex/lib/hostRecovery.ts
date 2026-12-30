@@ -12,11 +12,10 @@ import { isRecordsReservation } from "@codecast/shared/contracts";
  * the person's laptop, as it always was. With one it is that cloud host, when
  * the host runs on a fleet store of its own (line-pool copies, runsOwnFleet):
  * the host's parks and meters are about its own accounts, which the laptop's
- * pass can neither see nor move. The host pass runs under the person's
- * recovery mode (withPersonRecovery, whether or not their laptop is online), with
- * ask-first taken as auto: putting an account in the line pool is the
- * approval, and nobody sits at a host to answer an ask. Returns the host row
- * carrying that mode, so every rule below reads it as it reads a laptop's.
+ * pass can neither see nor move.
+ * A saved choice applies directly, even if there is no laptop. For people
+ * still using per-device settings, a pooled host can still rotate accounts
+ * within the approved pool when laptop recovery is enabled.
  * A host kept for its records has no pass: nothing there continues or moves by
  * itself (recordsHold.ts).
  */
@@ -30,14 +29,15 @@ export async function recoveryFleet(
   if (!deviceId) return laptop;
   const host = online.find((d) => d.device_id === deviceId && runsOwnFleet(d));
   if (!host || isRecordsReservation(host)) return undefined;
+  const user = await ctx.db.get(userId);
+  if (user?.cc_recovery_mode) return withPersonRecovery(host, user);
   const person: Doc<"devices"> | undefined = laptop ?? (await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect())
     .filter((d: Doc<"devices">) => !d.is_remote)
     .sort((a: Doc<"devices">, b: Doc<"devices">) => b.last_seen - a.last_seen)[0];
-  const user = await ctx.db.get(userId);
-  const on = !!person && recoveryModeOf(withPersonRecovery(person, user)) !== "off";
+  const on = !!person && recoveryModeOf(person) !== "off";
   return { ...host, cc_auto_switch: on, cc_recovery_ask: false, cc_auto_continue: false };
 }
 

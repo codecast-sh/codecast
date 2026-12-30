@@ -831,12 +831,12 @@ export function recoveryFlags(mode: RecoveryMode) {
 /** A machine row carrying its person's recovery mode. The mode belongs to the
  * person (users.cc_recovery_mode), so every machine they run recovers the same
  * way; a person who never chose one keeps the flags their machine row holds.
- * Remote rows pass through: a cloud host's recovery is recoveryFleet's. */
+ * The roster and the recovery worker both read this projection. */
 export function withPersonRecovery<T extends { is_remote?: boolean | null }>(
   device: T,
   user: { cc_recovery_mode?: RecoveryMode } | null | undefined,
 ): T {
-  if (!user?.cc_recovery_mode || device.is_remote) return device;
+  if (!user?.cc_recovery_mode) return device;
   return { ...device, ...recoveryFlags(user.cc_recovery_mode) };
 }
 
