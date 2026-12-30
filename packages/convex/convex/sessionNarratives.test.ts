@@ -226,8 +226,14 @@ describe("session overview", () => {
     expect(prompts).toHaveLength(1);
     expect(row.written_count).toBe(2);
     // Finished after the request was sent, and without it: the look that follows books the next write.
-    await s.t.finishInProgressScheduledFunctions();
-    const booked = (await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name === "sessionNarratives:refresh" && f.state.kind === "pending");
+    // That look is itself a scheduled run, so wait until it has happened rather than read once.
+    const pending = async () => (await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name === "sessionNarratives:refresh" && f.state.kind === "pending");
+    let booked = await pending();
+    for (let i = 0; i < 200 && !(booked.length && booked.every((f) => f.scheduledTime > Date.now())); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      await s.t.finishInProgressScheduledFunctions();
+      booked = await pending();
+    }
     expect(booked.map((f) => Math.round((f.scheduledTime - row.written_at!) / 60_000))).toEqual([4]);
     await s.patchRow({ written_at: Date.now() - 5 * 60_000 });
     await s.refresh();
