@@ -17,7 +17,7 @@ import {
   summarizeIdleDigest,
   isHostedAgentType,
 } from "@codecast/shared/contracts";
-import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
+import { declaredBlocked, pinAskCutOff } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { internal } from "./_generated/api";
@@ -1196,28 +1196,29 @@ export const releaseDeadParentChildren = internalMutation({
 
 // The ask a session's role was told about (routeUpWaitingSession), still
 // unanswered after ROLE_ANSWER_MS, goes to its people as if the role had
-// passed it up. Only a real ask: a declared block, or a turn the settle check
-// read as needing the person. A block the session keeps pinned over later
+// passed it up. Only a real ask: a declared block, a pin's ask whose session an
+// account stop then cut off, or a turn the settle check read as needing the
+// person. `once` is the catch-up pass's look (settleCatchUp.ts), which books no other. A block the session keeps pinned over later
 // turns is the same ask and is not told again, so it is looked at again.
-export async function performRaiseHeldAsk(ctx: any, args: { conversation_id: Id<"conversations">; episode: string }): Promise<"raised" | "later" | "over"> {
+export async function performRaiseHeldAsk(ctx: any, args: { conversation_id: Id<"conversations">; episode: string; once?: boolean }): Promise<"raised" | "later" | "over"> {
   const conv = await ctx.db.get(args.conversation_id);
   if (!conv || conv.inbox_killed_at || isClosedSession(conv) || conv.hand_wake_notified_key !== args.episode) return "over";
   const blocked = conv.thread_state_status === "blocked";
   const model = await agentOwnerFor(ctx, conv);
   if (model?.agent?.kind !== "role") return "over";
-  const asks = declaredBlocked(conv) || (conv.settle_verdict === "needs_input" && !!conv.settle_ask?.need && isSettleVerdictCurrent(conv));
+  const asks = declaredBlocked(conv) || pinAskCutOff(conv) || (conv.settle_verdict === "needs_input" && !!conv.settle_ask?.need && isSettleVerdictCurrent(conv));
   const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
   const raise = asks && !model.reachedPeople && (await deriveConversationVerdict(ctx, conv, session, Date.now())).state === "needs_input";
   if (raise) {
     await escalateWait(ctx, conv);
     await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
   }
-  if (blocked) await ctx.scheduler.runAfter(ROLE_ANSWER_MS, internal.notifications.raiseHeldAsk, args);
+  if (blocked && !args.once) await ctx.scheduler.runAfter(ROLE_ANSWER_MS, internal.notifications.raiseHeldAsk, args);
   return raise ? "raised" : blocked ? "later" : "over";
 }
 
 export const raiseHeldAsk = internalMutation({
-  args: { conversation_id: v.id("conversations"), episode: v.string() },
+  args: { conversation_id: v.id("conversations"), episode: v.string(), once: v.optional(v.boolean()) },
   handler: (ctx, args) => performRaiseHeldAsk(ctx, args),
 });
 

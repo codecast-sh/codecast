@@ -27,7 +27,7 @@ test("a session waiting with no verdict is judged however its process ended, and
       judged: await add("judged", "hibernated", first, { settle_verdict: "needs_input", settle_verdict_at: now, settle_verdict_wording: SETTLE_WORDING }),
       older: await add("older", "hibernated", 24 * HOUR + 60_000, { settle_verdict: "needs_input", settle_verdict_at: now, settle_verdict_wording: 1 }),
       fresh: await add("fresh", "hibernated", 60_000),
-      between: await add("between", "hibernated", 2 * HOUR),
+      between: await add("between", "hibernated", 3 * HOUR),
       killed: await add("killed", "stopped", first, { inbox_killed_at: now }),
     };
   });
@@ -61,6 +61,22 @@ test("a window longer than a page is read to its end, and a session that moved o
   expect((await read())?.tail).toHaveLength(1);
   await t.run((ctx) => ctx.db.patch(last, { updated_at: now, message_count: 4 }));
   expect(await read()).toBeNull();
+});
+
+test("an ask a role still holds after two quiet hours is offered to its people, once per look", async () => {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const held = await t.run(async (ctx) => {
+    const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+    const add = (name: string, quiet: number, extra: Record<string, unknown>) => ctx.db.insert("conversations", { user_id, agent_type: "codex", session_id: name, started_at: now - quiet, updated_at: now - quiet, message_count: 3, is_private: true, status: "active", settle_verdict: "needs_input", settle_verdict_at: now, settle_verdict_wording: SETTLE_WORDING, ...extra } as any);
+    await add("untold", 2 * HOUR + 60_000, {});
+    await add("raised", 2 * HOUR + 60_000, { hand_wake_notified_key: "3:Which date?", wait_up_at: now, wait_up_count: 3 });
+    await add("recent", CATCH_UP_AGES[0] + 60_000, { hand_wake_notified_key: "3:Which date?" });
+    return add("held", 2 * HOUR + 60_000, { hand_wake_notified_key: "3:Which date?" });
+  });
+  await t.mutation(internal.settleCatchUp.run, { now });
+  const jobs = (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((j) => /raiseHeldAsk/.test(j.name)).map((j) => j.args[0]);
+  expect(jobs).toEqual([{ conversation_id: held, episode: "3:Which date?", once: true }]);
 });
 
 test("the provider's stop notice is not read as the agent's last word", () => {
