@@ -172,6 +172,12 @@ function parseFlagToken(arg: string): { name: string; hasInlineValue: boolean } 
   return { name: arg, hasInlineValue: false };
 }
 
+/** What to do instead of a refused stdin or file read. An argument shows in process lists and command logs, so nothing here sends a secret through one. */
+const insteadOfStdin = (verb: string): string =>
+  verb === "fill" || verb === "type"
+    ? `for a secret use '${verb} <field> --vault <name>', or give the step to your person with cast browser handoff "<step>"; only text that is no secret goes in as an argument`
+    : "pass what it would read as an argument, unless it holds a secret: that goes into a field with 'fill <field> --vault <name>'";
+
 function validateVerbTokens(
   verb: string,
   rest: readonly string[],
@@ -192,7 +198,7 @@ function validateVerbTokens(
   for (const arg of rest) {
     const { name } = parseFlagToken(arg);
     if (FORBIDDEN_IO_FLAGS.has(name)) {
-      return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; pass values inline` };
+      return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; ${insteadOfStdin(verb)}` };
     }
   }
 
@@ -210,7 +216,7 @@ function validateVerbTokens(
     const arg = rest[i]!;
     if (arg === "-") {
       if (spec.rejectDashStdin) {
-        return { ok: false, reason: `'${verb} -' reads stdin and cannot run over peer relay; pass arguments inline` };
+        return { ok: false, reason: `'${verb} -' reads stdin and cannot run over peer relay; ${insteadOfStdin(verb)}` };
       }
       positionals.push(arg);
       continue;
@@ -229,7 +235,7 @@ function validateVerbTokens(
       }
       const { name, hasInlineValue } = parseFlagToken(arg);
       if (FORBIDDEN_IO_FLAGS.has(name)) {
-        return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; pass values inline` };
+        return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; ${insteadOfStdin(verb)}` };
       }
       if (bools.has(name)) {
         if (hasInlineValue) return { ok: false, reason: `boolean flag '${name}' takes no value` };
@@ -283,7 +289,7 @@ function validateVerbTokens(
     for (const rawStep of positionals) {
       if (!rawStep.trim()) return { ok: false, reason: "empty step in 'do'" };
       if (rawStep.trim() === "-") {
-        return { ok: false, reason: "'do -' reads stdin and cannot run over peer relay; pass steps as arguments" };
+        return { ok: false, reason: `'do -' reads stdin and cannot run over peer relay; ${insteadOfStdin(verb)}` };
       }
       // Split with the EXACT same `tokenize` that `runFlow` (`cliEngine.ts`) uses
       // so quotes and apostrophes are parsed identically on both sides.
