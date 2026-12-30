@@ -57,7 +57,7 @@ Two more rules:
 Every user on a box can connect to every listener on 127.0.0.1, and some of ours ask for no password (Chrome's debugging port, a forward to another machine). So the setup gives each user a block of 100 ports between 28100 and 32699 (`/etc/codecast/port-blocks`, one `<user> <first> <last>` line each), and one nftables rule per block lets only that user and root connect. `packages/cli/src/portBlock.ts` holds the script, and `freePort` and `listenOwn` there pick inside the block; use them for any listener without a secret of its own.
 
 - `cast hosts team register`, `--shared` and every join set the blocks. The admin's daemon sets them again once per start, so a box shared earlier gets them by itself. `codecast-port-blocks.service` loads the rules at boot.
-- The setup installs `nftables` when the box has none. When the rules cannot be loaded, the setup and the admin's daemon log say so.
+- The setup installs `nftables` when the box has none. Only after the rules load does the script publish the protected UIDs and port ranges in `/run/codecast-port-blocks` for this boot. Without a confirmed range, the CLI refuses to open these listeners, including remote Chrome. Check the assignment and restart `codecast-port-blocks.service` after fixing a failed load.
 - A program that picks its own port (a dev server on 3000) is not covered, and a Chrome that was already running keeps its old port until it starts again.
 - `nft flush ruleset`, or a reload of a hand-written `/etc/nftables.conf`, drops the rules until `sudo systemctl restart codecast-port-blocks`.
 

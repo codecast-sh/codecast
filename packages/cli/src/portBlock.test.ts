@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { freePort, listenOwn, ownPortBlock, parsePortBlock, portBlocksOff, portBlocksScript, portBlocksStep } from "./portBlock.js";
+import { freePort, listenOwn, ownPortBlock, parsePortBlock, portBlocksOff, portBlocksScript, portBlocksStep, remoteChromePort, remotePortProbe } from "./portBlock.js";
 import { applyPortBlocks } from "./hosts/portBlocks.js";
 import { addUserRootScript, sharedHostSetupScript } from "./browser/sharedHost.js";
 
@@ -30,7 +30,7 @@ describe("a user's own ports", () => {
     expect(parsePortBlock(text, "cam")).toEqual({ first: 28200, last: 28299 });
     expect(parsePortBlock(text, "ca")).toBeNull();
     expect(parsePortBlock(text, "bad")).toBeNull();
-    expect(ownPortBlock(path.join(tmp(), "none"))).toBeNull();
+    expect(ownPortBlock(path.join(tmp(), "none"), path.join(tmp(), "marker"))).toBeNull();
   });
 
   test("a port is picked inside the block, skips taken ones, and none is handed out past it", async () => {
@@ -50,11 +50,11 @@ describe("a user's own ports", () => {
 });
 
 describe("the root script", () => {
-  const run = (script: string, dir: string, users: string[], nft = true) => {
+  const run = (script: string, dir: string, users: string[], nft: boolean | "fail" = true) => {
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin, { recursive: true });
     fs.rmSync(path.join(bin, "nft"), { force: true });
-    if (nft) fs.writeFileSync(path.join(bin, "nft"), `#!/bin/bash\ncat > ${dir}/rules\n`, { mode: 0o755 });
+    if (nft) fs.writeFileSync(path.join(bin, "nft"), `#!/bin/bash\ncat > ${dir}/rules\nexit ${nft === "fail" ? 1 : 0}\n`, { mode: 0o755 });
     // The stub stands in for the machine's own nft, wherever that would be found.
     const text = script.replace(/^export PATH=.*$/m, `export PATH=${bin}:/usr/bin:/bin`);
     return spawnSync("bash", ["-c", text, "port-blocks", ...users], { encoding: "utf-8" });
@@ -64,20 +64,48 @@ describe("the root script", () => {
     const dir = tmp();
     const file = path.join(dir, "blocks");
     const me = os.userInfo();
-    expect(run(portBlocksScript(file), dir, ["root", me.username, "no-such-user-here"]).status).toBe(0);
+    expect(run(portBlocksScript(file, path.join(dir, "active")), dir, ["root", me.username, "no-such-user-here"]).status).toBe(0);
     const blocks = `root 28100 28199\n${me.username} 28200 28299\n`;
     expect(fs.readFileSync(file, "utf-8")).toBe(blocks);
     expect(fs.readFileSync(path.join(dir, "rules"), "utf-8")).toContain(`oifname "lo" tcp dport 28200-28299 tcp flags & (syn|ack) == syn meta skuid != { 0, ${me.uid} } reject`);
     // And nobody else answers on a port of the block.
     expect(fs.readFileSync(path.join(dir, "rules"), "utf-8")).toContain(`oifname "lo" tcp sport 28200-28299 tcp flags & (syn|ack) == (syn|ack) meta skuid != { 0, ${me.uid} } drop`);
-    expect(run(portBlocksScript(file), dir, [me.username]).status).toBe(0);
+    expect(run(portBlocksScript(file, path.join(dir, "active")), dir, [me.username]).status).toBe(0);
     expect(fs.readFileSync(file, "utf-8")).toBe(blocks);
+  });
+
+  test.skipIf(process.platform !== "linux")("local and remote Chrome require this boot's successful load for their UID", () => {
+    const dir = tmp();
+    const paths = [path.join(dir, "blocks"), path.join(dir, "shared"), path.join(dir, "active")] as const;
+    const [file, marker, active] = paths;
+    const script = portBlocksScript(file, active);
+    const local = () => ownPortBlock(...paths);
+    const remote = (port?: number) => remoteChromePort(spawnSync("sh", ["-c", remotePortProbe(...paths)], { encoding: "utf8" }).stdout.trim(), port);
+    const users = [os.userInfo().username];
+    expect(local()).toBeNull();
+    expect(remote()).toBe(9222);
+    fs.writeFileSync(marker, "");
+    expect(local).toThrow("shared host");
+    expect(() => remote(9222)).toThrow("shared host");
+    expect(run(script, dir, users).status).toBe(0);
+    expect(local()).toEqual({ first: 28100, last: 28199 });
+    expect(remote()).toBe(28199);
+    expect(remote(28101)).toBe(28101);
+    expect(() => remote(9222)).toThrow("shared host");
+    expect(run(script, dir, users, "fail").status).toBe(1);
+    expect(fs.existsSync(file)).toBe(true);
+    expect(local).toThrow("shared host");
+    expect(() => remote()).toThrow("shared host");
+    fs.writeFileSync(file, "no-such-user-here 32600 32699\n");
+    expect(run(script, dir, users).status).toBe(4);
+    expect(local).toThrow("shared host");
+    expect(() => remote()).toThrow("shared host");
   });
 
   test("a machine with no nftables says so and does not stop the script around it", () => {
     const dir = tmp();
     if (fs.existsSync("/usr/bin/nft")) return;
-    expect(run(portBlocksScript(path.join(dir, "blocks")), dir, ["root"], false).status).toBe(3);
+    expect(run(portBlocksScript(path.join(dir, "blocks"), path.join(dir, "active")), dir, ["root"], false).status).toBe(3);
     expect(portBlocksOff("a\nPORT-BLOCKS-OFF: why\nADD-USER-ROOT-OK")).toBe("why");
     expect(portBlocksOff("ADD-USER-ROOT-OK")).toBeNull();
     expect(spawnSync("bash", ["-n"], { input: portBlocksStep("cam"), encoding: "utf-8" }).stderr).toBe("");
