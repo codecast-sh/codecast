@@ -12461,19 +12461,6 @@ program
     }
   });
 
-// `unattended` is enrichment the backend learned after the CLI: a backend
-// deployed before it rejects the whole spawn (closed validator), so the
-// spawn goes again without it.
-async function spawnFetch(url: string, init: { method: string; headers: Record<string, string>; body: string }) {
-  const resp = await cliFetch(url, init);
-  const body = JSON.parse(init.body);
-  if (resp.ok || body.unattended === undefined) return resp;
-  const text = await resp.clone().text().catch(() => "");
-  if (!/unattended/.test(text)) return resp;
-  delete body.unattended;
-  return cliFetch(url, { ...init, body: JSON.stringify(body) });
-}
-
 program
   .command("spawn")
   .description(
@@ -12522,6 +12509,7 @@ program
   .option("--local", "Start on this machine even when the load governor would send unattended work to the cloud host")
   .option("--stash", "Each session starts already stashed, out of the inbox. It runs through trigger wakes out of sight and comes back when it asks for you")
   .option("--ship", "Fire and forget a change: the session makes it, ships it through the project's default flow to production and is in no list of yours unless it needs you")
+  .option("--one-brief", "Account recovery never continues the session: stopped on a usage limit it stays stopped, for you to replace (an independent reviewer). A message you send it still arrives")
   .option("--unattended", "Run as an unattended principal: reversible actions proceed, protected decisions go through cast decide, no inline questions (the briefing every line hand gets)")
   .option("--json", "Machine-readable output")
   .action(async (rawPrompts: string[], options: any) => {
@@ -12707,7 +12695,7 @@ program
       const { acquireRemoteRootCheckout, armInterruptGuard, freshWorktreeName, refreshCloudCheckout, seedForHost } = await import("./cloud/prepare.js");
       const { seedPlacementArg } = await import("./cloud/cli.js");
       const { convexClient } = await import("./remote/cli.js");
-      const resp = await spawnFetch(`${siteUrl}/cli/spawn`, {
+      const resp = await (await import("./spawnFetch.js")).spawnFetch(cliFetch, `${siteUrl}/cli/spawn`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12722,6 +12710,7 @@ program
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
+          one_brief: options.oneBrief || undefined,
           ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           cloud_device_id: cloud.prepared.deviceId,
           cloud_workspace: "shared",
@@ -12835,7 +12824,7 @@ program
       } else if (options.worktree) {
         placement = { isolated: true, worktree_name: options.worktree };
       }
-      const resp = await spawnFetch(`${siteUrl}/cli/spawn`, {
+      const resp = await (await import("./spawnFetch.js")).spawnFetch(cliFetch, `${siteUrl}/cli/spawn`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12853,6 +12842,7 @@ program
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
+          one_brief: options.oneBrief || undefined,
           ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           ...(parentSession ? { subagent_caps: fleetCaps, spawn_device_id: fleetDevice } : {}),
           ...(options.mergeBack !== undefined ? { merge_back: options.mergeBack === true } : {}),

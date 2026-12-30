@@ -8915,6 +8915,7 @@ async function enrichInboxSessionRow(
     inbox_snoozed_until: conv.inbox_snoozed_until ?? null,
     inbox_stash_hidden: conv.inbox_stash_hidden ?? null,
     fire_and_forget: conv.fire_and_forget ?? null,
+    one_brief: conv.one_brief,
     inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
     // The retired marker: classifyWorkState uses it to keep a killed row out of
     // the Working bucket no matter what stale flags it still carries.
@@ -9198,6 +9199,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     inbox_snoozed_until: child.inbox_snoozed_until ?? null,
     inbox_stash_hidden: child.inbox_stash_hidden ?? null,
     fire_and_forget: child.fire_and_forget ?? null,
+    one_brief: child.one_brief,
     inbox_dimmed_at: child.inbox_dimmed_at ?? null,
     inbox_killed_at: child.inbox_killed_at ?? null,
     inbox_closed_at: child.inbox_closed_at ?? null,

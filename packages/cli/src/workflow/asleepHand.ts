@@ -127,7 +127,8 @@ export class DeadWait {
   private backAt: number | null = null;
   // Wakes that reached it since it was last back for good. One still queued says only that its daemon is silent.
   private landed = 0;
-  constructor(private readonly act: DeadWaitActions, private readonly graceMs = REVIVE_GRACE_MS) {}
+  /** `wakes` false: the hand may get no message, so it has the grace to come back by itself. */
+  constructor(private readonly act: DeadWaitActions, private readonly graceMs = REVIVE_GRACE_MS, private readonly wakes = true) {}
 
   /** The hand reads live, or asleep on its wait. */
   back(): void {
@@ -146,6 +147,7 @@ export class DeadWait {
         return false;
       }
       this.since ??= performance.now();
+      if (!this.wakes) return performance.now() - this.since >= this.graceMs;
       if (performance.now() - this.since < DEAD_WAIT_CONFIRM_MS) return false;
       if (this.landed >= WAKES_IN_A_ROW) return true;
       this.wake = { sentAt: Date.now(), sent: false, overAt: null };

@@ -21,7 +21,7 @@ const TOKEN = "revive-gate-test-token";
 // A daemon's crash revive is a "continue" codecast types on the person's
 // behalf. It goes out only under a recovery mode they chose; a machine that
 // never chose one (the default) gets none, whichever daemon version asks.
-async function setup(recovery: { cc_auto_continue?: boolean }, lifecycle: { inbox_killed_at?: number } = {}) {
+async function setup(recovery: { cc_auto_continue?: boolean }, lifecycle: { inbox_killed_at?: number; one_brief?: boolean } = {}) {
   const t = convexTest(schema, modules);
   const { conv } = await t.run(async (ctx) => {
     const user = await ctx.db.insert("users", { emailVerificationTime: 1 } as any);
@@ -81,5 +81,26 @@ describe("a queued continue never reopens a killed session", () => {
     expect(await send("typed-by-hand")).not.toBeNull();
     expect(await queued()).toHaveLength(1);
     expect((await row())?.inbox_killed_at).toBeUndefined();
+  });
+});
+
+// The send an installed cast makes for a session its machine already queued: the same call on every version.
+describe("a session held to its brief takes no continue of recovery's own", () => {
+  const RECOVERY = ["acct-switch-cmd1-c", "auto-switch-continue-c-1", "continue-blocked-c-1", "revive-c-1", "move-continue-c-1"];
+  test.each(RECOVERY)("%s goes nowhere", async (id) => {
+    const { send, queued } = await setup({ cc_auto_continue: true }, { one_brief: true });
+    expect(await send(id)).toBeNull();
+    expect(await queued()).toHaveLength(0);
+  });
+  test.each(RECOVERY)("%s reaches an ordinary session", async (id) => {
+    const { send, queued } = await setup({ cc_auto_continue: true });
+    expect(await send(id)).not.toBeNull();
+    expect(await queued()).toHaveLength(1);
+  });
+  test("a message someone writes gets through, and so does a person's own press on it", async () => {
+    const { send, queued } = await setup({ cc_auto_continue: true }, { one_brief: true });
+    expect(await send("typed-by-hand")).not.toBeNull();
+    expect(await send("acct-revive-x-c")).not.toBeNull();
+    expect(await queued()).toHaveLength(2);
   });
 });

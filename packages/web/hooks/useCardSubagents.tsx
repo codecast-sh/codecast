@@ -53,7 +53,7 @@ export function staleInboxSessions(sessions: Record<string, InboxSession>, activ
 export function blockedInboxSessions(sessions: Record<string, InboxSession>, reviveRequestedAt: Record<string, number> | undefined, now: number, meId: string | null | undefined): InboxSession[] {
   const reviving = freshReviveRequestIds(reviveRequestedAt, now);
   return Object.values(sessions).filter(
-    (sess) => !isSessionHidden(sess) && !isOwnedChildRow(sess, meId) && !reviving.has(sess._id) && isCurrentBlock(sess, now),
+    (sess) => !sess.one_brief && !isSessionHidden(sess) && !isOwnedChildRow(sess, meId) && !reviving.has(sess._id) && isCurrentBlock(sess, now),
   ).map(withSafetyBlock).filter(
     (sess) => isBlockedConversation(sess.agent_type != null ? sess : { ...sess, agent_type: "claude_code" }),
   );

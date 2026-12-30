@@ -194,13 +194,16 @@ export async function reviveConversationOnDelivery(
 }
 
 /**
- * Whether a send that would set a stopped session going again goes nowhere, because the session was killed. A machine
- * sends a switch's continues when it has room, up to hours later, and any queued message reopens a killed session. So
- * this is asked as each send arrives, and every installed cast obeys it. A person's revive press (acct-revive-*) names
- * a stopped session too, so one sent on after a kill goes nowhere either.
+ * Whether a send that would set a stopped session going again goes nowhere. A machine sends a switch's continues when
+ * it has room, up to hours later, so this is asked as each send arrives, and every installed cast obeys it.
+ * - A killed session stays killed: any queued message would reopen it. A person's revive press (acct-revive-*) names a
+ *   stopped session too, so one sent on after a kill goes nowhere either.
+ * - A session held to its brief (keepsToBrief) takes no continue of recovery's own. A press on it alone was let
+ *   through when it was made.
  */
-export function refusesResume(conv: Pick<Doc<"conversations">, "inbox_killed_at">, clientId: string | null | undefined): boolean {
-  return !!conv.inbox_killed_at && (isRecoveryContinueClientId(clientId) || !!clientId?.startsWith("acct-revive-"));
+export function refusesResume(conv: Pick<Doc<"conversations">, "inbox_killed_at" | "one_brief">, clientId: string | null | undefined): boolean {
+  if (isRecoveryContinueClientId(clientId)) return !!conv.inbox_killed_at || conv.one_brief === true;
+  return !!conv.inbox_killed_at && !!clientId?.startsWith("acct-revive-");
 }
 
 /** The sole raw insertion path for a newly admitted product/legacy message. */

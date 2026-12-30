@@ -6,6 +6,7 @@
 // node's timeout. The hand reads finished with no pin, the runner asks it for
 // its handoff, and it pins dormant on the check, which holds it until it hands
 // off or the node times out.
+import { rowAfterKill } from "../test-helpers/stoppedRow.js";
 import { describe, test, expect, beforeEach, afterEach, setSystemTime, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -86,7 +87,9 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
         if (reads === jumpAt) jump(jumpMs);
         if (reads === handoffAt) task = { ...task, status: "in_review", execution_status: handoffStatus, verification_evidence: "cannot build: x" };
         // The hand ended its turn on a backgrounded check: live, needs input, nothing pinned.
-        return reply({ sessions: [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 40, ...(limitReads(reads) ? { blocked_on: "limit" } : {}) }] });
+        const row = { id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 40, ...(limitReads(reads) ? { blocked_on: "limit" } : {}) };
+        // A server that says who stopped a session, once the run has stopped this one.
+        return reply({ sessions: [calls.some((c) => c.route === "/cli/sessions/kill") ? rowAfterKill(calls, row) : row] });
       }
       // Asked for its handoff, the hand pins dormant on its check.
       if (route === "/cli/messages/send") pinned = { state: "Waiting on the project check", status: "dormant" };
@@ -244,6 +247,25 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
     expect(calls.filter((c) => c.route === "/cli/sessions/switch").map((c) => [c.body.session, c.body.agent_type])).toEqual([["conv_hand", "claude_code"]]);
     expect(calls.filter((c) => c.route === "/cli/messages/send" && /goes? on|go on from here/.test(c.body.body))).toHaveLength(1);
     expect(logs.some((l) => l.includes("it goes on as the other agent"))).toBe(true);
+  }, 30000);
+
+  test("a station with one brief: out of usage it waits for the limit, with no switch and no word to the hand", async () => {
+    // Union's landing refuses the verdict of a reviewer that got any message after its brief.
+    limitReads = (n) => n <= 9;
+    handoffAt = 9;
+    const graph = graphFor(builders[0]);
+    for (const n of graph.nodes.values()) if (n.id === builders[0]) { n.agent = "codex"; n.one_brief = true; }
+    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 1 } as any)).toBe("completed");
+    expect(logs.some((l) => l.includes("parked on limit"))).toBe(true);
+    expect(calls.filter((c) => c.route === "/cli/sessions/switch" || c.route === "/cli/messages/send")).toEqual([]);
+  }, 30000);
+
+  test("a station with one brief: a hand that ends without a handoff is not asked for it, and the station fails", async () => {
+    const graph = graphFor(builders[0]);
+    graph.nodes.get(builders[0])!.one_brief = true;
+    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as any)).toBe("failed");
+    expect(calls.filter((c) => c.route === "/cli/messages/send")).toEqual([]);
+    expect(failReason()).toContain("before it left an outcome");
   }, 30000);
 
   test.each(builders)("%s: a hand on a weekly-limit banner whose flag was cleared has it re-stamped, and parks", async (id) => {

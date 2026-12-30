@@ -33,7 +33,7 @@ export type FlowStations = Record<string, StationDetail>;
 export type PackedStations = Record<string, Record<string, string | number | boolean>>;
 
 const TEXT_FIELDS = ["prompt", "guide", "script", "system", "doc"] as const;
-const SETTING_FIELDS = ["model", "reasoning_effort", "backend", "agent", "definition", "isolated", "reviewer", "timeout", "max_visits", "max_retries", "parks", "output", "max_tokens"] as const;
+const SETTING_FIELDS = ["model", "reasoning_effort", "backend", "agent", "definition", "isolated", "reviewer", "one_brief", "timeout", "max_visits", "max_retries", "parks", "output", "max_tokens"] as const;
 
 /** The stations of a stored graph (a workflows row, a session's flow), by node id. */
 export function stationsOfNodes(nodes: ReadonlyArray<Record<string, unknown> & { id: string }>): FlowStations {

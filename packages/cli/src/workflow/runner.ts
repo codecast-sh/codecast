@@ -854,7 +854,7 @@ async function waitOnStation(
   // The transcript length at which the hand's park flag was last re-stamped (/cli/accounts/restamp-park).
   let restampedAt = -1;
   const limited = new LimitWatch(subject?.limitMs);
-  const relay = subject ? null : new HandRelay({ conversationId, from: options.runSession, id: `run:${options.runId}:${node.id}:limit`, limitMs: options.handLimitMs, call: (route, body) => cliCall(options, route, body) });
+  const relay = subject || node.one_brief ? null : new HandRelay({ conversationId, from: options.runSession, id: `run:${options.runId}:${node.id}:limit`, limitMs: options.handLimitMs, call: (route, body) => cliCall(options, route, body) });
   // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
   // it was last read at, and whether the run's row says so now.
   // A dormant pin while its task waits holds the same way, its note what the task waits on (`onTaskWait`).
@@ -868,7 +868,7 @@ async function waitOnStation(
   const deadWait = new DeadWait({
     wake: (id) => cliCall(options, "/cli/messages/send", { to: conversationId, ...(options.runSession ? { from: options.runSession } : {}), body: heldDormant ? DEAD_WAIT_WAKE : DEAD_HAND_WAKE, wake: true, client_id: `run:${options.runId}:${node.id}:${id}` }),
     sends: async () => options.runSession ? await cliCall(options, "/cli/messages/status", { to: conversationId, from: options.runSession }) : null,
-  }, options.reviveGraceMs);
+  }, options.reviveGraceMs, !node.one_brief);
   // A presenter passes its card to the next gate. Waiting here would prevent the gate adopting it.
   const holdForDecision = async () => {
     if (subject || presentsDecision(node, graph)) return false;
@@ -1017,7 +1017,7 @@ async function waitOnStation(
       lastState = "dark";
       // A server that cannot say who stopped a hand reads one a person stopped the same as one that died: there only a
       // hand that was waiting is woken.
-      if (!subject && (keepsStops(row) || heldDormant) && await deadWait.gone(row)) return failWith(`hand ${shortId} at ${node.id} died ${heldDormant ? "while it waited on its own dormant pin" : "before it pinned an outcome"} and did not come back when woken`);
+      if (!subject && (keepsStops(row) || heldDormant) && await deadWait.gone(row)) return failWith(`hand ${shortId} at ${node.id} died ${heldDormant ? "while it waited on its own dormant pin" : "before it pinned an outcome"} and did not come back${node.one_brief ? "" : " when woken"}`);
       watch.active();
       askedOnce = false;
       continue;
@@ -1168,7 +1168,7 @@ async function waitOnStation(
       && (!pinned?.status || pinned.status === "working" || pinned.status === "dormant")
       && await holdForDecision()) continue;
     // A reviewer that left no verdict is asked once to finish before it settles (verdictAsk.ts).
-    if (node.reviewer && !subject && await holdForVerdict((route, body) => cliCall(options, route, body), verdictAsk, {
+    if (node.reviewer && !node.one_brief && !subject && await holdForVerdict((route, body) => cliCall(options, route, body), verdictAsk, {
       row, pinned, taskId: options.taskId, since: verdictSince(), to: conversationId, from: options.runSession, shortId, runId: options.runId, graceMs: options.verdictAskGraceMs,
     })) {
       askedOnce = false;
@@ -1234,7 +1234,7 @@ async function waitOnStation(
       // (the Bash tool backgrounds past 120s) has not answered yet: the ask
       // has it pin dormant, which the wait above holds to the hand's cap (the node's timeout).
       // Its handoff landed 1 to 60+ minutes later on 14 runs (ct-60145).
-      if (!askedForHandoffAt && !row.is_killed) {
+      if (!node.one_brief && !askedForHandoffAt && !row.is_killed) {
         askedForHandoffAt = Date.now();
         console.log(`${c.yellow}  ${shortId}: read as finished without a handoff; asking it to finish with one${c.reset}`);
         await cliCall(options, "/cli/messages/send", {
@@ -1318,7 +1318,7 @@ async function spawnHand(
     // hand placed by its path alone landed on another host with the same checkout path and could not
     // read the run's branch (review on union-line-3 for a run on union-line-1, 2026-10-23). It starts
     // at once, never in the work queue (workflow_station): a queued hand reads quiet and HandWatch kills it.
-    device: deviceId(), workflow_station: true,
+    device: deviceId(), workflow_station: true, ...(node.one_brief ? { one_brief: true } : {}),
     ...(worktreeName ? { isolated: true, worktree_name: worktreeName } : {}),
     // The review station is the task's reviewer, not the running role's hand (the-line.md L3): no spawner, so the
     // server files it under no role, and review_for_task so it counts against the role's caps and its approve is the

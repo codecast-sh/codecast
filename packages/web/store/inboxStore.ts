@@ -887,6 +887,8 @@ export type InboxSession = ToolBlockerRow & {
   inbox_dimmed_at?: number | null;
   // Started with Ship it: under its birth hide it is in no list (shared isFireAndForgetHidden).
   fire_and_forget?: boolean | null;
+  /** Held to its brief: account recovery never continues it (convex lib/recordsHold.ts keepsToBrief). */
+  one_brief?: boolean;
   // Rides its lead's stash while the lead holds it (shared stashRideLeadOf).
   inbox_stash_ride?: number | null;
   // The RETIRED marker — the user tore this session down. Set by every kill

@@ -722,6 +722,7 @@ export const sendMessageToSession = mutation({
     }
     // A machine sends a switch's continues when it has room, up to hours later. One for a session killed meanwhile
     // would reopen it, so it goes nowhere; the machine then drops it. A message someone sends still reopens it.
+    // The same for a session held to its brief (lib/recordsHold.ts keepsToBrief).
     if (args.human !== true && refusesResume(conversation, args.client_id)) return null;
 
     return await enqueuePendingMessage(ctx, conversation, authUserId, {

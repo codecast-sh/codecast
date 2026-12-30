@@ -89,6 +89,11 @@ describe("blockedInboxSessions", () => {
     expect(ids.sort()).toEqual([LEAD, MINE].sort());
   });
 
+  it("leaves out a session held to its brief: no continue reaches it", () => {
+    const more = { ...sessions, held: row("held", { one_brief: true, ...blocked } as any) };
+    expect(blockedInboxSessions(more, undefined, NOW, ME).map((s) => s._id)).not.toContain("held");
+  });
+
   it("counts a blocked child whose wait reached the viewer: it is in their inbox", () => {
     const more = { ...sessions, esc: row("esc", { owners_model: true, owned_by_me: false, owner_session_id: LEAD, parent_conversation_id: LEAD, is_subagent: true, wait_up_person: ME, wait_up_count: 3, ...blocked } as any) };
     expect(blockedInboxSessions(more, undefined, NOW, ME).map((s) => s._id)).toContain("esc");
