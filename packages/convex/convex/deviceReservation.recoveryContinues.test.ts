@@ -77,6 +77,17 @@ test("a person's message to a session whose continue is parked goes through in i
   expect(w.rows().map((r) => r[2])).toEqual(["cancelled", "pending", "pending"]);
 });
 
+test("a parked continue does not come back to a session killed since, or held to its brief", async () => {
+  for (const since of [{ inbox_killed_at: 5 }, { one_brief: true }]) {
+    const w = world();
+    await w.continueAll();
+    await w.reserve("records");
+    Object.assign(w.first, since);
+    await w.reserve("");
+    expect(w.rows().map((r) => [r[0], r[2]])).toEqual([[w.first._id, "cancelled"], [w.second._id, "pending"]]);
+  }
+});
+
 // A host nobody reserved is asked to start as soon as a message waits for it, so the wake is out before it becomes records.
 const woken = (w: ReturnType<typeof world>) => wakeDevicesFor([w.host], Date.now()).length > 0;
 
