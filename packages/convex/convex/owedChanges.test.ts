@@ -499,6 +499,15 @@ describe("a stopped change stays owed", () => {
     expect(owed.asked).not.toBe(week.w.ids.conv);
     // The new session has its own time: the first one's limit no longer counts.
     expect(await week.w.lookAfter(week.run, 10 * MINUTE)).toBe("takeover");
+    // A park the server put back stores no reset: the session's own banner says when it ends.
+    const again = await limited(HOUR, 20 * MINUTE);
+    const [y, m, d] = new Date(Date.now() + 7 * 24 * HOUR).toISOString().slice(0, 10).split("-").map(Number);
+    const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1];
+    await again.w.t.run(async (ctx: any) => {
+      await ctx.db.patch(again.w.ids.conv, { limit_resets: undefined });
+      await ctx.db.insert("messages", { conversation_id: again.w.ids.conv, role: "assistant", content: `You've hit your weekly limit · resets ${month} ${d}, ${y}, 10am (UTC)`, timestamp: Date.now() - 20 * MINUTE });
+    });
+    expect(await again.w.lookAfter(again.run, 20 * MINUTE)).toBe("taken_over");
     for (const [resetsIn, printedAgo] of [[HOUR, 20 * MINUTE], [7 * 24 * HOUR, MINUTE]]) {
       const { w, run } = await limited(resetsIn, printedAgo);
       expect(await w.lookAfter(run, 20 * MINUTE)).not.toBe("taken_over");
