@@ -11,7 +11,7 @@ describe("workflow/graphToPushPayload", () => {
     const g = parseWorkflowSource(`digraph g {
       start  [shape=Mdiamond]
       impl   [label="Implement", prompt="do it", definition="coder", timeout=30, temperature=0.2, max_visits=2]
-      review [label="Review", prompt="check it", reviewer=true]
+      review [label="Review", prompt="check it", reviewer=true, keeps_agent=true]
       gate   [shape=hexagon, asker=review, prompt="Ship?", category="review"]
       exit   [shape=Msquare]
       start -> impl -> review -> gate
@@ -20,7 +20,7 @@ describe("workflow/graphToPushPayload", () => {
     const { nodes, edges } = graphToPushPayload(g);
     const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
     expect(byId.impl).toMatchObject({ definition: "coder", timeout: 30, temperature: 0.2, max_visits: 2, prompt: "do it" });
-    expect(byId.review).toMatchObject({ reviewer: true });
+    expect(byId.review).toMatchObject({ reviewer: true, keeps_agent: true });
     expect(byId.gate).toMatchObject({ asker: "review", category: "review" });
     expect(byId.start.definition).toBeUndefined();
     expect(edges.find((e) => e.from === "gate")).toEqual({ from: "gate", to: "exit", label: "[A] Approve :: ships" });
