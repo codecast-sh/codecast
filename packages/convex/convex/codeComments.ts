@@ -8,7 +8,7 @@
 // open pull request, it is mirrored there so the reviewer sees it where they
 // already work.
 
-import { openToken } from "./lib/sealed";
+import { githubHeaders as restHeaders } from "./lib/githubRest";
 import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query, internalMutation, internalQuery, internalAction } from "./functions";
@@ -582,14 +582,7 @@ export const mirrorToGitHub = internalAction({
 const REPLY_MIRROR_ATTEMPTS = 5;
 const REPLY_MIRROR_WAIT_MS = 2000;
 
-async function githubHeaders(token: string) {
-  return {
-    Authorization: `Bearer ${await openToken(token, "github")}`,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "Content-Type": "application/json",
-  };
-}
+const githubHeaders = async (token: string) => ({ ...(await restHeaders(token)), "Content-Type": "application/json" });
 
 /**
  * Where GitHub keeps one mirrored comment. A comment on a line is a review

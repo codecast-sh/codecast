@@ -34,7 +34,7 @@ import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDeci
 import { renewalOf } from "./lib/secretRenewal";
 import { countUses, dropUses, usesOf } from "./lib/secretUses";
 import { notifyAsked } from "./lib/secretAskNotice";
-import { valueFieldValidators } from "./lib/secretFields";
+import { mergeLogin, valueFieldValidators } from "./lib/secretFields";
 import { decryptSecret, digestText, encryptSecret, otherDigestsOf, sealRowOf, secretDigestOf } from "./lib/secretCrypto";
 import { orKeyServiceError } from "./lib/keyService";
 import { consumePresence } from "./lib/presence";
@@ -775,16 +775,6 @@ async function deliverReady(ctx: any, row: SecretRow, fulfiller: Id<"users">, ha
   const told = await tellAskers(ctx, may, fulfiller, formatVaultReady({ short_id: row.short_id, name: row.name, kind: row.kind, vars: envFor(row).map((b) => b.var), sites: row.sites, has_otp: hasOtp }), `vault-ready:${String(row._id)}`);
   const refused = locked.length ? await tellAskers(ctx, locked, fulfiller, await accessRefusal(ctx, row, "none", "use", null), `vault-ready-locked:${String(row._id)}`) : false;
   return told || refused;
-}
-
-const LOGIN_FIELDS = ["username", "password", "totp_seed", "url"] as const;
-
-/** A login rotate changes only the fields it names: an absent field keeps its stored value, an empty one clears it. */
-function mergeLogin(stored: LoginPayload, raw: unknown): unknown {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
-  const next: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
-  for (const k of LOGIN_FIELDS) if (next[k] === undefined && stored[k] !== undefined) next[k] = stored[k];
-  return next;
 }
 
 /** How many times a login rotate merges again after another write landed between its read and its write. */
