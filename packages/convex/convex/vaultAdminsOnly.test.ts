@@ -40,12 +40,62 @@ const setRole = async (s: any, user: string, role: "admin" | "member") => {
   await settle(s);
 };
 
-test("only an admin signed in to the app turns it on: a member and an api token are refused", async () => {
+test("only an admin turns it on: a member and a caller with neither a session nor a token are refused", async () => {
   const s = await setup();
   expect((await s.as(s.ben).mutation(api.vaultAccess.setAdminsOnly, { team_id: s.acme, on: true })).error).toMatch(/admins/);
   expect((await s.t.mutation(api.vaultAccess.setAdminsOnly, { team_id: s.acme, on: true })).error).toMatch(/admins/);
   expect(await s.as(s.ben).query(api.vaultAccess.adminsOnlyPreview, { team_id: s.acme })).toBeNull();
   expect((await s.t.run((ctx: any) => ctx.db.get(s.acme))).vault_admins_only).toBeUndefined();
+});
+
+test("an admin's api token previews it and turns it on, never off; a member's token does neither", async () => {
+  const s = await setup();
+  await add(s, s.ben, "bens-key");
+  const preview = (api_token: string) => s.t.query(api.vaultAccess.adminsOnlyPreview, { api_token, team_id: s.acme });
+  const set = async (api_token: string, on: boolean) => {
+    const res = await s.t.mutation(api.vaultAccess.setAdminsOnly, { api_token, team_id: s.acme, on });
+    await settle(s);
+    return res;
+  };
+  const isOn = async () => !!(await s.t.run((ctx: any) => ctx.db.get(s.acme))).vault_admins_only;
+  expect(await preview(BEN_TOKEN)).toBeNull();
+  expect((await set(BEN_TOKEN, true)).error).toMatch(/admins/);
+  expect(await isOn()).toBe(false);
+  expect(await preview(ANA_TOKEN)).toMatchObject({ on: false, open: 1, loses: ["Ben"] });
+  expect(await set(ANA_TOKEN, true)).toEqual({ on: true });
+  expect((await benRead(s, "bens-key")).error).toMatch(/restricted to Team admins/);
+  expect((await set(ANA_TOKEN, false)).error).toMatch(/Only a person turns Admins only off/);
+  expect((await set(BEN_TOKEN, false)).error).toMatch(/Only a person/);
+  expect(await isOn()).toBe(true);
+});
+
+test("an admin's api token restricts an open secret and nothing else, and the switch then leaves it alone", async () => {
+  const s = await setup();
+  await add(s, s.ben, "bens-key");
+  await add(s, s.ana, "prod-db");
+  const restrict = (api_token: string, ref: string, access: any) => s.t.mutation(api.vaultAccess.setAccess, { api_token, ref, access });
+  const admins = { to: { admins: true }, role: "manage" };
+  const keepBen = { team: "none", grants: [admins, { to: { user: String(s.ben) }, role: "manage" }] };
+  const open = async (ref: string) => (await show(s, s.ana, ref)).access === undefined;
+
+  // He manages it while it is open, but a member's token closes nothing.
+  expect((await restrict(BEN_TOKEN, "bens-key", keepBen)).error).toMatch(/only by the team's admins/);
+  // It has to close to the team and leave the admins managing it.
+  for (const access of [{ team: "use", grants: [admins] }, { team: "manage", grants: [admins] }, { team: "none", grants: [{ to: { user: String(s.ana) }, role: "manage" }] }, { team: "none", grants: [{ to: { admins: true }, role: "use" }] }]) {
+    expect((await restrict(ANA_TOKEN, "bens-key", access)).error).toMatch(/keeps the admins on Can manage/);
+  }
+  expect(await open("bens-key")).toBe(true);
+
+  expect(await restrict(ANA_TOKEN, "bens-key", keepBen)).toMatchObject({ changed: true });
+  expect((await show(s, s.ben, "bens-key")).role).toBe("manage");
+  // Restricted now, so a token changes it no more, wider or narrower.
+  for (const access of [keepBen, { team: "none", grants: [admins] }]) {
+    expect((await restrict(ANA_TOKEN, "bens-key", access)).error).toMatch(/already restricted/);
+  }
+
+  await switchOn(s);
+  expect((await benRead(s, "bens-key")).secrets[0].payload.value).toBe(VALUE);
+  expect((await benRead(s, "prod-db")).error).toMatch(/restricted to Team admins/);
 });
 
 test("on, every open secret closes to members and stays readable by admins; one already restricted keeps its people", async () => {

@@ -1,8 +1,9 @@
 // Vault access (docs/architecture/vault.md, Access) as `cast vault` prints it:
 // who may use a team secret, the line that says how to ask for a locked one,
-// and `--only`, which restricts a secret where its value first lands. Changing
-// access afterwards is a person's job on the Vault page; a token never does it.
-import { accessLabel, ROLE_LABEL, type AccessSummary, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
+// `--only`, which restricts a secret where its value first lands, and what a
+// team admin closes from here (`restrict`, `admins-only`). Every other change of
+// access is a person's job on the Vault page; a token never does it.
+import { accessLabel, adminsOnlyAccess, ROLE_LABEL, type AccessInput, type AccessSummary, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import { apiPost, type PublishDeps } from "../castApi.js";
 import { fail } from "../externalDataCli.js";
@@ -49,7 +50,7 @@ export function formatAccess(s: Pick<SecretMeta, "name" | "short_id" | "workspac
     row("you", ROLE_LABEL[s.role ?? (s.status === "locked" ? "none" : "manage")]),
   ];
   if (s.status === "locked") lines.push("", lockedLine(s.name, s.access));
-  lines.push("", "Only a person changes who can use it, on the Vault page.");
+  lines.push("", s.access ? "Only a person changes who can use it, on the Vault page." : `A team admin restricts it with cast vault restrict ${s.name}. Every other change is made by a person, on the Vault page.`);
   return lines.join("\n");
 }
 
@@ -64,8 +65,17 @@ export type TeamPerson = { _id: string; name: string; handle?: string | null; is
  * refused with where groups are set.
  */
 export function onlyAccess(spec: string, people: readonly TeamPerson[], team: string): { access: Pick<SecretAccess, "team"> & { grants: { to: { user: string }; role: "use" }[] }; names: string[] } | { error: string } {
+  const found = pickPeople(spec, people, team, "--only");
+  if (!Array.isArray(found)) return found;
+  return { access: { team: "none", grants: found.map((p) => ({ to: { user: p._id }, role: "use" as const })) }, names: found.map(personLabel) };
+}
+
+const personLabel = (p: TeamPerson) => (p.is_you ? "you" : p.name);
+
+/** The people a flag names, once each, or why a word names no one person. */
+function pickPeople(spec: string, people: readonly TeamPerson[], team: string, flag: string): TeamPerson[] | { error: string } {
   const words = spec.split(",").map((w) => w.trim()).filter(Boolean);
-  if (!words.length) return { error: "--only takes people: --only @ana,@raj (cast teams members lists them)" };
+  if (!words.length) return { error: `${flag} takes people: ${flag} @ana,@raj (cast teams members lists them)` };
   const picked = new Map<string, TeamPerson>();
   for (const word of words) {
     const bare = word.replace(/^@/, "").toLowerCase();
@@ -79,15 +89,58 @@ export function onlyAccess(spec: string, people: readonly TeamPerson[], team: st
     }
     picked.set(hit._id, hit);
   }
-  const chosen = [...picked.values()];
-  return { access: { team: "none", grants: chosen.map((p) => ({ to: { user: p._id }, role: "use" as const })) }, names: chosen.map((p) => (p.is_you ? "you" : p.name)) };
+  return [...picked.values()];
+}
+
+/** `cast vault restrict`: the team's admins manage it, and the people named use or manage it. Someone on both flags manages. */
+export function restrictedAccess(o: { use?: string; manage?: string }, people: readonly TeamPerson[], team: string): { access: AccessInput; who: string } | { error: string } {
+  const manage = o.manage === undefined ? [] : pickPeople(o.manage, people, team, "--manage");
+  if (!Array.isArray(manage)) return manage;
+  const named = o.use === undefined ? [] : pickPeople(o.use, people, team, "--use");
+  if (!Array.isArray(named)) return named;
+  const use = named.filter((p) => !manage.some((m) => m._id === p._id));
+  const { grants } = adminsOnlyAccess();
+  return {
+    access: { team: "none", grants: [...grants, ...manage.map((p) => ({ to: { user: p._id }, role: "manage" as const })), ...use.map((p) => ({ to: { user: p._id }, role: "use" as const }))] },
+    who: ["the team's admins (can manage)", ...manage.map((p) => `${personLabel(p)} (can manage)`), ...use.map((p) => `${personLabel(p)} (can use)`)].join(", "),
+  };
+}
+
+export const teamPeople = async (deps: PublishDeps, team_id: string): Promise<TeamPerson[]> =>
+  (await apiPost(deps, "/cli/chat/people", { team_id }, { read: true })).people;
+
+/** What `/cli/vault/admins-only-preview` answers (convex vaultAccess.adminsOnlyPreview). */
+export type AdminsOnlyPreview = {
+  on: boolean; closing: { left: number; stopped: boolean } | null; shared: { short_id: string; name: string }[];
+  open: number; asked: number; restricted: number; everyone: number; loses: string[]; stored: boolean;
+};
+
+const secretsN = (n: number) => `${n} ${n === 1 ? "secret" : "secrets"}`;
+
+/** `cast vault admins-only`: where the switch stands, or what turning it on would do. */
+export function formatAdminsOnly(p: AdminsOnlyPreview, team: string): string {
+  if (p.closing) {
+    const left = p.closing.left ? `${secretsN(p.closing.left)} still open` : "every secret is closed, finishing up";
+    return `Admins only is on in ${team}: ${left}${p.closing.stopped ? ". It stopped: run it again with --yes to resume" : ""}`;
+  }
+  if (p.on) {
+    return [`Admins only is on in ${team}`, ...(p.shared.length ? ["The whole team can still use:", ...p.shared.map((s) => `  ${s.short_id}  ${s.name}`)] : [])].join("\n");
+  }
+  return [
+    `Admins only is off in ${team}. On, it does this:`,
+    `  closes to the admins       ${secretsN(p.open)}`,
+    ...(p.asked ? [`  keeps the one who asked    ${secretsN(p.asked)}`] : []),
+    `  keeps the people it names  ${secretsN(p.restricted)}`,
+    ...(p.everyone ? [`  stays usable by everyone   ${secretsN(p.everyone)}`] : []),
+    `  loses use                  ${p.loses.join(", ") || "nobody"}`,
+    ...(p.stored && p.loses.length ? ["Anyone who already copied a value still has it until it is rotated."] : []),
+  ].join("\n");
 }
 
 /** `--only` as the access a create or request sends, resolved against the team it lands in (onlyAccess). */
 export async function onlyFor(deps: PublishDeps, spec: string, where: { body: { team_id: string } | { personal: true }; label: string }): Promise<Extract<ReturnType<typeof onlyAccess>, { access: unknown }>> {
   if (!("team_id" in where.body)) fail(`--only restricts a team secret; one in ${where.label} is already yours alone`);
-  const { people }: { people: TeamPerson[] } = await apiPost(deps, "/cli/chat/people", { team_id: where.body.team_id }, { read: true });
-  const res = onlyAccess(spec, people, where.label);
+  const res = onlyAccess(spec, await teamPeople(deps, where.body.team_id), where.label);
   if ("error" in res) fail(res.error);
   return res;
 }

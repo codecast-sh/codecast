@@ -322,7 +322,7 @@ still manages it.
 
 **Admins only.** An admin switches a team's Vault to its admins alone in
 Settings > Vault access (`teams.vault_admins_only`, `vaultAccess.setAdminsOnly`,
-a person signed in). Every secret open to the whole team narrows to
+or `cast vault admins-only`, which only turns it on). Every secret open to the whole team narrows to
 `{ team: none, admins: manage }` in pages (`narrowToAdminsPage`), then
 settled as any narrowing is, so a value someone losing use held is marked
 exposed. Settling reads per person and per kept value, so it runs after every
@@ -352,7 +352,13 @@ team's redaction version.
 changes its value, name, env, sites or access, or deletes it
 (`heldForPerson`); a token sets access only where a value first lands (create,
 a first request, fill: `--only` on a repeated request or a renewal is refused)
-and may switch a guard on. A widening goes through the
+and may switch a guard on. A team admin's token may also close what is still
+open: `cast vault restrict` (`setAccess` with a token) restricts a secret open to
+the whole team, always with the admins on Can manage, and `cast vault
+admins-only` turns that switch on, never off. Neither gives anyone a use they
+lacked, and an admin can undo either on the web, so an admin's agent can lock a
+Vault down without a person at the screen. A secret already restricted is refused
+to a token, narrowing included. A widening goes through the
 consequential confirm, takes a passkey on a secret with Passkey on, and is held in an
 agent-driven tab; a change that would leave nobody able to manage the secret
 is refused. A sign-in saved again from the person's own Chrome at their ask on
