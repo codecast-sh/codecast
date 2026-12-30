@@ -33,7 +33,7 @@ export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFi
 export { CC_SCOPED_PROBE_SYSTEM, fetchRateLimitFingerprint, fetchTokenUsageSnapshot } from "./ccTokenProbe.js";
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
+import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, markFleetMoving, readFleetState, type FleetState } from "./ccFleetState.js";
 export { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
 import {
   ccCredentialFile,
@@ -287,7 +287,7 @@ export function adoptPushedCredential(now = Date.now()): boolean {
   return submitAdoptJob(file, ccKeychainWriteItem(), ccCredentialFile(), defaultConfigDir(), now);
 }
 
-function claudeJsonPath(): string {
+export function claudeJsonPath(): string {
   return path.join(homeDir(), ".claude.json");
 }
 
@@ -1597,7 +1597,7 @@ export async function putFleetOn(name: string, now = Date.now()): Promise<FleetS
   if (!bearer) {
     throw new CcAccountError(`Profile "${name}" has no setup-token and no live login to put on the fleet — sign into it again from Settings`);
   }
-  if ((await readFleetStoreBlob()) !== bearer.blob) await writeFleetStoreBlob(bearer.blob);
+  if ((await readFleetStoreBlob()) !== bearer.blob) { markFleetMoving(); await writeFleetStoreBlob(bearer.blob); }
   const before = readFleetState();
   // After the write: a pane launched before it holds the old account.
   const profileSince = before?.profile === name ? before.profile_since : Math.max(now, Date.now());
@@ -2773,7 +2773,7 @@ interface ActiveStamp {
   since: number;
 }
 
-function activeStampPath(): string {
+export function activeStampPath(): string {
   return path.join(defaultConfigDir(), "cc-active.json");
 }
 

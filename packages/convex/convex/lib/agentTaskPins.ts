@@ -95,7 +95,10 @@ export async function refusedForOldDaemon(ctx: TaskCtx, task: Doc<"agent_tasks">
   const { row, agent, definition } = view;
   const named = triggerClientOf(agent);
   const limited = triggerAgentRefusal({ agent_type: named === null ? "claude" : agent, storedAgent: task.agent_type, mode: task.mode, cc_account: row.cc_account, claude_profile: row.claude_profile, existing: true, definition });
-  const needsNew = !!limited || triggerNeedsNewDaemon({ ...row, agent_type: agent });
+  // An older daemon writes the run's script by the stored agent: exactly `codex` is Codex and all else is Claude. A Codex
+  // run it is told of any other way (the definition's agent, a stored "Codex") it starts wrong, or on Claude.
+  const misread = named === "codex" && task.agent_type !== "codex";
+  const needsNew = misread || !!limited || triggerNeedsNewDaemon({ ...row, agent_type: agent });
   const gone = !needsNew && !!task.agent_definition && !definition; // an older daemon would run without it, and without the read-only mode it set
   if (!needsNew && !gone) return false;
   const summary = `Failed: ${gone ? definitionGoneReason(task.agent_definition!) : OLD_DAEMON_PIN_ERROR}`;

@@ -31,8 +31,7 @@ const POLLED: Record<string, unknown> = {
 };
 
 /** Launches `polled` with a claim that answers `claimed` as the wire carries it, and returns what the launch was built from. */
-async function launchOf(key: string, claimed: Record<string, unknown>) {
-  const polled = { ...spawnTask(`task-claimed-${key}`, dir), [key]: POLLED[key] };
+async function launchOf(key: string, claimed: Record<string, unknown>, polled: any = { ...spawnTask(`task-claimed-${key}`, dir), [key]: POLLED[key] }) {
   written.add(`task-claimed-${key}`);
   const wire = JSON.parse(JSON.stringify({ ...polled, ...claimed, status: "running" }));
   const { scheduler } = makeScheduler([polled], { claimResult: () => wire });
@@ -58,6 +57,25 @@ describe("a key the claim leaves out is not launched from the polled copy", () =
       expect(seen.task[key]).toBeUndefined();
     });
   }
+
+  it("a model, a precheck and an old precheck message go the same way", async () => {
+    const polled = { ...spawnTask("task-claimed-rest", dir), model: "opus", schedule_type: "recurring", precheck: "exit 1", precheck_message: "old" };
+    written.add(polled._id);
+    const seen = await launchOf("rest", { ...polled, model: undefined, precheck: undefined, precheck_message: undefined }, polled);
+    expect(seen.task).not.toHaveProperty("model");
+    expect(seen.task).not.toHaveProperty("precheck");
+    expect(seen.task).not.toHaveProperty("precheck_message");
+  });
+
+  it("a trigger taken out of its session and pinned since the poll starts a run of its own under the pin, and sends that session nothing", async () => {
+    const polled = { ...spawnTask("task-claimed-unbound", dir), originating_conversation_id: "conv-old" };
+    const wire = JSON.parse(JSON.stringify({ ...polled, originating_conversation_id: undefined, cc_account: "gone", status: "running" }));
+    const { scheduler, calls } = makeScheduler([polled], { claimResult: () => wire });
+    try { await scheduler.executeTask(polled); } finally { scheduler.stop(); }
+    expect(calls.injected).toEqual([]);
+    expect(calls.completed).toEqual([]);
+    expect(calls.failed[0].error).toContain('no saved account named "gone"');
+  });
 
   it("a parked session the claim dropped starts a fresh session, not --resume of the old one", async () => {
     const seen = await launchOf("parked_run_session_uuid", { parked_run_session_uuid: undefined });

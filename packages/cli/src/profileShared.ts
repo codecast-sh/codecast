@@ -90,6 +90,8 @@ export async function launchAccountOf(conversationId: string | undefined, accoun
     const why = pinsPoolCopy(account) ? "is a shared one, and this machine is not running on it now. Move the machine to it in Settings, or change the trigger's account" : "is signed out on this machine. Sign in again from Settings";
     throw new PinUnavailableError(`The account this trigger is pinned to ${why}. ${PIN_NEVER_FALLS_BACK}`);
   }
+  // The shell checks again: the credential can go, and the store or the login can change account, before the line runs.
+  if (opts?.pinBy === "task" && account) return { ...launch, prefix: (await import("./fixedPinLaunch.js")).fixedPinPrefix(launch, account) };
   return launch;
 }
 
