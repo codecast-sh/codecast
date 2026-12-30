@@ -71,7 +71,7 @@ export type VariantChanges = {
   graph: Array<{ key: string; from: string | null; to: string | null }>;
 };
 
-const STATION_FIELDS = ["label", "type", "prompt", "script", "model", "backend", "agent", "reasoning_effort", "timeout", "definition", "reviewer", "doc", "card", "max_visits", "max_retries", "goal_gate"] as const satisfies ReadonlyArray<keyof WorkflowNode>;
+const STATION_FIELDS = ["label", "type", "prompt", "script", "model", "backend", "agent", "reasoning_effort", "timeout", "definition", "reviewer", "keeps_agent", "doc", "card", "max_visits", "max_retries", "goal_gate"] as const satisfies ReadonlyArray<keyof WorkflowNode>;
 
 /** What a variant changes from the flow it extends, station by station (a segment's stations count as the segment). */
 export function variantChanges(base: WorkflowGraph, variant: WorkflowGraph): VariantChanges {

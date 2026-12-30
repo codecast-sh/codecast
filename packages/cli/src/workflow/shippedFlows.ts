@@ -85,7 +85,7 @@ export const SHIPPED_FLOW_STATIONS_SNAPSHOT_PATH = "packages/web/lib/line/shippe
 
 /** A station's words, stored once in `texts` and named by index: the change line repeats every segment's prompts. */
 const STATION_TEXT_FIELDS = ["prompt", "script", "system", "doc"] as const;
-const STATION_SETTING_FIELDS = ["model", "reasoning_effort", "backend", "agent", "definition", "isolated", "reviewer", "timeout", "max_visits", "max_retries", "parks", "output", "max_tokens"] as const;
+const STATION_SETTING_FIELDS = ["model", "reasoning_effort", "backend", "agent", "definition", "isolated", "reviewer", "keeps_agent", "timeout", "max_visits", "max_retries", "parks", "output", "max_tokens"] as const;
 
 export function shippedFlowStationsSnapshot(): { texts: string[]; flows: Record<string, Record<string, Record<string, string | number | boolean>>> } {
   const texts: string[] = [];

@@ -49,6 +49,7 @@ export const workflowNodeValidator = v.object({
   // local run, so every attribute the runner reads is stored.
   definition: v.optional(v.string()),
   reviewer: v.optional(v.boolean()),
+  keeps_agent: v.optional(v.boolean()),
   timeout: v.optional(v.number()),
   temperature: v.optional(v.number()),
   doc: v.optional(v.string()),

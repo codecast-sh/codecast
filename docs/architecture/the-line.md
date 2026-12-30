@@ -207,6 +207,11 @@ Node fidelity. `definition`, `reviewer`, `timeout` and `temperature` are
 persisted on `workflows.nodes` (schema, `workflows.upsert`, the CLI push) so a
 run the daemon executes from the stored graph matches a local run.
 
+A run's own session that is out of usage goes on as the other agent after a
+few minutes (`subjectLimit.ts`). `keeps_agent=true` on a station turns that
+off: the session waits for its limit and gets no message, for a reviewer whose
+verdict counts only when nothing reached it after its brief.
+
 ## L9. The sweep starts the line
 
 The sweep's cron is off since 2026-10-02 (`crons.ts` keeps a note on how to
