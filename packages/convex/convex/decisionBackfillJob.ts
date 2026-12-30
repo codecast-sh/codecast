@@ -34,6 +34,8 @@ export const SEARCH_PAGE = 50;
 export const PAGE_GAP_MS = 2_000;
 /** A running row untouched this long lost its page chain; the cron schedules the page again. */
 export const STALE_MS = 5 * 60_000;
+/** The page counts are a floor: a page is found only through a stamped card that still names it (decisionTeamBackfill pageChanges). */
+export const PAGES_NOTE = "pages named by no stamped card are not counted";
 /** Tries at one page before the run stops as failed. */
 export const MAX_ATTEMPTS = 5;
 
@@ -114,7 +116,7 @@ export const page = internalMutation({
         return;
       }
       await ctx.db.patch(run._id, { team, step: "search", cursor: undefined, attempts: 0, updated_at: now });
-      console.log(JSON.stringify({ decisionTeamBackfill: { dryRun: DRY_RUN, status: "answered", since: 0, ...team } }));
+      console.log(JSON.stringify({ decisionTeamBackfill: { dryRun: DRY_RUN, status: "answered", since: 0, ...team, pagesNote: PAGES_NOTE } }));
       await ctx.scheduler.runAfter(PAGE_GAP_MS, internal.decisionBackfillJob.page, { run: run._id });
       return;
     }
