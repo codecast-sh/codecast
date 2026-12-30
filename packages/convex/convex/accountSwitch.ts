@@ -260,7 +260,7 @@ export const requestAccountSwitch = mutation({
       if (args.conversation_ids) {
         if (args.conversation_ids.length !== 1) throw new Error("Choose one parked Codex session");
         const id = args.conversation_ids[0];
-        const { blocked } = await listBlockedConversations(ctx, userId, true, false, null);
+        const { blocked } = await listBlockedConversations(ctx, userId, true, false, null, { only: id, move: true, person: !args.api_token });
         const park = blocked.find(c => c._id === id);
         if (!park) return { devices: 0, conversations: 0, unreachable: 0, command_ids: [] };
         if (park.agent_type !== "codex" || !onCodexLogin(park) || park.pending_api_error_kind !== "limit" ||
@@ -1655,12 +1655,14 @@ export const autoSwitchCheck = internalMutation({
       }
       await ctx.db.patch(primary._id, { cc_auto_switch_state: { ...state, codex_pending: undefined } });
       if (mode !== "off") await ctx.scheduler.runAfter(AUTO_SWITCH_COOLDOWN_MS, internal.accountSwitch.autoSwitchCheck, again);
-      const park = [...listedAll.uncapped, ...listedAll.skipped].find(c => c._id === id);
+      // The press on this one session was judged when it came in, so it is looked up the same way here.
+      const { blocked } = await listBlockedConversations(ctx, args.user_id, true, false, null, { only: id, move: true, person: true });
+      const park = blocked.find(c => c._id === id);
       if (!expired && ready && !command.error && park && blockedAt(park) === parked_at &&
           park.agent_type === "codex" && onCodexLogin(park) && park.pending_api_error_kind === "limit" &&
           (park.owner_device_id ?? primary.device_id) === owner) {
         await insertSwitchCommands(ctx, args.user_id, {
-          profile: undefined, blocked: [park], online, primary, now, continueBlocked: true,
+          profile: undefined, blocked: [park], online, primary, now, continueBlocked: true, only: id, person: true,
           continueClientIds: client_id ? { [id]: client_id } : undefined,
         });
         return { acted: "codex_continue", conversations: 1 };

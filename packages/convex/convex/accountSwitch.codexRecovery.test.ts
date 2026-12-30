@@ -89,7 +89,7 @@ describe("Codex limit parks through the backend handler", () => {
     expect(await f.run()).toMatchObject({ acted: "codex_continue" });
   });
 
-  for (const remote of [false, true]) test("a manual switch with recovery off waits for the selected " + (remote ? "host" : "laptop") + " login", async () => {
+  for (const [remote, one_brief] of [[false], [true], [false, true]]) test("a manual switch with recovery off waits for the selected " + (remote ? "host" : "laptop") + " login" + (one_brief ? ", for a session held to its brief too" : ""), async () => {
     const f = codexFixture();
     Object.assign(f.device, { cc_auto_switch: false, cc_auto_continue: false, cc_recovery_ask: false });
     const accounts = (f.device as any).codex_accounts;
@@ -98,7 +98,7 @@ describe("Codex limit parks through the backend handler", () => {
     const host = { _id: "devices_host", device_id: "host", is_remote: true, user_id: "users_owner",
       last_seen: f.now, codex_accounts: { active_email: accounts.active_email, profiles: [] } };
     if (remote) f.tables.devices.push(host);
-    const park = { ...f.park(), owner_device_id: remote ? "host" : "mac" };
+    const park = { ...f.park(), owner_device_id: remote ? "host" : "mac", one_brief };
     f.tables.conversations.push(park, f.park("another"));
     const polls: any[] = [];
     const schedule = async (_time: number, _fn: unknown, args: unknown) => { polls.push(args); };
