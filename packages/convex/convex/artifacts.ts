@@ -47,7 +47,7 @@ import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
 import { CARD_GATE_MESSAGE, editLinkOpens, gateFailure, isExpired, isGated, isMemberGated, isReaderKey, mTokenHolder, READER_KEY_READS, teamGateMessage } from "./lib/artifactGates";
-import { type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits, startsClosed, audienceChange } from "./lib/cardPages";
+import { type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits, startsClosed, audienceChange, listKeepsPageReaders } from "./lib/cardPages";
 import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow, pageStanding } from "./lib/artifactList";
 import { regulatedTeamFor, teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { isRegulatedTeam } from "./lib/accessLog";
@@ -958,7 +958,7 @@ export const applyManage = internalMutation({
       if (refusal) throw new Error(refusal);
       const change = args.audience ? await audienceChange(ctx, row, args.audience, !!gate) : null;
       // A list must not lose a decision, including one filed since its preflight. This check and the write are atomic.
-      const held = args.from_list && args.audience === "team" && !!change?.patch && !!change.said.older_decisions;
+      const held = args.from_list && args.audience === "team" && !!change?.patch && (!!change.said.older_decisions || !(await listKeepsPageReaders(ctx, row, change.patch.card_gate ?? [])));
       if (change) page = { ...(await pageStanding(ctx, row)), ...change.said, ...(held ? { skip: "not_known" as const, decisions: [], teams: [], older_decisions: 0 } : {}), done: !!change.patch && !args.dry_run && !held };
       // Said of a page that is open already, it is a choice all the same, and a later decision leaves it open.
       if (args.audience === "public" && page?.skip === "already_open" && !args.dry_run) await ctx.db.patch(row._id, { opened_on_purpose: true });

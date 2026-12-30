@@ -175,12 +175,14 @@ the open decisions by `by_task`.
   The first signed-in list lookup starts a one-time automatic legacy fill in
   small, spaced pages. Lists refuse until its final page marks completion;
   no production admin key or manual backfill is needed. A per-page lookup
-  bound gives the same generic refusal. If a team
-  decision is unreadable or the proposed gate drops a decision, the list
-  preflight leaves every page unchanged with the same generic refusal.
+  bound gives the same generic refusal. An unreadable reference from any
+  workspace, an unreadable team decision, or an incomplete preflight leaves
+  every page unchanged with that refusal. The closing transaction checks
+  every current reference against its proposed gate, including late filings.
   Named single-page closes are unchanged. The closing mutation checks the
   limit again, so a late filing can hold a later page after earlier ones
-  closed; each row reports its actual outcome. Older CLIs omit the list
+  closed; each row reports its actual outcome. Failed reads are never
+  treated as uncertain writes or given public-reopening advice. Older CLIs omit the list
   flag and keep their old behavior until the CLI release installs it.
   A file published again updates its closed page only from the session that
   filed it; another session's card gets a page of its own (`pageToUpdate`),

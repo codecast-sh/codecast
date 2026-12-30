@@ -29,9 +29,8 @@ import { makeQueueWaitDb } from "./lib/queueWait";
 import { makeWellFormedDb } from "./lib/wellFormed";
 import { makeRemoteAddressDb } from "./lib/remoteAddressDb";
 import { makeAdoptionReleaseDb } from "./lib/adoptionRelease";
-import { makeDecisionParkWakeDb } from "./lib/decisionParkWake";
+import { makeDecisionParkWakeDb, makeDecisionPageReferencesDb } from "./lib/decisionParkWake";
 
-import { makeDecisionPageReferencesDb } from "./lib/decisionPageReferences";
 
 const SYNC_ACK = Symbol.for("codecast.syncAckCollector");
 

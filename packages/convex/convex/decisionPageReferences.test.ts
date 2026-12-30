@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { OPTIONS, world, type World } from "./cardPages.testkit";
 import { finishPageIndex } from "./pagesShown.testkit";
-import { makeDecisionPageReferencesDb, PAGE_REFERENCE_BATCH, PAGE_REFERENCE_DELAY, PAGE_REFERENCE_LIMIT } from "./lib/decisionPageReferences";
+import { makeDecisionPageReferencesDb, PAGE_REFERENCE_BATCH, PAGE_REFERENCE_DELAY, PAGE_REFERENCE_LIMIT } from "./lib/decisionParkWake";
 
 const state = (w: World) => w.t.run((ctx) => ctx.db.query("decision_page_reference_index").first());
 const refs = (w: World) => w.t.run((ctx) => ctx.db.query("decision_page_references").collect());
