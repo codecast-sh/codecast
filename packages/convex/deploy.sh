@@ -233,11 +233,21 @@ run_push() {
 # Files that register no function are left out of the push as modules of their own (scripts/entry-filter.cjs says why).
 # CONVEX_DEPLOY_ALL_FILES=1 in front of this script pushes every file.
 ENTRY_FILTER="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$PWD/scripts/entry-filter.cjs\""
+# A push that something else killed is sent again while this deploy still has its turn: on 2026-12-30 a machine short of
+# memory killed the push of three landings CI had passed, and each lost its place in line. The same tree twice is safe.
 PUSHING=""
-trap 'stop_push 143' TERM
-trap 'stop_push 130' INT
-trap 'stop_push 129' HUP
-run_push ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT NODE_OPTIONS="$ENTRY_FILTER" npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@"
+for try in 1 2 3; do
+    trap 'stop_push 143' TERM
+    trap 'stop_push 130' INT
+    trap 'stop_push 129' HUP
+    code=0
+    run_push ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT NODE_OPTIONS="$ENTRY_FILTER" npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@" || code=$?
+    case "$code" in 137|143) ;; *) break ;; esac
+    if [ "$try" = 3 ] || ! held; then break; fi
+    echo "the push was killed on this machine (exit $code), not by this deploy; sending it again in 20s (try $((try + 1)) of 3)" >&2
+    sleep 20
+done
+[ "$code" = 0 ] || exit "$code"
 restore_convex_env
 
 # Tell the Changes page the backend now runs this commit (deploy marker,
