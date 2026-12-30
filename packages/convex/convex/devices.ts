@@ -51,6 +51,7 @@ import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
 import { holdRowOf, leaveRefusal, requireMovable, takeRefusal } from "./lib/machineChange";
 import { ownDevice } from "./lib/startQueue";
+import { noteRoleMove } from "./lib/seatPlace";
 
 export { sanitizeSshHost };
 
@@ -677,6 +678,9 @@ export async function performReparentSessionToDevice(
   if (conv.standing_role_id) {
     const role = await ctx.db.get(conv.standing_role_id);
     if (role?.failover && role.failover.to?.device_id !== args.device_id) await ctx.db.patch(role._id, { failover: undefined });
+    if (role && priorDeviceId && deviceChanged) {
+      await noteRoleMove(ctx, role, { by: userId, from: { device_id: priorDeviceId, label: priorDevice?.label || priorDeviceId }, to: { device_id: args.device_id, label: device.label || args.device_id } });
+    }
   }
 
   if (deviceChanged) {
