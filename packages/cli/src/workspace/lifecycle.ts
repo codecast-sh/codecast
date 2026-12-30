@@ -21,6 +21,7 @@
 
 import { execFileAsync } from "../proc.js";
 import { execFileSyncToFile, execFileToFile, halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
+import { makeWorktreesDir } from "./worktreesDir.js";
 import { materializing } from "./materializeSlot.js";
 import { DiskFullError, worktreeDiskRefusal } from "../diskFull.js";
 import { WIP_SNAPSHOT_SUBJECT } from "../wipSnapshot.js";
@@ -869,9 +870,8 @@ async function recreateSeededWorktree(repoRoot: string, name: string, branch: st
  * delivery, injection and the heartbeat for the seconds it runs (ct-49540).
  */
 async function createGitWorktree(repoRoot: string, name: string, branch: string, startPoint?: string, altBranch?: string): Promise<{ path: string; branch: string }> {
-  const worktreeDir = path.join(repoRoot, WORKTREES_DIR);
-  const worktreePath = path.join(worktreeDir, name);
-  await fs.promises.mkdir(worktreeDir, { recursive: true });
+  const worktreePath = path.join(repoRoot, WORKTREES_DIR, name);
+  await makeWorktreesDir(repoRoot);
 
   if (startPoint) {
     if (fs.existsSync(worktreePath)) throw new Error(`worktree directory ${worktreePath} already exists`);
