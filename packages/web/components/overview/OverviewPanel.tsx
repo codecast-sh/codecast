@@ -24,7 +24,7 @@ type Links = { conversationId: string; onJump: Jump };
  * it is given (lib/overviewView decides). A session with no overview shows
  * `first`: its pinned line and everything people asked, with nothing said
  * about what came of it. That waits for the server to say there is none, so a
- * written overview is never preceded by the lesser view.
+ * written overview is never preceded by the lesser view, unless it cannot say.
  */
 export function OverviewPanel({ conversationId, view, first, coveredAt, updating, who, onJump, waiting }: { conversationId: string; view: OverviewView; first: { asks: FirstLookAsk[]; line: string }; coveredAt?: number; updating: boolean; who: Who; onJump: Jump; waiting?: ReactNode }) {
   const t = useT();
@@ -32,6 +32,7 @@ export function OverviewPanel({ conversationId, view, first, coveredAt, updating
   const now = useCoarseNow(60_000);
   const time = (at: number) => messageTime(at, locale, now);
   const { newAsks } = view;
+  const unwritten = view.body === "writing" || view.body === "none" || view.body === "unknown";
   const stamp = view.body !== "ready" ? "" : updating ? t("Updating") : newAsks.length ? t("Before your last message") : coveredAt ? t("As of {time}", { time: time(coveredAt) }) : "";
   const gap = view.gap && <li className="cc-overview-step cc-overview-dim" data-end="gap">{t("{from} to {to} is not covered here. The session is too long to read whole.", { from: time(view.gap.from), to: time(view.gap.to) })}</li>;
   return (
@@ -47,7 +48,7 @@ export function OverviewPanel({ conversationId, view, first, coveredAt, updating
             {view.detail && <p className="cc-overview-detail">{view.detail}</p>}
           </>
         )}
-        {(view.body === "writing" || view.body === "none") && first.line && <p className="cc-overview-headline">{first.line}</p>}
+        {unwritten && first.line && <p className="cc-overview-headline">{first.line}</p>}
         {waiting ? <ul className="cc-overview-waiting">{waiting}</ul> : view.needs && (
           <button type="button" className="cc-overview-needs" onClick={() => view.now && onJump(view.now.message_id, view.now.at)}>
             <CornerDownRight aria-hidden />
@@ -61,7 +62,7 @@ export function OverviewPanel({ conversationId, view, first, coveredAt, updating
           <p>{view.about}</p>
         </section>
       )}
-      {(view.body === "writing" || view.body === "none") && (
+      {unwritten && (
         <>
           {first.asks.length > 0 && (
             <section className="cc-overview-part">
@@ -73,9 +74,11 @@ export function OverviewPanel({ conversationId, view, first, coveredAt, updating
               </ol>
             </section>
           )}
-          <p className="cc-overview-reading cc-overview-dim" role="status" data-updating={view.body === "writing" || undefined}>
-            {view.body === "writing" ? t("Reading the session") : t("The overview could not be written. It is tried again the next time you open this.")}
-          </p>
+          {view.body !== "unknown" && (
+            <p className="cc-overview-reading cc-overview-dim" role="status" data-updating={view.body === "writing" || undefined}>
+              {view.body === "writing" ? t("Reading the session") : t("The overview could not be written. It is tried again the next time you open this.")}
+            </p>
+          )}
         </>
       )}
       {(view.steps.length > 0 || newAsks.length > 0) && (

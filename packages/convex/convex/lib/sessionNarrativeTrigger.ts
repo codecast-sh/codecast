@@ -20,7 +20,7 @@ export const READY_MS = 3 * 24 * 60 * 60_000;
 export const READY_WAIT_MS = 3 * 60 * 60_000;
 
 type Followed = Pick<Doc<"conversations">, "message_count" | "last_person_turn_at" | "is_subagent" | "is_workflow_sub" | "agent_task_id" | "inbox_dismissed_at" | "inbox_killed_at">;
-type Written = Pick<Doc<"session_narratives">, "written_at" | "narrative">;
+type Written = Pick<Doc<"session_narratives">, "written_at" | "covered_at" | "narrative">;
 
 /** Whether a session nobody has open should have an overview written for whoever opens it next. */
 export function keepsReady(c: Followed, row: Written | null | undefined, now: number): boolean {
@@ -28,7 +28,8 @@ export function keepsReady(c: Followed, row: Written | null | undefined, now: nu
   const wrote = c.last_person_turn_at;
   if (!wrote || !c.message_count || now - wrote > READY_MS) return false;
   if (row?.written_at === undefined || (row.narrative && !toldInFull(row.narrative))) return true;
-  return wrote > row.written_at || now - row.written_at > READY_WAIT_MS;
+  // Against the newest message it was written from, not when it was finished: a request sent while it was being written is not in it.
+  return wrote > (row.covered_at ?? row.written_at) || now - row.written_at > READY_WAIT_MS;
 }
 
 /** When the overview should next be written (now or earlier: it is due), or null when nothing calls for it. */

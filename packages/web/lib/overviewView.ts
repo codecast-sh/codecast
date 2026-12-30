@@ -35,9 +35,12 @@ export type NewAsk = { id: string; at: number; text: string };
 
 const STATUS_OF: Record<WorkState, SessionStatus> = { needs_input: "needs_you", working: "working", dormant: "dormant", done: "done", idle: "idle" };
 
+/** Whether the server has said if an overview is written: not yet, it cannot be reached, or yes. */
+export type OverviewAnswer = "asking" | "silent" | "given";
+
 export type OverviewView = {
-  /** "asking": the server has not said yet whether one is written. "writing": a first overview is on its way. "none": it could not be written. */
-  body: "ready" | "asking" | "writing" | "none";
+  /** "asking": the server has not said yet whether one is written. "writing": a first overview is on its way. "none": it could not be written. "unknown": the server cannot be asked, so only what the window knows is shown. */
+  body: "ready" | "asking" | "unknown" | "writing" | "none";
   status: SessionStatus | null;
   headline: string;
   detail: string;
@@ -54,10 +57,10 @@ export type OverviewView = {
   newAsks: NewAsk[];
 };
 
-export function overviewView(input: { row: NarrativeRow | null | undefined; workState: WorkState | null; newAsks: NewAsk[]; waiting: number; asking?: boolean }): OverviewView {
+export function overviewView(input: { row: NarrativeRow | null | undefined; workState: WorkState | null; newAsks: NewAsk[]; waiting: number; answer?: OverviewAnswer }): OverviewView {
   const n = input.row?.narrative;
   const status = input.workState ? STATUS_OF[input.workState] : null;
-  if (!n) return { body: input.asking ? "asking" : input.row?.status === "failed" ? "none" : "writing", status, headline: "", detail: "", needs: "", about: "", steps: [], left: [], newAsks: [] };
+  if (!n) return { body: input.answer === "asking" ? "asking" : input.answer === "silent" ? "unknown" : input.row?.status === "failed" ? "none" : "writing", status, headline: "", detail: "", needs: "", about: "", steps: [], left: [], newAsks: [] };
   const skipped = input.row?.skipped;
   // A message since may have answered it, and a live question says it better.
   const needs = input.newAsks.length || input.waiting ? "" : n.needs;
