@@ -57,6 +57,13 @@ export function stationNotRun(node: WorkflowNode, context: Record<string, string
   return "failure";
 }
 
+/** Fails, once, the station a resume nobody asked for must not run again (`resumed.refused`, runResume.ts automaticResumeRefusal). */
+export function refuseResumedStation(node: WorkflowNode, context: Record<string, string>, resumed: { refused?: string }): NodeOutcome {
+  const why = resumed.refused;
+  resumed.refused = undefined;
+  return stationNotRun(node, context, `${node.label} did not run: ${why}`);
+}
+
 // $var in a script expands like $var in a prompt, but each value is quoted
 // for the place it lands, so a task title with shell metacharacters stays
 // data: single-quoted in bare words, backslash-escaped inside "...", and

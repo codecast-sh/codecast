@@ -14,8 +14,7 @@ import { codecastPath } from "../codecastDir.js";
 import { isPidAlive } from "../workspace/chrome.js";
 import { tookPastStart } from "@codecast/shared/contracts/runStart";
 import { LINE_DEPLOY_GRAPH } from "@codecast/shared/contracts/lineDeploy";
-import type { NodeOutcome, WorkflowGraph, WorkflowNode, WorkflowRunState } from "./types";
-import { stationNotRun } from "./commandStation";
+import type { NodeOutcome, WorkflowGraph, WorkflowRunState } from "./types";
 import { PANE_WRAPPER, RUNNER_EXIT_MARK, readPaneExit } from "../tmuxRoute.js";
 
 // ─── The runner's claim on a run ──────────────────────────
@@ -450,13 +449,6 @@ export const SEND_NOT_RESUMED = "the runner died during Send; not resumed, so a 
  */
 export function automaticResumeRefusal(flowSlug: string | undefined, nodeId: string): string | null {
   return flowSlug === LINE_DEPLOY_GRAPH && nodeId === "send" ? SEND_NOT_RESUMED : null;
-}
-
-/** Fails, once, the station a resume nobody asked for must not run again (`resumed.refused`, automaticResumeRefusal). */
-export function refuseResumedStation(node: WorkflowNode, context: Record<string, string>, resumed: { refused?: string }): NodeOutcome {
-  const why = resumed.refused;
-  resumed.refused = undefined;
-  return stationNotRun(node, context, `${node.label} did not run: ${why}`);
 }
 
 /** A row is mid-run when it is live and a runner reported past its start. */
