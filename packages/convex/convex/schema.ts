@@ -1831,7 +1831,7 @@ export default defineSchema({
     // `migrations:releaseFolderHeldSessions` sorts them by the org log.
     org_role_hold: v.optional(v.union(v.literal("bound"), v.literal("filed"))),
     // Under the session_owners team feature (shared contracts/sessionOwners):
-    // a role started it on its own (spawn.recordHandStart: a hand, a line
+    // a role started it on its own (lib/roleStart.recordHandStart: a hand, a line
     // run), so it has no implicit starter owner. Stamped on every team; read
     // only where the feature is on. `ownerMigrations:backfillRoleStarted`
     // stamps sessions from before the field.
