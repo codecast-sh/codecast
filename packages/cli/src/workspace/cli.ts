@@ -315,6 +315,13 @@ export function registerWorkspaceCommand(program: Command): void {
       process.exitCode = await runWsInstall(findRepoRoot(), opts.since);
     });
 
+  // For the rebase station's shell (templates/line/rebase.sh), whose git does not go through defaultExec.
+  ws.command("free-index <log>", { hidden: true })
+    .description("Remove this worktree's stale index.lock when git's output in <log> names it: exit 0 when it is gone and git is worth one more try")
+    .action(async (log: string) => {
+      const { clearStaleIndexLock } = await import("../gitIndexLock.js");
+      process.exitCode = clearStaleIndexLock(process.cwd(), fs.readFileSync(log, "utf-8")) ? 0 : 1;
+    });
   ws.command("path <name>")
     .description("Print a workspace's absolute worktree path (for `cd \"$(cast ws path <name>)\"`); looks in every worktree of this repository")
     .option("--repo <path>", "Look in this repository instead of the one the current directory is in")

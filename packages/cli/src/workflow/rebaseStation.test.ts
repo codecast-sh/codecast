@@ -68,6 +68,7 @@ describe("line rebase station", () => {
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, "cast"), `#!/bin/bash
 if [ "$1 $2" = "ws path" ]; then echo "${work}"; exit 0; fi
+if [ "$1 $2" = "ws free-index" ]; then exec bun "${root}/free-index.ts" "$3"; fi
 if [ "$1 $2" = "task comment" ]; then printf '%s\\n' "$4" >> "${comments}"; echo "ok Comment added to $3"; exit 0; fi
 if [ "$1 $2" = "ci gate" ]; then [ -f "${root}/gate-on" ] && { printf '{\\n  "repository": "o/r",\\n  "name": "codecast-ci",\\n  "on": true\\n}\\n'; exit 0; }; printf '{\\n  "repository": "o/r",\\n  "on": false\\n}\\n'; exit 0; fi
 if [ "$1 $2" = "flow landed" ]; then printf '%s\\n' "$@" > "${root}/landed-args"; [ -n "$REAL_LANDED" ] && { shift 2; exec bun "${root}/landed-shim.ts" "$@"; }; exit 0; fi
@@ -355,6 +356,21 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(r.comments).toContain("the rebase then has to run again");
     expect(r.comments).not.toContain("ship__rebase");
     expect(git(work, "rev-parse", "HEAD")).toBe(before);
+  });
+
+  test("a stale index.lock a killed git left behind is removed and the rebase goes on (ct-117190)", () => {
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const lock = path.join(work, ".git", "index.lock");
+    fs.writeFileSync(lock, "");
+    const old = new Date(Date.now() - 10 * 60_000);
+    fs.utimesSync(lock, old, old);
+    fs.writeFileSync(path.join(root, "free-index.ts"), `import { clearStaleIndexLock } from ${JSON.stringify(path.join(import.meta.dir, "../gitIndexLock.ts"))};
+process.exit(clearStaleIndexLock(process.cwd(), await Bun.file(process.argv[2]).text()) ? 0 : 1);`);
+    const r = station();
+    expect(r.json).toMatchObject({ rebased: true, landed: false });
+    expect(r.code).toBe(0);
+    expect(fs.existsSync(lock)).toBe(false);
+    expect(fs.readFileSync(path.join(work, "other.txt"), "utf-8")).toBe("y\n");
   });
 
   test("a check that fails on the rebased branch goes back to implement, and the branch returns to where it was", () => {
