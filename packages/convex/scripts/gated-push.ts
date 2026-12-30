@@ -13,8 +13,9 @@
 //   2. refuse while the tree is behind origin/main (a snapshot push from a
 //      stale tree deletes newer functions from prod, the 2026-07-15 outage), and
 //      while `git fetch` fails, since only main as it is now can tell. Asked
-//      again right before the push, with prod about the held list: both move
-//      while the typecheck runs;
+//      again right before the push, since main moves while the typecheck runs.
+//      Refuse a tree without the held list of the shared folders the same two
+//      times, whatever prod has (scripts/held-list.ts);
 //   3. take a signature of every file that ships;
 //   4. run the whole-program typecheck (`cast check convex`; a plain tsc when
 //      cast is not on PATH) and stop on any error;
@@ -28,9 +29,7 @@
 // is recorded as a dev push (`cast ship mark --via "dev watcher"`, never a
 // deploy) with this machine, the commit and uncommitted file count it pushed
 // and those changes, so a later push that drops this work can name who to
-// tell. One drop blocks a push, the held list of the shared folders
-// (scripts/held-list.ts), and so does a prod that cannot be read when the tree
-// lacks that list (a diff that failed over the tree has prod asked by itself); nothing else in the diff or the record does.
+// tell. Nothing in the diff or the record blocks a push.
 // Function logs keep streaming in the same pane through `convex logs`.
 //
 // The state machine is `Gate`, with every side effect injected, so the test
@@ -96,8 +95,8 @@ export type GateIO = {
   push: () => Promise<number>;
   /** What the push would change on prod, printed for the person; null when prod or the tree can't be read. */
   diff: () => Promise<PushChanges | null>;
-  /** Why this push must not go out (held-list.ts), or null. */
-  refusal: (changes: PushChanges | null) => Promise<Refusal | null>;
+  /** Why this tree must not be pushed (held-list.ts), or null. */
+  refusal: () => Promise<Refusal | null>;
   /** Record a push that went out as a deploy. Must not throw: a push is never undone by its record. */
   record: (changes: PushChanges | null) => Promise<void>;
   log: (line: string) => void;
@@ -143,13 +142,13 @@ export class Gate {
     return fresh === "unfetched" ? "unfetched" : "stale";
   }
 
-  /** Whether the held list keeps this push back (held-list.ts); without `changes`, a tree that lacks it has prod asked now. */
-  private async refused(changes: PushChanges | null): Promise<boolean> {
-    const refusal = await this.io.refusal(changes);
+  /** Whether this tree lacks the held list, or cannot say (held-list.ts). */
+  private async refused(): Promise<boolean> {
+    const refusal = await this.io.refusal();
     if (!refusal) return false;
     this.io.log(refusal.reason);
-    // An unreadable prod is asked again by itself; a tree that lacks the list waits for the next save or pull.
-    if (refusal.prodUnread) {
+    // A tree that did not load is asked again by itself; one that lacks the list waits for the next save or pull.
+    if (refusal.retry) {
       this.dirty = true;
       this.retryAt = this.io.now() + FAILED_PUSH_RETRY_MS;
     }
@@ -165,6 +164,9 @@ export class Gate {
     try {
       const old = await this.refuseUnlessFresh();
       if (old) return old;
+      this.dirty = false; // before the question, so a save while it is asked counts
+      if (await this.refused()) return "refused";
+      this.dirty = true;
 
       const before = await this.io.signature();
       const check = await this.io.typecheck();
@@ -179,13 +181,12 @@ export class Gate {
       this.dirty = false;
       this.io.log("Typecheck green.");
       const changes = await this.io.diff();
-      if (await this.refused(changes)) return "refused";
       // Main moves while the typecheck waits its turn: the tree that was fresh above may now delete what landed since.
       const outrun = await this.refuseUnlessFresh();
       if (outrun) return outrun;
-      // So may prod, and so may the files: a tree without the held list is judged by prod as it is now, and the push
-      // bundles what is on disk, so nothing that was checked above may have changed by the time it starts.
-      if (await this.refused(null)) return "refused";
+      // So may the files: the push bundles what is on disk, so nothing that was checked above may have changed by the
+      // time it starts.
+      if (await this.refused()) return "refused";
       if ((await this.io.signature()) !== before) {
         this.io.log("Files changed since the typecheck began; nothing was pushed, checking again after the tree settles.");
         this.dirty = true;
@@ -376,7 +377,7 @@ function tailLogs(): void {
 async function main(): Promise<void> {
   if (!existsSync(FUNCTIONS)) throw new Error(`no functions directory at ${FUNCTIONS}`);
   const remote = await baseRemote();
-  const gate = new Gate({ now: Date.now, treeIsFresh: treeIsFreshAgainst(remote), base: `${remote}/main`, signature, typecheck, push, diff, refusal: pushRefusal, record, log });
+  const gate = new Gate({ now: Date.now, treeIsFresh: treeIsFreshAgainst(remote), base: `${remote}/main`, signature, typecheck, push, diff, refusal: async () => pushRefusal(), record, log });
   for (const source of SOURCES) {
     if (!existsSync(source.dir)) continue;
     watch(source.dir, { recursive: true }, (_event, filename) => {

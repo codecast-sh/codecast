@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pushRefusal } from "./held-list";
+import { pushRefusal, type TreeHold } from "./held-list";
 import { FAILED_PUSH_RETRY_MS, Gate, QUIET_MS, STALE_RETRY_MS, bundledSources, shipsToProd, signatureOf, type CheckResult, type PushChanges, treeIsFreshAgainst, watcherMarkArgs } from "./gated-push";
 
 // Cases here start real processes, which a busy machine takes more than bun's five seconds for.
@@ -12,7 +12,7 @@ setDefaultTimeout(30_000);
 // The pusher's contract, driven with fakes: a push happens only for a quiet,
 // fresh, green tree, and a tree that moved under the push goes around again.
 
-function harness(over: Partial<{ fresh: boolean | "unfetched"; check: CheckResult; pushCode: number; base: string; changes: PushChanges | null; treeHasHeldList: boolean; prodNow: { drops: string[] } | null }> = {}) {
+function harness(over: Partial<{ fresh: boolean | "unfetched"; check: CheckResult; pushCode: number; base: string; changes: PushChanges | null; hold: TreeHold }> = {}) {
   let now = 1_000_000;
   let sig = "a";
   let checked = false;
@@ -21,7 +21,7 @@ function harness(over: Partial<{ fresh: boolean | "unfetched"; check: CheckResul
   // Each push's diff and record, in order, beside the push calls above.
   const around: string[] = [];
   const recorded: Array<PushChanges | null> = [];
-  const state = { fresh: true as boolean | "unfetched", check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, treeHasHeldList: true, prodNow: null as { drops: string[] } | null, duringTypecheck: () => {}, duringLastFetch: () => {}, ...over };
+  const state = { fresh: true as boolean | "unfetched", check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, hold: "has" as TreeHold, duringHoldCheck: () => {}, duringTypecheck: () => {}, duringLastFetch: () => {}, ...over };
   const gate = new Gate({
     now: () => now,
     // The second question of a turn comes after its typecheck.
@@ -36,7 +36,7 @@ function harness(over: Partial<{ fresh: boolean | "unfetched"; check: CheckResul
       return state.pushCode;
     },
     diff: async () => { around.push("diff"); return state.changes; },
-    refusal: (changes) => pushRefusal(changes, () => state.treeHasHeldList, async () => state.prodNow),
+    refusal: async () => { state.duringHoldCheck(); return pushRefusal(state.hold); },
     record: async (changes) => { around.push("record"); recorded.push(changes); },
     log: (l) => log.push(l),
   });
@@ -194,9 +194,8 @@ describe("a main that moves while the typecheck runs", () => {
 
 describe("what changes between the typecheck and the push", () => {
   test("an edit during the last fetch is not pushed: the tree is checked again once it settles", async () => {
-    const h = harness({ prodNow: { drops: [] } });
+    const h = harness();
     h.state.duringLastFetch = () => {
-      h.state.treeHasHeldList = false;
       h.setSig("b");
       h.gate.onChange("schema.ts");
     };
@@ -209,24 +208,12 @@ describe("what changes between the typecheck and the push", () => {
     expect(h.calls).toEqual({ push: 1, typecheck: 2 });
   });
 
-  test("the held list taken out during the last fetch is judged by prod as it is now", async () => {
-    const h = harness({ prodNow: { drops: ["table:data_sync_held"] } });
-    h.state.duringLastFetch = () => { h.state.treeHasHeldList = false; h.setSig("b"); h.gate.onChange("schema.ts"); };
+  test("the held list taken out during the last fetch: refused", async () => {
+    const h = harness();
+    h.state.duringLastFetch = () => { h.state.hold = "lacks"; h.setSig("b"); h.gate.onChange("schema.ts"); };
     expect(await h.gate.tick()).toBe("refused");
     expect([h.calls.push, h.recorded]).toEqual([0, []]);
-    expect(h.log.at(-1)).toContain("REFUSING to push: prod holds deletions");
-  });
-
-  test("prod gets the held list after the diff was read: a tree without it is refused", async () => {
-    const h = harness({ treeHasHeldList: false, prodNow: { drops: ["table:data_sync_held"] } });
-    expect(await h.gate.tick()).toBe("refused");
-    expect([h.calls.push, h.recorded]).toEqual([0, []]);
-    // A prod that cannot be read by then is asked again by itself.
-    const unread = harness({ treeHasHeldList: false });
-    expect(await unread.gate.tick()).toBe("refused");
-    unread.state.prodNow = { drops: [] };
-    unread.advance(FAILED_PUSH_RETRY_MS);
-    expect(await unread.gate.tick()).toBe("pushed");
+    expect(h.log.at(-1)).toContain("this tree has no table data_sync_held");
   });
 });
 
@@ -340,47 +327,44 @@ describe("every push says what it changes on prod and is recorded", () => {
   });
 });
 
-describe("the held list stays on prod", () => {
-  test("prod has it and the tree does not: no push, no record, and the next save asks again", async () => {
-    const h = harness({ changes: { adds: [], drops: ["index:data_sync_held.by_user_at", "table:data_sync_held"] }, treeHasHeldList: false });
+describe("the held list stays in the tree", () => {
+  test("a tree without it: no typecheck, no question to prod, no push, whatever prod has, and the next save asks again", async () => {
+    // Prod lost it too, to an older watcher: the diff names no drop, and the push would still go on without the hold.
+    const h = harness({ changes: { adds: [], drops: [] }, hold: "lacks" });
     expect(await h.gate.tick()).toBe("refused");
-    expect(h.around).toEqual(["diff"]);
-    expect(h.log.at(-1)).toContain("REFUSING to push: prod holds deletions and changes of shared folders back");
+    expect([h.around, h.calls, h.recorded]).toEqual([[], { push: 0, typecheck: 0 }, []]);
+    expect(h.log.at(-1)).toContain("ask the session with the infra lead role");
     h.advance(10 * FAILED_PUSH_RETRY_MS);
     expect(await h.gate.tick()).toBe("idle");
-    h.state.changes = { adds: [], drops: [] };
-    h.state.prodNow = { drops: [] };
+    h.state.hold = "has";
     h.gate.onChange("schema.ts");
     h.advance(QUIET_MS);
     expect(await h.gate.tick()).toBe("pushed");
   });
 
-  test("prod cannot be read: a tree without it is refused and asks again a minute later, a tree with it pushes", async () => {
-    const h = harness({ changes: null, treeHasHeldList: false });
+  test("a tree that does not load is refused and asked again a minute later", async () => {
+    const h = harness({ hold: "unread" });
     expect(await h.gate.tick()).toBe("refused");
-    expect(h.around).toEqual(["diff"]);
-    expect(h.log.at(-1)).toContain("prod could not be read");
+    expect(h.log.at(-1)).toContain("could not be loaded");
     h.advance(FAILED_PUSH_RETRY_MS - 1);
     expect(await h.gate.tick()).toBe("quiet");
-    h.state.changes = { adds: [], drops: [] };
-    h.state.prodNow = { drops: [] };
+    h.state.hold = "has";
     h.advance(1);
     expect(await h.gate.tick()).toBe("pushed");
-    expect(await harness({ changes: null, treeHasHeldList: true }).gate.tick()).toBe("pushed");
   });
 
-  test("the tree does not load: a prod without it gets the push, a prod with it refuses until the next save, with no typecheck in between", async () => {
-    expect(await harness({ changes: null, treeHasHeldList: false, prodNow: { drops: [] } }).gate.tick()).toBe("pushed");
-    const h = harness({ changes: null, treeHasHeldList: false, prodNow: { drops: ["table:data_sync_held"] } });
+  test("a save while the tree is being asked is not lost", async () => {
+    const h = harness({ hold: "lacks" });
+    h.state.duringHoldCheck = () => h.gate.onChange("schema.ts");
     expect(await h.gate.tick()).toBe("refused");
-    expect(h.log.at(-1)).toContain("REFUSING to push: prod holds deletions and changes of shared folders back");
-    h.advance(10 * FAILED_PUSH_RETRY_MS);
-    expect(await h.gate.tick()).toBe("idle");
-    expect(h.calls).toEqual({ push: 0, typecheck: 1 });
+    h.state.duringHoldCheck = () => {};
+    h.state.hold = "has";
+    h.advance(QUIET_MS);
+    expect(await h.gate.tick()).toBe("pushed");
   });
 
-  test("both have it, or neither: pushed", async () => {
-    for (const treeHasHeldList of [true, false]) expect(await harness({ changes: { adds: [], drops: ["table:voiceprints"] }, treeHasHeldList, prodNow: { drops: [] } }).gate.tick()).toBe("pushed");
+  test("a prod that cannot be read keeps no tree with it back", async () => {
+    expect(await harness({ changes: null }).gate.tick()).toBe("pushed");
   });
 });
 

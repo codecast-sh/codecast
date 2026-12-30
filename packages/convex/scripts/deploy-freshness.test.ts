@@ -38,7 +38,7 @@ afterAll(() => prodServer?.kill());
 /** `during` is what happens while the typecheck runs, as shell run in a second clone. `passed` is the commit Land says its
  *  CI passed, and `dirty` leaves an uncommitted backend file in the tree. With `signInHangs`, cast never says who is signed
  *  in, and the key comes from the vault. With `tree` and `prod`, the real diff and held list check run, on a schema with
- *  or without the held list and a stand-in prod that has it, lacks it, cannot be read, or gets it during the typecheck;
+ *  or without the held list and a stand-in prod that has it, lacks it or cannot be read;
  *  `moduleThrows` puts a module in the tree that fails to load, so the diff cannot read the tree. `folder` is where the
  *  checkout stands, `args` what the script is called with, and `env` what is added to its environment. With `upstream`
  *  (a string is how its address ends)
@@ -46,7 +46,7 @@ afterAll(() => prodServer?.kill());
  *  with `"lost"` takes back during the push, stopping the script as the real one does (`"killed"`: with a SIGKILL, which
  *  no trap sees; `"orphaned"`: by a SIGKILL of the lease's own process) and then waiting long enough for a push left behind to finish. That push is a child of npx's child, and
  *  every process lookup fails; `leased` is how it was asked for. The first `kills` pushes die of `signal`, and with `fails` every one ends on an error, and `meanwhile` runs in another checkout in the wait before a killed one is sent again (`$WORK` is this one); `pushes` counts them all. `said` is the call it made to the Convex CLI. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string>; kills?: number; signal?: "TERM" | "KILL"; fails?: boolean; meanwhile?: string } = {}) {
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string>; kills?: number; signal?: "TERM" | "KILL"; fails?: boolean; meanwhile?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -79,7 +79,6 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
     if (o.moduleThrows) writeFileSync(join(work, "packages/convex/convex/broken.ts"), `throw new Error("does not load");\n`);
     if (o.prod === "has") writeFileSync(onProd, "");
     if (o.prod !== "unreadable") env.CONVEX_SELF_HOSTED_URL = `${prodUrl}/${encodeURIComponent(onProd)}`;
-    if (o.prod === "gets it") during = `touch '${onProd}'; ${during}`;
     env.CAST_PUSH_CHANGES_FILE = join(dir, "changes.json");
   }
   git(work, "add", "-A");
@@ -181,7 +180,7 @@ describe("deploy.sh and the deploys of other machines", () => {
     expect(deploy("true", { upstream: true, fails: true })).toMatchObject({ code: 1, pushed: false, pushes: 1 });
   });
 
-  test("a killed push is not sent again once main moved, the sources changed or prod got the held list; what the CLI generated is no change", () => {
+  test("a killed push is not sent again once main moved, or the sources changed; what the CLI generated is no change", () => {
     const moved = deploy("true", { kills: 1, meanwhile: "git commit -q --allow-empty -m 'landed meanwhile' && git push -q origin main" });
     expect(moved).toMatchObject({ code: 1, pushed: false, pushes: 1 });
     expect(moved.stderr).toContain("BEHIND origin/main");
@@ -190,8 +189,7 @@ describe("deploy.sh and the deploys of other machines", () => {
     expect(edited).toMatchObject({ code: 1, pushed: false, pushes: 1 });
     expect(edited.stderr).toContain("changed since they were checked");
     expect(edit("packages/convex/convex/_generated/api.ts")).toMatchObject({ code: 0, pushed: true, pushes: 2 });
-    expect(deploy("true", { tree: "lacks", prod: "lacks", kills: 1 })).toMatchObject({ code: 0, pushed: true, pushes: 2 });
-    expect(deploy("true", { tree: "lacks", prod: "lacks", kills: 1, meanwhile: 'touch "$WORK/../on-prod"' })).toMatchObject({ code: 1, pushed: false, pushes: 1 });
+    expect(deploy("true", { tree: "has", prod: "lacks", kills: 1 })).toMatchObject({ code: 0, pushed: true, pushes: 2 });
   });
 
   test("a build command that holds the words --dry-run is no dry run", () => {
@@ -285,11 +283,12 @@ test("deploy.sh goes on when who is signed in to cast cannot be read: run.sh's r
 });
 
 describe("deploy.sh and the held list of the shared folders", () => {
-  test("prod has it and the tree does not: refused before the typecheck, with nothing pushed and nothing to record", () => {
-    const r = deploy("true", { tree: "lacks", prod: "has" });
+  test.each(["has", "lacks", "unreadable"] as const)("the tree lacks it and prod %s it: refused before the typecheck, with nothing pushed and nothing to record", (prod) => {
+    const r = deploy("true", { tree: "lacks", prod });
     expect(r).toMatchObject({ code: 1, pushed: false, checked: false, recorded: null });
-    expect(r.stderr).toContain("REFUSING to push: prod holds deletions and changes of shared folders back");
+    expect(r.stderr).toContain("REFUSING to push: this tree has no table data_sync_held");
     expect(r.stderr).toContain("land that one again");
+    expect(r.stderr).toContain("ask the session with the infra lead role");
     expect(r.stderr.trim().split("\n").at(-1)).toContain("Nothing was pushed");
   });
 
@@ -297,41 +296,21 @@ describe("deploy.sh and the held list of the shared folders", () => {
     expect(deploy("true", { tree: "lacks", prod: "has", passed: "head" })).toMatchObject({ code: 1, pushed: false, recorded: null });
   });
 
-  test.each([["has", "has"], ["lacks", "lacks"], ["has", "lacks"]] as const)("the tree %s it and prod %s it: pushed", (tree, prod) => {
-    const r = deploy("true", { tree, prod });
+  test.each(["has", "lacks"] as const)("the tree has it and prod %s it: pushed", (prod) => {
+    const r = deploy("true", { tree: "has", prod });
     expect(r).toMatchObject({ code: 0, pushed: true });
-    expect(JSON.parse(r.recorded!)).toMatchObject({ adds: tree === prod ? [] : ["table:data_sync_held"], drops: [] });
+    expect(JSON.parse(r.recorded!)).toMatchObject({ adds: prod === "has" ? [] : ["table:data_sync_held"], drops: [] });
   });
 
-  test("prod cannot be read: a tree without it is refused, a tree with it is pushed as before", () => {
-    const without = deploy("true", { tree: "lacks", prod: "unreadable" });
-    expect(without).toMatchObject({ code: 1, pushed: false, checked: false, recorded: null });
-    expect(without.stderr).toContain("prod could not be read");
-    expect(without.stderr).toContain("Try again");
-    const having = deploy("true", { tree: "has", prod: "unreadable" });
-    expect(having).toMatchObject({ code: 0, pushed: true, recorded: "{}\n" });
-    expect(having.stderr).toContain("pushing without that check");
+  test("the tree has it and prod cannot be read, or another module does not load: pushed without the diff", () => {
+    const r = deploy("true", { tree: "has", prod: "unreadable" });
+    expect(r).toMatchObject({ code: 0, pushed: true, recorded: "{}\n" });
+    expect(r.stderr).toContain("pushing without that check");
+    expect(deploy("true", { tree: "has", prod: "has", moduleThrows: true })).toMatchObject({ code: 0, pushed: true, recorded: "{}\n" });
   });
 
-  test("a module of the tree does not load: prod itself decides, and only a prod without the list lets the push out", () => {
-    const lacks = deploy("true", { tree: "lacks", prod: "lacks", moduleThrows: true });
-    expect(lacks.stderr).toContain("cannot read the tree");
-    expect(lacks).toMatchObject({ code: 0, pushed: true, recorded: "{}\n" });
-    const has = deploy("true", { tree: "lacks", prod: "has", moduleThrows: true });
-    expect(has).toMatchObject({ code: 1, pushed: false, checked: false, recorded: null });
-    expect(has.stderr).toContain("REFUSING to push: prod holds deletions and changes of shared folders back");
-    expect(has.stderr).not.toContain("prod could not be read");
-    const unreadable = deploy("true", { tree: "lacks", prod: "unreadable", moduleThrows: true });
-    expect(unreadable).toMatchObject({ code: 1, pushed: false, checked: false, recorded: null });
-    expect(unreadable.stderr).toContain("prod could not be read");
-  });
-
-  test("the key from the vault reaches the question to prod after a failed diff", () => {
-    expect(deploy("true", { tree: "lacks", prod: "lacks", moduleThrows: true, signInHangs: true })).toMatchObject({ code: 0, pushed: true });
-  });
-
-  test("another machine puts it on prod during the typecheck: refused", () => {
-    expect(deploy("true", { tree: "lacks", prod: "gets it" })).toMatchObject({ code: 1, pushed: false, checked: true, recorded: null });
-    expect(deploy("true", { tree: "has", prod: "gets it" })).toMatchObject({ code: 0, pushed: true });
+  test("the tree loses it during the typecheck: refused", () => {
+    const taken = `sed -i.bak s/data_sync_held/users/ '../work/packages/convex/convex/schema.ts'`;
+    expect(deploy(taken, { tree: "has", prod: "has" })).toMatchObject({ code: 1, pushed: false, checked: true, recorded: null });
   });
 });
