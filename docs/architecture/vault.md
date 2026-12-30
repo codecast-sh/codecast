@@ -335,7 +335,8 @@ CODECAST_PROD_RUN=vault-key-move CODECAST_PROD_YES=sd-N packages/convex/run.sh <
 
 `sd-N` is the decision with a person's yes. Each call reads it first
 (`packages/convex/scripts/decision-yes.mjs`): a card of the category `production` whose question or context
-names `vault-key-move`, answered Ship or Yes on the card itself, at most 60 days ago. The way
+names `vault-key-move`, answered Ship or Yes on the card itself, at most 60 days ago. The person has to
+be signed in: an answer a session carried, one by an API token alone and one in a tab an agent drives are refused. The way
 back stays open after that. This keeps a session from starting without the yes or on the yes to
 something else. It is no lock against one that sets out to forge it: a session on a person's
 machine holds that person's sign-in and can edit the script. An answered card cannot be taken
@@ -363,6 +364,8 @@ No `retire` goes through while a stored value opens under no key; it shows how m
 read it back before production changes. `restore` takes only such a file, unaltered, and never
 overwrites something newer. Give the files and `<save-to>` by full path. No value is in an
 argument, the output or the access log, which gets each change and its decision.
+**Do not replace Convex's admin key between the first `retire` or `replace` and the end of step 11.** The saved
+files are sealed with it, so `restore` refuses them afterwards. The old value can still be read in the file.
 
 One thing that writes runs at a time on a machine, `connectionKeyRotation:run` included: a second is
 refused at once and told which one holds `~/.codecast/key-move.lock`. One that was killed leaves that

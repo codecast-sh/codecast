@@ -177,6 +177,8 @@ test("vault-key-move works only behind a person's yes to this run", async () => 
     [{ ...YES, status: "withdrawn" }, "is withdrawn"],
     [{ ...YES, answered_by: { kind: "role", id: "r" } }, "not answered by a person on the card"],
     [{ ...YES, answered_by: { kind: "user", id: "u", via: "c" } }, "not answered by a person on the card"],
+    [{ ...YES, answered_by: { kind: "user", id: "u", by_token: true } }, "not answered by a person on the card"],
+    [{ ...YES, answered_by: { kind: "user", id: "u", agent_tab: true } }, "not answered by a person on the card"],
     [{ ...YES, answer_label: "No" }, "not answered Ship or Yes"],
     [{ ...YES, answer_label: "Shipping can wait" }, "not answered Ship or Yes"],
     [{ ...YES, answer_label: undefined }, "not answered Ship or Yes"],
@@ -756,7 +758,7 @@ test("key-move goes on from its own saved file, and from no other", async () => 
   prod.env.set("CONNECTION_SECRETS_KEY_PREVIOUS", previous!);
   // Another production's file, or one that was changed.
   const kept = JSON.parse(readFileSync(file, "utf-8"));
-  await held(prod, [...retire.slice(0, 3), listFile(JSON.stringify({ ...kept, seal: "0".repeat(64) }))], "not what this run saved");
+  await held(prod, [...retire.slice(0, 3), listFile(JSON.stringify({ ...kept, seal: "0".repeat(64) }))], "not what this run saved from this production, or Convex's admin key was replaced since");
   await held(prod, [...retire.slice(0, 3), listFile("half a fi")], "there already");
   expect(prod.env.get("CONNECTION_SECRETS_KEY")).toEqual(key);
   expect((await move(prod, retire)).code).toBe(0);

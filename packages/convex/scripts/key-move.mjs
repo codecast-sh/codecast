@@ -319,7 +319,7 @@ function savedBefore(file, setting) {
 }
 function ours(kept) {
   const sealed = Buffer.from(seal(kept)), theirs = Buffer.from(String(kept.seal));
-  if (sealed.length !== theirs.length || !timingSafeEqual(sealed, theirs)) stop("the file is not what this run saved from this production");
+  if (sealed.length !== theirs.length || !timingSafeEqual(sealed, theirs)) stop("the file is not what this run saved from this production, or Convex's admin key was replaced since");
 }
 
 // ── The mail key ─────────────────────────────────────────────────────────────
