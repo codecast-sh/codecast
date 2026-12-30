@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
-import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
+import { HELD_RECHECK_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
 import { noteResumeCancelled, resumeClaim } from "./resumeClaim.js";
 import { transcriptRebuild } from "./transcriptRebuild.js";
@@ -36,6 +36,8 @@ function harness(refresh?: Promise<void>, drainFails = false) {
     now,
     // A session's transcript: parked on a limit (owed) unless the test says it finished.
     parks: new Map<string, SwitchPark>(),
+    // What a session's process still holds, which a restart would cut.
+    held: new Map<string, string>(),
     sample: { at: now, memoryTotal: 64 * GB, memoryAvailable: 40 * GB, memoryAvailableIsEstimate: false, pressure: "normal" } as QueueSample,
     // How a profile switch lands ("fleet": the store moved), and the fleet store's view of live panes.
     switchMode: "keychain" as "keychain" | "fleet",
@@ -75,6 +77,11 @@ function harness(refresh?: Promise<void>, drainFails = false) {
     deviceId: () => "local",
     sample: async () => ({ ...state.sample, at: state.now }),
     parkOf: (conversation) => state.parks.get(conversation) ?? { owed: true, mark: `limit:${conversation}` },
+    restart: async (conversation) => {
+      const held = state.held.get(conversation);
+      if (!held) events.push(`kill:${conversation}`);
+      return held ?? null;
+    },
     enqueue: async (conversation, clientId) => { await sync.enqueueUserMessage(conversation, "continue", clientId); return true; },
     log: () => {},
   });
@@ -117,11 +124,12 @@ function harness(refresh?: Promise<void>, drainFails = false) {
     liveClaudePaneOf: (conv: string) => state.panes.get(conv),
     paneOnCurrentFleet,
     shortId: (id: string) => id.slice(0, 8),
-    killConversationBackends: async (conv: string, fate: string, session?: string) => {
-      expect(fate).toBe("continues"); // the same session resumes on the new account
+    restartForAccountSwitch: async (conv: string, session?: string) => {
+      const held = state.held.get(conv);
+      if (held) return { stopped: false, held };
       events.push(`kill:${conv}`);
       await hooks.kill(conv, session);
-      return { result: "killed_tmux" };
+      return { stopped: true };
     },
     readActiveCredentialAsync: async () => "active-login",
     snapshotActiveCredential: async (name: string, credential: string) => {
@@ -560,4 +568,47 @@ test("overlapping switches continue each parked session once, none that finished
   // (a) every parked session was continued, exactly once.
   expect([...enqueued()].sort()).toEqual(parked);
   expect(h.switchContinues.waiting).toEqual([]);
+});
+
+test("a switch leaves a session with a live timer running, then restarts and continues it once the timer ends", async () => {
+  const h = harness();
+  h.state.held.set("timer", "local-timer");
+  const out = await h.switchAccount({ profile: "new", conversation_ids: ["timer", "safe"] });
+  // The queue owns the held one too, which is what admission "room" tells the server's backup.
+  expect(JSON.parse(out.result!)).toMatchObject({ held: 1, killed: 1, continued: 1, queued: 2, admission: "room" });
+  expect(h.events).toContain("enqueue:safe");
+  expect(h.switchContinues.waiting).toEqual(["timer"]);
+  h.state.now += HELD_RECHECK_MS;
+  await h.switchContinues.drain();
+  expect(h.events).not.toContain("kill:timer");
+  h.state.held.delete("timer");
+  h.state.now += HELD_RECHECK_MS;
+  await h.switchContinues.drain();
+  expect(h.events.slice(-2)).toEqual(["kill:timer", "enqueue:timer"]);
+  expect(h.switchContinues.waiting).toEqual([]);
+});
+
+// restartForAccountSwitch and accountSwitchHold on a session with no pane and no SDK host.
+test("a claude started by hand restarts on a switch unless its process holds work", async () => {
+  const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+    ["accountSwitchHold", "restartForAccountSwitch"].map((name) => functionBlock(source, name).text.replace("export ", "")).join("\n"));
+  const killed: string[] = [];
+  const started = new Date(1_800_000_000_000).toString();
+  let work: string | null = null, running = true;
+  const restart = new Function("d", `with (d) { ${code}; return restartForAccountSwitch; }`)({
+    claudeSdkBackend: null, productionHibernationIo: {}, MID_TURN_AGENT_STATUSES: new Set(), Date, Number,
+    findSessionProcess: async () => (running ? { pid: 7 } : null),
+    findSessionFile: () => ({ path: "/t.jsonl", agentType: "claude" }),
+    snapshotProcessTableAsync: async () => [{ pid: 7, startedAt: started }],
+    inProcessWorkRefusal: async (_id: string, _file: string, since: number) => { expect(since).toBe(1_800_000_000_000); return work; },
+    killConversationBackends: async (conv: string, fate: string, session: string) => {
+      expect(fate).toBe("continues"); // its own tmux programs stay up (sideSessions.ts)
+      killed.push(`${conv}:${session}`); return { result: running ? "killed_sigkill" : "no_process" }; },
+  }) as (conv: string, session: string) => Promise<{ stopped: boolean; held?: string }>;
+  expect(await restart("c", "s")).toEqual({ stopped: true });
+  work = "open-background-work";
+  expect(await restart("c", "s")).toEqual({ stopped: false, held: "open-background-work" });
+  running = false;
+  expect(await restart("c", "s")).toEqual({ stopped: false });
+  expect(killed).toEqual(["c:s", "c:s"]);
 });
