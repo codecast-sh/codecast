@@ -7,8 +7,9 @@
 // key opens only for the workspace it was made for, and each unwrap is in
 // CloudTrail under that name.
 //
-// A second KMS key signs sign-in tokens (lib/signInTokens.ts). Its private half
-// never leaves KMS either, and the same credential may only ask it to sign.
+// Two more KMS keys only sign, for the same credential: one signs sign-in
+// tokens (lib/signInTokens.ts), the other is the GitHub App's
+// (lib/githubAppToken.ts).
 //
 // Only an action can call it: queries and mutations have no network.
 // A leaf module with no Convex imports. Nothing here logs or throws a key.
@@ -125,6 +126,11 @@ export async function signRs256(env: string, bytes: Uint8Array): Promise<Uint8Ar
   if (typeof got?.Signature !== "string") throw new KeyServiceError("BadAnswer");
   return decodeBase64(got.Signature);
 }
+
+const jwtPart = (value: unknown) => encodeBase64(new TextEncoder().encode(JSON.stringify(value)), "base64url");
+
+/** What an RS256 JWT's signature is made over. */
+export const jwtInput = (claims: object, kid?: string) => `${jwtPart({ alg: "RS256", typ: "JWT", ...(kid ? { kid } : {}) })}.${jwtPart(claims)}`;
 
 const contextOf = (scope: string, purpose: string) => ({ app: "codecast", workspace: scope, purpose });
 

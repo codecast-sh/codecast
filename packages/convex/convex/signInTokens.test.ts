@@ -153,7 +153,7 @@ test("a public key that is not the signing key's signs nobody in, and a setting 
   process.env.SIGN_IN_KEY_SOURCE = "KMS ";
   await expect(signUp(t)).rejects.toMatchObject({ data: SIGN_IN_UNAVAILABLE });
   delete process.env.SIGN_IN_KEY_SOURCE;
-  expect(await t.action(internal.connectionKeyRotation.keyServiceCheck, {})).toEqual({ ok: true });
+  expect(await t.action(internal.connectionKeyRotation.keyServiceCheck, {})).toEqual({ ok: true, checked: ["vault", "sign-in"] });
 });
 
 test("signing out forgets the session's hashes", async () => {

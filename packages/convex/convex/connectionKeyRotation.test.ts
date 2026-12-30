@@ -351,7 +351,7 @@ describe("into the key service", () => {
     expect(await ask()).toMatchObject({ ok: false, reason: expect.stringContaining("VAULT_KMS_KEY_ARN") });
     switchOn();
     delete process.env.VAULT_KEY_SOURCE;
-    expect(await ask()).toEqual({ ok: true });
+    expect(await ask()).toEqual({ ok: true, checked: ["vault", "sign-in"] });
     kms!.fail = () => new Response(JSON.stringify({ __type: "AccessDeniedException" }), { status: 400 });
     expect(await ask()).toMatchObject({ ok: false, reason: expect.stringContaining("AccessDeniedException") });
     expect((await dumpAll(t)).data_keys).toEqual([]);

@@ -1,16 +1,17 @@
 // A stand-in for AWS KMS behind `fetch`: it checks each request's signature
 // with node's own crypto, answers GenerateDataKey, Decrypt and Sign, and gives
 // a data key back only for the encryption context it was made with.
-import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { forgetDataKeys } from "./lib/sealed";
 
 export const MASTER = "11111111-2222-3333-4444-555555555555";
 export const OTHER_MASTER = "99999999-2222-3333-4444-555555555555";
 export const SIGN_KEY = "77777777-2222-3333-4444-555555555555";
+export const APP_KEY = "88888888-2222-3333-4444-555555555555";
 export const arnOf = (id: string) => `arn:aws:kms:us-east-1:000000000000:key/${id}`;
 const ACCESS_KEY = "test-access-key-id";
 const SECRET_KEY = "test-secret-access-key";
-const VARS = ["VAULT_KEY_SOURCE", "VAULT_KMS_KEY_ARN", "VAULT_KMS_KEY_ARN_PREVIOUS", "VAULT_KMS_ACCESS_KEY_ID", "VAULT_KMS_SECRET_ACCESS_KEY", "VAULT_RECOVERY_PUBLIC_KEY", "SIGN_IN_KEY_SOURCE", "SIGN_IN_KMS_KEY_ARN", "SIGN_IN_JWKS", "CONVEX_SITE_URL", "CONNECTION_SECRETS_KEY", "CONNECTION_SECRETS_KEY_PREVIOUS"];
+const VARS = ["VAULT_KEY_SOURCE", "VAULT_KMS_KEY_ARN", "VAULT_KMS_KEY_ARN_PREVIOUS", "VAULT_KMS_ACCESS_KEY_ID", "VAULT_KMS_SECRET_ACCESS_KEY", "VAULT_RECOVERY_PUBLIC_KEY", "SIGN_IN_KEY_SOURCE", "SIGN_IN_KMS_KEY_ARN", "SIGN_IN_JWKS", "GITHUB_APP_KEY_SOURCE", "GITHUB_APP_KMS_KEY_ARN", "CONVEX_SITE_URL", "CONNECTION_SECRETS_KEY", "CONNECTION_SECRETS_KEY_PREVIOUS"];
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const mac = (key: string | Buffer, s: string) => createHmac("sha256", key).update(s).digest();
@@ -31,6 +32,8 @@ export type FakeKms = {
   fail?: () => Response;
   /** Plain data keys handed out, to look for where they must not be. */
   plain: string[];
+  /** The public half of the GitHub App's key. */
+  appKey: KeyObject;
   restore: () => void;
 };
 
@@ -40,8 +43,11 @@ export function fakeKms(other?: (url: string, init?: RequestInit) => Promise<Res
   const before = VARS.map((k) => [k, process.env[k]] as const);
   const made = new Map<string, { key: string; context: string; plain: string }>();
   const no = (type: string, status = 400) => new Response(JSON.stringify({ __type: `com.amazonaws.kms#${type}`, message: "no" }), { status });
+  const signer = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const app = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const kms: FakeKms = {
     calls: [],
+    appKey: app.publicKey,
     plain: [],
     restore() {
       globalThis.fetch = real;
@@ -53,7 +59,6 @@ export function fakeKms(other?: (url: string, init?: RequestInit) => Promise<Res
   for (const k of VARS) delete process.env[k];
   Object.assign(process.env, { VAULT_KEY_SOURCE: "kms", VAULT_KMS_KEY_ARN: arnOf(MASTER), VAULT_KMS_ACCESS_KEY_ID: ACCESS_KEY, VAULT_KMS_SECRET_ACCESS_KEY: SECRET_KEY });
   forgetDataKeys();
-  const signer = generateKeyPairSync("rsa", { modulusLength: 2048 });
   // The public half and the address are set; SIGN_IN_KEY_SOURCE is the test's to switch.
   process.env.CONVEX_SITE_URL ??= "https://site.example.test"; // a real backend always has it
   process.env.SIGN_IN_KMS_KEY_ARN = arnOf(SIGN_KEY);
@@ -71,10 +76,11 @@ export function fakeKms(other?: (url: string, init?: RequestInit) => Promise<Res
     if (kms.fail) return kms.fail();
     if (!signedRight(url, headers, String(init?.body))) return no("InvalidSignatureException");
     if (action === "Sign") {
-      if (body.KeyId !== arnOf(SIGN_KEY) || body.SigningAlgorithm !== "RSASSA_PKCS1_V1_5_SHA_256" || body.MessageType !== "RAW") return no("AccessDeniedException");
-      return Response.json({ KeyId: body.KeyId, Signature: sign("sha256", Buffer.from(body.Message, "base64"), signer.privateKey).toString("base64") });
+      const pair = { [arnOf(SIGN_KEY)]: signer, [arnOf(APP_KEY)]: app }[body.KeyId as string];
+      if (!pair || body.SigningAlgorithm !== "RSASSA_PKCS1_V1_5_SHA_256" || body.MessageType !== "RAW") return no("AccessDeniedException");
+      return Response.json({ KeyId: body.KeyId, Signature: sign("sha256", Buffer.from(body.Message, "base64"), pair.privateKey).toString("base64") });
     }
-    if (body.KeyId === arnOf(SIGN_KEY)) return no("AccessDeniedException");
+    if (body.KeyId === arnOf(SIGN_KEY) || body.KeyId === arnOf(APP_KEY)) return no("AccessDeniedException");
     const context = JSON.stringify(Object.entries(body.EncryptionContext).sort());
     if (action === "GenerateDataKey") {
       const plain = randomBytes(32).toString("base64");
