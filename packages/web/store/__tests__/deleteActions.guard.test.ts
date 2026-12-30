@@ -85,6 +85,7 @@ const INCIDENTAL_DELETES: Record<string, string> = {
   "pushRouter.ts#performPushFlush": "push queue",
   "pushRouter.ts#recordRoutedPush": "push routing log",
   "notifications.ts#performIdleDigestFlush": "idle digest queue",
+  "lib/sessionNotify.ts#dialogAlertStands": "dialog_alerts rows, the server's own note of whom a terminal dialog's alert covers, swept once their session is past it; no client reads or creates them",
   "sessionWatch.ts#performWatchedActivityFlush": "watched activity queue",
   "lib/docBody.ts#rewriteCollab": "doc_deltas/doc_snapshots collab history, rewritten when a doc body is replaced",
   "lib/metricPoints.ts#recountHours": "metric hour rollups, recounted",
