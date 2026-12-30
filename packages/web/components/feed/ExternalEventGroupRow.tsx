@@ -10,8 +10,8 @@ import { relTimeShort, formatDateFull } from "../../lib/utils";
 import {
   accentSoft,
   accentVar,
+  externalEventPhraseStyle,
   externalEventRowToExternalEvent,
-  externalEventStyle,
   type ExternalEventGroup,
   type ExternalEventPhrase,
 } from "../../lib/externalEvents";
@@ -53,8 +53,7 @@ export function ExternalEventGroupRow({
   const lead = group.phrases[0];
   // The rail wears the color of the phrase that leads: red for failures,
   // green for a clean merge, and the ordinary blue of moving code otherwise.
-  const leadKind = lead.kind === "pr_check_failed" ? "pr_check" : lead.kind;
-  const style = externalEventStyle(leadKind);
+  const style = externalEventPhraseStyle(lead);
   const accent = lead.accent ?? style.accent;
   const Icon = style.icon;
 
@@ -79,7 +78,7 @@ export function ExternalEventGroupRow({
       <AccentWord accent={p.accent}>{p.text}</AccentWord>
     ) : p.title ? (
       <>
-        <span className="text-sol-text-dim flex-shrink-0">{externalEventStyle(p.kind).verb}</span>
+        <span className="text-sol-text-dim flex-shrink-0">{externalEventPhraseStyle(p).verb}</span>
         <span className="text-sol-text truncate min-w-0" title={p.title}>{p.title}</span>
         {p.count > 1 ? <span className="text-sol-text-dim tabular-nums flex-shrink-0">×{p.count}</span> : null}
       </>

@@ -35,6 +35,7 @@ import { repoBlobHref } from "./repoView";
 import type { ExternalEventRecord } from "./externalEventRecord";
 import { opsHref } from "../components/ops/opsPaths";
 import { SOURCE_PROVIDERS, type SourceProvider } from "@codecast/shared/contracts/ingest";
+import { checkOutcome } from "@codecast/shared/contracts";
 
 export type ExternalEventSource = "github" | "linear" | "kaneo" | "codecast" | "git" | IngestSourceProvider;
 
@@ -370,8 +371,23 @@ export function externalEventThreadKey(row: ExternalEventRecord): string {
   return `${repo}@${row.branch ?? ""}`;
 }
 
-function isFailedCheck(row: ExternalEventRecord): boolean {
-  return row.kind === "pr_check" && outcomeAccent(String(row.meta?.conclusion ?? "")) === "red";
+/** The phrase an event counts toward: its kind, split where the outcome is the news. */
+function phraseKind(row: ExternalEventRecord): string {
+  if (row.kind === "pr_check") {
+    const conclusion = String(row.meta?.conclusion ?? "").toLowerCase();
+    // The backend records a stale check as a failed one (checksGreen.ts), which a list of checks shows as skipped.
+    const outcome = conclusion === "stale" ? "failed" : checkOutcome({ status: String(row.meta?.status ?? ""), conclusion });
+    return outcome === "failed" ? "pr_check_failed" : outcome === "passed" ? "pr_check_passed" : "pr_check";
+  }
+  if (row.kind === "pr_review" && String(row.meta?.review_state ?? "").toLowerCase() === "changes_requested") return "pr_changes_requested";
+  return row.kind ?? "commit";
+}
+
+const PHRASE_EVENT_KIND: Record<string, string> = { pr_check_failed: "pr_check", pr_check_passed: "pr_check", pr_changes_requested: "pr_review" };
+
+/** The style of the events a phrase counts. */
+export function externalEventPhraseStyle(phrase: ExternalEventPhrase): ExternalEventStyle {
+  return externalEventStyle(PHRASE_EVENT_KIND[phrase.kind] ?? phrase.kind);
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -379,8 +395,8 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 // The order phrases read in: the outcome a reader acts on first, then the
 // movement of code, then the housekeeping around it.
 const PHRASE_ORDER = [
-  "pr_check_failed", "pr_conflict", "pr_review", "pr_review_comment", "pr_opened", "pr_merged", "pr_closed",
-  "pr_ready", "pr_check", "commit", "push", "pr_synchronize", "amend", "rebase", "merge", "pull",
+  "pr_check_failed", "pr_conflict", "pr_changes_requested", "pr_review", "pr_review_comment", "pr_opened", "pr_merged", "pr_closed",
+  "pr_ready", "pr_check_passed", "pr_check", "commit", "push", "pr_synchronize", "amend", "rebase", "merge", "pull",
   "cherry_pick", "revert", "reset", "checkout",
 ];
 
@@ -388,7 +404,7 @@ const PHRASE_ORDER = [
 export function summarizeExternalEvents(events: ExternalEventRecord[]): ExternalEventPhrase[] {
   const byKind = new Map<string, ExternalEventRecord[]>();
   for (const e of events) {
-    const kind = isFailedCheck(e) ? "pr_check_failed" : e.kind ?? "commit";
+    const kind = phraseKind(e);
     const list = byKind.get(kind);
     if (list) list.push(e);
     else byKind.set(kind, [e]);
@@ -404,8 +420,12 @@ export function summarizeExternalEvents(events: ExternalEventRecord[]): External
       switch (kind) {
         case "pr_check_failed":
           return { kind, count: n, text: `${plural(n, "check")} failed`, accent: "red" };
-        case "pr_check":
+        case "pr_check_passed":
           return { kind, count: n, text: "checks passed", accent: "green" };
+        case "pr_check":
+          return { kind, count: n, text: plural(n, "check") };
+        case "pr_changes_requested":
+          return { kind, count: n, text: "changes requested", accent: "red" };
         case "pr_conflict":
           return { kind, count: n, text: "conflicts", accent: "red" };
         case "pr_ready":
