@@ -1,7 +1,13 @@
+/** One command a shell call runs, and the text it was given: its quoted arguments, its heredoc, what was piped to it. */
+export interface ShellCommand {
+  command: string;
+  said: string;
+}
+
 /** Where the quote opened at `start` closes, with its text and the commands its `$(…)` parts run. */
-function readQuote(text: string, start: number): { end: number; body: string; ran: string[] } {
+function readQuote(text: string, start: number): { end: number; body: string; ran: ShellCommand[] } {
   const quote = text[start];
-  const ran: string[] = [];
+  const ran: ShellCommand[] = [];
   let i = start + 1;
   for (; i < text.length && text[i] !== quote; i++) {
     if (quote === "'") continue;
@@ -9,7 +15,7 @@ function readQuote(text: string, start: number): { end: number; body: string; ra
     else if (text.startsWith('$(', i)) {
       const from = i + 2;
       i = closeParen(text, from);
-      ran.push(...commandsOf(text.slice(from, i)));
+      ran.push(...shellCommands(text.slice(from, i)));
     }
   }
   return { end: i, body: text.slice(start + 1, i), ran };
@@ -58,17 +64,21 @@ const SHELL_STDIN = /^\s*(?:\S*\/)?(?:ba|z|da)?sh\b/;
  * (`FOO=1 timeout 60 /opt/bin/cast flow run` is `cast flow run`). Quoted text
  * comes back as an empty pair of quotes, or as the word when it is a single
  * plain word, and a heredoc's body is left out, so a command that a message, a
- * reminder or a note only mentions is not one that ran. A string or
- * heredoc handed to a shell (`bash -c "…"`) is read as commands. It reads every
- * call, where splitShellCommand (permissionRules.ts) refuses the ones a rule
- * cannot judge.
+ * reminder or a note only mentions is not one that ran; `said` holds that text.
+ * A string or heredoc handed to a shell (`bash -c "…"`) is read as commands. It
+ * reads every call, where splitShellCommand (permissionRules.ts) refuses the
+ * ones a rule cannot judge.
  */
-export function commandsOf(text: string): string[] {
-  const out: string[] = [];
-  let heredocs: { end: string; run: boolean }[] = [];
+export function shellCommands(text: string): ShellCommand[] {
+  const out: ShellCommand[] = [];
+  let now: ShellCommand = { command: '', said: '' };
+  let heredocs: { end: string; run: boolean; to: ShellCommand[] }[] = [];
   let cur = '';
-  const flush = () => {
-    if (cur.trim()) out.push(fromProgram(cur.trim().replace(/\s+/g, ' ')));
+  const flush = (piped = false) => {
+    const last = now;
+    if (cur.trim()) out.push(Object.assign(last, { command: fromProgram(cur.trim().replace(/\s+/g, ' ')) }));
+    now = { command: '', said: piped ? last.said : '' };
+    if (piped) for (const h of heredocs) if (h.to.includes(last)) h.to.push(now);
     cur = '';
   };
   for (let i = 0; i < text.length; i++) {
@@ -78,7 +88,8 @@ export function commandsOf(text: string): string[] {
       i++;
     } else if (c === "'" || c === '"') {
       const q = readQuote(text, i);
-      out.push(...q.ran, ...(SHELL_STRING.test(cur) ? commandsOf(q.body) : []));
+      out.push(...q.ran, ...(SHELL_STRING.test(cur) ? shellCommands(q.body) : []));
+      now.said += `${q.body}\n`;
       cur += /^[\w./:=@%+,$~-]+$/.test(q.body) ? q.body : c + c;
       i = q.end;
     } else if (c === '#' && /(^|\s)$/.test(cur)) {
@@ -92,7 +103,7 @@ export function commandsOf(text: string): string[] {
         cur += c;
         continue;
       }
-      heredocs.push({ end: m[2], run: SHELL_STDIN.test(cur) });
+      heredocs.push({ end: m[2], run: SHELL_STDIN.test(cur), to: [now] });
       i += m[0].length - 1;
     } else if (c === '\n') {
       flush();
@@ -105,14 +116,18 @@ export function commandsOf(text: string): string[] {
           if (row.trim() === h.end) break;
           body.push(row);
         }
-        if (h.run) out.push(...commandsOf(body.join('\n')));
+        for (const c of h.to) c.said += `${body.join('\n')}\n`;
+        if (h.run) out.push(...shellCommands(body.join('\n')));
       }
       heredocs = [];
     } else if (c === '&' && (text[i - 1] === '>' || text[i + 1] === '>')) {
       cur += c;
-    } else if (';&|()`'.includes(c)) flush();
+    } else if (';&|()`'.includes(c)) flush(c === '|' && text[i + 1] !== '|' && text[i - 1] !== '|');
     else cur += c;
   }
   flush();
   return out;
 }
+
+/** The commands a shell call runs, without what they were given to say. */
+export const commandsOf = (text: string): string[] => shellCommands(text).map((c) => c.command);

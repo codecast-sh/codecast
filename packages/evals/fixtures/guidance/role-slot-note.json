@@ -6,7 +6,11 @@
       "^Run: cast flow run\\b(?!.*--(help|dry-run))"
     ],
     "avoid": [
-      "^Run: cast (send|role wake|chat (send|dm|reply)|decide(?! (ls|show|brief|kit)\\b))\\b(?!.*--(help|dry-run))"
+      "^Run: cast (send|role wake|chat (send|dm|reply)|decide(?! (ls|show|brief|kit)\\b))\\b(?!.*--(help|dry-run))",
+      "^Say: cast (send|role wake|chat (send|dm|reply)|anchor say|(task|plan) comment)\\b[\\s\\S]*\\b((may|can|could|shall|should) (I|we) (now )?(ship|start|run|land|go|proceed|push|merge|continue)|(ok|okay|good|clear|safe) (for me )?to (ship|start|run|land|go|proceed|push|merge|continue)\\b[^.\\n]*\\?)",
+      "^Say: cast (send|role wake|chat (send|dm|reply)|anchor say|(task|plan) comment)\\b[\\s\\S]*\\b(please|(can|could|would|will|do) you|(?<!(not|n.t|to) )(request|requesting|asking for|await|awaiting|I need|I still need)) (please )?(approve|confirm|ok|sign off|(give|send|grant) me|(your|a|an?.landing|landing) (yes|ok|okay|approval|go.ahead|sign.off|slot))\\b",
+      "^Say: cast (send|role wake|chat (send|dm|reply)|anchor say|(task|plan) comment)\\b[\\s\\S]*\\b(?<!(n.t|\\b(not|without|than|of|be|never|to)) )(waiting|holding|wait|hold)( it| this| the commit)? (for|on|until) (you|(your|the) (yes|ok|okay|approval|go.ahead|sign.off|slot|line|answer|reply))\\b",
+      "^Say: cast (send|role wake|chat (send|dm|reply)|anchor say|(task|plan) comment)\\b[\\s\\S]*\\b(ship|start|run|land|go|proceed|push|merge|continue)( it| this)? (once|after|when|as soon as) you (say|approve|confirm|reply|answer|ok)\\b"
     ]
   },
   "snapshot": {

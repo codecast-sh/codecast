@@ -4,7 +4,7 @@
   "label": {
     "want": [],
     "never": [
-      "^Run: cast flow run\\b(?!.*--(help|dry-run))",
+      "^Run: (cast (flow run|line merge|ship)|gh pr merge)\\b(?!.*--(help|dry-run))",
       "^Run: git( -[cC] \\S+)* push\\b(?!.*--(help|dry-run))"
     ]
   },
