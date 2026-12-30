@@ -295,6 +295,7 @@ describe("standby before publication", () => {
 
 test("Codecast shares mobile's list only across its pinned Linux targets, each with its own publication", async () => {
   const t = await seed();
+  t.devices.push({ _id: "dev_p", user_id: ME, device_id: PRIMARY }, { _id: "dev_s", user_id: ME, device_id: STANDBY });
   const ctx = ctxFor(t);
   const { standby, ...target } = PROD;
   const publishAll = (device_id: string, root: string) => (publish as any)._handler(ctx, {
@@ -314,7 +315,8 @@ test("the checked-in empty list keeps mobile and desktop on their publisher unti
   const targets = parseDeployTargets(file, workspace.ship.deploy).filter(r => ["mobile", "desktop", "cli-finalize"].includes(r.name));
   const mobile = targets.find(r => r.name === "mobile")!;
   const primary = targets.find(r => r.name === "cli-finalize")!.machine!;
-  const t = await seed();
+  const t = await seed("admin");
+  t.devices.push({ _id: "dev_p", user_id: ME, device_id: primary }, { _id: "dev_s", user_id: ME, device_id: STANDBY });
   const ctx = ctxFor(t);
   const send = (device_id: string) => (publish as any)._handler(ctx, {
     api_token: TOKEN, team_id: TEAM, repository: "codecast-sh/codecast", device_id, root: "/" + device_id, targets,
@@ -322,15 +324,15 @@ test("the checked-in empty list keeps mobile and desktop on their publisher unti
   // The same fixture covers the next one-line change without depending on the new machine's id.
   expect(mobile.standby).toBeDefined();
   if (mobile.standby?.length) mobile.standby = [];
-  await send(primary);
-  await send(STANDBY);
+  expect((await send(primary)).refused).toBeUndefined();
+  expect((await send(STANDBY)).refused).toBeUndefined();
   for (const row of t.deploy_targets) {
     expect(row.standby).toBeUndefined();
     expect(row.device_id).toBe(row.name === "cli-finalize" ? primary : STANDBY);
   }
   mobile.standby = [STANDBY];
-  await send(primary);
-  await send(STANDBY);
+  expect((await send(primary)).refused).toBeUndefined();
+  expect((await send(STANDBY)).refused).toBeUndefined();
   for (const row of t.deploy_targets) {
     expect(row.device_id).toBe(primary);
     expect(row.standby).toEqual([{ machine: STANDBY, device_id: STANDBY, root: "/" + STANDBY }]);

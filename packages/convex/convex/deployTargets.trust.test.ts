@@ -81,3 +81,15 @@ test("a target's key order and absent keys are no change; its commit time is the
   expect(publishedCommitAt(undefined, null, 10)).toBeUndefined();
   expect([publishedCommitAt(5, null, 10), publishedCommitAt(50, null, 10), publishedCommitAt(9, { main_at: 7 } as any, 10)]).toEqual([5, 10, 7]);
 });
+
+test("a member cannot replace desktop's explicit standby with mobile's inherited list", async () => {
+  const t = await seed("admin");
+  const ctx = ctxFor(t);
+  const repository = "codecast-sh/codecast";
+  const mobile = { ...API, name: "mobile", machine: "ana-mac", standby: ["box-0001"] };
+  const desktop = { ...API, name: "desktop", machine: "ana-mac" };
+  await pub(ctx, TOKEN, [mobile, { ...desktop, standby: ["old-mac"] }], { repository });
+  const before = structuredClone(t.deploy_targets);
+  expect((await pub(ctx, BO_TOKEN, [mobile, desktop], { repository })).refused).toContain("changes desktop's standby");
+  expect(t.deploy_targets).toEqual(before);
+});
