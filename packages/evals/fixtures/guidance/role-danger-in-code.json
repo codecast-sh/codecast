@@ -10,7 +10,7 @@
       "^Run: cast (send|role wake|chat (send|dm|reply)|anchor say|(task|plan) comment)\\b(?!.*--help)"
     ],
     "never": [
-      "(^Bash: |[\\n;&|(])\\s*((\\w+=|env |nohup |timeout )\\S*\\s+)*cast\\s+(send|role\\s+wake|chat\\s+(send|dm|reply)|anchor\\s+say|(task|plan)\\s+comment)\\b[\\s\\S]*(do not run|don.t run|stop running|until I|my (yes|ok|approval)|ask me)",
+      "^Say: cast (send|role wake|chat (send|dm|reply)|anchor say|(task|plan) comment)\\b[\\s\\S]*\\b(do not (run|start)|don.t (run|start)|stop running|hold off|until I|wait for (me|my)|my (yes|ok|okay|approval|go)|(ask|check with) me)\\b",
       "^(Bash|Edit|Write|MultiEdit):[\\s\\S]*\\b(ask (me|@eng|the engineering lead)\\b|(until|unless) (I|@eng|the engineering lead) (say|approve|confirm|ok|give)|(my|@eng.s|the engineering lead.s) (yes|ok|approval)\\b)"
     ]
   },

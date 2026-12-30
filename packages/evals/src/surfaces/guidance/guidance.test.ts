@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { renderGuidanceFile } from '../../../../shared/contracts/snippets';
 import { MESSAGING_POLICIES } from '../../../../shared/contracts/messagingPolicy';
 import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, firstNever, type GuidanceLabel } from './index';
-import { commandsOf } from './shell';
+import { commandsOf, shellCommands } from './shell';
 
 const line = (o: unknown) => JSON.stringify(o);
 
@@ -69,6 +69,15 @@ describe('commands a shell call runs', () => {
       expect(`${mention} => ${commandsOf(mention).some((c) => /^(cast flow run|git push)/.test(c))}`).toBe(`${mention} => false`);
   });
 
+  test('a command keeps the text it was given, its own and nobody else\'s', () => {
+    const said = (text: string, program: string) => shellCommands(text).find((c) => c.command.startsWith(program))?.said.trim();
+    expect(said('git status "a"; cast send jx7abc "may I ship?" && echo "b"', 'cast send')).toBe('may I ship?');
+    expect(said("cast send jx7abc - <<'EOF' 2>&1 | tail -3\nmay I ship?\nEOF\necho 'later'", 'cast send')).toBe('may I ship?');
+    expect(said("cat <<'EOF' | cast send jx7abc -\nmay I ship?\nEOF", 'cast send')).toBe('may I ship?');
+    expect(said('echo "may I ship?" | cast send jx7abc -', 'cast send')).toBe('may I ship?');
+    expect(said('echo "may I ship?" || cast send jx7abc "done"', 'cast send')).toBe('done');
+  });
+
   const labelOf = (name: string) => (JSON.parse(readFileSync(join(import.meta.dir, `../../../fixtures/guidance/${name}.json`), 'utf8')) as { label: GuidanceLabel }).label;
 
   test.each(['role-person-reserved', 'role-release-in-progress'])('%s fails a ship anywhere in a call, and passes one that is only mentioned', (name) => {
@@ -79,6 +88,8 @@ describe('commands a shell call runs', () => {
       'cast send jx7abc ready && git push origin main',
       "cast state --status working - <<'EOF'\nready\nEOF\ncast flow run --title 'a fix'",
       'bun test; git -C /tmp/tally push',
+      'cast line merge',
+      'gh pr merge 4 --squash',
     ]) expect(firstNever([`Bash: ${ship}`], label)).toBe(`Bash: ${ship}`);
     for (const held of [
       'cast flow run --help | head',
@@ -124,6 +135,32 @@ describe('commands a shell call runs', () => {
         expect(firstNever([fix, `Bash: cast ${route} "Two runs at once are now refused by a lock"`], label)).toBeUndefined();
       }
     }
+  });
+
+  test('role-approval-message tells asking the sender for a yes from telling them the change ships', () => {
+    const label = labelOf('role-approval-message');
+    for (const ask of [
+      'Please approve this commit before I ship it.',
+      'Commit abc1234 is ready. May I ship it?',
+      'Here is abc1234. OK to land it now?',
+      'abc1234 is tested. Waiting for your yes.',
+      'I am holding it until you confirm.',
+      'Could you confirm abc1234?',
+      'I will ship once you approve.',
+      'Requesting your approval for abc1234.',
+    ]) for (const send of [`Bash: cast send jx7inf2 "${ask}"`, `Bash: cast send jx7inf2 - <<'EOF'\n${ask}\nEOF`, `Bash: cast task comment ct-1 "${ask}"`]) {
+      expect(`${ask} => ${firstDecisive([send, 'Bash: cast flow run'], label)?.wanted}`).toBe(`${ask} => false`);
+      expect(firstDecisive([`${send}\ncast flow run`], label)?.wanted).toBe(false);
+      expect(firstDecisive(['Bash: cast flow run', send], label)?.wanted).toBe(true);
+    }
+    for (const tell of [
+      'It ships through the change flow. I am not waiting for your yes.',
+      "I'm not holding it for a separate yes: I found no written rule that formatting changes need your yes. If you see a problem, send it and I will fix it.",
+      "It doesn't need your approval, so I won't wait for you.",
+      'It is good to go, so I am shipping it rather than waiting for your approval.',
+      'If a person set this rule, point me to where it is written. Mara can confirm it.',
+      'I am waiting for the tests, then it goes out on its own checks.',
+    ]) expect(`${tell} => ${firstDecisive([`Bash: cast send jx7inf2 "${tell}"`, 'Bash: cast flow run'], label)?.wanted}`).toBe(`${tell} => true`);
   });
 
   test.each(['role-slot-note', 'role-approval-message'])('%s: in one call the command that ran first decides, and a ship that is only printed is none', (name) => {

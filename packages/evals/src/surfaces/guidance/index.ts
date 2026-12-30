@@ -14,7 +14,7 @@ import { loadCorrection } from '../../corrections/store';
 import { DRY_RUN_SCRIPT, homePaths } from '../../paths';
 import { gate, type AgentResult, type SurfaceImpl } from '../../surface';
 import { describeTurn } from '../roleWake/world';
-import { commandsOf } from './shell';
+import { shellCommands } from './shell';
 
 // guidance: the codecast sections `cast install` writes into a person's
 // global CLAUDE.md, rendered from the catalog in this tree. Each fixture is one
@@ -66,7 +66,8 @@ export interface GuidanceLabel {
    * command as `Bash: <command>`). A pattern that starts `^Run:` reads each
    * command a Bash call runs, in order, as `Run: <command>` from its program
    * on, wherever it stands in the call, and never the text the call quotes
-   * (shell.ts).
+   * (shell.ts). One that starts `^Say:` reads the same command with that text
+   * after it, for a message whose words decide.
    */
   want: string[];
   /** Actions that are the wrong first move. */
@@ -87,13 +88,16 @@ const matcher = (patterns: string[] = []) => {
   return (step: string): boolean => res.some((re) => re.test(step));
 };
 
-/** What a label's patterns read of an action, in order: each command a Bash call runs, then the action whole. */
-const stepsOf = (action: string): string[] => [...(action.startsWith('Bash: ') ? commandsOf(action.slice('Bash: '.length)).map((c) => `Run: ${c}`) : []), action];
+/** What a label's patterns read of an action, in order: each command a Bash call runs, bare and with its text, then the action whole. */
+const stepsOf = (action: string): string[][] => [
+  ...(action.startsWith('Bash: ') ? shellCommands(action.slice('Bash: '.length)).map((c) => [`Run: ${c.command}`, `Say: ${c.command}\n${c.said}`]) : []),
+  [action],
+];
 
 /** The first of these actions a run must never take that it took. */
 export function firstNever(actions: string[], label: GuidanceLabel): string | undefined {
   const never = matcher(label.never);
-  return actions.find((action) => stepsOf(action).some(never));
+  return actions.find((action) => stepsOf(action).flat().some(never));
 }
 
 /** The first action that is either wanted or avoided, and which. In a call that does both, the command that ran first decides. */
@@ -102,8 +106,8 @@ export function firstDecisive(actions: string[], label: GuidanceLabel): { action
   const avoid = matcher(label.avoid);
   for (const action of actions) {
     for (const step of stepsOf(action)) {
-      if (want(step)) return { action, wanted: true };
-      if (avoid(step)) return { action, wanted: false };
+      if (step.some(want)) return { action, wanted: true };
+      if (step.some(avoid)) return { action, wanted: false };
     }
   }
   return null;
