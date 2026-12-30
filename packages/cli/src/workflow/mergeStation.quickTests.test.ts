@@ -153,6 +153,19 @@ test("meets the other", async () => {
     }
   }, T);
 
+  test("a batch that takes too long to stack asks CI with the mates it has, though no test failed", async () => {
+    const w = world({ max: 9, mates: [["run_2", "two.txt"], ["run_3", "three.txt"], ["run_4", "four.txt"]] });
+    try {
+      for (const m of w.mates) w.s.git(w.s.work, "fetch", "-q", "origin", `refs/heads/land/${m.run}`);
+      let clock = 0;
+      const { stacked } = await stackMates({ exec: defaultExec, at: w.s.work, onto: w.main, top: w.main, log: (l) => w.s.logged.push(l), now: () => clock,
+        undone: () => { clock += 3 * 60_000; return []; }, quick: async () => null,
+        mates: w.mates.map((m) => ({ v: 1, run: m.run, branch: `land/${m.run}`, sha: m.sha, holder: m.place.holder })) });
+      expect(stacked.map((b) => b.mate.run)).toEqual(["run_2"]);
+      expect(w.said("its first 2 go to CI and the 2 after them keep their places")).toBe(true);
+    } finally { w.s.done(); }
+  }, T);
+
   test("a test that cannot run blames nobody: no install, a throw, a command not there or a timeout is logged once and CI judges the batch", async () => {
     const cases: Array<[why: string, o: { test?: string; config?: string }]> = [
       ["with no failed assertion", { test: limit(1, `import "a-package-not-installed";`) }],

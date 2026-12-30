@@ -354,9 +354,10 @@ export function withdrawnMates(exec: Exec, at: string, stacked: StackedMate[]): 
   });
 }
 
-/** How long a batch may take to build before a quick test's red ends it. Each red mate costs a search and another
+/** How long a batch may take to build before no mate is added and a quick test's red ends it. Each red mate costs a search and another
  *  stacking of all the mates after it: on 2026-12-30 a busy machine held the line 14 minutes before it asked CI. */
 const BUILD_MS = 2 * 60_000;
+const overBuilt = (rest: number, stacked: number) => `the batch took over ${BUILD_MS / 60_000} min to build, so its first ${stacked + 1} go to CI and the ${rest} after them keep their places`;
 
 /**
  * `mates` stacked in line order onto `top`, the holder's own marked tip: each mate's own commits (from where it left
@@ -366,8 +367,8 @@ const BUILD_MS = 2 * 60_000;
  * holds (undoneChanges), or one the stack fails a `quick` test with (quickTests.ts) is left out and keeps its place in
  * line. The quick tests run once on the whole stack; when it fails one, halving the stack finds the mate it starts to
  * fail with (`own` when it is `top` alone, whose run gets the red), and the rest is stacked again without it. Run after each mate, they took 6
- * of a turn's 19 minutes with 6 landings (2026-12-30, 06:55 UTC). Past BUILD_MS a red ends the building: the mates
- * before it go to CI, and those after it keep their places. Writes commits only: the tree's checkout is as it was.
+ * of a turn's 19 minutes with 6 landings (2026-12-30, 06:55 UTC). Past BUILD_MS no mate is added and a red
+ * ends the building: the mates stacked so far go to CI, and the others keep their places. Writes commits only: the tree's checkout is as it was.
  */
 export async function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null; now?: () => number }): Promise<{ top: string; stacked: StackedMate[]; own?: QuickRed }> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
@@ -376,7 +377,8 @@ export async function stackMates(o: { exec: Exec; at: string; onto: string; top:
   let stacked: StackedMate[] = [], ownPasses = false;
   const topOf = () => stacked.at(-1)?.commit ?? o.top;
   const carry = async (mates: Mate[]) => {
-    for (const mate of mates) {
+    for (const [i, mate] of mates.entries()) {
+      if (stacked.length && now() - began > BUILD_MS) { o.log(overBuilt(mates.length - i, stacked.length)); return; }
       // Git runs on this thread: between mates the lease's renewal gets its turn.
       await new Promise((r) => setImmediate(r));
       const skip = (why: string) => skipped(mate, why), top = topOf();
@@ -412,7 +414,7 @@ export async function stackMates(o: { exec: Exec; at: string; onto: string; top:
       const after = stacked.slice(hi).map((b) => b.mate);
       stacked = stacked.slice(0, lo);
       if (lo && after.length && now() - began > BUILD_MS) {
-        o.log(`the batch took over ${BUILD_MS / 60_000} min to build, so its first ${lo + 1} go to CI and the ${after.length} after them keep their places`);
+        o.log(overBuilt(after.length, lo));
         break;
       }
       await carry(after);
