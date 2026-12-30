@@ -243,14 +243,15 @@ export interface OwnersModelRow extends DialogStamps {
   needs_input_notified_key?: string | null;
 }
 
-/** The stamps of the terminal's own dialog a row shows (openDialogOf). */
-export interface DialogStamps {
+/** The stamps of the terminal's own dialog a row shows (openDialogOf). A type,
+ *  not an interface: a row built on it is read as a plain record too. */
+export type DialogStamps = {
   dialog_count?: number | null;
   dialog_key?: string | null;
   dialog_machine?: string | null;
   /** When its card was written: which opening of it this is, whatever count it stands at. */
   dialog_at?: number | null;
-}
+};
 type DialogRow = DialogStamps & { message_count?: number | null };
 
 /** The terminal's own dialog on the row's screen: which one on which machine,
