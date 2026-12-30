@@ -4,7 +4,8 @@
 
 import { ORG_AREA_CHANGE_EVENT, SESSION_NEEDS_INPUT_EVENT } from "@codecast/shared/contracts";
 import { COMPANY_REVIEW_TITLE } from "@codecast/shared/contracts/orgReview";
-import { liveTasksOf, seatTasksOf } from "./agentTaskReads";
+import type { Doc, Id } from "../_generated/dataModel";
+import { liveTasksOf } from "../dormancy";
 import { isHeadOfPeopleRole } from "./orgAccess";
 
 export { COMPANY_REVIEW_TITLE };
@@ -111,6 +112,15 @@ export function roleEventSpecsFor(role: { handle: string }): RoleEventSpec[] {
 
 const isEventTrigger = (event: string) => (t: any) => t.schedule_type === "event" && t.event_filter?.event_type === event;
 export const isLiveTrigger = (t: any) => t.status === "scheduled" || t.status === "running" || t.status === "paused";
+
+// A role's own stopped routines still count: a person's cancel must not be
+// replaced by a newly armed routine. Other finished triggers stay history.
+export async function seatTasksOf(ctx: { db: any }, conversationId: Id<"conversations">, roleId: Id<"org_roles">): Promise<Doc<"agent_tasks">[]> {
+  const live = await liveTasksOf(ctx, conversationId);
+  const own: Doc<"agent_tasks">[] = await ctx.db.query("agent_tasks")
+    .withIndex("by_origin_role", (q: any) => q.eq("originating_conversation_id", conversationId).eq("role_id", roleId)).collect();
+  return [...new Map([...live, ...own].map((t) => [String(t._id), t])).values()].sort((a, b) => a._creationTime - b._creationTime);
+}
 
 /** Live triggers plus this role's stopped routines; all history without a role. */
 async function triggersOf(ctx: { db: any }, standing: { _id: any }, role?: { _id: any }): Promise<any[]> {

@@ -8,10 +8,9 @@
 
 import { applyPause, applyResume, applyTaskUpdate } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
-import { seatTasksOf } from "./lib/agentTaskReads";
 import type { Id } from "./_generated/dataModel";
 import { rolePeopleIdsOf } from "./orgPeople";
-import { ROLE_AGENDA_EVERY_MS, ROLE_AGENDA_PROMPT, ROLE_AGENDA_TITLE, isLiveTrigger, nextMorningAt } from "./lib/orgRoutine";
+import { ROLE_AGENDA_EVERY_MS, ROLE_AGENDA_PROMPT, ROLE_AGENDA_TITLE, seatTasksOf, isLiveTrigger, nextMorningAt } from "./lib/orgRoutine";
 
 type Ctx = { db: any; scheduler?: any };
 
