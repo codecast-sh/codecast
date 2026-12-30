@@ -35,7 +35,7 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { purgeAccountPass } from "./accountDelete";
-import { subjectEnded } from "./lib/endedSignIn";
+import { subjectEnded } from "./lib/auth";
 import { redeemEmailCode, sendEmailCode } from "./lib/emailProof";
 import { accountHolds } from "./lib/userRefs";
 import { siteUrl } from "./lib/siteUrl";
@@ -132,7 +132,7 @@ export const confirmEmailChange = mutation({
 // mailed to it, and the provider sign-in moves to that account. Only an empty
 // account can do this, since nothing is merged (lib/userRefs.accountHolds says
 // what counts as empty). The empty account is removed with the move, and
-// wherever it was still signed in is signed out (lib/endedSignIn).
+// wherever it was still signed in is signed out (lib/auth.subjectEnded).
 //
 // The account being opened may never have proven its address, and a password
 // sign-up does not check one, so a stranger can have made it. The mailbox is

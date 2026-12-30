@@ -1,12 +1,11 @@
 import { query, mutation as rawMutation, type QueryCtx, type MutationCtx } from "./_generated/server";
-import { liveSignInMutation } from "./lib/endedSignIn";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { checkConversationAccess } from "./privacy";
-import { requireUser } from "./lib/auth";
+import { liveSignInMutation, requireUser } from "./lib/auth";
 import {
   advanceLocalViewRevision,
   echoedCommandIdsForView,

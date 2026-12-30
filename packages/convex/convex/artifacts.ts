@@ -25,7 +25,7 @@ import { v } from "convex/values";
 import { MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_MB, accessSummary, artifactUrl, lineDiff, teamGateRefusal, type DiffOp } from "./lib/artifactRules";
 export { MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_MB, accessSummary, artifactUrl, lineDiff, teamGateRefusal, type DiffOp };
 import { query, mutation as rawMutation, internalQuery, internalMutation } from "./_generated/server";
-import { liveSignInMutation } from "./lib/endedSignIn";
+import { liveSignInMutation } from "./lib/auth";
 import { internal } from "./_generated/api";
 import { patchPageAccess } from "./lib/heldCopies";
 import type { Doc, Id } from "./_generated/dataModel";
