@@ -45,7 +45,7 @@ describe("a run row, station by station", () => {
     expect(deploy("web: dp-3 sending a1b2c3d (6m of 60m)")?.state).toBe("deploying");
     expect(deploy("waiting on main CI at a1b2c3d (red since 9f8e7d6)")?.state).toBe("deploy_waiting");
     expect(deploy("backend: waiting for a press", { id: "u1" })).toMatchObject({ state: "deploy_held", mine: true });
-    expect(deploy("backend: waiting for @release to send it", { id: "u1" })).toMatchObject({ state: "deploy_held", mine: false, who: "Release Captain" });
+    expect(deploy("backend: waiting for @release to send it", { id: "u1" })).toMatchObject({ state: "deploy_held", mine: false, who: "@release" });
     expect(deploy("backend: waiting for a press")).toMatchObject({ mine: false });
   });
 });
