@@ -6,6 +6,7 @@ import * as os from "os";
 import * as path from "path";
 import { execFileSync, execSync, spawn } from "./proc.js";
 import { worktreeDiskRefusal } from "./diskFull.js";
+import { makeWorktreesDir } from "./workspace/worktreesDir.js";
 
 /**
  * Run a command with stderr in a temp file rather than a pipe, and stdout
@@ -135,7 +136,7 @@ export function createWorktreeLegacy(repoRoot: string, name: string, log: (messa
   const full = worktreeDiskRefusal(repoRoot);
   if (full) return { error: full };
 
-  fs.mkdirSync(worktreeDir, { recursive: true });
+  makeWorktreesDir(repoRoot);
 
   // Retry loop to handle concurrent git lock contention
   let created = false;

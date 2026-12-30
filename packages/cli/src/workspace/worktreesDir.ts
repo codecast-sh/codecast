@@ -9,9 +9,9 @@ import { WORKTREES_DIR } from "./trash.js";
  * every worktree (2026-12-30, a host with 179 of them, its disk at its limit). A rule without a slash holds however the
  * search is written, and a worktree named in it is searched as ever. The file ignores itself; one that is there stays.
  */
-export async function makeWorktreesDir(repoRoot: string): Promise<void> {
+export function makeWorktreesDir(repoRoot: string): void {
   const dir = path.join(repoRoot, WORKTREES_DIR);
-  await fs.promises.mkdir(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true });
   // Only a help to searches: a folder it cannot be written in still takes worktrees.
-  await fs.promises.writeFile(path.join(path.dirname(dir), ".gitignore"), "# Worktrees are searched by name only.\nworktrees/\n.gitignore\n", { flag: "wx" }).catch(() => {});
+  try { fs.writeFileSync(path.join(path.dirname(dir), ".gitignore"), "# Worktrees are searched by name only.\nworktrees/\n.gitignore\n", { flag: "wx" }); } catch {}
 }

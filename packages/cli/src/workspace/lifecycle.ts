@@ -871,7 +871,7 @@ async function recreateSeededWorktree(repoRoot: string, name: string, branch: st
  */
 async function createGitWorktree(repoRoot: string, name: string, branch: string, startPoint?: string, altBranch?: string): Promise<{ path: string; branch: string }> {
   const worktreePath = path.join(repoRoot, WORKTREES_DIR, name);
-  await makeWorktreesDir(repoRoot);
+  makeWorktreesDir(repoRoot);
 
   if (startPoint) {
     if (fs.existsSync(worktreePath)) throw new Error(`worktree directory ${worktreePath} already exists`);

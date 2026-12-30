@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
+import { createWorktreeLegacy } from "../worktreeLegacy.js";
 import { acquireWorkspace } from "./lifecycle.js";
 
 isolateCodecastDirEachTest("cast-worktrees-dir-");
@@ -37,4 +38,10 @@ test("a repository's own file stays as it is", async () => {
   fs.writeFileSync(file(), "mine\n");
   await acquire("one");
   expect(fs.readFileSync(file(), "utf-8")).toBe("mine\n");
+});
+
+test("the daemon's own way of making one, for a repository without a manifest, brings the rule too", () => {
+  const made = createWorktreeLegacy(repo, "one", () => {});
+  expect(made).toMatchObject({ worktreePath: path.join(repo, ".codecast", "worktrees", "one") });
+  expect(fs.readFileSync(file(), "utf-8")).toContain("\nworktrees/\n");
 });
