@@ -30,7 +30,7 @@ import { NO_SLOT, withStationSlot } from "./stationSlot";
 import { onlySessionsLeft, placeUntilSessions, runRoundInLine, takesRoundPlace } from "./roundPlace";
 import { fanoutBranches, findFanin, landedExitOf, resolveHumanGateTarget, subjectKept } from "./graphRoutes";
 export { landedExitOf, subjectKept };
-import { branchWords, changesAsked, freshVerdict } from "./queuedStop";
+import { branchWords, changesAsked } from "./queuedStop";
 import { headOf, loadChangeContext, readVerdict, reviewVars, runRefOf, runRefVars, sayOnRun } from "./runChange.js";
 import { lineRunDir, runDirName, runSlug, slugPart } from "./runNames.js";
 import { planReadiness } from "../planReadiness.js";
