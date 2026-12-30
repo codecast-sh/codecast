@@ -30,7 +30,7 @@ import { atomicWriteFile } from "./atomicWrite.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
 import { attributeFingerprint } from "./ccMintIdentity.js";
 export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint } from "./ccRateLimitHeaders.js";
-import { keptFlags, setTokenRevoked } from "./ccProfileFlags.js";
+import { assertSwitchTarget, keptFlags, setTokenRevoked } from "./ccProfileFlags.js";
 export { CC_SCOPED_PROBE_SYSTEM, fetchRateLimitFingerprint, fetchTokenUsageSnapshot } from "./ccTokenProbe.js";
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -1590,7 +1590,7 @@ async function writeFleetStoreBlob(blob: string): Promise<void> {
  *  it from now on runs on that account.
  *  Throws when the profile can carry nothing now. */
 export async function putFleetOn(name: string, now = Date.now()): Promise<FleetState> {
-  assertValidProfileName(name);
+  assertSwitchTarget(name);
   const { login, machine } = await fleetLoginFor(name);
   const bearer = fleetBearer(name, login, now);
   if (!bearer) {
@@ -2122,7 +2122,7 @@ function switchMode(name: string, raw: string | null, now: number): SwitchMode |
  *  launch record; the keychain login stays put). Throws with the fix in hand
  *  when the profile can carry nothing. */
 export async function switchProfile(name: string, now = Date.now()): Promise<SwitchResult & { mode: SwitchMode }> {
-  assertValidProfileName(name);
+  assertSwitchTarget(name);
   const raw = await readProfileSecretAsync(name, true);
   const mode = switchMode(name, raw, now);
   if (mode === "keychain") {
@@ -2153,7 +2153,7 @@ export function poolCopyForAccount(name: string): string | null {
   if (!want) return null;
   return Object.keys(profiles).find((n) => {
     const p = profiles[n];
-    return !!p.pool_share_id && (p.email ?? "").trim().toLowerCase() === want && !!readAccountTokenValue(n);
+    return !!p.pool_share_id && !p.token_revoked && (p.email ?? "").trim().toLowerCase() === want && !!readAccountTokenValue(n);
   }) ?? null;
 }
 
