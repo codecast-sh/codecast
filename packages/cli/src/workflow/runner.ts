@@ -2443,8 +2443,7 @@ async function driveRun(
     state.completed = resumeAt.completed;
     state.currentNodeId = resumeAt.node_id;
     Object.assign(nodeOutcomes, resumeAt.node_outcomes);
-    // A row-built resume has no context of its own: the shared worktree is
-    // named for the cause, so a station past an isolated one finds it again.
+    // A row-built resume has no context of its own: the shared worktree is named for the cause, so a station past an isolated one finds it again.
     const isolated = state.completed.map((id) => graph.nodes.get(id)).find((n) => n?.isolated);
     if (isolated && !state.context["worktree"]) {
       state.context["worktree"] = runSlug(graph, state.context, isolated.id);
@@ -2452,11 +2451,11 @@ async function driveRun(
     }
     // A run waiting days at its card can lose its checkout; its branch puts it back, if what it runs first uses it.
     const first = [graph.nodes.get(resumeAt.node_id), ...refreshedOnResume(graph, state.completed)];
-    if (!options.dryRun && first.some((n) => n && usesRunTree(n, graph))) await restoreRunTree(cwd, state.context);
+    const unfit = !options.dryRun && first.some((n) => n && usesRunTree(n, graph)) ? await restoreRunTree(cwd, state.context) : null;
     options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, round_started: resumeAt.round_started, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
     console.log(`${c.dim}Resuming at ${graph.nodes.get(resumeAt.node_id)?.label ?? resumeAt.node_id} (state from the ${resumeAt.from})${c.reset}`);
-    // The line's own text is read as it is now (line-versions.md LV4).
-    for (const node of refreshedOnResume(graph, state.completed)) await executeCommand(node, state.context, cwd, {}, stationEnv(options));
+    // The line's own text is read as it is now (line-versions.md LV4), though not in a tree the run cannot work in: the first station that uses it stops the run.
+    for (const node of refreshedOnResume(graph, state.completed).filter((n) => !unfit || !usesRunTree(n, graph))) await executeCommand(node, state.context, cwd, {}, stationEnv(options));
   }
 
   // A person who brought the subject back keeps it, across a resume too: the parker reads that off the run's context.
