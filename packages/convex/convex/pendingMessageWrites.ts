@@ -402,13 +402,29 @@ function switchContinued(command: Doc<"daemon_commands"> | null, conversationId:
   } catch { return false; }
 }
 
-/** Whether a transcript line is a marked continue: the very line its marked queue row settled on, still saying only that. */
-export async function isCodecastResume(ctx: { db: any }, message: Doc<"messages">): Promise<boolean> {
-  if (message.role !== "user" || message.content !== RESUME_TEXT || !message.client_id) return false;
-  if (message.images?.length || message.files?.length || message.tool_results?.length) return false;
+/** The mark of the queue row this very line settled on, while both still say only that. Of a machine's send, its report is not read here. */
+async function resumeMarkOf(ctx: { db: any }, message: Doc<"messages">): Promise<ResumeMark | undefined> {
+  if (message.role !== "user" || message.content !== RESUME_TEXT || !message.client_id) return undefined;
+  if (message.images?.length || message.files?.length || message.tool_results?.length) return undefined;
   const row: Doc<"pending_messages"> | null = await ctx.db.query("pending_messages")
     .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", message.conversation_id).eq("client_id", message.client_id))
     .first();
-  if (!row?.codecast_resume || row.human || row.content !== RESUME_TEXT || String(row.echo_message_id) !== String(message._id)) return false;
-  return row.codecast_resume === true || switchContinued(await ctx.db.get(row.codecast_resume), String(message.conversation_id));
+  if (!row?.codecast_resume || row.human || row.content !== RESUME_TEXT || String(row.echo_message_id) !== String(message._id)) return undefined;
+  return row.codecast_resume;
+}
+
+/** Whether a transcript line is a marked continue. */
+export async function isCodecastResume(ctx: { db: any }, message: Doc<"messages">): Promise<boolean> {
+  const mark = await resumeMarkOf(ctx, message);
+  return mark === true || (!!mark && switchContinued(await ctx.db.get(mark), String(message.conversation_id)));
+}
+
+/**
+ * The recent lines a user turn that names no delivery may be folded into as a copy (messages.ts findDuplicateUserRow).
+ * Someone who types "continue" soon after codecast sent its own said it too, and folded in, their word would read as
+ * codecast's. So a marked line takes only a copy of itself, which carries its time, whether or not the report is in.
+ */
+export async function withoutResumeLines(ctx: { db: any }, recent: Doc<"messages">[], timestamp: number): Promise<Doc<"messages">[]> {
+  const kept = await Promise.all(recent.map(async (m) => m.timestamp === timestamp || !(await resumeMarkOf(ctx, m))));
+  return recent.filter((_, i) => kept[i]);
 }

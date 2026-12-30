@@ -258,3 +258,74 @@ describe("nothing else is marked", () => {
     expect((await s.read(real))[0].codecast_resume).toBeUndefined();
   });
 });
+
+describe("someone's own continue soon after a marked one stays a line of its own", () => {
+  /** Codecast's continue arrives and is answered, all through the writers a machine calls. */
+  async function resumed(how: { fromServer?: boolean; reported?: boolean } = {}) {
+    const s = await setup();
+    const cmd = await s.command({ profile: "pool-b", conversation_ids: [s.ids.conv] }, how.fromServer ? { executed_at: s.now, result: "{}" } : {});
+    if (how.fromServer) await s.t.mutation(internal.accountSwitch.enqueueSwitchContinue, { user_id: s.ids.user, command_id: cmd, conversation_ids: [s.ids.conv], index: 0 });
+    else await s.send(`acct-switch-${cmd}-${s.ids.conv}`);
+    const [row] = await s.rows();
+    const at = Date.now();
+    const add = (messages: Array<Record<string, unknown>>, over: Record<string, unknown> = { echo_ids: true }) =>
+      s.t.mutation(anyApi.messages.addMessages, { api_token: TOKEN, conversation_id: s.ids.conv, messages, ...over });
+    const marked = { role: "user", content: "continue", message_uuid: "u-codecast", timestamp: at, delivery_ids: [String(row._id)] };
+    await add([marked]);
+    await add([{ role: "assistant", content: "Reading on.", message_uuid: "u-answer", timestamp: at + 10_000 }]);
+    if (!how.fromServer && how.reported !== false) await s.report(cmd, [s.ids.conv]);
+    const lines = async () => {
+      const stored = await s.t.run((ctx) => ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", s.ids.conv)).collect()) as any[];
+      return (await s.read(...stored.filter((m) => m.role === "user").map((m) => m._id))).map((l) => [l.content, l.codecast_resume]);
+    };
+    return { ...s, cmd, at, add, marked, lines };
+  }
+  const typed = (at: number, over: Record<string, unknown> = {}) => ({ role: "user", content: "continue", message_uuid: "u-typed", timestamp: at + 20_000, ...over });
+
+  test("typed at the terminal, after the machine's send and after the server's", async () => {
+    for (const fromServer of [false, true]) {
+      const s = await resumed({ fromServer });
+      await s.add([typed(s.at)]);
+      expect(await s.lines()).toEqual([["continue", true], ["continue", undefined]]);
+    }
+  });
+
+  test("typed before the machine reported, with a space behind it, or sent by a cast older than delivery ids", async () => {
+    const early = await resumed({ reported: false });
+    await early.add([typed(early.at)]);
+    await early.report(early.cmd, [early.ids.conv]);
+    expect(await early.lines()).toEqual([["continue", true], ["continue", undefined]]);
+
+    const spaced = await resumed();
+    await spaced.add([typed(spaced.at, { content: "continue " })]);
+    expect((await spaced.lines()).map(([, mark]) => mark)).toEqual([true, undefined]);
+
+    const old = await resumed();
+    await old.add([typed(old.at)], {});
+    expect((await old.lines()).map(([, mark]) => mark)).toEqual([true, undefined]);
+
+    const single = await resumed();
+    await single.t.mutation(anyApi.messages.addMessage, { api_token: TOKEN, conversation_id: single.ids.conv, ...typed(single.at) });
+    expect((await single.lines()).map(([, mark]) => mark)).toEqual([true, undefined]);
+  });
+
+  test("a retry of either adds no line", async () => {
+    const s = await resumed();
+    await s.add([typed(s.at)]);
+    await s.add([s.marked, typed(s.at)]);
+    // The same delivery under another uuid, and the same moment read again from a copied transcript.
+    await s.add([{ ...s.marked, message_uuid: "u-again", timestamp: s.at + 1_000 }]);
+    await s.add([{ ...s.marked, message_uuid: "u-copy", delivery_ids: undefined }]);
+    expect(await s.lines()).toEqual([["continue", true], ["continue", undefined]]);
+  });
+
+  test("two copies of the same words that codecast did not send still fold into one", async () => {
+    const s = await setup();
+    const add = (message_uuid: string, timestamp: number) => s.t.mutation(anyApi.messages.addMessages, {
+      api_token: TOKEN, conversation_id: s.ids.conv, echo_ids: true, messages: [{ role: "user", content: "continue", message_uuid, timestamp }],
+    });
+    await add("a", s.now);
+    await add("b", s.now + 5_000);
+    expect(await s.t.run((ctx) => ctx.db.query("messages").collect())).toHaveLength(1);
+  });
+});

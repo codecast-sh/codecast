@@ -32,6 +32,7 @@ import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
 import { canSendProductMessage, failBypassedInjectedMessages } from "./pendingMessages";
+import { withoutResumeLines } from "./pendingMessageWrites";
 import { suggestedSends } from "./teamSuggestions";
 import { isOwnRow, legacyEchoRows, pendingRowsForEcho, settleEchoedPending, settleEchoesOn, stampedEchoRows } from "./lib/echoSettle";
 import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
@@ -1109,7 +1110,7 @@ export const addMessage = mutation({
           .order("desc")
           .take(5);
         const dup = findDuplicateUserRow(
-          recentMessages,
+          await withoutResumeLines(ctx, recentMessages, msgTimestamp),
           { content: safeContent, timestamp: msgTimestamp, tool_results: args.tool_results, images: args.images },
           redactSecrets,
         );
@@ -1846,7 +1847,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
           .order("desc")
           .take(5);
         const dup = findDuplicateUserRow(
-          recentMessages,
+          args.echo_ids && echoed.length ? recentMessages : await withoutResumeLines(ctx, recentMessages, msgTimestamp),
           { content: safeContent, timestamp: msgTimestamp, tool_results: msg.tool_results, images: msg.images },
           redactSecrets,
         );
