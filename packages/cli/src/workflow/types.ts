@@ -65,6 +65,7 @@ export interface WorkflowNode {
   // Session nodes: the run sends the hand nothing after its brief. One out of usage waits for its limit instead of
   // going on as the other agent, one that ends with no verdict or handoff is not asked for it, and one that died is not
   // woken: the station ends without its answer. For a reviewer whose verdict counts only when nothing reached it.
+  // It binds the run alone: account recovery and a crash revive may still send the session a "continue".
   one_brief?: boolean;
   // A named agent definition (cast agent ls): client, model, effort, tools
   // and prompt. Node-level agent/model/reasoning_effort override its parts.
