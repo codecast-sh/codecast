@@ -1,7 +1,6 @@
 import React, { useSyncExternalStore } from "react";
 import { Button } from "./ui/button";
 import { Play } from "lucide-react";
-import { useT } from "../hooks/useI18n";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useT } from "../hooks/useI18n";
 import { agentStatusAt } from "../lib/liveness";
