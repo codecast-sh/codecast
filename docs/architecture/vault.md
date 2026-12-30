@@ -238,94 +238,218 @@ inherit this.
   a first reveal and switching Ask first either way move the redaction
   version.
 
+## Signing people in
+
+A signed-in client holds two things: a token that says who it is, good for a
+year, and a refresh token that gets it the next one.
+
+**The token.** `@convex-dev/auth` signs with `JWT_PRIVATE_KEY`, which is a
+setting and so sits in the database. With `SIGN_IN_KEY_SOURCE=kms` a KMS key
+signs instead (`lib/signInTokens.ts`): the library's mutation makes the session,
+and the `signIn` action has the token signed, checks it against the published
+key and answers. These tokens have an issuer of their own,
+`<site>/sign-in`, with its key set (`SIGN_IN_JWKS`) at
+`/.well-known/sign-in-keys.json`. One set for both keys does not work: the
+library's tokens name no key, and the backend refuses such a token as soon as
+the set holds two. So `auth.config.ts` lists both issuers, and tokens from
+before stay good until the old set is emptied. A value of `SIGN_IN_KEY_SOURCE`
+other than `kms` refuses to sign anybody in, so a typo does not go back to the
+old key. Unset, the library signs as it always did.
+
+**The refresh token.** The library's is two row ids. Each one handed out now
+ends in a random third part, and only its hash is stored (`refresh_secrets`,
+`lib/refreshSecrets.ts`). A token without that part is from before. It is taken
+only for a row without a hash, and only until its session has used a new one,
+plus two minutes for its other tabs. "Used" and not "handed out", because an
+answer can be lost on the way, and then the client still has only the old one.
+`SIGN_IN_OLD_REFRESH_TOKENS=refuse` takes none. A refused token ends no session.
+
+**When the key service does not answer**, whoever is signed in stays signed in. A
+refresh answers nothing, which clients treat as a lost connection: they keep what
+they have and ask again. Signing in stops before a code is spent, and the form says
+that signing in is unavailable for the moment.
+
+**Calls.** A password or code sign-in makes 2 `Sign` calls (one asks first whether
+signing works), GitHub, Google and Apple 3, a refresh 1. Every open window
+refreshes when it connects again, so a restart of the backend asks for one
+per window at once.
+
 ## Moving to the key service
 
-The master key is an AWS KMS key that never leaves AWS. The backend's
-credential for it may only make and unwrap data keys, on that one key, from the
-backend host's address, and only naming a workspace. `packages/convex/scripts/vault-kms-setup.sh` creates the key, that user, a CloudTrail trail and the
-alarms, and prints everything first unless given `--apply`.
+Two KMS keys that never leave AWS: the Vault's master key, and the key that
+signs sign-in tokens. The backend's credential may only make and unwrap data keys
+with the first, naming a workspace, and only sign with the second, both from
+the backend host's address alone.
+`packages/convex/scripts/vault-kms-setup.sh` creates the keys, that user, a
+CloudTrail trail and the alarms, and prints everything first unless given `--apply`.
 
-The key belongs in an AWS account other than the one the backend host runs in,
-so that whoever administers the host's account, and could copy its disk, cannot
-also use the key.
+**The account.** Use the AWS account the backend host already runs in. A second
+account in the same organization is under the same management account, so it adds
+little. The limit: whoever administers that account can rewrite a key's
+policy, or copy the host's disk and run code on the host, and so reach both keys.
+They are trusted with that already. The `changed` alarm says when a policy was
+rewritten; it does not prevent it. Before you start, check that no other user or
+role there can do it:
 
-A person runs these steps at their own terminal: `run.sh` refuses an agent's
-shell. A running action keeps the settings it started with for up to 30 minutes,
-which is why the steps wait. Every value is readable at every step.
+```bash
+aws iam simulate-principal-policy --policy-source-arn <arn of the user or role> \
+  --action-names kms:PutKeyPolicy kms:CreateGrant iam:CreateAccessKey ec2:CreateSnapshot ssm:SendCommand \
+  --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text
+```
 
-1. Deploy this code with `VAULT_KEY_SOURCE` unset, and wait 35 minutes. Nothing
-   stored changes. Undo: redeploy the version before, until step 5.
-2. Make the recovery key on a computer that is not a server, and keep the private
-   file and its passphrase in two places outside codecast and outside AWS:
+Every answer is `implicitDeny` for anyone but the administrators. Ask it for each
+user and role that starts or stops machines for codecast too.
+
+**The mail key.** Before step 1, look `RESEND_API_KEY` up at Resend. It has to be a key with
+Sending access, for codecast's domain alone, since codecast only sends. One with Full access can
+also read back sent mail, sign-in codes included. If it is one, make a new key, set it,
+send yourself a password reset, and delete the old one 35 minutes later.
+
+**What stays.** Every other setting is still in the database, the GitHub App's private key
+among them. Whoever holds that key can write to the repositories the App is installed on,
+so treat a copy of the database as holding it.
+
+A person runs these steps at their own terminal: `run.sh` refuses an agent's shell. A
+running action keeps the settings it started with for up to 30 minutes, which is why the
+steps wait. Every value is readable at every step, and nobody is signed out before the
+last step. `env set` below is `npx convex env set` from `packages/convex`, with the CLI
+pointed at the deployment.
+
+1. Deploy this code with `VAULT_KEY_SOURCE` and `SIGN_IN_KEY_SOURCE` unset, and wait
+   35 minutes. Nothing stored changes, and each client that refreshes gets a refresh
+   token of the new form. Undo: redeploy the version before, until step 6. Coming back
+   to this code after that, a client that refreshed in between signs in again.
+2. Make the recovery key on a computer that is not a server. Its passphrase is long
+   and random (`openssl rand -base64 24`), since whoever finds the file can try
+   guesses at it for as long as they like. Keep the private file and its passphrase
+   in two places outside codecast and outside AWS:
 
    ```bash
    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -aes256 -out vault-recovery.pem
    openssl pkey -in vault-recovery.pem -pubout | grep -v -- ----- | tr -d '\n'
    ```
 
-   The second command prints the public half, for step 4.
-3. Run the setup script without `--apply`, read the policy, then with it. Confirm
+   The second command prints the public half, for step 4. The signing key needs no
+   recovery: a new one can take its place (below).
+3. Run the setup script without `--apply`, read both policies, then with it. Confirm
    the subscription AWS mails to the alarm address.
    Undo: "Undoing it" below.
-4. Add `VAULT_RECOVERY_PUBLIC_KEY='…'` to the file the script wrote, send it with
-   `npx convex env set --force --from-file <file>`, and delete the file. Run
+4. Add `VAULT_RECOVERY_PUBLIC_KEY='…'` to the file the script wrote and send it with
+   `env set --force --from-file <file>`. Run
    `packages/convex/run.sh connectionKeyRotation:keyServiceCheck`: it must answer
-   `ok: true`. Wait 35 minutes. Undo: unset the `VAULT_KMS_*` and
+   `ok: true`, which covers both keys. Wait 35 minutes. Undo: unset the
+   `VAULT_KMS_*`, `SIGN_IN_KMS_KEY_ARN`, `SIGN_IN_JWKS` and
    `VAULT_RECOVERY_PUBLIC_KEY` values.
-5. Run `connectionKeyRotation:check` and note `unreadable`. Set
+5. Try the credential from another address, which also tests an alarm. On your own
+   computer, with the file from step 4 as `$f`:
+
+   ```bash
+   ( . "$f"; export AWS_ACCESS_KEY_ID="$VAULT_KMS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$VAULT_KMS_SECRET_ACCESS_KEY" AWS_REGION=us-east-1
+     unset AWS_PROFILE AWS_SESSION_TOKEN
+     aws kms sign --key-id "$SIGN_IN_KMS_KEY_ARN" --message "$(printf check | base64)" --message-type RAW --signing-algorithm RSASSA_PKCS1_V1_5_SHA_256
+     aws kms generate-data-key --key-id "$VAULT_KMS_KEY_ARN" --key-spec AES_256 --encryption-context app=codecast,workspace=check,purpose=value ) >/dev/null
+   ```
+
+   Both must end in `AccessDeniedException`. Step 4 showed the same two calls work from
+   the backend. Within about 15 minutes the `refused` alarm must reach the alarm
+   address. **Go no further until both have happened**: without them nothing shows
+   that the address counts, or that anybody would hear of it. Then delete the file.
+6. Run `connectionKeyRotation:check` and note `unreadable`. Set
    `VAULT_KEY_SOURCE=kms`. New values are sealed under KMS from here. Save a test
    secret in the Vault, reveal it, and delete it. Wait 35 minutes. Undo: unset it,
    then run `run` with `{"dry":false}`, which writes what was sealed back in the
    old format. Do that before redeploying older code, which cannot read the new one.
-6. `run` dry, then with `{"dry":false}`, then again: the second moves 0. A sign-in
+7. Set `SIGN_IN_KEY_SOURCE=kms`. Sign out and in again in one browser and on one phone,
+   and watch the other windows stay signed in. Tokens the old key signed stay good.
+   Undo: unset it. Tokens KMS signed stay good for as long as `SIGN_IN_JWKS` is set, so
+   leave that, and do not redeploy older code, which does not know their issuer.
+8. `run` dry, then with `{"dry":false}`, then again: the second moves 0. A sign-in
    being refreshed is counted `changed` and moves on a run half an hour later. Undo:
-   as in step 5.
-7. `check` until `safe_to_remove` is true (or `needs_older` is 0 and `unreadable`
-   is the count from step 5). `dead` counts sign-ins their own app's secret stopped
+   as in step 6.
+9. `check` until `safe_to_remove` is true (or `needs_older` is 0 and `unreadable`
+   is the count from step 6). `dead` counts sign-ins their own app's secret stopped
    opening earlier: those people have to connect again, and no key helps.
-8. After a week with no alarm, unset `CONNECTION_SECRETS_KEY` and
-   `CONNECTION_SECRETS_KEY_PREVIOUS`. Keep the old key offline until step 9 ends.
-   Undo: set it again.
-9. The old key stays in Postgres as an old revision for as long as Convex keeps
-   those (5 days, longer while the cleanup is behind: infra/convex-host/README.md),
-   and in each nightly backup for 14 days after that. Then destroy the offline copy.
+10. After a week with no alarm, take the old keys away:
+    - Unset `CONNECTION_SECRETS_KEY` and `CONNECTION_SECRETS_KEY_PREVIOUS`. Keep the old
+      key offline until step 11 ends. Undo: set it again.
+    - Save the public set, `curl -s https://<site>/.well-known/jwks.json`, then empty it:
+      `env set JWKS '{"keys":[]}'`. From here no token the old key signed is taken. A
+      client that still holds one refreshes and goes on; nobody signs in again. Undo:
+      set `JWKS` to what you saved.
+    - A connection that was already open stays open with the token it began with, so
+      close them all once: have Caddy reread its files (infra/convex-host/README.md,
+      "Rules on the host"). Clients connect again by themselves.
+    - A day later, unset `JWT_PRIVATE_KEY`. Undo: none needed, since a new pair can be made.
+11. The old keys stay in Postgres as old revisions for as long as Convex keeps
+    those (5 days, longer while the cleanup is behind: infra/convex-host/README.md),
+    and in each nightly backup for 14 days after that. Then destroy the offline copy.
+12. Stop taking refresh tokens from before. This does not wait for step 11: do it two
+    weeks after step 1, once step 10 has closed the open connections, since each client
+    gets a new one as it connects again. Until this step, whoever holds a copy of the
+    database, an old backup included, can still make one for each session that has not
+    used a new one. `packages/convex/run.sh refreshSecrets:countOld` prints numbers
+    only: `old` is how many sessions would have to sign in again, and `old_seen_7_days`,
+    `old_seen_30_days` and `old_seen_90_days` how many of those last refreshed that
+    recently. `given` is sessions handed a new one they have not used, which are still
+    open to this too, and `moved` those that are safe. When you accept
+    `old_seen_30_days` people signing in once more, set
+    `SIGN_IN_OLD_REFRESH_TOKENS=refuse`. Only an app not opened since step 1 has to sign
+    in again. Undo: unset it, and those that have not signed in again yet work as
+    before.
 
-**A copy of the database from before step 9 ends holds both the old key and values
+**A copy of the database from before step 11 ends holds both the old Vault key and values
 it opens**, and moving the live rows does nothing about such a copy. Delete copies
 nobody needs (manual dumps, disk snapshots). When one may have been read, replace the
 values themselves: each Vault entry at its provider, the Slack app (reinstall), and
 the Linear, Notion, Google, Whisk, Sentry, PostHog and Kaneo connections, the GitHub
-sign-ins and the Kaneo webhook secrets (rotate or reconnect).
+sign-ins and the Kaneo webhook secrets (rotate or reconnect). The old sign-in key in such
+a copy opens nothing once step 10 has emptied its set, and the refresh tokens in it
+nothing once step 12 is done.
+
+Those two steps stop new sign-ins from a copy. A session or an API token somebody got with
+one earlier goes on working, so when a copy may have been read, end every session and
+revoke every API token too: everyone signs in again once, and each CLI runs `cast auth`.
 
 ### Undoing it
 
 Unset `VAULT_KEY_SOURCE` with `CONNECTION_SECRETS_KEY` set, wait 35 minutes, run
-`run` with `{"dry":false}`, and `check` until `needs_older` is 0. Only then unset the
-`VAULT_KMS_*` values, delete the user's access key, and disable the KMS key. Schedule
-its deletion only once no backup you would restore holds values sealed under it.
+`run` with `{"dry":false}`, and `check` until `needs_older` is 0. Unset
+`SIGN_IN_KEY_SOURCE` with `JWT_PRIVATE_KEY` and `JWKS` set. Only then unset the
+`VAULT_KMS_*` values, delete the user's access key, and disable the Vault's key. Leave
+`SIGN_IN_JWKS` for a year, the life of a token, or empty it to have everyone refresh. Schedule
+the Vault key's deletion only once no backup you would restore holds values sealed under it.
 
 ### Day to day
 
 - **Alarms.** `refused` (the credential tried from another address or for something
-  else), `elsewhere` (anyone else unwrapping), `changed` (the key's policy, its life,
-  a new access key, or the trail) and `volume`. Set `volume` from a week of real use,
-  about three times the busiest five minutes. CloudTrail names the workspace of each
+  else), `elsewhere` (anyone else unwrapping or signing), `changed` (a key's policy, its
+  life, a new access key, or the trail), `volume` (unwraps) and `signing` (sign-ins and
+  refreshes). Set the last two from a week of real use, about three times the busiest
+  five minutes, a backend restart included. CloudTrail names the workspace of each
   unwrap.
-- **The host's address changes.** The key's policy names it, so change the policy
-  first (both addresses, then the new one alone). Otherwise nothing opens.
+- **The host's address changes.** Both keys' policies name it, so change the
+  policies first (both addresses, then the new one alone). Otherwise nothing opens and
+  nobody can sign in.
 - **Replacing the access key.** Create the user's second key, set both
   `VAULT_KMS_ACCESS_KEY_ID` and `VAULT_KMS_SECRET_ACCESS_KEY` in one request, wait 35
   minutes, run `keyServiceCheck`, delete the first key.
 - **Replacing the master key.** AWS renews its material every year under the same id,
   which changes nothing here. For a new key, set `VAULT_KMS_KEY_ARN_PREVIOUS` to the
   old ARN and `VAULT_KMS_KEY_ARN` to the new one in one request, wait 35 minutes, and
-  `run` as in step 6. The new key's policy has to name the same user.
+  `run` as in step 8. The new key's policy has to name the same user.
+- **Replacing the signing key.** These tokens name their key, so its set can hold two. Put
+  the new public key beside the old one in `SIGN_IN_JWKS`, then set `SIGN_IN_KMS_KEY_ARN`
+  to the new key. Take the old one out of the set to end its tokens: clients refresh.
 - **Restoring a backup** needs the KMS keys its values were sealed under.
 
 ### If the key service is lost
 
 The AWS account is gone, or the key was deleted. Each data key is also stored
-encrypted to the recovery key of step 2, so the values can be brought back:
+encrypted to the recovery key of step 2, so the values can be brought back.
+
+Signing in comes first, and needs nothing from AWS: make a new pair
+(docs/SELF-HOSTING.md, Step 1g), set `JWT_PRIVATE_KEY` and `JWKS`, and unset
+`SIGN_IN_KEY_SOURCE`. Whoever is signed in stays so. Then the values:
 
 1. Export the database, and take the export and the recovery key to a computer that
    is offline. Remove the passphrase with `openssl pkey -in vault-recovery.pem -out rec.pem`.
@@ -344,7 +468,7 @@ Try this once a year on a backup.
 
 | | Stops | Does not stop |
 |---|---|---|
-| **KMS called by the backend** (chosen) | The database, a backup or the settings in it opening a value: the credential works only from the backend's address | Someone who runs code in the backend or holds its admin key, who can ask it to unwrap while they are there. Each unwrap is recorded. |
+| **KMS called by the backend** (chosen) | The database, a backup or the settings in it opening a value or signing somebody in: the credential works only from the backend's address | Someone who runs code in the backend or holds its admin key, who can ask it to unwrap or sign while they are there. Each call is recorded. |
 | A small key service beside the backend, holding the AWS credential in a root-only file | The same, and the credential is not in the database at all | The same people. One more service to run, patch and keep up: when it is down, nothing opens. Can be added in front of KMS later without changing what is stored. |
 | A key in a file on the host | The database and backups alone | Anything that reads the host's disk. Convex functions cannot read files, so it needs the service above anyway, with no record of use and no way to take the key back. |
 
