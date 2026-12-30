@@ -782,7 +782,9 @@ async function waitOnStation(
     onSpawned?.();
     console.log(`  ${c.green}back to${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
   } else {
-    const spawned = await spawnHand(node, graph, context, cwd, options, agent, model, worktreeName);
+    // The station's model is its named agent's, so a hand started as the other one takes that one's own.
+    const as = node.agent && !options.dryRun ? await (await import("./handAgent.js")).agentWithRoom(agent) : agent;
+    const spawned = await spawnHand(node, graph, context, cwd, options, as, as === agent ? model : undefined, worktreeName);
     if (!spawned) return "failure";
     hand = spawned;
     context[`${node.id}.session_id`] = hand.shortId;
