@@ -385,9 +385,9 @@ jobs:
           # This file measures a strict event-loop budget. Sibling test workers can
           # deschedule its process for over a second; that is not a loop hold.
           # Keep every assertion, but run it before this shard starts its workers.
-          if printf '%s\n' "$files" | grep -qx 'src/recursiveWatcher.test.ts'; then
+          if printf '%s\n' "$files" | grep -Fqx './src/recursiveWatcher.test.ts'; then
             bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test src/recursiveWatcher.test.ts --timeout=20000 --reporter=junit --reporter-outfile=${{ runner.temp }}/junit-watcher.xml
-            files="$(printf '%s\n' "$files" | awk '$0 != "src/recursiveWatcher.test.ts"')"
+            files="$(printf '%s\n' "$files" | awk '$0 != "./src/recursiveWatcher.test.ts"')"
           fi
           [ -n "$files" ] || exit 0
           # shellcheck disable=SC2086 # one argument per file
