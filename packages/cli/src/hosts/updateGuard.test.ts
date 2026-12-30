@@ -55,6 +55,17 @@ test("a machine without a cast has no setting to respect yet", () => {
   expect(ask()).toBeNull();
 });
 
+test("a machine codecast just launched has no setting yet, but one that says off, or was there before, is asked about", () => {
+  const entry = { id: "i-1", provider: "aws" as const };
+  const during = (more: Partial<CloudHost>) => updatesOffRefusal(host, { ...entry, ...more }, undefined, undefined, exec);
+  login("ubuntu", "silent");
+  expect(during({ setupUnfinished: true, firstSetup: true })).toBeNull();
+  expect(during({ setupUnfinished: true })).toContain("could not be read");
+  expect(during({ firstSetup: true })).toContain("could not be read");
+  login("ubuntu", "off");
+  expect(during({ setupUnfinished: true, firstSetup: true })).toContain("automatic updates are off");
+});
+
 test("the login that gets the cast is asked, whatever the dialed one says", () => {
   login("ubuntu", "on");
   for (const cast of ["off", "silent"] as const) {
