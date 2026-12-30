@@ -18,6 +18,7 @@ beforeAll(async () => {
   process.env.SITE_URL ??= "https://example.test";
 });
 
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const EMAIL = "ana@example.test";
 const PASSWORD = "first " + "password";
 
@@ -108,6 +109,29 @@ describe("proving the address for the first time", () => {
     await mailCode("DEF456");
     await signIn({ email: EMAIL, code: "DEF456", newPassword: "third " + "password", flow: "reset-verification" });
     expect(await left(t)).toEqual({ api_tokens: 1, mcp_grants: 1, phone_links: 1 });
+  });
+
+  for (const way of ["a reset code", "a code entered in the app"]) test(`forgets the refresh secrets of the sessions it ends, and no other, by ${way}`, async () => {
+    const { t, first, signIn, mailCode } = await world();
+    const { _id } = await me(first);
+    await signIn({ email: EMAIL, password: PASSWORD, flow: "signIn" });
+    const secrets = () => t.run(async (ctx) => (await ctx.db.query("refresh_secrets").collect()).map((r) => String(r.session_id)));
+    const [entering, other] = await secrets();
+    expect(other).toBeDefined();
+    if (way === "a reset code") {
+      await mailCode("ABC123");
+      await signIn({ email: EMAIL, code: "ABC123", newPassword: "second " + "password", flow: "reset-verification" });
+    } else {
+      await t.run(async (ctx) => void (await ctx.db.insert("work_email_codes", { user_id: _id, email: EMAIL, code_hash: await sha256Hex("123456"), attempts: 0, expires_at: Date.now() + 60_000 })));
+      await first.mutation(api.teamDiscovery.confirmWorkEmailCode, { code: "123456" });
+    }
+    await wait(50);
+    await t.finishInProgressScheduledFunctions();
+    const left = await secrets();
+    expect(left).toHaveLength(1);
+    expect(left).not.toContain(other);
+    // The session that entered the code goes on; a reset makes a new one.
+    expect(left.includes(entering!)).toBe(way === "a code entered in the app");
   });
 
   test("in-app proof ends earlier sessions and grants only on a correct first code", async () => {
