@@ -1042,7 +1042,8 @@ export async function settleClientResolution(
     if (patch.status === "answered" && answerOpenToChange(row)) {
       await ctx.db.patch(row._id, { answered_by: answeredByStamp(by), resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
-      if (detail) await deliverAnswer(ctx, row, patch as Verdict, by, detail, `decision-change:${row._id}:${now}`);
+      // newAnswerDetail told a change from a repeat, so its id only has to be its own.
+      if (detail) await deliverAnswer(ctx, row, patch as Verdict, by, detail, `decision-change:${row._id}:${crypto.randomUUID()}`);
       await putInAnswerersInbox(ctx, row, patch, userId);
     }
     return;
