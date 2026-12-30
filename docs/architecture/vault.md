@@ -295,8 +295,10 @@ does at GitHub as the App stops at once: statuses, starting CI and deploys, issu
 requests it fetches, and a cloud host asking for a token to push with. A token a host
 already has works until its hour is over. Webhooks go on arriving.
 
-**CLI releases** make their own token on the release host, with a key of the App from the
-Vault (`github-app-private-key`, `.codecast/release/finalize.toml`). That is a second
+**CLI releases** get a token of the App from the server, which signs it as above
+(docs/architecture/cli-releases.md "The GitHub token"). Until that way has proven itself, a release the server
+gives no answer makes its own on the release host, with a key of the App from the Vault
+(`github-app-private-key`, `.codecast/release/finalize.toml`). That is a second
 private key of the same App, never the one in KMS.
 
 ## Moving to the key service
@@ -467,10 +469,13 @@ every step, and nobody is signed out before the last step.
    CloudTrail shows `Sign` with this key. Undo: `key-move back`, as long as step 10 has not
    taken the old key away.
 
-   **CLI releases.** Not before step 6, so that the Vault never holds this key under the
+   **CLI releases.** Only while `.codecast/release/finalize.toml` still names
+   `github-app-private-key`: once it does not, no release reads that entry, and this step is only to delete it.
+   Not before step 6, so that the Vault never holds this key under the
    old one. Make one more private key at GitHub, note its fingerprint, store it with
    `base64 < <file.pem> | tr -d '\n' | cast vault rotate github-app-private-key`, and delete
-   the file. The next CLI release has to finalize with it. Undo:
+   the file. A release uses it only when the server gives no answer, so one that goes out does not
+   show that this key works. Undo:
    `cast vault restore github-app-private-key`, within 7 days and before step 10.
 8. `run` dry, then with `{"dry":false}`, then again: the second moves 0. A sign-in
    being refreshed is counted `changed` and moves on a run half an hour later. Undo:
@@ -488,9 +493,10 @@ every step, and nobody is signed out before the last step.
       close them all once: have Caddy reread its files (infra/convex-host/README.md,
       "Rules on the host"). Clients connect again by themselves.
     - A day later, `key-move retire JWT_PRIVATE_KEY <save-to>`.
-    - Once a CLI release has gone out with its new key, `key-move retire GITHUB_APP_PRIVATE_KEY
+    - Once a CLI release cut after step 7 has gone out on the server's token (its log says
+      `CAST_RELEASE_TOKEN: this run was given its GitHub token`), `key-move retire GITHUB_APP_PRIVATE_KEY
       <save-to>`. After another day without trouble, delete the App's old private keys at
-      GitHub: every one but the two whose fingerprints you noted. That ends each copy of
+      GitHub: every one but those whose fingerprints you noted in steps 3 and 7. That ends each copy of
       them, wherever it is, and tokens bought with them end within the hour. **This has no
       undo**: a deleted key does not come back. If it was wrong, make a new one at GitHub, set
       it as docs/SELF-HOSTING.md says, and take `GITHUB_APP_KEY_SOURCE` back.
