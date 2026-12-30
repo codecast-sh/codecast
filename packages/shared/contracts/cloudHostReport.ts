@@ -61,10 +61,11 @@ export function cloudHostMemoryGb(type: string): number | null {
   return CLOUD_HOST_SIZES.find((s) => s.type === type)?.memory_gb ?? small[type] ?? null;
 }
 
-/** Why a new or resized host may not be this type, or null when it may. Unknown types pass. */
-export function cloudHostTooSmall(type: string): string | null {
-  const gb = cloudHostMemoryGb(type);
-  return gb !== null && gb < CLOUD_HOST_MIN_MEMORY_GB ? `${type} has ${gb} GB; cloud hosts get at least ${CLOUD_HOST_MIN_MEMORY_GB} GB (${CLOUD_HOST_OFFERED_SIZES.map((s) => s.type).join(", ")})` : null;
+/** Why a new or resized host may not be this type, or null when it may. Custom types need an EC2 memory reading. */
+export function cloudHostTooSmall(type: string, verifiedGb?: number): string | null {
+  const gb = cloudHostMemoryGb(type) ?? verifiedGb;
+  if (gb === undefined || !Number.isFinite(gb)) return `Cannot verify memory for ${type}. Cloud hosts need at least ${CLOUD_HOST_MIN_MEMORY_GB} GB.`;
+  return gb < CLOUD_HOST_MIN_MEMORY_GB ? `${type} has ${gb} GB; cloud hosts get at least ${CLOUD_HOST_MIN_MEMORY_GB} GB (${CLOUD_HOST_OFFERED_SIZES.map((s) => s.type).join(", ")})` : null;
 }
 
 export const isCloudHostSize = (t: unknown): t is CloudHostSize => CLOUD_HOST_SIZES.some((s) => s.type === t);

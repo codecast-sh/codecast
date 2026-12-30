@@ -153,16 +153,23 @@ export function ubuntuImage(opts: { region: string; profile?: string }, arch: "a
   }
 }
 
+/** Read memory and architecture together so custom Linux sizes need one EC2 lookup. */
+export function instanceTypeInfo(opts: { region: string; profile?: string }, type: string, describe = aws) {
+  const info = describe(opts, ["ec2", "describe-instance-types", "--instance-types", type]).InstanceTypes?.find(
+    (entry: { InstanceType: string }) => entry.InstanceType === type,
+  );
+  const archs: string[] = info?.ProcessorInfo?.SupportedArchitectures ?? [];
+  const mib = info?.MemoryInfo?.SizeInMiB;
+  return {
+    arm: archs.includes("arm64") && !archs.includes("x86_64"),
+    memoryGb: typeof mib === "number" ? mib / 1024 : undefined,
+  };
+}
+
 /**
  * cloud-init user data for a host launched from a codecast image: once per
  * instance, early in boot, before the codecast daemon starts.
  */
-/** The CPU architecture an EC2 instance type runs: arm64 for Graviton (r8g, t4g, x2gd…), else amd64. */
-export function instanceTypeArch(opts: { region: string; profile?: string }, type: string): "amd64" | "arm64" {
-  const archs: string[] = aws(opts, ["ec2", "describe-instance-types", "--instance-types", type]).InstanceTypes?.[0]?.ProcessorInfo?.SupportedArchitectures ?? [];
-  return archs.includes("arm64") && !archs.includes("x86_64") ? "arm64" : "amd64";
-}
-
 export function cloneResetUserData(user = "ubuntu"): string {
   const home = `/home/${user}`;
   const script = [

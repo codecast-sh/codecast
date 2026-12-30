@@ -20,6 +20,13 @@ describe("remote machine launch", () => {
     expect(plan.args.at(-1)).toBe(createHostPlan("linux", options).args.at(-1));
     expect(plan.args.at(-1)).not.toBe(createHostPlan("linux", { ...options, name: "other" }).args.at(-1));
   });
+  test("custom Linux launches require verified memory at or above the floor", () => {
+    const launch = (type: string, memoryGb?: number) => createHostPlan("linux", { ...options, type }, memoryGb);
+    expect(() => launch("m5.large")).toThrow("verify");
+    expect(() => launch("m5.large", 8)).toThrow("at least 32 GB");
+    expect(() => launch("m5.large", NaN)).toThrow("verify");
+    expect(launch("m5.2xlarge", 32).type).toBe("m5.2xlarge");
+  });
   test("Mac requires an explicitly allocated host and names the continuing cost", () => {
     expect(() => createHostPlan("mac", options)).toThrow("--dedicated-host");
     const plan = createHostPlan("mac", { ...options, dedicatedHost: "h-1234" });

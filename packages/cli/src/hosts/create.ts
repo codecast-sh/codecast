@@ -9,7 +9,7 @@ import { hostProvider } from "./providers/registry.js";
 import { readRepoNeed } from "../repoNeed.js";
 import { sizeFor } from "../cloud/hostHeadroom.js";
 import { cwdGitRoot } from "../cloud/hostGit.js";
-import { aws, BASE_IMAGE_LOGIN, cloneResetUserData, IMAGE_TAG, instanceTypeArch, latestBaseImage, listImages, ubuntuImage } from "./image.js";
+import { aws, BASE_IMAGE_LOGIN, cloneResetUserData, IMAGE_TAG, instanceTypeInfo, latestBaseImage, listImages, ubuntuImage } from "./image.js";
 
 export interface CreateHostOptions {
   /** A registered host whose region, network, key and profile the new one copies. */
@@ -52,7 +52,7 @@ export function provisionArgv(id: string, o: { idle?: string; serviceUser?: stri
 /** A Linux host's size when neither --type nor the repo's [host] memory_gb says otherwise: the smallest offered. */
 export const LINUX_DEFAULT_TYPE: string = CLOUD_HOST_OFFERED_SIZES[0].type;
 
-export function createHostPlan(platform: string, options: CreateHostOptions) {
+export function createHostPlan(platform: string, options: CreateHostOptions, memoryGb?: number) {
   if (platform !== "linux" && platform !== "mac") throw new Error("Choose linux or mac");
   if (platform === "linux" && options.user && options.user !== "ubuntu" && options.provision !== false) throw new Error("Linux provisioning requires the ubuntu SSH user");
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/.test(options.name)) throw new Error("Name must be 1–63 letters, numbers, dots, dashes or underscores");
@@ -61,7 +61,7 @@ export function createHostPlan(platform: string, options: CreateHostOptions) {
   const type = options.type ?? (platform === "mac" ? "mac2.metal" : LINUX_DEFAULT_TYPE);
   if (!/^[a-z0-9-]+\.[a-z0-9]+$/.test(type)) throw new Error("Invalid instance type");
   if (/^mac\d|^mac-/.test(type) !== (platform === "mac")) throw new Error("Instance type must match Linux or Mac");
-  const small = cloudHostTooSmall(type);
+  const small = platform === "linux" && cloudHostTooSmall(type, memoryGb);
   if (small) throw new Error(small);
   if (platform === "mac" && !/^h-[a-f0-9]+$/.test(options.dedicatedHost ?? "")) throw new Error("Mac needs --dedicated-host <host-id>; allocate a matching AWS dedicated host first (24-hour minimum charge)");
   if (platform === "linux" && options.dedicatedHost) throw new Error("--dedicated-host is for Mac machines");
@@ -146,7 +146,8 @@ export function registerHostCreateCommand(hosts: Command): void {
       if (options.idle !== undefined) checkIdleMinutes(options.idle);
       let fromBase = false;
       // Graviton (r8g, t4g…) runs arm64: codecast's own images are x86_64, so it starts from Canonical's arm64 Ubuntu.
-      const arm = platform === "linux" && !!options.type && instanceTypeArch(options, options.type) === "arm64";
+      const info = platform === "linux" && options.type ? instanceTypeInfo(options, options.type) : undefined;
+      const arm = info?.arm ?? false;
       if (!options.image) {
         const imagePlatform = platform === "mac" ? "darwin" : "linux";
         const latest = arm ? undefined : listImages(options, imagePlatform)[0];
@@ -171,7 +172,7 @@ export function registerHostCreateCommand(hosts: Command): void {
           console.log(`Sizing to ${sized}: ${path.basename(root!)} needs ${need.memoryBytes / 1024 ** 3} GB ([host] memory_gb); pass --type to choose another`);
         }
       }
-      const plan = createHostPlan(platform, options);
+      const plan = createHostPlan(platform, options, info?.memoryGb);
       const keyPath = path.resolve(options.key.replace(/^~(?=\/)/, os.homedir()));
       if (options.dryRun) {
         console.log(JSON.stringify({ ...plan, region: options.region, profile: options.profile, keyPath }, null, 2));

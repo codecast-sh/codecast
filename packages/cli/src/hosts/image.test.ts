@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { baseImageName, brokenRefSweep, cloneResetUserData, cloneTreesAside, createBaseImageArgs, createImageArgs, imageName, macBaseScrubScript } from "./image";
+import { baseImageName, brokenRefSweep, cloneResetUserData, cloneTreesAside, createBaseImageArgs, createImageArgs, imageName, instanceTypeInfo, macBaseScrubScript } from "./image";
 
 test("a clone makes itself its own machine once, before the daemon: new machine id, no source token, no source worktrees", () => {
   const data = cloneResetUserData("ubuntu");
@@ -92,4 +92,15 @@ test("the clone reset runs the broken-ref sweep in every work repo, as the host 
   expect(spawnSync("sh", ["-n", "-c", script]).status).toBe(0);
   expect(script).toContain("su - ubuntu -c");
   expect(script).toContain("git cat-file -e");
+});
+
+test("EC2 reports memory in MiB for the requested instance type only", () => {
+  const opts = { region: "us-west-2", profile: "dev" };
+  const describe = () => ({ InstanceTypes: [
+    { InstanceType: "r8g.2xlarge", MemoryInfo: { SizeInMiB: 65536 }, ProcessorInfo: { SupportedArchitectures: ["arm64"] } },
+    { InstanceType: "m5.large", MemoryInfo: { SizeInMiB: 8192 } },
+  ] });
+  expect(instanceTypeInfo(opts, "m5.large", describe)).toEqual({ arm: false, memoryGb: 8 });
+  expect(instanceTypeInfo(opts, "r8g.2xlarge", describe)).toEqual({ arm: true, memoryGb: 64 });
+  expect(instanceTypeInfo(opts, "unknown.large", describe).memoryGb).toBeUndefined();
 });
