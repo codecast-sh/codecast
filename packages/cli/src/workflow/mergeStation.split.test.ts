@@ -181,13 +181,12 @@ describe("cast ship land holding the lease: a red batch split", () => {
     } finally { s.done(); }
   }, T);
 
-  test("no verdict on the batch, or on the holder's own probe: exit 4, nothing lands, and every mate keeps its place", async () => {
+  test("no verdict on the batch, or on any shorter stack: exit 4, nothing lands, and every mate keeps its place", async () => {
     for (const where of ["top", "probe"] as const) {
       const s = setup();
       try {
         const w = three(s);
-        const alone = (has: Has) => !has("two.txt") && !has("three.txt");
-        pool(s, where === "top" ? { red: () => false, infra: () => true } : { red: w.isThree, infra: alone });
+        pool(s, where === "top" ? { red: () => false, infra: () => true } : { red: w.isThree, infra: (has) => !w.isThree(has) });
         const r = await s.land(w.head, fast);
         expect(r.code).toBe(4);
         expect(r.line).toContain("keeps its place in line (1 of 3 turns with no verdict)");
@@ -324,6 +323,29 @@ describe("cast ship land holding the lease: a red batch split", () => {
       expect(blockers(s)).toEqual([]);
     } finally { s.done(); }
   }, T);
+
+  for (const [what, onFlake] of [["red on a flaky test", "red"], ["with no verdict", "infra"]] as const) {
+    test(`a shorter stack ${what} holds nothing back under a longer one CI passed: the first three land, the fourth gets the brief`, async () => {
+      const s = setup();
+      try {
+        const main = s.main();
+        const head = s.branch("feature.txt", "new\n");
+        const two = mate(s, "run_2", [["two.txt", "two\n"]], "ct-2");
+        const three = mate(s, "run_3", [["three.txt", "three\n"]], "ct-3");
+        const four = mate(s, "run_4", [["four.txt", "four\n"]], "ct-4");
+        line(s, [two.place, three.place, four.place]);
+        const flaky = (has: Has) => has("two.txt") && !has("three.txt");
+        pool(s, { red: (has) => has("four.txt") || (onFlake === "red" && flaky(has)), test: (has) => (has("four.txt") ? "breaks" : "flaky"), ...(onFlake === "infra" ? { infra: flaky } : {}) });
+        const r = await s.land(head, fast);
+        expect(r.code).toBe(0);
+        expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt", "run_3: three.txt"]);
+        expect(blockers(s)).toEqual(["ct-4"]);
+        expect(onOrigin(s, "refs/heads/land-red/run_2")).toBe("");
+        expect(onOrigin(s, "refs/heads/land-red/run_4")).not.toBe("");
+        expect(s.logged.some((l) => l.includes("passed the first 3 of the batch together"))).toBe(true);
+      } finally { s.done(); }
+    }, T);
+  }
 
   test("a probe whose stack holds an earlier verdict asks CI again rather than reusing it", async () => {
     const s = setup();
