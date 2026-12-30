@@ -88,7 +88,7 @@ test("a Mac takes no notice of a user unit synced from a Linux machine", () => {
   try {
     expect(readServiceUnit()).toBeNull();
     expect(ownsDaemonService({ home, systemUnit: null })).toBe(true);
-    expect(foreignDaemonService(null)).toBeNull();
+    expect(foreignDaemonService(null, home)).toBeNull();
   } finally {
     Object.defineProperty(process, "platform", platform);
   }
@@ -154,8 +154,11 @@ type Machine = {
   older?: { installed: string; cast: string };
   /** The unit file on the machine: its name and text. */
   unit?: [name: string, content: string];
+  /** The machine's real daemon, which no pid file here names, stands in the process table. */
+  running?: boolean;
+  platform?: "darwin";
 };
-function runCast(args: string[], { accountHome, env, older, unit = ["codecast-daemon.service", `[Service]\nUser=ada\nExecStart=${older?.installed ?? "/usr/local/bin/cast"} _daemon\n`] }: Machine) {
+function runCast(args: string[], { accountHome, env, older, running, platform, unit = ["codecast-daemon.service", `[Service]\nUser=ada\nExecStart=${older?.installed ?? "/usr/local/bin/cast"} _daemon\n`] }: Machine) {
   const root = scratch();
   const state = env.CODECAST_DIR ?? path.join(env.HOME!, ".codecast");
   fs.mkdirSync(state, { recursive: true });
@@ -182,11 +185,20 @@ fs.readFileSync = (file, ...rest) =>
   String(file) === UNITS + "/" + ${JSON.stringify(unit[0])} ? ${JSON.stringify(unit[1])}
   : String(file) === "/etc/passwd" ? "ada:x:" + process.getuid() + ":1::" + ${JSON.stringify(accountHome)} + ":/bin/sh\\n"
   : readFileSync(file, ...rest);
+if (${JSON.stringify(platform ?? null)}) Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform ?? "")} });
+let real = ${JSON.stringify(!!running)};
+const table = () => real ? "4321 1 4321 " + process.getuid() + " ? Mon Dec 28 10:00:00 2026 /usr/local/bin/cast _daemon\\n" : "";
+if (real) process.kill = (pid, signal) => {
+  if (pid !== 4321 || !real) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+  if (signal) { calls.push("kill _daemon " + signal); real = false; }
+  return true;
+};
 const guards = {};
 for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) guards[name] = (file, args) => {
   calls.push([file, ...(Array.isArray(args) ? args : [])].join(" "));
-  if (name === "spawnSync") return { status: 0, stdout: "", stderr: "" };
-  if (name.endsWith("Sync")) return "";
+  const stdout = file === "ps" ? table() : "";
+  if (name === "spawnSync") return { status: 0, stdout, stderr: "" };
+  if (name.endsWith("Sync")) return stdout;
   return Object.assign(new EventEmitter(), { unref() {}, kill() {}, stdout: new EventEmitter(), stderr: new EventEmitter() });
 };
 const processes = { ...childProcess, ...guards };
@@ -212,7 +224,7 @@ await import(${JSON.stringify(main)});
     env: { PATH: process.env.PATH, TMPDIR: root, CODECAST_NO_AUTO_UPDATE: "1", NO_COLOR: "1", ...env },
   });
   expect(fs.existsSync(calls), run.stderr).toBe(true);
-  const started = (JSON.parse(fs.readFileSync(calls, "utf8")) as string[]).filter((c) => /systemctl|_daemon|daemon\.(ts|js)/.test(c));
+  const started = (JSON.parse(fs.readFileSync(calls, "utf8")) as string[]).filter((c) => /systemctl|launchctl (bootstrap|bootout|kickstart)|_daemon|daemon\.(ts|js)/.test(c));
   const log = path.join(state, "daemon.log");
   return { status: run.status, err: run.stderr, out: run.stdout, started, log: fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "" };
 }
@@ -227,7 +239,7 @@ onLinux("an ordinary command on the account's own state starts its stopped daemo
 
 onLinux.each(["HOME", "CODECAST_DIR"])("a command with a temporary %s starts neither the service nor a daemon beside it", (moved) => {
   const [home, temporary] = [scratch(), scratch()];
-  const env = moved === "HOME" ? { HOME: temporary } : { HOME: home, CODECAST_DIR: temporary };
+  const env: Record<string, string> = moved === "HOME" ? { HOME: temporary } : { HOME: home, CODECAST_DIR: temporary };
   const run = runCast(SHOW, { accountHome: home, env });
   expect(run.status, run.err).toBe(0);
   expect(run.out).toContain("Fine");
@@ -255,6 +267,29 @@ onLinux("cast start works on the state folder the user unit names, from a shell 
   expect(other.err).toContain("points there");
   expect(other.started).toEqual([]);
 }, 2 * timeout);
+
+/** The service of an account that has no system unit: its own unit on Linux, a LaunchAgent on a Mac. */
+const OWN_SERVICES: Array<[string, Partial<Machine>, (home: string) => void]> = [
+  ["a user unit", {}, (home) => { userUnit(home, "[Service]\nExecStart=/usr/local/bin/cast _daemon\n"); }],
+  ["a LaunchAgent", { platform: "darwin" }, (home) => {
+    const dir = path.join(home, "Library", "LaunchAgents");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "sh.codecast.daemon.plist"), buildDaemonPlistXml({ scriptPath: `${home}/.codecast/daemon-launcher.sh`, configDir: `${home}/.codecast` }));
+  }],
+];
+onLinux.each(OWN_SERVICES)("where the daemon runs from %s, a temporary HOME neither ends it nor starts another", (_name, machine, install) => {
+  const [home, temporary] = [scratch(), scratch()];
+  install(home);
+  const run = (args: string[], HOME: string) => runCast(args, { accountHome: home, env: { HOME }, unit: NO_SYSTEM_UNIT, running: true, ...machine });
+  for (const args of [["stop"], ["restart"], ["start"], SHOW]) {
+    const other = run(args, temporary);
+    expect(other.started, args.join(" ")).toEqual([]);
+    expect(other.out).not.toContain("Daemon stopped");
+    expect(other.status, other.err).toBe(args === SHOW || args[0] === "stop" ? 0 : 1);
+  }
+  // The stand-in is one a stop does reach: from the account's own home it ends the daemon.
+  expect(run(["stop"], home).started).toContain("kill _daemon SIGTERM");
+}, 6 * timeout);
 
 onLinux("cast uninstall under another HOME leaves the account's service running; under its own it removes it", () => {
   const [home, temporary] = [scratch(), scratch()];
