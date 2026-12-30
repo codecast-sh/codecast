@@ -5978,6 +5978,7 @@ export default defineSchema({
       v.literal("session_wait_passed_up"),
       v.literal("vault_group_created"), v.literal("vault_group_renamed"), v.literal("vault_group_deleted"),
       v.literal("vault_group_member_added"), v.literal("vault_group_member_removed"), v.literal("vault_admins_only_changed"),
+      v.literal("release_token_given"),
     ),
     // One of the two: the person who acted, or the team read key that was used.
     actor_user_id: v.optional(v.id("users")),
