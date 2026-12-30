@@ -273,10 +273,10 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     }
   }
   const only = opts.only?.split(",").map((s) => s.trim()).filter(Boolean);
-  const given = opts.unsandboxed ? givenTokens(config) : {};
+  const given = opts.unsandboxed ? givenTokens(config) : new Map<string, string>();
   // An App key is read only for a token nobody gave.
   const apps = Object.values(config.secrets).flatMap((s) => s.github_app ?? []);
-  const needed = new Set(apps.filter((a) => !(a.given && given[a.given])).map((a) => a.key_secret));
+  const needed = new Set(apps.filter((a) => !(a.given && given.has(a.given))).map((a) => a.key_secret));
   const vaultNames = Object.entries(config.secrets).filter(([n, s]) => s.vault && (needed.has(n) || !apps.some((a) => a.key_secret === n))).map(([n]) => n);
   for (const a of apps) if (a.given && !needed.has(a.key_secret)) deps.log(`${a.given}: this run was given its GitHub token; ${a.key_secret} is not read`);
   const vault = vaultNames.length ? await deps.readVault(vaultNames.map((n) => config.secrets[n]!.vault!)) : {};
@@ -302,10 +302,11 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   let verdict: RunnerVerdict | null = null;
   if (opts.unsandboxed) {
     const masker = new Masker((n) => !!config.secrets[n]?.public);
-    const merged = { ...envSecrets(config), ...given, ...secrets };
+    const merged = { ...envSecrets(config), ...secrets };
     masker.addAll(merged);
+    for (const [name, token] of given) masker.add(`given:${name}`, token);
     const executor = new LocalExecutor(config);
-    const r = await runCommit({ ...base_, secrets: merged, executor, masker, say: deps.log, onVerdict: () => void beat() }).finally(() => executor.dispose());
+    const r = await runCommit({ ...base_, secrets: merged, given, executor, masker, say: deps.log, onVerdict: () => void beat() }).finally(() => executor.dispose());
     if (!r.triggered) { deps.log(`not run: ${r.why} (GitHub runs no CI for it either)`); if (mayDelete(out)) rmSync(out, { recursive: true, force: true }); concluded("not_triggered"); return 0; }
     verdict = r.verdict;
   } else {
@@ -396,9 +397,14 @@ function envSecrets(config: CiConfig): Record<string, string> {
 }
 
 /** The GitHub App tokens this run was started with (ci.toml `github_app.given`), by variable. */
-function givenTokens(config: CiConfig): Record<string, string> {
-  const names = Object.values(config.secrets).flatMap((s) => s.github_app?.given ?? []);
-  return Object.fromEntries(names.filter((n) => process.env[n]).map((n) => [n, process.env[n]!]));
+function givenTokens(config: CiConfig): Map<string, string> {
+  const apps = Object.values(config.secrets).flatMap((s) => s.github_app ?? []);
+  const reserved = new Set([...Object.keys(config.secrets), ...apps.map((a) => a.key_secret)]);
+  const tokens = new Map<string, string>();
+  for (const { given } of apps) {
+    if (given && !reserved.has(given) && process.env[given]) tokens.set(given, process.env[given]!);
+  }
+  return tokens;
 }
 
 /** `cast ci run-inner <job.json>`: the root half on a CI host. */

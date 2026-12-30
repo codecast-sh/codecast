@@ -19,7 +19,7 @@ vault = "github-app-private-key"
 jobs = []
 
 [secrets.GITHUB_TOKEN]
-github_app = { id = 2712850, installation = 105761679, key_secret = "GITHUB_APP_PRIVATE_KEY", given = "CAST_RELEASE_TOKEN" } # ggignore: names another secret entry, holds no value
+github_app = { id = 2712850, installation = 105761679, key_secret = "GITHUB_APP_PRIVATE_KEY", given = "CAST_RELEASE_TOKEN", permissions = { contents = "write" } } # ggignore: names another secret entry, holds no value
 jobs = ["finalize"]
 
 [secrets.R2_ACCESS_KEY_ID]

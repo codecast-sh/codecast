@@ -8,7 +8,7 @@ import path from "node:path";
 import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
 import { ownTempFolder } from "../test-helpers/ownTempFolder.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
-import { runCi } from "./command.js";
+import { configFile, runCi } from "./command.js";
 import { heldOpen, LocalExecutor, sh, sweepStaleHomes } from "./executor.js";
 import { Masker, maskForms, mask } from "./mask.js";
 import { CHECKOUT_OTHER_SCRIPT, runCommit } from "./run.js";
@@ -365,7 +365,7 @@ jobs = []
 github_app = { id = 1, installation = 2, key_secret = "KEY", given = "FIXTURE_TOKEN" }
 jobs = ["use"]
 `);
-  const run = async (token?: string) => {
+  const run = async (token?: string, config = toml) => {
     const out = path.join(tmp, `out-given-${token ? "yes" : "no"}`);
     let read: string[] = [];
     const said: string[] = [];
@@ -373,7 +373,7 @@ jobs = ["use"]
     const prev = process.env.FIXTURE_TOKEN;
     if (token) process.env.FIXTURE_TOKEN = token; else delete process.env.FIXTURE_TOKEN;
     try {
-      const code = await runCi("HEAD", { repo: f.dir, unsandboxed: true, out, config: toml, os: "linux", workflow: yml, event: "workflow_dispatch" } as any, deps);
+      const code = await runCi("HEAD", { repo: f.dir, unsandboxed: true, out, config, os: "linux", workflow: yml, event: "workflow_dispatch" } as any, deps);
       return { code, read, out, said: said.join("\n") };
     } finally {
       if (prev === undefined) delete process.env.FIXTURE_TOKEN; else process.env.FIXTURE_TOKEN = prev;
@@ -397,6 +397,35 @@ jobs = ["use"]
     expect(log).toMatch(/began with \*+\n[^]*goes on with \*+/);
     expect(log).not.toContain("ghs_");
   }, 60_000);
+
+  test("a given variable cannot name the App key in the host environment", async () => {
+    const collision = path.join(tmp, "given-key.toml");
+    writeFileSync(collision, readFileSync(toml, "utf8").replaceAll("KEY", "FIXTURE_TOKEN"));
+    const r = await run("ghs_given", collision);
+    expect(r.read.sort()).toEqual(["app-key", "other"]);
+    expect(r.said).not.toContain("was given its GitHub token");
+    expect(r.code).not.toBe(0);
+  });
+
+  test("a secret excluded from the job cannot supply github.token, even with a matching name", async () => {
+    const sha = sh("git", ["-C", f.dir, "rev-parse", "HEAD"]).out;
+    for (const sandboxed of [false, true]) {
+      const cfg = configFile(toml);
+      cfg.secrets.GITHUB_TOKEN!.github_app!.given = "OTHER";
+      const executor = new LocalExecutor(cfg);
+      // Exercise the sandbox's credential policy with a local fixture checkout.
+      Object.defineProperty(executor, "sandboxed", { value: sandboxed });
+      const result = await runCommit({
+        repository: "o/fixture", sha, event: "workflow_dispatch", workflow: yml,
+        source: path.join(f.dir, ".git"), out: path.join(tmp, `collision-${sandboxed}`),
+        id: `${sha.slice(0, 12)}-collision`, host: "test-host", lane: "linux",
+        config: cfg, secrets: { OTHER: "ghs_given" }, executor, masker: new Masker(),
+        given: sandboxed ? new Map([["OTHER", "ghs_given"]]) : undefined,
+      }).finally(() => executor.dispose());
+      if (!result.triggered) throw new Error(result.why);
+      expect(result.verdict.jobs[0]?.note).toContain("GitHub App key KEY is not on this host");
+    }
+  });
 
   test("given names a variable", () => {
     const p = parseCiConfig({ secrets: { K: { vault: "k" }, T: { github_app: { id: 1, installation: 2, key_secret: "K", given: "not a name" } } } });

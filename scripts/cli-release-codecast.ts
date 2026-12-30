@@ -37,7 +37,7 @@
 //
 // The source must be on main (the cut refuses any other). CI_WAIT_SECONDS bounds the verdict wait (default 3600).
 
-import { finalizeArgs, queueFinalize } from "./cli-release-finalize";
+import { finalizeArgs, finalizeConfig, queueFinalize } from "./cli-release-finalize";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -330,7 +330,7 @@ try {
   const finCode = await phase(dryRun ? "finalize dry run on Linux (identity, rebuilds, CI gate)" : "finalize on Linux (gate, immutable objects, tag, release, latest.json)", () =>
     linux === "server"
       ? queueFinalize(repo, inputs)
-      : runWorkflow(linux, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", ".codecast/release/finalize.toml", [
+      : runWorkflow(linux, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", finalizeConfig(dryRun), [
       ...(linux === "local" ? ["--unsandboxed"] : []),  // host: adds it in HOST_RUN_SCRIPT
       ...finalizeArgs(inputs),
     ], finDir).code);
