@@ -36,6 +36,7 @@ import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPicke
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
+import { LabelPill } from './LabelPill';
 import { useProjectLookup } from '@codecast/web/hooks/useProjectLookup';
 import { watchSessionCreate } from './watchSessionCreate';
 import { shareKeyOf, sharesSummary } from '@/lib/startLinkShare';
@@ -48,11 +49,11 @@ import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CO
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { GestureHandlerRootView } from '@/lib/gestureHandler';
 import { useNewSessionProjects } from '@codecast/web/hooks/useNewSessionProjects';
-import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
 import { mobileCreateErrorMessage } from '@/lib/durableCreatePolicy';
-import { OrchestratorIntro, PRIORITY_SESSION_MODEL } from '@/components/session/OrchestratorIntro';
+import { PRIORITY_SESSION_MODEL } from '@codecast/shared/contracts/prioritySessionBrief';
+import { OrchestratorIntro } from '@/components/session/OrchestratorIntro';
 import { awaitSessionLanding, closeCompose, hostedAttachmentRefusal, linkedCreateArgs, openingAgent, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
 import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
@@ -675,26 +676,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           />
           </>)}
 
-          {labels.length > 0 && !orchestrates && (
-            <RNView style={modalStyles.labelPillRow}>
-              <TouchableOpacity
-                style={[modalStyles.labelPill, !chosenLabel && modalStyles.labelPillEmpty]}
-                onPress={openBucketPicker}
-                activeOpacity={0.7}
-              >
-                {chosenLabel ? (
-                  <>
-                    <RNView style={[modalStyles.labelPillDot, { backgroundColor: labelHexColor(chosenLabel.name) }]} />
-                    <RNText style={[modalStyles.labelPillText, { color: labelHexColor(chosenLabel.name) }]} numberOfLines={1}>
-                      {chosenLabel.name}
-                    </RNText>
-                  </>
-                ) : (
-                  <RNText style={modalStyles.labelPillText}>{hosted ? 'Add a label' : '+ label'}</RNText>
-                )}
-              </TouchableOpacity>
-            </RNView>
-          )}
+          {labels.length > 0 && !orchestrates && <LabelPill label={chosenLabel} empty={hosted ? 'Add a label' : '+ label'} onPress={openBucketPicker} />}
 
           {start?.priority && !hosted && !orchestrates ? (
             <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)} />
@@ -833,20 +815,6 @@ const modalStyles = themedStyles((Theme) => StyleSheet.create({
   settingValueWrap: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0 },
   settingValue: { fontSize: 14, color: Theme.text, fontWeight: "600", flexShrink: 1 },
   machineDot: { width: 7, height: 7, borderRadius: 4 },
-  labelPillRow: { flexDirection: "row", marginTop: Spacing.md },
-  labelPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: Theme.borderLight,
-  },
-  labelPillEmpty: { borderStyle: "dashed" },
-  labelPillDot: { width: 6, height: 6, borderRadius: 2 },
-  labelPillText: { fontSize: 12, color: Theme.textMuted0, fontWeight: "500" },
   errorText: {
     color: Theme.red,
     fontSize: 13,

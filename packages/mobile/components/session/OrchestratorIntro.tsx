@@ -5,8 +5,6 @@ import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { Text } from '@/components/Themed';
 import { themedStyles } from '@/constants/Theme';
 
-export { PRIORITY_SESSION_MODEL } from '@codecast/shared/contracts/prioritySessionBrief';
-
 export function OrchestratorIntro({ priority }: { priority: string }) {
   const title = useInboxStore((s) => (lookup(s.priorities, priority) ?? lookup(s.priorityDetails, priority)?.base)?.title as string | undefined);
   return (

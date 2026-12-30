@@ -29,10 +29,14 @@ test("Start waits while the filtered project is looked up, and a picked folder e
   const sheet = readFileSync(`${import.meta.dir}/../components/session/NewSessionSheet.tsx`, "utf8");
   expect(sheet).toContain("(pathPick === null && !hosted && !start && !task ? filteredProjectId(s) : null)");
   expect(sheet).toContain("const findingFolder = !useProjectLookup(filterProjectId) && !!filterProjectId;");
-  expect(sheet).toContain("canSend={!images.attaching && !missingAgent && !findingFolder}");
+  expect(sheet).toContain("canSend={!images.attaching && !missingAgent && !findingFolder && (!orchestrates || !!field.value.trim() || images.attached)}");
   expect(sheet).toContain("onSend={images.attaching || missingAgent || findingFolder ? () => {} : handleSubmit}");
 });
 
 test("the machine row moves with the filtered project", () => {
   expect(flat).toContain("filterRoute?.moved ? filterRoute.deviceId : intendedMachineId(");
+});
+
+test("a priority's orchestrator hides the agent row, never the reason Send waits", () => {
+  expect(flat).toContain("{onlyHosted || orchestrates ? null : agentChipsEl} {missingAgent ? <RNText style={modalStyles.errorText}>{missingAgent}</RNText> : null} {orchestrates ? null : (<>");
 });
