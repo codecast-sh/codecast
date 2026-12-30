@@ -128,6 +128,27 @@ describe("a start its machine could not make", () => {
 
 describe("a machine that took a start and went silent", () => {
   const LATE = STRANDED_PENDING_MS + 60_000;
+  test("a former member's stale team run stays put while their personal run moves", async () => {
+    const w = await world([box("a"), box("b")]);
+    const { run_id: shared } = await w.start() as any;
+    const { run_id: personal } = await w.start() as any;
+    const first = (await w.run(shared)).runner_device;
+    const own = (await w.run(personal)).runner_device;
+    await w.t.run(async (ctx) => {
+      const team = await ctx.db.insert("teams", { name: "Acme", created_at: 1, invite_code: "x" });
+      const membership = await ctx.db.insert("team_memberships", { user_id: w.me, team_id: team, role: "member", joined_at: 1 });
+      const stale = { created_at: Date.now() - LATE, updated_at: Date.now() - LATE };
+      await ctx.db.patch(shared, { ...stale, workspace: `team:${team}`, team_id: team });
+      await ctx.db.patch(personal, { ...stale, workspace: `user:${w.me}` });
+      await ctx.db.delete(membership);
+    });
+    await w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "a" });
+    expect((await w.run(shared)).runner_device).toBe(first);
+    const next = own === "a" ? "b" : "a";
+    expect((await w.run(personal)).runner_device).toBe(next);
+    expect(await w.orders()).toEqual([first, next]);
+  });
+
   /** A run its first machine took (or not), silent past the wait a start is given, and what the sweep then does. */
   async function silent(o: { took: boolean; binds: boolean }) {
     const w = await world([box("a"), box("b")]);
