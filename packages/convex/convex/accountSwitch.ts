@@ -521,6 +521,7 @@ export const enqueueSwitchContinue = internalMutation({
     conversation_ids: v.array(v.id("conversations")),
     index: v.number(),
     client_ids: v.optional(v.record(v.string(), v.string())),
+    only: v.optional(v.id("conversations")), // the one session the switch named by its id (recordsHold.ts)
   },
   handler: async (ctx, args) => {
     const conversationId = args.conversation_ids[args.index];
@@ -546,12 +547,11 @@ export const enqueueSwitchContinue = internalMutation({
     // this client id comes back from the dedupe inside enqueuePendingMessage,
     // so a daemon that did enqueue and a server backup do not double.
     // Left alone: a session killed since the switch, or held to its brief.
-    if (conv && !refusesResume(conv, clientId) && !(await hasUndeliveredContinue(ctx, conv._id))) {
-      await enqueuePendingMessage(ctx, conv, args.user_id, {
-        content: "continue",
-        recovery: true,
-        client_id: clientId,
-      });
+    const goesOn = !!conv && !refusesResume(conv, clientId);
+    // Its machine may have become one kept for its records since the switch was asked for.
+    if (goesOn && keptStopped(await recordsMachines(ctx, args.user_id), conv, { only: args.only, move: true })) await noteKept(ctx, [conv]);
+    else if (goesOn && !(await hasUndeliveredContinue(ctx, conv._id))) {
+      await enqueuePendingMessage(ctx, conv, args.user_id, { content: "continue", recovery: true, client_id: clientId });
     }
     if (args.index + 1 >= args.conversation_ids.length) return;
     await ctx.scheduler.runAfter(wakePace(await jobLagMs(ctx)).spacing, internal.accountSwitch.enqueueSwitchContinue, {
@@ -560,6 +560,7 @@ export const enqueueSwitchContinue = internalMutation({
       conversation_ids: args.conversation_ids,
       index: args.index + 1,
       client_ids: args.client_ids,
+      only: args.only,
     });
   },
 });
