@@ -21,19 +21,20 @@ const TOKEN = "revive-gate-test-token";
 // A daemon's crash revive is a "continue" codecast types on the person's
 // behalf. It goes out only under a recovery mode they chose; a machine that
 // never chose one (the default) gets none, whichever daemon version asks.
-async function setup(recovery: { cc_auto_continue?: boolean }) {
+async function setup(recovery: { cc_auto_continue?: boolean }, lifecycle: { inbox_killed_at?: number } = {}) {
   const t = convexTest(schema, modules);
   const { conv } = await t.run(async (ctx) => {
     const user = await ctx.db.insert("users", { emailVerificationTime: 1 } as any);
     await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: Date.now(), last_used_at: Date.now() } as any);
     await ctx.db.insert("devices", { user_id: user, device_id: "mac", label: "Mac", platform: "darwin", last_seen: Date.now(), ...recovery } as any);
-    const conv = await ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", started_at: Date.now() } as any);
+    const conv = await ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", started_at: Date.now(), ...lifecycle } as any);
     return { conv };
   });
   const send = (client_id: string) =>
     t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: conv, content: "continue", client_id, api_token: TOKEN });
   const queued = () => t.run((ctx) => ctx.db.query("pending_messages").collect());
-  return { conv, send, queued };
+  const row = () => t.run((ctx) => ctx.db.get(conv));
+  return { conv, send, queued, row };
 }
 
 describe("crash revives follow the recovery mode", () => {
@@ -53,5 +54,32 @@ describe("crash revives follow the recovery mode", () => {
     const { send, queued } = await setup({});
     expect(await send("typed-by-hand")).not.toBeNull();
     expect(await queued()).toHaveLength(1);
+  });
+});
+
+// A machine queues the continues an account switch owes and sends each when it has room, so one can go out long after
+// its session was killed (Codecast Worker 3 held one for a retired reviewer, 2026-12-30).
+describe("a queued continue never reopens a killed session", () => {
+  const killedAt = 1_000;
+  for (const id of ["acct-switch-cmd1-c", "acct-revive-c-1", "auto-switch-continue-c-1", "revive-c-1"]) {
+    test(`${id.replace(/-c.*/, "")} goes nowhere`, async () => {
+      const { send, queued, row } = await setup({ cc_auto_continue: true }, { inbox_killed_at: killedAt });
+      expect(await send(id)).toBeNull();
+      expect(await queued()).toHaveLength(0);
+      expect((await row())?.inbox_killed_at).toBe(killedAt);
+    });
+  }
+
+  test("the same continue reaches a session that was not killed", async () => {
+    const { send, queued } = await setup({ cc_auto_continue: true });
+    expect(await send("acct-switch-cmd1-c")).not.toBeNull();
+    expect(await queued()).toHaveLength(1);
+  });
+
+  test("a message someone sends still reopens it", async () => {
+    const { send, queued, row } = await setup({}, { inbox_killed_at: killedAt });
+    expect(await send("typed-by-hand")).not.toBeNull();
+    expect(await queued()).toHaveLength(1);
+    expect((await row())?.inbox_killed_at).toBeUndefined();
   });
 });

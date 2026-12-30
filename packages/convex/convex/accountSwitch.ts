@@ -646,7 +646,8 @@ export const enqueueSwitchContinue = internalMutation({
     // A continue already waiting is the retry. One already delivered under
     // this client id comes back from the dedupe inside enqueuePendingMessage,
     // so a daemon that did enqueue and a server backup do not double.
-    if (conv && !(await hasUndeliveredContinue(ctx, conv._id))) {
+    // A session killed since the switch stays killed.
+    if (conv && !conv.inbox_killed_at && !(await hasUndeliveredContinue(ctx, conv._id))) {
       await enqueuePendingMessage(ctx, conv, args.user_id, {
         content: "continue",
         client_id: clientId,
