@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { OrgWhere } from "@codecast/shared/contracts/orgWhere";
-import { resolveHandoffSession } from "./handoff.js";
+import { resolveHandoffSession, siteHost } from "./handoff.js";
 
 const CONV_ID = "jx717af9x0k8q2m4n6p8r1t3v5w7y9z1";
 
@@ -122,4 +122,10 @@ describe("resolveHandoffSession", () => {
       url: "https://codecast.sh/conversation/jx717af",
     });
   });
+});
+
+test("--sign-in reads a site however it is written", () => {
+  expect(siteHost("https://www.codecast.sh/inbox?x=1")).toBe("codecast.sh");
+  expect(siteHost("Codecast.sh")).toBe("codecast.sh");
+  expect(siteHost("not a site")).toBeNull();
 });

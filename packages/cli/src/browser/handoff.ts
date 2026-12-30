@@ -28,8 +28,6 @@ import { CAST_HANDOFF_METHOD, type BridgeHandoffSession } from "./bridge/protoco
 import { touchBoundTarget } from "./pinnedTab.js";
 import { isRealSession } from "./engine.js";
 import { connectToTab } from "./pageEval.js";
-import { browserDestination } from "./bridge/real.js";
-import { siteHost } from "./signIns.js";
 import { readHandoffState, subscribeToPage, type BrowserSubDeps } from "./subscribe.js";
 
 export const HANDOFF_DEFAULT_TIMEOUT = "30m";
@@ -158,11 +156,22 @@ export function subscriptionWindow(timeoutMs: number): string {
   return `${Math.ceil((timeoutMs + 10 * 60_000) / 3_600_000)}h`;
 }
 
+/** The bare host of a site as someone may write it ("https://codecast.sh/inbox", "www.codecast.sh"), or null. */
+export function siteHost(site: string): string | null {
+  try {
+    const host = new URL(site.includes("://") ? site : `https://${site}`).hostname.replace(/^www\./, "");
+    return /^[a-z0-9.-]+$/.test(host) ? host : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What each state the extension reports (background.js handoffs) means, said whole. */
 export const HANDOFF_STATE_LINE: Record<string, string> = {
   none: "No handoff on this session's tab.",
   waiting: "The handoff is still waiting for the human.",
   done: "The human pressed Continue: the step is done.",
+  answered: "The human finished a sign-in to the same site from another session's card: check that your tab is signed in as the account you need.",
   expired: "The handoff timed out before the human pressed Continue.",
   cancelled: "The handoff was cancelled.",
   gone: "The tab with the handoff is gone.",
@@ -202,7 +211,7 @@ export function registerHandoffCommand(
     .option("--timeout <duration>", "give up after this long (90s, 30m, 2h); the wake says it timed out", HANDOFF_DEFAULT_TIMEOUT)
     .option("--show", "also bring the tab to the front of the human's screen")
     .option("--note <text>", "what to do when it wakes you; the wake prompt carries it")
-    .option("--sign-in <site>", "the step is signing in to this site: the human does it once, and every session waiting on the same site wakes")
+    .option("--sign-in <site>", "the step is signing in to this site: the human does it once, and every session waiting on it in the same Chrome wakes")
     .option("--status", "say where this tab's handoff stands, then exit")
     .option("--cancel", "take this tab's handoff card down")
     .action(async (words: string[] | undefined, o: { timeout: string; show?: boolean; note?: string; signIn?: string; status?: boolean; cancel?: boolean }) => {
@@ -224,7 +233,6 @@ export function registerHandoffCommand(
         if (timeoutMs === null) fail(`--timeout takes 10s to 24h, like 90s, 30m or 2h, not "${o.timeout}"`);
         const site = o.signIn ? siteHost(o.signIn) : null;
         if (o.signIn && !site) fail(`--sign-in takes a site, like codecast.sh, not "${o.signIn}"`);
-        const on = browserDestination();
         const session = deps.session();
         if (!session) fail("only an agent session can hand off: the wake goes back into the session that owns the tab");
         const id = randomBytes(6).toString("hex");
@@ -234,9 +242,10 @@ export function registerHandoffCommand(
           id,
           timeoutMs,
           raise: !!o.show,
+          ...(site ? { signIn: site } : {}),
           ...(sessionInfo ? { session: sessionInfo } : {}),
         });
-        const r = await subscribeToPage(deps, { handoff: id, ...(site ? { signIn: { site, since: Date.now(), ...(on ? { on } : {}) } } : {}) }, { note: o.note, every: HANDOFF_CHECK_EVERY, for: subscriptionWindow(timeoutMs), session });
+        const r = await subscribeToPage(deps, { handoff: id, ...(site ? { signIn: site } : {}) }, { note: o.note, every: HANDOFF_CHECK_EVERY, for: subscriptionWindow(timeoutMs), session });
         if ("already" in r) {
           console.log(`The handoff ended at once (${r.already.handoff}); carry on.`);
           return;
