@@ -110,7 +110,6 @@ export const sshShell = (argv: string[]): string => `ssh ${argv.map(shellWord).j
 export const sshCommandTo = (host: Pick<RemoteHost, "user" | "address" | "keyPath" | "proxyCommand">): string =>
   sshShell([...sshIdentity(host), "-o", "StrictHostKeyChecking=accept-new", sshDestination(host)]);
 const rsyncShell = (host: RemoteHost): string => sshShell(sshBase(host));
-
 export function sshBase(host: RemoteHost): string[] {
   // Keepalives make a dead connection an ERROR instead of a forever-hang: on a lossy mobile network a post-push ssh sat
   // for 12 minutes mid-connection (execFileSync has no timeout here — a transfer's legitimate duration is unbounded, so
@@ -128,7 +127,6 @@ export function sshBase(host: RemoteHost): string[] {
     "-o", "ControlPersist=120",
   ];
 }
-
 /**
  * Run `command` on the host and return its stdout. `quiet` keeps the remote stderr rather than print it (a report over
  * several hosts must not interleave their warnings), and a failure throws its last line, which names the cause, instead
@@ -153,10 +151,8 @@ export function ssh(host: RemoteHost, command: string, timeoutMs?: number, opts:
     throw new Error(e.signal === "SIGTERM" && timeoutMs ? `no answer in ${Math.round(timeoutMs / 1000)}s` : last ?? e.message ?? "ssh failed");
   }
 }
-
 // `.git` under any case: a Mac opens `.GIT` as `.git`, and git there runs what its config names.
 const FOLDER_EXCLUDES = [...FOLDER_EXCLUDED_NAMES, ".[gG][iI][tT]"].flatMap((p) => ["--exclude", p]);
-
 /**
  * What git ignores under `dir`, as anchored rsync patterns (empty outside a
  * repository). A folder moved as files that sits in a repository with no
@@ -170,9 +166,7 @@ export function gitIgnoredPatterns(dir: string): string[] {
   if (!r.ok) return [];
   return r.out.split("\0").filter(Boolean).map(anchoredPattern);
 }
-
 const anchoredPattern = (rel: string) => `/${rel.replace(/[[*?\\]/g, "\\$&")}`;
-
 /**
  * Runs rsync over a folder with `FOLDER_EXCLUDES`, what git ignores under
  * `localDir`, and the credential files a move leaves behind. `keep` adds files
@@ -191,17 +185,14 @@ function rsyncFolder(localDir: string, flags: string[], from: string, to: string
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-
 function rsyncUp(host: RemoteHost, localDir: string, remoteDir: string) {
   rsyncFolder(localDir, ["-az", "--update", "-e", rsyncShell(host)],
     `${localDir.replace(/\/?$/, "/")}`, `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`);
 }
-
 function rsyncDown(host: RemoteHost, remoteDir: string, localDir: string, opts: { delete?: boolean; keep?: string[] } = {}) {
   rsyncFolder(localDir, ["-az", ...(opts.delete ? ["--delete"] : []), "-e", rsyncShell(host)],
     `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`, `${localDir.replace(/\/?$/, "/")}`, opts.keep);
 }
-
 /** Copy ONE file into a remote directory (trailing-slash target avoids dir corruption). */
 function rsyncFileInto(host: RemoteHost, localFile: string, remoteDir: string) {
   ssh(host, `mkdir -p ${shq(remoteDir)}`);

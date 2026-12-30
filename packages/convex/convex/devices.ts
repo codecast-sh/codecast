@@ -119,7 +119,6 @@ export const registerDevice = mutation({
       throw new Error("This token is bound to a different machine");
     }
     const userId = caller.userId;
-
     const now = Date.now();
     const existing = await ctx.db
       .query("devices")
@@ -127,7 +126,6 @@ export const registerDevice = mutation({
         q.eq("user_id", userId).eq("device_id", args.device_id),
       )
       .first();
-
     const patch = {
       label: args.label,
       platform: args.platform,
@@ -138,7 +136,6 @@ export const registerDevice = mutation({
         ? { local_project_roots: args.local_project_roots }
         : {}),
     };
-
     if (existing) {
       await ctx.db.patch(existing._id, patch);
       return { device_id: args.device_id, created: false };
@@ -622,7 +619,6 @@ export async function performReparentSessionToDevice(
   if (onTeamMachine && (await checkConversationAccess(ctx, userId, conv)) !== "owner") {
     throw new Error("Only a session you run or own can move to a team machine");
   }
-
   const crossUser = conv.user_id.toString() !== runnerId.toString(); // account actually changes hands
   const previousConversation = { ...conv };
 
@@ -649,7 +645,6 @@ export async function performReparentSessionToDevice(
   const nameOf = async (u: any): Promise<string | undefined> => (u ? namerFor(ctx, userId).name(u) : undefined); // as the one who moves it may read them
   const fromUser = crossUser ? await nameOf(await ctx.db.get(conv.user_id)) : undefined;
   const toUser = crossUser ? await nameOf(await ctx.db.get(runnerId)) : undefined;
-
   const patch: any = {
     owner_device_id: args.device_id,
     session_error: undefined,
@@ -679,7 +674,6 @@ export async function performReparentSessionToDevice(
     const role = await ctx.db.get(conv.standing_role_id);
     if (role?.failover && role.failover.to?.device_id !== args.device_id) await ctx.db.patch(role._id, { failover: undefined });
   }
-
   if (deviceChanged) {
     await insertMachineSwitchDivider(ctx, conv, { to: device, from: priorDevice });
     await queueMoveContinueIfMidTurn(ctx, conv._id, userId);
@@ -843,7 +837,6 @@ export async function performClaimDeviceAccount(
     return { moved: 0, more: false, error: "this device is not online on the new account" };
   }
   if (!(await shareATeam(ctx, callerId, args.previousUserId))) return { moved: 0, more: false, error: "the two accounts do not share a team" };
-
   const previousDevice = await ctx.db
     .query("devices")
     .withIndex("by_user_device", (q: any) =>
@@ -853,7 +846,6 @@ export async function performClaimDeviceAccount(
   if (previousDevice && now - previousDevice.last_seen < DEVICE_ONLINE_MS) {
     return { moved: 0, more: false, pending: true };
   }
-
   const rows = await ctx.db
     .query("conversations")
     .withIndex("by_owner_device", (q: any) =>

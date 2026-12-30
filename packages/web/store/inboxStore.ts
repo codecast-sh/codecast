@@ -16454,7 +16454,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
       t.id === tab.id ? { ...t, ...focusStageLeaf(tab, leafId), path: leaf.path } : t,
     );
   }),
-
   stageCloseLeaf: action(function (this: Draft, leafId: string) {
     const tab = this.tabs.find((t: AppTab) => t.id === this.activeTabId);
     if (!tab?.layout) return;
@@ -16483,7 +16482,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
       t.id === tab.id ? { ...t, layout: next, focusedLeafId: focused, focusTrail, path } : t,
     );
   }),
-
   stageExpandLeaf: action(function (this: Draft, leafId: string) {
     const tab = this.tabs.find((t: AppTab) => t.id === this.activeTabId);
     if (!tab?.layout) return;
@@ -16495,7 +16493,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
       t.id === tab.id ? { ...t, layout: undefined, focusedLeafId: undefined, focusTrail: undefined, path: conversationTabPath(leaf.path) } : t,
     );
   }),
-
   stageMoveLeaf: action(function (this: Draft, leafId: string, target: SplitTarget, edge: SplitEdge) {
     const tab = this.tabs.find((t: AppTab) => t.id === this.activeTabId);
     if (!tab?.layout) return;
@@ -16510,7 +16507,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
       t.id === tab.id ? { ...t, layout: next, ...focusStageLeaf(tab, leafId), path } : t,
     );
   }),
-
   stageSetSizes: action(function (this: Draft, branchId: string, sizes: number[]) {
     const tab = this.tabs.find((t: AppTab) => t.id === this.activeTabId);
     if (!tab?.layout) return;
@@ -16529,7 +16525,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
   teamMembers: [],
   favorites: [],
   bookmarks: [],
-
   myCalls: { incoming: [], outgoing: [], membership: null },
   callOccupancy: {},
   callFeed: { answered: false, caughtUp: true },
@@ -16610,7 +16605,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const row = key ? (this.settingsData as any)[key]?.value?.find((k: any) => String(k._id) === keyId) : undefined;
     if (row && !row.revoked_at) row.revoked_at = Date.now();
   }),
-
   // A team's monthly model budget (learning-loop.md LL10; admin only on the
   // server). Paints the cached settings row; the server's answer replaces it,
   // and a refusal toasts like any dispatch.
@@ -16619,7 +16613,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const row = key ? (this.settingsData as any)[key] : undefined;
     if (row?.value) row.value = { ...row.value, cap_usd: Math.round(capUsd * 100) / 100 };
   }),
-
   // The viewer's settings on the users row. currentUser is a localFirst
   // singleton: each switch holds until the echo and rolls back (with the
   // standard dispatch toast) if the server refuses, and two quick toggles
@@ -16649,7 +16642,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     (this.currentUser as any).pinned_agents = [...agents];
     (this.currentUser as any).pinned_agents_known = pinnableAgentIds();
   }),
-
   // The room flags: draft flip, then the same-named dispatch side effect
   // (convex/dispatch.ts) runs the mutation. callRooms is localFirst, so a
   // getLiveRooms push computed before the write committed cannot flap the

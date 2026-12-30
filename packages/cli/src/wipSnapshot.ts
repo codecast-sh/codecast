@@ -51,17 +51,12 @@ import { remoteReaders } from "./remoteReaders.js";
 import { fetchWipRef } from "./snapshotRefs.js";
 import { blobHere, heldBetween, heldSpecs, treeWithHeldOf } from "./snapshotFiles.js";
 import { throughLink, unsafeSyncPath } from "./cloud/syncPaths.js";
-
 const execFileAsync = promisify(execFile);
-
 /** Hidden ref namespace. Verified against real GitHub: the push is accepted and
  * `ls-remote --heads` does not list it. Not refs/heads/* — see property 4. */
 export const WIP_REF_PREFIX = "refs/codecast/wip";
-
 export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine. Snapshots stay on that machine when the repository is public or codecast cannot confirm it is private.";
-
 export const BRANCH_TRAILER = "codecast-branch";
-
 export interface WipSnapshot {
   /** The snapshot commit. Its parent is the source's real HEAD. */
   sha: string;
@@ -202,7 +197,6 @@ export const SNAPSHOT_IDENTITY = {
 export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: string[]; everything?: boolean } = {}): Promise<WipSnapshot | null> {
   const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
   if (!head) return null; // not a repo, or no commits yet
-
   const branch = (await gitTry(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])) ?? "HEAD";
   const tree = await snapshotTree(cwd, opts.exclude, opts);
   // Dirty is what the SNAPSHOT carries beyond HEAD, not what `git status`
@@ -541,7 +535,6 @@ async function restoreFromRemote(cwd: string, opts: RestoreOptions): Promise<Res
   const snapTree = await gitTry(cwd, ["rev-parse", `${sha}^{tree}`]);
   const baseTree = await gitTry(cwd, ["rev-parse", `${base}^{tree}`]);
   if (!snapTree || snapTree === baseTree) return { branch, base, appliedWork: false };
-
   try {
     await git(cwd, ["read-tree", "-u", "--reset", sha]); // adds, edits AND deletes
     await git(cwd, ["reset", "-q", "--mixed", base]); // index back to base; worktree keeps work
@@ -691,7 +684,6 @@ export async function applySnapshotFastForward(
   const head = await gitTry(cwd, ["rev-parse", "HEAD"]);
   if (!head) return { ok: false, reason: "local worktree has no HEAD" };
   const branch = parseSnapshotTrailer((await gitTry(cwd, ["show", "-s", "--format=%B", snap])) ?? "", BRANCH_TRAILER);
-
   let start = opts.start && (await gitTry(cwd, ["cat-file", "-e", `${opts.start}^{commit}`])) !== null ? opts.start : undefined;
   if (!start) {
     for (const c of ((await gitTry(cwd, ["rev-list", "--first-parent", "--max-count=200", hostHead])) ?? "").split("\n").filter(Boolean)) {
@@ -700,14 +692,11 @@ export async function applySnapshotFastForward(
     }
   }
   if (!start) return { ok: false, reason: "cannot tell where the host's work began; nothing was changed here" };
-
   // The host named these paths, and the merge below writes to them without git's own check.
   const named = await gitTry(cwd, ["diff", "--name-only", "-z", start, snap]);
   if (named === null || named.split("\0").some((rel) => rel && unsafeSyncPath(rel))) return { ok: false, reason: "the host's changes name a path that is git's own or outside this folder; nothing was changed here" };
-
   const matches = await keptHere(cwd, start, snap, opts.skip ?? []);
   if (typeof matches === "string") return { ok: false, reason: matches };
-
   // Real host commits on a real local tip: keep them as commits when that is a clean fast-forward.
   let from = start;
   const startIsWip = isWipSnapshotMessage((await gitTry(cwd, ["show", "-s", "--format=%B", start])) ?? "");
@@ -720,7 +709,6 @@ export async function applySnapshotFastForward(
   if (startIsWip) {
     try { from = await treeWithHeldOf(cwd, start, `${start}^`); } catch { return { ok: false, reason: "the start of the host's work could not be read; nothing was changed here" }; }
   }
-
   // A file the host created that this folder already has (ignored or untracked
   // here) is not a change git can apply: the same bytes are already done, and
   // different bytes are merged by hand into conflict markers.

@@ -129,7 +129,6 @@ export const getMyCalls = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return { incoming: [], outgoing: [], membership: null };
     const now = Date.now();
-
     const ringingAtMe = await ctx.db
       .query("call_invites")
       .withIndex("by_to_status", (q) =>
@@ -151,7 +150,6 @@ export const getMyCalls = query({
         };
       }),
     );
-
     const myRings = await ctx.db
       .query("call_invites")
       .withIndex("by_from_status", (q) =>
@@ -410,7 +408,6 @@ export const joinRoom = mutation({
       if (m.room_key === args.room_key) existing = m;
       else await ctx.db.delete(m._id);
     }
-
     const startScribe = async () => {
       if (args.deliberate || args.walkie_join) await reserveScribe(ctx, args.room_key, auth.teamId, userId);
     };
@@ -420,7 +417,6 @@ export const joinRoom = mutation({
     await noteRecordedPeople(ctx, args.room_key, [userId]);
     // And sitting down in a private huddle lets you open its board.
     await grantRoomBoard(ctx, args.room_key, [userId]);
-
     const languages = stampedLanguages(args.languages);
     if (existing) {
       await ctx.db.patch(existing._id, {
@@ -1196,7 +1192,6 @@ export const getLiveRooms = query({
         else byRoom.set(row.room_key, [row]);
       }
     }
-
     const out = [];
     const recordingUnavailable = byRoom.size ? ((await recordingOutage(ctx))?.reason ?? null) : null;
     for (const roomKey of [...byRoom.keys()].sort()) {

@@ -196,12 +196,10 @@ export type GoogleReturnPath = (typeof GOOGLE_RETURN_PATHS)[number];
 export function googleReturnPath(raw: unknown): GoogleReturnPath | undefined {
   return (GOOGLE_RETURN_PATHS as readonly unknown[]).includes(raw) ? (raw as GoogleReturnPath) : undefined;
 }
-
 // How long a freshly-stored connection may sit unconfirmed before the confirm
 // token dies. Generous enough for a slow page load, short enough that a
 // relayed-but-never-confirmed grant doesn't linger.
 const CONFIRM_TTL_MS = 15 * 60 * 1000;
-
 export function googleEnv(): { clientId: string; clientSecret: string } | null {
   const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
@@ -249,10 +247,8 @@ export function googleAuthorizeUrl(state: string, scopes: string[]): string {
 // info string. Consequence to know: rotating GOOGLE_OAUTH_CLIENT_SECRET
 // orphans stored ciphertexts — users reconnect (Google would also invalidate
 // the tokens' client binding on rotation, so nothing extra is lost).
-
 export const REFRESH_TOKEN_HKDF_INFO = "codecast-google-refresh-token-v1";
 const REFRESH_TOKEN_ENC_VERSION = "v1";
-
 /** In slices: spreading a whole Vault secret (up to 512 KB) into one call overflows the stack. */
 function b64(bytes: Uint8Array): string {
   let bin = "";
@@ -403,7 +399,6 @@ export const getConnectUrl = action({
 export const callbackHandler = async (ctx: any, request: Request): Promise<Response> => {
   const env = googleEnv();
   if (!env) return new Response(NOT_CONFIGURED, { status: 503 });
-
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
@@ -454,18 +449,15 @@ export const callbackHandler = async (ctx: any, request: Request): Promise<Respo
     /* handled below */
   }
   if (!email) return errorRedirect("profile_failed");
-
   // Encrypt BEFORE anything is handed to the mutation — the plaintext refresh
   // token never crosses into db-writing code.
   const refreshTokenEnc = tok.refresh_token
     ? await orKeyServiceError(() => sealOr(ctx, String(tok.refresh_token), googlePlace(st.user_id, email!, "refresh_token_enc"), () => encryptRefreshToken(String(tok.refresh_token), env.clientSecret)))
     : undefined;
   if (typeof refreshTokenEnc === "object") return errorRedirect("store_failed");
-
   // Minted per callback; only its hash is stored, and only this redirect ever
   // carries the token itself (module header: the relay defense).
   const confirmToken = b64url(crypto.getRandomValues(new Uint8Array(32)));
-
   const stored = await ctx.runMutation(internalApi.googleOAuth.storeConnection, {
     user_id: st.user_id,
     email,

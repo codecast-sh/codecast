@@ -29,7 +29,6 @@ describe("orgLine admission (LE6)", () => {
   const working = (count: number, over: Record<string, any> = {}) => Array.from({ length: count }, (_, n) => workRun(n, over));
   const causes = (count: number) => Array.from({ length: count }, (_, n) => cause({ _id: `tasks_c${n}`, short_id: `ct-c${n}`, created_at: NOW - 10_000 + n }));
   const busy = `${LINE_RUNS_PER_RUNNER} runs working on its machine`;
-
   test("candidates rank by scored value, then findings, then age; an unscored problem ranks as 50; unready, ungrounded, goal-less and someone else's causes stay out", async () => {
     const scored = (score: number, signal_count = 1) => ({ signal_count, first_seen: 1, last_seen: 1, fingerprints: ["f"], scored: { score, harm: 3, reach: 3, fixability: 3, reason: "r", root_cause: "c", at: 1, version: "1" } });
     const { ctx, tables } = fixtures({
@@ -485,7 +484,6 @@ describe("orgLine admission (LE6)", () => {
       await expect(requeueCore(ctx, MATE as any, "ct-nope", NOW)).rejects.toThrow(/no such problem/);
       expect((await sweepCore(ctx, NOW)).started.map((s) => s.task_id)).toEqual(["tasks_c0"]);
     });
-
     test("a pool whose hosts offer no runs right now makes the run wait, never the runner's own machine", async () => {
       const { ctx, tables } = fixtures({ role: caps({ hands_per_day: 100 }), extra: { initiatives, tasks: causes(3), devices: [laptop, host("h1", 0), host("h2", 0)] } });
       expect((await sweepCore(ctx, NOW)).started).toHaveLength(0);
@@ -517,7 +515,6 @@ describe("orgLine admission (LE6)", () => {
         const run = () => (createFromCli as any)._handler(f.ctx, { api_token: mate ? MATE_TOKEN : TOKEN, workflow_name: o.flow ?? "line", task_id: "ct-c0", detach: true, run_on_device: mate ? "dev-mate" : "dev-laptop" });
         return { ...f, run };
       };
-
       test("the flow's agents are every agent station's own, with Claude for one that names none", async () => {
         const { flowAgents, missingAgentOn } = await import("./lib/linePlacement");
         expect(flowAgents(flow.nodes)).toEqual(["claude", "codex"]);
@@ -526,7 +523,6 @@ describe("orgLine admission (LE6)", () => {
         // Codex Cloud refusing an API-key login says nothing about local Codex, which runs on the key.
         expect(missingAgentOn({ cloud_agent_blocks: [{ provider: "codex", kind: "key_missing", reason: "Codex there uses an API key" }] }, ["codex"])).toBeNull();
       });
-
       test("is no slot of the pool: the runner's own hosts all lacking it, the run takes the team's", async () => {
         const { tables, run } = await start([laptop, host("h1", 2, signedOut), mateHost("m1", 1)]);
         const out = await run();
@@ -536,7 +532,6 @@ describe("orgLine admission (LE6)", () => {
         const ok = await start([laptop, host("h1", 2), mateHost("m1", 1)]);
         expect(await ok.run()).toMatchObject({ runner_device: "h1" });
       });
-
       test("a teammate's hand start from a machine without it goes to the pool, or is refused naming the machine and the sign-in", async () => {
         const mateBox = { _id: "devices_mate_box", user_id: MATE, device_id: "dev-mate", label: "union-shared", last_seen: NOW, ...signedOut };
         const pooled = await start([laptop, host("h1", 1), mateBox], { as: "mate" });

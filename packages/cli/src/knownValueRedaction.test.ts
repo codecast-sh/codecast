@@ -343,7 +343,6 @@ describe("vault values", () => {
       expect(redactKnownValues(url)).toBe("https://u:[redacted:known:zz-slash]@h/x");
     }
   });
-
   test("an encoded form shorter than 8 chars is not matched, and a value outside the Vault gets no encoded forms", () => {
     const short = buildMatcher([{ value: "ab", name: "x", vault: true }, { value: "pin123", name: "pin", vault: true }]);
     expect(redactWithMatcher(Buffer.from("pin").toString("base64"), short)).toBe("cGlu");
@@ -351,14 +350,12 @@ describe("vault values", () => {
     const encoded = Buffer.from("zq7Kp2Lm9Xw4").toString("base64");
     expect(redactWithMatcher(encoded, env)).toBe(encoded);
   });
-
   test("a Vault value inside a marker is dropped, so a second pass changes nothing", () => {
     const m = buildMatcher([{ value: "redacted", name: "a", vault: true }, { value: "stripe-test", name: "stripe-test", vault: true }, { value: "zq7Kp2Lm9Xw4", name: "key" }]);
     expect(m.size).toBe(1);
     const once = redactWithMatcher("zq7Kp2Lm9Xw4 redacted stripe-test", m);
     expect(redactWithMatcher(once, m)).toBe(once);
   });
-
   test("end to end: a transcript line holding a Vault value syncs with the secret's name", async () => {
     let version = "team:a=1";
     let values = [{ name: "prod-db", value: "opaque-Db-Pw-7731xyz" }];
@@ -724,7 +721,6 @@ describe("the first Vault poll after a start", () => {
     await Bun.sleep(ms);
     return !done && store.vaultWait() !== null;
   };
-
   test("a caller waits for a slow poll and finds its values in force", async () => {
     const { store } = boot(async (r) => { await Bun.sleep(40); return ok(r); });
     try {
@@ -735,7 +731,6 @@ describe("the first Vault poll after a start", () => {
       expect(store.vaultWait()).toBeNull();
     } finally { store.stop(); }
   });
-
   test("however long polls fail it waits, tries again, and says why in plain words", async () => {
     let up = false;
     const { store, warnings } = boot((r) => up ? ok(r) : new Response("secret detail", { status: 503 }), { warnMs: 10 });

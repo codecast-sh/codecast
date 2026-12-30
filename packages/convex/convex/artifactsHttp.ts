@@ -44,7 +44,6 @@ import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotio
 import { injectPageTheme } from "@codecast/shared/render";
 import { sha256Hex, passwordMatches, storedPassword, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
 import { ownFileBlob, ownFileUrl } from "./lib/storageUrl";
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -218,7 +217,6 @@ const MEDIA_EXT = /^(mp4|webm|mov|m4v|mp3|m4a|ogg|wav)$/;
 const MEDIA_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 /** How long an upload address may be used. An upload that began inside it runs to its end. */
 const MEDIA_UPLOAD_SECONDS = 300;
-
 /** A media URL this deployment minted (so a pointer can never redirect elsewhere). */
 function isOwnMediaUrl(url: unknown): url is string {
   const cfg = mediaBucketFromEnv();
@@ -460,7 +458,6 @@ export const publish = httpAction(async (ctx, request) => {
     const kind = rawKind === "markdown" || rawKind === "bundle" ? rawKind : "html";
     if (kind !== "bundle" && typeof content !== "string") return json({ error: "Missing content" }, 400);
     if (kind === "bundle" && (!Array.isArray(files) || !files.length)) return json({ error: "Bundle publish needs files[]" }, 400);
-
     const who = await ctx.runQuery(internal.artifacts.verify, { api_token });
     if (!who) return json({ error: "Unauthorized" }, 401);
     const refusal = await ctx.runQuery(internal.managedDevices.publishRefusal, { api_token });
@@ -503,7 +500,6 @@ export const publish = httpAction(async (ctx, request) => {
     if (total > MAX_ARTIFACT_BYTES) {
       return json({ error: `${kind === "bundle" ? "Bundle" : "The page with its pictures"} is ${(total / 1024 / 1024).toFixed(1)}MB — the limit is ${MAX_ARTIFACT_MB}MB total.` }, 413);
     }
-
     if (kind === "markdown") {
       sourceText = movePagePictures(content, read.moved);
       contentHash = await pageHash(sourceText, assetInputs);
@@ -537,7 +533,6 @@ export const publish = httpAction(async (ctx, request) => {
       docHtml = movePagePictures(content, read.moved);
       contentHash = await pageHash(docHtml, assetInputs);
     }
-
     const size = new TextEncoder().encode(docHtml).byteLength;
     if (size > MAX_DOCUMENT_BYTES) {
       return json({ error: `The page is ${(size / 1024 / 1024).toFixed(1)}MB — the limit is ${MAX_DOCUMENT_MB}MB for the html itself. Move inlined images and data into files beside it and publish the folder (up to ${MAX_ARTIFACT_MB}MB).` }, 413);
@@ -671,7 +666,6 @@ export const publish = httpAction(async (ctx, request) => {
         /* bad thumb never blocks a publish */
       }
     }
-
     const result = await ctx.runMutation(internal.artifacts.upsertFromPublish, {
       user_id: who.user_id,
       storage_id: storageId,
@@ -767,7 +761,6 @@ export const manage = httpAction(async (ctx, request) => {
     if (!slug || !owner_key) return json({ error: "Missing slug or owner_key" }, 400);
     const panel = await ctx.runQuery(internal.artifacts.ownerPanel, { slug, owner_key });
     if (!panel) return json({ error: "Not found" }, 403);
-
     if (set && typeof set === "object") {
       const accessSet = await buildAccessSet(set as AccessInput, slug, panel.edit_url ? "set" : null, (await ctx.runQuery(internal.artifacts.bySlug, { slug }))?.password_hash);
       if (typeof set.title === "string" && set.title.trim()) accessSet.title = set.title.trim();
@@ -820,12 +813,10 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   if (targetVersion === art.version) return `v${targetVersion} is already current`;
   const past = art.versions.find((x: { version: number }) => x.version === targetVersion);
   if (!past) return `Version ${targetVersion} is no longer available (history keeps the last 20)`;
-
   const mainBlob = await ownFileBlob(ctx, past.storage_id);
   if (!mainBlob) return "Version content missing";
   const mainText = await mainBlob.text();
   const newMain = await ctx.storage.store(new Blob([mainText], { type: "text/html; charset=utf-8" }));
-
   let newSource;
   let sourceText: string | undefined;
   if (past.source_storage_id) {
@@ -835,7 +826,6 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
       newSource = await ctx.storage.store(new Blob([sourceText], { type: "text/markdown; charset=utf-8" }));
     }
   }
-
   const pastAssets = await ctx.runQuery(internal.artifacts.assetsForVersion, {
     artifact_id: art._id,
     version: targetVersion,
@@ -868,7 +858,6 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   contentHash = await withAppHash(contentHash, past.app);
   const setJson: string | null = await ctx.runQuery(internal.pageData.setAt, { artifact_id: art._id, version: targetVersion });
   if (setJson) contentHash = await withDataHash(contentHash, setJson);
-
   const appended = await ctx.runMutation(internal.artifacts.appendVersion, {
     artifact_id: art._id,
     storage_id: newMain,

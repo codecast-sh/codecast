@@ -19,7 +19,6 @@
 //    from the body in hand, so a host-kept body is never written anywhere in
 //    codecast. Every run is a judge_runs row; a live judge's findings file
 //    through the signal door, where grouping places them (findingGroups.ts).
-
 import { v } from "convex/values";
 import { gzipSync, strToU8 } from "fflate";
 import { action, internalMutation, internalQuery, mutation, query } from "./functions";
@@ -182,7 +181,6 @@ export const publish = mutation({
     const source = await sourceByRef(ctx, userId, workspaceKey, args.source);
     if (!(await ownDevice(ctx, userId, args.device_id))) throw new Error("Publish from a machine signed in as you: extractors run where they are published");
     const now = Date.now();
-
     const kinds = new Set(args.extractors.map((e) => e.kind));
     const existing: Doc<"moment_extractors">[] = await ctx.db.query("moment_extractors").withIndex("by_source_kind", (q: any) => q.eq("source_id", source._id)).collect();
     for (const row of existing) if (!kinds.has(row.kind)) await ctx.db.delete(row._id);
@@ -192,7 +190,6 @@ export const publish = mutation({
       if (row) await ctx.db.patch(row._id, fields);
       else await ctx.db.insert("moment_extractors", { workspace: source.workspace, source_id: source._id, ...fields });
     }
-
     const names = new Set(args.judges.map((j) => j.name));
     const judges: Doc<"judges">[] = await ctx.db.query("judges").withIndex("by_source_name", (q: any) => q.eq("source_id", source._id)).collect();
     for (const row of judges) if (!names.has(row.name) && !row.removed_at) await ctx.db.patch(row._id, { removed_at: now });
@@ -226,7 +223,6 @@ export type MomentClaim = {
   extractor: { path: string; root: string; version: string; timeout_ms: number };
   storage: "host" | "codecast";
 };
-
 /**
  * The daemon's claim (`/cli/moments/claim`): due moments of the extractors
  * this machine published, leased until the extractor's timeout passes. A
@@ -274,12 +270,10 @@ export const claim = mutation({
     return out;
   },
 });
-
 const liveJudges = async (ctx: any, m: Doc<"moments">): Promise<Doc<"judges">[]> =>
   (await ctx.db.query("judges").withIndex("by_source_kind", (q: any) => q.eq("source_id", m.source_id).eq("moment_kind", m.kind)).collect())
     .filter((j: Doc<"judges">) => !j.removed_at)
     .slice(0, JUDGES_PER_MOMENT);
-
 /** The claim being handed back, checked: still leased to this machine and its person. */
 export const finishing = internalQuery({
   args: { api_token: v.string(), device_id: v.string(), moment: v.string() },
@@ -294,7 +288,6 @@ export const finishing = internalQuery({
     return { moment, source, judges: await liveJudges(ctx, moment), window: await windowOf(ctx, moment, ex.quiet_ms) };
   },
 });
-
 // Both hand back writes land only while the moment is still leased: a second
 // hand back of one claim (a retried request, an older lease) finds it settled
 // and changes nothing, so a moment is judged once and a late failure never
@@ -309,7 +302,6 @@ export const markFailed = internalMutation({
     await ctx.db.patch(m._id, { status: again ? "waiting" : "failed", error: args.error.slice(0, 500), due_at: again ? now + RETRY_AFTER_MS : m.due_at, claim_device: undefined, updated_at: now });
   },
 });
-
 /** The extractor declined the moment: kept as skipped with its reason, never judged. */
 export const markSkipped = internalMutation({
   args: { moment_id: v.id("moments"), extractor_version: v.string(), reason: v.string() },
@@ -525,7 +517,6 @@ export const recordRun = internalMutation({
     return id;
   },
 });
-
 /**
  * A moment whose judging was handed to a machine, being handed back
  * (`/cli/moments/judged`): checked as its hand-in was. The daemon that
@@ -551,7 +542,6 @@ export const judgedFinishing = internalQuery({
     return { moment, source, judges: await liveJudges(ctx, moment), window: await windowOf(ctx, moment, ex?.quiet_ms ?? DEFAULT_QUIET_MS) };
   },
 });
-
 const judgedResult = v.object({
   ok: v.boolean(),
   text: v.optional(v.string()),
@@ -560,7 +550,6 @@ const judgedResult = v.object({
   output_tokens: v.optional(v.number()),
   stop_reason: v.optional(v.union(v.string(), v.null())),
 });
-
 /**
  * The replies to a JudgeHandoff (`/cli/moments/judged`), each settled as an
  * API reply is. The request is prepared again from the record and clock the

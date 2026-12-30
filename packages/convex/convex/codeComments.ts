@@ -252,7 +252,6 @@ async function fanOutCodeComment(
   const path = await codeCommentPath(ctx, comment);
   const url = path ? `${webBaseUrl()}${path}` : null;
   const notified = new Set<string>([String(opts.actorId)]);
-
   const emit = async (userId: Id<"users">, eventType: "mention" | "comment_reply" | "conversation_comment", message: string) => {
     if (notified.has(String(userId)) || !entityId) return;
     notified.add(String(userId));
@@ -521,10 +520,8 @@ export const mirrorToGitHub = internalAction({
       });
       return { ok: false, reason: "parent_pending" };
     }
-
     const auth = await mirrorTokenFor(ctx, args.pr_id, comment.author_user_id);
     if (!auth) return { ok: false, reason: "no_token" };
-
     const [owner, repo] = pr.repository.split("/");
     const headers = await githubHeaders(auth.token);
 
@@ -564,7 +561,6 @@ export const mirrorToGitHub = internalAction({
       await forgetRevokedMirrorToken(ctx, auth, response.status, text);
       return { ok: false, reason: `github ${response.status}` };
     }
-
     const data = await response.json();
     await ctx.runMutation(internal.codeComments.recordMirror, {
       comment_id: args.comment_id,
@@ -606,7 +602,6 @@ export const mirrorEditToGitHub = internalAction({
     if (!pr) return { ok: false, reason: "not_found" };
     const auth = await mirrorTokenFor(ctx, pr._id, comment.author_user_id);
     if (!auth) return { ok: false, reason: "no_token" };
-
     const response = await fetch(githubCommentUrl(pr.repository, comment as any), {
       method: "PATCH",
       headers: await githubHeaders(auth.token),
@@ -639,7 +634,6 @@ export const mirrorDeleteToGitHub = internalAction({
     if (!pr) return { ok: false, reason: "not_found" };
     const auth = await mirrorTokenFor(ctx, pr._id, args.user_id);
     if (!auth) return { ok: false, reason: "no_token" };
-
     const response = await fetch(githubCommentUrl(pr.repository, args), {
       method: "DELETE",
       headers: await githubHeaders(auth.token),

@@ -163,7 +163,6 @@ const backfillValidator = v.union(
   v.literal("none"), v.literal("1d"), v.literal("7d"), v.literal("30d"), v.literal("90d"), v.literal("all"),
 );
 // ── Slack Web API ────────────────────────────────────────────────────────────
-
 function slackTsToMs(ts: string): number {
   const n = Number(ts);
   return Number.isFinite(n) ? Math.round(n * 1000) : Date.now();
@@ -872,7 +871,6 @@ export const postNotice = internalAction({
     });
   },
 });
-
 export const installationById = internalQuery({
   args: { id: v.id("slack_installations") },
   handler: async (ctx, args) => {
@@ -960,7 +958,6 @@ export const ingestEvent = internalMutation({
       }
       return { status: "uninstalled" as const };
     }
-
     const channelId = eventChannelId(event);
     if (!channelId) return { status: "no_link" as const };
     let link = await linkByWorkspaceChannel(ctx, args.workspace, channelId);
@@ -1022,7 +1019,6 @@ export const ingestEvent = internalMutation({
       if (next && (await takeUpDmLink(ctx, link, next))) link = (await ctx.db.get(link._id))!;
     }
     if (!linkReceivesInbound(link)) return { status: "skipped" as const };
-
     let kind = type;
     if (type === "message") {
       if (!HANDLED_MESSAGE_SUBTYPES.has(event.subtype)) return { status: "skipped" as const };
@@ -1128,7 +1124,6 @@ export const dmScanContext = internalQuery({
     return { token: { ...token, token: slackPersonToken(token) }, install: slackInstall(install) };
   },
 });
-
 export const patchDmScan = internalMutation({
   args: {
     token_id: v.id("slack_user_tokens"),
@@ -1952,7 +1947,6 @@ export const channelFileRepairContext = internalQuery({
     return { install: slackInstall(install), link_ids: links.map((l) => l._id) };
   },
 });
-
 // One page of a mirrored conversation's history: the inbound lines still
 // holding a Slack file link where an attachment should be.
 export const fileRepairPage = internalQuery({

@@ -9,7 +9,6 @@
  * here; from that point every existing rail — start_session routing, pending
  * message delivery, resume on wake — treats it like any other device.
  */
-
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { action, internalQuery, mutation, query } from "./functions";
 import { v } from "convex/values";
@@ -36,17 +35,14 @@ import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, plac
 import { githubAccessAdvice, githubAccessGap } from "@codecast/shared/contracts/githubScopes";
 import { githubTokenFor } from "./lib/sealedPlaces";
 import { handleCancelPeerBrowserExec, handleRequestPeerBrowserExec, handleRequestPeerBrowserLink } from "./lib/peerBrowser";
-
 // The park/prepare logic moved to cloudPlacement.ts (a leaf every creator can
 // import); re-exported here for older importers.
 export { enqueueCloudSpawn } from "./cloudPlacement";
-
 // The occupancy lookup, the mode validator and the seed validators live in
 // cloudPlacement.ts (the leaf devices.ts / conversations.ts / dispatch.ts /
 // spawn.ts import); this module re-exports them beside the mutations that
 // use them.
 export { cloudSeedArg, cloudStartFromArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
-
 async function getAuthenticatedUserId(ctx: { db: any }, apiToken?: string): Promise<Id<"users"> | null> {
   const sessionUserId = await getAuthUserId(ctx as any);
   if (sessionUserId) return sessionUserId;
@@ -56,7 +52,6 @@ async function getAuthenticatedUserId(ctx: { db: any }, apiToken?: string): Prom
   }
   return null;
 }
-
 /**
  * Place a conversation on the cloud host: the worktree the laptop just
  * acquired there becomes its project path, the host's device its owner, and
@@ -109,7 +104,6 @@ export const placeConversation = mutation({
     if (!device) throw new Error(`Unknown device ${args.device_id}`);
     await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv), apiToken: args.api_token }, "cloud_hosts_disabled");
     requireClaudeProfileOn(conv, device);
-
     const fence = placementFence(conv, args.expect_token);
     if (fence) return { placed: false as const, reason: fence, command_id: null, owner_device_id: conv.owner_device_id ?? null };
     await requireTakeable(ctx, conv, args.device_id);
@@ -124,7 +118,6 @@ export const placeConversation = mutation({
       const occupant = await findSharedCheckoutOccupant(ctx, userId, args.device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString() });
       if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
     }
-
     await ctx.db.patch(args.conversation_id, {
       owner_device_id: args.device_id,
       project_path: args.project_path,
@@ -161,7 +154,6 @@ export const placeConversation = mutation({
         newDeviceId: args.device_id,
       });
     }
-
     let commandId: Id<"daemon_commands"> | null = null;
     if (args.start) {
       commandId = await enqueueStartSession(ctx, userId, {
@@ -184,7 +176,6 @@ export const placeConversation = mutation({
     return { placed: true as const, command_id: commandId, owner_device_id: args.device_id };
   },
 });
-
 /**
  * Claim the host's main checkout for a parked row BEFORE the laptop touches
  * it. `cast cloud start --workspace shared` runs this right after the wake and
@@ -230,7 +221,6 @@ export const claimSharedCheckout = mutation({
     return { claimed: true as const };
   },
 });
-
 /**
  * Why a fenced placement must be refused, or null to proceed. Pure, so the
  * park→un-park→park race is testable: two children both see "pending", but

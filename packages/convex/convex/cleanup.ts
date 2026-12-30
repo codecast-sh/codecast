@@ -764,13 +764,11 @@ export const deleteCursorConversationsWithMessages = mutation({
     if (!user) throw new Error("User not found");
     // A leftover bulk delete with no caller in the repo: operators only.
     if (!isStaff(user)) throw new Error("Not authorized");
-
     const convos = await ctx.db
       .query("conversations")
       .withIndex("by_user_id", (q) => q.eq("user_id", user._id))
       .filter((q) => q.eq(q.field("agent_type"), "cursor"))
       .take(100);
-
     let messagesDeleted = 0;
     for (const conv of convos) {
       const msgs = await ctx.db
