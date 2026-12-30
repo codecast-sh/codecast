@@ -8874,6 +8874,11 @@ export default defineSchema({
     .index("by_project_created", ["project_id", "run_created_at"])
     .index("by_run", ["run_id"]),
 
+  // A failed run whose session is still to be told, until it is (runStopTell.tellOwed). Normally empty.
+  run_failed_tells: defineTable({ user_id: v.id("users"), run: v.id("workflow_runs"), at: v.number() })
+    .index("by_user_at", ["user_id", "at"])
+    .index("by_run", ["run"]),
+
   workflow_runs: defineTable({
     user_id: v.id("users"),
     workflow_id: v.optional(v.id("workflows")),

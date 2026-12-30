@@ -60,7 +60,7 @@ export const LIVE_STOP_MS = 24 * 60 * 60_000;
 /** A run that ended at a stop exit of its graph (runner.ts), not one cancelled or crashed. */
 export const isFlowStop = (failReason: string | undefined): boolean => !!failReason?.startsWith(STOP_PREFIX);
 
-export type WithScheduler = { scheduler: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
+export type WithScheduler = { db: any; scheduler: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
 
 /** What a run's failure sets going, each in its own transaction: a stop exit files the stop, which may make an
  *  incident of it (recordStop), and a run its machine killed resumes itself where it died (machineDeaths.ts). */
