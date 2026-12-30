@@ -6,13 +6,14 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fewAtOnce } from "./test-helpers/fewAtOnce.js";
 
 const ACME = "k57teamacmeaaaaaaaaaaaaaaaaaaaaa";
 const HOME = "k57teamhomeaaaaaaaaaaaaaaaaaaaaa";
 const PROBE = `digraph probe {\n  graph [goal="A probe"]\n  start [shape=Mdiamond]\n  exit [shape=Msquare]\n  work [label="Work", prompt="Do it"]\n  start -> work -> exit\n}\n`;
 const flowId = (team: string | undefined) => `flow${team === ACME ? "acme" : team === HOME ? "home" : "none"}`.padEnd(32, "a");
 
-async function cast(argv: string[], opts: { workspace?: string | null; featuresIn?: string; mapped?: string; origin?: string } = {}) {
+const cast = fewAtOnce(async function cast(argv: string[], opts: { workspace?: string | null; featuresIn?: string; mapped?: string; origin?: string } = {}) {
   const { workspace = `team:${ACME}`, featuresIn = ACME } = opts;
   const calls: Array<{ path: string; body: any }> = [];
   const features = (id: string) => ({ line: id === featuresIn, chat: id === featuresIn });
@@ -55,7 +56,7 @@ async function cast(argv: string[], opts: { workspace?: string | null; featuresI
     server.stop(true);
     fs.rmSync(home, { recursive: true, force: true });
   }
-}
+});
 
 const TEAM_VERBS: Array<{ argv: string[]; route: string }> = [
   { argv: ["flow", "hold", "90m", "a test"], route: "/cli/flow/live/hold" },

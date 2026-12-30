@@ -6,13 +6,14 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fewAtOnce } from "./test-helpers/fewAtOnce.js";
 
 const ACME = "k57teamacmeaaaaaaaaaaaaaaaaaaaaa";
 const HOME = "k57teamhomeaaaaaaaaaaaaaaaaaaaaa";
 const SPEC = JSON.stringify({ title: "One more role", summary_md: "Why it helps", mode: "review", changes: [{ change: { kind: "project_meta", project: "pr-1", priority: "p2" }, rationale: "r" }] });
 const roleOf = (team: string | undefined) => `role-${team === ACME ? "acme" : team === HOME ? "home" : "personal"}`;
 
-async function cast(argv: string[], workspace: string | null = `team:${ACME}`) {
+const cast = fewAtOnce(async function cast(argv: string[], workspace: string | null = `team:${ACME}`) {
   const calls: Array<{ path: string; body: any }> = [];
   const server = Bun.serve({
     port: 0, hostname: "127.0.0.1",
@@ -45,7 +46,7 @@ async function cast(argv: string[], workspace: string | null = `team:${ACME}`) {
     server.stop(true);
     fs.rmSync(home, { recursive: true, force: true });
   }
-}
+});
 
 /** Each write, the route it changes something through, and what in that call says whose it is. */
 const WRITES: Array<{ argv: string[]; route: string; whose: (body: any) => string; own: string }> = [
