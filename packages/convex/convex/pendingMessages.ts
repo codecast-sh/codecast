@@ -57,9 +57,8 @@ import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queu
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
 import { jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
-import { isBriefOf, orchestratorStart, withStartBrief } from "./lib/startBrief";
-import { closedOrchestratorOf, priorityOfOwnSession } from "./lib/prioritySessionRow";
-import { startLead } from "@codecast/shared/contracts/prioritySessionBrief";
+import { goingIn, isBriefOf, keepOrchestratorBrief, withStartBrief } from "./lib/startBrief";
+import { closedOrchestratorOf } from "./lib/prioritySessionRow";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
 export {
@@ -1495,35 +1494,12 @@ export async function cancelPendingMessageForUser(
       status: "cancelled" as const,
     });
     await clearHasPendingIfQuiet(ctx, message.conversation_id);
-    if (message.human) await keepOrchestratorBrief(ctx, conversationId);
+    if (message.human) await keepOrchestratorBrief(ctx, conversationId, cancelQueuedMachineMessages);
     return "cancelled";
   }
   const updated = await patchPendingMessageStatus(ctx, message, { status: "cancelled" as const });
-  if (updated && message.human) await keepOrchestratorBrief(ctx, conversationId);
+  if (updated && message.human) await keepOrchestratorBrief(ctx, conversationId, cancelQueuedMachineMessages);
   return updated ? "cancelled" : message.status;
-}
-
-/** A row whose delivery has begun: its words are the agent's by now. */
-const goingIn = (row: Pick<Doc<"pending_messages">, "status" | "delivery_status">): boolean =>
-  row.status === "injected" || ["claimed", "delivery-started", "ambiguous"].includes(row.delivery_status ?? "");
-
-/**
- * A person's message to a priority's orchestrator that has not started was cancelled, maybe the one with its
- * brief: the next person's message waiting takes the brief. With none, the notes queued behind it go too, or one
- * would start it with no brief; they are saved on the priority, where it reads them.
- */
-async function keepOrchestratorBrief(ctx: { db: any }, conversationId: Id<"conversations">): Promise<void> {
-  const conversation: Doc<"conversations"> | null = await ctx.db.get(conversationId);
-  const priority = conversation && !conversation.message_count ? await priorityOfOwnSession(ctx, conversation) : null;
-  if (!conversation || !priority) return;
-  const rows: Doc<"pending_messages">[] = await ctx.db.query("pending_messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
-    .collect();
-  const sent = rows.filter((row) => row.human && row.status !== "cancelled").sort(byQueueOrder);
-  if (!sent.length) await cancelQueuedMachineMessages(ctx, conversation);
-  else if (!goingIn(sent[0]) && sent[0].status !== "delivered" && !sent.some((row) => startLead(row.content) !== null)) {
-    await ctx.db.patch(sent[0]._id, { content: await orchestratorStart(ctx, priority, sent[0].content) });
-  }
 }
 
 /** Cancel what waits in a session's queue that no person wrote. One already going into the pane is left to land. */

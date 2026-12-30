@@ -52,8 +52,7 @@ import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
 import { mobileCreateErrorMessage } from '@/lib/durableCreatePolicy';
-import { PRIORITY_SESSION_MODEL } from '@codecast/shared/contracts/prioritySessionBrief';
-import { OrchestratorIntro } from '@/components/session/OrchestratorIntro';
+import { OrchestratorIntro, PRIORITY_SESSION_MODEL } from '@/components/session/OrchestratorIntro';
 import { awaitSessionLanding, closeCompose, hostedAttachmentRefusal, linkedCreateArgs, openingAgent, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
 import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
@@ -411,8 +410,6 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     finishSessionCreate(stubId, empty);
   };
 
-  const canStart = !images.attaching && (!orchestrates || !!field.value.trim() || images.attached);
-
   // The launch model/effort rail for the selected agent — absent for clients
   // with no model UI (cursor, gemini), which hides the chip entirely.
   const modelCfg = hosted ? undefined : AGENT_MODEL_CONFIG[agentId];
@@ -556,7 +553,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               field={field}
               images={images}
               placeholder={orchestrates ? "What should it take on first?" : `Ask ${agentOptions.find((a) => a.id === agentId)?.label ?? 'the agent'}`}
-              canSend={canStart && !missingAgent && !findingFolder}
+              canSend={!images.attaching && !missingAgent && !findingFolder && (!orchestrates || !!field.value.trim() || images.attached)}
               onSend={images.attaching || missingAgent || findingFolder ? () => {} : handleSubmit}
               cardStyle={modalStyles.promptCard}
               inputStyle={modalStyles.promptInput}

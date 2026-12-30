@@ -1,6 +1,8 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { buildTaskSpawnPrompt } from "@codecast/shared/tasks";
 import { buildOrchestratorStart, startLead } from "@codecast/shared/contracts/prioritySessionBrief";
+import { priorityOfOwnSession } from "./prioritySessionRow";
+import { byQueueOrder } from "./sessionQueue";
 
 // The brief a session's first message carries under its person's words: a
 // task's, for a session started to do it, and an orchestrator's, for a
@@ -64,4 +66,31 @@ export async function orchestratorStart(ctx: { db: any }, p: Doc<"priorities">, 
  *  still matches the row its first attempt wrote. */
 export function isBriefOf(stored: string, content: string): boolean {
   return startLead(stored) === content.trim();
+}
+
+/** A row whose delivery has begun: its words are the agent's by now. */
+export const goingIn = (row: Pick<Doc<"pending_messages">, "status" | "delivery_status">): boolean =>
+  row.status === "injected" || ["claimed", "delivery-started", "ambiguous"].includes(row.delivery_status ?? "");
+
+/**
+ * A person's message to a priority's orchestrator that has not started was cancelled, maybe the one with its
+ * brief: the next person's message waiting takes the brief. With none, the notes queued behind it go too, or one
+ * would start it with no brief; they are saved on the priority, where it reads them.
+ */
+export async function keepOrchestratorBrief(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  cancelNotes: (ctx: { db: any }, conversation: Doc<"conversations">) => Promise<unknown>,
+): Promise<void> {
+  const conversation: Doc<"conversations"> | null = await ctx.db.get(conversationId);
+  const priority = conversation && !conversation.message_count ? await priorityOfOwnSession(ctx, conversation) : null;
+  if (!conversation || !priority) return;
+  const rows: Doc<"pending_messages">[] = await ctx.db.query("pending_messages")
+    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
+    .collect();
+  const sent = rows.filter((row) => row.human && row.status !== "cancelled").sort(byQueueOrder);
+  if (!sent.length) await cancelNotes(ctx, conversation);
+  else if (!goingIn(sent[0]) && sent[0].status !== "delivered" && !sent.some((row) => startLead(row.content) !== null)) {
+    await ctx.db.patch(sent[0]._id, { content: await orchestratorStart(ctx, priority, sent[0].content) });
+  }
 }
