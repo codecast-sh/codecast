@@ -251,3 +251,8 @@ export function castCommandOfInput(input: string): ParsedCastCommand | null {
     return null;
   }
 }
+
+/** How many cast commands a raw shell command runs. A row leads with the first, and says how many ran beside it. */
+export function castCommandCount(rawCommand: string): number {
+  return splitShellSegments(unwrapShellCommand(rawCommand.trim())).filter((s) => /^cast\s+\w/.test(stripCommandPrefixes(s))).length;
+}
