@@ -23,6 +23,7 @@ export function graphNodesPayload(graph: WorkflowGraph) {
     ...(n.goal_gate !== undefined ? { goal_gate: n.goal_gate } : {}),
     ...(n.definition ? { definition: n.definition } : {}),
     ...(n.reviewer !== undefined ? { reviewer: n.reviewer } : {}),
+    ...(n.keeps_agent !== undefined ? { keeps_agent: n.keeps_agent } : {}),
     ...(n.timeout !== undefined ? { timeout: n.timeout } : {}),
     ...(n.temperature !== undefined ? { temperature: n.temperature } : {}),
     ...(n.doc ? { doc: n.doc } : {}),
