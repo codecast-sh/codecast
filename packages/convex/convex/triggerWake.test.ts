@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Glob } from "bun";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { applyHideTransition } from "./cleanup";
 import { killConversation } from "./conversations";
 import { stopStationHands } from "./workflow_runs";
 import { enqueuePendingMessage } from "./pendingMessages";
@@ -111,6 +112,25 @@ describe("a message brings back what the stop took", () => {
     expect((await s.row()).inbox_killed_at).toBeNumber();
     await s.machine();
     expect((await s.get(t)).status).toBe("scheduled");
+  });
+
+  test("after Done, a machine's message reopens nothing and arms nothing; the owner's own words do both", async () => {
+    const s = await session();
+    const t = await s.trigger();
+    await s.t.run(async (ctx) => {
+      const doc = await ctx.db.get(s.id), patch = { inbox_dismissed_at: Date.now() };
+      await ctx.db.patch(s.id, patch);
+      await applyHideTransition(ctx as any, doc, patch, { forceKill: true, cause: "web:killSession", by: { user_id: s.user } } as any);
+    });
+    expect((await s.row() as any).inbox_done_at).toBeDefined();
+    expect((await s.get(t)).status).toBe("completed");
+    later(MIN);
+    await s.machine();
+    expect((await s.get(t)).status).toBe("completed");
+    expect((await s.row() as any).inbox_killed_at).toBeDefined();
+    await s.person();
+    expect(await s.get(t)).toMatchObject({ status: "scheduled", run_at: T0 + 30 * MIN });
+    expect((await s.row() as any).inbox_killed_at).toBeUndefined();
   });
 
   test("a stop with nobody writing keeps its triggers down", async () => {
