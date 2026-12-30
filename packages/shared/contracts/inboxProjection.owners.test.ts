@@ -202,6 +202,25 @@ describe("membership: only owned rows, nested ones included, nothing rides", () 
     const released = { ...on(sub, false), user_id: "me", implicit_owner: "me", parent_released_at: EPOCH - HOUR };
     expect(inWorkingSet(released, EPOCH, "me")).toEqual(["nested"]);
     expect(inWorkingSet({ ...released, owned_by_me: true }, EPOCH, "me")).toEqual(["nested", "owned"]);
+    // Finished once its parent ended, it is history: its done pin
+    // stands. An owner row, a wait that reached the viewer or a
+    // pin that is not done still lists it.
+    const done = { ...released, thread_state_status: "done", thread_state_at: EPOCH - 10 * 60_000, last_turn_at: EPOCH - 12 * 60_000, last_turn_origin: "machine" };
+    expect(inWorkingSet(done, EPOCH, "me")).toEqual([]);
+    expect(inWorkingSet({ ...done, last_turn_at: null, last_turn_origin: null }, EPOCH, "me")).toEqual([]);
+    expect(inWorkingSet({ ...done, owned_by_me: true }, EPOCH, "me")).toEqual(["owned"]);
+    expect(inWorkingSet({ ...done, message_count: 4, wait_up_count: 4, wait_up_person: "me", wait_up_at: EPOCH - HOUR }, EPOCH, "me")).toEqual(["nested", "escalated"]);
+    // Put back to work after the pin, written to by a person, or released by
+    // one (which stamps owners_changed_at), it keeps its seat.
+    expect(inWorkingSet({ ...done, pin_reopened_at: EPOCH - 10 * 60_000 + 3_000 }, EPOCH, "me")).toEqual(["nested"]);
+    expect(inWorkingSet({ ...done, has_pending_messages: true }, EPOCH, "me")).toEqual(["nested"]);
+    // A machine's turn that ended with no new pin leaves it finished.
+    expect(inWorkingSet({ ...done, last_turn_at: EPOCH - 2 * 60_000 }, EPOCH, "me")).toEqual([]);
+    expect(inWorkingSet({ ...done, last_turn_origin: "person" }, EPOCH, "me")).toEqual(["nested"]);
+    expect(inWorkingSet({ ...done, owners_changed_at: EPOCH - HOUR }, EPOCH, "me")).toEqual(["nested"]);
+    expect(inWorkingSet({ ...done, owners_changed_at: EPOCH - 2 * HOUR }, EPOCH, "me")).toEqual([]);
+    expect(inWorkingSet({ ...released, thread_state_status: "dormant" }, EPOCH, "me")).toEqual(["nested"]);
+    expect(inWorkingSet({ ...released, thread_state_status: "blocked" }, EPOCH, "me")).toEqual(["nested"]);
     expect(inWorkingSet(on(sub), EPOCH, "me")).toEqual(["owned"]);
     // Never another viewer's, never one run elsewhere, and never a child whose
     // parent died without a release (its wait escalates instead).

@@ -163,6 +163,7 @@ import {
   FNV1A32_OFFSET,
   WORKING_SET_RECENCY_MS,
   isSessionUnread,
+  finishedChild,
   guestIdentity,
   type SessionActivityFacts,
   type InboxBucket,
@@ -438,6 +439,7 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
+import { workingSetRowOf } from "./workingSetRow";
 import { createSessionTagSlice, type SessionTagSliceActions } from "./sessionTagSlice";
 import { adoptDecisionDraft } from "./decisionAnswering";
 import { putBackCreatedProfile } from "../lib/launchProfileRefusal";
@@ -1159,6 +1161,7 @@ export type InboxSession = ToolBlockerRow & {
   owner_session_id?: string | null;
   role_started?: boolean | null;
   owners_changed_at?: number | null;
+  pin_reopened_at?: number | null;
   parent_released_at?: number | null;
   // When a person dragged it under its parent: where its card sits (it still
   // runs its own process; process gates read runsInParentProcess).
@@ -2748,58 +2751,6 @@ export type InboxMembership = {
   truncated: InboxTruncation[];
 };
 
-// THE row adapter: an InboxSession row as the shared WorkingSetRow — the
-// membership/fold input, and the base projectableRowOf spreads its placement
-// facts over, so the render path and the compare path read one mapping.
-// Absent facts read as their honest fallback: a cached row that predates the
-// `status` field can only be "active" | "completed" (the schema admits nothing
-// else), and both are recent-window eligible, so "active" loses nothing. A
-// legacy pin without its timestamp still holds its pinned seat. A covered
-// row's queue flag is the server's fact, as is (the server classifies and
-// folds on the raw conversations.has_pending_messages).
-function workingSetRowOf(s: InboxSession): WorkingSetRow {
-  return {
-    _id: s._id,
-    status: s.status ?? "active",
-    updated_at: s.updated_at ?? 0,
-    message_count: s.message_count ?? 0,
-    title: s.title ?? null,
-    is_subagent: s.is_subagent ?? null,
-    parent_conversation_id: s.parent_conversation_id || undefined,
-    parent_message_uuid: s.parent_message_uuid ?? null,
-    // A run's own log is never a member (isRunLog).
-    is_workflow_primary: s.is_workflow_primary ?? null,
-    workflow_run_id: s.workflow_run_id ?? null,
-    inbox_killed_at: s.inbox_killed_at ?? null,
-    temporary_expired_at: s.temporary_expired_at ?? null,
-    inbox_pinned_at: s.inbox_pinned_at ?? (s.is_pinned ? (s.updated_at || 1) : null),
-    inbox_dismissed_at: s.inbox_dismissed_at ?? null,
-    inbox_stashed_at: s.inbox_stashed_at ?? null,
-    inbox_snoozed_until: s.inbox_snoozed_until ?? null,
-    inbox_adopted_at: s.inbox_adopted_at ?? null,
-    inbox_stash_ride: s.inbox_stash_ride ?? null,
-    has_pending_messages: s.has_pending ?? null,
-    owned_by_me: s.owned_by_me ?? null,
-    // The lead a teammate rides (rollupParentIdOf): the fold and the bucket
-    // follow it in the shared computation.
-    spawned_by_conversation_id: s.spawned_by_conversation_id ?? null,
-    agent_team_name: s.agent_team_name ?? null,
-    agent_name: s.agent_name ?? null,
-    // The role a session rides (isUnderRole): same shared computation.
-    org_role_id: s.org_role_id ?? null,
-    standing_role_id: s.standing_role_id ?? null,
-    // The owners model's marker and the facts its seats read (shared
-    // nestedSeat, escalatedSeat).
-    owners_model: s.owners_model ?? null,
-    user_id: s.user_id ?? null,
-    implicit_owner: s.implicit_owner ?? null,
-    parent_released_at: s.parent_released_at ?? null,
-    wait_up_at: s.wait_up_at ?? null,
-    wait_up_count: s.wait_up_count ?? null,
-    wait_up_person: s.wait_up_person ?? null,
-  };
-}
-
 // A row that can be its own projection member: a real (server-keyed) row the
 // shared visibility rule does not fold into a parent. Subagents and orphans
 // ride their parent; a plan handoff (parent pointer + parent message) is a
@@ -3780,6 +3731,8 @@ export function sessionStructuralSig(s: InboxSession): string {
     // where a wait files. Owner writes and a wait passed up move these, never
     // a heartbeat.
     s.owners_model ? `m:${s.implicit_owner ?? ""}` : "-",
+    // A released subagent's seat (shared nestedSeat): a bit, moved by a pin, a new turn or an owners change.
+    s.is_subagent && s.parent_released_at != null ? (finishedChild(s) && !s.has_pending ? "f" : "r") : "",
     s.owner_session_id || "",
     // The escalation's standing flips once, on the next message.
     `${s.wait_up_person ?? ""}:${waitReachedPeople(s) ? 1 : 0}:${escalatedAsks(s) ? 1 : 0}`,

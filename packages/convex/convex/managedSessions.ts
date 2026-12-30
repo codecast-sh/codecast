@@ -1,3 +1,4 @@
+import { settlePinReopened } from "./lib/pinReopened";
 import { mutation, query, internalMutation, type MutationCtx } from "./functions";
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
 import { reapableRows } from "./lib/temporaryHold";
@@ -41,6 +42,7 @@ export async function scheduleNeedsInputCheck(
   statusTs: number,
   sessionBoundary?: boolean,
 ): Promise<void> {
+  await settlePinReopened(ctx, conversationId, agentStatus, statusTs);
   // A SESSION BOUNDARY settles the row without a turn having ended (a resume, a
   // clear, a manual /compact). Nobody was working, so nobody is waiting: the
   // push must not chime and the settle classifier must not invent a verdict for
@@ -63,7 +65,10 @@ export async function scheduleNeedsInputCheck(
           : null;
   // Parked and done turns can still ask a question in prose. Classify
   // them with idle turns, without sending the ordinary idle push.
-  if (delay !== null && agentStatus !== "done") {
+  // A subagent whose parent ended is checked at done as well: with a card still
+  // open, the check is what lists it for its person (notifications askingCard).
+  const alone = agentStatus === "done" ? await ctx.db.get(conversationId) : null;
+  if (delay !== null && (agentStatus !== "done" || (alone?.is_subagent && alone.parent_released_at != null))) {
     await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, {
       conversation_id: conversationId, status_ts: statusTs,
     });
