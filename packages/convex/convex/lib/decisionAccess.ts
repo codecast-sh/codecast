@@ -71,10 +71,15 @@ export async function userMayRead(ctx: Ctx, userId: Id<"users">, row: DecisionRo
   return false;
 }
 
-/** Whether every member of the team `workspace` names may read a decision, by userMayRead's own rules: the asking
- *  conversation is shared with that team in full, or the problem a run asks about is in its workspace. */
+/** Whether every member of the team `workspace` names may read a decision, by userMayRead's own rules: the change
+ *  it is about is in that team's workspace, or, for any other card, the asking conversation is shared with the team in
+ *  full or the problem a run asks about is in its workspace. */
 export async function everyMemberMayRead(ctx: Ctx, row: DecisionRow, workspace: string): Promise<boolean> {
   if (isPriorityCard(row)) return false;
+  if (row.change_id) {
+    const change: Doc<"code_changes"> | null = await ctx.db.get(row.change_id);
+    return change?.workspace === workspace;
+  }
   const conversation: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
   if (conversation && !isExpiredTemporary(conversation) && `team:${conversation.team_id}` === workspace && (await teamReadLevel(ctx as any, conversation)) === "content") return true;
   const task: Doc<"tasks"> | null = row.workflow_run_id && row.task_id ? await ctx.db.get(row.task_id) : null;
