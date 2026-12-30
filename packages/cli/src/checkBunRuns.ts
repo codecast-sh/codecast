@@ -9,6 +9,7 @@ import * as os from "node:os";
 import { listQueue, machineCapacity } from "./checkCapacity.js";
 import { listWatchers, type WatchState } from "./check.js";
 import type { BunPin } from "./checkConfig.js";
+import { queueHolder } from "./checkPlaces.js";
 import { machineMemoryProbe, memoryMarginBytes, procTable, treeRssBytes, underPressure, type MachineMemory } from "./watcherMemory.js";
 
 /** Threads a run on the machine's own bun uses: a check is one of several on a shared machine, never the only thing on it. */
@@ -68,4 +69,4 @@ export function bunRunRoom(root: string, project: string, cap: number, head?: { 
 }
 
 /** Whether a program of an ask may run in bun beside the ask's others (checkSideBySide.ts): there is room, and nobody else waits for it. */
-export const bunRunSpare = (root: string, project: string, threads: number): boolean => !listQueue().length && bunRunRoom(root, project, bunRunCap(threads)).fits;
+export const bunRunSpare = (root: string, project: string, threads: number): boolean => !listQueue(undefined, { holder: queueHolder() }).length && bunRunRoom(root, project, bunRunCap(threads)).fits;

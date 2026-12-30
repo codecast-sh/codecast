@@ -84,6 +84,9 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     if (on.length) queueMark.leftRunning();
     return on;
   };
+  // The places an earlier ask of the same waiter kept (checkPlaces.ts) for what this one no longer asks about.
+  const { leavePlaces } = await import("./checkPlaces.js");
+  leavePlaces((t) => wanted.some((w) => w.name === t.project));
   const began = Date.now();
   // What this machine could not hold even with every watcher stopped waits in no line here: it goes to a host now.
   const unfit: import("./checkOutcome.js").ProjectOutcome[] = [];
@@ -218,6 +221,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // With no verdict, every project still without one, on a line a script can read: the hint names one kind only.
   const unjudged = code !== 0 && code !== 1 ? unjudgedOf(outcomes) : [];
   if (unjudged.length && !o.json) console.error(`cast: unjudged: ${unjudged.join(" ")}`);
+  leavePlaces((t) => unjudged.includes(t.project));
   // A pass that runs on is no check that only waits: flow-check.sh puts no mark up for it (stationQueue.ts).
   const here = await noteRunning();
   for (const [line, on] of [[STILL_RUNNING, here], [STILL_ON_HOST, [...queueMark.onHost]]] as const) {

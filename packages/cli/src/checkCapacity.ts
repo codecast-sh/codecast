@@ -15,6 +15,7 @@ import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
 import { queueMark } from "./stationQueue.js";
 import { isPidAlive } from "./workspace/chrome.js";
 import { projectHeapMb } from "./checkConfig.js";
+import { keepPlace, leavePlaces, queueHolder, ticketLives } from "./checkPlaces.js";
 import { bunPeakKey, bunRunCap, bunRunRoom, isBunRun } from "./checkBunRuns.js";
 import { admissionBudget, coldReservationBytes, expectedBytes, floorBytes, learnedSizes, machineFor, roomBytes, wholeBytes, type FloorBasis, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
 import { checkHome, isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
@@ -394,7 +395,7 @@ function withHeadNeed(cap: Capacity, headNeed: number): Capacity {
   return { maxWatchers: cap.maxWatchers - 1, budgetBytes: cap.budgetBytes, needBytes: (cap.needBytes ?? 0) + headNeed, holdOf: cap.holdOf, pressure: cap.pressure, strict: true, floor: cap.floor };
 }
 
-interface QueueTicket {
+export interface QueueTicket {
   pid: number;
   root: string;
   project: string;
@@ -403,6 +404,10 @@ interface QueueTicket {
   conversation?: string;
   /** A bun check run, by its threads. */
   bunRun?: number;
+  /** The process that asks again until it has an answer, and keeps the place meanwhile (checkPlaces.ts). */
+  holder?: number;
+  /** A host checks it now, so it is not in line. */
+  away?: boolean;
   file: string;
 }
 
@@ -447,9 +452,10 @@ export function writeRanks(ranks: Record<string, number> | undefined, now = Date
  * Live tickets in the order they are served: an asking session with a rank
  * first, lower rank first, then by when each joined. With no ranks (none
  * written, stale or unreadable) that is oldest first. A ticket whose asker
- * died is cleared.
+ * died, and whoever it asked for, is cleared. `asker`: without the places
+ * that one keeps for its other programs, which hold up nobody of its own.
  */
-export function listQueue(ranks: Map<string, number> | null = readRanks()): QueueTicket[] {
+export function listQueue(ranks: Map<string, number> | null = readRanks(), asker: { holder?: number; file?: string } = {}): QueueTicket[] {
   const dir = queueDir();
   if (!fs.existsSync(dir)) return [];
   const out: QueueTicket[] = [];
@@ -457,7 +463,7 @@ export function listQueue(ranks: Map<string, number> | null = readRanks()): Queu
     const file = path.join(dir, name);
     try {
       const t = JSON.parse(fs.readFileSync(file, "utf-8")) as Omit<QueueTicket, "file">;
-      if (isPidAlive(t.pid)) out.push({ ...t, file });
+      if (ticketLives(t)) { if (!t.away && !(asker.holder && t.holder === asker.holder && file !== asker.file)) out.push({ ...t, file }); }
       else fs.rmSync(file, { force: true });
     } catch {}
   }
@@ -542,7 +548,7 @@ function unclaimedBytes(live: Array<WatchState & { dir: string }>, holdOf: (w: W
  * cold-build slot is free, and its memory fits beside every live watcher with nothing stopped for it.
  */
 function spareRoom(root: string, project: string): boolean {
-  if (listQueue().length) return false;
+  if (listQueue(undefined, { holder: queueHolder() }).length) return false;
   const live = listWatchers();
   if (!coldBuildsFit(runningColdBuilds(live), learnedP95(repoOf(root), project), coldBuildCap())) return false;
   const table = procTable();
@@ -619,7 +625,12 @@ export async function startWhenSlotFrees(
   const at = queuePlace(dir);
   const file = path.join(queueDir(), `${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`);
   const conversation = opts.conversation ?? (process.env.CODECAST_CONVERSATION_ID || undefined);
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, root, project, at, ...(conversation ? { conversation } : {}), ...(opts.bunRun ? { bunRun: opts.bunRun } : {}) }));
+  const holder = queueHolder();
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, root, project, at, ...(conversation ? { conversation } : {}), ...(opts.bunRun ? { bunRun: opts.bunRun } : {}), ...(holder ? { holder } : {}) }));
+  // The place its last ask kept is this ticket now.
+  leavePlaces((t) => t.file === file || t.root !== root || t.project !== project, holder);
+  /** Whether this ask ends without its turn, so a waiter that asks again keeps the place. */
+  let gaveUp = false;
   let lastNote = "";
   let lastBehindCheck = 0;
   const coldCap = opts.bunRun ? bunRunCap(opts.bunRun) : coldBuildCap();
@@ -653,6 +664,7 @@ export async function startWhenSlotFrees(
   const endPastDeadline = () => {
     if (Date.now() <= queueDeadline) return;
     if (ahead === 0 && coldRunning && !short && Date.now() <= stayDeadline) return;
+    gaveUp = true;
     const waited = Math.round((Date.now() - queuedSince) / 1000);
     if (short) throw new CheckFailure(`this machine could not check ${project}: after ${waited}s in the queue, ${floorWords(project, short)}`, "no-room");
     const why = lockedOut ? `other asks kept the lock it needs to start (${lockedOut})`
@@ -678,7 +690,7 @@ export async function startWhenSlotFrees(
           fs.rmSync(queuedAtPath(dir), { force: true });
           return false;
         }
-        let queue = listQueue();
+        let queue = listQueue(undefined, { holder, file });
         ahead = queue.findIndex((t) => t.file === file);
         // A first pass starts only with a cold-build slot free; one behind the first in line also leaves the first's.
         // A bun run waits for a run slot and for memory as the machine has it now (bunRunFits), and stops nothing. One
@@ -715,7 +727,7 @@ export async function startWhenSlotFrees(
           if (releaseCapacity) try {
             // The order again, under the lock every start takes: ranks.json may have changed since the read above, and
             // two asks that each read themselves first in line must not both start as the first.
-            queue = listQueue();
+            queue = listQueue(undefined, { holder, file });
             ahead = queue.findIndex((t) => t.file === file);
             cap = capacity();
             short = !opts.bunRun && shortOfMemory(cap.floor) ? cap.floor! : null;
@@ -767,6 +779,7 @@ export async function startWhenSlotFrees(
     }
   } finally {
     leaveQueue();
-    fs.rmSync(file, { force: true });
+    if (gaveUp && holder) keepPlace(file, holder);
+    else fs.rmSync(file, { force: true });
   }
 }

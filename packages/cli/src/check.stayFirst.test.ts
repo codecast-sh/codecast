@@ -6,6 +6,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import { checkProject, COLD_BUILDS_ENV, listQueue, queueDir, readWatchState, STAY_FIRST_ENV, watchDir, watcherIdentity, writeWatchState } from "./check.js";
+import { checkElsewhere } from "./checkElsewhere.js";
+import { leavePlaces, QUEUE_HOLDER_ENV } from "./checkPlaces.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { machineMemoryProbe } from "./watcherMemory.js";
@@ -41,7 +43,7 @@ describe("the ask first in line stays while a first pass runs", () => {
   };
   const running = () => writeWatchState(watchDir("/tree", "running"), { pid: process.pid, project: "running", tsconfig: "x", root: "/tree", startedAt: Date.now(), inProgress: true, askedAt: Date.now() });
   const finish = () => writeWatchState(watchDir("/tree", "running"), { ...readWatchState(watchDir("/tree", "running"))!, inProgress: false, finishedAt: Date.now(), firstFinishedAt: Date.now(), errors: 0 });
-  const ask = (name: string, o: { stayFirstMs?: number; budgetMs?: number } = {}) => {
+  const ask = (name: string, o: { stayFirstMs?: number; budgetMs?: number; queueWaitMs?: number } = {}) => {
     const began = Date.now();
     return checkProject({ name, tsconfig: "x" }, "/tree", { start, maxWatchers: 16, budgetMs: 60_000, queueWaitMs: QUEUE_WAIT, ...o })
       .then(() => ({ kind: "answered", ms: Date.now() - began }), (e) => ({ kind: e.kind as string, ms: Date.now() - began }));
@@ -107,10 +109,72 @@ describe("the ask first in line stays while a first pass runs", () => {
   }, 60_000);
 
   test("two asks for one check at the same moment start it once, and both get its answer", async () => {
-    const both = Promise.all([ask("same", { stayFirstMs: 30_000 }), ask("same", { stayFirstMs: 30_000 })]);
+    const both = Promise.all([ask("same", { queueWaitMs: 30_000 }), ask("same", { queueWaitMs: 30_000 })]);
     await pollUntil(() => listQueue().length === 2, "both asks joining the queue");
     finish();
     expect((await both).map((r) => r.kind)).toEqual(["answered", "answered"]);
     expect(started).toEqual(["same"]);
   }, 60_000);
+
+  // Review of ct-119430: a newcomer in the seconds between two asks of one waiter saw an empty queue and started first.
+  describe("a waiter that asks again keeps its place between asks", () => {
+    let waiter: ReturnType<typeof Bun.spawn>;
+    beforeEach(() => {
+      waiter = Bun.spawn(["sleep", "120"]);
+      process.env[QUEUE_HOLDER_ENV] = String(waiter.pid);
+    });
+    afterEach(() => {
+      delete process.env[QUEUE_HOLDER_ENV];
+      waiter.kill();
+    });
+    /** An ask of somebody else, who names no waiter. */
+    const newcomer = async (name: string, queueWaitMs = QUEUE_WAIT) => {
+      const held = process.env[QUEUE_HOLDER_ENV];
+      delete process.env[QUEUE_HOLDER_ENV];
+      try { return await ask(name, { queueWaitMs }); } finally { process.env[QUEUE_HOLDER_ENV] = held; }
+    };
+    const line = () => listQueue().map((t) => t.project);
+
+    test("a newcomer in between waits behind it, and the next ask takes the slot", async () => {
+      expect((await ask("first")).kind).toBe("busy");
+      expect(line()).toEqual(["first"]);
+      finish();
+      expect((await newcomer("newcomer")).kind).toBe("busy");
+      expect(started).toEqual([]);
+      expect((await ask("first")).kind).toBe("answered");
+      expect(started).toEqual(["first"]);
+      expect(line()).toEqual([]);
+    }, 60_000);
+
+    test("a waiter that ended, by its own choice or not, gives way at once", async () => {
+      expect((await ask("first")).kind).toBe("busy");
+      const next = newcomer("next", 30_000);
+      await pollUntil(() => line().join() === "first,next", "the newcomer behind the kept place");
+      waiter.kill();
+      await waiter.exited;
+      finish();
+      expect((await next).kind).toBe("answered");
+      expect(started).toEqual(["next"]);
+    }, 60_000);
+
+    test("its place holds up no other program of its own", async () => {
+      expect((await ask("first")).kind).toBe("busy");
+      finish();
+      expect((await ask("second")).kind).toBe("answered");
+      expect(line()).toEqual(["first"]);
+    }, 60_000);
+
+    test("it is out of line while a host checks for it, back when the host has no answer, and gone with one", async () => {
+      expect((await ask("first")).kind).toBe("busy");
+      const seen: string[][] = [];
+      const info = { cpus: 8, load1: 0, memTotalGb: 64, memAvailGb: 48, active: 0, slots: 4 } as never;
+      await checkElsewhere(["first"], 4, {
+        hosts: async () => [{ id: "host", info }], refusal: () => null, adopt: async () => ({}), note: () => {}, retire: async () => {},
+        run: async () => { seen.push(line()); return { code: 2 }; },
+      });
+      expect([seen, line()]).toEqual([[[]], ["first"]]);
+      leavePlaces((t) => t.project !== "first");
+      expect(line()).toEqual([]);
+    }, 60_000);
+  });
 });

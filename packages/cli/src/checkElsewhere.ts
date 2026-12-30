@@ -24,6 +24,7 @@ import { policyRefusal } from "./config/managedPolicy.js";
 import type { HostInfoWire } from "./run/hostRunner.js";
 import type { CloudHost } from "./browser/cloudHost.js";
 import type { HostRoom } from "./run/cli.js";
+import { setPlacesAway } from "./checkPlaces.js";
 import { CheckFailure, hasRealErrors, summarize, type FailureKind, type GivenUp, type ProjectOutcome, type ShortHere } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import { EXIT_BUSY, EXIT_INFRA } from "./infraExit.js";
@@ -201,13 +202,14 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
       if (!worked) { tried.push({ machine: id, why: "not tried: the check was stopped while it was queued" }); break; }
       let ran: Awaited<ReturnType<ElsewhereDeps["run"]>>;
       try {
+        setPlacesAway(projects, true);
         ran = await deps.run(id, projects, Math.min(HOST_WAIT_S, left));
         if (ran.code === 0) for (const p of projects) mark.pass(p);
         // The host keeps a pass that outlived its wait, and the next ask may pick it up there. Its exit names one kind of
         // failure, so a pass of several can run on whatever it was; 124 is this side's wait, which ends before the host says.
         const running = ran.code === 124 ? projects : projects.filter((p) => ran.left?.includes(p));
         if (running.length) mark.leftRunning(running);
-      } finally { worked(); }
+      } finally { worked(); setPlacesAway(projects, false); }
       const { code, said } = ran;
       if (code === 0 || code === 1) return { exit: code, machine: id, tried };
       tried.push({ machine: id, why: exitWhy(code, said), ...(code === 2 || code === EXIT_BUSY ? { full: true } : {}) });

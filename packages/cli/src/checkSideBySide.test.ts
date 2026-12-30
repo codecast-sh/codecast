@@ -6,6 +6,7 @@ import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/cod
 import { COLD_BUILDS_ENV, eventsPath, listQueue, listWatchers, queueDir, repoRoot, startIfSpare, watchDir, watcherIdentity, writeWatchState } from "./check.js";
 import { repoOf } from "./checkCapacity.js";
 import { runCheckCommand, type StandIn } from "./checkCommand.js";
+import { QUEUE_HOLDER_ENV } from "./checkPlaces.js";
 import { CheckFailure } from "./checkOutcome.js";
 import { sideBySide } from "./checkSideBySide.js";
 import { queueMark } from "./stationQueue.js";
@@ -131,6 +132,25 @@ describe("the verdicts of programs run side by side", () => {
     try { await runCheckCommand(projects, o, standIn); } catch (err) { if ((err as Error).message !== "exit") throw err; } finally { Object.assign(console, { log: real.log, error: real.error }); process.exit = real.exit; }
     return { code, out: out.join("\n").replace(/\x1b\[[0-9;]*m/g, "") };
   };
+
+  test("a waiter's place goes with the answer, and stays for the program that got none (ct-119430)", async () => {
+    const holder = Bun.spawn(["sleep", "60"]);
+    process.env[QUEUE_HOLDER_ENV] = String(holder.pid);
+    try {
+      fs.mkdirSync(queueDir(), { recursive: true });
+      for (const project of ["web", "cli", "dropped"]) fs.writeFileSync(path.join(queueDir(), `${project}.json`), JSON.stringify({ pid: holder.pid, holder: holder.pid, root: "/tree", project, at: 1 }));
+      await run(["web", "cli"], {}, { ask: async (t) => {
+        // What this ask no longer names has left the line before it starts.
+        expect(listQueue().some((q) => q.project === "dropped")).toBe(false);
+        if (t.name === "cli") throw new CheckFailure("still queued", "busy");
+        return answer(t.name);
+      } });
+      expect(listQueue().map((t) => t.project)).toEqual(["cli"]);
+    } finally {
+      delete process.env[QUEUE_HOLDER_ENV];
+      holder.kill();
+    }
+  });
 
   test("one program's errors, and another's failure, leave the rest their verdicts, in the order asked", async () => {
     let flying = 0, most = 0;
