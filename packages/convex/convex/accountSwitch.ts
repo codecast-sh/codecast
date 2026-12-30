@@ -1623,7 +1623,7 @@ export const autoSwitchCheck = internalMutation({
     // account, whether or not this machine may act on it. The person's pass
     // reads every machine, so one that has gone offline since, is kept for its
     // records or has recovery off still tells the others.
-    await recordLimits(ctx, args.user_id, hostPass ? devices.filter((d) => d.device_id === args.device_id) : devices,
+    const sessionLimitOf = await recordLimits(ctx, args.user_id, hostPass ? devices.filter((d) => d.device_id === args.device_id) : devices,
       [...listedAll.uncapped, ...listedAll.skipped, ...listedAll.kept, ...listedAll.oneBrief], now);
     // Every re-check this pass books is for the same machine.
     const again = { user_id: args.user_id, ...(args.sweep_at !== undefined ? { sweep_at: args.sweep_at } : {}), ...(args.device_id ? { device_id: args.device_id } : {}) };
@@ -2049,10 +2049,10 @@ export const autoSwitchCheck = internalMutation({
 
     // A park is read as a fact about the account the session ran on: the
     // owning device's active login unless the row pins another account's
-    // token or its banner names another's week. Only the former can wait on the active account's windows.
+    // token or its banner names another's window. Only the former can wait on the active account's windows.
     const onlineById = new Map(online.map((d) => [d.device_id, d]));
     const parksOnActive = targets.filter((c) =>
-      parkedOnActiveAccount(c, (c.owner_device_id && onlineById.get(c.owner_device_id)) || primary, now) && !refusedElsewhere(c, activeEmail, activeProfiles),
+      parkedOnActiveAccount(c, (c.owner_device_id && onlineById.get(c.owner_device_id)) || primary, now) && !refusedElsewhere(c, activeEmail, activeProfiles, sessionLimitOf.get(c._id)),
     );
     // The models the fleet mostly runs, parked sessions included: an
     // account's model-scoped week counts only for those (fleetModels).
