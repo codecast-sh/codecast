@@ -73,6 +73,10 @@ const subprocessGuards = {};
 for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
   subprocessGuards[name] = (...args) => {
     if (name === "spawnSync" && args[0] === "which") return { status: 1, stdout: "", stderr: "" };
+    // The account's own home is the sandbox too: on a Mac with codecast installed, the real one holds a daemon service.
+    if (name === "spawnSync" && args[0] === "/usr/bin/id" && args[1]?.[0] === "-P") {
+      return { status: 0, stdout: ["sandbox", "*", process.getuid(), "20", "", "0", "0", "Sandbox", ${JSON.stringify(root)}, "/bin/sh"].join(":") + "\\n", stderr: "" };
+    }
     if (name === "execFileSync" && ["/usr/sbin/ioreg", "reg"].includes(args[0])) return "";
     if (name === "spawnSync" && args[0] === "launchctl" && args[1]?.[0] === "print") {
       events.push({ kind: "discovery", command: "launchctl" });
