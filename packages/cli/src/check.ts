@@ -40,7 +40,6 @@
 
 import { spawnScoped } from "./memoryScope.js";
 import { entryArgv } from "./bunIsolation.js";
-import { codecastPath } from "./codecastDir.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -54,8 +53,10 @@ import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativ
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
 import { EVICTED_LINE, REPLACED_LINE, repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
+import { checkHome } from "./checkPlaces.js";
 import { diskVersionsPath, missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
+export { checkHome } from "./checkPlaces.js";
 export * from "./checkBunRuns.js";
 import { projectHeapMb, readCheckConfig, type CheckProject } from "./checkConfig.js";
 
@@ -296,10 +297,6 @@ export function repoRoot(cwd = process.cwd()): string {
   const r = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf-8", timeout: 10_000 });
   const out = (r.stdout ?? "").trim();
   return out || cwd;
-}
-
-export function checkHome(): string {
-  return codecastPath("typecheck");
 }
 
 /** One directory per tree and project: the state, the log, the lock. */

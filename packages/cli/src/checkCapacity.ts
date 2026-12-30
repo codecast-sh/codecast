@@ -11,14 +11,15 @@ import * as path from "node:path";
 import { machineCap } from "./machineCaps.js";
 import { thisMachineTooSmall } from "./repoNeed.js";
 import { CheckFailure, type ShortHere } from "./checkOutcome.js";
-import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
 import { queueMark } from "./stationQueue.js";
 import { isPidAlive } from "./workspace/chrome.js";
 import { projectHeapMb } from "./checkConfig.js";
-import { keepPlace, leavePlaces, queueHolder, ticketLives, activePlaces } from "./checkPlaces.js";
+import { checkHome, keepPlace, leavePlaces, listQueue, queueDir, queueHolder, type QueueTicket } from "./checkPlaces.js";
 import { bunPeakKey, bunRunCap, bunRunRoom, isBunRun } from "./checkBunRuns.js";
 import { admissionBudget, coldReservationBytes, expectedBytes, floorBytes, learnedSizes, machineFor, roomBytes, wholeBytes, type FloorBasis, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
-import { checkHome, isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
+import { isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
+
+export { listQueue, queueDir, type QueueTicket, RANKS_STALE_MS, ranksPath, readRanks, waitingJobs, writeRanks } from "./checkPlaces.js";
 
 /** The line an evicted watcher's log ends with, so an asker still on it is told to ask again (75) rather than of a death (70). */
 export const EVICTED_LINE = "stopped to make room for another watcher";
@@ -372,7 +373,6 @@ export function runningColdBuilds(live = listWatchers()): Array<number | null> {
 // The slot queue: asks that need a new watcher wait their turn, by rank, then oldest first
 // ---------------------------------------------------------------------------
 
-export const queueDir = (): string => path.join(checkHome(), "queue");
 const BEHIND_CHECK_MS = 5_000;
 /**
  * How long one try for capacity.lock lasts before the ask lets go of its program's start.lock and tries again. With the
@@ -393,90 +393,6 @@ export const STAY_FIRST_ENV = "CAST_QUEUE_STAY_FIRST";
 /** A capacity that also sets aside room for the ask first in line: its memory and its watcher slot. */
 function withHeadNeed(cap: Capacity, headNeed: number): Capacity {
   return { maxWatchers: cap.maxWatchers - 1, budgetBytes: cap.budgetBytes, needBytes: (cap.needBytes ?? 0) + headNeed, holdOf: cap.holdOf, pressure: cap.pressure, strict: true, floor: cap.floor };
-}
-
-export interface QueueTicket {
-  pid: number;
-  root: string;
-  project: string;
-  at: number;
-  /** The session that asked (CODECAST_CONVERSATION_ID), whose rank orders the ticket. */
-  conversation?: string;
-  /** A bun check run, by its threads. */
-  bunRun?: number;
-  /** The process that asks again until it has an answer, and keeps the place meanwhile (checkPlaces.ts). */
-  holder?: number;
-  /** A host checks it now, so it is not in line. */
-  away?: boolean;
-  /** The ask ended and its holder keeps the place between attempts. */
-  retained?: boolean;
-  file: string;
-}
-
-/**
- * Where the daemon keeps the work-queue rank of each session on this machine
- * (convex machineResources.report's `ranks`, by conversation id).
- */
-export const ranksPath = (): string => path.join(checkHome(), "ranks.json");
-/** Ranks older than this come from a daemon that stopped reporting: the queue goes back to oldest first. */
-export const RANKS_STALE_MS = 10 * 60_000;
-
-/** The ranks the daemon last wrote, or null when there are none, they are stale, or the file cannot be read. */
-export function readRanks(now = Date.now()): Map<string, number> | null {
-  try {
-    const f = JSON.parse(fs.readFileSync(ranksPath(), "utf-8")) as { at?: unknown; ranks?: unknown };
-    if (typeof f.at !== "number" || now - f.at > RANKS_STALE_MS || !f.ranks || typeof f.ranks !== "object") return null;
-    return new Map(Object.entries(f.ranks as Record<string, unknown>).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1])));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The daemon's write after an accepted resource report: the ranks the server
- * handed back, or none (the work_queue feature off, or a server that sends
- * none), which puts the queue back to oldest first. Written whole and
- * renamed into place, so an asker never reads half a file.
- */
-export function writeRanks(ranks: Record<string, number> | undefined, now = Date.now()): void {
-  const file = ranksPath();
-  if (!ranks) {
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ at: now, ranks }));
-  fs.renameSync(tmp, file);
-}
-
-/**
- * Live tickets in the order they are served: an asking session with a rank
- * first, lower rank first, then by when each joined. With no ranks (none
- * written, stale or unreadable) that is oldest first. A ticket whose asker
- * died, and whoever it asked for, is cleared. A holder’s active ask uses its
- * oldest place for every contender, not only for that holder.
- */
-export function listQueue(ranks: Map<string, number> | null = readRanks()): QueueTicket[] {
-  const dir = queueDir();
-  if (!fs.existsSync(dir)) return [];
-  const out: QueueTicket[] = [];
-  for (const name of fs.readdirSync(dir)) {
-    const file = path.join(dir, name);
-    try {
-      const t = JSON.parse(fs.readFileSync(file, "utf-8")) as Omit<QueueTicket, "file">;
-      if (ticketLives(t)) { if (!t.away) out.push({ ...t, file }); }
-      else fs.rmSync(file, { force: true });
-    } catch {}
-  }
-  const rankOf = (t: QueueTicket) => (t.conversation ? ranks?.get(t.conversation) : undefined) ?? Infinity;
-  // Two unranked tickets give Infinity - Infinity, NaN, which falls through to arrival.
-  return activePlaces(out).sort((a, b) => rankOf(a) - rankOf(b) || a.at - b.at || a.file.localeCompare(b.file));
-}
-
-/** The asks waiting here, in served order, as the machine's resource report carries them. */
-export function waitingJobs(): Array<{ kind: "typecheck"; project: string; conversationId?: string; at: number }> {
-  return listQueue().slice(0, WAITING_JOBS_LIMIT).map((t) => ({ kind: "typecheck", project: t.project.slice(0, 120), ...(t.conversation && t.conversation.length <= 64 ? { conversationId: t.conversation } : {}), at: t.at }));
 }
 
 /** How long a program keeps its place in the queue across asks that gave up and asked again: past the 3 hours a change's Check may wait, so the longest waiter never goes to the back. */
