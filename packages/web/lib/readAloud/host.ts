@@ -111,9 +111,10 @@ export function pickLocalVoice(voices: readonly SpeechSynthesisVoice[], langs: r
  * voices, may come before the local one), and Stop during that wait stops the
  * read. On Android there is nothing to wait for: no voice is trusted there.
  * `cancel` ends an utterance with an error event some browsers raise as
- * "canceled" or "interrupted": that is a stop.
+ * "canceled" or "interrupted": that is a stop. `onSound` runs as the voice is
+ * started, after that wait.
  */
-export function sayText(text: string, limitMs: number = PLAYBACK_LIMIT_MS, voiceWaitMs: number = voiceWait.ms): ReadAloudPlayback {
+export function sayText(text: string, limitMs: number = PLAYBACK_LIMIT_MS, voiceWaitMs: number = voiceWait.ms, onSound?: () => void): ReadAloudPlayback {
   const synth = window.speechSynthesis;
   let stopped = false;
   let settle!: { resolve: () => void; reject: (e: Error) => void };
@@ -146,6 +147,7 @@ export function sayText(text: string, limitMs: number = PLAYBACK_LIMIT_MS, voice
       if (stopped || e.error === "canceled" || e.error === "interrupted") settle.resolve();
       else settle.reject(new Error("Read aloud stopped"));
     };
+    onSound?.();
     synth.speak(utterance);
   };
   const now = synth.getVoices();
@@ -182,8 +184,8 @@ export function sayText(text: string, limitMs: number = PLAYBACK_LIMIT_MS, voice
 
 export const hasSystemVoice = () => typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined";
 
-/** The host for this window. `convex` is read at each press, so it may arrive late. */
-export function webReadAloudHost(convex: () => ConvexAction | null, busy?: ReadAloudHost["busy"]): ReadAloudHost {
+/** The host for this window. `convex` is read at each press, so it may arrive late. `onSound` runs each time a clip or the device's voice is started. */
+export function webReadAloudHost(convex: () => ConvexAction | null, busy?: ReadAloudHost["busy"], onSound?: () => void): ReadAloudHost {
   return {
     busy,
     fetchChunk: async (messageId, chunk): Promise<SpeakChunkResult> => {
@@ -191,7 +193,7 @@ export function webReadAloudHost(convex: () => ConvexAction | null, busy?: ReadA
       if (!c) return { ok: false, reason: "failed", error: "Read aloud failed" };
       return (await c.action(api.dictation.speakMessage, { message_id: messageId, chunk })) as SpeakChunkResult;
     },
-    playAudio: typeof Audio === "undefined" ? undefined : (audio, mime) => playClip(audio, mime),
-    speakSystem: hasSystemVoice() ? sayText : undefined,
+    playAudio: typeof Audio === "undefined" ? undefined : (audio, mime) => (onSound?.(), playClip(audio, mime)),
+    speakSystem: hasSystemVoice() ? (text) => sayText(text, undefined, undefined, onSound) : undefined,
   };
 }

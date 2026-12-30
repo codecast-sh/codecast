@@ -27,7 +27,7 @@ mock.module('./optionalNative', () => ({ optionalNative: () => (nativePresent ? 
 mock.module('./links', () => ({ openLink: (url: string) => { links.push(url); } }));
 
 const { setServerSourceHeaders } = await import('./serverSources');
-const { bindReadAloudCover } = await import('./readAloud/cover');
+const { bindReadAloudCover, readAloudCovered } = await import('./readAloud/cover');
 const config = await import('./fileViewerConfig');
 
 const SERVER = 'https://codecast.example.test';
@@ -183,5 +183,43 @@ describe('the session ending closes the viewer', () => {
     signedOutThrows = true;
     expect(() => config.closeFileViewerForSignOut()).not.toThrow();
     expect(signedOutCalls).toBe(1);
+  });
+});
+
+describe('a new reply is not read behind an open document', () => {
+  const open0 = fakeNative.open;
+  const ways: Array<[string, (end: { resolve: (r: unknown) => void; reject: (e: Error) => void }) => void]> = [
+    ['closed', (end) => end.resolve({ status: 'closed' })],
+    ['failed', (end) => end.resolve({ status: 'failed', reason: 'error' })],
+    ['cancelled', (end) => end.resolve({ status: 'failed', reason: 'cancelled' })],
+    ['busy', (end) => end.resolve({ status: 'failed', reason: 'busy' })],
+    ['a throw', (end) => end.reject(new Error('native'))],
+  ];
+  test.each(ways)('the screen counts as covered until the open is over: %s', async (_way, finish) => {
+    let end!: { resolve: (r: unknown) => void; reject: (e: Error) => void };
+    fakeNative.open = () => new Promise((resolve, reject) => { end = { resolve, reject }; });
+    try {
+      expect(readAloudCovered()).toBe(false);
+      const over = open(`${SERVER}/api/files/abc`);
+      expect(readAloudCovered()).toBe(true);
+      finish(end);
+      await over;
+      expect(readAloudCovered()).toBe(false);
+    } finally {
+      fakeNative.open = open0;
+    }
+  });
+
+  test('an open that throws at once leaves nothing covered, and one that goes to the browser covers nothing', async () => {
+    fakeNative.open = () => { throw new Error('native'); };
+    try {
+      await open(`${SERVER}/api/files/abc`);
+      expect(readAloudCovered()).toBe(false);
+    } finally {
+      fakeNative.open = open0;
+    }
+    nativePresent = false;
+    await open(`${SERVER}/api/files/abc`);
+    expect(readAloudCovered()).toBe(false);
   });
 });
