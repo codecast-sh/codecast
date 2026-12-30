@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkIdleMinutes, createHostPlan, provisionArgv, type CreateHostOptions } from "./create";
+import { checkIdleMinutes, createHostPlan, defaultDiskGb, provisionArgv, type CreateHostOptions } from "./create";
 import { macBaseScript, macDaemonScript } from "./provisionMac";
 import { kcpassword, macDesktopScript, macLoginScript, parseMacDesktop } from "./macLogin";
 import { hostReleaseScript } from "./installRelease";
@@ -26,6 +26,13 @@ describe("remote machine launch", () => {
     expect(() => launch("m5.large", 8)).toThrow("at least 32 GB");
     expect(() => launch("m5.large", NaN)).toThrow("verify");
     expect(launch("m5.2xlarge", 32).type).toBe("m5.2xlarge");
+  });
+  test("with no disk named, a host gets the usual size or its image's when that is larger", () => {
+    expect(defaultDiskGb("linux")).toBe(80);
+    expect(defaultDiskGb("linux", 30)).toBe(80);
+    expect(defaultDiskGb("linux", 300)).toBe(300);
+    expect(defaultDiskGb("mac", 100)).toBe(200);
+    expect(createHostPlan("linux", { ...options, disk: undefined }).disk).toBe(80);
   });
   test("Mac requires an explicitly allocated host and names the continuing cost", () => {
     expect(() => createHostPlan("mac", options)).toThrow("--dedicated-host");
