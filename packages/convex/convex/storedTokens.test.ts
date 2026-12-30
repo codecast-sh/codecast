@@ -182,7 +182,8 @@ describe("the GitHub App's token", () => {
     const t = convexTest(schema, allModules);
     const ctx: any = { runMutation: (r: any, a: any) => t.mutation(r, a), runQuery: (r: any, a: any) => t.query(r, a) };
     expect((await getInstallationToken(ctx, { installation_id: 5 })).token).toBe(APP);
-    expect(await everything(t)).toContain("k1.");
+    const cached = await t.run((ctx: any) => ctx.db.query("github_installation_tokens").unique());
+    expect(cached.token).toStartWith("k1.");
     expect(await everything(t)).not.toContain(APP);
     expect((await getInstallationToken(ctx, { installation_id: 5 })).token).toBe(APP);
     expect(sent).toHaveLength(1);

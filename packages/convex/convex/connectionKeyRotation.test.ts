@@ -295,6 +295,15 @@ async function tokensOf(t: any) {
   ];
 }
 
+// A base64 part of a legacy value can itself end in k1 before the separator.
+const keyServiceValue = /(^|[^A-Za-z0-9+\/=_-])k1\./;
+
+test("recognizes a value boundary even inside serialized JSON", () => {
+  expect("k1.a.b.c.d").toMatch(keyServiceValue);
+  expect(JSON.stringify({ nested: JSON.stringify({ value: "k1.a.b.c.d" }) })).toMatch(keyServiceValue);
+  expect(JSON.stringify({ value: "v1.abk1.cd" })).not.toMatch(keyServiceValue);
+});
+
 describe("into the key service", () => {
   let kms: FakeKms | undefined;
   afterEach(() => {
@@ -423,7 +432,7 @@ describe("into the key service", () => {
     kms!.restore();
     kms = undefined;
     setKeys(OLD);
-    expect(JSON.stringify(await dumpAll(t).then(({ data_keys, ...db }: any) => db))).not.toContain("k1.");
+    expect(JSON.stringify(await dumpAll(t).then(({ data_keys, ...db }: any) => db))).not.toMatch(keyServiceValue);
     expect(await opensAll(t, ids)).toEqual(before);
     expect(await tokensOf(t)).toEqual(TOKENS);
   });
