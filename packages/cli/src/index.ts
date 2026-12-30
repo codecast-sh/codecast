@@ -231,22 +231,8 @@ import { applyManagedPolicy, exitIfPolicyBlocks, serverOverlay, lockedConfigKey,
 import { removedDeviceMessage } from "@codecast/shared/contracts/managedPolicy";
 import { readProviderKeyStore, writeProviderKeyStore } from "./providerKeyStore.js";
 import { addVault, findVault, listVaults, removeVault, setVaultMirroring } from "./vault/vaultRegistry.js";
-import {
-  VaultCliError,
-  applyEdit,
-  joinBody,
-  linkReport,
-  moveNote,
-  openVault,
-  pathGlobMatcher,
-  readNote,
-  resolveNote,
-  searchNotes,
-  targetNote,
-  trashNote,
-  vaultForCwd,
-  writeNote,
-} from "./vault/vaultCli.js";
+// `cast files` alone reads and writes notes, so its module and the vault index behind it load when one of its verbs runs.
+const vaultCli = () => import("./vault/vaultCli.js");
 import { buildMatcher, contextWindow, matchingLines, resolveLineRange } from "./textView.js";
 import { resolveOwnTarget } from "./ownTarget.js";
 import { auditKindsHelp } from "./auditView.js";
@@ -3454,7 +3440,7 @@ vaultCmd
   )
   .option("--all", "List every discovered project, not just the first few")
   .option("--json", "Output as JSON")
-  .action((options: any) => {
+  .action(async (options: any) => {
     const vaults = listVaults(CONFIG_DIR);
     // --json is the machine surface and is never truncated: a script asking for
     // the list wants the list, and paging it would be a silent wrong answer.
@@ -3467,7 +3453,7 @@ vaultCmd
       return;
     }
 
-    const here = vaultForCwd(vaults);
+    const here = (await vaultCli()).vaultForCwd(vaults);
     const registered = vaults.filter((v) => v.kind !== "project");
     const projects = vaults.filter((v) => v.kind === "project");
     const PROJECT_PREVIEW = 8;
@@ -3581,8 +3567,8 @@ vaultCmd
 /** Print a VaultCliError the way its exit code says, then leave. The candidate
  *  list is capped: codecast registers a vault per project, so "which one did
  *  you mean" can have a hundred answers and a wall of them helps nobody. */
-function failVault(err: unknown): never {
-  if (err instanceof VaultCliError) {
+async function failVault(err: unknown): Promise<never> {
+  if (err instanceof (await vaultCli()).VaultCliError) {
     console.error(`${c.red}${err.message}${c.reset}`);
     for (const candidate of err.candidates.slice(0, 10)) {
       console.error(`  ${c.dim}${candidate}${c.reset}`);
@@ -3596,13 +3582,13 @@ function failVault(err: unknown): never {
   process.exit(1);
 }
 
-/** Every vault note command runs inside this: one place that turns a thrown
+/** Every vault note command runs inside this: it hands the verb the vault module, and one place turns a thrown
  *  VaultCliError into the documented exit code. */
-async function runVault(fn: () => Promise<void>): Promise<void> {
+async function runVault(fn: (vault: Awaited<ReturnType<typeof vaultCli>>) => Promise<void>): Promise<void> {
   try {
-    await fn();
+    await fn(await vaultCli());
   } catch (err) {
-    failVault(err);
+    await failVault(err);
   }
 }
 
@@ -3617,7 +3603,7 @@ async function bodyFromOptions(options: any): Promise<string> {
     return options.content.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
   }
   if (process.stdin.isTTY) {
-    throw new VaultCliError("Nothing to write. Pass --content, --content-file, or pipe the body in.");
+    throw new (await vaultCli()).VaultCliError("Nothing to write. Pass --content, --content-file, or pipe the body in.");
   }
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
@@ -3658,7 +3644,7 @@ withVaultOption(
     .option("--full", "Print the entire note without paging")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, range: string | undefined, options: any) =>
-  runVault(async () => {
+  runVault(async ({ openVault, readNote, resolveNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const ref = await resolveNote(ctx, notePath);
     const content = await readNote(ctx, ref);
@@ -3722,7 +3708,7 @@ withVaultOption(
     .option("-n, --limit <n>", "Max matching lines to show", "60")
     .option("--json", "Output as JSON"),
 ).action(async (pattern: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ openVault, pathGlobMatcher }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault, { content: true });
     const matcher = buildMatcher(pattern, !!options.ignoreCase);
     const inPath = options.path ? pathGlobMatcher(options.path) : () => true;
@@ -3807,7 +3793,7 @@ withVaultOption(
     .option("-n, --limit <n>", "Max results", "20")
     .option("--json", "Output as JSON"),
 ).action(async (queryWords: string[], options: any) =>
-  runVault(async () => {
+  runVault(async ({ openVault, searchNotes }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault, { content: true });
     const hits = searchNotes(ctx, queryWords.join(" "), Math.max(1, parseInt(options.limit, 10) || 20));
 
@@ -3852,7 +3838,7 @@ withVaultOption(
     .option("--force", "Overwrite an existing note")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ VaultCliError, openVault, targetNote, writeNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const target = await targetNote(ctx, notePath);
     if (target.exists && !options.force) {
@@ -3898,7 +3884,7 @@ withVaultOption(
     .option("--prepend <text>", stdinText("Add to the start, before a blank line"))
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ VaultCliError, applyEdit, joinBody, openVault, readNote, resolveNote, writeNote }) => {
     const unescape = (s: string) => s.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const ref = await resolveNote(ctx, notePath);
@@ -3949,7 +3935,7 @@ withVaultOption(
     .argument("<path>", "Note path or name")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ VaultCliError, openVault, resolveNote, trashNote }) => {
     // The old spelling of `cast files forget`. Refuse rather than reinterpret:
     // someone typing a vault root here meant to unregister, not to delete.
     if (findVault(CONFIG_DIR, notePath)) {
@@ -3985,7 +3971,7 @@ withVaultOption(
     .option("--no-rewrite-links", "Leave inbound links pointing at the old name")
     .option("--json", "Output as JSON"),
 ).action(async (from: string, to: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ moveNote, openVault, resolveNote, targetNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const source = await resolveNote(ctx, from);
     const dest = await targetNote(ctx, to);
@@ -4020,7 +4006,7 @@ withVaultOption(
     .argument("<path>", "Note path or name")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ linkReport, openVault, resolveNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault, { content: true });
     const ref = await resolveNote(ctx, notePath);
     const report = linkReport(ctx, ref.path);
@@ -4087,7 +4073,7 @@ withVaultOption(
     .option("--line <n>", "Anchor the link at a line")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ openVault, resolveNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const ref = await resolveNote(ctx, notePath);
     const url = vaultNoteUrl(ref.path, options.line ? parseInt(options.line, 10) : undefined);
