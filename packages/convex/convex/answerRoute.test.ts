@@ -7,7 +7,11 @@ import { api } from "./_generated/api";
 import { parseDecisionAnswer } from "@codecast/shared/contracts";
 import { AGENT_TAB_REFUSED, agentTabOf, answeredByStamp, carriedByAgent, HOSTED_ANSWER_IN_PERSON } from "./lib/answerRoute";
 import { answersShip } from "./lib/decisionAccess";
-import { answerCore, finalizeAnswer } from "./sessionDecisions";
+import { matchGateChoice } from "@codecast/shared/contracts/gateReply";
+import { gateAnswerOf, gateMirror } from "./lib/gateChoices";
+import { answerLabel, normalizeVerdict } from "./lib/decisionVerdict";
+import { clientAnswerRefusal } from "./dispatch";
+import { answerCore, answerRefusal, finalizeAnswer } from "./sessionDecisions";
 
 setDefaultTimeout(60_000);
 
@@ -284,7 +288,7 @@ test("a hosted card answered with --for-human says where its owner answers it", 
   expect((await row(id)).answered_by).toEqual({ kind: "user", id: String(ada) });
 });
 
-async function landingCard(kind = "single") {
+async function landingCard(kind = "single", keyless = false) {
   const w = await world();
   const { t, ada, card } = w;
   const { task, run } = await t.run(async (ctx) => {
@@ -293,7 +297,7 @@ async function landingCard(kind = "single") {
     const run = await ctx.db.insert("workflow_runs", { user_id: ada, task_id: task, workflow_id: workflow, status: "paused", gate_choices: [{ key: "S", label: "[S] Ship", target: "exit" }, { key: "R", label: "[R] Revise", target: "drive" }], node_statuses: [], created_at: NOW, updated_at: NOW } as any);
     return { task, run };
   });
-  const id = await card({ kind, task_id: task, workflow_run_id: run, card: { recommend: { verdict: "ship" } }, options: [{ label: "Ship", route: "ship" }, { label: "Revise", route: "revise" }, { label: "Drop", route: "drop" }] });
+  const id = await card({ kind, task_id: task, workflow_run_id: run, card: { recommend: { verdict: "ship" } }, options: [{ label: "Ship", route: "ship" }, { label: "Revise", route: "revise" }, keyless ? { label: "Ask later" } : { label: "Drop", route: "drop" }] });
   await t.run((ctx) => ctx.db.patch(run, { gate_decision_id: id } as any));
   const app = t.withIdentity({ subject: `${ada}|session` });
   const pending = async () => {
@@ -346,4 +350,67 @@ test("landing route: only whole free-text choices count", () => {
   const ships = (answer_text: string) => answersShip(row, { status: "answered", answer_text });
   for (const words of ["  ShIp ", " s ", " GO AHEAD "]) expect(ships(words)).toBe(true);
   for (const words of ["do not ship yet", "ship it tomorrow"]) expect(ships(words)).toBe(false);
+});
+
+for (const [kind, fields] of [
+  ["multi", { answer_index: 0, answer_json: [1] }],
+  ["rank", { answer_index: 0, answer_json: [] }],
+  ["single", { answer_index: 99, answer_text: "S" }],
+  ["single", { answer_index: 2, answer_text: "S" }],
+  ["rank", { answer_index: 1, answer_json: [1, 0] }],
+  ["single", { answer_index: -1 }],
+  ["multi", { answer_json: [1, 1.5] }],
+  ["rank", { answer_json: [1, 3] }],
+] as const) test(`landing route: reject conflicting choices ${JSON.stringify(fields)}`, async () => {
+  const w = await landingCard(kind, true);
+  await expect(w.send(w.id, { status: "answered", answered_by: w.mark, ...fields })).rejects.toThrow(/tab of your own|out of range/);
+  await w.pending();
+  expect((await w.row(w.run)).gate_response).toBeUndefined();
+});
+
+test("landing route: a token cannot use a keyless choice to send a Ship key", async () => {
+  const w = await landingCard("single", true);
+  const out = await w.t.run((ctx) => answerCore(ctx as any, { userId: w.ada }, { decision_id: String(w.id), answer_index: 2, answer_text: "S" }));
+  expect(out.error).toContain("press it on the web or the phone");
+  await w.pending();
+  expect((await w.row(w.run)).gate_response).toBeUndefined();
+});
+
+test("landing route: a person may choose Revise by list or add a note to Revise", async () => {
+  const multi = await landingCard("multi");
+  await multi.send(multi.id, { status: "answered", answer_json: [1] });
+  expect((await multi.row(multi.id)).status).toBe("answered");
+  const single = await landingCard();
+  await single.send(single.id, { status: "answered", answer_index: 1, answer_text: "S" });
+  expect((await single.row(single.run)).gate_response).toBe("R: S");
+});
+
+test("landing route: every answer routed to Ship needs a person", async () => {
+  const w = await landingCard("single", true);
+  const card = await w.row(w.id);
+  const edges = (await w.row(w.run)).gate_choices;
+  const mirror = gateMirror(card.options, edges);
+  const user = { kind: "user" as const, id: String(w.ada), user_id: w.ada };
+  const tab = { ...user, signed_in: true, agent_tab: true };
+  await w.t.run(async (ctx) => {
+    for (const kind of ["single", "multi", "rank", "form"]) {
+      const row = { ...card, kind };
+      for (const app of [true, false]) {
+        let checked = 0;
+        for (const answer_index of [undefined, 0, 1, 2, -1, 99])
+          for (const answer_json of [undefined, [], [0], [1], [2], [1, 0], [0, 1], {}])
+            for (const answer_text of [undefined, "S", "S: note", "Ship", "Revise", "Ask later", "do not ship yet", "ship it tomorrow"]) {
+              const raw = { status: "answered" as const, answer_index, answer_json, answer_text };
+              const verdict = app ? raw : normalizeVerdict(row, raw);
+              if ("error" in verdict) continue;
+              const gate = gateAnswerOf(verdict, answerLabel(row, verdict), mirror, edges);
+              if (matchGateChoice(gate.response, gate.edges)?.key !== "S") continue;
+              const refused = app ? await clientAnswerRefusal(ctx as any, row, tab, raw) : await answerRefusal(ctx as any, row, user, verdict);
+              expect(refused, JSON.stringify({ kind, app, raw })).toBeTruthy();
+              checked++;
+            }
+        expect(checked, JSON.stringify({ kind, app })).toBeGreaterThan(0);
+      }
+    }
+  });
 });

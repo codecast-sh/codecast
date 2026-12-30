@@ -11,7 +11,7 @@ import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionChar
 import { PATCH_ONLY_ACTIONS } from "@codecast/shared/contracts/dispatchActions";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
-import { snoozeCore, type ParkWire } from "./decisionSnooze"; import { agentTabOf } from "./lib/answerRoute"; import { appFormAnswer } from "./lib/decisionVerdict";
+import { snoozeCore, type ParkWire } from "./decisionSnooze"; import { agentTabOf } from "./lib/answerRoute"; import { appFormAnswer, type Verdict } from "./lib/decisionVerdict";
 import { writeWaitingOn } from "./lib/waitingOn";
 import { escalateCore, passCore, type PassTarget, unassignCore } from "./decisionHandoff";
 import { applyAreasCore } from "./decisionAreas";
@@ -360,6 +360,24 @@ export const applyDeferredPatches = internalMutation({
 });
 
 // Exported for tests (the dispatch mutation is the only runtime caller).
+// The client patch retains its raw pick even when a list supplies other choices.
+// Check each distinct reading once, including a single card's presence grant.
+export async function clientAnswerRefusal(
+  ctx: Parameters<typeof answerRefusal>[0], row: Parameters<typeof answerRefusal>[1],
+  by: Parameters<typeof answerRefusal>[2], patch: Verdict,
+): Promise<string | null> {
+  const list = (row.kind === "multi" || row.kind === "rank") && Array.isArray(patch.answer_json) ? patch.answer_json : [];
+  const indexes = new Set([patch.answer_index, ...list]);
+  for (const index of indexes) {
+    if (index != null && (!Number.isInteger(index) || index < 0 || index >= row.options.length)) return "answer_index out of range";
+  }
+  for (const index of indexes) {
+    const refusal = await answerRefusal(ctx, row, by, { status: patch.status, answer_index: index ?? undefined, answer_text: patch.answer_text });
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
 export async function applyPatches(
   ctx: HandlerCtx,
   userId: Id<"users">,
@@ -450,9 +468,7 @@ export async function applyPatches(
         // whose Approve takes a passkey grant, and a form by every field of it. The refusal throws, so the outbox treats it as permanent and the client takes
         // its painted answer back. A late answer (the row settled first, guardClientResolution) is dropped below, never refused.
         if (table === "session_decisions" && Object.keys(guardClientResolution(doc as any, safe, userId)).length > 0) {
-          // Multi and rank answers carry their selected index in the list (normalizeVerdict).
-          const index = (doc.kind === "multi" || doc.kind === "rank") && Array.isArray(safe.answer_json) ? safe.answer_json[0] : safe.answer_index;
-          const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence, agent_tab: agentTabOf(fields) }, { status: safe.status, answer_index: index, answer_text: safe.answer_text });
+          const refusal = await clientAnswerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence, agent_tab: agentTabOf(fields) }, safe as Verdict);
           const form = refusal ? { error: refusal } : appFormAnswer(doc as any, safe, !!opts?.chosen);
           if ("error" in form) throw new Error(form.error); else Object.assign(safe, form);
         }
