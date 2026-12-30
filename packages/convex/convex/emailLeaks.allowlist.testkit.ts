@@ -78,6 +78,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:autoSwitchCheck", account(32)], // the notice names the logins to the device's owner only
   ["accountSwitch.ts:codexCommand", account(2)], // the logins the person chose are matched against their own machine's saved ones
   ["accountSwitch.ts:codexMeterOf", account(2)],
+  ["lib/recoveryParks.ts:codexLoginServes", account(3)],
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(4)],
