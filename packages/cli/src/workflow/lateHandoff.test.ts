@@ -234,9 +234,9 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
     expect(failReason()).not.toContain("killed after");
   }, 30000);
 
-  test("a hand out of usage goes on as the other agent, once, and is told to go on", async () => {
+  test("a hand out of usage goes on as the other agent and is told to go on", async () => {
     // Eight changes sat in Review on a Codex account spent until Jan 4 (2026-12-30).
-    limitReads = (n) => n >= 3 && n <= 9;
+    limitReads = (n) => n >= 3 && !calls.some((c) => c.route === "/cli/sessions/switch");
     handoffAt = 12;
     const graph = graphFor(builders[0]);
     for (const n of graph.nodes.values()) if (n.id === builders[0] || n.agent) n.agent = "codex";
