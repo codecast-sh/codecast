@@ -1,6 +1,7 @@
 // The server's own dry run of the decision backfills (decisionBackfillJob.ts), under convex-test: the cron starts it
-// once, it counts the team_id it would set, change and clear and the search rows it would write, and it writes
-// neither. A dead page chain is picked up from the saved cursor; a finished run never starts again.
+// once, it counts the team_id it would set, change and clear, leaves priority cards alone, counts the closed pages
+// whose team the stamp would open or close, and the search rows it would write, and it writes none of them. A dead
+// page chain is picked up from the saved cursor, and stops as failed after five tries; a finished run never starts again.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { convexTest } from "convex-test";
@@ -8,7 +9,8 @@ import schema from "./schema";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
-import { RUN_NAME, STALE_MS, searchAfterTeamWrite } from "./decisionBackfillJob";
+import { MAX_ATTEMPTS, RUN_NAME, STALE_MS, searchAfterTeamWrite } from "./decisionBackfillJob";
+import { searchBackfillPage } from "./decisionSearchBackfill";
 
 setDefaultTimeout(120_000);
 
@@ -32,12 +34,22 @@ async function setup() {
         blocking: true, status: "answered", answer_index: 0, created_at: 1_000, resolved_at: 2_000, ...extra,
       } as any);
     const decisions = {
-      set: await decide(inTeam, {}),
-      changed: await decide(inTeam, { team_id: other }),
+      // Its closed pages: pg-set alone, and pg-both, which also hangs on the changed card.
+      set: await decide(inTeam, { report_slug: "pg-set", options: [{ label: "Left", page_slug: "pg-both" }, { label: "Right" }] }),
+      changed: await decide(inTeam, { team_id: other, report_slug: "pg-both" }),
       cleared: await decide(personal, { team_id: team }),
       same: await decide(inTeam, { team_id: team }),
+      // Routed by its workspace, not its session: the backfill leaves its team as it is.
+      priority: await decide(inTeam, { team_id: other, priority_card: { changes: [] } }),
       open: await decide(inTeam, { status: "pending", answer_index: undefined, resolved_at: undefined }),
     };
+    const page = async (slug: string, card_gate: Id<"session_decisions">[]) =>
+      ctx.db.insert("artifacts", {
+        slug, user_id: me, title: "A page", storage_id: await ctx.storage.store(new Blob(["<h1>x</h1>"], { type: "text/html" })),
+        size: 9, version: 1, owner_key: `${slug}-owner`, card_gate, created_at: 1, updated_at: 1,
+      } as any);
+    await page("pg-set", [decisions.set]);
+    await page("pg-both", [decisions.set, decisions.changed]);
     return { team, other, decisions };
   });
   return { t, ...ids };
@@ -49,46 +61,77 @@ const runRow = (t: any) => t.run((ctx: any) => ctx.db.query("decision_backfill_r
 async function drain(t: any) {
   for (let i = 0; i < 20; i++) {
     const run = await runRow(t);
-    if (!run || run.status === "done") return run;
+    if (!run || run.status !== "running") return run;
     await t.mutation(internal.decisionBackfillJob.page, { run: run._id });
   }
   throw new Error("the run never finished");
 }
 
+const searchDry = (t: any) => t.run((ctx: any) => searchBackfillPage(ctx, { dryRun: true, cursor: null, numItems: 50 }));
+
 describe("the decision backfills' dry run", () => {
-  test("starts once, counts set, changed and cleared apart, and the search rows it would write, writing neither", async () => {
+  test("starts once and counts set, changed, cleared, priority cards and pages apart, writing nothing", async () => {
     const { t, team, other, decisions } = await setup();
     expect(await t.mutation(internal.decisionBackfillJob.tend, {})).toBe("started");
     expect(await t.mutation(internal.decisionBackfillJob.tend, {})).toBe("running");
     const done = await drain(t);
     expect(done.status).toBe("done");
-    expect(done.team).toMatchObject({ scanned: 4, stamped: 3, set: 1, changed: 1, cleared: 1 });
-    expect(done.search).toMatchObject({ scanned: 4, inserted: 4, replaced: 0, deleted: 0 });
+    expect(done.team).toMatchObject({ scanned: 5, stamped: 3, set: 1, changed: 1, cleared: 1, priority: 1 });
+    // Both pages open to the team when the set card is stamped; pg-both is counted once, at the set card.
+    expect(done.team).toMatchObject({ pageOpens_set: 2, pageOpens_changed: 0, pageOpens_cleared: 0, pageCloses_set: 0, pageCloses_changed: 0, pageCloses_cleared: 0, pageCardsPrivate: 0, pagesUnread: 0 });
+    expect(done.search).toMatchObject({ scanned: 5, inserted: 5, replaced: 0, deleted: 0 });
 
     const after = await t.run(async (ctx: any) => ({
       set: (await ctx.db.get(decisions.set)).team_id,
       changed: (await ctx.db.get(decisions.changed)).team_id,
       cleared: (await ctx.db.get(decisions.cleared)).team_id,
+      priority: (await ctx.db.get(decisions.priority)).team_id,
       searchRows: (await ctx.db.query("decision_search").collect()).length,
     }));
-    expect(after).toEqual({ set: undefined, changed: other, cleared: team, searchRows: 0 });
+    expect(after).toEqual({ set: undefined, changed: other, cleared: team, priority: other, searchRows: 0 });
 
     expect(await t.mutation(internal.decisionBackfillJob.tend, {})).toBe("done");
     expect(await t.run((ctx: any) => ctx.db.query("decision_backfill_runs").collect())).toHaveLength(1);
   });
 
-  test("a run whose page chain died is picked up from where it stopped", async () => {
+  test("the team write itself writes the search rows of the cards it touches, so the search step finds that many fewer", async () => {
+    const { t, decisions, team } = await setup();
+    expect((await searchDry(t)).inserted).toBe(5);
+    // The real write, through the wrapped db as any later run of it would be: never done by the job.
+    const wrote = await t.mutation(internal.decisionTeamBackfill.run, { dryRun: false, status: "answered", since: 0, numItems: 50 });
+    expect(wrote).toMatchObject({ stamped: 3, priority: 1 });
+    expect(await t.run(async (ctx: any) => ((await ctx.db.get(decisions.priority)).team_id))).not.toBe(team);
+    expect(await t.run(async (ctx: any) => (await ctx.db.query("decision_search").collect()).length)).toBe(3);
+    const after = await searchDry(t);
+    expect(after).toMatchObject({ inserted: 2, replaced: 0 });
+    expect(searchAfterTeamWrite({ set: 1, changed: 1, cleared: 1 })).toContain("up to 3 inserted by the team write");
+  });
+
+  test("a run whose page chain died is picked up from where it stopped, and stops as failed after five tries", async () => {
+    const { t } = await setup();
+    await t.mutation(internal.decisionBackfillJob.tend, {});
+    const stale = async () => {
+      const run = await runRow(t);
+      await t.run((ctx: any) => ctx.db.patch(run._id, { updated_at: Date.now() - STALE_MS - 1 }));
+      return t.mutation(internal.decisionBackfillJob.tend, {});
+    };
+    for (let i = 1; i < MAX_ATTEMPTS; i++) expect(await stale()).toBe("resumed");
+    expect(await stale()).toBe("failed");
+    expect(await runRow(t)).toMatchObject({ status: "failed", step: "team" });
+    expect(await t.mutation(internal.decisionBackfillJob.tend, {})).toBe("failed");
+  });
+
+  test("a page that gets through resets the tries", async () => {
     const { t } = await setup();
     await t.mutation(internal.decisionBackfillJob.tend, {});
     const run = await runRow(t);
-    await t.run((ctx: any) => ctx.db.patch(run._id, { updated_at: Date.now() - STALE_MS - 1 }));
-    expect(await t.mutation(internal.decisionBackfillJob.tend, {})).toBe("resumed");
-    expect((await drain(t)).status).toBe("done");
+    await t.mutation(internal.decisionBackfillJob.page, { run: run._id });
+    expect((await runRow(t)).attempts).toBe(0);
   });
 
   test("says whether the search counts would come out differently after the team write", () => {
     expect(searchAfterTeamWrite({ set: 0, changed: 0, cleared: 0 })).toStartWith("same");
-    expect(searchAfterTeamWrite({ set: 2, changed: 1, cleared: 1 })).toContain("changes the team_id of 4 answered decisions");
+    expect(searchAfterTeamWrite({ set: 2, changed: 1, cleared: 1 })).toContain("insert up to 4 fewer, and replaced would not grow");
   });
 
   test("has no way to start a write: every page passes the one dry-run constant, and nothing takes a flag", () => {
