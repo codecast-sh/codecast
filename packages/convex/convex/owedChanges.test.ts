@@ -500,14 +500,23 @@ describe("a stopped change stays owed", () => {
     // The new session has its own time: the first one's limit no longer counts.
     expect(await week.w.lookAfter(week.run, 10 * MINUTE)).toBe("takeover");
     // A park the server put back stores no reset: the session's own banner says when it ends.
-    const again = await limited(HOUR, 20 * MINUTE);
-    const [y, m, d] = new Date(Date.now() + 7 * 24 * HOUR).toISOString().slice(0, 10).split("-").map(Number);
-    const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1];
-    await again.w.t.run(async (ctx: any) => {
-      await ctx.db.patch(again.w.ids.conv, { limit_resets: undefined });
-      await ctx.db.insert("messages", { conversation_id: again.w.ids.conv, role: "assistant", content: `You've hit your weekly limit · resets ${month} ${d}, ${y}, 10am (UTC)`, timestamp: Date.now() - 20 * MINUTE });
-    });
-    expect(await again.w.lookAfter(again.run, 20 * MINUTE)).toBe("taken_over");
+    const weekly = new Date(Date.now() + 7 * 24 * HOUR).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
+    const at = (hours: number) => new Date(Date.now() + hours * HOUR).toLocaleTimeString("en-US", { timeZone: "UTC", hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase();
+    const WEEK: Row = ["assistant", `You've hit your weekly limit · resets ${weekly}, 10am (UTC)`];
+    const SHORT: Row = ["assistant", `You've hit your session limit · resets ${at(1)} (UTC)`];
+    type Row = [role: string, content: string];
+    const unstored = async (rows: Row[]) => {
+      const { w, run } = await limited(HOUR, 20 * MINUTE);
+      await w.t.run(async (ctx: any) => {
+        await ctx.db.patch(w.ids.conv, { limit_resets: undefined });
+        for (const [i, [role, content]] of rows.entries()) await ctx.db.insert("messages", { conversation_id: w.ids.conv, role, content, timestamp: Date.now() - (20 + rows.length - i) * MINUTE });
+      });
+      return w.lookAfter(run, 20 * MINUTE);
+    };
+    expect(await unstored([WEEK])).toBe("taken_over");
+    expect(await unstored([["user", "go on"], WEEK, WEEK])).toBe("taken_over");
+    // It worked again after its week's limit, and is at a short one now: the change stays with it.
+    expect(await unstored([WEEK, ["assistant", "The tests pass now."], SHORT])).not.toBe("taken_over");
     for (const [resetsIn, printedAgo] of [[HOUR, 20 * MINUTE], [7 * 24 * HOUR, MINUTE]]) {
       const { w, run } = await limited(resetsIn, printedAgo);
       expect(await w.lookAfter(run, 20 * MINUTE)).not.toBe("taken_over");
