@@ -2216,7 +2216,7 @@ export class SyncService {
     }
   }
 
-  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; git_remote_own?: boolean; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; execution_protocol_state: string | null } | null> {
+  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; git_remote_own?: boolean; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; cc_pin_fixed?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; execution_protocol_state: string | null } | null> {
     try {
       return await this.guarded(async () => {
         const result = await this.client.query("conversations:getProjectInfo" as any, {
@@ -2835,7 +2835,7 @@ export class SyncService {
     if (!this.apiToken) return [];
     const result = await this.client.query(
       "agentTasks:getDueTasks" as any,
-      { api_token: this.apiToken, limit }
+      { api_token: this.apiToken, limit, run_pins: true }
     );
     return (result as any[]) || [];
   }
@@ -2845,7 +2845,9 @@ export class SyncService {
     if (!this.apiToken) return null;
     return await this.mutate(
       "agentTasks:claimTask" as any,
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
+      // run_pins: this daemon launches every client and honors a trigger's account pins; one without it is refused such a trigger.
+      // device_id: a trigger moved to another machine since the poll is left due for that one.
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, device_id: deviceId(), run_pins: true, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
     );
   }
 

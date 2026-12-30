@@ -16,6 +16,29 @@ const parkedTask = (w: any, extra: Record<string, unknown> = {}) =>
 const define = (w: any, name: string, fields: Record<string, unknown>) =>
   w.t.run((ctx: any) => ctx.db.insert("agent_definitions", { user_id: w.ids.user, workspace: `user:${w.ids.user}`, short_id: `ad-${name}`, name, description: "d", created_at: 1, ...fields }));
 
+describe("the poll of a daemon older than the pins", () => {
+  const poll = async (w: any, extra: Record<string, unknown> = {}) => ((await w.t.query(api.agentTasks.getDueTasks, { api_token: TOKEN, limit: 10, ...extra })) as any[]).map((t) => t.title);
+
+  test("is handed the runs it can start first, each refused one behind them once, and then never again", async () => {
+    const w = await pinWorld([]);
+    const add = (title: string, i: number, extra: Record<string, unknown> = {}) => w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { title, short_id: `tr-${title}`, run_at: T0 - 100_000 + i, ...extra })));
+    const refused: any[] = [];
+    for (let i = 0; i < 12; i++) refused.push(await add(`pinned${i}`, i, { cc_account: "work" }));
+    await add("plain", 50);
+    const first = await poll(w);
+    expect(first[0]).toBe("plain");
+    expect(first).toHaveLength(11); // the refused have a window of their own
+    // What it does with each: a claim, which is refused and says why on the trigger.
+    for (const id of refused.slice(0, 10)) expect(await claim(w, id)).toBeNull();
+    expect(await poll(w)).toEqual(["plain", "pinned10", "pinned11"]);
+    for (const id of refused.slice(10)) await claim(w, id);
+    expect(await poll(w)).toEqual(["plain"]);
+    expect((await w.row(refused[11])).last_run_summary).toBe(`Failed: ${OLD_DAEMON_PIN_ERROR}`);
+    // An updated machine still finds them due, oldest first.
+    expect((await poll(w, { run_pins: true })).slice(0, 2)).toEqual(["pinned0", "pinned1"]);
+  });
+});
+
 describe("a retried claim", () => {
   test("hands back the run's own pins, from the one place the first answer took them", async () => {
     const w = await pinWorld([run]);
@@ -59,13 +82,40 @@ describe("a daemon older than the pins", () => {
     expect(await claim(w, readOnly)).toBeNull();
     expect((await w.row(readOnly)).last_run_summary).toContain("older than this trigger");
     await define(w, "builder", { agent: "codex", mode: "apply" });
-    const applying = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-2", agent_type: undefined, agent_definition: "builder" })));
-    expect(await claim(w, applying)).not.toBeNull();
+    // Codex named by the definition alone, or stored in another spelling: the old daemon's script would be Claude's.
+    for (const agent_type of [undefined, "Codex", " codex"]) {
+      const applying = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-2", agent_type, agent_definition: "builder" })));
+      expect(await claim(w, applying)).toBeNull();
+      expect((await w.row(applying)).last_run_summary).toBe(`Failed: ${OLD_DAEMON_PIN_ERROR}`);
+      expect(await claim(w, applying, { run_pins: true })).not.toBeNull();
+    }
+    const stored = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-5", agent_type: "codex", agent_definition: "builder" })));
+    expect(await claim(w, stored)).not.toBeNull();
     // A codex row that was read-only before definitions existed still runs for the old daemon, until a definition limits it.
     const legacy = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-3", agent_type: "codex", mode: "propose" })));
     expect(await claim(w, legacy)).not.toBeNull();
     const limited = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-4", agent_type: "codex", mode: "propose", agent_definition: "scout" })));
     expect(await claim(w, limited)).toBeNull();
+  });
+});
+
+describe("a trigger moved to another machine after the old one read the queue", () => {
+  test("is not claimed there, and stays due for the machine it is bound to now", async () => {
+    const w = await pinWorld([]);
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { created_device_id: "old-mac" })));
+    await w.t.run((ctx: any) => ctx.db.patch(id, { created_device_id: "new-mac" }));
+    const before = await w.row(id);
+    expect(await claim(w, id, { run_pins: true, device_id: "old-mac" })).toBeNull();
+    expect(await w.row(id)).toEqual(before);
+    expect(await claim(w, id, { run_pins: true, device_id: "new-mac" }, "d2")).toMatchObject({ created_device_id: "new-mac", status: "running" });
+  });
+
+  test("a trigger bound to no machine goes to whichever asks, and a daemon that does not say its machine claims as before", async () => {
+    const w = await pinWorld([]);
+    const free = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user)));
+    expect(await claim(w, free, { run_pins: true, device_id: "any" })).not.toBeNull();
+    const bound = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-2", created_device_id: "new-mac" })));
+    expect(await claim(w, bound, { run_pins: true })).not.toBeNull();
   });
 });
 

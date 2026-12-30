@@ -214,16 +214,17 @@ describe("a copy made on the web", () => {
 
   test("takes the pin from the original it is a copy of", async () => {
     const { ctx, tables } = await seed([scheduled({ cc_account: "work" }), scheduled({ _id: "agent_tasks_prof", short_id: "tr-2", claude_profile: "claude-go" })]);
-    await copy(ctx, { copy_pins_from: "agent_tasks_check" });
-    await copy(ctx, { copy_pins_from: "agent_tasks_prof" });
+    await copy(ctx, { copy_of: { task_id: "agent_tasks_check", cc_account: "work" } });
+    await copy(ctx, { copy_of: { task_id: "agent_tasks_prof", claude_profile: "claude-go" } });
     expect(tables.agent_tasks.slice(2).map((t) => [t.cc_account, t.claude_profile])).toEqual([["work", undefined], [undefined, "claude-go"]]);
   });
 
   test("never takes one from somebody else's trigger, and a copy on another agent is refused with the pin it would carry", async () => {
     const { ctx, tables } = await seed([scheduled({ cc_account: "work", user_id: "users_other" })]);
-    await copy(ctx, { copy_pins_from: "agent_tasks_check" });
+    await expect(copy(ctx, { copy_of: { task_id: "agent_tasks_check", cc_account: "work" } })).rejects.toThrow(/changed after you reviewed/);
+    await copy(ctx, { copy_of: { task_id: "agent_tasks_check" } });
     expect(tables.agent_tasks[1].cc_account).toBeUndefined();
     const mine = await seed([scheduled({ cc_account: "work" })]);
-    await expect(copy(mine.ctx, { copy_pins_from: "agent_tasks_check", agent_type: "codex" })).rejects.toThrow(/codex runs take no Claude account/);
+    await expect(copy(mine.ctx, { copy_of: { task_id: "agent_tasks_check", cc_account: "work" }, agent_type: "codex" })).rejects.toThrow(/codex runs take no Claude account/);
   });
 });

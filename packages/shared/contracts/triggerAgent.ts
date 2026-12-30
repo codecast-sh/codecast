@@ -196,16 +196,21 @@ export function triggerAgentLabel(t: { agent_type?: string | null; model?: strin
 /** The sentence a pin the machine cannot honor fails a run with. */
 export const PIN_NEVER_FALLS_BACK = "The run was not started on another account: a pin is a choice about who pays";
 
-/** A failed run's summary as someone other than the trigger's owner reads it. A pin failure names the owner's account
- *  or profile (and lists the accounts they have saved), which is theirs to know, so those summaries say only that the pin
- *  was not available. Any other summary is returned as it is. */
-export function runSummaryForOthers(summary: string | null | undefined, pins: { cc_account?: string | null; claude_profile?: string | null } = {}): string | undefined {
+/** Whether a run failed because its pin could not be honored. The launch says so in its own words; an account's name in a
+ *  summary says nothing about how the run ended. */
+export const isPinFailure = (summary: string): boolean => summary.includes(PIN_NEVER_FALLS_BACK) || summary.includes("(saved: ");
+
+/** A run's summary as someone other than the trigger's owner reads it. Which account or profile it is pinned to, and what
+ *  others the owner saved, is theirs to know. A failure of the pin says only that it was not available. Any other summary
+ *  keeps its words and its outcome, with the pin's name taken out where it stands as a word of its own. */
+export function runSummaryForOthers(summary: string | null | undefined, run: { cc_account?: string | null; claude_profile?: string | null; last_run_failed?: boolean | null } = {}): string | undefined {
   if (!summary) return summary ?? undefined;
-  const names = [pins.cc_account, pins.claude_profile].filter((n): n is string => !!n);
-  if (summary.includes(PIN_NEVER_FALLS_BACK) || summary.includes("(saved: ") || names.some((n) => summary.includes(n))) {
+  if (run.last_run_failed !== false && isPinFailure(summary)) {
     return "Failed: the run was not started because the account or profile this trigger is pinned to was not available. Only the trigger's owner sees which";
   }
-  return summary;
+  const names = [run.cc_account, run.claude_profile].filter((n): n is string => !!n).map((n) => n.replace(/[^\w]/g, "\\$&"));
+  const listed = summary.replace(/ ?\(saved: [^)]*\)/g, "");
+  return names.length ? listed.replace(new RegExp(`(?<![\\w.-])(?:${names.join("|")})(?![\\w-]|\\.\\w)`, "gi"), "[hidden]") : listed;
 }
 
 /** Why a run whose agent definition is gone does not start: it may be what made the run read-only. The daemon words its

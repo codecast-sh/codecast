@@ -16551,7 +16551,7 @@ trigger
         const statusStr = `${color}${(stopped ? "stopped" : t.status).padEnd(10)}${c.reset}`;
         // Prefer the haiku-distilled name (display_title, generated
         // server-side): the stored title is usually prompt.slice(0,60).
-        console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(stopped ? `${stopped}, ${triggerStoppedDetail(t)}` : triggerScheduleText(t))}  ${fmt.muted(stopped && t.originating_conversation_id ? String(t.originating_conversation_id).slice(0, 7) : triggerRunsIn(t))}`);
+        console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(stopped ? `${stopped}, ${triggerStoppedDetail(t)}` : triggerScheduleText(t))}  ${fmt.muted(stopped && t.originating_conversation_id ? String(t.originating_conversation_id).slice(0, 7) : await triggerRunsIn(t))}`);
         if (!options.long) continue;
         if (t.display_summary) console.log(`            ${fmt.muted(t.display_summary.slice(0, 100))}`);
         const report = lsReportLine(t, !!options.report);
@@ -16597,7 +16597,7 @@ trigger
       ? `into ${String(t.originating_conversation_id).slice(0, 7)}${t.originating_conversation_title ? ` (${t.originating_conversation_title})` : ""}`
       : t.project_id && !t.project_spawn
         ? "into the project's main session"
-        : `a fresh ${await triggerRunsIn(t)} session per run${t.mode === "propose" ? ", read-only" : ""}`;
+        : `a fresh ${await triggerRunsIn(t)} session per run${t.mode !== "propose" ? "" : t.agent_type === "codex" ? ", set to read-only but not held to it: codex runs unfenced. Run it as claude to keep it read-only" : ", read-only"}`;
     console.log(`  ${fmt.muted("runs")}      ${runs}`);
     if (t.project_path) console.log(`  ${fmt.muted("project")}   ${t.project_path.replace(process.env.HOME || "~", "~")}`);
     if (t.unheard_deploys) console.log(`  ${fmt.muted("misses")}    ${fmt.warning(t.unheard_deploys)}`);

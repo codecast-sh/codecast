@@ -4,6 +4,7 @@
 // the launch prefix a pin resolves to is checked against the pin itself, and a mismatch is a failure.
 import { PIN_NEVER_FALLS_BACK } from "@codecast/shared/contracts/triggerAgent";
 import { launchAccountPrefix, pinnedAccountProblem } from "./ccAccounts.js";
+import { fixedPinPrefix } from "./fixedPinLaunch.js";
 import { launchesOnPin } from "./profileShared.js";
 import { requireSourced } from "./providerKeyLaunch.js";
 
@@ -71,5 +72,5 @@ export async function resolveRunAccount(
     if (account && launch.profile) throw new TriggerPinError(`Account pin: this machine launches on "${launch.profile}" now, not on "${name}"`);
     throw new TriggerPinError(`Account "${name}" is signed out on this machine (sign in again: cast accounts signin ${name})`);
   }
-  return { prefix: requireSourced(prefix), account, pinned: `account ${name}` };
+  return { prefix: fixedPinPrefix({ prefix, account }, name), account, pinned: `account ${name}` };
 }
