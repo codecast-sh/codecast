@@ -19,6 +19,7 @@ import os from "node:os";
 import * as path from "node:path";
 import { fetchOrigin, type Exec } from "../lineMerge.js";
 import { mergeTree } from "./gitMergeTree";
+import type { CheckCi } from "./checkCi";
 import type { QuickJudge, QuickRed } from "./quickTests";
 import { GIT_PUSH } from "../gitPush";
 
@@ -31,8 +32,9 @@ export const landBranch = (runId: string) => `land/${runId}`;
 export const redBranch = (runId: string) => `land-red/${runId}`;
 
 /** What a Land waiting in line would land, left on its place for the holder to read (Union's LandingNote): the run,
- *  its task, the branch on origin that holds the commit, and the commit, the run's checked and reviewed head. */
-export type LandingNote = { v: 1; run: string; task?: string; branch: string; sha: string };
+ *  its task, the branch on origin that holds the commit, and the commit, the run's reviewed head. `ci: "running"`: CI has
+ *  not answered on that commit yet, so no holder stacks it: one red change costs its whole batch a second run and probes. */
+export type LandingNote = { v: 1; run: string; task?: string; branch: string; sha: string; ci?: "running" };
 
 /** How often a waiting Land looks on origin for its landing or a red marker: one ls-remote a look, and a fetch of the
  *  default branch only when it moved. The line is asked every 5 s; looking that often would be a fetch per landing. */
@@ -141,8 +143,13 @@ export function landedByRun(exec: Exec, at: string, target: string, since: strin
  * to wait it pushes `head` to land/<runId> and gives the line the note; then, at most every `checkMs`, it looks for its
  * landing and a red marker (`check`), and leaves the line when it finds one (`outcome` says which). `cleanup` takes
  * land/<runId> off origin once the run no longer waits: it landed, failed, or gave up its place.
+ *
+ * `ownCi` is CI on the head by itself, started with the wait and run beside it, so that a change joins the line as soon as
+ * its review is done rather than after a CI run of its own (2026-12-30: 7 minutes before every landing). While it runs
+ * the note says so (`testing`), red it ends the wait with its brief, keeping the place, and with any other answer the
+ * change can be stacked. A Land that gets the lease at once never asks for it: the landing's own run judges it.
  */
-export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into: string; head: string; task?: string; log: (line: string) => void; checkMs?: number; now?: () => number }) {
+export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into: string; head: string; task?: string; log: (line: string) => void; checkMs?: number; now?: () => number; ownCi?: (stopped: AbortSignal) => Promise<CheckCi> }) {
   const git = (...a: string[]) => o.exec("git", a, o.cwd);
   const now = o.now ?? Date.now;
   const branch = landBranch(o.runId), red = redBranch(o.runId);
@@ -152,6 +159,8 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
   const count = Number(git("rev-list", "--count", `${since}..${o.head}`).stdout.trim()) || 1;
   let noted = false, onOrigin = false, waited = false, searched = "", lastLook = -Infinity, told = "";
   let outcome: LineOutcome | null = null;
+  const stopOwn = new AbortController();
+  let own: "none" | "running" | "done" = "none", noteCi = false;
   const say = (line: string) => { if (line !== told) { told = line; o.log(line); } };
 
   /** The brief a red marker holds for this run, taken off origin once read; null when the marker is about another
@@ -203,17 +212,32 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     return (outcome = { landed, from: below || `${landed}^` });
   };
 
+  const testOwn = () => {
+    if (!o.ownCi || own !== "none") return;
+    own = "running";
+    o.ownCi(stopOwn.signal).catch((err): CheckCi => ({ verdict: "none", line: `CI could not be asked about ${short(o.head)} (${err instanceof Error ? err.message : String(err)})` })).then((r) => {
+      own = "done";
+      if (stopOwn.signal.aborted) return;
+      o.log(r.verdict === "red" ? `CI went red on ${short(o.head)} while it waited in line` : r.line);
+      if (r.verdict === "red") outcome ??= { red: r.line };
+    });
+  };
+
   const whileWaiting = async (): Promise<{ note: string } | { leave: string; keep?: boolean } | void> => {
     waited = true;
     const found = check();
     // Red: its session fixes it and the run comes back, to the place it stood in.
-    if (found) return "landed" in found ? { leave: `${short(o.head)} landed as ${short(found.landed)}` } : { leave: `CI went red on ${short(o.head)} in a batch ahead of it`, keep: true };
-    if (noted) return;
+    if (found) return "landed" in found ? { leave: `${short(o.head)} landed as ${short(found.landed)}` } : { leave: `CI went red on ${short(o.head)}`, keep: true };
+    testOwn();
+    if (noted && noteCi === (own === "running")) return;
+    if (noted && !onOrigin) return;
+    noteCi = own === "running";
+    const note: LandingNote = { v: 1, run: o.runId, ...(o.task ? { task: o.task } : {}), branch, sha: o.head, ...(noteCi ? { ci: "running" as const } : {}) };
+    if (noted) return { note: JSON.stringify(note) };
     noted = true;
     const push = git(...GIT_PUSH, "-q", "--no-verify", "--force", "origin", `${o.head}:refs/heads/${branch}`);
     if (push.status !== 0) { o.log(`could not push ${short(o.head)} to ${branch} for the landing ahead to take (${tail(push.stderr)}); it waits to land alone`); return; }
     onOrigin = true;
-    const note: LandingNote = { v: 1, run: o.runId, ...(o.task ? { task: o.task } : {}), branch, sha: o.head };
     return { note: JSON.stringify(note) };
   };
 
@@ -223,7 +247,10 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     /** Whether the run was ever told to wait: only then can a holder have landed it before it got the lease. */
     waited: () => waited,
     outcome: () => outcome,
+    /** Whether CI on the head by itself still runs. */
+    testing: () => own === "running",
     cleanup: () => {
+      stopOwn.abort();
       if (!onOrigin) return;
       onOrigin = false;
       git(...GIT_PUSH, "-q", "--no-verify", "origin", "--delete", branch);
@@ -279,6 +306,7 @@ export async function batchMates(o: { post: (path: string, body: Record<string, 
     if (note?.v !== 1 || !note.run || note.run === o.runId || !note.branch || note.branch !== landBranch(note.run) || !NOTE_SHA.test(note.sha ?? "")) break;
     if (o.refused?.has(note.run)) continue;
     const who = note.task ?? `run ${note.run}`;
+    if (note.ci === "running") { o.log(`${who} stays out of the batch and keeps its place in line: CI has not answered on it yet`); continue; }
     // A landing a batch ahead already found red (landSplit.ts) has its brief waiting and is about to leave the line.
     if (refs.has(`refs/heads/${redBranch(note.run)}`)) { o.log(`${who} has CI's red verdict waiting for it, so it stays out of the batch`); continue; }
     const at = refs.get(`refs/heads/${note.branch}`);
@@ -299,6 +327,15 @@ export async function batchMates(o: { post: (path: string, body: Record<string, 
     git("update-ref", "-d", localRef(n.run));
     return false;
   });
+}
+
+/** Whether a landing CI has answered on waits behind this one (`cast repo leases`): it can land while this one's CI runs.
+ *  A line that cannot be read says no. */
+export async function testedWaits(post: (path: string, body: Record<string, unknown>) => Promise<any>, repository: string): Promise<boolean> {
+  try {
+    const places: Array<{ holder?: string; note?: string }> = (await post("/cli/repo-lease/history", { repository, limit: 1 }))?.waiting ?? [];
+    return places.some((p) => p.holder?.startsWith(LANDING_HOLDER) && p.note && JSON.parse(p.note).ci !== "running");
+  } catch { return false; }
 }
 
 /** How many packs git may have to open one by one before they are worth an index over all of them. */

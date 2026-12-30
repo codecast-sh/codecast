@@ -77,7 +77,10 @@ import { landingMarks } from "./landingAsk";
 import { stationRef } from "./runNoteCmd";
 import type { LandingCiArgs } from "./landingCi";
 import { gateCameOn, judgeLanding, landingRound } from "./landSplit";
-import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, runName, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
+import { readGate } from "./landingCi";
+import { checkCi, type CheckCi } from "./checkCi";
+import { noteCommand } from "./runNoteCmd";
+import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, runName, testedWaits, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
 
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7 | 8; line: string };
 
@@ -120,6 +123,9 @@ export type MergeStationArgs = StepTiming & {
 
 const LEASE_WAIT_MS = 15 * 60_000;
 /** The token of a place in line a station gave up waiting in (exit 4), in $run_dir: the next visit asks with it. */
+/** How long a landing that parks its turn stays out of the line before it asks again: long enough for the next one, which
+ *  asks at most every 5 s, to take it. */
+const PASS_TURN_MS = 15_000;
 const LINE_TOKEN_FILE = "merge-lease-token";
 
 type Outcome = { step: ShipDeployStep; ok: boolean; sha: string; output?: string };
@@ -207,8 +213,22 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   // The change flow's Merge timeout is this budget plus the hour the merge itself had.
   const tokenFile = path.join(runDir, LINE_TOKEN_FILE);
   const kept = takeKeptPlace(tokenFile);
+  // CI on the change by itself, run while it waits in line (landBatch.ts). Its red brief goes on the change here, as a
+  // holder's does.
+  const ownCi = async (stopped: AbortSignal): Promise<CheckCi> => {
+    const repository = args.repository!;
+    const gate = await readGate(args.post, repository);
+    if ("refused" in gate || !gate.on) return { verdict: "none", line: "refused" in gate ? gate.refused : `${repository}'s landing gate is off, so CI is not asked about the change while it waits` };
+    const ended = new Promise<never>((_, no) => stopped.addEventListener("abort", () => no(new Error("the wait in line ended")), { once: true }));
+    ended.catch(() => {});
+    const sleep = (ms: number) => Promise.race([ended, (args.landingCi?.sleep ?? Bun.sleep)(ms)]);
+    const found = await checkCi({ repository, sha: head, onto: first, runId: args.runId, at: args.cwd, exec, post: args.post, log, sleep });
+    const on = stationRef();
+    if (found.verdict === "red" && on && !stopped.aborted) exec("cast", noteCommand(on, found.line, "blocker"), args.cwd);
+    return found;
+  };
   // A landing that waits in line leaves its head for the holder to land in its batch, and watches for that (landBatch.ts).
-  const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: stationRef(), log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}) }) : null;
+  const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: stationRef(), log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}), ownCi }) : null;
   const stopping = new AbortController(), stepWatch = watchStationSteps(runDir);
   let holding: Promise<RepoLease> | null = null;
   // The runs told they may land (changes.md CH10, rules 8 and 9). Taken back under the lease, which is what lets a holder speak for its batch.
@@ -243,8 +263,20 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   if (early) { offSignals(); line?.cleanup(); return { code: 1, line: early }; }
   if (!args.repository) unleased = "no GitHub repository is named for this checkout's origin";
   else {
-    holding = holdRepoLease(args.post, { repository: args.repository, holder, runId: args.runId, log, signal: stopping.signal, waitMs: args.leaseLineMs ?? LEASE_LINE_MS, keepPlace: true, ...(kept ? { token: kept } : {}), ...(line ? { whileWaiting: line.whileWaiting } : {}), ...(args.line?.pollMs ? { pollMs: args.line.pollMs } : {}), progress: stepWatch.progress, onStalled: stepWatch.onStalled, onLost: stepWatch.onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
-    try { lease = await holding; }
+    const lineUntil = Date.now() + (args.leaseLineMs ?? LEASE_LINE_MS);
+    const repository = args.repository;
+    const take = (token?: string) => holding = holdRepoLease(args.post, { repository, holder, runId: args.runId, log, signal: stopping.signal, waitMs: Math.max(0, lineUntil - Date.now()), keepPlace: true, ...(token ? { token } : {}), ...(line ? { whileWaiting: line.whileWaiting } : {}), ...(args.line?.pollMs ? { pollMs: args.line.pollMs } : {}), progress: stepWatch.progress, onStalled: stepWatch.onStalled, onLost: stepWatch.onLost, ...(args.stallMs ? { stallMs: args.stallMs } : {}), ...(args.renewMs ? { renewMs: args.renewMs } : {}) });
+    try {
+      lease = await take(kept);
+      // Its turn came before CI answered on it, and a change CI has answered on waits behind: that one goes first. Alone,
+      // it goes on, since nothing waits on what the landing's own run finds.
+      while (line?.testing() && (await testedWaits(args.post, repository))) {
+        const parked = await lease.park();
+        log("CI still runs on this change by itself, so the landings it passed go first; this one keeps its place");
+        await (args.landingCi?.sleep ?? Bun.sleep)(PASS_TURN_MS);
+        lease = await take(parked?.token);
+      }
+    }
     catch (err) {
       if (err instanceof LeaseLineWait) {
         // Its place is kept, and land/<runId> with it: the next visit asks in the same place with the same head.

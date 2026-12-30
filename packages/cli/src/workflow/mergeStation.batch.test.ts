@@ -73,11 +73,89 @@ describe("cast ship land waiting in line", () => {
       // The first ask is before the line said wait; every ask after it carries the note naming the pushed head.
       expect(seen[0]).toEqual({ note: undefined, branch: "" });
       for (const ask of seen.slice(1)) {
-        expect(JSON.parse(ask.note!)).toEqual({ v: 1, run: RUN, branch: `land/${RUN}`, sha: head });
+        expect(JSON.parse(ask.note!)).toMatchObject({ v: 1, run: RUN, branch: `land/${RUN}`, sha: head });
         expect(ask.branch).toBe(head);
       }
       expect(seen.length).toBe(4);
       expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  /** The line and a pool for a landing whose own CI runs while it waits: `ask` answers each take, `verdict` CI on it. */
+  const whileInLine = (s: Setup, ask: (takes: number, body: any) => unknown, verdict: (sha: string) => "running" | "success" | "failure", waiting: Array<{ holder: string; note?: string }> = []) => {
+    const seen: Array<{ op: string; ci?: string }> = [], asked: string[] = [], casts: string[][] = [];
+    let takes = 0;
+    s.answers["/cli/ci/gate"] = () => ({ on: true, name: "acme-ci" });
+    s.answers["/cli/repo-lease/history"] = () => ({ repository: "o/r", holder: null, waiting, grants: [] });
+    const request = (sha: string) => { const v = verdict(sha); return v === "running" ? { status: "in_progress", conclusion: null } : { status: "completed", conclusion: v }; };
+    s.answers["/cli/ci/request"] = (b) => { asked.push(b.sha); return request(b.sha); };
+    s.answers["/cli/ci/show"] = (b) => {
+      const r = request(b.sha);
+      return asked.includes(b.sha) ? { requests: [{ run_kind: "landing", ...r }], runs: r.status === "completed" ? [{ kind: "runner", run_kind: "landing", name: "acme-ci", status: "completed", conclusion: r.conclusion, started_at: 1, jobs: r.conclusion === "failure" ? [{ name: "test-cli", conclusion: "failure", failing: [{ file: "a.test.ts", test: "adds", excerpt: "expected 2" }] }] : [] }] : [] } : {};
+    };
+    s.answers["/cli/repo-lease"] = (body) => {
+      seen.push({ op: body.op, ...(body.note && body.op === "take" ? { ci: JSON.parse(body.note).ci ?? "answered" } : {}) });
+      if (body.op === "park") return { parked: true, until: Date.now() + 600_000 };
+      return body.op === "take" ? ask(++takes, body) : body.op === "release" ? { released: true } : held();
+    };
+    const exec: Exec = (cmd, a, cwd, env) => { if (cmd === "cast") { casts.push(a); return { status: 0, stdout: "", stderr: "" }; } return defaultExec(cmd, a, cwd, env); };
+    return { seen, asked, casts, args: { ...fast, exec, landingCi: { sleep: () => Bun.sleep(5) } } };
+  };
+
+  test("CI runs on the change while it waits: the note says so until it passes, and then a holder may stack it", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      let done = false;
+      const w = whileInLine(s, (n) => { if (n === 3) done = true; return n < 4 || w.seen.at(-1)!.ci === "running" ? inLine : held(); }, (sha) => (sha !== head || done ? "success" : "running"));
+      const r = await s.land(head, w.args);
+      expect(r.code).toBe(0);
+      expect(w.asked[0]).toBe(head);
+      const cis = w.seen.filter((x) => x.op === "take" && x.ci).map((x) => x.ci);
+      expect(cis[0]).toBe("running");
+      expect(cis.at(-1)).toBe("answered");
+    } finally { s.done(); }
+  }, T);
+
+  test("CI red on the change while it waits: exit 7 with its brief on the task, its place parked, nothing landed", async () => {
+    const s = setup();
+    process.env.task_id = "ct-1";
+    try {
+      const head = s.branch("feature.txt", "new\n"), main = s.originMain();
+      const w = whileInLine(s, () => inLine, () => "failure");
+      const r = await s.land(head, w.args);
+      expect(r.code).toBe(7);
+      expect(r.line).toContain("adds");
+      expect(w.seen.at(-1)!.op).toBe("park");
+      expect(w.casts.filter((c) => c.includes("blocker")).length).toBe(1);
+      expect(s.originMain()).toBe(main);
+      expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe("");
+      expect(s.git(s.work, "ls-remote", "origin", "refs/heads/land-check/*")).toBe("");
+    } finally { delete process.env.task_id; s.done(); }
+  }, T);
+
+  test("its turn comes while CI still runs on it: a change CI passed goes first, and it lands once CI answered", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const waiting = [{ holder: MATE_HOLDER("0".repeat(40), "run_2"), note: JSON.stringify({ v: 1, run: "run_2", branch: "land/run_2", sha: "0".repeat(40) }) }];
+      let done = false;
+      const w = whileInLine(s, (n) => { if (n === 1) return inLine; if (n === 2) return held(); done = true; return w.seen.at(-1)!.ci === "running" ? inLine : held(); }, (sha) => (sha !== head || done ? "success" : "running"), waiting);
+      const r = await s.land(head, w.args);
+      expect(r.code).toBe(0);
+      expect(w.seen.map((x) => x.op).slice(0, 4)).toEqual(["take", "take", "park", "take"]);
+    } finally { s.done(); }
+  }, T);
+
+  test("its turn comes while CI still runs on it and nobody CI passed waits: it goes on, and the landing's own run judges it", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const w = whileInLine(s, (n) => (n === 1 ? inLine : held()), (sha) => (sha === head ? "running" : "success"));
+      const r = await s.land(head, w.args);
+      expect(r.code).toBe(0);
+      expect(w.seen.some((x) => x.op === "park")).toBe(false);
+      expect(s.git(s.work, "ls-remote", "origin", "refs/heads/land-check/*")).toBe("");
     } finally { s.done(); }
   }, T);
 
@@ -393,6 +471,20 @@ describe("cast ship land holding the lease: a batch", () => {
       expect(p.asks).toEqual([top]);
       expect(onOrigin(s, `refs/heads/land/run_2`)).toBe(two.sha);
       expect(s.logged.some((l) => l.startsWith("run run_2 stays out of the batch and keeps its place in line: it conflicts with the batch ahead of it in shared.txt"))).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
+  test("a mate CI still runs on by itself stays out and keeps its place; the one behind it still goes", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]), three = mate(s, "run_3", [["three.txt", "three\n"]]);
+      line(s, [{ ...two.place, note: JSON.stringify({ ...JSON.parse(two.place.note), ci: "running" }) }, three.place]);
+      const before = s.originMain();
+      expect((await s.land(head, fast)).code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(subjects(s, `${before}..origin/main`)).toContain("run_3: three.txt");
+      expect(subjects(s, `${before}..origin/main`)).not.toContain("run_2: two.txt");
     } finally { s.done(); }
   }, T);
 
