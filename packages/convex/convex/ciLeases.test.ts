@@ -416,16 +416,23 @@ describe("the order of what waits, and the landing gate", () => {
     expect(pending.leases[1]).toMatchObject({ sha: SHA, landing: "land/run-1" });
   });
 
-  // 2026-12-29: 200 waiting landings hid Union's main commit from every host for ten minutes.
-  test("more waiting landings than the longest list holds hide neither the holder's landing nor main's commit", async () => {
+  // 2026-12-29: 200 waiting landings hid Union's main commit from every host for ten minutes, and the landings past the
+  // 200th from every host until older ones ended.
+  test("more waiting landings than were asked for hide neither the holder's landing nor main's commit", async () => {
     const { t, as, host, team } = await setup();
     const [holderRun] = await runs(t, host, team, 1);
     await t.run(async (ctx) => {
       for (let i = 1; i <= 201; i++) await ctx.db.insert("ci_leases", { workspace: `team:${team}`, repository: REPO, sha: shaN(i), lane: "linux", event: "pull_request", landing: `codecast/w${i}`, status: "queued", attempts: 0, queued_at: i, updated_at: i } as any);
     });
     await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA2 }] });
-    const shas = async (limit: number) => (await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux", limit })).leases.map((l: any) => l.sha);
-    // 200 is the most one answer holds, 20 is what codecast's own hosts ask for.
+    const list = (limit: number) => as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux", limit });
+    const shas = async (limit: number) => (await list(limit)).leases.map((l: any) => l.sha);
+    // Union's dispatcher asks for 300 and gets every one; an answer that leaves some out says so.
+    const all = await list(300);
+    expect(all.leases.map((l: any) => l.sha)).toEqual([SHA2, ...Array.from({ length: 201 }, (_, i) => shaN(i + 1))]);
+    expect(all.more).toBe(false);
+    expect((await list(200)).more).toBe(true);
+    // 20 is what codecast's own hosts ask for.
     for (const limit of [200, 20]) expect(await shas(limit)).toEqual([SHA2, ...Array.from({ length: limit - 1 }, (_, i) => shaN(i + 1))]);
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "codecast/held", run_id: holderRun });
     await as(host).mutation(api.repoLeases.lease, { repository: REPO, op: "take", token: "tok", holder: "h", run_id: holderRun });
