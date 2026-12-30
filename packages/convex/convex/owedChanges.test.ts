@@ -505,16 +505,22 @@ describe("a stopped change stays owed", () => {
     const WEEK: Row = ["assistant", `You've hit your weekly limit · resets ${weekly}, 10am (UTC)`];
     const SHORT: Row = ["assistant", `You've hit your session limit · resets ${at(1)} (UTC)`];
     type Row = [role: string, content: string];
-    const unstored = async (rows: Row[]) => {
-      const { w, run } = await limited(HOUR, 20 * MINUTE);
+    const unstored = async (rows: Row[], limit_resets?: number[], printedAgo = 20 * MINUTE) => {
+      const { w, run } = await limited(HOUR, printedAgo);
       await w.t.run(async (ctx: any) => {
-        await ctx.db.patch(w.ids.conv, { limit_resets: undefined });
+        await ctx.db.patch(w.ids.conv, { limit_resets });
         for (const [i, [role, content]] of rows.entries()) await ctx.db.insert("messages", { conversation_id: w.ids.conv, role, content, timestamp: Date.now() - (20 + rows.length - i) * MINUTE });
       });
       return w.lookAfter(run, 20 * MINUTE);
     };
     expect(await unstored([WEEK])).toBe("taken_over");
     expect(await unstored([["user", "go on"], WEEK, WEEK])).toBe("taken_over");
+    // The list was stored empty: the server could not read the date then.
+    expect(await unstored([WEEK], [])).toBe("taken_over");
+    // Nor can it now: only a stop as long as a session may take says the session is out of usage.
+    const UNREAD: Row = ["assistant", "You've hit your weekly limit · resets in the new year"];
+    expect(await unstored([UNREAD], [])).not.toBe("taken_over");
+    expect(await unstored([UNREAD], [], 2 * HOUR)).toBe("taken_over");
     // It worked again after its week's limit, and is at a short one now: the change stays with it.
     expect(await unstored([WEEK, ["assistant", "The tests pass now."], SHORT])).not.toBe("taken_over");
     for (const [resetsIn, printedAgo] of [[HOUR, 20 * MINUTE], [7 * 24 * HOUR, MINUTE]]) {

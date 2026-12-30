@@ -69,10 +69,14 @@ export type OwedFacts = {
 /**
  * Whether a session is stopped at a usage limit that ends later than a session may take, and still is after the time its
  * account pool has to move it to another account. A weekly limit left ct-119501 with a session that could not run for a
- * week (2026-12-30). A limit that names no reset is not known to be long.
+ * week (2026-12-30). When no reset is known, a session stopped for as long as a session may take is out of usage too:
+ * a date the server cannot read must not hold a change.
  */
-export function outOfUsage(s: { pending_api_error_kind?: string; pending_api_error_at?: number; limit_resets?: number[] }, now: number): boolean {
-  return s.pending_api_error_kind === "limit" && now - (s.pending_api_error_at ?? now) >= ASK_AFTER_MS && Math.max(0, ...(s.limit_resets ?? [])) - now > SESSION_WAIT_MS;
+export function outOfUsage(s: { pending_api_error_kind?: string; pending_api_error_at?: number; limit_resets?: number[]; session_limit?: { until: number } }, now: number): boolean {
+  if (s.pending_api_error_kind !== "limit") return false;
+  const stopped = now - (s.pending_api_error_at ?? now);
+  const ends = Math.max(...(s.limit_resets ?? []), s.session_limit?.until ?? 0);
+  return ends > now ? stopped >= ASK_AFTER_MS && ends - now > SESSION_WAIT_MS : stopped >= SESSION_WAIT_MS;
 }
 
 export type OwedMove =

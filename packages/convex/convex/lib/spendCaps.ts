@@ -153,11 +153,12 @@ export async function spendCapsOf(ctx: { db: any }, userId: Id<"users">, now: nu
 }
 
 /** The resets the banners of a conversation's own park print: the stored list, else its transcript's tail. A park the
- *  server puts back itself (accountSwitch restamps) stores none, so a session out of usage for a week read as one at a
+ *  server puts back itself (accountSwitch restamps) stores none, and one stored before the server could read its date
+ *  has an empty list, so a session out of usage for a week read as one at a
  *  short limit and kept a stopped change nobody could ship (ct-119501, 2026-12-30). Unlike the caps above, which hold
  *  for the account, a banner from before the session's last real turn says nothing about it now. */
 export const parkResets = async (ctx: { db: any }, conv: Pick<Doc<"conversations">, "_id" | "limit_resets">, now: number): Promise<number[]> =>
-  Array.isArray(conv.limit_resets) ? conv.limit_resets : tailResets(ctx, conv._id, now, { thisPark: true });
+  conv.limit_resets?.length ? conv.limit_resets : tailResets(ctx, conv._id, now, { thisPark: true });
 
 /** The future resets a park's transcript tail prints. The newest banner is
  *  often the account the fleet just left for; the weekly block that caused
