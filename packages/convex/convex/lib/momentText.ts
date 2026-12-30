@@ -2,7 +2,7 @@
 // was settled, and what a refusal or the end of a source's keep lets go. It is deleted from the replays bucket, or, while
 // the switch below is off, stays there and stays named on its row: the text the row named last (dropped_key), which an
 // opt-out still deletes, and the copies replaced before it (aside_keys).
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { deleteHeldObjects } from "./replayWrites";
 
 /** Off: records are being kept, so no copy is deleted, whatever a source is set to. Turning it on needs @infra's word (decided Dec 28, 2026). An object, so tests can cover both. */
@@ -40,4 +40,12 @@ export async function letGo(ctx: any, id: Id<"moments"> | Id<"agent_reviews">, r
   if (!row) return;
   const next = textDeletion.on ? {} : { dropped_key: dropped, aside_keys: aside.length ? aside : undefined };
   if (next.dropped_key !== row.dropped_key || next.aside_keys?.join() !== row.aside_keys?.join()) await ctx.db.patch(id, { dropped_key: next.dropped_key, aside_keys: next.aside_keys });
+}
+
+/** A moment's stored text let go (lib/momentText.ts), and nothing reads it from here on; its row stays, with what was found on it. */
+export async function dropMomentText(ctx: any, momentId: Id<"moments">): Promise<void> {
+  const moment: Doc<"moments"> | null = await ctx.db.get(momentId);
+  if (!moment) return;
+  if (moment.body_key) await ctx.db.patch(moment._id, { body_key: undefined, body_expires_at: undefined });
+  await letGo(ctx, moment._id, [], moment.body_key);
 }
