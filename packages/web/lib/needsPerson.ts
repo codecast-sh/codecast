@@ -46,9 +46,13 @@ type OnMachine = { owner_device_id?: string | null; agent_type?: string | null; 
 
 /** The machine as a Codex session's lane reads it: the one ChatGPT login the
  *  session spends, since Codex switches no accounts. No meter is known for a
- *  login the machine no longer lists, nor for a provider profile's. */
-function codexDevice<D extends LaneDevice>(d: D, sess: OnMachine): D {
-  const login = sess.codex_profile ? undefined : codexSessionLogin(d, sess.codex_account);
+ *  login the machine no longer lists, nor for a provider profile's. A cloud
+ *  host names its login without a meter, so the newest reading of that login on
+ *  any of the person's machines (`metered`) stands in. */
+function codexDevice<D extends LaneDevice>(d: D, sess: OnMachine, metered: (email: string) => LaneDevice["profiles"][number] | undefined): D {
+  const listed = sess.codex_profile ? undefined : codexSessionLogin(d, sess.codex_account);
+  const email = listed?.email ?? (sess.codex_profile || sess.codex_account ? undefined : (d as AccountDevice).codex_accounts?.active_email);
+  const login = listed?.usage || !email ? listed : metered(email) ?? listed;
   return { ...d, codex: true, fleet_store: false, launch_profile: undefined, line_host: false, auto_switch_state: undefined, active_email: login?.email, profiles: login ? [login] : [] };
 }
 
@@ -59,12 +63,16 @@ function codexDevice<D extends LaneDevice>(d: D, sess: OnMachine): D {
 export function laneExecutor<D extends LaneDevice>(devices: readonly D[]): (sess: OnMachine) => D | undefined {
   const byId = new Map(devices.map((d) => [d.device_id, d]));
   const primary = devices.find((d) => d.online && !d.is_remote);
+  const metered = (email: string) => devices
+    .flatMap((d) => (d as AccountDevice).codex_accounts?.profiles ?? [])
+    .filter((p) => p.email === email && p.usage)
+    .sort((a, b) => (b.usage!.fetched_at ?? 0) - (a.usage!.fetched_at ?? 0))[0];
   return (sess) => {
     const owner = sess.owner_device_id ? byId.get(sess.owner_device_id) : undefined;
     const claude = owner && owner.online && (!owner.is_remote || runsOwnFleet({ is_remote: true, cc_accounts: owner })) ? owner : primary;
     if (!isCodexAgent(sess.agent_type)) return claude;
     const runsOn = owner?.online ? owner : claude;
-    return runsOn && codexDevice(runsOn, sess);
+    return runsOn && codexDevice(runsOn, sess, metered);
   };
 }
 
