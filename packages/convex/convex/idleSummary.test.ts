@@ -94,7 +94,7 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     expect(parseSettleReply("ASKED: fix login\nLEFT: nothing\nVERDICT: done\nNEED: none\nSUMMARY: Shipped the fix")).toEqual({ verdict: "done", need: null, summary: "Shipped the fix" });
     expect(parseSettleReply("VERDICT: needs input\nNEED: decision\nSUMMARY: Choose an option")).toEqual({ verdict: "needs_input", need: "decision", summary: "Choose an option" });
     expect(parseSettleReply("VERDICT: machine wait\nSUMMARY: Waiting on CI").verdict).toBe("machine_wait");
-    expect(parseSettleReply("VERDICT: stalled\nNEED: none\nSUMMARY: Tell it to run the native build")).toEqual({ verdict: "needs_input", need: null, summary: "Tell it to run the native build" });
+    expect(parseSettleReply("VERDICT: stalled\nNEED: none\nSUMMARY: Tell it to run the native build")).toEqual({ verdict: "needs_input", need: null, stalled: true, summary: "Tell it to run the native build" });
     // A stale "dormant" (older prompt) is not a verdict: the row keeps its needs-input default.
     expect(parseSettleReply("VERDICT: dormant\nSUMMARY: Waiting on CI").verdict).toBeNull();
     expect(parseSettleVerdict("DONE")).toBe("done");
@@ -140,6 +140,28 @@ describe("settle_ask", () => {
     await set({ settle_verdict: "done", settle_need: "none", idle_summary: "Shipped" });
     expect((await row())!.settle_ask).toBeUndefined();
   });
+});
+
+describe("a machine turn that ends unfinished under a dormant pin with a reminder set", () => {
+  for (const [verdict, waits] of [["stalled", false], ["stalled\nNEED: step", true], ["needs_input", true]] as const)
+    test(`${verdict.replace("\n", ", ")} ${waits ? "reaches the person" : "leaves it to the reminder"}`, async () => {
+      const t = convexTest(schema, allModules);
+      const at = Date.now() - 60_000;
+      const conversation_id = await t.run(async (ctx) => {
+        const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+        const id = await ctx.db.insert("conversations", {
+          user_id, agent_type: "claude_code", session_id: "carry", started_at: at, updated_at: at,
+          message_count: 2, last_message_role: "assistant", is_private: true, status: "active", armed_trigger_kind: "once",
+          thread_state_status: "dormant", thread_state: "Waiting on CI", thread_state_at: at - 1_000,
+          last_turn_at: at, last_turn_origin: "machine",
+        } as any);
+        await ctx.db.insert("managed_sessions", { session_id: "carry", user_id, pid: 1, started_at: at, last_heartbeat: Date.now(), conversation_id: id, agent_status: "idle", agent_status_updated_at: at } as any);
+        return id;
+      });
+      const reply = parseSettleReply(`VERDICT: ${verdict}\nSUMMARY: Choose which region to deploy to`);
+      await t.mutation(internal.idleSummary.setIdleSummary, { conversation_id, silent: true, idle_summary: reply.summary, settle_verdict: reply.verdict!, settle_need: reply.need ?? undefined, settle_stalled: reply.stalled });
+      expect(await t.run(async (ctx) => placedNeedsInput(ctx, (await ctx.db.get(conversation_id))!))).toBe(waits);
+    });
 });
 
 // ── Request golden ───────────────────────────────────────────────────────────

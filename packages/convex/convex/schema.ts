@@ -1313,7 +1313,7 @@ export default defineSchema({
     settle_verdict_at: v.optional(v.number()),
     // What a needs_input verdict asks of the person (shared settleAsk), written
     // and replaced with the verdict, so it is current exactly when that is.
-    settle_ask: v.optional(v.object({ need: v.optional(v.union(v.literal("decision"), v.literal("answer"), v.literal("access"), v.literal("step"))), text: v.string() })),
+    settle_ask: v.optional(v.object({ need: v.optional(v.union(v.literal("decision"), v.literal("answer"), v.literal("access"), v.literal("step"))), stalled: v.optional(v.boolean()), text: v.string() })),
     // Retired with the automatic ask suggestions; kept for the rows that hold them.
     ask_observer_last_text_at: v.optional(v.number()),
     ask_observer_claimed_at: v.optional(v.number()),

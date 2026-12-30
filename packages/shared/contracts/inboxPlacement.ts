@@ -225,9 +225,10 @@ export function rowWakeInputs(
   const verifiedWake = childProducing || rowVerifiedWake(row, epoch);
   const pinAsks = () => !!row.thread_state && !!threadStateAskRow(threadStateRows(`.\n${row.thread_state}`));
   const machineQueued = row.pending_since != null && row.person_waiting_since == null;
-  // The settle verdict names no human need, only work left to resume.
-  const resumeHint = current && row.settle_verdict === "needs_input" && !!row.settle_ask && !row.settle_ask.need;
-  // A verified wake resumes that work by itself, so the hint leaves a dormant pin carried.
+  // The classifier said the agent stopped with its own work left. A verified
+  // wake resumes that work, so the hint leaves a dormant pin carried. An ask
+  // that only lacks its need may be a real question, so it does not.
+  const resumeHint = current && row.settle_verdict === "needs_input" && !!row.settle_ask?.stalled && !row.settle_ask.need;
   const carried = rowPinCarried(row) ||
     (resumeHint && verifiedWake && row.thread_state_status === "dormant" && !pinAsks() && rowPinCarried({ ...row, settle_verdict: null }));
   const pinPredatesTurn = rowPinPredatesTurn(row) && !carried;
@@ -242,7 +243,7 @@ export function rowWakeInputs(
     // doesn't cancel the wake. A person's turn or a real question still wins.
     limitWait: row.pending_api_error_kind === "limit" && verifiedWake &&
       (!pinPredatesTurn || (row.last_turn_origin === "machine" && !row.pin_predates_user_message &&
-        resumeHint)) &&
+        current && !!row.settle_ask && !row.settle_ask.need)) &&
       row.thread_state_status === "dormant" && !pinAsks(),
     // A stalled verdict may also file as needs_input but has no human need.
     personAsk: (current && row.settle_verdict === "needs_input" && !!row.settle_ask?.need) ||
