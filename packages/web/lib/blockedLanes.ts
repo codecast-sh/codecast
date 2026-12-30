@@ -161,6 +161,14 @@ type MachineLoad = { models: string[]; limitOnly: boolean };
 // pool's copy of the same account can both be here, one dead and one live.
 const fleetProfilesOf = (d: LaneDevice, now: number) => d.profiles.filter((p) => isFleetProfile(p, d, now));
 
+/** The account a machine runs refuses the credential it runs on, a revoked
+ *  token say. A sign-in here does not renew that, so its sessions leave the
+ *  account, or wait. */
+function accessRefused(d: LaneDevice, now: number): boolean {
+  const running = fleetProfilesOf(d, now);
+  return running.length > 0 && running.every((p) => !!p.access_refused_at);
+}
+
 /** Nothing can continue on a machine that runs on no account, or on one whose login is dead. */
 const signedOutOn = (d: LaneDevice, now: number) => claudeSignedOut(d, now) || fleetProfilesOf(d, now).some((p) => profileNeedsSignIn(p, now));
 
@@ -240,7 +248,7 @@ function poolOffer(devices: readonly LaneDevice[], pool: readonly LanePoolRow[],
 function decisionKey(d: LaneDevice, now: number, { models, limitOnly }: MachineLoad, pool: readonly LanePoolRow[]): string {
   const list = (names: Iterable<string>) => [...new Set(names)].sort().join(",");
   const usage = fleetUsageOf(d, now);
-  const refused = foundSpent(d, usage, now, models);
+  const refused = accessRefused(d, now) || foundSpent(d, usage, now, models);
   const signedOut = signedOutOn(d, now);
   const stays = !signedOut && !refused && !(limitOnly && isUsageExhausted(usage, now, models));
   const view = switchView(d, now, models);
@@ -357,7 +365,7 @@ export function blockedLanes<S extends LaneSession>(input: {
     }
 
     const limitOnly = g.sessions.every((s) => !s.pending_api_error_kind || s.pending_api_error_kind === "limit");
-    const refused = (d: LaneDevice) => refusedOn(d, fleetUsageOf(d, now));
+    const refused = (d: LaneDevice) => accessRefused(d, now) || refusedOn(d, fleetUsageOf(d, now));
     const fleetRefused = devices.length > 0 && devices.every(refused);
     const fleetSpent = devices.length > 0 && devices.every((d) => isUsageExhausted(fleetUsageOf(d, now), now, modelsOn.get(d)) || refused(d));
     const signedOut = devices.length > 0 && devices.every((d) => signedOutOn(d, now));
