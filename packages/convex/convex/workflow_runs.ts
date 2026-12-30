@@ -46,9 +46,9 @@ import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphVali
 import { requeueForSweep } from "./orgLine";
 import { admitRoleRun } from "./lib/lineLoad";
 import { notStarted } from "./lineRefusal";
-import { flowAgents } from "./lib/linePlacement";
+import { flowNeeds } from "./lib/linePlacement";
 import { flowRepository } from "./lib/flowRoute";
-import { askedCheckout, flowNamed, placeNamedRun, roundFirstOf, roundRefusal, takesRound, unfitFor } from "./runPlacement";
+import { askedCheckout, flowNamed, placeNamedRun, roundFirstOf, roundRefusal, unfitFor } from "./runPlacement";
 import { ANY_MACHINE, anywhereRow, bindStart, movedOff, moveStart } from "./lib/anyMachine";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
@@ -939,14 +939,12 @@ export const createFromCli = mutation({
     const lineRun = isLineRunSlug(args.workflow_name) || !!workflowRow?.serves?.length;
     // Every agent its stations start, in the graph it starts on: a machine that cannot start one of them takes no part of the run.
     const pin = await versionToPin(ctx, workflowDocId, args.workflow_version_id);
-    const startNodes: any[] | undefined = (await graphOfVersion(ctx, pin))?.nodes ?? workflowRow?.nodes;
-    const needs = flowAgents(startNodes);
-    const rounds = takesRound(startNodes);
+    const needs = flowNeeds((await graphOfVersion(ctx, pin))?.nodes ?? workflowRow?.nodes);
     // The asking machine, where a detached run stays when no pool takes it: held from line runs by an operator, or
     // without a sign-in one of its agents needs, it is no place for this run.
     if (args.place_device && !args.detach) throw new Error("A run placed on a machine is handed to its daemon: pass --detach");
     const named = args.place_device
-      ? await placeNamedRun(ctx, userId, { target: args.place_device, asker: args.run_on_device, project_path: args.project_path, origin: args.place_origin, needs, lineRun, flow: workflowName, repository, now, rounds })
+      ? await placeNamedRun(ctx, userId, { target: args.place_device, asker: args.run_on_device, project_path: args.project_path, origin: args.place_origin, needs, lineRun, flow: workflowName, repository, now })
       : null;
     if (named && "refusal" in named) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${named.refusal}`);
     const chosen = named && "device" in named ? named : null;
@@ -954,9 +952,6 @@ export const createFromCli = mutation({
     const asker: any = stays && args.run_on_device
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
-    // The person's own setting, not a machine that broke: no other machine takes the run in its place, the caller names one.
-    const noRounds = asker ? await roundRefusal(ctx, userId, asker, { rounds, now }) : null;
-    if (noRounds) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${noRounds}`);
     const unfit = stays && (asker || repository) ? unfitFor(asker, { needs, lineRun, flow: workflowName, repository, checkout: repository ? await askedCheckout(ctx, asker, userId, args.project_path) : null, folder: args.project_path, now }) : null;
 
     // A detached line run on a problem whose role's runs work on a pool of
@@ -971,6 +966,9 @@ export const createFromCli = mutation({
     const room = lead ? await admitRoleRun(ctx, lead, now, undefined, { needs, repository }) : null;
     // The pool takes the runner's own runs, and anyone's the asking machine cannot run.
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
+    // Bound for the asking machine, which its owner set to take no change runs: no other takes it in its place, the caller names one.
+    const noRounds = asker && !pooled ? await roundRefusal(ctx, userId, asker, { needs, now }) : null;
+    if (noRounds) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${noRounds}`);
     // The sweep starts the line's own flow, so only a line run waits in its queue; any other refuses with the reason.
     // Refused for what keeps it off the line's machines, and only then for why it needs one.
     if (unfit && (!pooled || ("waiting" in pooled && !lineRun))) throw new Error(await notStarted(ctx, { what: taskRow?.short_id ?? workflowName, task: taskRow, lead, needs, flow: workflowName, repository, unfit, now }));

@@ -57,3 +57,6 @@ export function machineCap(key: MachineCapKey, env: NodeJS.ProcessEnv = process.
   const read = wholeFrom(capFloor(key));
   return read(env[cap.env]) ?? read(readLocalConfig()?.[key]?.per_machine) ?? cap.fallback;
 }
+
+/** The slot of change runs' check rounds: a run waits for its place in it however long that takes (workflow/roundPlace.ts). */
+export const ROUND_SLOT = "change_checks" satisfies MachineCapKey;
