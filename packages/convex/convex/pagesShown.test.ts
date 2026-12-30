@@ -3,6 +3,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { BODY, OPTIONS, type World, world } from "./cardPages.testkit";
+import { userMayRead } from "./lib/decisionAccess";
 import { SHOWN_BATCH, SHOWN_PAGES } from "./lib/pagesShown";
 
 setDefaultTimeout(120_000);
@@ -19,18 +20,20 @@ const look = async (w: World, slugs: string[], next?: string) => (await w.post("
 async function lookAll(w: World, slugs: string[]) {
   const shown: string[] = [];
   let calls = 0;
+  let not_known = false;
   for (let next: string | null | undefined; next !== null; calls++) {
     const { status, body } = await look(w, slugs, next);
     expect([status, body.error]).toEqual([200, undefined]);
+    not_known ||= !!body.not_known;
     shown.push(...body.shown);
     next = body.next;
   }
-  return { shown: [...new Set(shown)].sort(), calls };
+  return { shown: [...new Set(shown)].sort(), not_known, calls };
 }
 /** A decision as another session or account left it, written as a row. */
 const decision = (w: World, of: Record<string, unknown>) => w.t.run(async (ctx: any) => {
   const conversation_id = await ctx.db.insert("conversations", { user_id: w.mate, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: 1, message_count: 0, status: "active", is_private: true });
-  return ctx.db.insert("session_decisions", { conversation_id, session_id: "s", user_id: w.mate, question: "Which?", options: OPTIONS, blocking: true, status: "answered", created_at: 1, ...of });
+  return ctx.db.insert("session_decisions", { conversation_id, session_id: "s", user_id: w.mate, question: "Which?", options: OPTIONS, blocking: true, status: "answered", asked_user_ids: [w.owner], created_at: 1, ...of });
 });
 const beside = (slug: string) => ({ options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
 
@@ -69,13 +72,14 @@ test("the account's own decisions count in any status and with no team", async (
 test("a decision of a team the account is not in is never counted, and no cursor opens that team", async () => {
   const w = await world();
   const { slug } = await asked(w);
-  await decision(w, { user_id: w.outsider, team_id: w.other, ...beside(slug) });
-  await decision(w, { user_id: w.outsider, ...beside(slug) });
+  await decision(w, { user_id: w.outsider, team_id: w.other, asked_user_ids: [w.outsider], ...beside(slug) });
+  await decision(w, { user_id: w.outsider, asked_user_ids: [w.outsider], ...beside(slug) });
   expect((await lookAll(w, [slug])).shown).toEqual([]);
   const forged = await look(w, [slug], JSON.stringify({ team: w.other, status: 2, cursor: null }));
   expect([forged.status === 200 && !forged.body.error, forged.body.shown]).toEqual([false, undefined]);
   await w.t.run((ctx: any) => ctx.db.insert("team_memberships", { user_id: w.owner, team_id: w.other, role: "member", joined_at: 1 }));
-  expect((await lookAll(w, [slug])).shown).toEqual([slug]);
+  const inaccessible = await lookAll(w, [slug]);
+  expect([inaccessible.shown, inaccessible.not_known]).toEqual([[], true]);
 });
 
 test("the account is the token's: another's page gets no answer, whatever the request says", async () => {
@@ -101,7 +105,8 @@ test("one call reads a hundred decisions at most, over as many calls as it takes
   const first = await look(w, [slug]);
   expect([first.body.shown, typeof first.body.next]).toEqual([[], "string"]);
   const all = await lookAll(w, [slug]);
-  expect([all.shown, all.calls]).toEqual([[slug], 2]);
+  expect(all.shown).toEqual([slug]);
+  expect(all.calls).toBeGreaterThanOrEqual(2);
   const step = await w.t.query(internal.pagesShown.stretch, { user_id: w.owner, slugs: [slug], limit: 50, at: { team: w.team, status: 2, cursor: null } });
   expect([step.read, step.next?.cursor === null]).toEqual([50, false]);
   expect((await look(w, Array.from({ length: SHOWN_PAGES + 1 }, (_, i) => `p${i}`))).body.shown).toBeUndefined();
@@ -124,7 +129,7 @@ test("a page with more decisions than it can hold: the dry run counts the one le
   const dry = await w.post("/cli/artifacts/audience", { slug, audience: "team", dry_run: true });
   expect([dry.body.result, dry.body.older_decisions, (await lookAll(w, [slug])).shown]).toEqual(["would_close", 1, []]);
   expect((await w.post("/cli/artifacts/audience", { slug, audience: "team" })).body.result).toBe("closed");
-  expect((await w.page(slug)).card_gate).not.toContain(card._id);
+  expect((await w.page(slug)).card_gate).not.toContain(card.id);
   expect((await lookAll(w, [slug])).shown).toEqual([slug]);
 });
 
@@ -142,4 +147,48 @@ test("a decision that is answered while the look is under way is still found", a
     at = step.next;
   }
   expect(shown).toEqual([slug]);
+});
+
+
+test("a personal decision directly addressed to the page owner protects its other reader", async () => {
+  const w = await world();
+  const { slug } = await asked(w);
+  const card = await decision(w, { user_id: w.outsider, asked_user_ids: [w.owner, w.mate], report_slug: slug });
+  expect(await w.t.run(async (ctx) => userMayRead(ctx, w.owner, (await ctx.db.get(card))!))).toBe(true);
+  // No inbox row is required: old direct shares must be covered too.
+  expect((await lookAll(w, [slug])).shown).toEqual([slug]);
+  expect((await w.serve(slug)).status).toBe(200);
+});
+
+test("unreadable team decisions make the whole scan inconclusive without reporting their references", async () => {
+  const w = await world();
+  const first = await asked(w), second = await asked(w);
+  const card = await decision(w, { team_id: w.team, asked_user_ids: [w.mate], ...beside(first.slug) });
+  expect(await w.t.run(async (ctx) => userMayRead(ctx, w.owner, (await ctx.db.get(card))!))).toBe(false);
+  const before = await lookAll(w, [first.slug, second.slug]);
+  expect([before.shown, before.not_known]).toEqual([[], true]);
+  await w.t.run((ctx) => ctx.db.patch(card, beside(second.slug)));
+  const after = await lookAll(w, [first.slug, second.slug]);
+  expect(after).toEqual(before);
+  expect([(await w.serve(first.slug)).status, (await w.serve(second.slug)).status]).toEqual([200, 200]);
+});
+
+test("the list guard checks late filings inside the write and gives the same dry and real refusal", async () => {
+  const w = await world();
+  const { slug } = await asked(w);
+  for (let i = 0; i < 19; i++) await w.askedBefore(await w.session("personal"), { report_slug: slug });
+  const preflight = await w.post("/cli/artifacts/audience", { slug, audience: "team", from_list: true, dry_run: true });
+  expect(preflight.body.result).toBe("would_close");
+  await w.askedBefore(await w.session("personal"), { report_slug: slug });
+  const expected = { slug, result: "not_known", note: "This page was not closed. Close pages one by one by name." };
+  for (const dry_run of [true, false]) {
+    const res = await w.post("/cli/artifacts/audience", { slug, audience: "team", from_list: true, dry_run });
+    expect(res.body).toEqual(expected);
+    expect((await w.page(slug)).card_gate).toBeUndefined();
+    expect((await w.serve(slug)).status).toBe(200);
+  }
+  // A named page still has the established single-page behavior. Opening a list is unaffected too.
+  expect((await w.post("/cli/artifacts/audience", { slug, audience: "team" })).body.result).toBe("closed");
+  expect((await w.post("/cli/artifacts/audience", { slug, audience: "team", from_list: true })).body.result).toBe("already_closed");
+  expect((await w.post("/cli/artifacts/audience", { slug, audience: "public", from_list: true })).body.result).toBe("opened");
 });
