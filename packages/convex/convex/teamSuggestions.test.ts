@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { formatDecisionAnswer } from "@codecast/shared/contracts";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import { performSessionSend, sendMessageV2 } from "./pendingMessages";
@@ -348,6 +349,17 @@ describe("a composer send while the owner is in the session", () => {
       await sendBy(w, "uRiley", "mine", "k5");
       await sendBy(w, "uJordan", pick("1"), "k6");
       expect((await queued(w)).map((r: any) => r.client_id)).toEqual(["k5", "k6"]);
+    });
+
+    test(`${name}: a decision's answer goes straight in only when the server holds it`, async () => {
+      const w = world();
+      const id = await w.db.insert("session_decisions", { conversation_id: "c1", user_id: "uRiley", question: "Ship it?", options: [{ label: "Ship" }, { label: "No" }], status: "answered", answer_index: 1 });
+      const said = (answer: string) => formatDecisionAnswer({ id, question: "Ship it?", answer });
+      await sendBy(w, "uJordan", said("No"), "k8");
+      expect((await queued(w)).map((r: any) => r.client_id)).toEqual(["k8"]);
+      expect((await sendBy(w, "uJordan", said("Ship"), "k9")).suggestion_id).toBeTruthy();
+      expect((await sendBy(w, "uJordan", `${said("No")}\n\nand merge it`, "k10")).suggestion_id).toBeTruthy();
+      expect(await queued(w)).toHaveLength(1);
     });
   }
 
