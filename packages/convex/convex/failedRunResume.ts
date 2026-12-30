@@ -12,7 +12,7 @@ import { verifyApiToken } from "./apiTokens";
 import { trialProjectOf } from "./lineTrial";
 import { repinRunForResume } from "./flowVersions";
 import { canReadRun, ownsRun, resumeRunAt } from "./workflow_runs";
-import { runMachine } from "./lib/runMachine";
+import { keptForRecords, runMachine } from "./lib/runMachine";
 import { resumableRun } from "./lib/runHold";
 
 type Ctx = { db: any };
@@ -36,7 +36,11 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
   if (!resumableRun(run)) throw new ConvexError(`The run is ${run.status}: only a failed run, or an approved one whose merge was left to a person, is resumed at a station (a run waiting on a decision is asked again with cast workflow reask)`);
   const node = at.trim();
   if (!node) throw new ConvexError("Name the station to resume at");
-  if (!(await runMachine(ctx, run))) throw new ConvexError("The run names no machine to pick it up");
+  const machine = await runMachine(ctx, run);
+  if (!machine) throw new ConvexError("The run names no machine to pick it up");
+  // Queued, it waits until the machine is released (orgLine.planQueuedResumes).
+  const kept = opts.queue ? null : await keptForRecords(ctx, run.user_id, machine);
+  if (kept) throw new ConvexError(`${kept}. Add --queue to resume it once the machine is released, or start a new run on another machine`);
   // A run reads the flow versions it started on, resume included; --current-flow moves it onto the current ones first
   // (a queued resume moves when it resumes, onto the versions current then).
   if (opts.currentFlow) await repinRunForResume(ctx, run, node, { check: opts.check || opts.queue });
@@ -54,16 +58,18 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
 
 /**
  * A queued resume (resumeFailedRunCore's `queue`), carried out by the line's sweep once the run's machine has a free
- * slot. It no longer applies to a run that moved since (resumed some other way, or its problem closed): the queue is
+ * slot; on a machine kept for its records it stays queued. It no longer applies to a run that moved since (resumed some other way, or its problem closed): the queue is
  * cleared and nothing starts. A current flow that lost the station also clears it, and the run stays failed.
  */
 export async function resumeQueuedRun(ctx: Ctx, runId: Id<"workflow_runs">, now = Date.now()): Promise<string | null> {
   const run: Doc<"workflow_runs"> | null = await ctx.db.get(runId);
   const queued = run?.resume_queued;
   if (!run || !queued) return null;
+  const machine = await runMachine(ctx, run);
+  if (machine && (await keptForRecords(ctx, run.user_id, machine))) return null;
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   const drop = async () => { await ctx.db.patch(run._id, { resume_queued: undefined }); return null; };
-  if (!resumableRun(run) || !(await runMachine(ctx, run)) || (task && isTerminalTaskStatus(task.status))) return drop();
+  if (!resumableRun(run) || !machine || (task && isTerminalTaskStatus(task.status))) return drop();
   if (queued.current_flow) {
     try {
       await repinRunForResume(ctx, run, queued.at);
