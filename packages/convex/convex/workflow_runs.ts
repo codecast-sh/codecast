@@ -55,6 +55,8 @@ import { isSessionOwner } from "./sessionOwners";
 import { withAgentSessions } from "./lib/runAgentSessions";
 import { changeSessionOf } from "./lib/taskOwner";
 import { closeRunningStations, endRunFields } from "./lib/runEnd";
+import { closeRequestsOfEndedRun } from "./lib/ciClosing";
+import { landAgainRefusal } from "./lib/landAgain";
 import { closeDeployOfStoppedRun } from "./lib/deployRows";
 import { scheduleFailedTell, tellOwed, tellSpawnerRunStopped } from "./runStopTell";
 import { graphOfVersion, pinnedVersionOf, repinToReported, rowAtVersion, runWorkflowOf, versionToPin } from "./lib/runGraph";
@@ -457,6 +459,7 @@ export async function cancelCore(ctx: Ctx, run: any, now = Date.now(), reason = 
   await withdrawOpenGate(ctx, { ...run, status: "failed", fail_reason: reason }, now);
   await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: reason, updated_at: now });
   await stopStationHands(ctx, run);
+  await closeRequestsOfEndedRun(ctx, run._id, now);
   await closeDeployOfStoppedRun(ctx, run, reason, now);
   await tellSpawnerRunStopped(ctx, run, reason);
 }
@@ -1363,6 +1366,8 @@ export const updateProgress = mutation({
     // so the withdraw keeps this report's fail_reason.
     if (args.run_status === "completed" || args.run_status === "failed") await withdrawOpenGate(ctx, { ...run, node_statuses: nodeStatuses, status: args.run_status, fail_reason: args.fail_reason ?? run.fail_reason }, now);
     const endsRun = args.run_status === "completed" || args.run_status === "failed";
+    // The landing CI it still had queued is nobody's now (lib/ciClosing.ts).
+    if (endsRun) await closeRequestsOfEndedRun(ctx, args.run_id, now);
     // A personal run's end is the only witness of its deploy (lib/runDeploy.ts), recorded apart from this report.
     if (endsRun && run.workspace?.startsWith("user:")) await ctx.scheduler.runAfter(0, internal.runDeploys.record, { run_id: args.run_id });
     if (endsRun || (nodeEntry && args.node_status !== "running")) {
@@ -1900,20 +1905,6 @@ export const reaskFromCli = mutation({
     return reaskRunCore(ctx, auth.userId, args.run_id, { at: args.at, asker: args.asker, check: args.check });
   },
 });
-
-/** A landing step's own words for refusing a branch the default branch has moved past ("line: codecast/line-ct-58259
- *  is behind origin/main; rebase it first"): the one refusal a rebase answers. */
-export const BEHIND_MAIN = /\S+ is behind (?:origin\/)?\S+?[;,.\s]/;
-
-/** Why "Rebase and land" cannot start on a run, or null: the run ended, a person answered Ship on its card, and its
- *  landing step refused the branch only because the default branch moved past it. */
-export function landAgainRefusal(run: { status: string; gate_response?: string | null; node_statuses?: Array<{ node_id: string; status: string; result_preview?: string | null }> | null }): string | null {
-  if (run.status !== "completed" && run.status !== "failed") return `The run is ${run.status}: it has not ended`;
-  if (!/^\s*(?:\[?S\]?|ship\b)/i.test(run.gate_response ?? "")) return "Nobody answered Ship on its card";
-  const landing = [...(run.node_statuses ?? [])].reverse().find((n) => n.node_id === "ship" || n.node_id === "merge");
-  if (!landing || landing.status !== "failed" || !BEHIND_MAIN.test(`${landing.result_preview ?? ""} `)) return "Its landing step did not refuse it for being behind the default branch";
-  return null;
-}
 
 // "Rebase and land": an approved fix whose landing step refused it because the default branch moved on. The run picks
 // up at the line's Rebase station on its own machine, keeping its Ship answer and its worktree (the checkpoint's
