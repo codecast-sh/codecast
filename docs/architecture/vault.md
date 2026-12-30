@@ -266,11 +266,12 @@ answer can be lost on the way, and then the client still has only the old one.
 
 **When the key service does not answer**, whoever is signed in stays signed in. A
 refresh answers nothing, which clients treat as a lost connection: they keep what
-they have and ask again. Signing in stops before a code is spent, and the form says
-that signing in is unavailable for the moment.
+they have and ask again. A password reset, email verification or registration
+can finish before signing fails. The form confirms the change and directs the
+person to sign in with their password once signing works again.
 
-**Calls.** A password or code sign-in makes 2 `Sign` calls (one asks first whether
-signing works), GitHub, Google and Apple 3, a refresh 1. Every open window
+**Calls.** Each issued sign-in or refresh token takes one `Sign` call. Rejected
+credentials, redirects and code requests take none. Every open window
 refreshes when it connects again, so a restart of the backend asks for one
 per window at once.
 

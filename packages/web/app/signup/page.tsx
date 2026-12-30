@@ -1,3 +1,5 @@
+import { needsPasswordSignIn } from "@codecast/shared/contracts/signIn";
+import { PasswordSignInRecovery } from "../../components/PasswordSignInRecovery";
 import { Suspense } from "react";
 import Link from "next/link";
 import { useConvexAuth } from "convex/react";
@@ -39,9 +41,11 @@ function SignUpForm() {
 
   if (pendingVerification) {
     return (
-      <EmailVerificationForm email={email} onVerified={verified} onBack={startOver} />
+      <EmailVerificationForm email={email} returnTo={redirectTo} onVerified={verified} onBack={startOver} />
     );
   }
+
+  if (needsPasswordSignIn(error)) return <PasswordSignInRecovery message={error} email={email} returnTo={redirectTo} />;
 
   return (
     <main className="min-h-screen bg-gradient-to-br from-sol-bg via-sol-bg-alt to-sol-bg flex items-center justify-center px-4">

@@ -1,3 +1,5 @@
+import { needsPasswordSignIn } from "@codecast/shared/contracts/signIn";
+import { PasswordSignInRecovery } from "../../components/PasswordSignInRecovery";
 import Link from "next/link";
 import { useLocation } from "react-router";
 import { readPasswordResetLink, type PasswordResetLink } from "@codecast/shared/contracts/passwordResetLink";
@@ -7,6 +9,8 @@ import { Button } from "../../components/ui/button";
 function ResetPasswordForm({ link }: { link: PasswordResetLink }) {
   const { newPassword, setNewPassword, confirmPassword, setConfirmPassword, error, loading, submit: handleSubmit } =
     useResetConfirm(link, () => leaveTo("/inbox"));
+
+  if (needsPasswordSignIn(error)) return <PasswordSignInRecovery message={error} email={link.email} />;
 
   return (
     <main className="min-h-screen bg-gradient-to-br from-sol-bg via-sol-bg-alt to-sol-bg flex items-center justify-center px-4">

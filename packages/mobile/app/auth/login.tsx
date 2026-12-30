@@ -4,7 +4,7 @@ import { StyleSheet, TouchableOpacity, Platform, ScrollView, ActivityIndicator, 
 import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { TextInput } from '@/components/Themed';
 import { Text } from '@/components/Themed';
-import { signInUnavailable } from '@codecast/shared/contracts/signIn';
+import { needsPasswordSignIn, signInUnavailable } from '@codecast/shared/contracts/signIn';
 import { useAuth } from '@/lib/auth';
 import { Link } from 'expo-router';
 import { Theme, Spacing, FontSize, BorderRadius, themedStyles, useTheme } from '@/constants/Theme';
@@ -89,7 +89,14 @@ export default function LoginScreen() {
     try {
       await verifyEmailCode(email, code.trim());
     } catch (error) {
-      appAlert("Couldn't sign in", signInUnavailable(error) ?? 'Invalid or expired code. Check the email and try again.');
+      const recovery = signInUnavailable(error);
+      if (needsPasswordSignIn(recovery)) {
+        setPendingVerification(false);
+        setCode('');
+        appAlert("Sign in", recovery);
+        return;
+      }
+      appAlert("Couldn't sign in", recovery ?? 'Invalid or expired code. Check the email and try again.');
     } finally {
       setLoading(false);
     }

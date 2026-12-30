@@ -12,8 +12,8 @@
 import { sealToken } from "./lib/sealed";
 import { KeyServiceError } from "./lib/keyService";
 import { admitRefreshToken, forgetEndedSessions, withSecret } from "./lib/refreshSecrets";
-import { finishTokens, readyToSignIn, signInKeySet, type StoredTokens } from "./lib/signInTokens";
-import { SIGN_IN_UNAVAILABLE } from "@codecast/shared/contracts/signIn";
+import { finishTokens, signInKeySet, type StoredTokens } from "./lib/signInTokens";
+import { ACCOUNT_CREATED, EMAIL_VERIFIED, PASSWORD_CHANGED, SIGN_IN_UNAVAILABLE } from "@codecast/shared/contracts/signIn";
 import { actionGeneric, httpActionGeneric, internalMutationGeneric } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
@@ -207,10 +207,9 @@ export const signIn = actionGeneric({
   },
   handler: async (ctx, args): Promise<any> => {
     const refreshing = args.provider === undefined && !!args.refreshToken;
+    // Only a request accepted by the provider can spend a signature.
+    const result = await librarySignIn(ctx, args);
     try {
-      // Before the emailed code is spent or the earlier session ended.
-      if (!refreshing) await readyToSignIn();
-      const result = await librarySignIn(ctx, args);
       return result.tokens ? { ...result, tokens: await finishTokens(result.tokens as StoredTokens) } : result;
     } catch (error) {
       if (!(error instanceof KeyServiceError)) throw error;
@@ -219,6 +218,14 @@ export const signIn = actionGeneric({
       // keeps both tokens and asks again later (patches/convex-auth-refresh-keep.mjs).
       // Any other answer, or an error of ours, would sign the person out.
       if (refreshing) return null;
+      // At this point the provider has committed the change and spent any code.
+      if (args.provider === "password") {
+        switch (args.params?.flow) {
+          case "reset-verification": throw new ConvexError(PASSWORD_CHANGED);
+          case "email-verification": throw new ConvexError(EMAIL_VERIFIED);
+          case "signUp": throw new ConvexError(ACCOUNT_CREATED);
+        }
+      }
       throw new ConvexError(SIGN_IN_UNAVAILABLE);
     }
   },

@@ -4,9 +4,9 @@ import { StyleSheet, TouchableOpacity, Platform, ScrollView, ActivityIndicator, 
 import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { TextInput } from '@/components/Themed';
 import { Text } from '@/components/Themed';
-import { signInUnavailable } from '@codecast/shared/contracts/signIn';
+import { needsPasswordSignIn, signInUnavailable } from '@codecast/shared/contracts/signIn';
 import { useAuth } from '@/lib/auth';
-import { Link } from 'expo-router';
+import { Link, router } from 'expo-router';
 import { Theme, themedStyles, useTheme } from '@/constants/Theme';
 import { appAlert } from '@/lib/popups';
 
@@ -67,6 +67,12 @@ export default function SignupScreen() {
         setPendingVerification(true);
       }
     } catch (error: any) {
+      const recovery = signInUnavailable(error);
+      if (needsPasswordSignIn(recovery)) {
+        router.replace('/auth/login');
+        appAlert("Sign in", recovery);
+        return;
+      }
       const message = error?.message || 'Sign up failed';
       if (message.includes('already exists')) {
         appAlert("Couldn't sign up", 'An account with this email already exists');
@@ -84,7 +90,13 @@ export default function SignupScreen() {
     try {
       await verifyEmailCode(email, code.trim());
     } catch (error) {
-      appAlert("Couldn't sign up", signInUnavailable(error) ?? 'Invalid or expired code. Check the email and try again.');
+      const recovery = signInUnavailable(error);
+      if (needsPasswordSignIn(recovery)) {
+        router.replace('/auth/login');
+        appAlert("Sign in", recovery);
+        return;
+      }
+      appAlert("Couldn't sign up", recovery ?? 'Invalid or expired code. Check the email and try again.');
     } finally {
       setLoading(false);
     }

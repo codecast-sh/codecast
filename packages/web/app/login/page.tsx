@@ -42,7 +42,7 @@ function LoginForm() {
 
   if (pendingVerification) {
     return (
-      <EmailVerificationForm email={email} onVerified={verified} onBack={startOver} />
+      <EmailVerificationForm email={email} returnTo={redirectTo} onVerified={verified} onBack={startOver} />
     );
   }
 
