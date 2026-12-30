@@ -116,26 +116,29 @@ const ridesParent = (c: { _id?: string } & SubagentFacts, live: ReadonlySet<stri
   !!c.is_subagent && runsInParentProcess(c) && !live.has(String(c._id));
 
 export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; workflow_run_id?: string; parent_conversation_id?: string } & SubagentFacts>): Promise<MovabilityFacts> {
+  const stays = stayingMachines(await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect());
   const live = await liveAgentsOf(ctx, userId, convs);
-  const runs = new Map<string, any>();
-  let calls = 0;
-  const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) { calls++; runs.set(String(id), await ctx.db.get(id)); } };
-  const parentsRead = new Set<string>();
+  const runIds = new Set<string>();
+  const parentIds = new Set<string>();
   const unread = new Set<string>();
-  // Sessions that could move on their own first: one inside its parent's process is held whatever its run says.
+  // Sessions that could move on their own first: one inside its parent's process is held whatever its run says, and
+  // one on a machine nothing leaves needs no lookup at all. A parent costs up to four calls.
   const nested = (c: { _id?: string } & SubagentFacts) => Number(ridesParent(c, live));
-  for (const c of convs.filter((x: any) => !x.unchecked).sort((a, b) => nested(a) - nested(b))) {
-    if (calls >= MOVABILITY_CALLS) { unread.add(String(c._id)); continue; }
-    await byId(c.workflow_run_id);
-    const parentId = c.parent_conversation_id ? String(c.parent_conversation_id) : null;
-    if (!parentId || parentsRead.has(parentId)) continue;
-    parentsRead.add(parentId);
-    calls += 3;
-    await byId((await ctx.db.get(parentId))?.workflow_run_id);
-    for (const status of ["running", "paused"] as const) {
-      for (const r of await ctx.db.query("workflow_runs").withIndex("by_primary_status", (q: any) => q.eq("primary_conversation_id", parentId).eq("status", status)).collect()) runs.set(String(r._id), r);
-    }
+  for (const c of convs.filter((x: any) => !x.unchecked && !stays.has(x.owner_device_id)).sort((a, b) => nested(a) - nested(b))) {
+    if (runIds.size + 4 * parentIds.size >= MOVABILITY_CALLS) { unread.add(String(c._id)); continue; }
+    if (c.workflow_run_id) runIds.add(String(c.workflow_run_id));
+    if (c.parent_conversation_id) parentIds.add(String(c.parent_conversation_id));
   }
+  // Read together, as the list itself is (collectMigrationCandidates).
+  const runs = new Map<string, any>();
+  const keep = (r: any) => { if (r) runs.set(String(r._id), r); };
+  const runsOf = (parentId: string, status: "running" | "paused") => ctx.db.query("workflow_runs").withIndex("by_primary_status", (q: any) => q.eq("primary_conversation_id", parentId).eq("status", status)).collect();
+  await Promise.all([...[...runIds].map(async (id) => keep(await ctx.db.get(id))), ...[...parentIds].map(async (id) => {
+    const [parent, running, paused] = await Promise.all([ctx.db.get(id), runsOf(id, "running"), runsOf(id, "paused")]);
+    for (const r of [...running, ...paused]) keep(r);
+    const own = parent?.workflow_run_id && String(parent.workflow_run_id);
+    if (own && !runIds.has(own)) { runIds.add(own); keep(await ctx.db.get(own)); }
+  })]);
   const stepRefs = new Set<string>();
   const runParents = new Set<string>();
   for (const run of runs.values()) {
@@ -143,7 +146,6 @@ export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, con
     if (run.primary_conversation_id) runParents.add(String(run.primary_conversation_id));
     for (const n of run.node_statuses ?? []) if (n.status === "running" && n.session_id) stepRefs.add(n.session_id);
   }
-  const stays = stayingMachines(await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect());
   return { live, stepRefs, runParents, stays, unread };
 }
 

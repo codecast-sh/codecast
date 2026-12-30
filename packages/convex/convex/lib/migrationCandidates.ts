@@ -65,13 +65,14 @@ export async function collectMigrationCandidates(
     if (left || listed) seen.add(String(c._id));
     return !left && listed;
   };
-  for (const device of [...devices, undefined]) {
+  // Read together: one after another, a busy person's list ran past the time Convex gives a query.
+  const windows = await Promise.all([...devices, undefined].map(async (device) => ({ device, rows: await ctx.db
+    .query("conversations")
+    .withIndex("by_owner_device", (q: any) => q.eq("user_id", userId).eq("owner_device_id", device?.device_id))
+    .order("desc")
+    .take(300) })));
+  for (const { device, rows } of windows) {
     const wentDownAt = device ? down.get(device.device_id) : undefined;
-    const rows = await ctx.db
-      .query("conversations")
-      .withIndex("by_owner_device", (q: any) => q.eq("user_id", userId).eq("owner_device_id", device?.device_id))
-      .order("desc")
-      .take(300);
     if (device && rows.length === 300) full.add(device.device_id);
     for (const c of rows) if (judge(c, wentDownAt)) out.push(c);
   }
@@ -115,8 +116,7 @@ export async function collectMigrationCandidates(
     older.push(s);
   }
   const ranked = busiestRows(older, older.length);
-  for (const s of ranked.slice(0, room)) {
-    const c = await ctx.db.get(s.conversation_id);
+  for (const c of await Promise.all(ranked.slice(0, room).map((s) => ctx.db.get(s.conversation_id)))) {
     if (!c || c.user_id !== userId || over(c) || doneOnDown(c)) continue;
     out.push(c);
   }
