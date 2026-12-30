@@ -8,7 +8,7 @@ import { normalizeCastCategory, type ParsedCastCommand } from "@codecast/shared/
 import { scanShellWord, tokenizeShellArgs, type ShellToken } from "./shellWords";
 
 export {
-  normalizeCastCategory, parseCastCommandString, splitShellSegments, stripCdPrefix, stripEnvPrefix, stripTimeoutPrefix, unwrapShellCommand,
+  castCommandCount, normalizeCastCategory, parseCastCommandString, splitShellSegments, stripCdPrefix, stripEnvPrefix, stripTimeoutPrefix, unwrapShellCommand,
   type ParsedCastCommand,
 } from "@codecast/shared/contracts/castCommandLine";
 
