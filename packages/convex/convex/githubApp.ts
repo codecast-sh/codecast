@@ -387,7 +387,6 @@ export const withdrawUnroutedRepositoryRows = internalMutation({
     if (!installation) throw new Error(`No installation ${args.installation_id}`);
     const team = installation.team_id;
     if (!team) throw new Error("Only a team installation routes rows to a team");
-
     const page = await (ctx.db.query(args.table) as any)
       .withIndex(MOVABLE_REPOSITORY_TABLES[args.table], (q: any) => q.eq("team_id", team))
       .paginate({ cursor: args.cursor ?? null, numItems: args.page_size ?? 200 });
@@ -478,7 +477,6 @@ import { installationOwner, routingTeamForInstallation } from "./lib/repoTeam";
 export { installationOwner, routingTeamForInstallation };
 
 const installationTeam = routingTeamForInstallation;
-
 /** The installation on `userId`'s own repositories that covers `repository`, or null (installationOwner). */
 async function personalInstallationForRepo(
   ctx: QueryCtx,
@@ -490,7 +488,6 @@ async function personalInstallationForRepo(
   }
   return null;
 }
-
 /**
  * The installation serving `team_id` for `repository`, or null: the team's
  * own, or a member's personal one that routes there (routingTeamForInstallation).
@@ -513,7 +510,6 @@ export const getInstallationForRepoInTeam = internalQuery({
     return null;
   },
 });
-
 /**
  * The personal installation that lets `user_id` act on `repository`, or null.
  * The second half of every user-facing resolution: the work's team is tried
@@ -527,7 +523,6 @@ export const getPersonalInstallationForRepo = internalQuery({
   handler: async (ctx, args) =>
     args.team_id && !(await isTeamMember(ctx, args.user_id, args.team_id)) ? null : await personalInstallationForRepo(ctx, args.user_id, args.repository),
 });
-
 /**
  * The installation that lets `user_id` act on `repository`, or null.
  *
@@ -553,7 +548,6 @@ export async function installationForRepo(
   if (args.team_id) {
     await requireTeamMembership(ctx, args.user_id, args.team_id);
   }
-
   const covering = await installationsCoveringRepo(ctx, args.repository);
   if (args.team_id) {
     for (const installation of covering) {
@@ -562,7 +556,6 @@ export async function installationForRepo(
     }
     return await personalInstallationForRepo(ctx, args.user_id, args.repository);
   }
-
   const personal = await personalInstallationForRepo(ctx, args.user_id, args.repository);
   if (personal) return personal;
   for (const installation of covering) {
@@ -637,7 +630,6 @@ export const deleteInstallation = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
-
     const installation = await ctx.db.get(args.installation_id);
     if (!installation) {
       throw new Error("Installation not found");
@@ -704,7 +696,6 @@ export const fetchInstallationDetails = internalAction({
   },
   handler: async (ctx, args): Promise<InstallationDetails> => {
     const jwt: string = await generateAppJWT();
-
     const response: Response = await fetch(
       `${GITHUB_API_BASE}/app/installations/${args.installation_id}`,
       {
@@ -715,7 +706,6 @@ export const fetchInstallationDetails = internalAction({
         },
       }
     );
-
     if (!response.ok) {
       const errorText = await response.text();
       throw new Error(`Failed to fetch installation: ${response.status} ${errorText}`);

@@ -18,7 +18,6 @@
 // Publish identity: (user_id, source_path). Re-publishing the same file updates
 // the same artifact in place — the URL is stable across revisions — unless the
 // caller forces a fresh one (`cast publish --new`).
-
 import { currentMembershipVisibility } from "./teamVisibility";
 import { v } from "convex/values";
 import { MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_MB, accessSummary, artifactUrl, lineDiff, teamGateRefusal, type DiffOp } from "./lib/artifactRules";
@@ -58,13 +57,11 @@ import { cardFilesPage, findDecision, userMayRead } from "./lib/decisionAccess";
 import { bumpWindow } from "./ipRateLimit";
 import { pageAppValidator } from "./lib/pageAppValidator";
 import { resolvePageApp, teamAppsPolicy, type AppRelation, type AppsPolicy, type ResolvedPageApp } from "@codecast/shared/contracts/pageApp";
-
 // Superseded versions kept per artifact (beyond the current one). Old blobs
 // are snapshotted into artifact_versions on republish; past this cap the
 // oldest snapshot (rows + blobs, including its assets) is pruned so
 // auto-republish loops can't grow storage without bound.
 export const MAX_ARTIFACT_HISTORY = 20;
-
 export const MAX_COMMENT_BATCH = 12;
 // Comment posts per page per minute. Roomy on purpose: replies post one at a
 // time, and delivery into the publishing session is owner-gated, so what this
@@ -1095,13 +1092,11 @@ export type DeliverableComment = {
   author_email?: string;
   author_role: SteerRole;
 };
-
 // Where on the page a comment points (element, timeline moment, words).
 function anchorNote(anchor?: string): string {
   const parts = describePageAnchor(parsePageAnchor(anchor));
   return parts.length ? `\n   ↳ ${defuseFence(parts.join(", "))}` : "";
 }
-
 // The message a delivery puts into the publishing session: one per delivery,
 // however many comments and authors it carries. The owner's own comments are
 // their instructions about the page. A teammate's are a colleague's request
@@ -1148,11 +1143,9 @@ export function commentDeliveryBody(artifact: Doc<"artifacts">, list: Deliverabl
   );
   return out.join("\n");
 }
-
 // Test seam: the session send, swappable so delivery policy is testable
 // without the whole pending_messages rail.
 export const commentDelivery = { send: performSessionSend };
-
 async function deliverCommentsToSession(
   ctx: MutationCtx,
   artifact: Doc<"artifacts">,
@@ -1787,7 +1780,6 @@ async function matchOwnedArtifacts(
     .withIndex("by_slug", (q) => q.eq("slug", target))
     .first();
   if (bySlugMatch && bySlugMatch.user_id === userId) return { rows: [bySlugMatch], scanLimited: false };
-
   for (const exact of [path, target]) {
     if (!exact) continue;
     const rows = await ctx.db
@@ -1796,7 +1788,6 @@ async function matchOwnedArtifacts(
       .take(20);
     if (rows.length) return { rows, scanLimited: false };
   }
-
   const suffix = target.startsWith("/") ? target : `/${target}`;
   const recent = await ctx.db
     .query("artifacts")
@@ -1848,7 +1839,6 @@ export const deleteFromCLI = mutation({
     return { deleted: toCliRow(match) };
   },
 });
-
 // `cast task handoff --page <slug|url>` (the-line.md L6): attach an existing
 // page to a task at its current station. The caller must read the task, and
 // the page must be theirs or a teammate's they may see (the same rule the
@@ -1873,12 +1863,10 @@ export const attachFromCLI = mutation({
     return { ok: true, slug: artifact.slug, url: artifactUrl(artifact.slug), task: resolved.binding.task_short_id, station: resolved.binding.station };
   },
 });
-
 /** A page and everything it owns, stored files included (lib/deletionPlans artifactPlan, the one list). */
 async function deleteArtifactCascade(ctx: MutationCtx, artifact: Doc<"artifacts">): Promise<void> {
   await purgeRow(ctx, artifactPlan(), artifact, { left: Infinity }, {});
 }
-
 /** Delete a page for `userId`: its owner may; in a team whose data is
  * regulated (the page's team gate) a team admin may too, and the delete runs
  * as a logged permanent delete (regulatedDeletion.ts). */

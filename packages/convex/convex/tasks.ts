@@ -4666,11 +4666,9 @@ export const batchAssign = mutation({
       await recordTaskChange(ctx, task._id, byUser(auth.userId), [["assignee", task.assignee, resolvedAssignee]], now);
 
       await patchTask(ctx, task, { assignee: resolvedAssignee, updated_at: now });
-
       if (resolvedAssignee !== task.assignee) {
         await announceAssignment(ctx, { task, assignee: resolvedAssignee, actorUserId: auth.userId, via: "human" }, runnerChecks);
       }
-
       results.push({ short_id, success: true });
     }
 

@@ -727,7 +727,6 @@ describe("setting up a source's webhook", () => {
     expect(((await w.sourceRow()) as any).webhook_secret_enc).toBe(stored);
     expect(await connectionDec(stored, KEY)).toBe(first.secret);
   });
-
   test("two first-time setups at once leave one secret, and the one who lost is told so instead of holding a dead one", async () => {
     process.env.CONVEX_SITE_URL = "https://site.example.com";
     const w = await world({ webhook_secret_enc: undefined });

@@ -991,7 +991,6 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
   const faults = args.ops.map((o, i) => { const f = orgReviseOpError(o); return f ? `ops[${i}]: ${f}` : null; }).filter(Boolean);
   if (faults.length) throw new Error(`The revise ops are not valid:\n- ${faults.join("\n- ")}`);
   const ops = args.ops as OrgReviseOp[];
-
   const rows = await changesOf(ctx, proposal._id);
   const bySeq = new Map<number, ChangeRow>(rows.map((c) => [c.seq, c]));
   // Strictly after the last revise: a verdict names the revise it read by
@@ -1025,7 +1024,6 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
   };
   let nextSeq = rows.reduce((m, c) => Math.max(m, c.seq), 0) + 1;
   const answered: number[] = [];
-
   for (const op of ops) {
     if (op.op === "answer") {
       // An answer is words, not a revision: it changes nothing the person
@@ -1086,11 +1084,8 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
   };
 }
 
-
 // ── The thread (S18) ────────────────────────────────────────────────────────
-
 export const PROPOSAL_MESSAGE_TAG = "proposal-message";
-
 /**
  * What a person's words look like when they land in the author's thread:
  * the chat mention's wrapper shape (a tag with the attributes the reader
@@ -1106,7 +1101,6 @@ export function formatProposalMessage(o: { short_id: string; title: string; chan
   const attrs = `proposal="${o.short_id}"${o.change ? ` change="${o.change.seq}"` : ""}${o.ask ? ` ask="${o.ask.index}"` : ""} from="${q(o.from)}"`;
   return `<${PROPOSAL_MESSAGE_TAG} ${attrs}>\n${neutralizeFrameTags(inner)}\n\n${tail}\n</${PROPOSAL_MESSAGE_TAG}>`;
 }
-
 /**
  * A person, reading the proposal on the org page, says something to the
  * agent that wrote it. The words ride the ordinary pending message rail into
@@ -1241,7 +1235,6 @@ export async function performReply(
     }
     rowsOf.push([...mine.values()].sort((a, b) => a.seq - b.seq));
   }
-
   const now = Date.now();
   const provision = args.provision ?? true;
   const stamp = (text: string | undefined, verdict: OrgReplyVerdict) => ({ verdict, ...(text?.trim() ? { text: text.trim() } : {}), at: now, by: userId });

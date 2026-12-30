@@ -326,7 +326,6 @@ function valueFields(kind: SecretKind, payload: SecretPayload) {
     has_otp: kind === "login" ? !!(payload as LoginPayload).totp_seed : undefined,
   };
 }
-
 async function namesOf(ctx: any, viewer: Id<"users">, ids: (Id<"users"> | undefined)[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const id of new Set(ids.filter(Boolean).map(String))) out.set(id, await namerFor(ctx, viewer).name(await ctx.db.get(id as Id<"users">)));
@@ -617,7 +616,6 @@ export const valueTarget = internalQuery({
     return { renew, exposedKmsDigest, vouched: vouched ? String(vouched) : undefined, id: row._id, seal_row: sealRowOf(row), workspace: row.workspace, kind: row.kind, name: row.name, sites: row.sites, value_updated_at: valueVersion(row), ...valueRefOf(row) };
   },
 });
-
 export const storeValue = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -776,13 +774,10 @@ async function deliverReady(ctx: any, row: SecretRow, fulfiller: Id<"users">, ha
   const refused = locked.length ? await tellAskers(ctx, locked, fulfiller, await accessRefusal(ctx, row, "none", "use", null), `vault-ready-locked:${String(row._id)}`) : false;
   return told || refused;
 }
-
 /** How many times a login rotate merges again after another write landed between its read and its write. */
 const MERGE_ATTEMPTS = 3;
-
 type WriteArgs = { api_token?: string; ref: string; payload: unknown; expected_updated_at?: number; access?: AccessInput; vouch?: string };
 type WriteEvent = "rotated" | "fulfilled" | "refreshed";
-
 const writeValue = (ctx: any, args: WriteArgs, want: "ready" | "requested", event: WriteEvent): Promise<any> => orKeyServiceError(() => sealAndStore(ctx, args, want, event));
 
 async function sealAndStore(ctx: any, args: WriteArgs, want: "ready" | "requested", event: WriteEvent) {
@@ -1344,11 +1339,9 @@ export const tallyUse = internalMutation({
     return row ? await countUses(ctx, row, Math.max(args.through, Date.now() - USE_TALLY_SETTLE_MS)) : 0;
   },
 });
-
 /** Decrypt rows whose read was already recorded; one that no longer decrypts refuses the whole read. */
 const openRows = (ctx: any, rows: SealedRow[]): Promise<{ payloads: SecretPayload[] } | { error: string }> => orKeyServiceError(() => openEach(ctx, rows));
 type SealedRow = { name: string; workspace: string; seal_row: string } & ValueRef;
-
 async function openEach(ctx: any, rows: SealedRow[]): Promise<{ payloads: SecretPayload[] } | { error: string }> {
   const encs = await loadCiphertexts(ctx, rows);
   const out: SecretPayload[] = [];
@@ -1507,7 +1500,6 @@ export const redactionHeld = internalQuery({
   args: { user_id: v.id("users"), refs: v.array(feedRefValidator) },
   handler: async (ctx, args) => stillInFeed(ctx, args.user_id, args.refs as FeedRef[]),
 });
-
 export const redactionPart = internalAction({
   // With `salt`, each value goes as its digests; without, as itself (a daemon from before the digests).
   args: { user_id: v.id("users"), refs: v.array(feedRefValidator), salt: v.optional(v.string()) },

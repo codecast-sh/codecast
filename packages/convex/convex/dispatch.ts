@@ -409,7 +409,6 @@ export async function applyPatches(
   for (const [table, docs] of Object.entries(patches)) {
     const config = Object.prototype.hasOwnProperty.call(TABLE_CONFIG, table) ? TABLE_CONFIG[table] : undefined;
     if (!config) continue;
-
     for (const [docKey, fields] of Object.entries(docs)) {
       if (isCloseAdoption(table, fields)) {
         adoptions.push([docKey, fields]);
@@ -438,7 +437,6 @@ export async function applyPatches(
         await patchCommentWithRevision(ctx as any, comment, safe as any, conversation as any);
         continue;
       }
-
       if (config.kind === "collection") {
         const documentId = ctx.db.normalizeId(table, docKey);
         if (!documentId) continue;
@@ -1279,7 +1277,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // A Claude provider profile is refused here, before any row exists, or pins the create to its machine.
     const profiled = await opencodeProfileCreate(ctx, runnerUserId, fromConvexAgentType(agentType), await codexProfileCreate(ctx, runnerUserId, fromConvexAgentType(agentType), await claudeProfileCreate(ctx, runnerUserId, fromConvexAgentType(agentType), opts)));
     opts = profiled.opts;
-
     const mappings = await ctx.db
       .query("directory_team_mappings")
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
@@ -1310,7 +1307,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         }
       }
     }
-
     const conversationPath = resolvedGitRoot || resolvedProjectPath;
     let { teamId: resolvedTeamId, isPrivate, autoShared } = resolveTeamForPath(
       mappings,
@@ -1426,7 +1422,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         ? { owner_device_id: opts.cloud_device_id, cloud_placement: "pending" as const, cloud_workspace: cloudWorkspace, cloud_start_from: cloudStartFrom }
         : {}),
     });
-
     await ctx.db.patch(conversationId, { short_id: conversationId.toString().slice(0, 7) });
     await retainSessionCreator(ctx, conversationId, userId, runnerUserId);
     // A team session has no person owners: the team owns it.
@@ -3064,7 +3059,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       comment_id: commentId as Id<"review_comments">,
     });
   },
-
   askAgentInThread: async (ctx, _userId, _args, result) => {
     const r = receiptLocalResult<{
       conversationId: string;
