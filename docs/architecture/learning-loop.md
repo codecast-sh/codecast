@@ -248,7 +248,12 @@ A codecast judge is a model call step: one prompt, one answer, no tools.
   starts, since a moment's text waits in the queue and the product may no
   longer let it out. It answers with an env for that one session, or refuses.
   A refusal ends every queued review of the moment for good and lets go of
-  its text and every transcript kept of it, finished reviews' included.
+  its text and every transcript kept of it, finished reviews' included. It
+  holds for every judge's review of the moment claimed with it, one whose own
+  gateway let it out included, and the machine keeps it on disk (no
+  conversation text) and sends it again until the server has it.
+  Only a gateway that leaves `session` out runs unasked: one that names it
+  wrongly, or answers with an env that is none, starts nothing.
   Nothing starts without an answer: a gateway that cannot be reached or says
   the product is unavailable (429, 502, 503, 504) leaves the review waiting its turn, and any
   other error for a subject costs that review a try.
