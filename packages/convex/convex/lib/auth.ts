@@ -30,9 +30,16 @@ export async function requireUserOrToken(...args: Parameters<typeof platformGetU
   return userId;
 }
 
-// A token can still verify after its session ends. Hide that identity from
-// mutations and tell signed-in clients to return to login. Read only the
-// session, so user heartbeats cannot cause write conflicts here.
+// A sign-in whose account no longer exists. Its token goes on verifying for up
+// to a year, wherever the person was still signed in, so removing the account
+// is not enough: a mutation that asks who is calling is told nobody
+// (functions.ts, and the few modules on the raw builder), and the web and the
+// phone, told the sign-in ended (accountEmail.signInEnded), go to the login
+// page.
+//
+// The session row is read first. It is there for a live sign-in and is hardly
+// ever written, so a live call never reads the user row, which every heartbeat
+// writes, and gains no write conflicts from this.
 
 /** What a token's subject holds: "<user id>|<session id>" (Convex Auth). */
 const DIVIDER = "|";
@@ -42,7 +49,7 @@ export async function subjectEnded(db: Pick<QueryCtx["db"], "get" | "normalizeId
   const sessionId = session ? db.normalizeId("authSessions", session) : null;
   // Not a sign-in this deployment opened, so there is nothing to call ended.
   if (!sessionId) return false;
-  return (await db.get(sessionId))?.userId !== userId;
+  return (await db.get(sessionId)) === null && (await db.get(userId)) === null;
 }
 
 /** The mutation's ctx, with an ended sign-in read as signed out. */
