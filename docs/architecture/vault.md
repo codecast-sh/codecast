@@ -330,7 +330,7 @@ CODECAST_PROD_RUN=vault-key-move CODECAST_PROD_YES=sd-N packages/convex/run.sh <
 ```
 
 `sd-N` is the decision with a person's yes. Each call reads it first
-(`scripts/decision-yes.mjs`): a card of the category `production` whose question or context
+(`packages/convex/scripts/decision-yes.mjs`): a card of the category `production` whose question or context
 names `vault-key-move`, answered Ship or Yes on the card itself, at most 60 days ago. The way
 back stays open after that. This keeps a session from starting without the yes or on the yes to
 something else. It is no lock against one that sets out to forge it: a session on a person's
@@ -339,7 +339,7 @@ back in codecast, so to stop the run, tell the session that has it.
 
 - **Reads and the move of what is stored:** `connectionKeyRotation:keyServiceCheck`, `:check`
   and `:run`, `refreshSecrets:countOld`, `mailKey:kind`.
-- **Settings, `key-move <verb>`** (`scripts/key-move.mjs`). The names are a fixed list, and each
+- **Settings, `key-move <verb>`** (`packages/convex/scripts/key-move.mjs`). The names are a fixed list, and each
   has its own conditions, read from production at that moment:
 
 | | Refused unless | Undo |
