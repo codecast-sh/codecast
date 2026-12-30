@@ -28,7 +28,7 @@ import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFl
 import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries, SETUP_COPY_FALLBACK } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
-import { copiesTo, KEYS_STAY, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { copiesTo, homeRefused, KEYS_STAY, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
 import { RENEW_RECEIVER } from "./renewOnly.py.js";
 import { deviceId as localDeviceId, deviceLabel } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
@@ -781,7 +781,7 @@ export interface ProviderKeysPushOutcome {
  * credential push) with a hard 60s kill so a wedged ssh can't leak.
  */
 export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: string | null): Promise<ProviderKeysPushOutcome> {
-  if (renewsAtMost(host)) return blob === null ? { pushed: true, said: KEYS_STAY } : renewed(await renewAsync(host, "keys", blob));
+  if (renewsAtMost(host)) return blob === null ? leftOut(host, KEYS_STAY) : renewed(await renewAsync(host, "keys", blob));
   // No local keys → remove the remote store so "cleared here" means "cleared there".
   const argv = blob === null
     ? [...sshBase(host), sshDestination(host), "rm -f ~/.codecast/provider-keys.json"]
@@ -840,10 +840,10 @@ export async function copyAgentAuthToRemoteAsync(host: RemoteHost, bundle: Agent
 /** A machine whose home stays as it is (copiesTo) gets its sign-ins renewed at most, never written whole. */
 const renewsAtMost = (host: RemoteHost): boolean => !copiesTo(host).home;
 /** What such a machine gets when it takes no sign-ins either: nothing, and it is not dialed. */
-const nothingSent = (host: RemoteHost): AgentAuthPushOutcome | undefined => (copiesTo(host).signIns === "none" ? { pushed: true, kept: [], said: "no sign-ins sent there" } : undefined);
+const nothingSent = (host: RemoteHost): AgentAuthPushOutcome | undefined => (copiesTo(host).signIns === "none" ? { ...leftOut(host, "no sign-ins sent there"), kept: [] } : undefined);
 /** The renew-only push (renewOnly.py.ts), for a machine that renews at most. */
-const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(kind, runReceiver(host, RENEW_RECEIVER, { kind, body }));
-const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body }));
+const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(host, kind, runReceiver(host, RENEW_RECEIVER, { kind, body }));
+const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(host, kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body }));
 
 /** A failed renewal throws like any other failed push of a login. */
 function renewed(r: AgentAuthPushOutcome, cred?: string): CredentialPushOutcome {
@@ -883,7 +883,7 @@ export function ensureRemoteCodexTrust(host: RemoteHost, remoteCwd: string, orig
     if (cfg?.user_id) who = { userId: cfg.user_id, deviceId: localDeviceId() };
   }
   if (!who) return { pushed: false, kept: [], reason: "not logged in on this laptop — cast login" };
-  if (renewsAtMost(host)) return { pushed: true, kept: [], said: "no trust entry added" };
+  if (renewsAtMost(host)) return { ...leftOut(host, "no trust entry added"), kept: [] };
   return copyAgentAuthToRemote(host, trustOnlyBundle(who, [remoteCwd]));
 }
 
@@ -1037,7 +1037,7 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   //    (never replicate a logged-out/expired blob); the daemon's push loop
   //    heals the remote within a minute of the local login recovering.
   host = await withReservation(host);
-  const to = copiesTo(host); if (!to.home) throw new Error(`nothing was moved to ${host.address}: ${to.why}`);
+  const kept = homeRefused(host); if (kept) throw new Error(`nothing was moved to ${host.address}: ${kept}`);
   const credPush = copyCredentialToRemote(host);
   if (!credPush.pushed) {
     console.error(`WARNING: credential not pushed (${credPush.reason}) — the moved session will hit "Login expired" until the local login is healthy`);
