@@ -19,7 +19,7 @@ import { accessStampFor, authorizedFor } from "./accessKeys";
 import { buildLadder, workspaceAdmins } from "./roleLadder";
 import { checkConversationAccess } from "../privacy";
 import { internal } from "../_generated/api";
-import { finishedChild, waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
+import { finishedChild, liftsAskingSession, waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { deadParentAt, humanStarterUser, ownersModelOn, sessionOwnerFactsOf } from "../sessionOwners";
 
 export type InboxOwnerFields = { owners_model: true; implicit_owner: string | null; owner_session_id: string | null };
@@ -219,6 +219,13 @@ export async function unseatedChild(ctx: { db: any }, conv: any): Promise<boolea
   if (finishedChild(conv)) return true;
   const owners = await inboxOwnersOf(ctx, conv);
   return !!owners?.implicit_owner && owners.implicit_owner !== String(conv.user_id);
+}
+
+/** A question of the session's own is open in front of a person: a pending card that lifts it into Questions (shared
+ *  liftsAskingSession), whatever its pin says. */
+export async function askingCard(ctx: { db: any }, conv: any): Promise<boolean> {
+  const cards: any[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).take(50);
+  return cards.some((d) => liftsAskingSession(d) && (d.asked_user_ids === undefined || d.asked_user_ids.length > 0));
 }
 
 /** The wait reaches its people (waitAudienceOf, never one of `exclude`):
