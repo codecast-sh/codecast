@@ -14035,6 +14035,7 @@ async function processCodexSessionPass(
         const firstMessageTimestamp = messages[0]?.timestamp;
         const firstUserMessage = messages.find(msg => msg.role === "user");
         const agentTaskId = triggerRunTaskId(sessionId, firstUserMessage?.content);
+        if (agentTaskId) void import("./codexOldTerminal.js").then((m) => m.stampRunTerminal(agentTaskId, sessionId, tmuxExec)).catch(() => {}); // its terminal may be gone
         const matchedStartedConversation = (await matchStartedStub("codex", sessionId, projectPath))?.conversationId ?? null;
         if (matchedStartedConversation) {
           const tmuxEntry = startedSessionTmux.get(matchedStartedConversation);
@@ -27171,6 +27172,13 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
         if (isDeliveryVerdict(err)) throw err;
       }
     }
+
+    if (ready && agentType === "codex" && !forkFromSessionId) await (await import("./codexOldTerminal.js")).closeOldCodexTerminals(sessionId, tmuxSession, {
+      tmux: tmuxExec, log: logDelivery, locked: withTmuxLock, agentPid: findAgentPidInTree, processes: () => snapshotProcessTableAsync({ timeout: 3000 }),
+      runGoesOn: (terminal) => runningTriggerRuns.has(terminal), plan: (terminal) => tmuxSessionReapPlan(terminal, "continues"),
+      busy: (screen) => paneTeardownBlock("codex", screen), draft: (terminal) => tmuxComposerDraft(terminal),
+      close: (terminal) => killTmuxSessionAndTree(terminal, "continues", "resumed-elsewhere"),
+    });
 
     // Inject the message (skip if empty — resume-only mode)
     if (content) {
