@@ -215,7 +215,7 @@ const OTHER_BEARERS: Record<string, number> = {
   // Opened by the connection's own reader (readTokenCredential, singleFlightRefresh, openModSecret).
   "modServer.ts": 1, "linearApi.ts": 1, "meetingCalendar.ts": 1, "lib/issueProviders/kaneoApi.ts": 1, "lib/tokenHttp.ts": 1,
   // The deployment's own keys.
-  "pageClears.ts": 1, "callFace.ts": 1, "channels/linq.ts": 1, "lib/anthropic.ts": 1, "lib/pushRelay.ts": 2, "lib/speechWorker.ts": 1, "lib/openai.ts": 1, "lib/livekitServer.ts": 1,
+  "pageClears.ts": 1, "mailKey.ts": 1, "callFace.ts": 1, "channels/linq.ts": 1, "lib/anthropic.ts": 1, "lib/pushRelay.ts": 2, "lib/speechWorker.ts": 1, "lib/openai.ts": 1, "lib/livekitServer.ts": 1,
 };
 test("whoever sends a stored token opens it", () => {
   const over: string[] = [];
