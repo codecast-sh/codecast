@@ -543,6 +543,13 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
     }
   }
 
+  // A gate writes to its asker (its card sent back, a second visit) and its answerer (each question typed), so a
+  // station whose session gets nothing after its brief can be neither.
+  for (const gate of graph.nodes.values()) for (const role of ["asker", "answerer"] as const) {
+    const named = gate.type === "human" && gate[role] ? graph.nodes.get(gate[role]!) : undefined;
+    if (named?.one_brief) errors.push(`${gate.id} [${role}="${named.id}"]: ${named.id} has one_brief=true, and a gate writes to its ${role} after the brief: name another station, or drop one_brief`);
+  }
+
   // A subagent is a helper its station's session starts, never a step: no route reaches it or leaves it, and it has
   // instructions of its own (the presenter may add none to the base it reads).
   for (const node of graph.nodes.values()) {

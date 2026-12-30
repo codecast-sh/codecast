@@ -172,3 +172,18 @@ describe("the presenter as a subagent (flows.md FL12)", () => {
     expect(validateWorkflow(dangling).join("\n")).toContain(`helper [subagent_of="nobody"] names no station`);
   });
 });
+
+test("a gate cannot name a station with one brief as its asker or answerer: it writes to both after the brief", () => {
+  const graph = (role: string, attrs: string) => parseWorkflowSource(`digraph g {
+    start [shape=Mdiamond]
+    review [backend=session, agent=claude, prompt="review it"${attrs}]
+    gate [shape=hexagon, ${role}=review, prompt="Ship?"]
+    exit [shape=Msquare]
+    start -> review -> gate
+    gate -> exit [label="[A] Approve"]
+  }`);
+  for (const role of ["asker", "answerer"]) {
+    expect(validateWorkflow(graph(role, ", one_brief=true")).join("\n")).toContain(`gate [${role}="review"]: review has one_brief=true`);
+    expect(validateWorkflow(graph(role, "")).join("\n")).not.toContain("one_brief");
+  }
+});
