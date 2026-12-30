@@ -237,9 +237,14 @@ run_push() {
     trap - TERM INT HUP
     return "$code"
 }
-# The push bundles the auth library from node_modules, and one installed before this patch would leave a tool's ended
-# sessions open for the tokens they handed out (ct-119227).
-(cd "$ROOT" && bun patches/convex-auth-tool-sessions.mjs)
+# Part of what the backend runs is @convex-dev/auth as patches/ changes it, and the bundle takes it from node_modules. A
+# tree installed before a patch landed would push the library without it, so the patches are applied here too: each is
+# skipped where it already is.
+if ! (cd "$ROOT" && bash patches/convex-auth-iss-fix.sh) >&2; then
+    echo "REFUSING to deploy: the patches to @convex-dev/auth do not apply to this tree's node_modules (above). Run 'bun install' at $ROOT." >&2
+    exit 1
+fi
+
 # Files that register no function are left out of the push as modules of their own (scripts/entry-filter.cjs says why).
 # CONVEX_DEPLOY_ALL_FILES=1 in front of this script pushes every file.
 ENTRY_FILTER="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$PWD/scripts/entry-filter.cjs\""

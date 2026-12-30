@@ -293,9 +293,10 @@ async function signature(): Promise<string> {
 
 async function push(): Promise<number> {
   // Step 4 already proved the tree green; the CLI's own pass would be a second fresh whole-program tsc per push.
-  // As deploy.sh does: the auth library in node_modules is patched first (ct-119227), and the filter leaves out files that register no function.
-  const patched = await run(["bun", "patches/convex-auth-tool-sessions.mjs"], { cwd: ROOT, inherit: true, timeoutMs: 60_000 });
+  // The bundle takes @convex-dev/auth from node_modules, so a tree installed before a patch landed is patched here (deploy.sh does the same).
+  const patched = await run(["bash", "patches/convex-auth-iss-fix.sh"], { cwd: ROOT, inherit: true, timeoutMs: 60_000 });
   if (patched.code !== 0) return patched.code;
+  // The filter leaves out files that register no function, as deploy.sh does.
   const NODE_OPTIONS = [process.env.NODE_OPTIONS, `--require="${join(PKG, "scripts", "entry-filter.cjs")}"`].filter(Boolean).join(" ");
   const r = await run([join(PKG, "node_modules", ".bin", "convex"), "dev", "--once", "--typecheck", "disable"], { cwd: PKG, inherit: true, timeoutMs: 15 * 60_000, env: { NODE_OPTIONS } });
   return r.code;
