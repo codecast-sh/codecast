@@ -385,6 +385,28 @@ describe("mergeBranch", () => {
       } finally { r.done(); }
     });
 
+    test("a stale tree is read against what main's merges brought in, in one git command a file", () => {
+      const r = withApi();
+      try {
+        const names = ["docs/naïve plan.md", "one.md", "two.md", "three.md"];
+        land(r, Object.fromEntries(names.map((n) => [n, "old\n"])), "add the docs");
+        const stale = r.git(r.work, "rev-parse", "HEAD^{tree}");
+        branch(r);
+        change(r, Object.fromEntries(names.map((n) => [n, "new\n"])), "rewrite the docs");
+        onMain(r);
+        land(r, { "other.md": "other\n" }, "add other");
+        r.git(r.work, "merge", "-q", "--no-ff", "-m", "merge the rewrite", "b");
+        const theirs = r.git(r.work, "rev-parse", "HEAD"), rewrite = r.git(r.work, "rev-parse", "HEAD^2");
+        const landing = r.git(r.work, "commit-tree", stale, "-p", theirs, "-m", "fix: b");
+        let ran = 0;
+        const counted: Exec = (...a) => { ran++; return defaultExec(...a); };
+        const undone = undoneChanges(counted, r.work, theirs, landing);
+        expect(undone.map((u) => u.file).sort()).toEqual([...names, "other.md"].sort());
+        for (const u of undone.filter((u) => u.file !== "other.md")) expect(u.commit).toBe(rewrite);
+        expect(ran).toBeLessThan(names.length + 8);
+      } finally { r.done(); }
+    });
+
     test("a landing that keeps main's other work is held with both files named when the branch's own commits never deleted the module", () => {
       const r = withApi();
       try {
