@@ -8020,8 +8020,10 @@ export default defineSchema({
   decision_backfill_runs: defineTable({
     name: v.string(),
     step: v.union(v.literal("team"), v.literal("search")),
-    status: v.union(v.literal("running"), v.literal("done")),
+    status: v.union(v.literal("running"), v.literal("done"), v.literal("failed")),
     cursor: v.optional(v.string()),
+    // Tries at the page the cursor names: 0 once a page gets through; past MAX_ATTEMPTS the run stops as failed.
+    attempts: v.optional(v.number()),
     team: v.record(v.string(), v.number()),
     search: v.record(v.string(), v.number()),
     started_at: v.number(),
