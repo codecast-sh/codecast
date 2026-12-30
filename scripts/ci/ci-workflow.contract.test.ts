@@ -256,11 +256,22 @@ describe("test shards", () => {
 });
 
 describe("CLI loop-budget isolation", () => {
+  test("isolation matches the actual shard command's dot-prefixed paths", () => {
+    const cli = jobs["test-cli"].steps.find((step: any) => step.name === "Unit tests (cli package)").run;
+    const isolated = /grep -Fqx '([^']+)'/.exec(cli)?.[1];
+    expect(isolated).toBe("./src/recursiveWatcher.test.ts");
+    const listed = Bun.spawnSync([process.execPath, "scripts/ci/test-shards.ts", "packages/cli", "1/1"], { cwd: new URL("../../", import.meta.url).pathname });
+    expect(listed.exitCode).toBe(0);
+    const files = listed.stdout.toString().trim().split("\n");
+    expect(files.filter((file) => file === isolated)).toHaveLength(1);
+    expect(cli).toContain(`awk '$0 != "${isolated}"'`);
+  });
+
   test("the watcher file runs once, before sibling workers, with its unchanged assertions and timeout", () => {
     const cli = jobs["test-cli"].steps.find((step: any) => step.name === "Unit tests (cli package)").run;
-    expect(cli).toContain("grep -qx 'src/recursiveWatcher.test.ts'");
+    expect(cli).toContain("grep -Fqx './src/recursiveWatcher.test.ts'");
     expect(cli).toContain("bun test src/recursiveWatcher.test.ts --timeout=20000 --reporter=junit");
-    expect(cli).toContain(`awk '$0 != "src/recursiveWatcher.test.ts"'`);
+    expect(cli).toContain(`awk '$0 != "./src/recursiveWatcher.test.ts"'`);
     expect(cli.indexOf("bun test src/recursiveWatcher.test.ts")).toBeLessThan(cli.indexOf("bun test --parallel"));
     expect(cli).toContain('[ -n "$files" ] || exit 0'); // never fall back to running the whole tree
     expect(cli).not.toContain("--rerun");
