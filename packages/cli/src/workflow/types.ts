@@ -62,6 +62,10 @@ export interface WorkflowNode {
   // Session nodes: the hand reviews the bound task (the-line.md L3). It is
   // spawned as the task's reviewer, never as the running role's hand.
   reviewer?: boolean;
+  // Session nodes: the hand stays with its agent when that one is out of usage, and waits for the limit, where the run
+  // would move it to the other agent and tell it to go on (subjectLimit.ts HandRelay). For a hand no message may reach
+  // after its brief, such as a reviewer whose landing refuses the verdict then.
+  keeps_agent?: boolean;
   // A named agent definition (cast agent ls): client, model, effort, tools
   // and prompt. Node-level agent/model/reasoning_effort override its parts.
   definition?: string;

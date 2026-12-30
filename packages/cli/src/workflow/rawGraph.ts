@@ -296,6 +296,7 @@ export class Parser {
     if (attrs.asks_if) node.asks_if = String(attrs.asks_if);
     if (attrs.refresh !== undefined) node.refresh = attrs.refresh === true || attrs.refresh === "true";
     if (attrs.reviewer !== undefined) node.reviewer = attrs.reviewer === true || attrs.reviewer === "true";
+    if (attrs.keeps_agent !== undefined) node.keeps_agent = attrs.keeps_agent === true || attrs.keeps_agent === "true";
     if (attrs.temperature !== undefined) node.temperature = attrs.temperature as number;
     if (attrs.timeout !== undefined) node.timeout = Number(attrs.timeout);
     if (attrs.silent !== undefined) node.silent = Number(attrs.silent);
