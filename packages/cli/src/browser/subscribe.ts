@@ -41,7 +41,6 @@ import { codecastDir } from "../codecastDir.js";
 import { resolveCastInvocation } from "../castInvocation.js";
 import { hideUrlFields } from "./redaction.js";
 import { signInHost } from "./siteGuard.js";
-import { noteSignIn, signedInSince } from "./signIns.js";
 import { evalInPage, type PageCtx } from "./pageEval.js";
 import { bridgeEndpointIfConfigured, browserDestination } from "./bridge/real.js";
 import { readCdpJson } from "./cdp.js";
@@ -61,12 +60,9 @@ export type PageCondition = {
   change?: boolean;
   /** A handoff (`cast browser handoff`) by id: holds once it is no longer waiting on the human. */
   handoff?: string;
-  /** That handoff is a sign-in to this site: finishing any session's card for it since then holds too (signIns.ts). */
-  signIn?: SignInWait;
+  /** The site that handoff is a sign-in to: the extension also ends it when another session's card for the site is finished. */
+  signIn?: string;
 };
-
-/** `on` is the device whose Chrome was named with `--on`: a sign-in there says nothing about this one's. */
-export type SignInWait = { site: string; since: number; on?: string };
 
 export type PageState = {
   url: string; title: string; text: string; selector: boolean | null; fn: boolean | null;
@@ -237,21 +233,13 @@ const readsPage = (c: PageCondition): boolean => !!(c.described || c.url || c.te
 
 export async function readPage(o: PageCtx, c: PageCondition): Promise<PageState | { error: string }> {
   if (c.handoff) {
-    const own = await readHandoffState(o, c.handoff);
-    if (typeof own !== "string") return own;
-    const handoff = c.signIn ? sharedSignIn(own, c.signIn) : own;
+    const handoff = await readHandoffState(o, c.handoff);
+    if (typeof handoff !== "string") return handoff;
     if (!readsPage(c) || handoff === "gone") return { url: "", title: "", text: "", selector: null, fn: null, handoff };
     const page = await readPageText(o, c);
     return "error" in page ? page : { ...page, handoff };
   }
   return readPageText(o, c);
-}
-
-/** A sign-in handoff's state, counting the other sessions' cards for the same site: this one's Continue is noted for them, and theirs ends its wait. */
-export function sharedSignIn(own: string, signIn: SignInWait, now = Date.now(), file?: string): string {
-  const key = signIn.on ? `${signIn.site} on ${signIn.on}` : signIn.site;
-  if (own === "done") noteSignIn(key, now, file);
-  return own === "waiting" && signedInSince(key, signIn.since, file) ? "signed-in" : own;
 }
 
 async function readPageText(o: PageCtx, c: PageCondition): Promise<PageState | { error: string }> {
@@ -455,13 +443,14 @@ export async function readHandoffState(o: PageCtx, id?: string): Promise<string 
 
 /** Written when the trigger is armed, so it names every way a handoff ends; `subscriptions` shows which one. */
 function handoffWakePrompt(sub: Subscription): string {
+  const { signIn } = (sub.data as Data).condition;
   return [
     `The step you handed the human on your tab is no longer waiting (cast browser subscription ${sub.id}): they clicked Continue, it timed out, or the tab went away.`,
     "",
-    ...((sub.data as Data).condition.signIn
-      ? [`If the handoff still says it is waiting, the human signed in to ${(sub.data as Data).condition.signIn!.site} from another session's card, which signs your tab in too: take yours down (\`cast browser${destinationFlags()} handoff --cancel\`), reload the tab and carry on.`, ""]
+    ...(signIn
+      ? [`It was a sign-in to ${signIn}, and the human may have finished it from another session's card in the same Chrome, perhaps for another account. Reload your tab and check that it is signed in, as the account you need, before you go on. If it is not, hand the sign-in off again and name the account.`, ""]
       : []),
-    `1. See which: \`cast browser${destinationFlags()} handoff --status\` says how it ended, and \`${sub.read}\` shows where the page is now.`,
+    `1. See which: \`cast browser${destinationFlags()} subscriptions\` says how it ended (${sub.id}), and \`${sub.read}\` shows where the page is now.`,
     `2. ${sub.note ? `Carry on: ${sub.note}` : "Carry on with the work that needed them."}`,
   ].join("\n");
 }

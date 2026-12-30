@@ -296,7 +296,8 @@ export interface BridgeTab {
   profile?: string;
 }
 
-export type BridgeHandoffState = "waiting" | "done" | "expired" | "cancelled";
+/** "answered": the human finished another session's sign-in to the same site in this Chrome (`signIn`), which took this card down too. */
+export type BridgeHandoffState = "waiting" | "done" | "answered" | "expired" | "cancelled";
 export interface BridgeHandoffSession {
   /** Session title shown on the handoff card. */
   title?: string;
@@ -326,7 +327,7 @@ export type BridgeKeepReason = "handoff" | "lent" | "pinned" | "claimed" | "audi
 
 /**
  * Methods the extension answers itself on a tab's CDP session, never passed
- * to Chrome. `Cast.handoff {text, id?, timeoutMs?, raise?, session?}` shows the
+ * to Chrome. `Cast.handoff {text, id?, timeoutMs?, raise?, session?, signIn?}` shows the
  * handoff card and answers `{id, state, shown, expires}`; `{cancel: true}`
  * takes it down.
  */
