@@ -310,6 +310,16 @@ describe("the scan", () => {
     expect(open(`export const f = query({ args: {}, handler: async (ctx, a) => ctx.db.get(a.id) });`)).toBe(true);
   });
 
+  test("wrapping a mutation does not count as checking its caller", () => {
+    for (const setup of [
+      'import { mutation } from "./functions";',
+      'import { liveSignInMutation } from "./lib/auth"; const mutation = liveSignInMutation(rawMutation);',
+    ]) {
+      const scan = probe(setup + "export const f = mutation({ handler: (ctx, a) => ctx.db.get(a.id) });");
+      expect(scan.open([{ file: "probe.ts", name: "f", kind: "mutation" }])).toHaveLength(1);
+    }
+  });
+
   test("accepts one that asks, itself or through a helper in another file", () => {
     expect(open(`export const f = query({ handler: async (ctx) => { const me = await getAuthUserId(ctx); return me; } });`)).toBe(false);
     expect(open(

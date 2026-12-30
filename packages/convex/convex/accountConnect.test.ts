@@ -154,6 +154,15 @@ describe("connecting an existing account", () => {
     expect(await s.authed.query(api.accountEmail.canConnectAccount, {})).toBe(false);
   });
 
+  test("a mismatched session has ended, while foreign and sessionless subjects are left alone", async () => {
+    const s = await setup();
+    const other = await s.t.run((ctx) => ctx.db.insert("authSessions", { userId: s.fresh, expirationTime: Date.now() + 1e9 }));
+    const ended = (subject: string) => s.t.withIdentity({ subject }).query(api.accountEmail.signInEnded, {});
+    expect(await ended(`${s.original}|${other}`)).toBe(true);
+    expect(await ended(`${s.original}|foreign-session`)).toBe(false);
+    expect(await ended(s.original)).toBe(false);
+  });
+
   test("where the emptied account is still signed in, its sign-in is told it ended and can make nothing", async () => {
     const s = await setup();
     const { session, live } = await s.t.run(async (ctx) => ({
@@ -179,8 +188,11 @@ describe("connecting an existing account", () => {
     }));
     expect(left).toEqual({ teams: 1, tokens: 0, buckets: 0, sessions: [live] });
 
-    // The account it moved to is untouched, also from a token whose session row is gone.
-    const mine = s.t.withIdentity({ subject: `${s.original}|${session}` });
+    // The original account still exists. Only its own live session can act.
+    const gone = s.t.withIdentity({ subject: `${s.original}|${session}` });
+    expect(await gone.query(api.accountEmail.signInEnded, {})).toBe(true);
+    await expect(gone.mutation(api.teams.createTeam, { name: "Gone" })).rejects.toThrow("Not authenticated");
+    const mine = s.t.withIdentity({ subject: `${s.original}|${live}` });
     expect(await mine.query(api.accountEmail.signInEnded, {})).toBe(false);
     expect(await mine.mutation(api.teams.createTeam, { name: "Kept" })).toBeTruthy();
   });
