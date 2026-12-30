@@ -2,6 +2,7 @@
 // A copy of the script runs in a checkout of its own with npx and cast stubbed, so nothing here reaches production.
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,13 +11,19 @@ const REPO = join(import.meta.dir, "../../..");
 const made: string[] = [];
 afterAll(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
 
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+const MAIL = { subject: "A made-up subject", body: "A made-up body.", sum: sha256("A made-up subject\n\nA made-up body.") };
+
 type Identity = { signedIn?: string; gitName?: string; cast?: string };
 const members = (handle: string) => JSON.stringify({ team: { id: "t", name: "T" }, people: [{ handle: "somebody" }, { handle, is_you: true }] });
 function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Identity) {
   const root = mkdtempSync(join(tmpdir(), "run-sh-"));
   made.push(root);
   for (const dir of ["packages/convex/scripts", "scripts", "bin"]) mkdirSync(join(root, dir), { recursive: true });
-  for (const file of ["packages/convex/run.sh", "packages/convex/scripts/rows-by-hash.mjs", "scripts/convex-prod-env.sh"]) cpSync(join(REPO, file), join(root, file));
+  for (const file of ["packages/convex/run.sh", "packages/convex/scripts/rows-by-hash.mjs", "packages/convex/scripts/prod-call.mjs", "packages/convex/scripts/account-mail.mjs", "scripts/convex-prod-env.sh"]) cpSync(join(REPO, file), join(root, file));
+  // The approved mail is known here by its sum alone, so the copy approves a made-up one.
+  const mail = join(root, "packages/convex/scripts/account-mail.mjs");
+  writeFileSync(mail, readFileSync(mail, "utf-8").replace(/APPROVED = "[0-9a-f]{64}"/, `APPROVED = "${MAIL.sum}"`));
   // The file run.sh moves aside while it runs: `held` says whether that ever happened.
   writeFileSync(join(root, "packages/convex/.env.local"), "CONVEX_DEPLOYMENT=other\n");
   const stub = (name: string, body: string) => { writeFileSync(join(root, "bin", name), `#!/bin/bash\n${body}\n`); chmodSync(join(root, "bin", name), 0o755); };
@@ -153,8 +160,8 @@ const listFile = (text: string, mode = 0o600) => {
 };
 const ROWS = { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: "row-check" } };
 
-/** A row-check call against a stand-in server; `argv` holds every command line node was started with. */
-async function rowCheck(args: string[], answer: (body: any) => Response, npx?: string) {
+/** A named run's call against a stand-in server; `argv` holds every command line node was started with. */
+async function rowCheck(args: string[], answer: (body: any) => Response, npx?: string, env: Record<string, string> = ROWS.env) {
   const root = checkout({});
   if (npx) writeFileSync(join(root, "bin/npx"), `#!/bin/bash\n${npx}\n`);
   const asked: { path: string; auth: string | null; body: any }[] = [];
@@ -165,7 +172,7 @@ async function rowCheck(args: string[], answer: (body: any) => Response, npx?: s
   } });
   writeFileSync(join(root, "bin/node"), `#!/bin/bash\necho "node $*" >> "${root}/argv"\nexec "${Bun.which("node")}" "$@"\n`);
   chmodSync(join(root, "bin/node"), 0o755);
-  const p = Bun.spawn(["bash", join(root, "packages/convex/run.sh"), ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...ROWS.env, CONVEX_SELF_HOSTED_URL: `http://127.0.0.1:${server.port}`, CONVEX_SELF_HOSTED_ADMIN_KEY: "example" } });
+  const p = Bun.spawn(["bash", join(root, "packages/convex/run.sh"), ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...env, CONVEX_SELF_HOSTED_URL: `http://127.0.0.1:${server.port}`, CONVEX_SELF_HOSTED_ADMIN_KEY: "example" } });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   server.stop(true);
   const read = (name: string) => (existsSync(join(root, name)) ? readFileSync(join(root, name), "utf-8") : "");
@@ -262,3 +269,71 @@ test("row-check refuses a file that others can read, a link, and a list that is 
     expect(r.err).not.toContain(HASHES[0]!);
   }
 });
+
+// The named run of the one approved mail.
+const MAILS = { env: { CLAUDECODE: "1", CODECAST_PROD_RUN: "account-mail" } };
+const LIST = "example.test\n";
+const mailCall = (fn: string, options: object, answer: (body: any) => Response = () => ok({}), npx?: string, mail: object = MAIL) =>
+  rowCheck([`accountNotice:${fn}`, listFile(JSON.stringify(mail)), listFile(LIST), JSON.stringify(options)], answer, npx, MAILS.env);
+
+test("account-mail sends the text in the request alone, and logs the sum and the options", async () => {
+  const list = { test_list: LIST, test_list_sum: sha256(LIST) };
+  for (const [fn, kind, options, args] of [
+    ["count", "action", { vault_owner: "u1" }, list],
+    ["test", "action", { user_id: "u1" }, { ...MAIL, ...list }],
+    ["send", "action", { scope: "used", groups: ["normal"], approved_number: 3, per_day: 30 }, { ...MAIL, ...list }],
+    ["resume", "mutation", { per_day: 5 }, MAIL],
+    ["status", "query", {}, {}],
+    ["stop", "mutation", {}, {}],
+  ] as [string, string, object, object][]) {
+    const r = await mailCall(fn, options, () => ok({ fine: 1 }));
+    expect([r.code, r.out]).toEqual([0, '{"fine":1}\n']);
+    expect(r.asked.map((a) => [a.path, a.auth, a.body])).toEqual([[`/api/${kind}`, "Convex example", { path: `accountNotice:${fn}`, args: { ...options, ...args }, format: "json" }]]);
+    const logged = JSON.parse(JSON.parse(r.calls.match(/recordStaffRun (\{.*\})/)![1]!).args_json);
+    expect(logged).toEqual({ sum: MAIL.sum, ...options, run: expect.any(String) });
+    for (const text of [MAIL.subject, MAIL.body, "example.test"]) expect(r.out + r.err + r.calls + r.argv).not.toContain(text);
+  }
+}, 30_000);
+
+test("account-mail takes no other mail, option, call or shape", async () => {
+  for (const [fn, options, mail] of [
+    ["send", {}, { ...MAIL, body: "Another body." }],
+    ["test", {}, { subject: "x", body: "y", sum: sha256("x\n\ny") }],
+    ["send", { subject: "x" }, MAIL],
+    ["status", { per_day: 1 }, MAIL],
+  ] as [string, object, object][]) {
+    const r = await mailCall(fn, options, undefined, undefined, mail);
+    expect([r.code, r.asked, r.calls]).toEqual([2, [], ""]);
+    expect(r.err).toStartWith("account-mail: ");
+  }
+  const [mail, list] = [listFile(JSON.stringify(MAIL)), listFile(LIST)];
+  for (const args of [
+    ["accountNotice:start", mail, list, "{}"],
+    ["accountNotice:send", mail, list],
+    ["accountNotice:send", mail, list, "{}", "--push"],
+    ["accountNotice:send", "mail.json", list, "{}"],
+    ["users:listUsers", mail, list, "{}"],
+    ["apiTokens:statusByHash", list],
+  ]) refused(run(args, MAILS));
+  refused(run(["accountNotice:status", mail, list, "{}"], { env: { CODECAST_PROD_RUN: "product-fit" } }));
+  const person = run(["accountNotice:send", JSON.stringify(MAIL)], { answer: "y" });
+  expect([person.code, person.calls]).toEqual([2, []]);
+  expect(person.said).toContain("only for the named run account-mail");
+}, 30_000);
+
+test("account-mail shows a function's own refusal, and nothing that holds an address or the text", async () => {
+  const failed = (errorMessage: string) => mailCall("test", { user_id: "u1" }, () => Response.json({ status: "error", errorMessage }));
+  expect((await failed("[Request ID: 1] Server Error\nUncaught Error: Nothing was counted yet\n    at handler")).err).toContain("the call failed (HTTP 200): Nothing was counted yet");
+  for (const hidden of ["Uncaught Error: to a@people.dev", `Uncaught Error: ${MAIL.subject}`, `ArgumentValidationError: ${JSON.stringify(MAIL)}`]) {
+    const r = await failed(hidden);
+    expect(r.code).toBe(2);
+    expect(r.err.trim()).toEndWith("the call failed (HTTP 200)");
+  }
+}, 30_000);
+
+test("without a log entry account-mail makes no call, except to stop the send", async () => {
+  for (const [fn, code, asked] of [["send", 2, 0], ["test", 2, 0], ["count", 2, 0], ["stop", 0, 1]] as [string, number, number][]) {
+    const r = await mailCall(fn, {}, undefined, "exit 1");
+    expect([fn, r.code, r.asked.length]).toEqual([fn, code, asked]);
+  }
+}, 30_000);
