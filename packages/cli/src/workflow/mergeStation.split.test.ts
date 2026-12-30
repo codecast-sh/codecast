@@ -16,15 +16,17 @@ describe("cast ship land holding the lease: a red batch split", () => {
    *  verdict, and leaves one `queued` picks queued. A commit `passedBefore` picks shows a pass before any request; one
    *  `stale` picks holds an earlier verdict, given back to a request that does not ask again. Main's own run of `mainRed`
    *  fails the same test. A run of a commit `slow` picks takes that many ms of the fake clock it reads; one `noJobs`
-   *  picks fails naming no job. Every request and its sha is kept. */
+   *  picks fails naming no job. A run (the commit's nth) `other` picks fails a test of its own in place of that; `job`
+   *  names the job a commit's failure is in. Every request and its sha is kept. */
   function pool(s: Setup, o: { red: (has: Has) => boolean; test?: (has: Has) => string; infra?: (has: Has) => boolean; queued?: (has: Has) => boolean;
     passedBefore?: (has: Has, sha: string) => boolean; stale?: (has: Has) => string | undefined; mainRed?: string;
-    slow?: { ms: (has: Has) => number; now: () => number }; noJobs?: (has: Has) => boolean }) {
+    slow?: { ms: (has: Has) => number; now: () => number }; noJobs?: (has: Has) => boolean; other?: (has: Has, run: number) => boolean; job?: (has: Has) => string }) {
     const verdict = new Map<string, string>();
     const ready = new Map<string, number>();
     const asks: Array<{ sha: string; again: boolean }> = [];
     const hasAt = (sha: string) => hasIn(s, sha);
-    const job = (sha: string) => ({ name: "test-cli", conclusion: "failure", failing: [{ file: "src/x.test.ts", test: o.test?.(hasAt(sha)) ?? "breaks" }] });
+    const nth = (sha: string) => asks.filter((a) => a.sha === sha).length;
+    const job = (sha: string) => ({ name: o.job?.(hasAt(sha)) ?? "test-cli", conclusion: "failure", failing: [{ file: "src/x.test.ts", test: o.other?.(hasAt(sha), nth(sha)) ? "another" : o.test?.(hasAt(sha)) ?? "breaks" }] });
     const run = (sha: string, conclusion: string, kind = "landing") => ({ kind: "runner", run_kind: kind, name: "acme-ci", status: "completed", conclusion, started_at: asks.length, url: `https://ci/${sha.slice(0, 7)}`, jobs: conclusion === "failure" && !o.noJobs?.(hasAt(sha)) ? [job(sha)] : [] });
     s.answers["/cli/ci/request"] = (b) => {
       asks.push({ sha: b.sha, again: !!b.again });
@@ -32,7 +34,7 @@ describe("cast ship land holding the lease: a red batch split", () => {
       const old = o.stale?.(has);
       if (old && !b.again && !verdict.has(b.sha)) return { status: "completed", conclusion: old };
       if (o.queued?.(has)) return { status: "queued", conclusion: null };
-      const conclusion = o.infra?.(has) ? "infra" : o.red(has) ? "failure" : "success";
+      const conclusion = o.infra?.(has) ? "infra" : o.red(has) || o.other?.(has, nth(b.sha)) ? "failure" : "success";
       verdict.set(b.sha, conclusion);
       const ms = o.slow?.ms(has) ?? 0;
       if (ms) { ready.set(b.sha, o.slow!.now() + ms); return { status: "queued", conclusion: null }; }
@@ -371,6 +373,70 @@ describe("cast ship land holding the lease: a red batch split", () => {
       } finally { s.done(); }
     }, T);
   }
+
+  test("the whole batch has passed when run again but waits on its next poll: all four land, and nobody is blamed for a shorter red one", async () => {
+    const s = setup();
+    try {
+      const main = s.main();
+      const head = s.branch("feature.txt", "new\n");
+      const mates = ["two", "three", "four"].map((n, i) => mate(s, `run_${i + 2}`, [[`${n}.txt`, `${n}\n`]], `ct-${i + 2}`));
+      line(s, mates.map((m) => m.place));
+      // The holder alone gets no verdict, two pass, three fail the test the top failed on its first run only.
+      let tops = 0;
+      const top = (has: Has) => has("four.txt");
+      pool(s, { red: (has) => (top(has) ? ++tops === 1 : has("three.txt")), infra: (has) => !has("two.txt"),
+        slow: { ms: (has) => (top(has) && tops > 1 ? 1 : 0), now: () => Date.now() } });
+      const r = await s.land(head, { ...fast, landingCi: { sleep: () => new Promise<void>((done) => setTimeout(done, 1_500)) } });
+      expect(tops).toBe(2);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt", "run_3: three.txt", "run_4: four.txt"]);
+      expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
+      expect(blockers(s)).toEqual([]);
+    } finally { s.done(); }
+  }, T);
+
+  test("shorter stacks that flake once and pass when run again land, and the landing that broke the batch is named", async () => {
+    // 2026-12-30 02:57: the first two stacks failed a flaky test, the third landing broke a rule, and nothing landed.
+    const s = setup();
+    try {
+      const w = three(s);
+      const p = pool(s, { red: w.isThree, other: (has, run) => !w.isThree(has) && run === 1 });
+      const r = await s.land(w.head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
+      // What landed is a commit CI passed: the second stack's own, on its second run.
+      expect(p.calls.filter((c) => w.isTwo(hasIn(s, c.sha))).map((c) => c.again)).toEqual([false, true]);
+      expect(onOrigin(s, "refs/heads/land-red/run_3")).not.toBe("");
+      expect(blockers(s)).toEqual(["ct-3"]);
+    } finally { s.done(); }
+  }, T);
+
+  test("a stack that fails again on what a later landing fixes never lands, whatever the whole batch passes", async () => {
+    // The holder breaks one test; run_2 fixes it and breaks another. The top runs the first test green.
+    const s = setup();
+    try {
+      const w = three(s);
+      const p = pool(s, { red: (has) => has("two.txt"), other: (has) => !has("two.txt") });
+      const r = await s.land(w.head, fast);
+      expect(r.code).toBe(2);
+      expect(s.originMain()).toBe(w.main);
+      expect(p.calls.filter((c) => !hasIn(s, c.sha)("two.txt")).length).toBe(2);
+      expect(blockers(s)).toEqual([]);
+    } finally { s.done(); }
+  }, T);
+
+  test("the same test failing in another shard on the top is the same failure: its landing is blamed, with no second run", async () => {
+    const s = setup();
+    try {
+      const w = three(s);
+      const p = pool(s, { red: (has) => has("two.txt"), job: (has) => (has("three.txt") ? "test-web.2-2" : "test-web.1-2") });
+      const r = await s.land(w.head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt"]);
+      expect(p.calls.filter((c) => w.isTwo(hasIn(s, c.sha))).length).toBe(1);
+      expect(blockers(s)).toEqual(["ct-2"]);
+    } finally { s.done(); }
+  }, T);
 
   test("a probe whose stack holds an earlier verdict asks CI again rather than reusing it", async () => {
     const s = setup();

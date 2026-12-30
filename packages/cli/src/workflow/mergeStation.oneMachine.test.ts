@@ -44,7 +44,8 @@ describe("cast ship land with one CI machine: a red group", () => {
         runs: now.conclusion ? [{ kind: "runner", run_kind: "landing", name: "acme-ci", status: "completed", conclusion: now.conclusion, started_at: rows.get(b.sha)!.done, jobs: now.conclusion === "failure" ? jobs : [] }] : [],
       };
     };
-    return { clock, asks, has, land: { ...fast, landingCi: { budgetMs: 25 * MIN, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms; } } } };
+    // A wait lets every read already under way finish first, as 15 real seconds do.
+    return { clock, asks, has, land: { ...fast, landingCi: { budgetMs: 25 * MIN, now: () => clock.t, sleep: async (ms: number) => { await Bun.sleep(0); clock.t += ms; } } } };
   }
   /** The holder, built on an older main, and one landing behind it. */
   function two(s: Setup) {
