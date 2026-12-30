@@ -297,7 +297,9 @@ test("a decision review opens without moving the reader, and is still open after
     expect(at).toBeGreaterThan(start());
     await press();
     await grow(700);
-    expect(host.querySelectorAll("[data-decision-card]").length).toBe(2);
+    // One card at a time, a tab for each decision.
+    expect(host.querySelectorAll("[data-decision-tab]").length).toBe(2);
+    expect(host.querySelectorAll("[data-decision-card]").length).toBe(1);
     expect(feed.scrollTop).toBe(at);
     // A report that loads long after the press grows the row the same way.
     await wait(900); // Past the 800 ms hold on the clicked row.
@@ -307,7 +309,8 @@ test("a decision review opens without moving the reader, and is still open after
     await scrollTo(0);
     expect(bar()).toBeNull();
     await scrollTo(at);
-    expect(host.querySelectorAll("[data-decision-card]").length).toBe(2);
+    expect(host.querySelectorAll("[data-decision-tab]").length).toBe(2);
+    expect(host.querySelectorAll("[data-decision-card]").length).toBe(1);
     // Once the reader is past the bar, growth above them still keeps their place.
     const box = dom.window.HTMLElement.prototype.getBoundingClientRect;
     bar()!.getBoundingClientRect = function () { return { ...box.call(this), top: -80, bottom: -40 } as DOMRect; };
