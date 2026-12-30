@@ -109,7 +109,7 @@ export async function heldBack(cwd: string, exclude: readonly string[] = []): Pr
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
 /** Shell that sets h and m to the blob id and mode of "$f" on disk: "-" for a file that is gone, "?" for what is no readable file. A link's is stored, as git reads it to compare one. */
-const fileShell = (hash: string) => `m=0; if [ -L "$f" ]; then m=120000; h=$(printf %s "$(readlink "$f")" | git hash-object -w --stdin); elif [ -f "$f" ]; then m=100644; [ ! -x "$f" ] || m=100755; h=$(${hash} -- "$f" 2>/dev/null); ` +
+export const fileShell = (hash: string, storeLink = true) => `m=0; if [ -L "$f" ]; then m=120000; h=$(readlink -n "$f" | git hash-object ${storeLink ? "-w " : ""}--stdin); elif [ -f "$f" ]; then m=100644; [ ! -x "$f" ] || m=100755; h=$(${hash} -- "$f" 2>/dev/null); ` +
   `elif [ -e "$f" ]; then h=; else h=-; fi; h=\${h:-?}`;
 
 /** heldBack in shell, run at a checkout's root: each file as `<mark><blob id> <mode> <path>` (fileShell). */

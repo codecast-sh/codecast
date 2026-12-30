@@ -56,7 +56,7 @@ describe("a file only one side has survives a move", () => {
   const sides = ["host", "laptop"] as const;
   /** Both sides at one landing with .env ignored; `go` moves toward the side that holds the file and says what came of it. */
   async function setUp(way: (typeof sides)[number]) {
-    commit(laptop, ".gitignore", ".env\nlocal\nnode_modules/\n");
+    commit(laptop, ".gitignore", ".env\nlocal\n*.local\nnode_modules/\n");
     git(hostRepo, "pull", "-q");
     await gitPushWorktree(host, laptop, hostRepo);
     const [from, to] = way === "host" ? [laptop, hostRepo] : [hostRepo, laptop];
@@ -117,9 +117,68 @@ describe("a file only one side has survives a move", () => {
     if (way === "host") expect(read(to, "pkg")).toBe("file\n");
   });
 
+  async function setUpCommit(way: (typeof sides)[number]) {
+    const move = await setUp(way);
+    // Return onto the real branch tip so the fast-forward is eligible.
+    if (way === "laptop") git(move.to, "update-ref", "-d", syncedRef(host, hostRepo));
+    return move;
+  }
+
+  test("a leading space in an ignored filename survives the return check", async () => {
+    const { from, to, go } = await setUpCommit("laptop");
+    write(to, " foo.local", "mine");
+    track(from, " foo.local", "theirs");
+    expect(await go()).toContain(" foo.local is only on");
+    expect(read(to, " foo.local")).toBe("mine");
+  });
+
+  test.each(sides)("a regular file matching the link target cannot replace a link on the %s", async (way) => {
+    const { from, to, go } = await setUpCommit(way);
+    fs.symlinkSync("a.txt", path.join(to, "local"));
+    track(from, "local", read(to, "a.txt"));
+    expect(await go()).toContain("local is only on");
+    expect(fs.readlinkSync(path.join(to, "local"))).toBe("a.txt");
+  });
+
+  test.each(sides)("a link cannot replace a regular file containing its link text on the %s", async (way) => {
+    const { from, to, go } = await setUpCommit(way);
+    write(to, "local", "a.txt");
+    fs.symlinkSync("a.txt", path.join(from, "local"));
+    git(from, "add", "-f", "local");
+    git(from, "commit", "-qm", "track link");
+    expect(await go()).toContain("local is only on");
+    expect(read(to, "local")).toBe("a.txt");
+  });
+
+  test.each(sides)("matching dangling links are safe on the %s", async (way) => {
+    const { from, to, go } = await setUpCommit(way);
+    for (const repo of [from, to]) fs.symlinkSync("missing", path.join(repo, "local"));
+    git(from, "add", "-f", "local");
+    git(from, "commit", "-qm", "track link");
+    expect(await go()).toBe("moved");
+    expect(fs.readlinkSync(path.join(to, "local"))).toBe("missing");
+  });
+
+  test.each(sides)("an intermediate checkout cannot claim and then delete an identical ignored file on the %s", async (way) => {
+    const { from, to, go } = await setUpCommit(way);
+    if (way === "host") git(from, "checkout", "-qb", "other");
+    write(to, "local", "same");
+    track(from, "local", "same");
+    fs.unlinkSync(path.join(from, "local"));
+    write(from, "a.txt", "edited");
+    if (way === "host") {
+      expect(await go()).toContain("local is only on");
+      expect(git(to, "branch", "--show-current")).toBe("main");
+    } else {
+      expect(await go()).toBe("moved");
+      expect(read(to, "a.txt")).toBe("edited");
+    }
+    expect(read(to, "local")).toBe("same");
+    expect(git(to, "ls-files", "local")).toBe("");
+  });
+
   test("a host commit that starts tracking one stops the fast-forward home", async () => {
-    const { from, to, go } = await setUp("laptop");
-    git(laptop, "update-ref", "-d", syncedRef(host, hostRepo));
+    const { from, to, go } = await setUpCommit("laptop");
     write(to, "app/.env", "KEY\n");
     track(from, "app/.env", "OTHER\n");
     expect(await go()).toContain("app/.env is only on");
@@ -127,8 +186,7 @@ describe("a file only one side has survives a move", () => {
   });
 
   test("a host commit that held one, since deleted there, does not overwrite it", async () => {
-    const { from, to, go } = await setUp("laptop");
-    git(laptop, "update-ref", "-d", syncedRef(host, hostRepo));
+    const { from, to, go } = await setUpCommit("laptop");
     write(to, "app/local", "KEY\n");
     track(from, "app/local", "OTHER\n");
     fs.rmSync(path.join(from, "app/local"));
@@ -138,8 +196,7 @@ describe("a file only one side has survives a move", () => {
   });
 
   test("one named like a credential that a host commit held stops the way home, though the host deleted it since", async () => {
-    const { from, to, go } = await setUp("laptop");
-    git(laptop, "update-ref", "-d", syncedRef(host, hostRepo));
+    const { from, to, go } = await setUpCommit("laptop");
     write(to, "app/.env", "KEY\n");
     track(from, "app/.env", "OTHER\n");
     fs.rmSync(path.join(from, "app/.env"));

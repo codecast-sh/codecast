@@ -154,6 +154,31 @@ d("a push to a held machine without a records label renews its own and adds, and
     put(".codecast/mirrored-claude-env.json", '["GONE_API_KEY", "OTHER_API_KEY", "SAME_API_KEY"]\n');
   };
 
+  test("a login created on the held host after both copies disappeared belongs to the host", () => {
+    const login = "~/.gemini/oauth_creds.json";
+    owned({ [login]: "D" });
+    setList({ hold: { host: "records" } });
+    expect(run({ absent: [login] })).toMatchObject({ deleted: 0, kept: [] });
+    const afterAbsence = stamp();
+    put(".gemini/oauth_creds.json", "host");
+    const next = run({ files: [file(login, "laptop")] });
+    expect(read(".gemini/oauth_creds.json")).toBe("host");
+    expect(afterAbsence).toEqual({});
+    expect(next.kept).toEqual([login + " host-owned"]);
+  });
+
+  test("an equal first push cannot claim a held host's own env key for the next push", () => {
+    machine();
+    setList({ hold: { host: "records" } });
+    run({ claudeEnv: { OWN: "own" } });
+    const first = manifest();
+    const next = run({ claudeEnv: { OWN: "changed" } });
+    expect(settings().env.OWN).toBe("own");
+    expect(first).not.toContain("OWN");
+    expect(next.kept).toContain("OWN env-held");
+    expect(manifest()).not.toContain("OWN");
+  });
+
   describe.each<[string, unknown]>([
     ["the whole host held", { hold: { host: "records are being kept" } }],
     ["a hold list that cannot be read", "{ hold"],
