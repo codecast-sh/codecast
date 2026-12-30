@@ -85,11 +85,11 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
 // wrong with each kind. "blocker", an open task on the held task's
 // blocked_by, is recomputed on every task write, so it is exact. "wait" (a PR,
 // decision or time wait) rests on a webhook or a job that can be lost, so it
-// counts only for PARKED_WAKE_TTL_MS of quiet. "run" executes on the
-// spawner's machine, whose daemon resumes its runner and resumes the spawner
-// with the run's end whether its pane lives or not, so the session's own
-// heartbeat says nothing about the run (a parked pane exits or hibernates,
-// ct-112910); a machine that is off holds the run live until it returns.
+// counts only for PARKED_WAKE_TTL_MS of quiet. "run" executes on whatever
+// machine took it, whose daemon resumes its runner, and the run's end resumes
+// the spawner whether its pane lives or not, so the session's own heartbeat
+// says nothing about the run (a parked pane exits or hibernates, ct-112910);
+// a machine that is off holds the run live until it returns.
 // Since a hung runner is never resumed and a runner that keeps dying runs out
 // of resumes, it counts only for PARKED_WAKE_TTL_MS of quiet. "worker", a fleet worker
 // still holding its slot, ends by its own declaration or a drain's at-rest
