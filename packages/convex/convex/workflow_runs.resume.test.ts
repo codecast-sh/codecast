@@ -271,8 +271,8 @@ describe("failStrandedPendingRuns", () => {
     const scheduled: string[] = [];
     ctx.scheduler = { runAfter: async (_ms: number, fn: any, args: any) => { scheduled.push(`${getFunctionName(fn)} ${args.run_id}`); } };
     took(tables, NOW + 3_000);
-    expect(await failStrandedPendingRuns(ctx, HOST, NOW + STRANDED_PENDING_MS - 1)).toEqual([]);
-    expect(await failStrandedPendingRuns(ctx, HOST, NOW + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
+    expect(await failStrandedPendingRuns(ctx, HOST, NOW + 3_000 + STRANDED_PENDING_MS)).toEqual([]);
+    expect(await failStrandedPendingRuns(ctx, HOST, NOW + 3_000 + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
     expect(tables.workflow_runs[0].status).toBe("failed");
     expect(tables.workflow_runs[0].fail_reason).toContain("No runner started it");
     // It starts again by itself, from its own transaction (machineDeaths.ts).
@@ -285,6 +285,25 @@ describe("failStrandedPendingRuns", () => {
     // The wait begins once the daemon took the run, and a runner has yet to start after it.
     expect(await failStrandedPendingRuns(ctx, HOST, NOW + 3_000 + RUN_WORKTREE_WAIT_MS + 60_000)).toEqual([]);
     expect(tables.workflow_runs[0].status).toBe("pending");
+  });
+
+  test("a command its daemon took late has the whole wait from then, and the reason counts from then", async () => {
+    const { ctx, tables } = await seed(pending);
+    ctx.scheduler = { runAfter: async () => {} };
+    const at = NOW + 290_000;
+    took(tables, at);
+    expect(await failStrandedPendingRuns(ctx, HOST, at + 45_000 + RUN_WORKTREE_WAIT_MS)).toEqual([]);
+    expect(await failStrandedPendingRuns(ctx, HOST, at + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
+    expect(tables.workflow_runs[0].fail_reason).toContain(`took the run ${STRANDED_PENDING_MS / 60_000} minutes ago`);
+  });
+
+  test("a row that moved after the machine took it counts from its last move", async () => {
+    const moved = NOW + 10 * 60_000;
+    const { ctx, tables } = await seed({ ...pending, updated_at: moved });
+    ctx.scheduler = { runAfter: async () => {} };
+    took(tables, NOW + 3_000);
+    expect(await failStrandedPendingRuns(ctx, HOST, moved + STRANDED_PENDING_MS)).toEqual([]);
+    expect(await failStrandedPendingRuns(ctx, HOST, moved + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
   });
 
   test("a run no machine has taken yet stays pending, and so does another person's", async () => {

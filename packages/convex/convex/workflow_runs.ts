@@ -1797,9 +1797,10 @@ export const liveRunsForDevice = mutation({
 // A pending run is waiting for a machine to start it. Once a daemon has taken
 // its run_workflow command, a runner claims it once the run's worktree stands,
 // which may wait its turn there; one still pending past that wait
-// (STRANDED_PENDING_MS) has no runner and never will (its pane died before the
-// runner claimed it, or a second launch of the same command killed the first). Left alone it sat pending for hours: off the Failed list, holding a
-// live-run slot. It fails here, named, as its machine's death, which resumes it
+// (STRANDED_PENDING_MS, counted from when the daemon took the command) has no
+// runner and never will (its pane died before the runner claimed it, or a
+// second launch of the same command killed the first). Left alone it sat
+// pending for hours: off the Failed list, holding a live-run slot. It fails here, named, as its machine's death, which resumes it
 // (machineDeaths.ts). A run no machine has taken yet (offline) stays pending.
 export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, now: number): Promise<string[]> {
   const stale = (await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(200))
@@ -1808,8 +1809,12 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
   for (const run of stale) {
     // The run's command is queued with the run, so it executed after the run was created, or after the resume that
     // put it back to pending as a new attempt (resumeRunAt): a command its first launch took does not count again.
-    if (!(await runWorkflowCommandsSince(ctx, userId, run._id, run.visits_reset_at ?? run.created_at)).length) continue;
-    await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - run.updated_at) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
+    const commands = await runWorkflowCommandsSince(ctx, userId, run._id, run.visits_reset_at ?? run.created_at);
+    if (!commands.length) continue;
+    // A command can wait minutes for its daemon, and the machine's time starts when the daemon takes it.
+    const since = Math.max(run.updated_at, ...commands.map((c) => c.executed_at));
+    if (now - since <= STRANDED_PENDING_MS) continue;
+    await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - since) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
     await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: run._id });
     await scheduleFailedTell(ctx, run._id, now);
     failed.push(String(run._id));
