@@ -18,6 +18,7 @@ const TAGS = [
 const WRITERS: Record<string, string> = {
   "shared/contracts/machineMessages.ts": "the formatters",
   "shared/contracts/roleCard.ts": "formatScheduledTask",
+  "convex/convex/lib/roleRouteUp.ts": "adds only a URI-encoded JSON claim to formatScheduledTask output",
   "shared/contracts/sessionGoal.ts": "formatGoalMessage",
   "shared/contracts/orgWhere.ts": "orgContextBlock",
   "shared/contracts/prioritiesContextText.ts": "fixed text",
