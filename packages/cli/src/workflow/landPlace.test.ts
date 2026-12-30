@@ -32,7 +32,7 @@ function repository(label = "repo") {
   git(dir, "init", "-q", "--bare", "-b", "main", origin);
   git(dir, "clone", "-q", origin, root);
   git(root, "checkout", "-q", "-b", "main");
-  write(root, ".gitignore", ".codecast/*\n!.codecast/workspace.toml\nnode_modules/\n.env*\n");
+  write(root, ".gitignore", ".codecast/*\n!.codecast/workspace.toml\n!.codecast/generated.toml\nnode_modules/\n.env*\n");
   write(root, "a.txt", "a\n");
   git(root, "add", "-A");
   git(root, "commit", "-qm", "start");
@@ -81,16 +81,39 @@ describe("a landing uses one place again", () => {
     expect(git(r.place("land-place-1"), "rev-parse", "codecast/land-place-1")).not.toBe(next);
   }, T);
 
-  test("tracked files the landing's own steps changed are put back at the end, and the place is used again", async () => {
+  test("what the landing's own generators and install wrote is put back at the end, and the place is used again", async () => {
     const r = repository();
-    const one = await landing(r.root, r.main());
-    write(one.tree.path, "a.txt", "written by a deploy's codegen\n");
-    const said = await one.done();
-    expect(said.some((l) => l.startsWith("put back what the landing's steps changed in land-place-1 (a.txt)"))).toBe(true);
-    const two = await landing(r.root, r.main());
+    const at = r.land({ ".codecast/generated.toml": `[[generated]]\npaths = ["gen/*.txt"]\nrun = "true"\n`, "gen/out.txt": "one\n", "bun.lock": "{}\n" });
+    const one = await landing(r.root, at, { heal: async () => {} });
+    await one.tree.setup();
+    write(one.tree.path, "gen/out.txt", "written by the generator\n");
+    write(one.tree.path, "bun.lock", "{ }\n");
+    expect((await one.done()).some((l) => l.startsWith("put back what the landing's steps wrote in land-place-1 (bun.lock, gen/out.txt)"))).toBe(true);
+    const two = await landing(r.root, at);
     expect(two.tree.path).toBe(r.place("land-place-1"));
+    expect(fs.readFileSync(path.join(two.tree.path, "gen/out.txt"), "utf-8")).toBe("one\n");
     await two.done();
   }, T);
+
+  for (const [what, edit] of [
+    ["an edit", (tree: string) => write(tree, "a.txt", "somebody's edit\n")],
+    ["a staged edit", (tree: string) => { write(tree, "a.txt", "somebody's edit\n"); git(tree, "add", "a.txt"); }],
+    ["an edit beside a generated file", (tree: string) => { write(tree, "a.txt", "somebody's edit\n"); write(tree, "gen/out.txt", "two\n"); }],
+  ] as const) {
+    test(`${what} made while the landing ran, in a file no step of it writes, is kept whole and the next landing takes another place`, async () => {
+      const r = repository();
+      const at = r.land({ ".codecast/generated.toml": `[[generated]]\npaths = ["gen/*.txt"]\nrun = "true"\n`, "gen/out.txt": "one\n" });
+      const one = await landing(r.root, at);
+      edit(one.tree.path);
+      const before = git(one.tree.path, "status", "--porcelain");
+      expect(await one.done()).toContain("left the land place land-place-1 as it is: it holds files that are not committed");
+      expect(git(one.tree.path, "status", "--porcelain")).toBe(before);
+      expect(fs.readFileSync(path.join(one.tree.path, "a.txt"), "utf-8")).toBe("somebody's edit\n");
+      const two = await landing(r.root, at);
+      expect(two.tree.path).toBe(r.place("land-place-2"));
+      await two.done();
+    }, T);
+  }
 
   test("a landing that ends on a commit origin lacks (its rebase) leaves the place on origin's main, and it is used again", async () => {
     const r = repository();
@@ -137,6 +160,106 @@ describe("a landing uses one place again", () => {
     const said = await three.done();
     expect(installs()).toBe(2);
     expect(said.some((l) => l.startsWith("installed dependencies in land-place-1 again"))).toBe(true);
+  }, T);
+});
+
+describe("the place's setup", () => {
+  /** A repository whose install writes a line to .codecast/installs, and fails while .codecast/broken is there. */
+  function withSetup(copy: string[]) {
+    const r = repository();
+    const manifest = (c: string[]) => `[setup]\ncopy = ${JSON.stringify(c)}\ninstall = ["test ! -e .codecast/broken && echo installed >> .codecast/installs"]\n`;
+    write(r.root, ".codecast/workspace.toml", manifest(copy));
+    write(r.root, "package.json", `{"name":"x","version":"1.0.0"}\n`);
+    git(r.root, "add", "-A");
+    git(r.root, "commit", "-qm", "manifest");
+    git(r.root, "push", "-q", "origin", "main");
+    const inPlace = (rel: string) => { try { return fs.readFileSync(path.join(r.place("land-place-1"), rel), "utf-8"); } catch { return null; } };
+    const installs = () => (inPlace(".codecast/installs") ?? "").split("\n").filter(Boolean).length;
+    /** One landing that sets the place up, and what setup threw. */
+    const setUp = async (at: string) => {
+      const one = await landing(r.root, at);
+      const failed = await one.tree.setup().then(() => null, (e: Error) => e.message);
+      await one.done();
+      expect(one.tree.path).toBe(r.place("land-place-1"));
+      return failed;
+    };
+    return { ...r, manifest, inPlace, installs, setUp };
+  }
+
+  test("a key whose source or manifest entry is gone is removed from the place; a folder holds only what its source holds", async () => {
+    const r = withSetup([".env.a", ".env.b", ".envs"]);
+    write(r.root, ".env.a", "A=1\n");
+    write(r.root, ".env.b", "B=1\n");
+    write(r.root, ".envs/old", "old\n");
+    write(r.root, ".envs/new", "new\n");
+    expect(await r.setUp(r.main())).toBeNull();
+    expect([".env.a", ".env.b", ".envs/old", ".envs/new"].map(r.inPlace)).toEqual(["A=1\n", "B=1\n", "old\n", "new\n"]);
+    // Not the tool's copy: it stays through every landing.
+    write(r.place("land-place-1"), ".env.mine", "MINE=1\n");
+    fs.renameSync(path.join(r.root, ".env.a"), path.join(r.dir, "withdrawn.a"));
+    fs.renameSync(path.join(r.root, ".envs/old"), path.join(r.dir, "withdrawn.old"));
+    expect(await r.setUp(r.main())).toBeNull();
+    expect([".env.a", ".env.b", ".envs/old", ".envs/new"].map(r.inPlace)).toEqual([null, "B=1\n", null, "new\n"]);
+    expect(await r.setUp(r.land({ ".codecast/workspace.toml": r.manifest([".envs"]) }))).toBeNull();
+    expect([".env.b", ".envs/new", ".env.mine"].map(r.inPlace)).toEqual([null, "new\n", "MINE=1\n"]);
+  }, T);
+
+  test("a rotated key that cannot be copied stops the landing instead of leaving it on the old one", async () => {
+    const r = withSetup([".env.a"]);
+    write(r.root, ".env.a", "A=old\n");
+    expect(await r.setUp(r.main())).toBeNull();
+    // The place cannot take the new one: a folder stands where the file goes.
+    write(r.root, ".env.a", "A=rotated\n");
+    const at = path.join(r.place("land-place-1"), ".env.a");
+    fs.renameSync(at, path.join(r.dir, "before"));
+    fs.mkdirSync(at);
+    expect(await r.setUp(r.main())).toMatch(/^the env files of land-place-1 could not be brought up to date: \.env\.a \(/);
+    fs.rmdirSync(at);
+    expect(await r.setUp(r.main())).toBeNull();
+    expect(r.inPlace(".env.a")).toBe("A=rotated\n");
+  }, T);
+
+  test("a place whose first landing never set it up is installed by the first one that does, once", async () => {
+    const r = withSetup([]);
+    await (await landing(r.root, r.main())).done();
+    expect(r.installs()).toBe(0);
+    expect(await r.setUp(r.land({ "notes.md": "x\n" }))).toBeNull();
+    expect(r.installs()).toBe(1);
+    expect(await r.setUp(r.land({ "notes.md": "y\n" }))).toBeNull();
+    expect(r.installs()).toBe(1);
+  }, T);
+
+  test("after an install that failed the next landing installs, on the same commit and on the one before it", async () => {
+    const r = withSetup([]);
+    const first = r.main();
+    const broken = path.join(r.place("land-place-1"), ".codecast", "broken");
+    await (await landing(r.root, first)).done();
+    write(r.place("land-place-1"), ".codecast/broken", "");
+    expect(await r.setUp(first)).toMatch(/^installing dependencies in land-place-1 failed/);
+    fs.renameSync(broken, path.join(r.dir, "broken"));
+    expect(await r.setUp(first)).toBeNull();
+    expect(r.installs()).toBe(1);
+    // A second install breaks part way: the first one's record no longer speaks for the place.
+    write(r.place("land-place-1"), ".codecast/broken", "");
+    expect(await r.setUp(r.land({ "package.json": `{"name":"x","version":"1.0.1"}\n` }))).toMatch(/failed/);
+    fs.renameSync(broken, path.join(r.dir, "broken2"));
+    expect(await r.setUp(first)).toBeNull();
+    expect(r.installs()).toBe(2);
+  }, T);
+
+  test("a place that could not be made gives its branch name back, unless the branch moved meanwhile", async () => {
+    const r = repository();
+    const fails = (meanwhile: () => void = () => {}) => ({ acquire: (async () => { meanwhile(); throw new Error("no room on the disk"); }) as any });
+    await expect(landing(r.root, r.main(), fails())).rejects.toThrow("no room on the disk");
+    expect(git(r.root, "for-each-ref", "refs/heads/codecast/")).toBe("");
+    const one = await landing(r.root, r.main());
+    expect(one.tree.path).toBe(r.place("land-place-1"));
+    await one.done();
+    const other = r.land({ "b.txt": "b\n" });
+    const hold = await landing(r.root, r.main());
+    await expect(landing(r.root, r.main(), fails(() => git(r.root, "update-ref", "refs/heads/codecast/land-place-2", `${other}^`)))).rejects.toThrow("no room on the disk");
+    expect(git(r.root, "rev-parse", "codecast/land-place-2")).toBe(git(r.root, "rev-parse", `${other}^`));
+    await hold.done();
   }, T);
 });
 

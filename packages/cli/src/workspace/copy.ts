@@ -48,6 +48,8 @@ export interface CopyResult {
   copied: string[];
   skippedMissing: string[];
   skippedExisting: string[];
+  /** Sources that are there and could not be copied: what the destination holds is not what the source holds. */
+  failed: Array<{ path: string; why: string }>;
 }
 
 /** Copy files declared in manifest.setup.copy from one worktree to another. */
@@ -62,6 +64,7 @@ export function copyFiles(
     copied: [],
     skippedMissing: [],
     skippedExisting: [],
+    failed: [],
   };
 
   for (const pattern of manifest.setup.copy) {
@@ -92,8 +95,10 @@ export function copyFiles(
       result.copied.push(pattern);
     } catch (err) {
       // Don't fail the whole copy on one bad file — log and continue. The
-      // contract validator will catch missing-required-files downstream.
+      // contract validator will catch missing-required-files downstream, and
+      // a caller that must not run on an old copy reads `failed`.
       const msg = err instanceof Error ? err.message : String(err);
+      result.failed.push({ path: pattern, why: msg });
       log(`failed to copy ${pattern}: ${msg}`);
     }
   }
