@@ -128,4 +128,11 @@ test("a session that was done, or is kept for its records, is not the person's w
   expect(at({ session_error: null })).toBe("needs_input");
   expect(at({ thread_state_status: "blocked", thread_state: "Ready\nYou: pick the plan" })).toBe("needs_input");
   expect(at({ ...done, thread_state: "Shipped\nYou: change the role" })).toBe("needs_input");
+  for (const pending_api_error_kind of ["limit", "auth"]) {
+    const stop = { ...done, pending_api_error_kind, session_error: null };
+    expect(at(stop)).toBe("done");
+    expect(at({ ...stop, awaiting_input: true })).toBe("needs_input");
+    expect(at({ ...stop, agent_status: "permission_blocked" })).toBe("needs_input");
+    expect(at({ ...stop, has_pending_messages: true, send_held: "its sign-in screen is open" })).toBe("needs_input");
+  }
 });

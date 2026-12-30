@@ -324,14 +324,37 @@ export type SettleContext = {
   people?: string[];
 };
 
-/** The ask the last check found, while no person has written since: a turn a machine opened seldom repeats it.
- *  Not one from before verdicts named their wording: that classifier also put a colleague's asks to the person, and the
- *  model holds on to any ask it is handed (24 of 24 replies on such a row, against none without it). */
-export function unansweredAsk(conv: Pick<Doc<"conversations">, "settle_verdict" | "settle_verdict_at" | "settle_verdict_wording" | "thread_state_status" | "thread_state_at" | "settle_ask" | "last_turn_origin" | "last_person_turn_at">): string | null {
-  if (conv.settle_verdict !== "needs_input" || conv.settle_verdict_wording === undefined || !conv.settle_ask?.need || conv.last_turn_origin !== "machine") return null;
+type AskRow = Pick<Doc<"conversations">, "settle_verdict" | "settle_verdict_at" | "settle_verdict_wording" | "thread_state_status" | "thread_state_at" | "settle_ask" | "last_turn_origin" | "last_person_turn_at">;
+
+/** What the last check said the person owed, while no person has written since. */
+function standingAsk(conv: AskRow): string | null {
+  if (conv.settle_verdict !== "needs_input" || !conv.settle_ask?.need || conv.last_turn_origin !== "machine") return null;
   // The agent has said since that the work is done.
   if (conv.thread_state_status === "done" && (conv.thread_state_at ?? 0) > (conv.settle_verdict_at ?? 0)) return null;
   return (conv.last_person_turn_at ?? 0) > (conv.settle_verdict_at ?? 0) ? null : conv.settle_ask.text;
+}
+
+/** The ask handed to the next check: a turn a machine opened seldom repeats it.
+ *  Not one from before verdicts named their wording: that classifier also put a colleague's asks to the person, and the
+ *  model holds on to any ask it is handed (24 of 24 replies on such a row, against none without it). The check reads
+ *  what the agent wrote then instead (askSource). */
+export function unansweredAsk(conv: AskRow): string | null {
+  return conv.settle_verdict_wording === undefined ? null : standingAsk(conv);
+}
+
+export const ASK_SOURCE_MESSAGES = 3;
+
+/** The agent's last messages as the check that found an ask read them (`rowsThen`, newest first), put ahead of today's
+ *  tail: whose ask it was is in the agent's words, and they have often scrolled out of the tail or are cut short in it. */
+export function withAskSource(tail: SettleTailMessage[], rowsThen: Parameters<typeof shapeSettleTail>[0]): SettleTailMessage[] {
+  const final = tail.find((m) => m.isFinal)?.content;
+  const source = rowsThen
+    .filter((m) => m.role === "assistant" && !isProviderStop(m) && isSummarizableMessage(m))
+    .slice(0, ASK_SOURCE_MESSAGES)
+    .map((m) => ({ role: "assistant", content: shapeFinalMessage(m.content || ""), isFinal: false }))
+    .filter((m) => m.content !== final)
+    .reverse();
+  return tail.length ? [...source, ...tail] : tail;
 }
 
 /** The names of the people whose inbox a session is in: its owners, else who started it. */
@@ -380,7 +403,11 @@ export const getMessagesForSummary = internalQuery({
       .take(SETTLE_TAIL_MESSAGES);
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv) return null;
-    const tail = shapeSettleTail(messages as any[]);
+    const unverified = conv.settle_verdict_wording === undefined && standingAsk(conv) !== null;
+    const rowsThen = unverified ? await ctx.db.query("messages")
+      .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", args.conversation_id).lte("timestamp", conv.settle_verdict_at ?? 0))
+      .order("desc").take(SETTLE_TAIL_MESSAGES) : [];
+    const tail = withAskSource(shapeSettleTail(messages as any[]), rowsThen as any[]);
     const prompts = () => ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q) => q.eq("conversation_id", args.conversation_id).eq("nav_prompt", true));
     const context: SettleContext = {
       requests: settleRequests(await prompts().order("desc").take(SETTLE_REQUEST_SCAN), await prompts().order("asc").first()),

@@ -384,8 +384,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   if (input.snoozeDue) return "needs_input";
   // A manual filing wins until the next activity clears it (userRestOf).
   if (input.userRest) return input.userRest;
-  if (input.stoppedAfterDone && hasMsgs) return doneRest(); // below: only a confirmed automatic wait outlasts a usage limit
-  if (!input.recoveryWait && ((input.pendingApiError && !input.limitWait) || (agentStatus === "hibernated" && input.sessionError)) && hasMsgs) return "needs_input";
+  if (!input.recoveryWait && !input.stoppedAfterDone && ((input.pendingApiError && !input.limitWait) || (agentStatus === "hibernated" && input.sessionError)) && hasMsgs) return "needs_input"; // only a confirmed automatic wait outlasts a usage limit
 
   // Blocked on the user right now (open AskUserQuestion poll, or a tool-use
   // awaiting approve/deny) → needs input. A poll/permission on an empty session
@@ -397,6 +396,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // empty session counts, since the held message is its content (jx72p2qh sat
   // a day at Antigravity's sign-in reading as working).
   if (input.sendHeld) return "needs_input";
+  if (input.stoppedAfterDone && hasMsgs) return doneRest();
 
   // Actively producing, or carrying deliverable queued work on a live daemon.
   if (agentStatus && ACTIVE_AGENT_STATUSES.has(agentStatus)) return "working";

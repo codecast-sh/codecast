@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { buildSettlePrompt, settleRequest, shapeSettleTail } from '../../../../convex/convex/idleSummary';
+import { buildSettlePrompt, settleRequest, shapeSettleTail, withAskSource } from '../../../../convex/convex/idleSummary';
 import { toRows, type CliReadMessage } from '../../adapters/convo';
 import type { Fixture } from '../../adapters/resolver';
 import { CALL_MODEL } from '../../models';
@@ -79,7 +79,7 @@ describe('settle fixtures', () => {
 
   test('each replay sends the request prod builds over the same tail, and nothing else', async () => {
     for (const { kase, fixture } of fixtures) {
-      const tail = shapeSettleTail(fixture.snapshot.newestFirst);
+      const tail = withAskSource(shapeSettleTail(fixture.snapshot.newestFirst), fixture.snapshot.rowsThen ?? []);
       const { sent } = await replayWith(fixture.snapshot, 'VERDICT: done\nSUMMARY: Did it.');
       expect(sent, kase).toHaveLength(1);
       expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail, fixture.snapshot.context));
