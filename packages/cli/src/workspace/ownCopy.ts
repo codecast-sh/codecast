@@ -134,17 +134,21 @@ function alsoInMain(tree: string, main: string, rel: string): boolean {
 }
 
 /**
- * Files that came or changed after `since`, when the copy's setup was done. The inode's own time tells, which nobody can
- * set back. An install links its files out of its cache, and another install doing the same moves that time too, so a
- * file with a link outside the copy is passed over: its bytes are there as well.
+ * What came or changed after `since`, when the copy's setup was done. The inode's own time tells, which nobody can set
+ * back. An install links its files out of its cache, and another install doing the same moves that time too, so a file
+ * with a link outside the copy is passed over: its bytes are there as well. A folder moved in keeps the old time on
+ * every file in it and has a new one itself, so a folder counts where nothing in it explains its own change.
  */
 function writtenLater(tree: string, since: string): string[] {
   if (!Number.isFinite(Date.parse(since))) stays("its marker says no time");
-  const later = run("find", [tree, "-type", "f", "-newerct", since, "-print0"], { timeout: 600_000 }).stdout.split("\0").filter(Boolean).sort();
-  const files = later.map((at) => ({ at, st: fs.lstatSync(at) }));
+  const later = run("find", [tree, "(", "-type", "f", "-o", "-type", "d", ")", "-newerct", since, "-print0"], { timeout: 600_000 }).stdout.split("\0").filter(Boolean).sort();
+  const all = later.map((at) => ({ at, st: fs.lstatSync(at) }));
   const here = new Map<number, number>();
-  for (const { st } of files) here.set(st.ino, (here.get(st.ino) ?? 0) + 1);
-  return files.filter(({ st }) => here.get(st.ino)! >= st.nlink).map(({ at }) => path.relative(tree, at));
+  for (const { st } of all) here.set(st.ino, (here.get(st.ino) ?? 0) + 1);
+  const files = all.filter(({ st }) => st.isFile() && here.get(st.ino)! >= st.nlink).map(({ at }) => at);
+  const folders = all.filter(({ st }) => st.isDirectory()).map(({ at }) => at);
+  const explained = new Set([...files, ...folders].map((at) => path.dirname(at)));
+  return [...files, ...folders.filter((at) => !explained.has(at))].sort().map((at) => path.relative(tree, at));
 }
 
 /**
