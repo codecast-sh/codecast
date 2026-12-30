@@ -7,7 +7,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { isTeamMember } from "../privacy";
-import { PAGE_REFERENCE_LIMIT } from "./decisionPageReferences";
+import { PAGE_REFERENCE_LIMIT } from "./decisionParkWake";
 import { sessionsPublishing } from "./cardPages";
 import { cardFilesPage, decisionPageSlugs, userMayRead } from "./decisionAccess";
 
@@ -49,7 +49,8 @@ export async function readShown(ctx: Ctx, user: Id<"users">, slugs: ReadonlySet<
       if (!not_known) for (const ref of refs) {
         const card = await ctx.db.get(ref.decision_id);
         if (!card || !decisionPageSlugs(card).includes(slug)) { not_known = true; continue; }
-        if (await userMayRead(ctx, user, card)) shown ||= await isAnothers(ctx, user, card, slug);
+        if (!(await userMayRead(ctx, user, card))) { not_known = true; continue; }
+        shown ||= await isAnothers(ctx, user, card, slug);
       }
     }
     return { shown: shown ? [slug] : [], not_known, read, next: { ...at, page: at.page + 1 } };

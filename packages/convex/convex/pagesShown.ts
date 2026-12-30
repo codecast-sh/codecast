@@ -2,7 +2,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { action, internalQuery, internalMutation } from "./functions";
-import { decisionPageSlugs, PAGE_REFERENCE_INDEX, PAGE_REFERENCE_BATCH, PAGE_REFERENCE_DELAY, syncDecisionPageReferences } from "./lib/decisionPageReferences";
+import { decisionPageSlugs, PAGE_REFERENCE_INDEX, PAGE_REFERENCE_BATCH, PAGE_REFERENCE_DELAY, syncDecisionPageReferences } from "./lib/decisionParkWake";
 import { readShown, SHOWN_BATCH, SHOWN_PAGES, type ShownAt } from "./lib/pagesShown";
 
 /** One stretch of the look for this account's pages that another decision shows (lib/pagesShown). */

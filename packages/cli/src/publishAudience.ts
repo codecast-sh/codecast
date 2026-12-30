@@ -158,6 +158,7 @@ export async function runSetAudience(
   const look = audience === "team" && target === "-" ? await lookElsewhere(deps, slugs) : null;
   const heldBy = (slug: string) => (!look ? null : look.failed ? "not_known" : look.shown.has(slug) ? "shown_elsewhere" : null);
 
+  // Already-held shared pages use a read-only description; no write will be attempted for them.
   // Preflight every page before any write. A late filing is checked again inside the closing mutation.
   const preflight = new Map<string, AudienceRow>();
   if (look && !look.failed) {
@@ -165,10 +166,10 @@ export async function runSetAudience(
     const check = async () => {
       for (let i = next++; i < slugs.length; i = next++) {
         try {
-          const row = await apiPost(deps, "/cli/artifacts/audience", { slug: slugs[i], audience, dry_run: true, from_list: true }, { exitOnError: false });
-          if (row?.result === "not_known") look.failed = LIST_NOT_CLOSED;
-          preflight.set(slugs[i], row?.result ? row : { slug: slugs[i], result: "failed", error: "The server's answer was empty." });
-        } catch (err) { preflight.set(slugs[i], { slug: slugs[i], result: "failed", error: err instanceof Error ? err.message : String(err) }); }
+          const row = await apiPost(deps, "/cli/artifacts/audience", { slug: slugs[i], audience, dry_run: true, ...(look.shown.has(slugs[i]) ? {} : { from_list: true }) }, { exitOnError: false });
+          if (!row?.result || ["not_known", "failed"].includes(row.result)) look.failed = LIST_NOT_CLOSED;
+          else preflight.set(slugs[i], row);
+        } catch { look.failed = LIST_NOT_CLOSED; }
       }
     };
     await Promise.all(Array.from({ length: Math.min(AT_ONCE, slugs.length) }, check));
@@ -177,9 +178,11 @@ export async function runSetAudience(
   // Each row is written as its page is done: a run that is cut off has said what it changed.
   const counts = new Map<string, number>();
   const shut: string[] = [];
-  const say = (row: AudienceRow) => {
+  const uncertain = new Set<string>();
+  const say = (row: AudienceRow, uncertainWrite = false) => {
     // One closed earlier counts too, so running a list again after a cut-off looks over what the first run closed.
-    if (["closed", "already_closed", "failed"].includes(row.result)) shut.push(row.slug);
+    if (["closed", "already_closed"].includes(row.result) || (row.result === "failed" && uncertainWrite)) shut.push(row.slug);
+    if (row.result === "failed" && uncertainWrite) uncertain.add(row.slug);
     counts.set(row.result, (counts.get(row.result) ?? 0) + 1);
     console.log(options.json ? JSON.stringify(row) : line(row));
   };
@@ -190,21 +193,23 @@ export async function runSetAudience(
       const held = heldBy(slug);
       let row: AudienceRow | null = null;
       let why = "The server's answer was empty.";
+      let uncertainWrite = false;
       try {
         const ask = (dry: boolean) => apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(look ? { from_list: true } : {}), ...(dry ? { dry_run: true } : {}) }, { exitOnError: false });
         if (held === "not_known") row = { slug, result: "not_known", note: LIST_NOT_CLOSED };
         else {
-          row = look ? preflight.get(slug) ?? null : await ask(!!options.dryRun);
+          if (look) row = preflight.get(slug) ?? null;
+          else { uncertainWrite = !options.dryRun; row = await ask(!!options.dryRun); }
           if (look && row?.result === "would_close") {
             if (held) row.result = held;
-            else if (!options.dryRun) { row = null; row = await ask(false); }
+            else if (!options.dryRun) { row = null; uncertainWrite = true; row = await ask(false); }
           }
         }
       } catch (err) {
         why = err instanceof Error ? err.message : String(err);
       }
       // No row back, however that came about: the page was asked for, so it is never left out of the record.
-      say(row?.result ? row : { slug, result: "failed", error: options.dryRun || held ? why : `${why} It may or may not have been changed; look with --dry-run.` });
+      say(row?.result ? row : { slug, result: "failed", error: !uncertainWrite ? why : `${why} It may or may not have been changed; look with --dry-run.` }, uncertainWrite);
     }
   };
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, slugs.length) }, work));
@@ -220,7 +225,7 @@ export async function runSetAudience(
   if (look && !look.failed) aside("Looked through decisions you may read, including those addressed to you. Other references cannot be established from here.");
   else if (!look && audience === "team") aside("Not looked for: a decision of another session that shows the page beside one of its answers. A page closed here doesn't open for that decision's team or the people it asks, and a page that has no other decision stays open.");
   if (since?.shown.size) {
-    console.error(fmt.error(`Closed, but another decision shows ${since.shown.size === 1 ? "this page" : `these ${since.shown.size} pages`} too, and its readers may no longer get in. To open one again, for anyone with its link:`));
+    console.error(fmt.error(`${[...since.shown].some((slug) => uncertain.has(slug)) ? "Closed or possibly closed" : "Closed"}, but another decision shows ${since.shown.size === 1 ? "this page" : `these ${since.shown.size} pages`} too, and its readers may no longer get in. To open one again, for anyone with its link:`));
     for (const slug of [...since.shown].sort()) console.error(`  cast publish set ${slug} --public`);
   }
   if (since?.failed) console.error(fmt.error("Could not finish checking the list. Each row says what was closed. Close remaining pages one by one by name."));
