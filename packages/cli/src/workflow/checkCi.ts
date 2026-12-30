@@ -9,10 +9,11 @@ import { realFailures } from "../ciFailures.js";
 import { failingJobs, landingCi, landingRequest, readGate, type LandingCiArgs, type Show } from "./landingCi";
 import { redOnlyWhereMainIs } from "./landSplit";
 
-/** A run takes about 4 minutes. A pool that has given no verdict in 10 is short of hosts, and Land's own request is
- *  served ahead of this one, so waiting longer only delays the change. Inside the station's own timeout (change.cast),
- *  which would read as no verdict at all. */
-export const CHECK_CI_MS = 10 * 60_000;
+/** A run takes about 6 minutes once a host has it; a short pool is waited for up to an hour. At 10 minutes, 32 of the 76
+ *  changes in line on 2026-12-30 had entered it untested, and one untested change makes its whole batch red: a batch
+ *  costs up to seven runs and half an hour of the lease. Inside the station's own timeout (change.cast), which would read
+ *  as no verdict at all. */
+export const CHECK_CI_MS = 60 * 60_000;
 /** A run a host has started is waited for this much longer. On 2026-12-29 changes waited a median 17 minutes for a host
  *  and gave up at 20, so most runs finished with nobody waiting and Land ran them again. */
 export const FINISH_CI_MS = 7 * 60_000;

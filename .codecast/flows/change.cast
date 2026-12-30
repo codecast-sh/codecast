@@ -11,7 +11,7 @@ digraph change {
   direct_check [removed]
   direct_fix [removed]
   direct_changes [removed]
-  direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=1200]
+  direct_ci [label="CI", shape=parallelogram, script="@change/pool_ci.sh", timeout=4500]
   // On Codex, so a release never waits on the Claude accounts the sessions share.
   direct_review [agent=codex, guide="@change/review.guide.md"]
   // A fix goes to the change's own session; `agent` is who does it when that session does not exist or is out of usage.

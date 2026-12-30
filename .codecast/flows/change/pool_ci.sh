@@ -1,5 +1,5 @@
 # CI on the direct path (.codecast/flows/change.cast): the round's commit goes to codecast's CI pool as a landing run,
-# after its one review. The pool runs all of ci.yml, typecheck included, in about four minutes on hosts of its own, so no
+# after its one review. The pool runs all of ci.yml, typecheck included, in about six minutes on hosts of its own, so no
 # round waits for room on the machine the run is on. Land takes this pass when main has not moved, and runs CI on the
 # new tree when it has, so nothing lands on this verdict alone.
 #   exit 0  green; or no verdict (`carried`) with the landing gate on: Land asks the pool itself
@@ -22,11 +22,12 @@ carry() {
 wt="$(cast ws path $worktree 2>/dev/null)"
 { [ -n "$wt" ] && cd "$wt"; } || carry "CI did not run: the run has no worktree on this machine."
 grep -q 'command("judge")' packages/cli/src/ciCommand.ts 2>/dev/null || carry "CI did not run here: this change's tree predates cast ci judge."
-# The station ends at 20 minutes, which would stop the run as untested. Two changes ended so on 2026-12-29, waiting on a
-# CI job that hung: the wait ends first, and Land, which asks CI itself, takes the change.
-perl -e 'alarm shift; exec @ARGV' 1140 bun packages/cli/src/index.ts ci judge HEAD --base "origin/$default_branch" --run "$run_id"
+# The station ends at 75 minutes, which would stop the run as untested. Two changes ended so on 2026-12-29, waiting on a
+# CI job that hung: the wait ends first (checkCi.ts: an hour for a host, 7 minutes more for a run it started), and Land,
+# which asks CI itself, takes the change.
+perl -e 'alarm shift; exec @ARGV' 4260 bun packages/cli/src/index.ts ci judge HEAD --base "origin/$default_branch" --run "$run_id"
 code=$?
-[ "$code" -eq 142 ] && carry "CI gave no verdict within 19 minutes."
+[ "$code" -eq 142 ] && carry "CI gave no verdict within 71 minutes."
 [ "$code" -eq 3 ] && carry "CI gave no verdict on the change."
 [ "$code" -eq 0 ] && rm -f "$run_dir/rebase-unchecked"
 exit "$code"
