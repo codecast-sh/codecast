@@ -153,7 +153,32 @@ const usageReader = (ctx: any, now: number) => {
   };
 };
 
+const FAILED_LOOK = "Codecast could not look at it";
+
+/** One look at an owed run. One that throws undoes all it wrote, so its reason is recorded here and it is tried again; at
+ *  the second in a row the person who asked is told. Left as a throw, it was tried again every 2 minutes with nothing said. */
 export const look = internalMutation({
+  args: { run_id: v.id("workflow_runs") },
+  handler: async (ctx, args): Promise<string> => {
+    try {
+      return await ctx.runMutation(internal.owedChanges.lookOnce, args);
+    } catch (e) {
+      const run: Run | null = await ctx.db.get(args.run_id);
+      if (!run?.owed) return "gone";
+      const now = Date.now();
+      const words = e instanceof ConvexError ? String(e.data) : e instanceof Error ? e.message : String(e);
+      const why = `${FAILED_LOOK}: ${words.split("\n")[0].slice(0, 200)}`;
+      console.error(`owedChanges.look ${args.run_id}: ${words}`);
+      const task: Task | null = run.task_id ? await ctx.db.get(run.task_id) : null;
+      const tell = task && run.owed.why.startsWith(FAILED_LOOK) && !run.owed.handed_at;
+      if (tell) await notifyAsker(ctx, run, task, `Not live, and yours to decide: ${task.title}. ${why}.`);
+      await ctx.db.patch(run._id, { owed: { ...run.owed, why, ...(tell ? { handed_at: now, told_at: now } : {}) }, owed_look_at: now + LOOK_AGAIN_MS });
+      return "look_failed";
+    }
+  },
+});
+
+export const lookOnce = internalMutation({
   args: { run_id: v.id("workflow_runs") },
   handler: async (ctx, args): Promise<string> => {
     const run: Run | null = await ctx.db.get(args.run_id);

@@ -555,6 +555,25 @@ describe("a stopped change stays owed", () => {
     }
   });
 
+  test("a look that throws leaves its reason on the change and is tried again, and the second in a row tells the person", async () => {
+    const w = await world();
+    const run = await w.newRun();
+    await w.fail(run, "tests failed");
+    // A wait for a time no date can hold: reading it throws.
+    await w.t.run((ctx: any) => ctx.db.patch(w.ids.task, { waits: [{ id: "w1", kind: "time", at: 1e17, state: "waiting", created_at: 1 }] }));
+    const before = Date.now();
+    expect(await w.t.mutation(internal.owedChanges.look, { run_id: run })).toBe("look_failed");
+    const once = await w.get(run);
+    expect(once.owed.why).toMatch(/^Codecast could not look at it: .+/);
+    expect(once.owed_look_at).toBeGreaterThan(before);
+    expect(await w.handed()).toHaveLength(0);
+    for (let i = 0; i < 2; i++) await w.t.mutation(internal.owedChanges.look, { run_id: run });
+    expect(await w.handed()).toHaveLength(1);
+    // Once it can be read again, the look goes on as ever.
+    await w.t.run((ctx: any) => ctx.db.patch(w.ids.task, { waits: [] }));
+    expect(await w.lookAfter(run, 20 * MINUTE)).toBe("asked");
+  });
+
   test("a change a person stopped leaves nothing to a later send, nor to a resume of the stopped run", async () => {
     for (const how of ["send", "resume"]) {
       const w = await world();
