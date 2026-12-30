@@ -1,9 +1,9 @@
 import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
-import { clearHasPendingIfQuiet } from "./lib/queueWait";
-export { clearHasPendingIfQuiet };
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
+import { clearHasPendingIfQuiet } from "./lib/queueWait";
+export { clearHasPendingIfQuiet };
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
 import { steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
