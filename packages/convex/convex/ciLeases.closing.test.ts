@@ -47,11 +47,14 @@ async function world() {
   const opened = (sha: string, ref: string, action = "opened") => deliver("pull_request", { pull_request: { id: 1, number: 7, title: "x", state: "open", html_url: "https://github.com/acme/app/pull/7", user: { login: "ana" }, base: { ref: "main" }, head: { sha, ref, repo: { full_name: REPO } } } }, action);
   const claim = (sha: string) => as.mutation(api.ciLeases.claim, { repository: REPO, sha, lane: "linux", event: "pull_request", host: "h1", run_id: `r-${sha.slice(0, 2)}` });
   const giveBack = (sha: string) => as.mutation(api.ciLeases.release, { repository: REPO, sha, lane: "linux", event: "pull_request", host: "h1", run_id: `r-${sha.slice(0, 2)}` });
+  const finish = (sha: string, conclusion: string) => as.mutation(api.ciLeases.finish, { repository: REPO, sha, lane: "linux", event: "pull_request", host: "h1", run_id: `r-${sha.slice(0, 2)}`, conclusion });
+  /** A fork's head on pull request 7 whose people GitHub cleared. */
+  const fork = (sha: string, landing = "fork-only") => t.mutation(internal.ciLeases.enqueueFork, { team_id: team, repository: REPO, sha, landing, pr: 7 });
   const row = (sha: string, lane = "linux"): Promise<any> => t.run(async (ctx: any) => (await ctx.db.query("ci_leases").collect()).find((r: any) => r.sha === sha && r.lane === lane));
   const state = async (sha: string, lane = "linux") => { const r = await row(sha, lane); return r.status === "done" ? r.conclusion : r.status; };
   const waiting = async (): Promise<string[]> => (await as.query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => l.sha);
   const posts = (): Promise<number> => t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("postLease")).length);
-  return { t, as, team, run, request, end, cancel, deliver, deleted, opened, claim, giveBack, row, state, waiting, posts };
+  return { t, as, team, run, request, end, cancel, deliver, deleted, opened, claim, giveBack, finish, fork, row, state, waiting, posts };
 }
 
 const GONE = "superseded: its branch land/x was deleted";
@@ -153,6 +156,82 @@ describe("the landing's branch is deleted on GitHub", () => {
     expect(await v.row(B)).toMatchObject({ status: "queued", landing: "land/y" });
   });
 
+  test("one commit asked for on three branches never waits on a deleted one, in any order they go", async () => {
+    const [x, y, z] = ["land/x", "land/y", "land/z"] as const;
+    for (const order of [[x, y, z], [x, z, y], [y, x, z], [y, z, x], [z, x, y], [z, y, x]]) {
+      const w = await world();
+      for (const landing of [x, y, z]) await w.request(A, undefined, { landing });
+      at(100);
+      const left = new Set<string>([x, y, z]);
+      for (const [i, branch] of order.entries()) {
+        await w.deleted(branch, 10 + i);
+        left.delete(branch);
+        const r = await w.row(A);
+        expect({ order, i, status: r.status, onALiveOne: left.has(r.landing) }).toEqual({ order, i, status: left.size ? "queued" : "done", onALiveOne: left.size > 0 });
+      }
+      expect(await w.state(A)).toBe(`superseded: its branch ${order[2]} was deleted`);
+      at(0);
+    }
+  });
+
+  test("each branch counts from when it was last asked for itself, not from another one's", async () => {
+    const w = await world();
+    await w.request(A);
+    at(20);
+    await w.request(A, undefined, { landing: "land/y" });
+    at(30);
+    // land/x went at 10, before land/y was asked for: its late delivery still takes it out.
+    await w.deleted("land/x", 10);
+    await w.deleted("land/y", 25);
+    expect(await w.state(A)).toBe("superseded: its branch land/y was deleted");
+
+    const v = await world();
+    at(40);
+    await v.request(B);
+    await v.request(B, undefined, { landing: "land/y" });
+    at(60);
+    await v.request(B);
+    await v.request(B, undefined, { landing: "land/y" });
+    at(70);
+    // Deleted at 50 and asked for again on the branch made again at 60: it still holds the commit.
+    await v.deleted("land/x", 50);
+    await v.deleted("land/y", 65);
+    expect(await v.row(B)).toMatchObject({ status: "queued", landing: "land/x" });
+  });
+
+  test("a host that finds its branch gone, or without the commit, leaves the commit to the other branch it was asked for on", async () => {
+    for (const conclusion of ["superseded: the repository has no branch land/x", "refused"]) {
+      const w = await world();
+      await w.request(A);
+      await w.claim(A);
+      await w.request(A, undefined, { landing: "land/y" });
+      at(20);
+      await w.deleted("land/x", 10);
+      await w.finish(A, conclusion);
+      expect(await w.row(A)).toMatchObject({ status: "queued", landing: "land/y", attempts: 0 });
+      expect((await w.row(A)).host).toBeUndefined();
+      expect(await w.waiting()).toEqual([A]);
+      await w.claim(A);
+      await w.finish(A, conclusion);
+      expect(await w.state(A)).toBe(conclusion);
+      at(0);
+    }
+    // The other branch went while it ran: nothing is left to test it on. A verdict stands whatever else asked for it.
+    const v = await world();
+    await v.request(A);
+    await v.claim(A);
+    await v.request(A, undefined, { landing: "land/y" });
+    await v.request(B);
+    await v.claim(B);
+    await v.request(B, undefined, { landing: "land/y" });
+    at(20);
+    await v.deleted("land/y", 10);
+    await v.finish(A, "superseded: the repository has no branch land/x");
+    expect(await v.state(A)).toBe("superseded: the repository has no branch land/x");
+    await v.finish(B, "failure");
+    expect(await v.state(B)).toBe("failure");
+  });
+
   test("a second branch it was asked for on while running holds it once its host gives it back", async () => {
     const w = await world();
     const [one, two] = [await w.run(), await w.run()];
@@ -174,6 +253,69 @@ describe("the landing's branch is deleted on GitHub", () => {
     await w.deliver("push", { ref: "refs/tags/land/x", before: A, after: "0".repeat(40), deleted: true, repository: { pushed_at: T0 / SEC + 10 } });
     await w.deliver("push", { ref: "refs/heads/land/x", before: A, after: "0".repeat(40), deleted: true, repository: { full_name: "acme/other", pushed_at: T0 / SEC + 10 } });
     expect(await w.state(A)).toBe("queued");
+  });
+});
+
+describe("one commit is a cleared fork's head and a branch's own", () => {
+  /** The head a host is handed. */
+  const handed = async (w: Awaited<ReturnType<typeof world>>) => { const { lease } = (await w.claim(A)) as any; return [lease.landing, lease.fork_pr]; };
+
+  test("queued: the host gets the one asked for last, the fork's with its pull request, and then the other", async () => {
+    for (const name of ["fork-only", "land/x"]) {
+      const w = await world();
+      await w.request(A);
+      await w.fork(A, name);
+      expect(await handed(w)).toEqual([name, 7]);
+      await w.finish(A, "superseded: no longer on pull request #7");
+      expect(await handed(w)).toEqual(["land/x", null]);
+
+      const v = await world();
+      await v.fork(A, name);
+      await v.request(A);
+      expect(await handed(v)).toEqual(["land/x", null]);
+      await v.finish(A, "superseded: the repository has no branch land/x");
+      expect(await handed(v)).toEqual([name, 7]);
+    }
+  });
+
+  test("the branch is deleted: the fork's keeps the request, on its pull request, in both orders", async () => {
+    for (const forkLast of [true, false]) {
+      const w = await world();
+      if (forkLast) await w.request(A);
+      await w.fork(A, "land/x");
+      if (!forkLast) await w.request(A);
+      at(20);
+      await w.deleted("land/x", 10);
+      expect((await w.row(A)).other_landings).toBeUndefined();
+      expect(await handed(w)).toEqual(["land/x", 7]);
+      at(0);
+    }
+  });
+
+  test("closed unrun and asked for again: it is on the head asked for then", async () => {
+    const w = await world();
+    await w.request(A);
+    at(20);
+    await w.deleted("land/x", 10);
+    expect(await w.state(A)).toBe(GONE);
+    await w.fork(A);
+    expect(await handed(w)).toEqual(["fork-only", 7]);
+    await w.finish(A, "failure");
+    await w.request(A, undefined, { again: true });
+    expect(await handed(w)).toEqual(["land/x", null]);
+  });
+
+  test("while running, the host's own stays and the other waits behind it", async () => {
+    const w = await world();
+    await w.request(A);
+    await w.claim(A);
+    await w.fork(A);
+    expect(await w.row(A)).toMatchObject({ status: "running", landing: "land/x" });
+    expect((await w.row(A)).fork_pr).toBeUndefined();
+    await w.giveBack(A);
+    at(20);
+    await w.deleted("land/x", 10);
+    expect(await handed(w)).toEqual(["fork-only", 7]);
   });
 });
 
@@ -350,7 +492,7 @@ describe("asking again for a request that was closed unrun", () => {
     await w.end(run);
     await w.request(A);
     await w.claim(A);
-    await w.as.mutation(api.ciLeases.finish, { repository: REPO, sha: A, lane: "linux", event: "pull_request", host: "h1", run_id: `r-${A.slice(0, 2)}`, conclusion: "failure" });
+    await w.finish(A, "failure");
     expect(await w.request(A)).toMatchObject({ requested: false, status: "completed", conclusion: "failure" });
   });
 
@@ -375,19 +517,21 @@ describe("asking again for a request that was closed unrun", () => {
 test("in any order of requests, ends, resumes, claims and deletions, no request somebody still needs is closed", async () => {
   // A small seeded generator, so a failure names the sequence that gave it.
   const random = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
-  const SHAS = [A, B, C, "12".repeat(20)], BRANCHES = ["land/x", "land/y"];
-  let closings = 0;
+  const SHAS = [A, B, C, "12".repeat(20)], BRANCHES = ["land/x", "land/y", "land/z"];
+  let closings = 0, handedOn = 0;
   for (let seed = 1; seed <= 400; seed++) {
     const next = random(seed * 7919);
     const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(next() * xs.length)]!;
     const w = await world();
     const runs = [await w.run(), await w.run(), await w.run()];
+    // When each branch was last asked for, and which are deleted since.
+    const askedOn = new Map<string, number>(), gone = new Set<string>();
     const over = new Set<string>(), failed = new Set<string>(), known = new Set<string>();
     let wants: Array<{ sha: string; branch: string; by: string }> = [];
     const log: string[] = [];
     for (let i = 1; i <= 25; i++) {
       at(i * 10);
-      const act = pick(["ask", "ask", "ask", "ask", "end", "cancel", "fail", "resume", "claim", "giveBack", "finish", "delete", "lateDelete"] as const);
+      const act = pick(["ask", "ask", "ask", "ask", "end", "cancel", "fail", "resume", "claim", "giveBack", "finish", "refuse", "delete", "lateDelete"] as const);
       const sha = pick(SHAS), branch = pick(BRANCHES), run = pick(runs);
       const live = !over.has(run) && !failed.has(run);
       if (act === "ask") {
@@ -397,6 +541,8 @@ test("in any order of requests, ends, resumes, claims and deletions, no request 
         await w.request(sha, by === "hand" ? undefined : by, { landing: branch });
         if (!known.has(sha)) wants = wants.filter((x) => !(x.by === by && by !== "hand" && x.branch === branch));
         known.add(sha);
+        askedOn.set(branch, i * 10);
+        gone.delete(branch);
         wants.push({ sha, branch, by });
         log.push(`${i} ask ${sha.slice(0, 2)} ${branch} ${by === "hand" ? by : runs.indexOf(by)}`);
         expect(["queued", "running"]).toContain((await w.row(sha)).status);
@@ -418,16 +564,23 @@ test("in any order of requests, ends, resumes, claims and deletions, no request 
       } else if (act === "delete" || act === "lateDelete") {
         // A late one names a time before everything asked for in this step and the one before it.
         const when = act === "delete" ? i * 10 : (i - 2) * 10 + 5;
-        const kept = new Set<string>(await w.t.run(async (ctx: any) => (await ctx.db.query("ci_leases").collect()).filter((r: any) => (r.asked_at ?? r.queued_at) >= T0 + when * SEC).map((r: any) => r.sha)));
+        const kept = new Set<string>(await w.t.run(async (ctx: any) => (await ctx.db.query("ci_leases").collect()).filter((r: any) => [r, ...(r.other_landings ?? [])].some((h: any) => h.landing === branch && h.asked_at >= T0 + when * SEC)).map((r: any) => r.sha)));
         await w.deleted(branch, when);
         wants = wants.filter((x) => x.branch !== branch || kept.has(x.sha));
+        if ((askedOn.get(branch) ?? 0) < when) gone.add(branch);
         log.push(`${i} ${act} ${branch}`);
       } else {
         const status = known.has(sha) ? (await w.row(sha)).status : null;
         if (act === "claim" && status === "queued") await w.claim(sha);
         else if (act === "giveBack" && status === "running") await w.giveBack(sha);
+        else if (act === "refuse" && status === "running" && gone.has((await w.row(sha)).landing)) {
+          // Its host found the branch gone: whoever still wants the commit is on another one, and it waits there.
+          await w.finish(sha, "superseded: the repository has no such branch");
+          const needed = wants.filter((x) => x.sha === sha);
+          if (needed.length) { handedOn++; expect({ seed, log, sha, needed, status: (await w.row(sha)).status }).toEqual({ seed, log, sha, needed, status: "queued" }); }
+        }
         else if (act === "finish" && status === "running") {
-          await w.as.mutation(api.ciLeases.finish, { repository: REPO, sha, lane: "linux", event: "pull_request", host: "h1", run_id: `r-${sha.slice(0, 2)}`, conclusion: "success" });
+          await w.finish(sha, "success");
           wants = wants.filter((x) => x.sha !== sha);
         } else continue;
         log.push(`${i} ${act} ${sha.slice(0, 2)}`);
@@ -442,4 +595,5 @@ test("in any order of requests, ends, resumes, claims and deletions, no request 
     }
   }
   expect(closings).toBeGreaterThan(50);
+  expect(handedOn).toBeGreaterThan(5);
 });
