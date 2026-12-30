@@ -194,8 +194,9 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
     proof: "the call's share token", runs: ["publicShare.sharedCallAudioSource"],
   },
   "http.ts prefix": {
+    // ingest.applyBatch trusts its caller too. The scan leaves it out because a deploy marker can cancel a run, and that far down a person is asked for.
     proof: "by prefix: a public repository's own pages, or a source's ingest key, looked up by its hash", runs: [
-      "githubApi.getBlob", "githubApi.getReadme", "githubApi.getTree", "githubApi.lastCommitsForPaths", "ingest.applyBatch", "ingest.countDropped",
+      "githubApi.getBlob", "githubApi.getReadme", "githubApi.getTree", "githubApi.lastCommitsForPaths", "ingest.countDropped",
       "ingest.sourceForKey", "replays.recordChunk", "replays.recordStyle", "repoSessions.publicBlameSessions", "repoSessions.publicCommitSessions",
       "repoSessions.publicPulse", "repoSessions.publicSessions", "repos.getCacheRow", "repos.publicRead", "repos.repoVisibility",
     ],
