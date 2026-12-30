@@ -33,6 +33,14 @@ describe("a parked recovery continue in a fenced conversation", () => {
     expect((await claimDelivery(ctx, typed)).permit.messageId).toBe(typed);
   });
 
+  test("a person's message already waiting behind it goes through when the machine becomes records", async () => {
+    const { db, ctx, reserve, firstId } = await parked();
+    const typed = await enqueuePendingMessage(ctx, await db.get(CONVERSATION), USER, { content: "please go on", client_id: "typed-1", human: true });
+    await reserve("records");
+    expect(await db.get(firstId)).toMatchObject({ status: "cancelled", delivery_status: "cancelled-by-supersession" });
+    expect((await claimDelivery(ctx, typed)).permit.messageId).toBe(typed);
+  });
+
   test("one a daemon has already claimed is left to it", async () => {
     const { db, ctx, reserve, firstId } = await parked();
     await claimDelivery(ctx, firstId);

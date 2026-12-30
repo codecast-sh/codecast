@@ -8,7 +8,7 @@ import { internal } from "../_generated/api";
 import { isRecordsReservation } from "@codecast/shared/contracts";
 import { isDeviceOnline } from "../ccAccountsShared";
 import { dropRecoveryWake, isRecoveryContinue, requestRemoteWake } from "../cloudWake";
-import { cancelParkedDelivery, isFencedPendingMessage } from "../executionBindings";
+import { endParked } from "../executionBindings";
 import { clearHasPendingIfQuiet } from "../pendingMessages";
 import { refusesResume } from "../pendingMessageWrites";
 import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./blockedWorkers";
@@ -48,6 +48,31 @@ export function keptStopped(kept: ReadonlyMap<string, Device>, conv: Pick<Conv, 
   return !entry || (ask.move === true && entry.move !== true);
 }
 
+/** How far back a machine's late continue looks for the command it answers. It waits hours for room at most. */
+const LATE_CONTINUE_MS = 24 * 60 * 60_000;
+
+/**
+ * Whether a continue a machine sends itself, for a switch it was asked for up to hours ago, comes too late: the machine
+ * is kept for its records now. A session on the reservation's list still goes on when that command named it alone.
+ */
+export async function keepsLateContinue(ctx: Ctx, conv: Conv): Promise<boolean> {
+  const kept = await recordsMachines(ctx, conv.user_id);
+  const device = conv.owner_device_id ? kept.get(conv.owner_device_id) : undefined;
+  if (!device) return false;
+  if (!device.records_allow?.some((a) => a.conversation_id === conv._id)) return true;
+  const commands: Doc<"daemon_commands">[] = await ctx.db
+    .query("daemon_commands")
+    .withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).gt("executed_at", Date.now() - LATE_CONTINUE_MS))
+    .order("desc")
+    .collect();
+  for (const c of commands) {
+    if (c.command !== "switch_account" || c.target_device_id !== device.device_id || !c.args) continue;
+    const asked = JSON.parse(c.args) as { conversation_ids?: string[]; only?: Id<"conversations">; move?: boolean };
+    if (asked.conversation_ids?.includes(conv._id)) return keptStopped(kept, conv, { only: asked.only, move: asked.move });
+  }
+  return true;
+}
+
 /** The machines that kept sessions stopped, as a person names them, for the reply to a continue or switch by hand. */
 export function keptLabels(kept: ReadonlyMap<string, Device>, left: readonly Pick<Conv, "owner_device_id">[]): string[] {
   const ids = new Set(left.map((c) => c.owner_device_id));
@@ -76,10 +101,19 @@ async function recoveryContinues(ctx: Ctx, userId: Id<"users">, deviceId: string
  * The machine becomes one kept for its records: the continues that still wait for it, queued while it was off, are
  * parked and wake nothing, and each session says why. A message a person typed waits on, the word "continue" included.
  * A fenced one keeps its place in its session's order, and no daemon can claim it while it is parked
- * (executionBindings.claimNextDeliveryInDb). A wake these continues asked for is taken back unless other work waits.
+ * (executionBindings.claimNextDeliveryInDb), so one whose session has other work waiting is over instead: the session
+ * goes on with that work, as it does when the work comes after (pendingMessages.enqueuePendingMessage). A wake these continues asked for is taken back unless other work waits.
  */
 export async function parkRecoveryContinues(ctx: Ctx, userId: Id<"users">, device: Device): Promise<void> {
   for (const row of await recoveryContinues(ctx, userId, device.device_id, "pending")) {
+    const waiting: Doc<"pending_messages">[] = await ctx.db
+      .query("pending_messages")
+      .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", row.conversation_id).eq("status", "pending"))
+      .collect();
+    if (waiting.some((m) => !isRecoveryContinue(m))) {
+      await endParked(ctx, row);
+      continue;
+    }
     await ctx.db.patch(row._id, { status: "held" });
     await clearHasPendingIfQuiet(ctx, row.conversation_id);
     const conv: Conv | null = await ctx.db.get(row.conversation_id);
@@ -108,8 +142,7 @@ export async function releaseRecordsMachine(ctx: Ctx & { scheduler: any }, userI
     const conv: Conv | null = await ctx.db.get(row.conversation_id);
     // Its session was killed since, or is held to its brief.
     if (conv && refusesResume(conv, row.client_id)) {
-      if (isFencedPendingMessage(row)) await cancelParkedDelivery(ctx, row);
-      else await ctx.db.patch(row._id, { status: "cancelled" });
+      await endParked(ctx, row);
       continue;
     }
     await ctx.db.patch(row._id, { status: "pending" });

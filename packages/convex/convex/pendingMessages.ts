@@ -29,6 +29,7 @@ import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
+import { keepsLateContinue, noteKept } from "./lib/recordsHold";
 import { runLocalCommand } from "./localFirstCommands";
 import { composerChannel, endedByDone, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
@@ -40,7 +41,7 @@ import {
 import {
   allocateFencedDeliveryMetadata,
   cancelFencedDeliveriesOnKill,
-  cancelParkedDelivery,
+  endParked,
   isFencedPendingMessage,
   legacyConversationAcceptsDaemonWork,
 } from "./executionBindings";
@@ -588,9 +589,8 @@ export async function enqueuePendingMessage(
     .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", "held")).collect();
   for (const row of deferred) {
     if (row.queued) continue;
-    if (!isRecoveryContinue(row)) await ctx.db.patch(row._id, { status: "pending" });
-    else if (isFencedPendingMessage(row)) await cancelParkedDelivery(ctx, row);
-    else await ctx.db.patch(row._id, { status: "cancelled" });
+    if (isRecoveryContinue(row)) await endParked(ctx, row);
+    else await ctx.db.patch(row._id, { status: "pending" });
   }
 
   // Work for a cloud host that is asleep: ask a local daemon to boot it.
@@ -756,6 +756,12 @@ export const sendMessageToSession = mutation({
     // would reopen it, so it goes nowhere; the machine then drops it. A message someone sends still reopens it.
     // The same for a session held to its brief (lib/recordsHold.ts keepsToBrief).
     if (args.human !== true && refusesResume(conversation, args.client_id)) return null;
+    // The same when its machine has become one kept for its records since the switch was asked for. A crash revive is no
+    // such late send: its session was running.
+    if (isRecoveryContinue(args) && !isReviveClientId(args.client_id) && await keepsLateContinue(ctx, conversation)) {
+      await noteKept(ctx, [conversation]);
+      return null;
+    }
 
     const firing = await triggerSendAdmission(ctx, conversation._id, args);
     if (firing.answer !== undefined) return firing.answer;
