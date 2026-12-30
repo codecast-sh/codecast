@@ -184,6 +184,40 @@ describe("what a push sends", () => {
     });
   }
 
+  test("a commit that was only on a branch the remote deleted is refused, though a bookmark here still names the branch", async () => {
+    git(cwd, "checkout", "-qb", "leak");
+    write(cwd, "app/deploy.pem", `${MARK}\n`);
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "-qm", "one");
+    git(cwd, "push", "-q", "origin", "leak");
+    write(cwd, "work.txt", "more\n");
+    expect((await send()).snap).not.toBeNull();
+    git(origin, "update-ref", "-d", "refs/heads/leak");
+    git(origin, "update-ref", "-d", wipRef("c1"));
+    expect(git(cwd, "rev-parse", "refs/remotes/origin/leak")).toBe(git(cwd, "rev-parse", "HEAD"));
+    write(cwd, "work.txt", "and more\n");
+    const { snap, why } = await send();
+    expect(snap).toBeNull();
+    expect(why).toBe("commits the remote lacks hold app/deploy.pem");
+    expect(git(origin, "for-each-ref", "--format=%(refname)")).toBe("refs/heads/main");
+  });
+
+  test("a remote that does not answer refuses and says so; it is asked with what the push will run with", async () => {
+    write(cwd, "work.txt", "more\n");
+    const snap = (await createTurnSnapshot(cwd))!;
+    const asked: Array<[string, boolean | undefined]> = [];
+    const refused = (why: string, unanswered?: boolean) => { asked.push([why, unanswered]); };
+    // Only the push's own ssh command gets through, as on a machine that signs in with its device key.
+    const door = path.join(dir, "bin", "device-ssh");
+    fs.writeFileSync(door, `#!/bin/sh\nfor a; do last=$a; done\nexec /bin/sh -c "$last"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "bin", "ssh"), "#!/bin/sh\nexit 255\n", { mode: 0o755 });
+    git(cwd, "remote", "set-url", "origin", `ssh://git@host.invalid${origin}`);
+    expect(await snapshotToPush(cwd, snap, { remote: "origin", refused })).toBeNull();
+    expect(asked).toEqual([[expect.stringContaining("could not ask origin"), true]]);
+    expect((await snapshotToPush(cwd, snap, { remote: "origin", env: { ...process.env, GIT_SSH_COMMAND: door }, refused }))!.sha).toBe(snap.sha);
+    expect(asked).toHaveLength(1);
+  });
+
   test("ordinary commits go; a merge of pushed work that changed one goes; a git that cannot tell refuses", async () => {
     git(cwd, "checkout", "-qb", "side");
     write(cwd, "app/.env.production", "public v2\n");

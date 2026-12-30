@@ -100,13 +100,20 @@ const openGitWork = (tree: string): string | undefined => {
   const admin = git(tree, "rev-parse", "--path-format=absolute", "--git-dir").stdout.trim();
   return admin ? OPEN_GIT_WORK.find((f) => fs.existsSync(path.join(admin, f))) : "no git folder";
 };
-const onOrigin = (tree: string, sha: string) => !!git(tree, "for-each-ref", "--count=1", "--contains", sha, "--format=%(refname)", "refs/remotes/origin/").stdout.trim();
+/** Why `sha` does not count as on origin, or null when origin has it now (remoteNow.ts). */
+async function offOrigin(tree: string, sha: string): Promise<string | null> {
+  const { reachedBy, remotesNowFetched } = await import("../remoteNow.js");
+  const has = (now: { tips: string[] }) => reachedBy(tree, sha, now.tips);
+  const now = await remotesNowFetched(tree, has, { remotes: ["origin"] });
+  if ("failed" in now) return `whether origin has its commit ${short(sha)} is not known: ${now.failed}`;
+  return (await has(now)) ? null : `its commit ${short(sha)} is not on origin`;
+}
 const isOwnCheckout = (tree: string) => {
   try { return fs.realpathSync(git(tree, "rev-parse", "--show-toplevel").stdout.trim() || "/nonexistent") === fs.realpathSync(tree); } catch { return false; }
 };
 
 /** Why the place at `tree` is not used again, or null when it may be: what is checked before the tool moves it. */
-export function whyLeft(tree: string, recorded: string | null, worksIn: (tree: string) => boolean = processWorksIn): string | null {
+export async function whyLeft(tree: string, recorded: string | null, worksIn: (tree: string) => boolean = processWorksIn): Promise<string | null> {
   if (!fs.existsSync(tree)) return "its folder is not there";
   if (!isOwnCheckout(tree)) return "it is not a checkout of its own";
   const open = openGitWork(tree);
@@ -117,7 +124,8 @@ export function whyLeft(tree: string, recorded: string | null, worksIn: (tree: s
   if (!recorded) return "the landing has no record of it";
   const head = git(tree, "rev-parse", "HEAD").stdout.trim();
   if (head !== recorded) return `it is at ${short(head)}, not at ${short(recorded)} where the landing left it`;
-  if (!onOrigin(tree, head)) return `its commit ${short(head)} is not on origin`;
+  const off = await offOrigin(tree, head);
+  if (off) return off;
   if (worksIn(tree)) return "a process works in it";
   return null;
 }
@@ -177,7 +185,7 @@ async function openPlace(repo: string, name: string, at: string, records: string
   const state = readState(repo, name);
   if (state) {
     if (state.purpose?.kind !== "land-place") return { why: "the tool did not make it" };
-    const why = whyLeft(state.path, readText(headFile), worksIn) ?? whyCopiesChanged(state.path, copied);
+    const why = (await whyLeft(state.path, readText(headFile), worksIn)) ?? whyCopiesChanged(state.path, copied);
     if (why) return { why };
     const moved = git(state.path, "checkout", "-q", "--detach", at);
     if (moved.status !== 0) return { why: `git could not move it to ${short(at)}: ${tail(moved.stderr)}` };
@@ -223,7 +231,7 @@ function heldPlace(repo: string, name: string, opened: Opened, records: string, 
     if (released) return;
     released = true;
     off();
-    try { leave(tree, name, headFile, installed, opts.park, log); } finally { unlock(); }
+    try { await leave(tree, name, headFile, installed, opts.park, log); } finally { unlock(); }
   };
   const off = releaseOnSignal(release);
   return {
@@ -289,7 +297,7 @@ function ownOutput(tree: string, installed: boolean): (file: string) => boolean 
 /** The end of a landing in the place: tracked files its own steps wrote are put back (ownOutput), and the place is left
  *  on a commit origin has, which is recorded. Any other edit may be somebody's, so a place with one, or with an
  *  untracked file, is said and kept whole as it is, unrecorded, and the next landing leaves it alone too. */
-function leave(tree: string, name: string, headFile: string, installed: boolean, park: string | undefined, log: (line: string) => void): void {
+async function leave(tree: string, name: string, headFile: string, installed: boolean, park: string | undefined, log: (line: string) => void): Promise<void> {
   const kept = (why: string) => log(`left the land place ${name} as it is: ${why}`);
   const open = openGitWork(tree);
   if (open) return kept(`git has work open there (${open})`);
@@ -305,12 +313,13 @@ function leave(tree: string, name: string, headFile: string, installed: boolean,
   if (now.status !== 0) return kept(`git could not read it: ${tail(now.stderr)}`);
   if (now.stdout.trim()) return kept("it holds files that are not committed");
   const head = git(tree, "rev-parse", "HEAD").stdout.trim();
-  if (!onOrigin(tree, head)) {
+  const off = await offOrigin(tree, head);
+  if (off) {
     const to = [park, "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]
       .filter((r): r is string => !!r)
       .map((r) => git(tree, "rev-parse", "--verify", "-q", `${r}^{commit}`).stdout.trim())
       .find(Boolean);
-    if (!to) return kept(`its commit ${short(head)} is not on origin, and no commit of origin's was found to leave it at`);
+    if (!to) return kept(`${off}, and no commit of origin's was found to leave it at`);
     const moved = git(tree, "checkout", "-q", "--detach", to);
     if (moved.status !== 0) return kept(`git could not move it to ${short(to)}: ${tail(moved.stderr)}`);
   }

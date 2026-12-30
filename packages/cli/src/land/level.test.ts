@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { beforeEach, afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { gitOverPaths, indexOffTarget, levelCheckout, treeDiff } from "./level.js";
 import { isAncestor, replayOnto } from "./replay.js";
+import { ownReservationIs } from "../test-helpers/ownReservation.js";
+
+beforeEach(() => ownReservationIs(null));
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });

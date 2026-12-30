@@ -1,17 +1,18 @@
 // `cast ws destroy` after a hold, or beside a held tree of the same repository: origin is not pruned before the names of
 // its deleted branches are saved (goneNames.ts), and not fetched at all while the repository is held. Throwaway
-// repositories, real git, the real destroy.
+// repositories, real git, the real destroy. No fetch may prune now (gitFetch.ts `pruning`): the tests of a prune allow it.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pollUntil } from "../test-helpers/pollUntil.js";
-import { deviceId } from "../remote/device.js";
+import { pruning } from "../gitFetch.js";
+import { ownReservationIs } from "../test-helpers/ownReservation.js";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { DestroyRefused, fetchRemotes, reapDestroyed } from "./destroyGuard.js";
 import { GONE_REFS, resetGoneNamesState } from "./goneNames.js";
-import { noteHoldsListed, noteHoldSeen, ownReservationFile, resetOwnReservationState } from "./ownReservation.js";
+import { noteHoldsListed, noteHoldSeen, resetOwnReservationState } from "./ownReservation.js";
 import { treePolicyFile } from "./treePolicy.js";
 
 let base: string, repoRoot: string, remote: string, savedDir: string | undefined, savedPath: string | undefined;
@@ -66,6 +67,7 @@ exec "${real}" "$@"
 }
 
 beforeEach(() => {
+  pruning.allowed = true;
   base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ws-guard-held-")));
   repoRoot = path.join(base, "repo");
   remote = path.join(base, "remote.git");
@@ -89,6 +91,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  pruning.allowed = false;
   process.env.PATH = savedPath;
   fs.rmSync(base, { recursive: true, force: true });
   if (savedDir === undefined) delete process.env.CODECAST_DIR;
@@ -132,19 +135,20 @@ test("a path held on worktree a: destroying worktree b of the same repository is
 }, 60_000);
 
 test("a machine kept for its records fetches nothing", async () => {
-  fs.writeFileSync(ownReservationFile(), JSON.stringify({ device_id: deviceId(), reserved_for: "records, until further notice", read_at: Date.now() }));
+  ownReservationIs("records, until further notice");
   const { asked } = gitInFront();
   expect(await fetchRemotes(repoRoot)).toContain("because this repository is held");
   expect(asked()).toEqual([]);
 }, 60_000);
 
-test("never held: as today, the same questions to origin", async () => {
+test("never held: one fetch, and nothing asked for a save", async () => {
   onOriginOnly("feat");
   await make("a");
   dropOnOrigin("feat");
   const { asked } = gitInFront();
   await destroyWorkspace(repoRoot, "a", quiet);
-  expect(asked()).toEqual(["fetch"]);
+  // Then each of the destroy's two checks asks origin what it has now.
+  expect(asked()).toEqual(["fetch", "ls-remote", "ls-remote"]);
   expect(originNames()).toEqual(["origin/main"]);
   expect(gone()).toEqual([]);
 }, 60_000);
@@ -166,4 +170,42 @@ test("the recheck of a destroyed tree asks no remote", async () => {
   const told: string[] = [];
   expect(await reapDestroyed(trash()[0]!, { tell: async (_m, body) => { told.push(body); return ""; }, ...quiet })).toEqual({ deleted: true });
   expect(asked()).toEqual([]);
+}, 60_000);
+
+test("while no fetch may prune: the names of a hold are still saved first, a save that fails still refuses, and nothing is pruned", async () => {
+  pruning.allowed = false;
+  const sha = onOriginOnly("feat");
+  const tree = await make("a");
+  await heldAndLifted();
+  dropOnOrigin("feat");
+  unhold();
+  git("update-ref", `${GONE_REFS}feat`, git("rev-parse", "HEAD"));
+  expect(await refusal("a")).toContain("not saved yet");
+  git("update-ref", "-d", `${GONE_REFS}feat`);
+  await destroyWorkspace(repoRoot, "a", quiet);
+  expect(fs.existsSync(tree)).toBe(false);
+  expect(gone()).toEqual([`${GONE_REFS}feat/${sha.slice(0, 12)} ${sha}`]);
+  expect(originNames()).toEqual(["origin/feat", "origin/main"]);
+}, 60_000);
+
+test("a held repository refuses a destroy even when the remote has every commit, also while no fetch may prune", async () => {
+  pruning.allowed = false;
+  const sha = onOriginOnly("feat");
+  const tree = await make("a");
+  run(tree, "checkout", "-q", "--detach", sha);
+  const { asked } = gitInFront();
+  for (const set of [() => hold({ hold: { paths: [repoRoot] } }), () => { unhold(); ownReservationIs("records, until further notice"); }]) {
+    set();
+    expect(await fetchRemotes(repoRoot)).toContain("because this repository is held");
+    expect(asked()).toEqual([]);
+  }
+  expect(await refusal("a")).toContain("because this repository is held");
+  expect(fs.existsSync(tree)).toBe(true);
+}, 60_000);
+
+test("a person's destroy goes on where the reservation was never read", async () => {
+  await make("a");
+  ownReservationIs("unread");
+  await destroyWorkspace(repoRoot, "a", quiet);
+  expect(trash()).toHaveLength(1);
 }, 60_000);
