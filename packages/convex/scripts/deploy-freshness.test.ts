@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -45,8 +45,8 @@ afterAll(() => prodServer?.kill());
  *  the checkout fetches codecast-sh/codecast, whose line `cast repo lease` grants or, with `lease: "refused"`, refuses, or
  *  with `"lost"` takes back during the push, stopping the script as the real one does (`"killed"`: with a SIGKILL, which
  *  no trap sees; `"orphaned"`: by a SIGKILL of the lease's own process) and then waiting long enough for a push left behind to finish. That push is a child of npx's child, and
- *  every process lookup fails; `leased` is how it was asked for. The first `kills` pushes die of `signal`, and with `fails` every one ends on an error; `pushes` counts them all. `said` is the call it made to the Convex CLI. */
-function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string>; kills?: number; signal?: "TERM" | "KILL"; fails?: boolean } = {}) {
+ *  every process lookup fails; `leased` is how it was asked for. The first `kills` pushes die of `signal`, and with `fails` every one ends on an error, and `meanwhile` runs in another checkout in the wait before a killed one is sent again (`$WORK` is this one); `pushes` counts them all. `said` is the call it made to the Convex CLI. */
+function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean; signInHangs?: boolean; tree?: "has" | "lacks"; prod?: "has" | "lacks" | "unreadable" | "gets it"; moduleThrows?: boolean; folder?: string; args?: string[]; upstream?: boolean | string; lease?: "granted" | "refused" | "lost" | "killed" | "orphaned"; env?: Record<string, string>; kills?: number; signal?: "TERM" | "KILL"; fails?: boolean; meanwhile?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-fresh-"));
   made.push(dir);
   const [work, other, bin, pushed] = [o.folder ?? "work", "other", "bin", "pushed"].map((n) => join(dir, n)) as [string, string, string, string];
@@ -90,6 +90,8 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   const shim = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   const checked = join(dir, "checked");
   if (o.passed) env.CAST_LANDING_CI_SHA = o.passed === "head" ? git(work, "rev-parse", "HEAD").toString().trim() : "0".repeat(40);
+  // A link to a folder among the untracked files, as a worktree's node_modules is, has no content to hash.
+  if (o.kills) { mkdirSync(join(work, "packages/shared"), { recursive: true }); symlinkSync(bin, join(work, "packages/shared/node_modules")); }
   if (o.dirty) { mkdirSync(join(work, "packages/convex/convex"), { recursive: true }); writeFileSync(join(work, "packages/convex/convex/x.ts"), "export {}\n"); }
   shim("bun", `case "$1" in scripts/typecheck.ts) touch '${checked}'; cd '${other}' && { ${during}; } ;; ${o.prod ? `*) exec '${process.execPath}' "$@" ;;` : ""} esac`);
   const pushing = join(dir, "pushing");
@@ -97,7 +99,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   shim("npx", deep ? "push-1; :" : `echo x >> '${pushed}.count'; [ "$(wc -l < '${pushed}.count')" -le ${o.kills ?? 0} ] && kill -${o.signal ?? "TERM"} $$; ${o.fails ? "exit 1; " : ""}echo "$@" > '${pushed}'; echo "$NODE_OPTIONS|$CONVEX_DEPLOY_ALL_FILES" > '${pushed}.filter'`);
   shim("push-1", "push-2; :");
   shim("push-2", `trap '' TERM; touch '${pushing}'; sleep 2; touch '${pushed}'`);
-  shim("sleep", `[ "$1" = 20 ] || exec /bin/sleep "$@"`);
+  if (o.kills) shim("sleep", `[ "$1" = 20 ] || exec /bin/sleep "$@"; cd '${other}' && WORK='${work}' && { ${o.meanwhile ?? "true"}; }`);
   for (const lookup of ["pgrep", "ps"]) shim(lookup, "exit 1");
   const leased = join(dir, "leased");
   const lose = `while [ "$1" != -- ]; do shift; done; shift; "$@" & while [ ! -e '${pushing}' ] && kill -0 $!; do sleep 0.05; done; ${o.lease === "orphaned" ? "kill -KILL $$" : `kill -${o.lease === "killed" ? "KILL" : "TERM"} $!`}; wait $!; code=$?; sleep 3; exit $code`;
@@ -177,6 +179,19 @@ describe("deploy.sh and the deploys of other machines", () => {
     expect(deploy("true", { upstream: true, kills: 2, signal: "KILL" })).toMatchObject({ code: 0, pushed: true, pushes: 3 });
     expect(deploy("true", { upstream: true, kills: 9 })).toMatchObject({ code: 143, pushed: false, pushes: 3 });
     expect(deploy("true", { upstream: true, fails: true })).toMatchObject({ code: 1, pushed: false, pushes: 1 });
+  });
+
+  test("a killed push is not sent again once main moved, the sources changed or prod got the held list; what the CLI generated is no change", () => {
+    const moved = deploy("true", { kills: 1, meanwhile: "git commit -q --allow-empty -m 'landed meanwhile' && git push -q origin main" });
+    expect(moved).toMatchObject({ code: 1, pushed: false, pushes: 1 });
+    expect(moved.stderr).toContain("BEHIND origin/main");
+    const edit = (file: string) => deploy("true", { kills: 1, meanwhile: `mkdir -p "$(dirname "$WORK/${file}")" && echo 'export {}' > "$WORK/${file}"` });
+    const edited = edit("packages/convex/convex/x.ts");
+    expect(edited).toMatchObject({ code: 1, pushed: false, pushes: 1 });
+    expect(edited.stderr).toContain("changed since they were checked");
+    expect(edit("packages/convex/convex/_generated/api.ts")).toMatchObject({ code: 0, pushed: true, pushes: 2 });
+    expect(deploy("true", { tree: "lacks", prod: "lacks", kills: 1 })).toMatchObject({ code: 0, pushed: true, pushes: 2 });
+    expect(deploy("true", { tree: "lacks", prod: "lacks", kills: 1, meanwhile: 'touch "$WORK/../on-prod"' })).toMatchObject({ code: 1, pushed: false, pushes: 1 });
   });
 
   test("a build command that holds the words --dry-run is no dry run", () => {

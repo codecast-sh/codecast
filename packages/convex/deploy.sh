@@ -120,6 +120,18 @@ trap 'restore_convex_env; release_lock; [ -n "$OWN_CHANGES" ] && rm -f "$OWN_CHA
 # uncommitted edits to what the backend bundles (its functions, shared code,
 # the vendored platform packages).
 DIRTY="$(git -C "$ROOT" status --porcelain -- packages/convex/convex packages/shared platform/packages | wc -l | tr -d ' ')"
+# The same sources as one hash, for a push sent again below. _generated is left out: the CLI rewrites it as it pushes.
+sources_now() {
+    (
+        cd "$ROOT"
+        set -- packages/convex/convex packages/shared platform/packages ':(exclude)packages/convex/convex/_generated'
+        git rev-parse HEAD
+        git diff HEAD -- "$@"
+        git ls-files -o --exclude-standard -- "$@"
+        git ls-files -o --exclude-standard -- "$@" | while IFS= read -r f; do if [ -f "$f" ]; then echo "$f"; fi; done | git hash-object --stdin-paths
+    ) | git hash-object --stdin
+}
+SOURCES="$(sources_now)"
 
 # What this push changes on prod (scripts/prod-diff.ts, read-only): every
 # function, route, index and table prod has that this tree lacks is gone
@@ -235,7 +247,8 @@ run_push() {
 # CONVEX_DEPLOY_ALL_FILES=1 in front of this script pushes every file.
 ENTRY_FILTER="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$PWD/scripts/entry-filter.cjs\""
 # A push that something else killed is sent again while this deploy still has its turn: on 2026-12-30 a machine short of
-# memory killed the push of three landings CI had passed, and each lost its place in line. The same tree twice is safe.
+# memory killed the push of three landings CI had passed, and each lost its place in line. Only the
+# tree that was checked goes out, and only while main and prod still allow it: both can move in the wait.
 PUSHING=""
 for try in 1 2 3; do
     trap 'stop_push 143' TERM
@@ -247,6 +260,12 @@ for try in 1 2 3; do
     if [ "$try" = 3 ] || ! held; then break; fi
     echo "the push was killed on this machine (exit $code), not by this deploy; sending it again in 20s (try $((try + 1)) of 3)" >&2
     sleep 20
+    require_fresh
+    if [ "$(sources_now)" != "$SOURCES" ]; then
+        echo "REFUSING to send the push again: the backend's sources here changed since they were checked." >&2
+        exit 1
+    fi
+    ask_prod_for_held_list
 done
 [ "$code" = 0 ] || exit "$code"
 restore_convex_env
