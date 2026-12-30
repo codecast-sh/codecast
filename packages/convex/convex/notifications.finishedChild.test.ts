@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { computeInboxSessions } from "./conversations";
 import { performNeedsInputCheck, performReleaseDeadParentChildren } from "./notifications";
+import { scheduleNeedsInputCheck } from "./managedSessions";
 import { settledIdleWorld, type Rec } from "./notifications.needsInput.testkit";
 import { makeFakeDb } from "./testDb";
 
@@ -18,7 +19,7 @@ describe("a finished helper whose parent has ended", () => {
     (await computeInboxSessions({ db: makeFakeDb(JSON.parse(JSON.stringify(tables))) } as any, "u1" as any, { includeLiveness: false })).sessions.map((r: any) => String(r._id));
 
   // One helper with a live process in the given status, after the release job of its dead parent.
-  const afterRelease = async (pin: Rec, agent_status: string) => {
+  const afterRelease = async (pin: Rec, agent_status: string | undefined) => {
     const tables: Record<string, Rec[]> = {
       teams, team_memberships, users: [{ _id: "u1", name: "U" }],
       conversations: [
@@ -52,6 +53,47 @@ describe("a finished helper whose parent has ended", () => {
       expect((await afterRelease({ ...pin, has_pending_messages: true }, "idle")).released).toBe(true);
     }
     expect(await afterRelease({ ...later, has_pending_messages: true }, "idle")).toEqual({ released: true, listed: true });
+  });
+
+  // Its process has just registered, so nothing says the turn that opened after the pin has ended.
+  test("prompted after its pin and with no status reported yet, it is listed", async () => {
+    expect(await afterRelease(later, undefined)).toEqual({ released: true, listed: true });
+    expect(await afterRelease(done, undefined)).toEqual({ released: false, listed: false });
+  });
+
+  // A `cast decide` card in front of its person, beside its done pin.
+  const withCard = (card: Rec, conv: Rec = {}) => {
+    const w = settledIdleWorld({
+      conv: { short_id: "jx7card", team_id: "team1", is_private: false, ...done, is_subagent: true, parent_conversation_id: "parent", ...conv },
+      extra: { teams, team_memberships, pending_messages: [], session_owners: [], session_decisions: [{ _id: "d1", conversation_id: "conv1", user_id: "u1", status: "pending", asked_user_ids: ["u1"], ...card }] },
+    });
+    w.tables.conversations.push({ _id: "parent", user_id: "u1", title: "Lead session", status: "active", team_id: "team1", message_count: 30, updated_at: now - 60_000, inbox_killed_at: now });
+    return w;
+  };
+
+  test("done with a question card still open, it is listed; an advisory card or one no person is asked does not list it", async () => {
+    for (const [card, lists] of [[{ blocking: true }, true], [{ blocking: false }, false], [{ blocking: true, asked_user_ids: [] }, false]] as const) {
+      const { ctx, tables } = withCard(card);
+      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now })).toEqual(lists ? { released: 1, rechecked: 1 } : { released: 0, rechecked: 0 });
+      if (lists) await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+      expect((await listed(tables)).includes("conv1")).toBe(lists);
+    }
+  });
+
+  test("released at work, then done with its card open, it is checked at that settle and listed", async () => {
+    const { ctx, tables } = withCard({ blocking: true }, { parent_released_at: now - 30 * 60_000 });
+    expect(await listed(tables)).not.toContain("conv1");
+    // One not released schedules no such check when it settles done.
+    const settles = async (parent_released_at: number | undefined) => {
+      let scheduled = 0;
+      tables.conversations[0]!.parent_released_at = parent_released_at;
+      await scheduleNeedsInputCheck({ ...ctx, scheduler: { runAfter: async () => { scheduled++; } } } as any, "conv1" as any, "done", now);
+      return scheduled;
+    };
+    const unreleased = await settles(undefined);
+    expect(await settles(now - 30 * 60_000)).toBe(unreleased + 1);
+    expect(await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" })).toEqual({ notified: false, reason: "decision_card" });
+    expect(await listed(tables)).toContain("conv1");
   });
 
   // Its done pin says it finished, its settle verdict that it asks: the ask wins, and its person lists it.
