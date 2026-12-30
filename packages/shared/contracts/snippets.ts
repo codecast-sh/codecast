@@ -926,9 +926,9 @@ Every codecast object has a short ID. Written anywhere (a message, comment, doc 
 - Doc \`doc:<id>\`: \`cast doc ls\`, \`cast doc search\`
 - Call \`cl-42\`: \`cast calls\`
 - Flow \`flow:change\`: \`cast flow ls\`
-- Change \`chg-12\`: \`cast change ls\`
-- Deploy \`dp-1972\`: \`cast line deploy targets\`
-- Issue \`eg-2242\`: \`cast events groups\`
+- Change \`chg-7\`: \`cast change ls\`
+- Deploy \`dp-19\`: \`cast line deploy targets\`
+- Issue \`eg-22\`: \`cast events groups\`
 - Metric \`mw-12\`: \`cast metrics ls\`
 - Replay \`rp-311@1:23\`: \`cast replay ls\`
 
