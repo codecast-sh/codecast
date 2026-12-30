@@ -97,3 +97,8 @@ export function nextOwedMove(f: OwedFacts): OwedMove {
 /** Whether the person who asked for the change should hear now: stopped long enough, not told yet, and held by nothing. */
 export const personIsDue = (f: { now: number; since: number; told_at?: number; blockers: readonly string[] }): boolean =>
   f.told_at === undefined && !f.blockers.length && f.now - f.since >= PERSON_AFTER_MS;
+
+/** Someone gave this run's change up: a person's stop, a cancel that said another change replaces it, or the driver's own
+ *  "dropped" exit. */
+export const givenUp = (run: { cancel_then?: string | null; current_node_id?: string | null }): boolean =>
+  run.cancel_then === "person" || run.cancel_then === "replaced" || run.current_node_id?.split("__").pop() === "dropped";
