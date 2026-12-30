@@ -1,6 +1,7 @@
 // Replacing the connection secrets key: reads fall back to the previous key,
 // the pass moves everything stored to the current one without losing a value,
 // and the check says when nothing needs the previous one.
+import { generateKeyPairSync } from "node:crypto";
 import { connectionEnc, vaultEnc, whiskEnc } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import schema from "./schema";
@@ -316,12 +317,18 @@ describe("into the key service", () => {
     const stored = await dumpAll(t);
     const dry = await run(t);
     expect(dry).toMatchObject({ target: "kms", dry: true, done: true, counts: { total: 23, current: 0, moved: 23, unreadable: 0, dead: 0, changed: 0 } });
-    expect({ ...(await dumpAll(t)), data_keys: [] }).toEqual({ ...stored, data_keys: [] });
+    expect(await dumpAll(t)).toEqual(stored);
     expect(await check(t)).toMatchObject({ needs_older: 23, safe_to_remove: false });
+    expect(await dumpAll(t)).toEqual(stored);
 
+    // Recovery can be configured after both previews, before the first real write.
+    const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    process.env.VAULT_RECOVERY_PUBLIC_KEY = publicKey.export({ type: "spki", format: "pem" }).toString();
     const wet = await run(t, { dry: false });
     expect(wet.counts).toEqual(dry.counts);
     const moved = await dumpAll(t);
+    expect(moved.data_keys.length).toBeGreaterThan(0);
+    for (const key of moved.data_keys) expect(key.recovery).toBeTruthy();
     for (const plain of [...TOKENS, "\"v1.", ...kms!.plain, ...kms!.plain.map((p) => Buffer.from(p, "base64").toString("base64url"))]) expect(JSON.stringify(moved)).not.toContain(plain);
     expect((await run(t, { dry: false })).counts).toMatchObject({ total: 23, current: 23, moved: 0 });
     expect(await dumpAll(t)).toEqual(moved);

@@ -16,7 +16,7 @@ import type { Id } from "./_generated/dataModel";
 import type { SecretKind } from "@codecast/shared/contracts/secrets";
 import { decryptRefreshToken, encryptRefreshToken, googleEnv, REFRESH_TOKEN_HKDF_INFO } from "./googleOAuth";
 import { KeyServiceError, newDataKey, unwrapDataKey } from "./lib/keyService";
-import { isSealed, keySource, openAsNow, openOr, sealOr, type Place } from "./lib/sealed";
+import { isSealed, keySource, openAsNow, openOr, sealOr, type KeyCtx, type Place } from "./lib/sealed";
 import { connectionPlace, githubInstallationPlace, githubUserPlace, googlePlace, modSecretPlace, slackBotPlace, slackUserPlace, webhookSecretPlace } from "./lib/sealedPlaces";
 import { decryptSecret, sealRowOf, secretDigestOf, secretHkdfInfo, secretPlace } from "./lib/secretCrypto";
 import { MOD_SECRET_HKDF_INFO } from "./modSecrets";
@@ -190,7 +190,7 @@ export const replace = internalMutation({
  * own app no longer opens it (someone has to connect it again, and no
  * deployment key would help).
  */
-async function judge(ctx: any, item: Item): Promise<"current" | "unreadable" | "dead" | { next: string }> {
+async function judge(ctx: NonNullable<KeyCtx>, item: Item): Promise<"current" | "unreadable" | "dead" | { next: string }> {
   if ("place" in item) {
     if (await isAsNow(item)) return "current";
     const { stored, place, before } = item;
@@ -234,10 +234,11 @@ async function walk(ctx: any, write: boolean, resume?: Resume): Promise<Walk> {
     return { target, previous_key_set: !!key && previousConnectionKey(key) !== null, done: !next, counts, places, ...(next ? { next } : {}) };
   };
 
+  const judgeCtx = write ? ctx : { runQuery: ctx.runQuery, runMutation: null };
   const settle = async (first: Item): Promise<Exclude<keyof Counts, "total"> | null> => {
     let item = first;
     for (let attempt = 1; ; attempt++) {
-      const verdict = await judge(ctx, item);
+      const verdict = await judge(judgeCtx, item);
       if (typeof verdict === "string") {
         if (verdict === "current" || verdict === "dead") return verdict;
       } else if (!write) return "moved";
