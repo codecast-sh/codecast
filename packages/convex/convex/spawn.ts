@@ -1,4 +1,5 @@
 import { mutation } from "./functions";
+import { liveRunMachineOf } from "./lib/runMachine";
 import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
 import { v } from "convex/values";
 import { boundSessionsOf } from "./lib/taskOwner";
@@ -159,6 +160,10 @@ export async function spawnSessionCore(
     // `cast spawn`: a brand-new session whose start may wait in the work
     // queue (workQueue.ts). A handoff continues running work and never waits.
     queueable?: boolean;
+    // The machine a live run this session is a station of already runs on: found by the server (liveRunMachineOf).
+    stationOfRunOn?: string;
+    // An automatic spawn inside a mutation that does other work: a refusal marks only this row (enqueueStartSession).
+    refusalAsSessionError?: boolean;
     // Merge this isolated worker's changes into its parent's checkout when it
     // finishes done.
     mergeBackOnDone?: boolean;
@@ -296,11 +301,11 @@ export async function spawnSessionCore(
     const { queued } = await admitSubagent(ctx, conversationId, runnerUserId, {
       device: opts.targetDeviceId ?? opts.fleet.device,
       caps: spawnedCaps(opts.fleet.caps, { device: opts.targetDeviceId ?? opts.fleet.device, spawnDevice: opts.fleet.device }),
-      start: { ...start, queueable },
+      start: { ...start, queueable, ...(opts.stationOfRunOn ? { stationOfRunOn: opts.stationOfRunOn } : {}) },
     });
     return { conversationId, shortId, queued, startQueuePlace: await startQueuePlace(ctx, conversationId) };
   }
-  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable, targetIsDefault: opts.targetIsDefault });
+  await startSpawnedSession(ctx, runnerUserId, conversationId, start, { queueable, targetIsDefault: opts.targetIsDefault, stationOfRunOn: opts.stationOfRunOn, refusalAsSessionError: opts.refusalAsSessionError });
 
   return { conversationId, shortId, startQueuePlace: await startQueuePlace(ctx, conversationId) };
 }
@@ -569,6 +574,9 @@ export const createSessionFromCli = mutation({
       mergeBackOnDone: !!subagentFields && !!asDef.isolated && (args.merge_back ?? asDef.mergeBack ?? false),
       roleStarted,
       queueable: !args.workflow_station,
+      // A station of a run already going on goes on where the run runs, a machine reserved for its records too. Found
+      // from the run itself, never from the flag alone.
+      ...(args.workflow_station ? { stationOfRunOn: await liveRunMachineOf(ctx, parentFields?.parent_conversation_id) } : {}),
     });
     // A cloud spawn (`cast spawn --cloud`) under a team policy with cloud
     // hosts off: refused after the insert, which the throw rolls back, so the

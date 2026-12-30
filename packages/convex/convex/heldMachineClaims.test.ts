@@ -199,8 +199,17 @@ for (const [reserved_for, why] of [["records, until lifted", "Kept is kept for i
       expect(await s.after()).toEqual(before);
     });
 
-    test("a new session with no machine yet still starts there by name", async () => {
-      for (const take of ["claimStarted", "register", "start"] as const) {
+    // Kept for its records it takes no new work, whoever names it (lib/recordsMachine); switched off it still starts one named for it.
+    const keepsRecords = reserved_for.startsWith("records");
+    test(`a new session with no machine yet ${keepsRecords ? "does not start there, also by name" : "still starts there by name"}`, async () => {
+      const s = await setupElsewhere(reserved_for, { owner_device_id: undefined });
+      if (keepsRecords) await expect(s.start()).rejects.toThrow("Kept is reserved for its records");
+      else await s.start();
+      expect((await s.after()).conv.owner_device_id).toBe(keepsRecords ? undefined : "kept");
+    });
+
+    test("a process that already runs there keeps its session, when no machine had it", async () => {
+      for (const take of ["claimStarted", "register"] as const) {
         const s = await setupElsewhere(reserved_for, { owner_device_id: undefined });
         await s[take]();
         expect((await s.after()).conv.owner_device_id).toBe("kept");
@@ -376,10 +385,10 @@ test("a queued move to the cloud ends when its session went to another laptop: t
 
 test("a cloud start is refused for the machine the session is on now, by its conversation", async () => {
   for (const reserved_for of ["records, until lifted", "off: account blocked", undefined]) {
-    const ask = async (owner_device_id: string | undefined, device_ids: string[], from_device_id = "laptop") => {
+    const ask = async (owner_device_id: string | undefined, device_ids: string[], from_device_id = "laptop", parked = true) => {
       const s = await setupElsewhere(reserved_for, { owner_device_id: "laptop", cloud_placement: "pending" });
       // It changed machine after the start read where it was parked.
-      await s.t.run((ctx) => ctx.db.patch(s.conv, { owner_device_id }));
+      await s.t.run((ctx) => ctx.db.patch(s.conv, { owner_device_id, cloud_placement: parked ? "pending" : undefined }));
       return s.t.query(api.moveRefusals.placementRefusal, { api_token: TOKEN, conversation_id: s.conv, device_ids, from_device_id });
     };
     // An id its host has left (the session's own machine) does not hide the held one beside it.
@@ -387,9 +396,12 @@ test("a cloud start is refused for the machine the session is on now, by its con
       reserved_for ? expect(refused).toContain("Kept is ") : expect(refused).toBeNull();
     }
     expect(await ask("laptop", ["home"])).toBeNull();
-    // Already there, or a new session named for it.
-    expect(await ask("kept", ["kept"])).toBeNull();
-    expect(await ask(undefined, ["kept"])).toBeNull();
+    // Already there, and has run.
+    expect(await ask("kept", ["kept"], "laptop", false)).toBeNull();
+    // Never run: parked there and not placed yet, or a new session named for it. That is new work, which only a machine kept for its records refuses.
+    for (const fresh of [await ask("kept", ["kept"]), await ask(undefined, ["kept"])]) {
+      reserved_for?.startsWith("records") ? expect(fresh).toContain("Kept is reserved for its records") : expect(fresh).toBeNull();
+    }
     // Once parked the session names the host, so the machine that sends the checkout is asked about by itself.
     const sent = await ask("home", ["home"], "kept");
     reserved_for ? expect(sent).toContain("Kept is ") : expect(sent).toBeNull();

@@ -69,6 +69,37 @@ const wasParked = (row: any): boolean =>
 
 const waitingFrom = (row: any, conv: any): number => Math.max(row.deliverable_at ?? row.created_at, conv.queue_opened_at ?? 0);
 
+// Clear a conversation's has_pending_messages flag once nothing is still in flight — no
+// `pending` and no `injected` message remains. Every terminal transition (delivered, cancelled)
+// funnels through here so the flag, and therefore the inbox "Working" bucket, can never drift
+// from the actual message state.
+export async function clearHasPendingIfQuiet(
+  ctx: { db: any },
+  conversationId: Id<"conversations">
+): Promise<void> {
+  const remainingPending = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) =>
+      q.eq("conversation_id", conversationId).eq("status", "pending")
+    )
+    .first();
+  if (remainingPending) return;
+  const remainingInjected = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) =>
+      q.eq("conversation_id", conversationId).eq("status", "injected")
+    )
+    .first();
+  if (!remainingInjected) {
+    // Legacy cleanup can encounter a pending row whose conversation was
+    // already removed. The terminal message transition is still valid; there
+    // is simply no denormalized conversation flag left to clear.
+    const conversation = await ctx.db.get(conversationId);
+    if (!conversation) return;
+    await ctx.db.patch(conversationId, { has_pending_messages: false });
+  }
+}
+
 /** The messages still in flight, oldest rows first in each status. */
 const queueOf = async (db: any, conv: any): Promise<any[]> =>
   (await Promise.all(WAITING_STATUSES.map((status) =>

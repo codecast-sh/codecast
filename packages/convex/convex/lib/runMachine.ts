@@ -1,6 +1,10 @@
 import { deviceDisplayName, isRecordsReservation } from "@codecast/shared/contracts";
 import { ConvexError } from "convex/values";
 import type { Id } from "../_generated/dataModel";
+import { RUNNER_LEFT, runnerLeft } from "./access";
+import { liveRunOfSession } from "./parkedWake";
+import { resolveOwnerDevice } from "./startQueue";
+import { refuseNewWorkOn } from "./recordsMachine";
 import { findConversationByAnyRef } from "../conversationSessionLookup";
 import { ownDevice } from "./ownDevice";
 
@@ -19,6 +23,12 @@ export async function runMachine(ctx: Ctx, run: any): Promise<string | undefined
   if (!withSession) return undefined;
   const conv = await findConversationByAnyRef(ctx, withSession.session_id, run.user_id);
   return (conv as any)?.owner_device_id ?? undefined;
+}
+
+/** The machine the live run whose session is `parentId` runs on, or undefined: no such run, or it has ended. */
+export async function liveRunMachineOf(ctx: Ctx, parentId: Id<"conversations"> | undefined): Promise<string | undefined> {
+  const run = await liveRunOfSession(ctx, parentId);
+  return run ? runMachine(ctx, run) : undefined;
 }
 
 /** The machine a run is on or on its way to: also the one its command waits for, which reads the run before the command is marked done. */
@@ -72,4 +82,46 @@ async function machineSentTo(ctx: Ctx, run: any): Promise<string | undefined> {
     if (device) return device;
   }
   return undefined;
+}
+
+// Hand a run to a daemon of its owner, which executes it in tmux with
+// `cast workflow run-daemon` (daemon.ts run_workflow). `device` pins it to
+// one machine (the one that asked, for `cast workflow run --detach`); without
+// it the run goes to the machine that holds its checkout, picked the way a
+// session start is (deviceRouting.pickOwnerDevice, the spawner's machine as
+// the sticky owner). Left to whichever daemon polled first, a cloud host took
+// a role's run on a laptop folder it does not have, and every isolated
+// station it spawned was parked on itself and prepared from the laptop's
+// shared tree (Union's Prove failures, 2026-10-14). `slug` names a shipped
+// template for a run with no workflows row (orgLine.startLineRun).
+export async function queueRunOnDaemon(
+  ctx: Ctx,
+  userId: Id<"users">,
+  runId: Id<"workflow_runs">,
+  opts: { slug?: string; device?: string; now?: number; existingRun?: boolean } = {},
+): Promise<void> {
+  const run = await ctx.db.get(runId);
+  if (await runnerLeft(ctx, run)) throw new ConvexError(RUNNER_LEFT);
+  const device = opts.device ?? (run ? await checkoutDevice(ctx, userId, run) : undefined);
+  // The sticky checkout owner can be reserved even when other machines are open.
+  // Check the resolved destination for new work; an existing run may continue there.
+  if (!opts.existingRun) await refuseNewWorkOn(ctx, userId, device);
+  await ctx.db.insert("daemon_commands", {
+    user_id: userId,
+    command: "run_workflow",
+    args: JSON.stringify({ workflow_run_id: runId, ...(opts.slug ? { workflow_slug: opts.slug } : {}) }),
+    ...(device ? { target_device_id: device } : {}),
+    created_at: opts.now ?? Date.now(),
+  });
+}
+
+/** The machine that holds a run's checkout, asked before the run is made too: what it knows of changes decides whether it may have one. */
+export async function checkoutDevice(ctx: Ctx, userId: Id<"users">, run: { project_path?: string; spawner_conversation_id?: Id<"conversations"> }): Promise<string | undefined> {
+  if (!run.project_path) return undefined;
+  const spawner = run.spawner_conversation_id ? await ctx.db.get(run.spawner_conversation_id) : null;
+  return (await resolveOwnerDevice(ctx, userId, {
+    projectPath: run.project_path,
+    gitRoot: spawner?.project_path === run.project_path ? spawner?.git_root : undefined,
+    ownerDeviceId: spawner?.owner_device_id ?? null,
+  })) ?? undefined;
 }
