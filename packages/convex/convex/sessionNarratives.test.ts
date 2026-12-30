@@ -25,6 +25,19 @@ let overview: Record<string, unknown> | null = {};
 let meanwhile: (() => Promise<unknown>) | null = null;
 const OVERVIEW = { working: "", about: "A mute button for the player.", steps: [{ ask: "Add a mute button", ask_n: 1, story: [{ text: "The player had none.", n: 1 }, { text: "The button works.", n: 2 }], end: "done" }], left: [{ text: "Put it live.", n: 2 }], headline: "The mute button works.", detail: "", needs: "", now_n: 2 };
 
+/** The test's own backend. */
+let backend: ReturnType<typeof convexTest> | null = null;
+/** Every scheduled run that is due has finished, and those it started: a settled write schedules one more look. */
+async function quiet(t: ReturnType<typeof convexTest>) {
+  for (let i = 0; i < 1000; i++) {
+    await t.finishInProgressScheduledFunctions();
+    const runs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+    if (!runs.some((f) => f.state.kind === "inProgress" || (f.state.kind === "pending" && f.scheduledTime <= Date.now()))) return;
+    await new Promise((done) => setTimeout(done, 5));
+  }
+  throw new Error("never quiet");
+}
+
 beforeEach(() => {
   prompts = [];
   overview = OVERVIEW;
@@ -42,14 +55,20 @@ beforeEach(() => {
     return new Response(JSON.stringify({ type: "message", role: "assistant", stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: "text", text }] }));
   }) as unknown as typeof fetch;
 });
-afterEach(() => {
+afterEach(async () => {
+  // A look left over would write its overview into the next test's prompts.
+  const t = backend;
+  backend = null;
+  if (t) await quiet(t);
   globalThis.fetch = realFetch;
   if (realKey === undefined) delete process.env.ANTHROPIC_API_KEY;
   else process.env.ANTHROPIC_API_KEY = realKey;
 });
 
 async function seed(opts: { feature?: boolean; long?: number } = {}) {
+  if (backend) await quiet(backend);
   const t = convexTest(schema, allModules);
+  backend = t;
   const ids = await t.run(async (ctx) => {
     const [owner, mate, stranger] = await Promise.all(["Owner", "Mate", "Stranger"].map((name) => ctx.db.insert("users", { name } as any)));
     const team = await ctx.db.insert("teams", { name: "Team", ...(opts.feature === false ? {} : { features: { session_overview: true } }) } as any);
@@ -81,13 +100,10 @@ async function seed(opts: { feature?: boolean; long?: number } = {}) {
       await ctx.db.patch(ids.conv, { message_count: c.message_count + rows.length, updated_at: Date.now() - 60_000 });
     }),
     settled: async () => {
-      for (let i = 0; i < 400; i++) {
-        await new Promise((done) => setTimeout(done, 20));
-        await t.finishInProgressScheduledFunctions();
-        const r = await t.run((ctx) => ctx.db.query("session_narratives").first());
-        if (r && r.status !== "pending") return r;
-      }
-      throw new Error("never settled");
+      await quiet(t);
+      const r = await t.run((ctx) => ctx.db.query("session_narratives").first());
+      if (!r || r.status === "pending") throw new Error("never settled");
+      return r;
     },
   };
 }
@@ -226,14 +242,7 @@ describe("session overview", () => {
     expect(prompts).toHaveLength(1);
     expect(row.written_count).toBe(2);
     // Finished after the request was sent, and without it: the look that follows books the next write.
-    // That look is itself a scheduled run, so wait until it has happened rather than read once.
-    const pending = async () => (await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name === "sessionNarratives:refresh" && f.state.kind === "pending");
-    let booked = await pending();
-    for (let i = 0; i < 200 && !(booked.length && booked.every((f) => f.scheduledTime > Date.now())); i++) {
-      await new Promise((r) => setTimeout(r, 10));
-      await s.t.finishInProgressScheduledFunctions();
-      booked = await pending();
-    }
+    const booked = (await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name === "sessionNarratives:refresh" && f.state.kind === "pending");
     expect(booked.map((f) => Math.round((f.scheduledTime - row.written_at!) / 60_000))).toEqual([4]);
     await s.patchRow({ written_at: Date.now() - 5 * 60_000 });
     await s.refresh();
