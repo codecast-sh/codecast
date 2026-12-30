@@ -266,12 +266,14 @@ answer can be lost on the way, and then the client still has only the old one.
 
 **When the key service does not answer**, whoever is signed in stays signed in. A
 refresh answers nothing, which clients treat as a lost connection: they keep what
-they have and ask again. A password reset, email verification or registration
+they have and ask again. A sign-in says that signing in is unavailable for the
+moment. A password reset, email verification or registration
 can finish before signing fails. The form confirms the change and directs the
 person to sign in with their password once signing works again.
 
 **Calls.** Each issued sign-in or refresh token takes one `Sign` call. Rejected
-credentials, redirects and code requests take none. Every open window
+credentials, redirects and code requests take none. Nothing asks first whether
+signing works: only `keyServiceCheck` does, with a token nobody can use. Every open window
 refreshes when it connects again, so a restart of the backend asks for one
 per window at once.
 
@@ -453,6 +455,10 @@ every step, and nobody is signed out before the last step.
 
    **Signing in.** `key-move switch SIGN_IN_KEY_SOURCE`. Sign out and in again in one browser and on one phone,
    and watch the other windows stay signed in. Tokens the old key signed stay good.
+   The switch rests on `keyServiceCheck` having signed a moment before. After it, a `Sign` that fails is met by
+   whoever is signing in, and a reset, a verification or a registration has by then gone through and spent its
+   code. So if a sign-in says it is unavailable, go back at once. Those people then sign in with their
+   password, the new one after a reset, and need no other code.
    Undo: `key-move back`. Tokens KMS signed stay good for as long as `SIGN_IN_JWKS` is set, so
    leave that, and do not redeploy older code, which does not know their issuer.
 
