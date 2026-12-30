@@ -92,13 +92,13 @@ export async function removeMade(repoRoot: string, made: { worktree?: string; br
 const PRUNED_UNDER_US = /(?:Invalid path|failed to read) [^\n]*[\\/]worktrees\b[^\n]*: No such file or directory/;
 
 /**
- * `git worktree <args>`, safe beside other prunes of the same repository. A prune drops entries of `.git/worktrees`, and
+ * A `git worktree` command, safe beside other prunes of the same repository. A prune drops entries of `.git/worktrees`, and
  * with the last one the folder itself, and git dies in any command reading it at that moment. Run again, it finds what is left.
  */
 async function worktreeGit(repoRoot: string, args: string[], timeout?: number, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     try {
-      const { stdout } = await execFileAsync("git", ["-C", repoRoot, "worktree", ...args], { timeout, encoding: "utf-8", maxBuffer: 64 * 1024 * 1024, env: { ...env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" } });
+      const { stdout } = await execFileAsync("git", args, { cwd: repoRoot, timeout, encoding: "utf-8", maxBuffer: 64 * 1024 * 1024, env: { ...env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" } });
       return String(stdout);
     } catch (err) {
       if (attempt >= 5 || !PRUNED_UNDER_US.test(gitFailure(err).all)) throw err;
@@ -108,12 +108,12 @@ async function worktreeGit(repoRoot: string, args: string[], timeout?: number, e
 }
 
 export async function pruneWorktrees(repoRoot: string, timeout?: number): Promise<void> {
-  await worktreeGit(repoRoot, ["prune"], timeout);
+  await worktreeGit(repoRoot, ["worktree", "prune"], timeout);
 }
 
 /** `git worktree list --porcelain`, as git prints it. */
 export function listWorktrees(repoRoot: string, timeout?: number, env?: NodeJS.ProcessEnv): Promise<string> {
-  return worktreeGit(repoRoot, ["list", "--porcelain"], timeout, env);
+  return worktreeGit(repoRoot, ["-C", repoRoot, "worktree", "list", "--porcelain"], timeout, env);
 }
 
 /** Remove a workspace's record, freeing its ports: renamed aside under the reservation lock, deleted after it. */

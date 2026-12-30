@@ -1,11 +1,10 @@
 // Whether this machine may install a release nobody asked for. A forced release (the fleet's or a team's minimum
 // version) does not read the switch: the daemon installs it on every machine that can replace its own binary
-// (forcedUpdateRefusal has the two exceptions).
+// (agentEnv.ts forcedUpdateRefusal has the two exceptions).
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { osUserHome } from "../agentEnv.js";
+import { homeHere, inAnotherHome, osUserHome } from "../agentEnv.js";
 import type { Config } from "./types.js";
 import { applyManagedPolicy } from "./managedPolicy.js";
 
@@ -14,8 +13,6 @@ import { applyManagedPolicy } from "./managedPolicy.js";
  * So does "other-home": $HOME is not the home folder of the user cast runs as.
  */
 export type AutomaticUpdates = "on" | "off" | "unreadable" | "other-home";
-
-const homeHere = () => process.env.HOME || os.homedir();
 
 /**
  * Read from the settings file itself. The config readers answer null for a
@@ -36,24 +33,11 @@ export function automaticUpdates(configFile: string, home = homeHere(), userHome
   return inAnotherHome(home, userHome) ? "other-home" : "on";
 }
 
-/** Whether $HOME is a folder other than the home of the user cast runs as: a test's, or somebody else's. */
-export const inAnotherHome = (home = homeHere(), userHome = osUserHome()): boolean => !!userHome && real(home) !== real(userHome);
-
-/** Why this process installs no forced release either, or null. The machine's own daemon, in the user's own home, installs it for everyone. */
-export function forcedUpdateRefusal(managed: boolean, otherHome = inAnotherHome()): string | null {
-  if (managed) return "installed by the organization's MDM, so waiting for a newer Codecast.pkg";
-  return otherHome ? "HOME is not the user's home folder, so the daemon in that home installs it" : null;
-}
-
 /** Why cast does not update itself, for the line that says so. */
 export function updatesOffReason(why: Exclude<AutomaticUpdates, "on">, configFile: string): string {
   if (why === "off") return "Automatic updates are off";
   if (why === "other-home") return `HOME is ${homeHere()}, which is not your home folder, so automatic updates count as off`;
   return `${configFile} could not be read, so automatic updates count as off`;
-}
-
-function real(dir: string): string {
-  try { return fs.realpathSync(dir); } catch { return path.resolve(dir); }
 }
 
 function settingIn(configFile: string): "on" | "off" | "unreadable" {
