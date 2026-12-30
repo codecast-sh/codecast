@@ -517,6 +517,9 @@ export const requeueHostLeases = internalMutation({
   },
 });
 
+/** The most requests one answer of `pending` holds, whatever limit is asked for. */
+const PENDING_MAX = 1000;
+
 /**
  * What waits for a host on a lane: queued shas, and running ones whose holder stopped heartbeating. First the landing
  * runs the repository lease holder's flow run asked for (its landing commit, a batch's probes), then main runs, then
@@ -524,14 +527,15 @@ export const requeueHostLeases = internalMutation({
  * on, while a waiter's pre-lease CI waits on nothing yet: served oldest first among landings, waiters' requests took the
  * hosts and Union's holder waited 16 min for one on 2026-12-20, with five runs behind it. Main's come next because they
  * are few (queueHeads) and the other landings are not: listed last, main's newest commit was cut off behind 200 waiting
- * landings and its mark came 10 min late on 2026-12-29.
+ * landings and its mark came 10 min late on 2026-12-29. `more` says that requests were left out: a host that does not see
+ * a landing never starts it.
  */
 export const pending = query({
   args: { ...auth, repository: v.string(), lane, limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const { team, repository } = await teamOf(ctx, args);
     const now = Date.now();
-    const limit = Math.min(args.limit ?? 50, 200);
+    const limit = Math.min(args.limit ?? 50, PENDING_MAX);
     const mine = (r: Doc<"ci_leases">) => r.workspace === teamKey(team);
     const queuedOf = (ev: Event): Promise<Doc<"ci_leases">[]> => ctx.db.query("ci_leases").withIndex("by_repository_lane_status_event", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "queued").eq("event", ev)).take(limit * 2);
     const running: Doc<"ci_leases">[] = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q: any) => q.eq("repository", repository).eq("lane", args.lane).eq("status", "running")).take(200);
@@ -544,13 +548,15 @@ export const pending = query({
       ? (await ctx.db.query("ci_leases").withIndex("by_asked_run_status", (q: any) => q.eq("asked_run_id", holderRun).eq("status", "queued")).take(50))
         .filter((r) => mine(r) && r.repository === repository && r.lane === args.lane && r.event === "pull_request")
       : [];
-    const others = (await queuedOf("pull_request")).filter((r) => mine(r) && !held.some((h) => h._id === r._id));
+    const [landings, commits] = [await queuedOf("pull_request"), await queuedOf("push")];
+    const others = landings.filter((r) => mine(r) && !held.some((h) => h._id === r._id));
     const dying = dead.filter((r) => r.event === "pull_request");
     const isHeld = (r: Doc<"ci_leases">) => !!holderRun && r.asked_run_id === holderRun;
     // A queued main commit with a newer one queued above it is left for that one's run (queueHeads).
-    const pushes = oldest([...queueHeads((await queuedOf("push")).filter(mine), live), ...dead.filter((r) => r.event !== "pull_request")]);
-    const rows = [...oldest([...held, ...dying.filter(isHeld)]), ...pushes, ...oldest([...others, ...dying.filter((r) => !isHeld(r))])].slice(0, limit);
-    return { repository, lane: args.lane, leases: rows.map((r) => view(r, now)), running: running.filter((r) => mine(r) && !leaseExpired(r, now)).map((r) => view(r, now)) };
+    const pushes = oldest([...queueHeads(commits.filter(mine), live), ...dead.filter((r) => r.event !== "pull_request")]);
+    const rows = [...oldest([...held, ...dying.filter(isHeld)]), ...pushes, ...oldest([...others, ...dying.filter((r) => !isHeld(r))])];
+    const more = rows.length > limit || [landings, commits].some((read) => read.length === limit * 2);
+    return { repository, lane: args.lane, more, leases: rows.slice(0, limit).map((r) => view(r, now)), running: running.filter((r) => mine(r) && !leaseExpired(r, now)).map((r) => view(r, now)) };
   },
 });
 
