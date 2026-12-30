@@ -19,11 +19,11 @@
  * Then a plain `git worktree remove`. Its branch stays. All of it, from the first look to cast's record moved aside, runs
  * under the workspace's operation lock, which an acquire, a heal and a destroy of the same name take too.
  */
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
+import { spawnSync } from "../proc.js";
 import { folderId, type MadeTree } from "./madeTree.js";
 import { withWorkspaceOperation } from "./portReservations.js";
 import { WORKTREES_DIR } from "./trash.js";
@@ -252,8 +252,6 @@ export function mayPassOver(p: HiddenProcess, me: number, services: Set<string> 
 function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolean): void {
   const inside = (at: string) => at === tree || at.startsWith(`${tree}/`) || at === `${tree} (deleted)`;
   const pids = fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d));
-  // A machine can hide other users' processes altogether; then the first one is missing.
-  if (!pids.includes(String(process.pid)) || !pids.includes("1")) stays("the processes of this machine cannot be read");
   for (const pid of pids) {
     const at = `/proc/${pid}`;
     let hidden = false;
@@ -280,6 +278,8 @@ function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolea
     // One that ended while it was read has nothing open.
     if (!passOver(p) && fs.existsSync(at)) stays(`process ${pid} (${name.replace(/[^\x20-\x7e]/g, "?")}) cannot be read and is not on the list of system services`);
   }
+  // A machine can hide other users' processes altogether; then the first one is missing, and what was seen is not all.
+  if (!pids.includes(String(process.pid)) || !pids.includes("1")) stays("the processes of this machine cannot be read");
 }
 
 export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string; partly?: true };

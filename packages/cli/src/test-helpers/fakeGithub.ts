@@ -1,8 +1,8 @@
 // A repository whose origin is a github.com address served by a bare one on disk: git asks it over its own protocol, with
 // a script in ssh's place. So code that asks GitHub what it has runs for real.
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { spawnSync } from "../proc.js";
 
 export function fakeGithub(root: string, repo: string): { bare: string; env: Record<string, string> } {
   const bare = path.join(root, "github.git");
