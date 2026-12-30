@@ -14,6 +14,7 @@ const SKIP = /\.test\.tsx?$|\.testkit\.ts$|(^|\/)(test-helpers|fixtures|testing|
 const sources = fs.readdirSync(SRC, { recursive: true, encoding: "utf-8" })
   .map((f) => f.replaceAll("\\", "/"))
   .filter((f) => /\.tsx?$/.test(f) && !SKIP.test(f))
+  .sort() // the disk's own order differs between machines
   .map((file) => ({ file, code: codeLines(fs.readFileSync(path.join(SRC, file), "utf-8")).map((l) => l.line) }));
 const code = (file: string) => sources.find((s) => s.file === file)!.code;
 const where = (re: RegExp) => sources.flatMap(({ file, code }) => code.filter((l) => re.test(l)).map((l) => `${file}: ${l.trim()}`));
