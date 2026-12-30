@@ -213,12 +213,15 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
     const first = probes[greenLength(probes)];
     return first?.state === "failed" && shareFailure(first.show, topRed);
   };
-  /** Whether the split ends early on that. Only after one more look at the longer stacks: a run that passed since its
-   *  last poll would land the change about to be blamed. */
+  /** Whether the split ends early on that. Only after one more look at the whole batch's rerun and the longer stacks: a
+   *  run that passed since its last poll would land the change about to be blamed. */
   let settled = false;
   const decided = () => settled;
   const confirmBlame = async () => {
     if (settled || !blamed()) return;
+    // The batch passed when run again: left undecided, the wait on it reads that at its next poll and lands them all.
+    const top = landingRequest(await show().catch((): Show => ({})));
+    if (top?.status === "completed" && top.conclusion === "success") return;
     const open = [...probes.entries()].filter(([i, p]) => p.state === "unjudged" && i >= greenLength(probes));
     if (open.length) await Promise.all(open.map(async ([i, p]) => {
       const r: Show = await a.post("/cli/ci/show", { repository, sha: p.sha }).catch(() => ({}));
@@ -301,10 +304,12 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
 
   /** CI on the batch's first `n` landings (`sha`), on a branch of its own, inside the same budget: a commit CI passed
    *  already (the holder's own tip, marked or not) counts as passed, and a run with no verdict is asked again, as the
-   *  top's is, UNJUDGED_ASKS times at most. `asked`: told once the pool has the request. */
+   *  top's is, UNJUDGED_ASKS times at most. A red one that shares no failure with the top's runs once more. `asked`: told once the pool has the request. */
   async function probe(sha: string, n: number, asked?: () => void): Promise<Probe> {
     const to = `land-probe/${a.runId}/${n}`;
-    const unjudged = (why: string, r: Show = {}): Probe => ({ sha, branch: to, state: "unjudged", show: r, why });
+    // Red once, a second run that gives no verdict leaves it red.
+    let red: Probe | null = null;
+    const unjudged = (why: string, r: Show = {}): Probe => red ?? { sha, branch: to, state: "unjudged", show: r, why };
     try {
       const before = await a.post("/cli/ci/show", { repository, sha });
       const unmarked = n === 1 && a.unmarked ? await a.post("/cli/ci/show", { repository, sha: a.unmarked }) : {};
@@ -321,7 +326,15 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
         if (!state) return unjudged(`the CI pool (${runner}) did not answer within ${minutes} min`);
         if (state.conclusion === "success") return { sha, branch: to, state: "passed", show: {} };
         const r = await a.post("/cli/ci/show", { repository, sha });
-        if (state.conclusion === "failure") return { sha, branch: to, state: "failed", show: r };
+        if (state.conclusion === "failure") {
+          // Red on nothing the batch's top failed is most likely a flaky test, and it hides which landing broke the
+          // batch: on 2026-12-30 two such stacks of seven landed nothing. Only its own second run can say it passes.
+          const rerun = !red && failingJobs(topRed).length > 0 && !shareFailure(r, topRed);
+          red = { sha, branch: to, state: "failed", show: r };
+          if (!rerun) return red;
+          a.log(`CI (${runner}) failed the first ${n} on tests the whole batch did not fail (${failingTests(r)}); running them once more`);
+          continue;
+        }
         if (asks >= UNJUDGED_ASKS) return unjudged(`the CI pool (${runner}) ended ${asks} runs without a verdict (last: ${state.conclusion ?? "none"})`, r);
         a.log(`CI (${runner}) ended the first ${n}'s run ${state.conclusion ?? "without a conclusion"}, which says nothing about them; asking again`);
       }
