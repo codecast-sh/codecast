@@ -661,11 +661,6 @@ export class ClaudeSdkBackend {
     return this.live.get(conversationId)?.client.state;
   }
 
-  /** When the running host started (ms), before the Claude it runs. */
-  hostStartedAt(conversationId: string): number | undefined {
-    return this.live.get(conversationId)?.client.state?.startedAt;
-  }
-
   /**
    * Stop the conversation's host and wait until its process is gone, so a
    * host started next (with the same session id and files, maybe) never

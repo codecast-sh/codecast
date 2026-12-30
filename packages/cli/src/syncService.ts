@@ -785,7 +785,7 @@ export class SyncService {
 
   /** Hand a parked session's armed wakeup to the server's scheduler. A probe only asks whether it would be taken. */
   transferLoop(ticket: import("./loopTransfer.js").LoopTicket, probe: boolean): Promise<"ready" | "scheduled" | "stale"> {
-    return this.mutate("pendingMessages:transferLoop", { ...ticket, probe, api_token: this.apiToken });
+    return this.mutate("loopTransfer:transferLoop", { ...ticket, probe, api_token: this.apiToken });
   }
 
   // After this (primary) daemon pushes a CHANGED credential to the remote

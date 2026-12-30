@@ -697,7 +697,7 @@ export function expectHibernationExit(sessionId: string): (parked: boolean) => v
 
 export interface SdkParkBackend {
   isRunning(conversationId: string): boolean;
-  hostStartedAt(conversationId: string): number | undefined;
+  hostSnapshot(conversationId: string): { startedAt: number } | null | undefined;
   park(conversationId: string, hooks: { ready: () => boolean | Promise<boolean>; parked: () => void }): Promise<boolean>;
 }
 
@@ -755,7 +755,7 @@ export async function parkSdkHostedSession(cand: HibernationCandidate, conversat
     const transcript = d.transcript();
     if (!transcript) return "not-a-claude-transcript";
     // The host starts before its claude, so this counts at least all of claude's work.
-    const work = await d.workRefusal(transcript, d.backend.hostStartedAt(conversationId) ?? -Infinity);
+    const work = await d.workRefusal(transcript, d.backend.hostSnapshot(conversationId)?.startedAt ?? -Infinity);
     if (work) return work;
     const stopped = await d.backend.park(conversationId, {
       ready: () => {

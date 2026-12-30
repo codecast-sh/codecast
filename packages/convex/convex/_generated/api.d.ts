@@ -895,6 +895,7 @@ import type * as liveSearch from "../liveSearch.js";
 import type * as localFirstCommands from "../localFirstCommands.js";
 import type * as localViewRevisions from "../localViewRevisions.js";
 import type * as loopState from "../loopState.js";
+import type * as loopTransfer from "../loopTransfer.js";
 import type * as machineDeaths from "../machineDeaths.js";
 import type * as machineResources from "../machineResources.js";
 import type * as machineResourcesSchema from "../machineResourcesSchema.js";
@@ -2166,6 +2167,7 @@ declare const fullApi: ApiFromModules<{
   localFirstCommands: typeof localFirstCommands;
   localViewRevisions: typeof localViewRevisions;
   loopState: typeof loopState;
+  loopTransfer: typeof loopTransfer;
   machineDeaths: typeof machineDeaths;
   machineResources: typeof machineResources;
   machineResourcesSchema: typeof machineResourcesSchema;
