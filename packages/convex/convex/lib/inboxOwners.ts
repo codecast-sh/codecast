@@ -19,7 +19,7 @@ import { accessStampFor, authorizedFor } from "./accessKeys";
 import { buildLadder, workspaceAdmins } from "./roleLadder";
 import { checkConversationAccess } from "../privacy";
 import { internal } from "../_generated/api";
-import { waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
+import { finishedChild, liftsAskingSession, waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { deadParentAt, humanStarterUser, ownersModelOn, sessionOwnerFactsOf } from "../sessionOwners";
 
 export type InboxOwnerFields = { owners_model: true; implicit_owner: string | null; owner_session_id: string | null };
@@ -210,12 +210,30 @@ export async function waitAudienceOf(ctx: { db: any }, conv: any, opts: { agentR
  *    (notifications.releaseDeadParentChildren writes it);
  *  - a released subagent its runner did not start (one moved to another
  *    account): the nested seat is its runner's, and the runner is not who
- *    owns it. */
+ *    owns it;
+ *  - a released subagent that reads finished (shared finishedChild), which
+ *    the nested seat leaves out until its wait is stamped. */
 export async function unseatedChild(ctx: { db: any }, conv: any): Promise<boolean> {
   if (conv.parent_released_at == null) return (await deadParentAt(ctx, conv)) != null;
   if (conv.is_subagent !== true) return false;
+  if (finishedChild(conv)) return true;
   const owners = await inboxOwnersOf(ctx, conv);
   return !!owners?.implicit_owner && owners.implicit_owner !== String(conv.user_id);
+}
+
+/** A question of the session's own is open in front of a person: a pending card that lifts it into Questions (shared
+ *  liftsAskingSession), whatever its pin says. */
+export async function askingCard(ctx: { db: any }, conv: any): Promise<boolean> {
+  const cards: any[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).take(50);
+  return cards.some((d) => liftsAskingSession(d) && (d.asked_user_ids === undefined || d.asked_user_ids.length > 0));
+}
+
+// A wait stands on the child: one it told its parent (hand_wake_notified_key,
+// "<message_count>:<state>") with no message since, or one that already
+// reached its people.
+export function standingWait(child: any): boolean {
+  const told = typeof child.hand_wake_notified_key === "string" && Number(child.hand_wake_notified_key.split(":")[0]) === (child.message_count ?? 0);
+  return told || waitReachedPeople(child);
 }
 
 /** The wait reaches its people (waitAudienceOf, never one of `exclude`):

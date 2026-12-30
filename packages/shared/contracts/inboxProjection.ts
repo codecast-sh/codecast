@@ -16,7 +16,7 @@ import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSess
 import { doneClaimRefuted, type WorkState } from "./workState";
 import { isUnservedSession, type MachineWaitRow } from "./machineWait";
 import { runsInParentProcess, type RunsInParentFacts } from "./runsInParent";
-import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
+import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow, finishedChild, type FinishedChildFacts } from "./inboxMembership";
 // Field ownership (design C1): which channel writes which row field.
 export * from "./inboxFields";
 // Membership identity (subagents, rollups, stacked asks).
@@ -159,7 +159,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 53 as const; // v53: a session that was done when an account stop cut off a machine's turn stays done (stoppedAfterDone), and one stopped on a records machine files dormant. v52: a stop codecast continues by itself files dormant (recoveryWait). v51: a resume hint leaves a dormant pin carried while a wake stands. v50: a session with no messages whose start was refused needs input, whatever its queued brief says (ct-117011). v49: a limited automatic tick keeps the verified wake.
+export const INBOX_PROJECTION_VERSION = 54 as const; // v54: a subagent its parent's end released holds no nested seat once finished (finishedChild, ct-120153). v53: a session that was done when an account stop cut off a machine's turn stays done (stoppedAfterDone), and one stopped on a records machine files dormant. v52: a stop codecast continues by itself files dormant (recoveryWait). v51: a resume hint leaves a dormant pin carried while a wake stands. v50: a session with no messages whose start was refused needs input, whatever its queued brief says (ct-117011). v49: a limited automatic tick keeps the verified wake.
 // v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
@@ -1142,7 +1142,7 @@ export const INBOX_FOLD_GAP_MS = 12 * 60 * 60 * 1000;
 
 // The row fields membership and fold read. Facts (updated_at) ride the
 // overlay, so the selection input is fresh for every covered row.
-export interface WorkingSetRow extends InboxVisibilityRow, RollupRow {
+export interface WorkingSetRow extends InboxVisibilityRow, RollupRow, FinishedChildFacts {
   _id: string | { toString(): string };
   updated_at: number;
   inbox_dismissed_at?: number | null;
@@ -1302,13 +1302,11 @@ export function escalatedSeat(row: WorkingSetRow, viewer: ViewerRef, epoch: numb
   return escalatedToViewer(row, viewer) && (row.wait_up_at ?? 0) >= epoch - WORKING_SET_RECENCY_MS;
 }
 
-/** The nested window's seat: a subagent the viewer runs, released from its
- *  parent (parent_released_at, which only a person's release writes), that
- *  they own as its implicit starter. The server's by_user_subagent_released
- *  range reads exactly these. A child whose parent died has no seat: its
- *  wait escalates to its person instead. */
+/** The nested window's seat: a subagent the viewer owns as its implicit starter, released from its parent by a person or
+ *  by its parent's end (by_user_subagent_released), until it is finished (finishedChild). An unreleased one escalates. */
 export function nestedSeat(row: WorkingSetRow, viewer: ViewerRef): boolean {
   if (!viewer || !underOwnersModel(row) || row.is_subagent !== true || row.parent_released_at == null) return false;
+  if (finishedChild(row)) return false;
   const me = viewer.toString();
   return String(row.user_id ?? "") === me && String(row.implicit_owner ?? "") === me;
 }
