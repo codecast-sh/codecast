@@ -613,3 +613,122 @@ test("another window's read that is playing holds a new reply back until it is o
   other.close();
   await ui.unmount();
 }, 30_000);
+
+// ── A read that has not been heard yet ───────────────────────────────────
+/** A navigator.locks that grants a right only when told to. */
+function installSlowLocks() {
+  const grants: Array<() => void> = [];
+  const held = new Set<string>();
+  (w.navigator as any).locks = {
+    request: async (name: string, _o: unknown, cb: (l: unknown) => unknown) => {
+      await new Promise<void>((r) => grants.push(r));
+      held.add(name);
+      try {
+        return await cb({ name });
+      } finally {
+        held.delete(name);
+      }
+    },
+  };
+  return { grants, held };
+}
+
+test("a right granted after the switch went off, or after the window was hidden and shown again, is given back unread", async () => {
+  const ways: Array<[string, () => Promise<void>]> = [
+    ["the switch goes off", () => act(async () => useInboxStore.setState({ currentUser: { _id: "u1", read_aloud: "on" } } as any))],
+    ["hidden and shown again", async () => {
+      await act(async () => setVisibility("hidden"));
+      await act(async () => setVisibility("visible"));
+    }],
+  ];
+  for (const [way, leave] of ways) {
+    const { grants, held } = installSlowLocks();
+    seed(AUTO, [HISTORY]);
+    const ui = await mount(<ReadAloudRuntime />, fakeConvex(AUDIO));
+    await append(reply(2, "Done, the tests pass."));
+    await until(() => grants.length === 1, `the right is asked for: ${way}`);
+    await leave();
+    await act(async () => grants[0]!());
+    await settle(200);
+    silent();
+    expect({ way, held: held.size }).toEqual({ way, held: 0 });
+    await ui.unmount();
+  }
+}, 30_000);
+
+/** A server whose answer comes when told to. */
+function slowConvex(answer: unknown) {
+  const client = fakeConvex(answer);
+  const answers: Array<() => void> = [];
+  (client as any).action = async (_fn: unknown, args: { message_id: string; chunk: number }) => {
+    vendorCalls.push(args);
+    await new Promise<void>((r) => answers.push(r));
+    return answer;
+  };
+  return { client, answers };
+}
+
+test("a window hidden while a new reply still loads never begins to speak it, by a clip or by the device's voice", async () => {
+  for (const answer of [AUDIO, NO_KEY]) {
+    vendorCalls = [];
+    const { client, answers } = slowConvex(answer);
+    seed(AUTO, [HISTORY]);
+    const ui = await mount(<ReadAloudRuntime />, client);
+    await append(reply(2, "Done, the tests pass."));
+    await until(() => answers.length === 1, "its audio is asked for");
+    await act(async () => setVisibility("hidden"));
+    expect(readAloudState().phase).toBe("idle");
+    await act(async () => answers[0]!());
+    await settle(200);
+    expect(clips).toEqual([]);
+    expect(spoken).toEqual([]);
+    await act(async () => setVisibility("visible"));
+    await ui.unmount();
+  }
+}, 30_000);
+
+test("a window hidden while the device's voice is still being looked for never begins to speak", async () => {
+  voiceWait.ms = 1_500;
+  (w as any).speechSynthesis.getVoices = () => [];
+  seed(AUTO, [HISTORY]);
+  const ui = await mount(<ReadAloudRuntime />);
+  await append(reply(2, "Done, the tests pass."));
+  await until(() => readAloudState().phase === "playing", "the device's voice is looked for");
+  await act(async () => setVisibility("hidden"));
+  expect(readAloudState().phase).toBe("idle");
+  (w as any).speechSynthesis.getVoices = () => [{ name: "Local", localService: true, lang: "en-US", default: true, voiceURI: "Local" }];
+  await settle(1_800);
+  expect(spoken).toEqual([]);
+  await ui.unmount();
+}, 30_000);
+
+test("hiding the window leaves alone a new reply that is being heard, and a read someone pressed that still loads", async () => {
+  seed(AUTO, [HISTORY]);
+  let ui = await mount(<ReadAloudRuntime />);
+  await append(reply(2, "Done, the tests pass."));
+  await until(() => spoken.length === 1, "it is heard");
+  await act(async () => setVisibility("hidden"));
+  expect(readAloudState()).toMatchObject({ phase: "playing", messageId: mid(2) });
+  await act(async () => setVisibility("visible"));
+  await ui.unmount();
+  // The player remembers for a while that the server has no voice: the next read starts afresh.
+  _resetReadAloudForTests();
+
+  const pressed = reply(9, "A reply someone pressed Read aloud on.", Date.now() - 60 * 60_000);
+  const { client, answers } = slowConvex(AUDIO);
+  seed(AUTO, [pressed]);
+  ui = await mount(
+    <>
+      <ReadAloudButton conversationId={CONV} messageId={pressed._id} content={pressed.content} />
+      <ReadAloudRuntime />
+    </>,
+    client,
+  );
+  await act(async () => (ui.container.querySelector("button[aria-label='Read aloud']") as HTMLButtonElement).click());
+  await until(() => answers.length === 1, "its audio is asked for");
+  await act(async () => setVisibility("hidden"));
+  await act(async () => answers[0]!());
+  await until(() => clips.length === 1, "it is read");
+  await act(async () => setVisibility("visible"));
+  await ui.unmount();
+}, 30_000);
