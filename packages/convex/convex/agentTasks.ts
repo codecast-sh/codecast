@@ -941,8 +941,8 @@ export const getDueTasks = query({
     // Separate windows keep a backlog of held runs from hiding a watch,
     // and watches with missing directories from hiding ordinary runs.
     const watchesPerDevice = new Map<string, number>();
-    const dueTasks = [];
-    const toTell = [];
+    const dueTasks: Doc<"agent_tasks">[] = [];
+    const toTell: Doc<"agent_tasks">[] = [];
     const toldPerDevice = new Map<string, number>();
     for (const task of tasks) {
       const device = task.created_device_id ?? "";
