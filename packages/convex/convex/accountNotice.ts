@@ -19,6 +19,7 @@ import { internalAction, internalMutation } from "./functions";
 import { BRAND } from "./emails/render";
 import { sha256Hex } from "./lib/hash";
 import { addressHolders, normalAddress } from "./accountDelete";
+import { usesOf } from "./lib/secretUses";
 
 const USERS_PER_PAGE = 25; // each reads a whole conversation row
 const SECRETS_PER_PAGE = 100;
@@ -91,6 +92,10 @@ async function groupOf(ctx: QueryCtx, user: Doc<"users">, synced: boolean): Prom
   return user.notification_preferences?.email_notifications === false ? "opted_out" : "normal";
 }
 
+/** Whether an account is a test, a bot or an address nobody can have. */
+const isTest = (user: Doc<"users">, address: string, tests: { domains: string[]; user_ids: string[] }) =>
+  !!user.is_bot || tests.user_ids.includes(user._id) || NEVER_A_PERSON.test(address) || tests.domains.includes(address.split("@")[1] ?? "");
+
 export const page = internalQuery({
   args: { cursor: v.union(v.string(), v.null()), domains: v.array(v.string()), user_ids: v.array(v.string()) },
   handler: async (ctx, args): Promise<Page> => {
@@ -104,7 +109,7 @@ export const page = internalQuery({
     const out: Page = { listed: [], tests: 0, no_address: 0, cursor: found.continueCursor, done: found.isDone };
     for (const user of found.page) {
       const address = normalAddress(user.email);
-      if (user.is_bot || args.user_ids.includes(user._id) || NEVER_A_PERSON.test(address) || args.domains.includes(address.split("@")[1] ?? "")) {
+      if (isTest(user, address, args)) {
         out.tests++;
       } else if (!/^[^\s@]+@[^\s@]+$/.test(address)) {
         out.no_address++;
@@ -186,6 +191,60 @@ export const count = internalAction({
     const counted: Counted = { everyone: perGroup(people), used: perGroup(people.filter((p) => p.used)), ...left_out };
     await ctx.runMutation(internal.accountNotice.keepCount, { test_list_sum: args.test_list_sum, ...counted });
     return { ...counted, vault };
+  },
+});
+
+type VaultEntry = { user_id: Id<"users">; name: string; test: boolean; owner: boolean; workspace: string; kind: string; managed: boolean; uses: number; saved_at: number; used_at: number };
+
+/** What the filled Vault entries say about their use. Reads no value, and returns no entry's name or id and no address. */
+export const vaultUsePage = internalQuery({
+  args: { owner: v.id("users"), domains: v.array(v.string()), user_ids: v.array(v.string()), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args): Promise<{ entries: VaultEntry[]; cursor: string; done: boolean }> => {
+    const found = await ctx.db.query("secrets").paginate({ cursor: args.cursor, numItems: SECRETS_PER_PAGE });
+    const entries: VaultEntry[] = [];
+    for (const row of found.page) {
+      if (row.status !== "ready") continue;
+      const user = await ctx.db.get(row.created_by);
+      const address = normalAddress(user?.email);
+      const team = row.team_id ? await ctx.db.get(row.team_id) : null;
+      const uses = await usesOf(ctx, row);
+      entries.push({
+        user_id: row.created_by, name: user ? user.name ?? "no name" : "deleted account", owner: row.created_by === args.owner,
+        test: !!user && isTest(user, address, args),
+        workspace: team?.name ?? (row.workspace.startsWith("user:") ? "personal" : "team gone"), kind: row.kind, managed: !!row.managed_by,
+        uses: uses.use_count ?? 0, saved_at: row.created_at, used_at: uses.last_used_at ?? 0,
+      });
+    }
+    return { entries, cursor: found.continueCursor, done: found.isDone };
+  },
+});
+
+/** The same, added up per person and workspace. */
+export const vaultUse = internalAction({
+  args: { ...testListArgs, vault_owner: v.id("users") },
+  handler: async (ctx, args) => {
+    const tests = await testAccounts(args);
+    const day = (at: number) => (at ? new Date(at).toISOString().slice(0, 10) : null);
+    const people = new Map<string, VaultEntry[]>();
+    for (let cursor: string | null = null, done = false; !done; ) {
+      const got: { entries: VaultEntry[]; cursor: string; done: boolean } = await ctx.runQuery(internal.accountNotice.vaultUsePage, { owner: args.vault_owner, ...tests, cursor });
+      for (const entry of got.entries) {
+        const key = `${entry.user_id} ${entry.workspace}`;
+        people.set(key, [...(people.get(key) ?? []), entry]);
+      }
+      ({ cursor, done } = got);
+    }
+    return [...people.values()].map((entries) => {
+      const { user_id, name, test, owner, workspace } = entries[0];
+      const kinds: Record<string, number> = {};
+      for (const { kind } of entries) kinds[kind] = (kinds[kind] ?? 0) + 1;
+      return {
+        user_id, name, test, owner, workspace, entries: entries.length, kinds, managed: entries.filter((e) => e.managed).length,
+        entries_read: entries.filter((e) => e.uses > 0).length, reads: entries.reduce((sum, e) => sum + e.uses, 0),
+        first_saved: day(Math.min(...entries.map((e) => e.saved_at))), last_saved: day(Math.max(...entries.map((e) => e.saved_at))),
+        last_read: day(Math.max(...entries.map((e) => e.used_at))),
+      };
+    }).sort((a, b) => b.entries - a.entries);
   },
 });
 

@@ -38,7 +38,7 @@ by_hash_call() {
 #   CODECAST_PROD_RUN=account-mail run.sh accountNotice:<call> /path/to/mail.json /path/to/test-list '<options>'
 mail_call() {
     case "$NAMED_RUN $#: ${1:-}" in
-        "account-mail 4: accountNotice:"count|"account-mail 4: accountNotice:"test|"account-mail 4: accountNotice:"send) ;;
+        "account-mail 4: accountNotice:"count|"account-mail 4: accountNotice:"vaultUse|"account-mail 4: accountNotice:"test|"account-mail 4: accountNotice:"send) ;;
         "account-mail 4: accountNotice:"status|"account-mail 4: accountNotice:"stop|"account-mail 4: accountNotice:"resume) ;;
         *) return 1 ;;
     esac
