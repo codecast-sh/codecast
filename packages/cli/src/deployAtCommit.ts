@@ -16,7 +16,7 @@ import * as path from "node:path";
 import { execFileAsync, type ChildProcess } from "./proc.js";
 import type { Wait } from "./lineMerge.js";
 import { gitTry } from "./wipSnapshot.js";
-import { fetchRemote, waitAtMost, MAIN_WAIT_MS } from "./gitFetch.js";
+import { fetchRemote, waitAtMost, FETCH_LIMIT_MS } from "./gitFetch.js";
 import { acquireFileLock } from "./lockFile.js";
 import type { ScratchTree } from "./workflow/mergeScratch.js";
 import type { PersistedWorkspaceState } from "./workspace/contract.js";
@@ -27,11 +27,12 @@ export async function headHolds(root: string, sha: string): Promise<boolean> {
   return (await gitTry(root, ["merge-base", "--is-ancestor", sha, "HEAD"])) !== null;
 }
 
-/** Whether this checkout has the commit, fetching origin once when it does not yet (a push it has not fetched). */
+/** Whether this checkout has the commit, fetching origin once when it does not yet (a push it has not fetched).
+ * Keep the wait timer alive for the fetch's full budget; fetchRemote itself ends silent transfers. */
 export async function hasCommit(root: string, sha: string): Promise<boolean> {
   const here = async () => (await gitTry(root, ["cat-file", "-e", `${sha}^{commit}`])) !== null;
   if (await here()) return true;
-  await waitAtMost(fetchRemote(root, ["-q", "origin"]), MAIN_WAIT_MS);
+  await waitAtMost(fetchRemote(root, ["-q", "origin"]), FETCH_LIMIT_MS);
   return here();
 }
 
@@ -46,7 +47,7 @@ async function headMerged(root: string): Promise<boolean> {
   if ((await gitTry(root, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])) === null) return true;
   const on = async () => (await gitTry(root, ["merge-base", "--is-ancestor", "HEAD", ref])) !== null;
   if (await on()) return true;
-  await waitAtMost(fetchRemote(root, ["-q", "origin", ref.replace(/^origin\//, "")]), MAIN_WAIT_MS);
+  await waitAtMost(fetchRemote(root, ["-q", "origin", ref.replace(/^origin\//, "")]), FETCH_LIMIT_MS);
   return on();
 }
 
@@ -95,7 +96,7 @@ export async function stepCheckout(
   if (at === "here") return here;
   const short = sha.slice(0, 7);
   const head = (await gitTry(root, ["rev-parse", "--short=7", "HEAD"]))?.trim() || "HEAD";
-  if (at === "missing" && opts.requireCommit) return { error: `device cannot fetch commit: this checkout does not hold ${short} and origin did not provide it within ${MAIN_WAIT_MS / 1000}s; nothing was sent` };
+  if (at === "missing" && opts.requireCommit) return { error: `device cannot fetch commit: this checkout does not hold ${short} and origin did not provide it; nothing was sent` };
   if (at === "missing") return { ...here, said: `This checkout (at ${head}) does not hold ${short} and cannot fetch it from origin, so it runs its own copy of the command's files, which may be older.` };
   const why = at === "behind" ? `This checkout (at ${head}) is behind ${short}` : `This checkout (at ${head}) holds commits the default branch does not have`;
   const { mainCheckout, sweepScratchTrees, trackStep, treeWithRetries } = await import("./workflow/mergeScratch.js");
