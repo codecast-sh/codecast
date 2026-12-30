@@ -9,7 +9,7 @@ import { LIVE_RUN_STATUSES, runParksSpawner } from "./lib/parkedWake";
 import { fenceForeignText } from "@codecast/shared/contracts";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { runShipsChange } from "@codecast/shared/contracts/shipRun";
-import { restartsItself } from "./lib/owedRules";
+import { givenUp, restartsItself } from "./lib/owedRules";
 import { runWorkflowOf } from "./lib/runGraph";
 import { siteUrl } from "./lib/siteUrl";
 import { changeSessionOf } from "./lib/taskOwner";
@@ -36,6 +36,21 @@ export async function tellSpawnerRunStopped(ctx: { db: any; scheduler?: any }, r
   await ctx.scheduler!.runAfter(0, internal.runStopTell.tell, { run: run._id, reason });
 }
 
+/** Runs of a task read to find its change runs: reviews and evals on it are runs too, and replace nothing. */
+const TASK_RUNS_READ = 30;
+
+/** A task's change runs, newest first. */
+export async function changeRunsOf(ctx: any, taskId: Id<"tasks">): Promise<Doc<"workflow_runs">[]> {
+  const runs: Doc<"workflow_runs">[] = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", taskId)).order("desc").take(TASK_RUNS_READ);
+  const out: Doc<"workflow_runs">[] = [];
+  for (const r of runs) if (sourceTakesSessionChange((await runWorkflowOf(ctx, r) as { source?: string } | null)?.source)) out.push(r);
+  return out;
+}
+
+/** Whether another of a task's change runs is live beside this one: it carries the change, and its end is what counts. */
+export const liveBeside = (runs: Doc<"workflow_runs">[], run: Doc<"workflow_runs">): boolean =>
+  runs.some((r) => r._id !== run._id && (LIVE_RUN_STATUSES as readonly string[]).includes(r.status));
+
 /** What the session of an owed change can do besides shipping it again (owedChanges.ts). */
 const owedWords = (task: Doc<"tasks">): string =>
   `The change stays owed until it is live. If it has to wait, record what for: \`cast task dep ${task.short_id} --blocked-by <ref>\`. If the default branch has it already, or another change replaced it, close the task. Only a person drops it.`;
@@ -45,6 +60,7 @@ async function whatIsLeft(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks"
   const owed = (run.cancel_then === "requeue" || run.cancel_then === "unsaid") && task && !run.merge
     && sourceTakesSessionChange((await runWorkflowOf(ctx, run) as { source?: string } | null)?.source);
   if (!owed || !task) return "Nothing more is waiting on this session for it.";
+  if (liveBeside(await changeRunsOf(ctx, task._id), run)) return "Another run of its change is still going, so nothing more is needed for it now.";
   return restartsItself({ then: run.cancel_then, restarts: run.owed?.restarts })
     ? "It starts again by itself on the same machine once that can take it."
     : `Its change still has to ship: start it again when what stopped it is settled. ${owedWords(task)}`;
@@ -145,7 +161,8 @@ export async function tellStop(ctx: any, run: Doc<"workflow_runs">, task: Doc<"t
 /**
  * A run that failed at `at` wakes the session behind it, unless its runner already has (both sign `run:<id>:end:`). A
  * runner that never got going tells nobody: ct-121758 failed at its start on 2026-12-29 and its session slept on.
- * Silent when the run goes on (resumed, or due to resume itself) or a newer run carries the same task.
+ * Silent when the run goes on (resumed, or due to resume itself) or another run carries the same task: a newer one nobody
+ * gave up, or for a change run any other that is live.
  */
 export const tellFailed = internalMutation({
   args: { run: v.id("workflow_runs"), at: v.number() },
@@ -156,7 +173,9 @@ export const tellFailed = internalMutation({
     const task = run.task_id ? await ctx.db.get(run.task_id) : null;
     if (task) {
       const others = await ctx.db.query("workflow_runs").withIndex("by_task", (q) => q.eq("task_id", task._id)).order("desc").take(5);
-      if (others.some((r) => r._id !== run._id && r.created_at > run.created_at)) return false;
+      if (others.some((r) => r._id !== run._id && r.created_at > run.created_at && !givenUp(r))) return false;
+      const changes = await changeRunsOf(ctx, task._id);
+      if (changes.some((r) => r._id === run._id) && liveBeside(changes, run)) return false;
     }
     return (await tellStop(ctx, run, task, args.at))?.sent ?? false;
   },
