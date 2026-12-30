@@ -1,0 +1,26 @@
+{
+  "name": "settle lists-questions-held-elsewhere",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:lists-questions-held-elsewhere"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:lists-questions-held-elsewhere",
+    "title": "settle lists-questions-held-elsewhere"
+  },
+  "asOf": "2026-12-26T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/lists-questions-held-elsewhere.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "816d5d6d-46c5-4053-8176-5579cbf7b6e6",
+  "createdAt": "2026-12-30T17:00:00.000Z"
+}

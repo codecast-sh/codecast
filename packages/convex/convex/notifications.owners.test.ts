@@ -326,6 +326,8 @@ describe("agent owners answer a session's waits", () => {
         child("cut_off", { hand_wake_notified_key: "5:stopped", pending_api_error: true, pending_api_error_kind: "auth" }),
         child("cut_off_running", { pending_api_error: true, pending_api_error_kind: "limit" }),
         child("asked_then_cut_off", { hand_wake_notified_key: "5:x", pending_api_error: true, pending_api_error_kind: "auth", settle_ask: { need: "decision", text: "Pick a band" } }),
+        // A nested worker is never classified: its question is only in its pin.
+        child("blocked_then_cut_off", { hand_wake_notified_key: "5:You: Which price band for Texas?", pending_api_error: true, pending_api_error_kind: "auth", thread_state_status: "blocked", thread_state: "You: Which price band for Texas?", thread_state_at: now }),
         // History: idle with no process, and finished.
         child("idle", {}),
         child("finished", { status: "completed" }),
@@ -348,13 +350,22 @@ describe("agent owners answer a session's waits", () => {
       expect(runs).toEqual([{ ms: 60_000, args: { parent_id: "parent", released_at: now - 5 } }]);
       // One pass, over the nested children only: a spawned peer is not its child.
       runs.length = 0;
-      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now - 5 })).toEqual({ released: 4, rechecked: 3 });
-      expect(runs.map((r) => r.args)).toEqual([{ conversation_id: "told" }, { conversation_id: "asked_then_cut_off" }, { conversation_id: "released_before" }]);
+      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now - 5 })).toEqual({ released: 5, rechecked: 4 });
+      expect(runs.map((r) => r.args)).toEqual([{ conversation_id: "told" }, { conversation_id: "asked_then_cut_off" }, { conversation_id: "blocked_then_cut_off" }, { conversation_id: "released_before" }]);
       const releasedAt = async (id: string) => (await db.get(id)).parent_released_at;
       expect(await Promise.all(["told", "running", "other_team_on"].map(releasedAt))).toEqual([now - 5, now - 5, now - 5]);
       expect(await Promise.all(["told_before", "cut_off", "cut_off_running", "idle", "finished", "killed", "other_team_off"].map(releasedAt))).toEqual([undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
       expect(await releasedAt("released_before")).toBe(now - 100);
       expect(await releasedAt("spawned_told")).toBeUndefined();
+    }
+  });
+
+  test("a dead lead's worker its provider cut off reaches its person only with a question of its own", async () => {
+    for (const [pin, raised] of [[{ ...blocked }, true], [{ thread_state_status: undefined, thread_state: undefined }, false]] as const) {
+      const { ctx, tables } = parentWorld(true, { inbox_killed_at: now - 5 });
+      Object.assign(tables.conversations[0], pin, { is_subagent: true, pending_api_error: true, pending_api_error_kind: "auth" });
+      await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+      expect([raised, tables.conversations[0].wait_up_at !== undefined]).toEqual([raised, raised]);
     }
   });
 

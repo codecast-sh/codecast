@@ -1109,7 +1109,9 @@ function standingWait(child: any): boolean {
 // person's Needs You (ct-122138).
 function cutOffForDeadLead(child: any): boolean {
   return child.parent_released_at == null && child.pending_api_error === true &&
-    (child.pending_api_error_kind === "limit" || child.pending_api_error_kind === "auth") && !child.settle_ask?.need;
+    (child.pending_api_error_kind === "limit" || child.pending_api_error_kind === "auth") &&
+    // A nested worker gets no settle verdict, so its own pin is where it asks; a person's message takes that pin down.
+    child.thread_state_status !== "blocked" && !child.settle_ask?.need;
 }
 
 // The child's agent process is alive: its daemon row's heartbeat is fresh.
