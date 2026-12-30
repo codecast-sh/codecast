@@ -1,3 +1,4 @@
+import type { QueryCtx } from "./_generated/server";
 import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
@@ -10,8 +11,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { LINE_SLUG_RE } from "@codecast/shared/contracts/orgProposal";
 import { CHANGE_FLOW_SLUG, publishableFlowSource, sourceRunsAnywhere } from "@codecast/shared/contracts/flowPool";
 import { createDataContext } from "./data";
-import { computeWorkspaceKey, isTeamMember } from "./lib/access";
-import { flowBySlug } from "./lib/flowOwner";
+import { canAccessTask, computeWorkspaceKey, isTeamMember } from "./lib/access";
+import { flowBySlug, holdsFlow } from "./lib/flowOwner";
 import { gateProblems, workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
 import { libraryOfFlow, recordWorkflowVersion } from "./flowVersions";
 import { readOnce } from "./lib/linePlacement";
@@ -123,7 +124,7 @@ const sameSegmentPins = (a: SegmentPins | undefined, b: SegmentPins) =>
 // `serves`: a list or null (a push: written as the file says), undefined (the web: left as it is).
 // `library`: "switch" puts the flow in the library (`cast flow save`, a session's Save); "new" only a flow this write creates (the web's).
 // `web`: the web's settings edit, which never moves a flow off its file's version (flowVersions.ts recordWorkflowVersion).
-// One body for the CLI push and the web's edit: a row per (user, slug).
+// One body for the CLI push and the web's edit: a slug must identify one accessible row.
 // `create_only` refuses a slug that already has a row (the line's fork).
 export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_only, serves, publish, save, library, web, repository, ...args }: { name: string; slug: string; label?: string; goal?: string; source?: string; nodes: any[]; edges: any[]; model_stylesheet?: string; create_only?: boolean; origin?: any; serves?: string[] | null; publish?: Publish; save?: boolean; library?: "switch" | "new"; web?: boolean; repository?: string }) {
   const now = Date.now();
@@ -213,19 +214,19 @@ export const webUpsert = mutation({
   },
 });
 
+async function authoredFlows(ctx: QueryCtx, userId: Id<"users">) {
+  const rows = await ctx.db.query("workflows").withIndex("by_user_id", (q) => q.eq("user_id", userId)).order("desc").take(50);
+  const visible = [];
+  for (const row of rows) if (await holdsFlow(ctx, userId, row)) visible.push(row);
+  return visible;
+}
+
 export const list = mutation({
   args: { api_token: v.string() },
   handler: async (ctx, args) => {
     const result = await verifyApiToken(ctx, args.api_token);
     if (!result) return { error: "Unauthorized" };
-
-    const workflows = await ctx.db
-      .query("workflows")
-      .withIndex("by_user_id", (q) => q.eq("user_id", result.userId))
-      .order("desc")
-      .take(50);
-
-    return { workflows };
+    return { workflows: await authoredFlows(ctx, result.userId) };
   },
 });
 
@@ -233,13 +234,7 @@ export const webList = query({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return [];
-
-    return await ctx.db
-      .query("workflows")
-      .withIndex("by_user_id", (q) => q.eq("user_id", userId))
-      .order("desc")
-      .take(50);
+    return userId ? await authoredFlows(ctx, userId) : [];
   },
 });
 
@@ -457,7 +452,7 @@ export const webGet = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const w = await ctx.db.get(args.id);
-    if (!w || w.user_id !== userId) return null;
+    if (!w || w.user_id !== userId || !(await holdsFlow(ctx, userId, w))) return null;
     return w;
   },
 });
@@ -533,7 +528,10 @@ export async function lineRouteFor(ctx: any, userId: Id<"users">, task: RouteTas
   if (!source) return { workflow: null };
   const rows = await flowsOf(ctx, userId);
   const serving = rows.filter((w: any) => (w.serves ?? []).includes(source));
-  return { workflow: serving.sort((a: any, b: any) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0] ?? null };
+  for (const row of serving.sort((a: any, b: any) => (b.updated_at ?? 0) - (a.updated_at ?? 0))) {
+    if (await holdsFlow(ctx, userId, row)) return { workflow: row };
+  }
+  return { workflow: null };
 }
 
 /** `cast workflow run --task` asks which version the problem runs, to run it from its file on this machine. */
@@ -543,8 +541,10 @@ export const lineVersionForCli = query({
     const result = await verifyApiToken(ctx, args.api_token);
     if (!result) return { error: "Unauthorized" };
     const task = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", args.task)).first();
+    if (!task || !(await canAccessTask(ctx, result.userId, task))) return { version: null };
     const { workflow: row, waiting } = await lineRouteFor(ctx, result.userId, task);
     if (waiting) return { version: null, waiting };
+    if (row && !(await holdsFlow(ctx, result.userId, row))) return { version: null };
     return { version: row ? { slug: row.slug, name: row.name, origin: row.origin ? { device_id: row.origin.device_id, root: row.origin.root, file: row.origin.file } : null, ...(await libraryOfFlow(ctx, row._id)) } : null };
   },
 });

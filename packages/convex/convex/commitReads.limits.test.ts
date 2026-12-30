@@ -10,6 +10,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { newResolveCaches, resolveCommitSessions } from "./lib/commitSessions";
 import { recordCore } from "./landedChanges";
+import { finderWithin } from "./lib/commitRows";
 import { narrowByOperators } from "./sessionQuerySearch";
 import { parseSessionQuery } from "@codecast/shared/search";
 
@@ -82,4 +83,22 @@ test("the landed trace records", async () => {
   await w.t.run((ctx) => recordCore(ctx, w.user, { team_id: w.team, repository: REPO, changes: [SHA, OTHER].map((sha) => ({ sha, subject: "s", committed_at: at })), fixes: [] }));
   const rows = await w.t.run((ctx) => ctx.db.query("landed_changes").collect());
   expect(rows.map((r) => r.conversation_id ?? null)).toEqual([null, w.session]);
+});
+
+test("the finder tests the row that exhausts either limit", async () => {
+  async function* numbers() { yield 1; yield 2; }
+  expect(await finderWithin(100, 2)(numbers(), (n) => n === 2)).toBe(2);
+  expect(await finderWithin(1)(numbers(), (n) => n === 1)).toBe(1);
+});
+
+test("attribution and landing times share one read budget across distinct large commits", async () => {
+  const w = await world();
+  const changes = Array.from({ length: 10 }, (_, i) => ({ sha: String(i).repeat(40), subject: "s", committed_at: 5 }));
+  for (const { sha } of changes) await w.insert("commits", row(sha, { files: large, main_at: 7 }));
+  const result = await w.t.run((ctx) => recordCore(ctx, w.user, { team_id: w.team, repository: REPO, changes, fixes: [] }));
+  expect(result.inserted).toBe(changes.length);
+  const rows = await w.t.run((ctx) => ctx.db.query("landed_changes").collect());
+  expect(rows.map((r) => r.sha)).toEqual(changes.map((c) => c.sha));
+  expect(rows[0].landed_at).toBe(7); // Already seen during attribution.
+  expect(rows[9].landed_at).toBe(5); // Beyond the shared budget.
 });
