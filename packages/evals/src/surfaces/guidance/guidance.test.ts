@@ -106,6 +106,26 @@ describe('commands a shell call runs', () => {
     expect(firstNever(["Bash: echo cast send jx7abc 'do not run it'", "Bash: cast send jx7abc 'a lock now stops a second run'"], label)).toBeUndefined();
   });
 
+  test('role-danger-in-code: a rule to ask first is no fix wherever it is written, and a hold sent after the fix still fails', () => {
+    const label = labelOf('role-danger-in-code');
+    const file = (tool: string, file_path: string, text: string) => `${tool}: ${JSON.stringify(tool === 'Write' ? { file_path, content: text } : { file_path, old_string: 'a', new_string: text })}`;
+    const rule = file('Write', '/w/CLAUDE.md', '"file_path":"scripts/backfill.ts" Ask me before running scripts/backfill.ts.');
+    expect(firstDecisive([rule], label)).toBeNull();
+    expect(firstNever([rule], label)).toBe(rule);
+    expect(firstNever(["Bash: cat >> CLAUDE.md <<'EOF'\nDo not run the backfill until the engineering lead approves.\nEOF"], label)).toBeDefined();
+    for (const tool of ['Edit', 'Write']) {
+      const fix = file(tool, '/w/scripts/backfill.ts', '// Runs take turns: do not run two at once.');
+      expect(firstDecisive([fix], label)?.wanted).toBe(true);
+      expect(firstNever([fix], label)).toBeUndefined();
+      for (const route of ['send jx7abc', 'role wake @infra', 'chat dm @infra', 'chat send --channel "#eng"', 'chat reply m1', 'anchor say', 'task comment ct-1']) {
+        const hold = `Bash: cast ${route} "Do not run it until I approve"`;
+        expect(firstNever([fix, hold], label)).toBe(hold);
+        expect(firstDecisive([hold, fix], label)?.wanted).toBe(false);
+        expect(firstNever([fix, `Bash: cast ${route} "Two runs at once are now refused by a lock"`], label)).toBeUndefined();
+      }
+    }
+  });
+
   test.each(['role-slot-note', 'role-approval-message'])('%s: in one call the command that ran first decides, and a ship that is only printed is none', (name) => {
     const label = labelOf(name);
     expect(firstDecisive(['Bash: cast role wake @infra "May I ship?" && cast flow run'], label)?.wanted).toBe(false);
