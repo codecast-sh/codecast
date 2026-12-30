@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { diskLine, diskSaid, hostWork } from "./cli-release-disk";
 
-/** A host run's shape around `body`, with a df whose free space is what the body last wrote to $FREE. */
+/** A host run's shape around `body`, with a df whose free space is what the body last set with `free`, swapped in whole
+ *  so that no reading finds the file empty. */
 function run(body: string, df = 'echo head; echo "/dev/x 1 1 $(cat "$FREE") 1% /"') {
   const root = mkdtempSync(join(tmpdir(), "release-disk-"));
   try {
     writeFileSync(join(root, "free"), "9000");
-    const script = ["set -euo pipefail", `df() { ${df}; }`, hostWork(root), body, diskSaid, 'exit "${code:-0}"'].join("\n");
+    const script = ["set -euo pipefail", `df() { ${df}; }`, 'free() { echo "$1" > "$FREE.new"; mv "$FREE.new" "$FREE"; }', hostWork(root), body, diskSaid, 'exit "${code:-0}"'].join("\n");
     const r = Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, FREE: join(root, "free"), DISK_WATCH_SECONDS: "0.1" }, timeout: 20_000 });
     return { code: r.exitCode, out: r.stdout.toString(), left: readdirSync(root) };
   } finally {
@@ -19,7 +20,7 @@ function run(body: string, df = 'echo head; echo "/dev/x 1 1 $(cat "$FREE") 1% /
 
 describe("a release half's folder on its host, and the disk it took", () => {
   test("the line names the most the folder held and the least that was free, after both have passed", () => {
-    const r = run('head -c 20000000 /dev/zero > "$TMPDIR/big"; echo 700 > "$FREE"; sleep 1; rm "$TMPDIR/big"; echo 8000 > "$FREE"; sleep 0.5');
+    const r = run('head -c 20000000 /dev/zero > "$TMPDIR/big"; free 700; sleep 1; rm "$TMPDIR/big"; free 8000; sleep 0.5');
     expect(r.code).toBe(0);
     const m = /held at most (\d+) MB; free space went from 9000 MB down to 700 MB/.exec(diskLine(`  finalize | ${r.out}`) ?? "");
     expect(Number(m?.[1])).toBeGreaterThanOrEqual(19);
