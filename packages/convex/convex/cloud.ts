@@ -31,8 +31,7 @@ import { requireClaudeProfileOn } from "./sessionLaunch";
 import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, isCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudPlacementProgress, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
-import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
-import { placementFailureText, tellSpawnerNotStarted } from "./cloudPlacementFailure";
+import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, placementFailureText, spawnerNotice } from "./cloudPlacement";
 import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { handleCancelPeerBrowserExec, handleRequestPeerBrowserExec, handleRequestPeerBrowserLink } from "./lib/peerBrowser";
 
@@ -279,7 +278,8 @@ export const reportPlacementFailure = mutation({
     if (fence) return { recorded: false as const, reason: fence };
     const progress = conv.cloud_placement_progress?.token === args.placement_token ? conv.cloud_placement_progress : undefined;
     const error = await placementFailureText(ctx, userId, progress as CloudPlacementProgress | undefined, args.error);
-    await tellSpawnerNotStarted(ctx, conv, error, args.placement_token);
+    const notice = await spawnerNotice(ctx, conv, error, args.placement_token);
+    if (notice) await enqueuePendingMessage(ctx, notice.spawner, conv.user_id, notice.message);
     await ctx.db.patch(args.conversation_id, {
       session_error: error,
       cloud_placement_failed_at: Date.now(),
