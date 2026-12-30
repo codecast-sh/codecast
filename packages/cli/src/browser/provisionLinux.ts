@@ -42,6 +42,7 @@ import { addUserRootScript, addUserSelfScript, enableUserDaemonScript, isLinuxUs
 import { summarizeHostTools } from "../cloud/hostTools.js";
 import { agentCliInstallScript, parseAgentCliReport } from "./provisionAgents.js";
 import { remoteExec, remoteExecAsync, scpTo } from "./remote.js";
+import { ACCOUNT_MARKS_FILE, reservationsByAccount } from "../ccProfileFlags.js";
 import { isDeviceBoundToken, secretFromStored } from "../bearerToken.js";
 import { presentToken } from "@platform/auth/tokenFormat";
 import { mintTokenForDevice } from "../remote/convexClient.js";
@@ -706,23 +707,32 @@ export interface PushCodecastConfigDeps {
   hostDeviceId: (host: RemoteHost) => string | undefined;
   /** Mint a token bound to the host's device, authenticated by this machine's own credential. */
   mintForHost: (deviceId: string, label: string) => Promise<string>;
+  /** The accounts this machine keeps for one job, by email. */
+  accountMarks: () => Record<string, string>;
+  /** Write those marks on the host. */
+  shipMarks: (host: RemoteHost, marks: Record<string, string>) => void;
   /** Write the config file on the host. */
   ship: (host: RemoteHost, remoteCfg: Record<string, unknown>) => void;
+}
+
+/** Write one private JSON file under the host's ~/.codecast, over stdin. */
+function writeHostJson(host: RemoteHost, name: string, value: unknown): void {
+  execFileSync(
+    "ssh",
+    [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
+     "-o", "BatchMode=yes", sshDestination(host),
+     `umask 077; mkdir -p ~/.codecast; cat > ~/.codecast/${name}`],
+    { input: JSON.stringify(value, null, 2), timeout: 30_000 },
+  );
 }
 
 const defaultPushDeps: PushCodecastConfigDeps = {
   localConfig: () => JSON.parse(fs.readFileSync(path.join(defaultConfigDir(), "config.json"), "utf-8")),
   hostDeviceId: (host) => readHostDeviceId(host),
   mintForHost: (deviceId, label) => mintTokenForDevice(deviceId, label),
-  ship: (host, remoteCfg) => {
-    execFileSync(
-      "ssh",
-      [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
-       "-o", "BatchMode=yes", sshDestination(host),
-       "umask 077; mkdir -p ~/.codecast; cat > ~/.codecast/config.json"],
-      { input: JSON.stringify(remoteCfg, null, 2), timeout: 30_000 },
-    );
-  },
+  accountMarks: reservationsByAccount,
+  shipMarks: (host, marks) => writeHostJson(host, ACCOUNT_MARKS_FILE, marks),
+  ship: (host, remoteCfg) => writeHostJson(host, "config.json", remoteCfg),
 };
 
 /**
@@ -738,6 +748,10 @@ const defaultPushDeps: PushCodecastConfigDeps = {
  * machine's credential mints one bound to the box's device, named after the
  * host so it is visible and revocable in the token list. It ships with the
  * device it was minted for, so the host reads it as bound to itself.
+ *
+ * The accounts this machine keeps for one job go first: once the config is
+ * there the box can sign in and draw the pooled accounts, and one it did not
+ * know was reserved would take any session.
  */
 export async function pushCodecastConfig(host: RemoteHost, overrides: Partial<PushCodecastConfigDeps> = {}, settings: { auto_update?: boolean } = {}): Promise<void> {
   const deps = { ...defaultPushDeps, ...overrides };
@@ -765,6 +779,7 @@ export async function pushCodecastConfig(host: RemoteHost, overrides: Partial<Pu
     updated_at: new Date().toISOString(),
     ...settings,
   };
+  deps.shipMarks(host, deps.accountMarks());
   deps.ship(host, remoteCfg);
 }
 

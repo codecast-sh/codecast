@@ -36,6 +36,7 @@ import {
   writeAccountToken,
   writeProfileIndex,
 } from "./ccAccounts.js";
+import { reservationFor } from "./ccProfileFlags.js";
 import { useFileStore } from "./ccKeychain.js";
 import { decryptProviderKeyPayload, encryptProviderKey } from "./providerKeyCrypto.js";
 import { execFileAsync } from "./proc.js";
@@ -129,9 +130,13 @@ function refreshPoolDisplay(name: string, copy: PoolState["copies"][number]): vo
 }
 
 /** Keep a pool copy as a token-only profile. The token file's mtime is set to
- *  the holder's store time, so the copy's one-year lifetime is the token's. */
+ *  the holder's store time, so the copy's one-year lifetime is the token's.
+ *  A renewed copy keeps this machine's reservation of it, or its lack of one;
+ *  a new one takes the reservation the machine was set up with. */
 export function installPoolCopy(copy: PoolState["copies"][number], token: string, now = Date.now()): string {
   const name = freeName(installedPoolProfiles().get(copy.share_id) ?? copy.name, copy.share_id);
+  const held = readProfileIndex().profiles[name];
+  const reserved_for = held ? held.reserved_for : reservationFor(copy.email);
   // The token first: an index entry with no token behind it is a profile the
   // fleet could pick and fail to carry.
   writeAccountToken(name, token);
@@ -145,6 +150,7 @@ export function installPoolCopy(copy: PoolState["copies"][number], token: string
     saved_at: now,
     pool_share_id: copy.share_id,
     pool_contributor: copy.contributor_name,
+    ...(reserved_for ? { reserved_for } : {}),
     ...poolDisplayMeta(copy),
   };
   writeProfileIndex(index);

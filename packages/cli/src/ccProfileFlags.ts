@@ -2,6 +2,9 @@
 // organization's refusal of subscription access, set by the daemon's usage
 // refresh, and a reservation for one job, set by a person. The heartbeat
 // reports both, and auto-switch reads them (fallbackProfiles).
+import * as fs from "fs";
+import * as path from "path";
+import { defaultConfigDir } from "./config/configDir.js";
 import { CcAccountError, assertValidProfileName, invalidateAccountsCache, readAccountTokenValue, readProfileIndex, writeProfileIndex, type CcProfileMeta } from "./ccAccounts.js";
 
 /** The account's organization refuses subscription OAuth: the 403 Claude
@@ -55,6 +58,36 @@ export function keptFlags(prev: Partial<CcProfileMeta> | undefined): Partial<CcP
     ...(prev?.reserved_for ? { reserved_for: prev.reserved_for } : {}),
     ...(prev?.token_revoked ? { access_refused_at: prev.access_refused_at, token_revoked: true as const } : {}),
   };
+}
+
+/** The marks a machine was set up with, under ~/.codecast: purpose by account
+ *  email. Setup writes it before the machine's daemon can sign in, so a pooled
+ *  copy arrives already reserved (reservationFor). */
+export const ACCOUNT_MARKS_FILE = "cc-account-marks.json";
+
+/** Every reservation on this machine, by account email: what a machine it sets
+ *  up is given. */
+export function reservationsByAccount(): Record<string, string> {
+  const marks: Record<string, string> = {};
+  for (const { email, reserved_for } of Object.values(readProfileIndex().profiles)) {
+    if (email && reserved_for) marks[email.trim().toLowerCase()] = reserved_for;
+  }
+  return marks;
+}
+
+/** What an account new to this machine is reserved for, by the marks it was
+ *  set up with. A marks file that cannot be read throws: the account stays off
+ *  the machine rather than arriving open to any work. */
+export function reservationFor(email: string): string | undefined {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(defaultConfigDir(), ACCOUNT_MARKS_FILE), "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+  const purpose = JSON.parse(raw)?.[email.trim().toLowerCase()];
+  return typeof purpose === "string" && purpose ? purpose : undefined;
 }
 
 /** Keep saved profiles for one job (`purpose`), or give them back with null.
