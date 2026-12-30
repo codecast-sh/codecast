@@ -11,7 +11,7 @@ import { checkoutRepository } from "./checkoutWords.js";
 import { logTail, parseRunnerVerdict, type RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
 import { mapLimit } from "@codecast/shared/async";
 import { parseDuration } from "@codecast/shared/time";
-import { execFileSync } from "./proc.js";
+import { execFileAsync, execFileSync } from "./proc.js";
 import { failureLines, failureReport, gitHistory, NO_HISTORY, type CiLeaseRow, type CiRunRow, type History } from "./ciFailures.js";
 
 const DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -22,6 +22,52 @@ function repositoryOf(opt: string | undefined): string {
   const repo = opt ?? checkoutRepository(process.env.CODECAST_CWD || process.cwd());
   if (!repo) throw new Error("Not in a checkout with an origin remote; pass --repo owner/name.");
   return repo;
+}
+
+/**
+ * Whether main holds a commit: its head or any ancestor. The checkout answers after a fresh fetch, so a commit pushed a
+ * moment ago passes; GitHub answers when this is no checkout of the repository, the fetch fails, or the checkout is
+ * shallow and its history may stop before the commit. null when neither can say.
+ */
+async function onMain(repository: string, sha: string, cwd: string): Promise<boolean | null> {
+  const { isAncestor } = await import("./land/replay.js");
+  const options = { cwd, encoding: "utf8", timeout: 30_000 } as const;
+  if (checkoutRepository(cwd)?.toLowerCase() === repository.toLowerCase()) {
+    try {
+      await execFileAsync("git", [
+        "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--no-prune", "--no-tags", "--no-write-fetch-head",
+        "origin", "+refs/heads/main:refs/remotes/origin/main",
+      ], options);
+      if (await isAncestor(cwd, sha, "refs/remotes/origin/main")) return true;
+      const shallow = await execFileAsync("git", ["rev-parse", "--is-shallow-repository"], options);
+      if (shallow.stdout.trim() === "false") return false;
+    } catch {
+      // A failed fetch or missing object leaves GitHub to answer.
+    }
+  }
+
+  // With the requested commit as the base, "ahead" means main contains it.
+  try {
+    const { stdout } = await execFileAsync("gh", ["api", `repos/${repository}/compare/${sha}...main`, "--jq", ".status"], options);
+    switch (stdout.trim()) {
+      case "identical": case "ahead": return true;
+      case "behind": case "diverged": return false;
+    }
+  } catch {
+    // GitHub could not compare the two commits.
+  }
+  return null;
+}
+
+/**
+ * A request without --landing is a run of main: the pool serves it ahead of landings and may queue it for a nightly's
+ * paid tests, so a commit main does not hold is refused here (ct-119977).
+ */
+async function requireMainCommit(repository: string, sha: string): Promise<void> {
+  if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error(`"${sha}" is not a full 40-character commit sha.`);
+  const verified = await onMain(repository, sha, process.env.CODECAST_CWD || process.cwd());
+  if (verified === null) throw new Error(`Could not verify ${sha} against main in ${repository} using Git or GitHub. Run inside a checkout of ${repository}, or use --landing <branch> for a landing.`);
+  if (!verified) throw new Error(`${sha} is not on main: ask again with cast ci request ${sha} --landing <branch>`);
 }
 
 /** How many of a verdict's job logs are uploaded at once. */
@@ -180,7 +226,7 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
 
   ci.command("request")
     .description("Ask the repository's CI pool to run a commit (idempotent: a sha already asked for stands unless --again)")
-    .argument("<sha>", "The commit (a full 40-character sha)")
+    .argument("<sha>", "The commit (a full 40-character sha), on main unless --landing names its branch")
     .option("--landing <branch>", "A landing candidate: test the branch merged onto the pool's branch")
     .option("--again", "Run a finished commit again")
     .option("--os <os>", "The lane: linux or darwin (default linux)")
@@ -190,8 +236,10 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
     .action(async (sha, opts) => {
       try {
         const run = opts.landing ? (opts.run || process.env.run_id || "") : "";
+        const repository = repositoryOf(opts.repo);
+        if (!opts.landing) await requireMainCommit(repository, sha);
         const r = await apiPost(deps, "/cli/ci/request", {
-          repository: repositoryOf(opts.repo), sha, ...(opts.os ? { lane: opts.os } : {}), ...(opts.landing ? { landing: opts.landing } : {}), ...(opts.again ? { again: true } : {}), ...(run ? { run_id: run } : {}),
+          repository, sha, ...(opts.os ? { lane: opts.os } : {}), ...(opts.landing ? { landing: opts.landing } : {}), ...(opts.again ? { again: true } : {}), ...(run ? { run_id: run } : {}),
         }, { exitOnError: false });
         const kind = r.lease.landing ? `landing run of ${r.lease.landing}` : "main run";
         console.log(opts.json ? JSON.stringify(r, null, 2) : `${r.requested ? "Requested" : "Already asked for"}: ${kind} of ${r.lease.sha.slice(0, 12)} on ${r.lease.lane}, ${r.status}${r.conclusion ? ` (${r.conclusion})` : ""}${r.lease.host ? ` on ${r.lease.host}` : ""}`);
