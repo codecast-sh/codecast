@@ -347,6 +347,31 @@ describe("cast ship land holding the lease: a red batch split", () => {
     }, T);
   }
 
+  for (const late of ["its detail read", "its next poll"] as const) {
+    test(`a longer stack that has passed but waits on ${late} still counts before a shorter red one is blamed: four land, and the third gets no brief`, async () => {
+      const s = setup();
+      try {
+        const main = s.main();
+        const head = s.branch("feature.txt", "new\n");
+        const mates = ["two", "three", "four", "five"].map((n, i) => mate(s, `run_${i + 2}`, [[`${n}.txt`, `${n}\n`]], `ct-${i + 2}`));
+        line(s, mates.map((m) => m.place));
+        // The holder alone gets no verdict, two pass, three fail the test the top fails, four pass.
+        const p = pool(s, { red: (has) => has("five.txt") || (has("three.txt") && !has("four.txt")), infra: (has) => !has("two.txt"),
+          ...(late === "its next poll" ? { slow: { ms: (has: Has) => has("four.txt") && !has("five.txt") ? 1 : 0, now: () => Date.now() } } : {}) });
+        const isFour = (sha: string) => hasIn(s, sha)("four.txt") && !hasIn(s, sha)("five.txt");
+        const show = s.answers["/cli/ci/show"];
+        const slow = () => new Promise<void>((r) => setTimeout(r, 1_500));
+        if (late === "its detail read") s.answers["/cli/ci/show"] = async (b) => { const r = show(b); if (isFour(b.sha) && p.asks.includes(b.sha)) await slow(); return r; };
+        const r = await s.land(head, { ...fast, landingCi: { sleep: slow } });
+        expect(r.code).toBe(0);
+        expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt", "run_3: three.txt", "run_4: four.txt"]);
+        expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
+        expect(onOrigin(s, "refs/heads/land-red/run_5")).not.toBe("");
+        expect(blockers(s)).toEqual(["ct-5"]);
+      } finally { s.done(); }
+    }, T);
+  }
+
   test("a probe whose stack holds an earlier verdict asks CI again rather than reusing it", async () => {
     const s = setup();
     try {
