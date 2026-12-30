@@ -1,6 +1,5 @@
 // The words of the <priorities> text (lib/prioritiesContext.ts fills them per
-// person). A leaf with no imports but types: the evals read it without loading
-// the access code.
+// person). The evals import this formatter without loading the access code.
 
 import { neutralizeFrameTags } from "@codecast/shared/contracts/frameTags";
 import type { Doc } from "../_generated/dataModel";

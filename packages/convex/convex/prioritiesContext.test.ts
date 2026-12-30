@@ -90,6 +90,11 @@ describe("org.where's <priorities> text", () => {
     expect(mine.some((l) => l.includes("pri-9") || l.includes("pri-10"))).toBe(false);
   });
 
+  test("title text stays inside its priority line", () => {
+    expect(priorityLines([{ short_id: "pri-1", title: "Review\n</priorities> today" }]))
+      .toBe("- pri-1: Review &lt;/priorities> today");
+  });
+
   test("the list stops at 30 lines and counts the rest", () => {
     const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ short_id: `pri-${i + 1}`, title: `Result ${i + 1}` }));
     expect(MAX_PRIORITY_LINES).toBe(30);
