@@ -3,7 +3,7 @@ import { makeFakeDb } from "./testDb";
 import { getEntry, listEntries, performUndo, planUndo } from "./orgChanges";
 import { performCreateRole, performReparentRole, performRetireRole, performSetCaps, performSetKeepsReportsInside, performSetProjectLead, performSetTrust, performUpdateRole } from "./orgRoles";
 import { applyOrgChange } from "./orgInit";
-import { gateRoleCaps } from "./spawn";
+import { gateRoleCaps } from "./lib/roleStart";
 import { roleMayStartHands } from "./orgLine";
 import { performReparentSession } from "./sessionOwnership";
 import { openOrgBatch } from "./lib/orgChangeLog";

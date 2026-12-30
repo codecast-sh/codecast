@@ -10,7 +10,7 @@ export const ROLE = "org_roles_growth";
 const ANCHOR = "anchors_growth";
 export const STANDING = "conversations_standing";
 const PROJECT = "projects_p1";
-// The real clock: recordHandStart (spawn.ts) stamps counters with Date.now(),
+// The real clock: recordHandStart (lib/roleStart.ts) stamps counters with Date.now(),
 // so a fixed timestamp would put the cap check on a different day.
 export const NOW = Date.now();
 export const TODAY = new Date(NOW).toISOString().slice(0, 10);
