@@ -73,7 +73,7 @@ test("a refused sign-in for a dev server says to sign in on the page", () => {
 
 const TEAMS = ["data", "teams", "--limit", "5000", "--format", "jsonArray"];
 test("--push is refused before anything is started, whoever asks and wherever it stands", () => {
-  const byHash = [["apiTokens:endByHash", "/list", "confirm", "--push"], ["apiTokens:endByHash", "--push", "/list"], ["--push", "apiTokens.ts:endByHash", "{}"]];
+  const byHash = [["apiTokens:endByHash", "/list", "confirm", "--push"], ["apiTokens:endByHash", "--push", "/list"], ["--push", "apiTokens.ts:endByHash", "{}"], ["accountNotice:send", "/mail.json", "/list", "{}", "--push"]];
   const callers: Opts[] = [ROWS, {}, { env: { CODECAST_PROD_RUN: "product-fit" } }, { signedIn: WARNED }, { answer: "y" }];
   for (const args of [["users:listUsers", "{}", "--push"], ["--push", "users:listUsers"], ["users:listUsers", "--push=true"], ["data", "teams", "--push"], ...byHash]) {
     for (const who of callers) {
@@ -342,7 +342,7 @@ test("account-mail takes no other mail, option, call or shape", async () => {
   for (const args of [
     ["accountNotice:start", mail, list, "{}"],
     ["accountNotice:send", mail, list],
-    ["accountNotice:send", mail, list, "{}", "--push"],
+    ["accountNotice:send", mail, list, "{}", "--no-push"],
     ["accountNotice:send", "mail.json", list, "{}"],
     ["users:listUsers", mail, list, "{}"],
     ["apiTokens:statusByHash", list],
