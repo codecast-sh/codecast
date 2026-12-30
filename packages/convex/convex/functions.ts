@@ -48,7 +48,7 @@ function withChangeLog(ctx: any): any {
   // How long a session's queue has waited follows its messages (lib/queueWait.ts).
   // A lead brought back releases the children its close adopted (lib/adoptionRelease.ts), and a task, plan or
   // decision finishing brings back the decisions parked on it (lib/decisionParkWake.ts). A decision's words keep its
-  // search row in step (lib/decisionSearch.ts).
+  // search row in step (lib/decisionParkWake.ts too).
   // The reference index reads the written decision, after normalization. The inner layers see well-formed strings (lib/wellFormed.ts)
   // and remote addresses without userinfo (lib/remoteAddressDb.ts).
   const wrapped: any = { ...withLiveSignIn(ctx), db: makeDecisionPageReferencesDb(makeRemoteAddressDb(makeWellFormedDb(makeDecisionSearchDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))), ctx.db) };
