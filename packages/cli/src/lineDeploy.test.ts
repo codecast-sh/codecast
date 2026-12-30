@@ -353,9 +353,9 @@ describe("watch and return", () => {
   // dp-9543 and dp-9546, Dec 29: stopped by hand while they waited behind another run of the same commit, and recorded failed.
   test("a Gate whose run was cancelled before it rolled out ends the deploy cancelled, and files no regression", async () => {
     const run = { run: { node_statuses: [{ node_id: "send", status: "completed" }, { node_id: "gate", status: "failed" }] } };
-    const gate = async (code: number) => {
+    const gate = async (code: number, print = "echo '==> run dp-3: cancelled: stopped by Ana'; ") => {
       const s = fakeServer({ sha: "abc1234def", status: "running", target: "production" });
-      const step = await runDeployStep({ step: "gate", deploy: "dp-3", root: tmp(), profile: { command: "x", gate: `echo '==> run dp-3: cancelled: stopped by Ana'; exit ${code}` }, runId: "r", read: s.read, post: s.post, log: () => {} });
+      const step = await runDeployStep({ step: "gate", deploy: "dp-3", root: tmp(), profile: { command: "x", gate: `${print}exit ${code}` }, runId: "r", read: s.read, post: s.post, log: () => {} });
       s.posts.length = 0;
       return { s, r: await returnDeploy({ deploy: "dp-3", runId: "r", note: step.note!, read: s.read, readRun: async () => run, post: s.post }) };
     };
@@ -364,6 +364,10 @@ describe("watch and return", () => {
     expect(s.posts).toHaveLength(1);
     expect(s.posts[0][1]).toMatchObject({ status: "cancelled" });
     expect(s.posts[0][1].note.split("\n")[0]).toBe("Stopped at Gate: ==> run dp-3: cancelled: stopped by Ana");
+    // A step that says nothing before it exits is cancelled too.
+    const quiet = await gate(DEPLOY_CANCELLED, "");
+    expect(quiet.r).toEqual({ step: "gate", signal: null, cancelled: true });
+    expect(quiet.s.posts.map(([p, b]) => [p, b.status])).toEqual([["/cli/line/deploy/report", "cancelled"]]);
     // Any other exit is still a failure the line hears of.
     const failed = await gate(3);
     expect(failed.s.posts[0][1]).toMatchObject({ status: "failed" });
