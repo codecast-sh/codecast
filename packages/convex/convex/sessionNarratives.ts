@@ -63,10 +63,11 @@ export const forConversation = query({
   },
 });
 
-/** The written overviews among these sessions, for a client that keeps the ones it may open next. `covers`: the message count each was written from, 0 for one in the old form. */
+/** The written overviews among these sessions, for a client that keeps the ones it may open next. `covers`: the message count each was written from, 0 for one in the old form. A session it leaves out has none this person may read; null answers a caller who is not signed in, and says nothing of any session. */
 export const forMany = query({
   args: { conversation_ids: v.array(v.id("conversations")) },
-  handler: async (ctx, args): Promise<Array<NarrativeView & { conversation_id: Id<"conversations">; covers: number }>> => {
+  handler: async (ctx, args): Promise<Array<NarrativeView & { conversation_id: Id<"conversations">; covers: number }> | null> => {
+    if (!(await getAuthUserId(ctx))) return null;
     const rows = await Promise.all(args.conversation_ids.slice(0, MANY).map(async (id) => {
       const row = await readNarrativeRow(ctx, id);
       if (!row?.narrative || !(await narrativeReader(ctx, id))) return null;

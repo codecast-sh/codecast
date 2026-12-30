@@ -32,8 +32,9 @@ describe("overviewView", () => {
     expect(of()).toBeUndefined();
   });
   test("until the server has said there is none, the lesser view is not drawn", () => {
-    expect(overviewView({ row: undefined, workState: "done", newAsks: [], waiting: 0, asking: true })).toMatchObject({ body: "asking", status: "done" });
-    expect(overviewView({ row: row([step(1)]), workState: null, newAsks: [], waiting: 0, asking: true }).body).toBe("ready");
+    expect(overviewView({ row: undefined, workState: "done", newAsks: [], waiting: 0, answer: "asking" })).toMatchObject({ body: "asking", status: "done" });
+    expect(overviewView({ row: row([step(1)]), workState: null, newAsks: [], waiting: 0, answer: "asking" }).body).toBe("ready");
+    expect(overviewView({ row: undefined, workState: "done", newAsks: [], waiting: 0, answer: "silent" }).body).toBe("unknown");
   });
   test("an earlier overview stays while the next is written or after it failed", () => {
     for (const status of ["pending", "failed"] as const) expect(overviewView({ row: row([step(1)], { status }), workState: null, newAsks: [], waiting: 0 }).body).toBe("ready");

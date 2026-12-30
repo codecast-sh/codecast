@@ -21,16 +21,22 @@ const realFetch = globalThis.fetch;
 const realKey = process.env.ANTHROPIC_API_KEY;
 let prompts: string[] = [];
 let overview: Record<string, unknown> | null = {};
+/** Runs once, while the model is writing. */
+let meanwhile: (() => Promise<unknown>) | null = null;
 const OVERVIEW = { working: "", about: "A mute button for the player.", steps: [{ ask: "Add a mute button", ask_n: 1, story: [{ text: "The player had none.", n: 1 }, { text: "The button works.", n: 2 }], end: "done" }], left: [{ text: "Put it live.", n: 2 }], headline: "The mute button works.", detail: "", needs: "", now_n: 2 };
 
 beforeEach(() => {
   prompts = [];
   overview = OVERVIEW;
+  meanwhile = null;
   process.env.ANTHROPIC_API_KEY = "test-key";
   globalThis.fetch = (async (url: unknown, init: { body: string }) => {
     if (!String(url).endsWith("/v1/messages")) return new Response("{}");
     const prompt = JSON.parse(init.body).messages[0].content as string;
     prompts.push(prompt);
+    const now = meanwhile;
+    meanwhile = null;
+    await now?.();
     const first = Number(prompt.match(/\[(\d+) · /)?.[1]);
     const text = prompt.endsWith("Write the notes.") ? JSON.stringify({ notes: [{ n: first, text: `Stretch from ${first}.` }] }) : overview ? JSON.stringify(overview) : "no";
     return new Response(JSON.stringify({ type: "message", role: "assistant", stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: "text", text }] }));
@@ -180,7 +186,7 @@ describe("session overview", () => {
   const followed = async (opts: Parameters<typeof seed>[0] = {}, patch: object = {}) => {
     const s = await seed(opts);
     const patchConv = (p: object) => s.t.run((ctx) => ctx.db.patch(s.conv, p as any));
-    await patchConv({ last_person_turn_at: Date.now() - 60_000, ...patch });
+    await patchConv({ last_person_turn_at: S0, ...patch });
     return { ...s, patchConv, prepare: (u: Id<"users">) => s.t.withIdentity({ subject: `${u}|test` }).mutation((api as any).sessionNarrativeAsk.prepare, { conversation_ids: [s.conv] }) };
   };
 
@@ -202,10 +208,31 @@ describe("session overview", () => {
     expect(prompts).toHaveLength(2);
     await s.add([{ role: "user", content: "Make it red." }]);
     await s.patchRow({ written_at: Date.now() - 60 * 60_000 });
-    await s.patchConv({ last_person_turn_at: Date.now() - 60_000 });
+    await s.patchConv({ last_person_turn_at: Date.now() - 30_000 });
     await s.refresh();
     await s.settled();
     expect(prompts).toHaveLength(3);
+  });
+
+  test("a request sent while the overview was being written is written up after it, though its turn ended first", async () => {
+    const s = await followed();
+    meanwhile = async () => {
+      await s.add([{ role: "user", content: "Make it red." }, { role: "assistant", content: "It is red." }]);
+      await s.patchConv({ last_person_turn_at: Date.now() - 60_000 });
+      await s.refresh();
+    };
+    await s.prepare(s.owner);
+    const row = await s.settled();
+    expect(prompts).toHaveLength(1);
+    expect(row.written_count).toBe(2);
+    // Finished after the request was sent, and without it: the look that follows books the next write.
+    await s.t.finishInProgressScheduledFunctions();
+    const booked = (await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name === "sessionNarratives:refresh" && f.state.kind === "pending");
+    expect(booked.map((f) => Math.round((f.scheduledTime - row.written_at!) / 60_000))).toEqual([4]);
+    await s.patchRow({ written_at: Date.now() - 5 * 60_000 });
+    await s.refresh();
+    expect((await s.settled()).written_count).toBe(4);
+    expect(prompts[1]).toContain("Make it red.");
   });
 
   test("nothing is written ahead for a worker, a closed session, one no person wrote in lately, or a workspace without the overview", async () => {
@@ -244,6 +271,11 @@ describe("session overview", () => {
     await s.settled();
     expect(await many(s.mate)).toMatchObject([{ conversation_id: s.conv, covers: 2, narrative: { headline: "The mute button works." } }]);
     expect(await many(s.stranger)).toEqual([]);
+    // Nobody signed in is told nothing, rather than that there are none.
+    expect(await s.t.query((api as any).sessionNarratives.forMany, { conversation_ids: [s.conv] })).toBeNull();
+    // Its words were deleted, so the overview made from them is no longer among the answers.
+    await s.remove("u1");
+    expect(await many(s.mate)).toEqual([]);
   });
 
   test("an overview in the old form is written again ahead, though nothing was said since", async () => {
