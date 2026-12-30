@@ -8015,6 +8015,20 @@ export default defineSchema({
     .index("by_decision", ["decision_id"])
     .searchIndex("search_text", { searchField: "text", filterFields: ["team_id", "user_id"] }),
 
+  // The server's own run of ct-119743's backfills, dry run only (decisionBackfillJob.ts): one row per run, with the step
+  // it is on, where that step stopped, and the totals so far. Counts, no content.
+  decision_backfill_runs: defineTable({
+    name: v.string(),
+    step: v.union(v.literal("team"), v.literal("search")),
+    status: v.union(v.literal("running"), v.literal("done")),
+    cursor: v.optional(v.string()),
+    team: v.record(v.string(), v.number()),
+    search: v.record(v.string(), v.number()),
+    started_at: v.number(),
+    updated_at: v.number(),
+    finished_at: v.optional(v.number()),
+  }).index("by_name", ["name"]),
+
   // One small row per conversation for counting sessions over a window
   // (lib/sessionStarts.ts keeps it in step with every conversation write).
   // visible_team_id is the team that can see the session under the

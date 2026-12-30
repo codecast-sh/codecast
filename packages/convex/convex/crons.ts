@@ -536,6 +536,8 @@ crons.interval("post CI statuses GitHub has not taken", { minutes: 2 }, internal
 // GitHub deliveries whose own scheduled job has not started after two minutes (lateWebhooks.ts).
 crons.interval("work off late GitHub deliveries", { minutes: 2 }, internal.lateWebhooks.sweep, {});
 crons.interval("measure how late scheduled jobs start", { minutes: 2 }, internal.jobLag.sample, {});
+// The dry run of the decision backfills (ct-119743), started once by the server and picked up if its page chain dies (decisionBackfillJob.ts).
+crons.interval("tend the decision backfills' dry run", { minutes: 10 }, internal.decisionBackfillJob.tend, {});
 
 // Promotions a source's hourly cap held back (ingest.promoteDue): filed as the
 // window has room, so a burst of new groups reaches the line late, never not at all.
