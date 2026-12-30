@@ -300,9 +300,9 @@ export const classifyCursorTranscriptTail = classifyMirrorTranscriptTail;
 const CWD_FIELD = /"cwd"\s*:\s*"((?:[^"\\]|\\.)+)"/g;
 
 /** Every working directory the lines of a transcript record for the session itself, in order: a line's own `cwd`, or a
- *  Codex record's. One inside a tool's input or result is not the session's. Lines that name no new one are not parsed. */
-export function recordedFolders(content: string): string[] {
-  const folders = new Map<string, string>();
+ *  Codex record's. One inside a tool's input or result is not the session's. Lines that name no new one are not parsed.
+ *  `folders` holds those found so far, for a transcript that comes in pieces. */
+export function recordedFolders(content: string, folders = new Map<string, string>()): string[] {
   for (const line of content.split("\n")) {
     if (![...line.matchAll(CWD_FIELD)].some(([, written]) => !folders.has(written!))) continue;
     try {

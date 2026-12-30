@@ -558,6 +558,108 @@ describe("a queued write that does not name all its folders", () => {
   });
 });
 
+/** Reads of `file` fail while `broken`, on the loop and off it. */
+function breakable(file: string) {
+  const state = { broken: true };
+  const refuse = (p: string) => { if (p === file && state.broken) throw errorOf("EIO"); };
+  it.intercept(fs.promises, "stat", refuse);
+  it.intercept(fs.promises, "readFile", refuse);
+  it.intercept(fs, "readFileSync", refuse);
+  return state;
+}
+
+describe("a session read on after a restart, while a folder the last start knew cannot be read", () => {
+  /** A session with a pass in each folder, and one more line said in the last of them. The daemon starts again without `lost`. */
+  async function readOn(folders: Array<{ dir: string }>, lost: { file: string }, text: string) {
+    const session = claude(...folders.map(({ dir }): [string, string] => [dir, "hello"]));
+    await session.pass();
+    fs.appendFileSync(session.file, `${JSON.stringify(user(session.sid, folders.at(-1)!.dir, text))}\n`);
+    stopKnownValueRedaction();
+    forgetPassesForTests();
+    const reads = breakable(lost.file);
+    await boot();
+    await store.whenRecalled();
+    const before = session.sent().length;
+    return { ...session, reads, since: () => session.sent().slice(before) };
+  }
+
+  test("an earlier folder of its own holds it in every pass, and the line goes out once with the value hidden", async () => {
+    const [one, two] = [it.folder(), it.folder()];
+    const session = await readOn([one, two, one], two, `use ${two.value}`); // a read always names the first
+    for (let i = 0; i < 3; i++) {
+      expect(await failure(session.pass())).toBe("folder not readable yet");
+      await Bun.sleep(60);
+    }
+    expect(session.since()).toEqual([]);
+    session.reads.broken = false;
+    await pollUntil(async () => (await failure(session.pass())) === null, "the pass gets through");
+    await session.pass();
+    expect(session.since()).toEqual([`use ${HIDDEN}`]);
+    expect(JSON.stringify(session.calls)).not.toContain(two.value);
+  });
+
+  test("a folder that only other sessions named does not hold it", async () => {
+    const [mine, other] = [it.folder(), it.folder()];
+    await store.folderReady(other.dir);
+    const session = await readOn([mine], other, `use ${mine.value}`);
+    await session.pass();
+    expect(session.since()).toEqual([`use ${HIDDEN}`]);
+  });
+});
+
+describe("a value that is replaced while its file cannot be read", () => {
+  async function replaced() {
+    const folder = it.folder();
+    await store.folderReady(folder.dir);
+    const value = `${folder.value}-replaced`;
+    const reads = breakable(folder.file);
+    fs.writeFileSync(folder.file, `SERVICE_PASSWORD=${value}\n`);
+    await store.rebuildSoon();
+    expect(redactKnownValues(folder.value)).toBe(HIDDEN); // the old one stays hidden meanwhile
+    return { ...folder, value, reads };
+  }
+
+  test("a live line waits, and goes out once with the new value hidden", async () => {
+    const { dir, value, reads } = await replaced();
+    const session = claude([dir, `use ${value}`]);
+    expect(await failure(session.pass())).toBe("folder not readable yet");
+    expect(session.calls).toEqual([]);
+    reads.broken = false;
+    await pollUntil(async () => (await failure(session.pass())) === null, "the pass gets through");
+    await session.pass();
+    expect(session.sent()).toEqual([`use ${HIDDEN}`]);
+  });
+
+  for (const named of [true, false]) {
+    test(`a queued write that ${named ? "names the folder" : "says nothing of its folders"} waits, and goes out once with the new value hidden`, async () => {
+      if (!named) { // a folder the last start knew, and read by this one
+        const known = it.folder();
+        await store.folderReady(known.dir);
+        await boot();
+        await store.whenRecalled();
+        expect((store as any).inForce(null)).toBe(true);
+        const reads = breakable(known.file);
+        const value = `${known.value}-replaced`;
+        fs.writeFileSync(known.file, `SERVICE_PASSWORD=${value}\n`);
+        await store.rebuildSoon();
+        return await sends(value, reads, undefined);
+      }
+      const { dir, value, reads } = await replaced();
+      await sends(value, reads, { folder: dir, launched: false, folders: [dir], complete: true });
+    });
+  }
+  async function sends(value: string, reads: { broken: boolean }, scope: object | undefined): Promise<void> {
+    const server = recordingServer();
+    const op = { id: "one", type: "addMessages", params: { conversationId: "conv1", messages: [{ messageUuid: "q1", role: "user", content: `use ${value}`, timestamp: 1 }], ...(scope ? { scope } : {}) }, attempts: 0, nextRetryAt: 0, createdAt: Date.now() } as any;
+    const send = () => failure(daemon.executeRetryOperation(op, { syncService: server.service, conversationCache: {}, pendingMessages: {}, retryQueue: queueIn("replaced"), updateState: () => {} } as any));
+    expect(await send()).toBe("folder not readable yet");
+    expect(server.calls).toEqual([]);
+    reads.broken = false;
+    await pollUntil(async () => (await send()) === null, "the write goes out");
+    expect(server.sent()).toEqual([`use ${HIDDEN}`]);
+  }
+});
+
 describe("a folder is named to the store", () => {
   test("when a session is started or found again", () => {
     const { dir, value } = it.folder();

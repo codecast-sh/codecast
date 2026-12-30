@@ -405,7 +405,7 @@ export function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
 
 export type Collector = (text: string) => KnownValue[];
 
-/** One state of a file. `read`: some read of it went through, or it has nothing to give. `failed`: the last read did not, and `values` are from before. */
+/** One state of a file. `read`: its last read went through, or it has nothing to give. `failed`: that read did not, and `values` are from before: they stay hidden, and the file may hold others by now. */
 type Parsed = { mtimeMs: number; size: number; values: KnownValue[]; read?: boolean; failed?: boolean; gone?: boolean };
 
 const codeOf = (e: unknown) => (e as NodeJS.ErrnoException)?.code ?? "";
@@ -466,7 +466,7 @@ export class ParsedFiles {
 
   private after(e: unknown, before: Parsed | undefined, st: fs.Stats | undefined): Parsed {
     const at = st && { mtimeMs: st.mtimeMs, size: st.size };
-    if (e instanceof FolderNotReadableError || mayPass(e)) return { ...(before ?? { mtimeMs: -1, size: -1, values: [] }), ...at, failed: true };
+    if (e instanceof FolderNotReadableError || mayPass(e)) return { ...(before ?? { mtimeMs: -1, size: -1, values: [] }), ...at, read: false, failed: true };
     return { ...nothing(isGone(e)), ...at };
   }
 
