@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { deviceId } from "./remote/device.js";
 import { SyncService } from "./syncService.js";
 import { PinUnavailableError, blankLaunchPin, launchAccountOf, pinByOf, rememberFixedPin, resumePinOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
 import { blankLaunchAccount, buildClaudeResumeCommand, setSyncServiceForTests } from "./daemon.js";
@@ -40,7 +41,8 @@ describe("the calls to the server", () => {
 
   it("a claim says this daemon honors a trigger's pins, or an older answer would start the run on the wrong account", async () => {
     await service({ _id: "t1" }).claimTask("t1", "daemon-1");
-    expect(asked.at(-1)).toMatchObject({ name: "agentTasks:claimTask", args: { task_id: "t1", daemon_id: "daemon-1", run_pins: true } });
+    // And which machine asks: a trigger moved to another since the poll stays due for that one.
+    expect(asked.at(-1)).toMatchObject({ name: "agentTasks:claimTask", args: { task_id: "t1", daemon_id: "daemon-1", device_id: deviceId(), run_pins: true } });
   });
 
   it("the pin answer carries the flag only when the server set it, and the machine's choice likewise", async () => {

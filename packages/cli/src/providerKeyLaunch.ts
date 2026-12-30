@@ -34,13 +34,15 @@ function envFilePath(configDir: string): string {
   return path.join(configDir, ENV_FILE_NAME);
 }
 
+const quoted = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
+
 /** Serialize an env map to `export VAR='value'` lines, single-quoting values so a
  *  key with shell metacharacters can't break out (an embedded single quote becomes
  *  the standard `'\''`). Deterministic order for stable file content. */
 export function renderProviderEnvFile(env: Record<string, string>): string {
   return Object.keys(env)
     .sort()
-    .map((k) => `export ${k}='${env[k].replace(/'/g, "'\\''")}'`)
+    .map((k) => `export ${k}=${quoted(env[k])}`)
     .join("\n") + "\n";
 }
 
@@ -92,5 +94,12 @@ const SOURCE_TOLERATED = "2>/dev/null || true; ";
  *  the tolerant form would carry on to whatever login the shell has (the keychain's), a choice about who pays that
  *  nobody made. */
 export function requireSourced(prefix: string): string {
-  return prefix.replaceAll(` ${SOURCE_TOLERATED}`, ` || { echo "codecast: the pinned account's launch credential cannot be read, so the run did not start on another login" >&2; exit 1; }; `);
+  return prefix.replace(/\. (\S+) 2>\/dev\/null \|\| true; /g, (_all, file: string) => `${launchOnlyIf('[ -r "$1" ]', file)}. ${file} || exit 1; `);
+}
+
+/** A launch fragment that ends the shell, before anything starts, unless `test` holds for its arguments ($1 and on). The
+ *  test runs in `sh`, since a resume is typed into a pane whose shell may be one with other syntax. */
+export function launchOnlyIf(test: string, ...args: string[]): string {
+  const said = "codecast: the pinned account's launch credential is not in place, so the run did not start on another login";
+  return `sh -c '${test} || { echo "$0" >&2; exit 1; }' ${[said, ...args].map(quoted).join(" ")} || exit 1; `;
 }

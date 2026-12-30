@@ -121,9 +121,6 @@ interface TaskSchedulerConfig {
   registerRun?: RegisterTriggerRun;
 }
 
-/** What a run is launched as, and the parked session it resumes. Read from the row the claim returned and never from the polled copy. */
-const CLAIMED_ONLY = ["cc_account", "claude_profile", "agent_type", "mode", "agent_definition", "parked_run_session_uuid"] as const;
-
 export class TaskScheduler {
   private daemonId: string;
   private syncService: SyncService;
@@ -293,17 +290,11 @@ export class TaskScheduler {
     }
 
     this.log(`Claimed task "${task.title}" (${task._id})`);
-    // The firing is the claimed row, not the polled copy: a pin, an agent or a mode edited between the poll and the
-    // claim is on it, and the launch must not run the older one (a pin is a choice about who pays).
-    // An unset field is absent from the claimed row, so a spread alone would keep the polled value of a pin, an agent,
-    // a mode or a definition that was taken off in between: those come from the claimed row only.
-    task = { ...task, ...claimed, ...Object.fromEntries(CLAIMED_ONLY.map((k) => [k, claimed[k]])) };
-
-    // The claimed row's message is the one this firing carries (claimTask
-    // clears it unless the firing continues a woken one); the polled copy may
-    // hold an older run's. This firing's gate may set a new one.
-    task.precheck_message = claimed?.precheck_message;
-    if (await this.precheckRefusedRun(task, claimed)) return false;
+    // The firing is the claimed row alone. It is the whole row, and a field the owner took off since the poll (a pin, a
+    // precheck, the session it ran in) is absent from it, so nothing of the polled copy is merged back in. Its message
+    // is the one this firing carries (claimTask clears an older run's); this firing's gate may set a new one.
+    task = { ...claimed };
+    if (await this.precheckRefusedRun(task)) return false;
 
     // --context current path: inject the prompt into the originating conversation
     // instead of spawning a fresh agent. The daemon's pending_messages subscription
@@ -349,9 +340,7 @@ export class TaskScheduler {
       return false;
     }
 
-    // The claimed row is current: an event that fired between the poll and
-    // the claim is on it, not on the polled copy.
-    const prompt = this.buildPrompt({ ...task, pending_events: claimed.pending_events ?? task.pending_events });
+    const prompt = this.buildPrompt(task);
     // canServeTask gated the claim; this catches the checkout vanishing between
     // poll and spawn. Fail loudly — never fall back to $HOME, which runs the
     // agent (possibly apply-mode) blind in an unrelated directory.
@@ -528,12 +517,10 @@ export class TaskScheduler {
    * lease expires into reclaimStaleTasks — the gate can never strand a trigger
    * in `running`.
    */
-  private async precheckRefusedRun(task: any, claimed: any): Promise<boolean> {
-    // The claimed row is current: the gate as it stands, and the state the last
-    // firing kept. An older server returns only part of it; the polled copy fills in.
-    const gate = { ...task, ...claimed };
+  private async precheckRefusedRun(task: any): Promise<boolean> {
+    const gate = task;
     if (!gate.precheck) return false;
-    const source = claimed?.last_run_source ?? triggerFiringSource(task.schedule_type);
+    const source = gate.last_run_source ?? triggerFiringSource(task.schedule_type);
     if (!triggerPrecheckApplies(source)) return false;
 
     // The gate only speaks where it can speak truthfully: run somewhere else and

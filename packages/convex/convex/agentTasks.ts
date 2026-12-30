@@ -999,6 +999,7 @@ export const claimTask = mutation({
     // The daemon launches every local client and honors a trigger's account pins. One that does not say so (an older
     // build) is refused a trigger that needs them: it would start the run on the fleet account.
     run_pins: v.optional(v.boolean()),
+    device_id: v.optional(v.string()), // the machine asking; an older daemon does not say
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -1006,6 +1007,8 @@ export const claimTask = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return null;
+    // Bound to another machine: it may have been moved after this one read the queue. The firing stays due for its own.
+    if (args.device_id && task.created_device_id && task.created_device_id !== args.device_id) return null;
     if (args.require_watch && !watchPrecheckDue(task)) return null;
     // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got: hand it the same firing (ct-92447).
     if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return { ...(await claimView(ctx, task)).row };

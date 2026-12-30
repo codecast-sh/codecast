@@ -2852,7 +2852,8 @@ export class SyncService {
     return await this.mutate(
       "agentTasks:claimTask" as any,
       // run_pins: this daemon launches every client and honors a trigger's account pins; one without it is refused such a trigger.
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, run_pins: true, ...(requireWatch ? { require_watch: true } : {}) }
+      // device_id: a trigger moved to another machine since the poll is left due for that one.
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, device_id: deviceId(), run_pins: true, ...(requireWatch ? { require_watch: true } : {}) }
     );
   }
 
