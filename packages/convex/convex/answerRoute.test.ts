@@ -6,6 +6,7 @@ import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
 import { parseDecisionAnswer } from "@codecast/shared/contracts";
 import { AGENT_TAB_REFUSED, agentTabOf, answeredByStamp, carriedByAgent, HOSTED_ANSWER_IN_PERSON } from "./lib/answerRoute";
+import { answersShip } from "./lib/decisionAccess";
 import { answerCore, finalizeAnswer } from "./sessionDecisions";
 
 setDefaultTimeout(60_000);
@@ -44,7 +45,8 @@ async function world() {
 
 test("the route helpers", () => {
   expect([carriedByAgent({}), carriedByAgent({ agent_tab: false }), carriedByAgent({ agent_tab: true }), carriedByAgent({ via: "c1" }), carriedByAgent(null)]).toEqual([false, false, true, true, false]);
-  expect(answeredByStamp({ kind: "user", id: "u1" })).toEqual({ kind: "user", id: "u1" });
+  expect(answeredByStamp({ kind: "user", id: "u1", signed_in: true })).toEqual({ kind: "user", id: "u1" });
+  expect(answeredByStamp({ kind: "user", id: "u1" })).toEqual({ kind: "user", id: "u1", by_token: true });
   expect(agentTabOf({ answered_by: { agent_tab: "yes" } })).toBe(false);
 });
 
@@ -219,7 +221,7 @@ test("priority, Vault and hosted cards apply the recorded route", async () => {
 
 test("an answer the server gives itself keeps its route", async () => {
   const { t, ada, card, row, mark } = await world();
-  const auth = { userId: ada as any };
+  const auth = { userId: ada as any, signed_in: true };
   const plain = await card();
   const out = await t.run((ctx) => answerCore(ctx as any, auth, { decision_id: String(plain), answer_index: 0, agent_tab: true }));
   expect(out.answered_by).toEqual(mark);
@@ -280,4 +282,68 @@ test("a hosted card answered with --for-human says where its owner answers it", 
   expect((await row(id)).status).toBe("pending");
   await send(id, { status: "answered", answer_index: 0 });
   expect((await row(id)).answered_by).toEqual({ kind: "user", id: String(ada) });
+});
+
+async function landingCard(kind = "single") {
+  const w = await world();
+  const { t, ada, card } = w;
+  const { task, run } = await t.run(async (ctx) => {
+    const task = await ctx.db.insert("tasks", { user_id: ada, workspace: `user:${ada}`, title: "Garden", short_id: "ct-1", status: "open", created_at: NOW, updated_at: NOW } as any);
+    const workflow = await ctx.db.insert("workflows", { user_id: ada, name: "change", nodes: [{ id: "drive", type: "agent" }, { id: "presenter", type: "agent", subagent_of: "drive" }], edges: [], created_at: NOW, updated_at: NOW } as any);
+    const run = await ctx.db.insert("workflow_runs", { user_id: ada, task_id: task, workflow_id: workflow, status: "paused", gate_choices: [{ key: "S", label: "[S] Ship", target: "exit" }, { key: "R", label: "[R] Revise", target: "drive" }], node_statuses: [], created_at: NOW, updated_at: NOW } as any);
+    return { task, run };
+  });
+  const id = await card({ kind, task_id: task, workflow_run_id: run, card: { recommend: { verdict: "ship" } }, options: [{ label: "Ship", route: "ship" }, { label: "Revise", route: "revise" }, { label: "Drop", route: "drop" }] });
+  await t.run((ctx) => ctx.db.patch(run, { gate_decision_id: id } as any));
+  const app = t.withIdentity({ subject: `${ada}|session` });
+  const pending = async () => {
+    expect((await w.row(id)).status).toBe("pending");
+    expect(await t.run((ctx) => ctx.db.query("change_approvals").collect())).toHaveLength(0);
+  };
+  return { ...w, task, run, id, app, pending };
+}
+
+for (const [route, fields] of Object.entries({ picked: { answer_index: 0 }, typed: { answer_text: "Ship" }, key: { answer_text: "S" }, json: { answer_json: [0] } })) {
+  test(`landing route: a signed-in agent tab cannot Ship by ${route}`, async () => {
+    const w = await landingCard(route === "json" ? "multi" : "single");
+    await expect(w.send(w.id, { status: "answered", answered_by: w.mark, ...fields })).rejects.toThrow(AGENT_TAB_REFUSED);
+    await w.pending();
+  });
+}
+
+for (const action of ["respondToGate", "startShip"]) test(`landing route: ${action} keeps the agent tab`, async () => {
+  const w = await landingCard();
+  const args = action === "respondToGate" ? [String(w.run), "S"] : [{ kind: "task", id: String(w.task) }, "press", String(w.id)];
+  await expect(w.app.mutation(api.dispatch.dispatch, { action, args, result: { agent: true } })).rejects.toThrow(AGENT_TAB_REFUSED);
+  await w.pending();
+});
+
+for (const route of ["dispatch", "resolve", "respondToGate"]) test(`landing route: an older signed-in app can Ship through ${route}`, async () => {
+  const w = await landingCard();
+  if (route === "dispatch") await w.send(w.id, { status: "answered", answer_index: 0 });
+  else if (route === "resolve") await w.app.mutation(api.sessionDecisions.resolve, { decision_id: w.id, status: "answered", answer_index: 0 });
+  else await w.app.mutation(api.dispatch.dispatch, { action: route, args: [String(w.run), "S"] });
+  expect((await w.row(w.id)).answered_by).toEqual({ kind: "user", id: String(w.ada) });
+});
+
+test("landing route: a signed-in agent tab can Revise without a token stamp", async () => {
+  const w = await landingCard();
+  await w.send(w.id, { status: "answered", answer_index: 1, answered_by: w.mark });
+  expect((await w.row(w.id)).answered_by).toEqual(w.mark);
+});
+
+test("landing route: an older token caller can Revise after a refused Ship", async () => {
+  const w = await landingCard();
+  const answer = (answer_index: number) => w.t.run((ctx) => answerCore(ctx as any, { userId: w.ada }, { decision_id: String(w.id), answer_index }));
+  expect((await answer(0)).error).toContain("press it on the web or the phone");
+  await w.pending();
+  await answer(1);
+  expect((await w.row(w.id)).answered_by).toEqual({ kind: "user", id: String(w.ada), by_token: true });
+});
+
+test("landing route: only whole free-text choices count", () => {
+  const row = { options: [{ label: "Go ahead", route: "ship" }] } as any;
+  const ships = (answer_text: string) => answersShip(row, { status: "answered", answer_text });
+  for (const words of ["  ShIp ", " s ", " GO AHEAD "]) expect(ships(words)).toBe(true);
+  for (const words of ["do not ship yet", "ship it tomorrow"]) expect(ships(words)).toBe(false);
 });

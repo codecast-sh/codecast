@@ -450,7 +450,9 @@ export async function applyPatches(
         // whose Approve takes a passkey grant, and a form by every field of it. The refusal throws, so the outbox treats it as permanent and the client takes
         // its painted answer back. A late answer (the row settled first, guardClientResolution) is dropped below, never refused.
         if (table === "session_decisions" && Object.keys(guardClientResolution(doc as any, safe, userId)).length > 0) {
-          const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence, agent_tab: agentTabOf(fields) }, { status: safe.status, answer_index: safe.answer_index });
+          // Multi and rank answers carry their selected index in the list (normalizeVerdict).
+          const index = (doc.kind === "multi" || doc.kind === "rank") && Array.isArray(safe.answer_json) ? safe.answer_json[0] : safe.answer_index;
+          const refusal = await answerRefusal(ctx as any, doc as any, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts?.presence, agent_tab: agentTabOf(fields) }, { status: safe.status, answer_index: index, answer_text: safe.answer_text });
           const form = refusal ? { error: refusal } : appFormAnswer(doc as any, safe, !!opts?.chosen);
           if ("error" in form) throw new Error(form.error); else Object.assign(safe, form);
         }
@@ -2238,7 +2240,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   resolveExpectationProposal: async (ctx, userId, [_projectId, proposal, verdict]: [string, string, "apply" | "drop"], result?: { agent?: boolean }) => {
     if (verdict !== "apply" && verdict !== "drop") throw new ConvexError("Apply or drop");
-    return await resolveProposalCore(ctx as any, userId, proposal, verdict, { settled: true, agentTab: !!result?.agent });
+    return await resolveProposalCore(ctx as any, userId, proposal, verdict, { settled: true, signedIn: true, agentTab: !!result?.agent });
   },
 
   // Naming a project's lead (org-roles-run-work.md R4): the owner and, when
