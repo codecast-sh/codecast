@@ -121,7 +121,7 @@ describe("un-flagged listInboxSessions payload — golden shape", () => {
       "last_comment_author", "last_comment_author_id", "last_comment_excerpt", "last_heartbeat", "last_model_call_at",
       "last_role_is_user",
       "last_turn_at", "last_turn_origin", "last_user_message", "local_mirror", "loop_state", "merge_back", "message_count", "migration_batch_id", "model",
-      "open_comment_threads", "open_tasks", "open_tasks_at", "org_role_id", "owned_by_me", "owner_device_id",
+      "one_brief", "open_comment_threads", "open_tasks", "open_tasks_at", "org_role_id", "owned_by_me", "owner_device_id",
       "owner_told", "owner_user_id", "parent_conversation_id", "parent_message_uuid", "parent_released_at", "parked_wake_kind", "pending_api_error",
       "pending_api_error_at", "pending_api_error_kind", "pending_hold_reason", "pending_since", "permission_mode", "person_waiting_since", "pin_predates_user_message", "pr_status", "priority_id", "priority_step_key", "producing_until",
       "project_id", "project_path", "project_via_link", "rewind_staged", "role", "runs_in_parent", "send_held", "session_error", "session_id", "settle_ask", "settle_verdict", "settle_verdict_at", "spawned_by_conversation_id",
