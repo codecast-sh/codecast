@@ -7,7 +7,6 @@ import { countMatches } from "@codecast/shared/search";
 import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { QueryCtx } from "../_generated/server";
 
 /**
  * A row a compaction writes: its boundary, its summary, and Claude Code's
@@ -312,30 +311,37 @@ export async function readConversationRange(steps: ReadSteps, args: ReadRangeArg
   };
 }
 
-const NEAR_BOUNDARY_MS = 5_000;
-const BOUNDARY_SCAN = 500;
+type EarlySummary = { message_id: Id<"messages">; timestamp: number };
+
+/** What storing `row` adds to its conversation: a pointer to the newest summary written ahead of its compaction. */
+export function earlySummaryPatch(
+  current: EarlySummary | undefined,
+  row: { _id: Id<"messages">; timestamp: number; covers_until?: number },
+): { early_summary?: EarlySummary } {
+  const ahead = row.covers_until !== undefined && row.covers_until < row.timestamp;
+  return ahead && row.timestamp >= (current?.timestamp ?? 0) ? { early_summary: { message_id: row._id, timestamp: row.timestamp } } : {};
+}
 
 /**
- * The latest compaction's summary, when it was written ahead of it. Such a
- * summary is stored at its compaction, with the time it was written in
+ * Where an export hands out the newest summary written ahead of its compaction.
+ * It is stored at the compaction, with the time it was written in
  * `covers_until`. A CLI before 1.1.735 does not know that field and drops the
- * rows between the two from a rebuilt session, so an export hands the summary
- * out where it was written: every CLI rebuilds right from that order. A rebuild
- * reads only the latest one.
+ * rows between the two from a rebuilt session, so it goes out where it was
+ * written: every CLI rebuilds right from that order, and a rebuild reads only
+ * the newest one. One that arrives after the first page is left out, because
+ * its place may have gone out already; the rows it covers all go out.
  */
-export async function latestEarlySummary(ctx: QueryCtx, conversationId: Id<"conversations">): Promise<Doc<"messages"> | null> {
-  let boundary: Doc<"messages"> | undefined;
-  let seen = 0;
-  for await (const m of ctx.db.query("messages")
-    .withIndex("by_conversation_role_timestamp", (q) => q.eq("conversation_id", conversationId).eq("role", "system")).order("desc")) {
-    if (m.subtype === "compact_boundary") boundary = m;
-    if (boundary || ++seen >= BOUNDARY_SCAN) break;
-  }
-  if (!boundary) return null;
-  const at = boundary.timestamp;
-  const near = await ctx.db.query("messages")
-    .withIndex("by_conversation_role_timestamp", (q) => q.eq("conversation_id", conversationId).eq("role", "user")
-      .gte("timestamp", at - NEAR_BOUNDARY_MS).lte("timestamp", at + NEAR_BOUNDARY_MS))
-    .order("desc").take(20);
-  return near.find((m) => m.covers_until !== undefined && m.covers_until < m.timestamp) ?? null;
+export function earlySummaryPlacer(early: Doc<"messages"> | null, resumedAt: number | undefined) {
+  const writtenAt = early?.covers_until ?? Infinity;
+  let placed = (resumedAt ?? 0) > writtenAt;
+  return (row: Doc<"messages">): Array<{ row: Doc<"messages">; timestamp: number; covers_until?: number }> => {
+    const out: Array<{ row: Doc<"messages">; timestamp: number; covers_until?: number }> = [];
+    if (early && !placed && row.timestamp > writtenAt) {
+      placed = true;
+      out.push({ row: early, timestamp: writtenAt });
+    }
+    const arrivedLater = row.covers_until !== undefined && row.timestamp >= (early?.timestamp ?? 0);
+    if (row._id !== early?._id && !arrivedLater) out.push({ row, timestamp: row.timestamp, covers_until: row.covers_until });
+    return out;
+  };
 }

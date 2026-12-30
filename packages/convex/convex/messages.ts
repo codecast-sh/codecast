@@ -1,4 +1,5 @@
 import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
+import { earlySummaryPatch } from "./lib/conversationRead";
 import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, reviveForWrite } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
@@ -1211,6 +1212,7 @@ export const addMessage = mutation({
       // An escalated wait ends with the next message (owners model).
       ...endedEscalationPatch(conversation, newMessageCount - supersededBanners),
     };
+    Object.assign(convPatch, earlySummaryPatch(conversation.early_summary, { _id: messageId, timestamp: msgTimestamp, covers_until: args.covers_until }));
     stampFirstPrompt(conversation, [{ role: args.role, content: safeContent, tool_results: args.tool_results }], convPatch);
     await answerTeamSessionFromTranscript(ctx, conversation, opener);
     await rollUpUsage(ctx, conversation, [{ usage: args.usage, api_message_id: args.api_message_id, inserted: true, model: args.model, timestamp: msgTimestamp }], convPatch, now);
@@ -1707,6 +1709,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
 
   const ids: Id<"messages">[] = [];
   let insertedCount = 0;
+  let earlySummary: ReturnType<typeof earlySummaryPatch> = {};
   // The newest turn opener in this batch (conversations.last_turn_origin/by).
   let lastTurnOpener: TurnOpener | null = null;
   let lastTurnAt: number | null = null;
@@ -1910,6 +1913,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       ...navPromptField({ role: msg.role, content: contentToStore, tool_results: safeToolResults, images, subtype: msg.subtype }),
     });
     for (const row of echoed) await settleEchoedPending(ctx, row, messageId);
+    earlySummary = { ...earlySummary, ...earlySummaryPatch(earlySummary.early_summary ?? conversation.early_summary, { _id: messageId, timestamp: msgTimestamp, covers_until: msg.covers_until }) };
     if (hosted) await storeHostedReplay(ctx, args.conversation_id, messageId, msg, { thinking: safeThinking, tool_calls: safeToolCalls });
     ids.push(messageId);
     insertedCount++;
@@ -2044,6 +2048,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     Object.assign(convPatch, turnOpenerPatch(conversation, lastTurnOpener, lastTurnAt));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, lastPersonTurnAt));
     Object.assign(convPatch, personTurnStampPatch(conversation, Math.max(lastPersonTurnAt ?? 0, lastAskAnswerAt) || null));
+    Object.assign(convPatch, earlySummary);
     const userMsgs = args.messages.filter((m) => m.role === "user");
     if (userMsgs.length > 0) {
       // A compaction's summary is no one's message: the card keeps the last

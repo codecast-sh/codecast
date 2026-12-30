@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { entryTimeBefore } from "./compactionCoverage.js";
 import { extractMessages, type ClaudeSessionEntry } from "./parser.js";
 
 describe("a compaction summary written ahead of its compaction", () => {
@@ -28,5 +32,21 @@ describe("a compaction summary written ahead of its compaction", () => {
     const [, row] = extractMessages([boundary, summary("09:10:52.900")]);
     expect(row.timestamp).toBe(Date.parse(at("09:10:52.900")));
     expect(row.coversUntil).toBeUndefined();
+  });
+
+  test("a sync pass that starts at the summary files it at the boundary the pass before read", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "early-summary-"));
+    const file = path.join(dir, "s.jsonl");
+    const attachment = line({ type: "attachment", uuid: "at", attachment: { type: "date" }, timestamp: at("09:10:52.399") });
+    const untimed = line({ type: "file-history-snapshot" });
+    for (const between of [[], [attachment], [untimed, attachment, untimed]]) {
+      const read = [before, boundary, ...between].map((e) => JSON.stringify(e) + "\n").join("");
+      fs.writeFileSync(file, read + JSON.stringify(summary("08:06:24.030")) + "\n");
+      const preceding = await entryTimeBefore(file, Buffer.byteLength(read));
+      const [row] = extractMessages([summary("08:06:24.030")], undefined, preceding);
+      expect([row.timestamp, row.coversUntil]).toEqual([Date.parse(at("09:10:52.403")), Date.parse(at("08:06:24.030"))]);
+    }
+    expect(await entryTimeBefore(file, 0)).toBe(0);
+    fs.rmSync(dir, { recursive: true });
   });
 });

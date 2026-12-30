@@ -166,7 +166,7 @@ import {
   type ParsedTerms,
 } from "./searchCore";
 import { MIRROR_WINDOW_MS } from "./searchMirror";
-import { READ_PAGE_SIZE, READ_STEP_BYTES, comparePosition, isCompactionRow, latestEarlySummary, messageHasFindTerms, scanCursorValidator, scanResumePosition, type ScanCursor, type ScanPosition } from "./lib/conversationRead";
+import { READ_PAGE_SIZE, READ_STEP_BYTES, comparePosition, isCompactionRow, earlySummaryPlacer, messageHasFindTerms, scanCursorValidator, scanResumePosition, type ScanCursor, type ScanPosition } from "./lib/conversationRead";
 import { addEvidence, emptyEvidence, parseSearchTerms as parseFindTerms, parseSessionQuery, relevanceTier, snippetAround, stripWrapperTags, type SessionQuery } from "@codecast/shared/search";
 import { narrowByOperators, type OperatorCandidate, type OperatorScope } from "./sessionQuerySearch";
 import { requireUser } from "./lib/auth";
@@ -5398,9 +5398,9 @@ export const exportConversationMessagesPage = query({
     // READ_STEP_BYTES as well as at `limit`, because one page of image rows
     // can otherwise exceed the 64 MB heap.
     let after: ScanCursor | undefined;
-    // Found at the first page and carried by the cursor, so all pages of one export agree.
+    // Taken at the first page and carried by the cursor, so all pages of one export agree.
     let early: Doc<"messages"> | null = null;
-    if (!args.cursor) early = await latestEarlySummary(ctx, conv._id);
+    if (!args.cursor) early = conv.early_summary ? await ctx.db.get(conv.early_summary.message_id) : null;
     else {
       try {
         const parsed = JSON.parse(args.cursor);
@@ -5418,10 +5418,11 @@ export const exportConversationMessagesPage = query({
     const pageSize = Math.max(1, Math.min(args.limit ?? 500, 1000));
     const messages: any[] = [];
     let read = 0;
-    const writtenAt = early?.covers_until ?? Infinity;
-    let placed = (after?.timestamp ?? 0) > writtenAt;
-    const push = (m: Doc<"messages">, timestamp = m.timestamp) => {
-      if (isNonEmptyMessage(m)) {
+    const place = earlySummaryPlacer(early, after?.timestamp);
+    const next = await streamMessageRows(ctx, conv._id, after, "asc", (row) => {
+      read++;
+      for (const { row: m, timestamp, covers_until } of place(row)) {
+        if (!isNonEmptyMessage(m)) continue;
         messages.push({
           role: m.role,
           content: m.content || "",
@@ -5431,17 +5432,9 @@ export const exportConversationMessagesPage = query({
           tool_calls: m.tool_calls,
           tool_results: m.tool_results,
           subtype: m.subtype || undefined,
-          covers_until: m.covers_until && m._id !== early?._id ? new Date(m.covers_until).toISOString() : undefined,
+          covers_until: covers_until ? new Date(covers_until).toISOString() : undefined,
         });
       }
-    };
-    const next = await streamMessageRows(ctx, conv._id, after, "asc", (m) => {
-      read++;
-      if (early && !placed && m.timestamp > writtenAt) {
-        placed = true;
-        push(early, writtenAt);
-      }
-      if (m._id !== early?._id) push(m);
       return read >= pageSize;
     });
 

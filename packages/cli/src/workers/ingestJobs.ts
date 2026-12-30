@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readCompleteLines, cursorPassBoundary, readCodexSessionMetaHeadAsync } from '../transcriptWindow.js';
 import { readCodexModelBeforeOffset } from '../codexTranscriptModel.js';
+import { entryTimeBefore } from '../compactionCoverage.js';
 import { isCursorRoleHeaderLine, parseCursorTranscriptFile, parseMirrorTranscriptFile, parseTranscriptFor, parseCodexSessionFile, parseSessionFile, extractSlug, extractParentUuid, extractSidechain, extractCwd, extractSummaryTitle, extractTeamInfo, detectCliFlags, extractPiCwd, extractGrokCwd, isGrokInternalSession, extractMuseCwd } from '../parser.js';
 import { extractCodexCwd, extractCodexSessionMetadata, extractCodexForkRoot, isCompletedStandaloneCodexReview, isCompletedNativeCodexReviewChild } from '../codexSessionMeta.js';
 import { recoverImagesFromBackup, classifyOpencodeTranscriptTail, classifyPiTranscriptTail, classifyGrokTranscriptTail, classifyMuseTranscriptTail, classifyCursorTranscriptTail } from './ingestMetadata.js';
@@ -265,7 +266,12 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
         const state = {model:job.modelKnown ? job.model : await readCodexModelBeforeOffset(job.file,job.offset,INGEST_MAX_BYTES)};
         result.messages = parseCodexSessionFile(content,state); result.model = state.model;
       } else if (cursorJsonl) result.messages = parseCursorTranscriptFile(content,job.sessionId,job.identity.birthtimeMs);
-      else result.messages = parseTranscriptFor(job.client,content,["claude","gemini"].includes(job.client) ? (message, source) => emissions.set(message,source) : undefined);
+      else {
+        // A summary can open its window: the boundary it is filed at was read by the window before.
+        const preceding = job.client === 'claude' && isWindowedIngest(job) && content.includes('"isCompactSummary"')
+          ? await entryTimeBefore(job.file,job.offset,INGEST_MAX_BYTES) : undefined;
+        result.messages = parseTranscriptFor(job.client,content,["claude","gemini"].includes(job.client) ? (message, source) => emissions.set(message,source) : undefined,preceding);
+      }
     }
     if (cursorJsonl) {
       meta.turn = classifyCursorTranscriptTail(content);

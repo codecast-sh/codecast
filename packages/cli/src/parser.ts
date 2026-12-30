@@ -232,7 +232,8 @@ function readImageSource(result: unknown): ImageBlock["source"] | undefined {
   };
 }
 
-export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEmissionObserver): ParsedMessage[] {
+/** `entryTimeBefore`: the time of the entries before these, when they are a window of a longer transcript. */
+export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEmissionObserver, entryTimeBefore = 0): ParsedMessage[] {
   const messages: ParsedMessage[] = [];
   // A slash command's expansion (the command's .md body) is flagged isMeta by Claude Code,
   // so the generic meta-skip below drops it. Keep it when it directly follows the command
@@ -251,7 +252,7 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
   let lastDequeue: { content: string; timestamp: number; receiptTimestamp: number; timestampPresent: boolean; nativeTimestamp: unknown } | null = null;
   let lastEmittedTimestamp = 0;
   let lastEmittedReceiptTimestamp = 0;
-  let latestEntryTimestamp = 0;
+  let latestEntryTimestamp = entryTimeBefore;
 
   for (const entry of entries) {
     const timestamp = entry.timestamp ? new Date(entry.timestamp).getTime() : Date.now();
@@ -476,7 +477,7 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
   return messages;
 }
 
-export function parseSessionFile(content: string, onEmit?: TranscriptEmissionObserver): ParsedMessage[] {
+export function parseSessionFile(content: string, onEmit?: TranscriptEmissionObserver, entryTimeBefore?: number): ParsedMessage[] {
   const lines = content.split("\n");
   const offsets = onEmit ? new WeakMap<ClaudeSessionEntry, number>() : undefined;
   let offset = 0;
@@ -493,7 +494,7 @@ export function parseSessionFile(content: string, onEmit?: TranscriptEmissionObs
   return extractMessages(entries, onEmit ? (message, entry, receiptTimestamp, dequeue) => onEmit(message, {
     occurrence: offsets!.get(entry)!, timestampPresent: Object.hasOwn(entry, "timestamp"), nativeTimestamp: entry.timestamp, receiptTimestamp,
     ...(entry.type === "attachment" ? { queued: true, ...(dequeue ? { dequeue: { timestampPresent: dequeue.timestampPresent, nativeTimestamp: dequeue.nativeTimestamp } } : {}) } : {}),
-  }) : undefined);
+  }) : undefined, entryTimeBefore);
 }
 
 export function extractSlug(content: string): string | undefined {
@@ -2073,7 +2074,7 @@ export function isGrokInternalSession(summaryContent: string): boolean {
  * blob path uses parseCursorPrompts directly. OpenCode reads an assembled
  * multi-file snapshot (see parseOpencodeSessionFile).
  */
-export function parseTranscriptFor(clientId: AgentClientId, content: string, onEmit?: TranscriptEmissionObserver): ParsedMessage[] {
+export function parseTranscriptFor(clientId: AgentClientId, content: string, onEmit?: TranscriptEmissionObserver, entryTimeBefore?: number): ParsedMessage[] {
   switch (clientId) {
     case "codex":
       return parseCodexSessionFile(content);
@@ -2092,6 +2093,6 @@ export function parseTranscriptFor(clientId: AgentClientId, content: string, onE
     case "antigravity":
       return parseAntigravityTranscript(content);
     default:
-      return parseSessionFile(content, onEmit);
+      return parseSessionFile(content, onEmit, entryTimeBefore);
   }
 }
