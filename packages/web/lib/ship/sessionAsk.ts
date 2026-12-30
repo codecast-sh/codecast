@@ -1,6 +1,7 @@
 // What a run's subject session asks a person while the run waits on it (flows.md FL4, ct-99051): the session pinned
 // blocked, and the card it asked with (`cast decide`) is the decision the run waits on. The card names it, and the
 // person answers it right on the run's card; the answer reaches the session, whose next turn resumes the run.
+import { conversationRows } from "../conversationRows";
 import { canAnswer, type GateDecision } from "./journey";
 
 /** The session's ask, as the run card draws it. `open: false`: answered since the wait began, so nobody waits on a person. */
@@ -53,16 +54,33 @@ type AskRun = {
   node_statuses?: ReadonlyArray<{ node_id: string; started_at?: number }> | null;
 };
 
+// Node reports are immutable snapshots; question updates reuse their station times.
+const nodeStarts = new WeakMap<NonNullable<AskRun["node_statuses"]>, Map<string, number | null>>();
+function latestNodeStart(nodes: AskRun["node_statuses"], nodeId: string): number | null {
+  if (!nodes) return null;
+  let starts = nodeStarts.get(nodes);
+  if (!starts) { starts = new Map(); nodeStarts.set(nodes, starts); }
+  if (starts.has(nodeId)) return starts.get(nodeId)!;
+  let latest: number | null = null;
+  for (const node of nodes) {
+    if (node.node_id !== nodeId) continue;
+    const at = node.started_at;
+    if (at != null && (latest == null || at > latest)) latest = at;
+  }
+  starts.set(nodeId, latest);
+  return latest;
+}
+
 /** The wait a live run holds on a session that asks a person, with when its station sent the brief; null otherwise. */
 export function blockedWaitOf(run: AskRun | null | undefined): { conversation_id?: string; since: number; after: number | null } | null {
   const w = run && (run.status === "running" || run.status === "paused") && run.waiting_on_session?.blocked ? run.waiting_on_session : null;
   if (!w) return null;
-  const at = (run!.node_statuses ?? []).filter((n) => n.node_id === w.node_id).reduce<number | null>((t, n) => (n.started_at != null && (t == null || n.started_at > t) ? n.started_at : t), null);
+  const at = latestNodeStart(run!.node_statuses, w.node_id);
   return { conversation_id: w.conversation_id, since: w.since, after: at };
 }
 
 /** A run's ask from the store's decision rows, for a surface with no hook (a list, a chip map). */
 export const runAskOf = (run: AskRun | null | undefined, decisions: Readonly<Record<string, AskRow>>, viewer: string | null): SessionAsk | null => {
   const wait = blockedWaitOf(run);
-  return wait ? sessionAskOf(Object.values(decisions), wait, viewer) : null;
+  return wait ? sessionAskOf(conversationRows(decisions, wait.conversation_id), wait, viewer) : null;
 };

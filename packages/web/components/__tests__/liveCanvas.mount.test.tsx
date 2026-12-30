@@ -30,7 +30,7 @@ const restoreGlobals = replaceGlobals({
   window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
   HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, DOMParser: dom.window.DOMParser,
   MutationObserver: dom.window.MutationObserver, getComputedStyle: computed,
-  ResizeObserver: class { observe() {} disconnect() {} },
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   IntersectionObserver: class { constructor(private tell: (hits: unknown[]) => void) {} observe() { this.tell([{ isIntersecting: true }]); } disconnect() {} },
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   IS_REACT_ACT_ENVIRONMENT: true,

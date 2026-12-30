@@ -1160,6 +1160,9 @@ const ConversationViewInner = (
       conversationExternalEvents,
       { hasMoreAbove, hasMoreBelow },
     ) as TimelineItem[];
+    // An ordinary read has nothing to merge. Avoid normalizing every loaded
+    // user message just to discover that both pending sources are empty.
+    if (pendingMsgs.length === 0 && !serverPending && !provisionalUserRow) return base;
     // Guaranteed render: append any pending messages not already in the timeline.
     // This is the ONLY merge point — the store never mixes pending into messages[].
     const seen = new Set<string>();
@@ -2018,10 +2021,9 @@ const ConversationViewInner = (
     const first = items[0], last = items[items.length - 1];
     mountedRowsRef.current = first && last ? { firstIndex: first.index, start: first.start, lastIndex: last.index, end: last.end } : null;
   });
-  useMountEffect(() => () => holdRef.current?.release());
-  // ConversationView stays mounted across switches: the previous
-  // conversation's pending target must not pull the next one.
-  useWatchEffect(() => () => holdRef.current?.release(), [conversation?._id]);
+  // Release the previous session's hold before the next layout effect pins
+  // the destination. A passive cleanup would cancel that new hold instead.
+  useLayoutEffect(() => () => holdRef.current?.release(), [stableConvKey]);
 
   const rowLayoutsRef = useRef(new Map<string | number, string>());
   useLayoutEffect(() => {

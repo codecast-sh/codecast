@@ -49,3 +49,15 @@ describe("local date formatting cache", () => {
     }
   });
 });
+
+test("date-cache hits do not serialize composite keys", () => {
+  const cached = cacheLocalDateFormat(date => date.toISOString());
+  cached(0);
+  const serialize = spyOn(JSON, "stringify");
+  let calls = 0;
+  try {
+    for (let i = 0; i < 100; i++) cached(0);
+    calls = serialize.mock.calls.length;
+  } finally { serialize.mockRestore(); }
+  expect(calls).toBe(0);
+});
