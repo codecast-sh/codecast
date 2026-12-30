@@ -177,6 +177,15 @@ export const deployTables = {
     // The pool serves the repository lease holder's run first (ciLeases.pending), matched by this against
     // repo_leases.holder_run_id, so its CI never waits behind landings of runs still waiting for the lease.
     asked_run_id: v.optional(v.string()),
+    // Every flow run that asked for it, while runs alone did (lib/ciClosing.ts): absent when anybody else wants it too,
+    // or it is from before this was kept, and then no run's end closes it.
+    askers: v.optional(v.array(v.string())),
+    // When it was last asked for on `landing`, and the other heads it was asked for on, the last one last. Each names
+    // its branch and, for a fork's, its pull request, as `landing` and `fork_pr` do. Absent when there is no other.
+    asked_at: v.optional(v.number()),
+    other_landings: v.optional(v.array(v.object({ landing: v.string(), fork_pr: v.optional(v.number()), asked_at: v.number() }))),
+    // Ended unrun because nobody needed it any more; any new request queues it again.
+    closed_unrun: v.optional(v.boolean()),
     // A push's previous head, so the run diffs what GitHub's push event would. A run that stands in for queued main
     // commits below it diffs from below them, and `parent` keeps its commit's own first parent (ciLeases widenBelow).
     before: v.optional(v.string()),
@@ -213,8 +222,14 @@ export const deployTables = {
     .index("by_workspace_queued", ["workspace", "queued_at"])
     .index("by_repository_sha_lane", ["repository", "sha", "lane"])
     .index("by_repository_lane_status", ["repository", "lane", "status", "queued_at"])
-    // Landing runs and main runs, each on its own (ciLeases.pending).
+    // No reader since by_workspace_repository_lane_status_event: drop it in a later deploy.
     .index("by_repository_lane_status_event", ["repository", "lane", "status", "event", "queued_at"])
+    // What waits on a lane, each kind on its own and one workspace's alone (lib/ciWaiting.ts).
+    .index("by_workspace_repository_lane_status_event", ["workspace", "repository", "lane", "status", "event", "queued_at"])
+    // A deleted branch's queued landings (lib/ciClosing.ts).
+    .index("by_workspace_repository_landing_status", ["workspace", "repository", "landing", "status"])
+    // The ones asked for on more than one head, whichever they wait on (lib/ciClosing.ts).
+    .index("by_workspace_repository_status_others", ["workspace", "repository", "status", "other_landings"])
     // The repository lease holder's queued landing runs (ciLeases.pending), however many older landings wait.
     .index("by_asked_run_status", ["asked_run_id", "status", "queued_at"]),
 
