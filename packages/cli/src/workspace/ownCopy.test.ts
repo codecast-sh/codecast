@@ -383,9 +383,13 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
     const c = setup();
     const ended = path.join(root, "own-copy-ended");
     fs.symlinkSync(fs.realpathSync(Bun.which("sleep")!), ended);
-    const p = spawn("bash", ["-c", '"$1" 0 & echo $!; exec sleep 60 > /dev/null', "bash", ended], { cwd: "/", stdio: ["ignore", "pipe", "ignore"] });
+    const p = spawn("bash", ["-c", '"$1" 60 > /dev/null & echo $!; exec sleep 60 > /dev/null', "bash", ended], { cwd: "/", stdio: ["ignore", "pipe", "ignore"] });
     const pid = await new Promise<string>((done) => p.stdout!.once("data", (d) => done(String(d).trim())));
+    const named = (of: string | number) => fs.readFileSync(`/proc/${of}/comm`, "utf-8").trim();
     try {
+      // Ended only once its parent is `sleep`, which never asks after a child: bash collects one that ends sooner.
+      await pollUntil(() => named(p.pid!) === "sleep" && named(pid) === "own-copy-ended", "both to run");
+      process.kill(Number(pid));
       await pollUntil(() => / Z /.test(fs.readFileSync(`/proc/${pid}/stat`, "utf-8")), "the process to end");
       const asked: string[] = [];
       expect(await act(c, ({ name }) => { asked.push(name); return true; })).toMatchObject(unlessHidden);
