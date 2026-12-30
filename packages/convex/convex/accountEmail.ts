@@ -140,15 +140,22 @@ export const confirmEmailChange = mutation({
 // password reset first: it goes to that mailbox, ends the old password and
 // proves the address.
 
-/** The provider sign-ins of an account that holds nothing else, or none when
- *  it is in use or has a password, which is a sign-in at its own address. */
-async function movableLogins(ctx: Pick<QueryCtx, "db">, user: Doc<"users">) {
-  const logins = await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q) => q.eq("userId", user._id)).collect();
-  if (logins.some((login) => login.provider === "password")) return [];
-  return logins.length > 0 && !(await accountHolds(ctx, user._id)) ? logins : [];
+const PROVIDER_NAMES: Record<string, string> = { apple: "Apple", "apple-native": "Apple", github: "GitHub", google: "Google" };
+const providerName = (login: Doc<"authAccounts">) => PROVIDER_NAMES[login.provider] ?? login.provider;
+
+/** The one sign-in of an account that holds nothing else, or null when the
+ *  account is in use, has a password (a sign-in at its own address) or has two
+ *  sign-ins: the code is for one of them, and nothing says which. An Apple ID
+ *  used on the web and on the phone is one sign-in in two rows. */
+async function movableLogin(ctx: Pick<QueryCtx, "db">, user: Doc<"users">) {
+  const rows = await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q) => q.eq("userId", user._id)).collect();
+  if (rows.some((row) => row.provider === "password")) return null;
+  const ids = new Set(rows.map((row) => `${providerName(row)}:${row.providerAccountId}`));
+  if (ids.size !== 1 || (await accountHolds(ctx, user._id))) return null;
+  return { id: [...ids][0], provider: providerName(rows[0]), rows };
 }
 
-const PROVIDER_NAMES: Record<string, string> = { apple: "Apple", "apple-native": "Apple", github: "GitHub", google: "Google" };
+const NOT_MOVABLE = "This account is in use or has more than one way to sign in, so its sign-in stays with it";
 
 /** Whether to offer the caller to connect an existing account. */
 export const canConnectAccount = query({
@@ -156,7 +163,7 @@ export const canConnectAccount = query({
   handler: async (ctx): Promise<boolean> => {
     const userId = await getAuthUserId(ctx);
     const user = userId ? await ctx.db.get(userId) : null;
-    return !!user && (await movableLogins(ctx, user)).length > 0;
+    return !!user && (await movableLogin(ctx, user)) !== null;
   },
 });
 
@@ -178,23 +185,25 @@ export const requestAccountConnect = mutation({
     const user = await me(ctx);
     const email = normalize(args.email);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) refuse("That does not look like an email address");
-    if ((await movableLogins(ctx, user)).length === 0) refuse("This account is already in use, so its sign-in stays with it");
-    return await sendEmailCode(ctx, user, { email, purpose: "connecting" });
+    const login = await movableLogin(ctx, user);
+    if (!login) refuse(NOT_MOVABLE);
+    return await sendEmailCode(ctx, user, { email, purpose: "connecting", login: login.id });
   },
 });
 
-/** Step two: the code proves the address, and the caller's provider sign-ins
- *  move to the account there. The next sign-in opens it. */
+/** Step two: the code proves the address, and the sign-in it was asked for
+ *  moves to the account there. The next sign-in opens it. */
 export const confirmAccountConnect = mutation({
   args: { email: v.string(), code: v.string() },
   handler: async (ctx, args): Promise<{ connected: true } | { connected: false; error: string }> => {
     const user = await me(ctx);
     const email = normalize(args.email);
-    const check = await redeemEmailCode(ctx, user, email, args.code, true);
+    // Asked again: the account may have been used, or signed in to another way, since the code went out.
+    const login = await movableLogin(ctx, user);
+    if (!login) refuse(NOT_MOVABLE);
+    const check = await redeemEmailCode(ctx, user, email, args.code, login.id);
     if (!check.ok) return { connected: false, error: check.message };
 
-    const logins = await movableLogins(ctx, user);
-    if (logins.length === 0) refuse("This account is already in use, so its sign-in stays with it");
     const others = (await ctx.db.query("users").withIndex("email", (q) => q.eq("email", email)).collect())
       .filter((other) => other._id !== user._id);
     // An earlier try may have left another empty account at the address: the one in use is meant.
@@ -204,11 +213,11 @@ export const confirmAccountConnect = mutation({
     if (!target) refuse(others.length === 0 ? "No other account signs in with that address" : "More than one account has that address, so write to support");
 
     const theirs = await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q) => q.eq("userId", target._id)).collect();
-    const proven = !!target.emailVerificationTime || theirs.some((login) => normalize(login.emailVerified) === email);
-    if (!proven && theirs.some((login) => login.provider === "password")) {
+    const proven = !!target.emailVerificationTime || theirs.some((row) => normalize(row.emailVerified) === email);
+    if (!proven && theirs.some((row) => row.provider === "password")) {
       refuse("That account has a password and its email was never confirmed. Reset the password on codecast.sh, then sign in with the new one");
     }
-    for (const login of logins) await ctx.db.patch(login._id, { userId: target._id });
+    for (const row of login.rows) await ctx.db.patch(row._id, { userId: target._id });
     // Proven from here on, so the next provider sign-in at this address joins it by itself.
     const now = Date.now();
     await ctx.db.patch(target._id, { emailVerificationTime: target.emailVerificationTime ?? now });
@@ -220,7 +229,7 @@ export const confirmAccountConnect = mutation({
     }
     await ctx.scheduler.runAfter(0, internal.emails.send.sendSignInAdded, {
       email,
-      provider: [...new Set(logins.map((login) => PROVIDER_NAMES[login.provider] ?? login.provider))].join(" and "),
+      provider: login.provider,
       added_at: now,
       settings_url: `${siteUrl()}/settings/accounts`,
     });

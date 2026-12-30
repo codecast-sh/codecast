@@ -1,6 +1,7 @@
 // Which rows belong to a person. Read by the account merge (admin_mergeUser.ts),
 // which moves them, and by accountHolds, which asks whether there are any.
-import type { Id } from "../_generated/dataModel";
+import { GITHUB_SIGN_IN_SCOPES } from "@codecast/shared/contracts/githubScopes";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 
 export type UserRef = { table: string; field: string; index: string | null };
@@ -206,9 +207,40 @@ function counts(table: string, row: any): boolean {
   return table !== "wallets" || row.topup_usd !== 0 || !!row.stripe_customer_id || !!row.stripe_subscription_id;
 }
 
+// The fields of the user row that say nothing about what its person has:
+// signing in and opening the app fill them, or they are plain switches the
+// account that is opened has its own of. A value in any other field (a claimed
+// handle, a bio, another address, an encryption key) is something held, so a
+// new field counts until it is listed here.
+export const PLAIN_USER_FIELDS: ReadonlySet<string> = new Set([
+  "email", "emailVerificationTime", "name", "image", "created_at", "timezone",
+  "push_token", "voip_push_token", "notifications_enabled", "notification_preferences",
+  "email_unsub_token", "email_digest_last_sent_at", "idle_digest_state", "team_conversations_last_seen",
+  "theme", "status", "walkie_pref", "walkie_snoozed_until",
+]);
+
+const GITHUB_FIELDS = ["github_id", "github_username", "github_avatar_url", "github_access_token", "github_scopes"];
+
+const isBlank = (value: unknown): boolean => value == null || value === "" || value === false
+  || (typeof value === "object" && Object.keys(value).length === 0);
+
+/** Whether the user row itself holds something. A GitHub sign-in fills the
+ *  GitHub fields; linked any other way, or allowed more than a sign-in asks
+ *  for, they are a connection the person made. */
+async function rowHolds(ctx: Pick<QueryCtx, "db">, user: Doc<"users">): Promise<boolean> {
+  const filled = Object.entries(user).filter(([field, value]) => !field.startsWith("_") && !PLAIN_USER_FIELDS.has(field) && !isBlank(value)).map(([field]) => field);
+  if (filled.some((field) => !GITHUB_FIELDS.includes(field))) return true;
+  if (filled.length === 0) return false;
+  if (user.github_scopes?.some((scope) => !(GITHUB_SIGN_IN_SCOPES as readonly string[]).includes(scope))) return true;
+  const logins = await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q) => q.eq("userId", user._id).eq("provider", "github")).collect();
+  return !logins.some((login) => login.providerAccountId === user.github_id);
+}
+
 /** Whether the account has anything its person made, joined, asked for or
- *  connected, in every table indexed by a person. */
+ *  connected: on the user row, and in every table indexed by a person. */
 export async function accountHolds(ctx: Pick<QueryCtx, "db">, userId: Id<"users">): Promise<boolean> {
+  const user = await ctx.db.get(userId);
+  if (user && (await rowHolds(ctx, user))) return true;
   for (const { table, field, index } of HELD) {
     const row = await (ctx.db as any).query(table).withIndex(index, (q: any) => q.eq(field, userId)).first();
     if (row && counts(table, row)) return true;

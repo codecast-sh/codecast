@@ -11,7 +11,8 @@
 // One code per person at a time (work_email_codes), stored hashed, good for
 // CODE_TTL_MS and MAX_CODE_ATTEMPTS tries, and at most CODES_PER_HOUR mailed.
 // A code opens only the address it was mailed to: one sent to a new address
-// never proves the current one, and the reverse.
+// never proves the current one, and the reverse. A code that opens an existing
+// account also names the one sign-in it was asked for, and moves no other.
 //
 // A refusal is a ConvexError carrying the sentence the person reads, which a
 // production deployment passes through (a plain Error's message it hides).
@@ -70,18 +71,18 @@ export async function hasLiveCode(ctx: Pick<MutationCtx, "db">, user: Doc<"users
  *  email to prove it, or to `other.email`, worded for what the code there does:
  *  move the account to it, or connect this sign-in to its account. Throws when there is no address or they asked too often
  *  this hour. */
-export async function sendEmailCode(ctx: MutationCtx, user: Doc<"users">, other?: { email: string; purpose: "moving" | "connecting" }): Promise<{ sent_to: string }> {
+export async function sendEmailCode(ctx: MutationCtx, user: Doc<"users">, other?: { email: string; purpose: "moving" } | { email: string; purpose: "connecting"; login: string }): Promise<{ sent_to: string }> {
   const email = other?.email ?? user.email;
   if (!email) refuse("This account has no email address to confirm");
   const limit = await bumpWindow(ctx.db, `work-email-code:${user._id}`, CODES_PER_HOUR, 60 * 60 * 1000);
   if (!limit.ok) refuse("Too many codes this hour, try again later");
-  const connecting = other?.purpose === "connecting";
+  const connecting = other?.purpose === "connecting" ? other.login : undefined;
   if (connecting) {
     const perAddress = await bumpWindow(ctx.db, `connect-code:${email}`, CONNECT_CODES_PER_ADDRESS, 60 * 60 * 1000);
     if (!perAddress.ok) refuse("Too many codes this hour, try again later");
   }
   const code = connecting ? connectCode() : sixDigits();
-  const row = { user_id: user._id, email, code_hash: await sha256(code), expires_at: Date.now() + CODE_TTL_MS, attempts: 0, connecting: connecting || undefined };
+  const row = { user_id: user._id, email, code_hash: await sha256(code), expires_at: Date.now() + CODE_TTL_MS, attempts: 0, connecting };
   const existing = await codeRow(ctx, user);
   if (existing) await ctx.db.patch(existing._id, row);
   else await ctx.db.insert("work_email_codes", row);
@@ -95,11 +96,11 @@ export type CodeCheck = { ok: true } | { ok: false; message: string };
 
 /** Spends the code this person was mailed at `email`. Throws when there is
  *  no usable code for that address (none, another address's, one mailed for the other
- *  purpose, expired, out of tries); returns the failed check, with the try counted, when the digits
+ *  purpose or to move another sign-in than `connecting`, expired, out of tries); returns the failed check, with the try counted, when the digits
  *  are wrong. */
-export async function redeemEmailCode(ctx: MutationCtx, user: Doc<"users">, email: string | undefined, code: string, connecting = false): Promise<CodeCheck> {
+export async function redeemEmailCode(ctx: MutationCtx, user: Doc<"users">, email: string | undefined, code: string, connecting?: string): Promise<CodeCheck> {
   const row = await codeRow(ctx, user);
-  if (!row || !email || !!row.connecting !== connecting || row.email !== email || Date.now() > row.expires_at) refuse("That code expired, send a new one");
+  if (!row || !email || row.connecting !== connecting || row.email !== email || Date.now() > row.expires_at) refuse("That code expired, send a new one");
   if (row.attempts >= MAX_CODE_ATTEMPTS) refuse("Too many tries, send a new code");
   const typed = connecting ? code.toUpperCase().replace(/[^A-Z0-9]/g, "") : code.trim();
   if (row.code_hash !== (await sha256(typed))) {

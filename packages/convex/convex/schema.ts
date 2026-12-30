@@ -745,8 +745,8 @@ export default defineSchema({
     code_hash: v.string(),
     expires_at: v.number(),
     attempts: v.number(),
-    // Set on a code that opens another account (accountEmail.ts): longer, and good for nothing else.
-    connecting: v.optional(v.boolean()),
+    // On a code that opens another account (accountEmail.ts): the one sign-in it may move. Longer, and good for nothing else.
+    connecting: v.optional(v.string()),
   }).index("by_user", ["user_id"]),
 
   team_memberships: defineTable({

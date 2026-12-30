@@ -298,6 +298,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/switchCommands.ts:insertSwitchCommands", account(2)],
   ["lib/teamSeats.ts:countSeats", match(5)],
   ["lib/temporaryScan.ts:readPage", row(1, "reads only the key fields of the last row to build a cursor")],
+  ["lib/userRefs.ts:rowHolds", server(1, "looks at which fields of the row are filled and answers yes or no")],
   ["lib/whiskEvents.ts:mailEventRef", mail(3)],
   ["lib/whiskEvents.ts:mailFilterAdmits", mail(1)],
   ["lib/whiskEvents.ts:parseWhiskMailEnvelope", mail(2)],
