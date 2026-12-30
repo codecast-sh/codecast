@@ -15,6 +15,8 @@ import { findContextTooLarge } from "./mirror/discovery.js";
 import type { Command } from "commander";
 import { hostForDevice, readHosts } from "../browser/cloudHost.js";
 import { convexClient } from "../remote/cli.js";
+import { deviceId as localDeviceId } from "../remote/device.js";
+import { hostDeviceIds, placementRefusal } from "../remote/holdCheck.js";
 import { CLOUD_LEAVE_OUT_MAX, normalizeCloudWorkspace, type CloudStartFrom, type CloudWorkspaceMode } from "@codecast/shared/contracts";
 import {
   acquireRemoteRootCheckout,
@@ -386,6 +388,19 @@ export function registerCloudCommand(program: Command): void {
       const askedHost = hostPick.hostArg;
       progress.host(askedHost ?? "cloud host", parkedDevice);
       const stay = mode === "shared" ? undefined : placementStays(target.machine_default === true, startFrom, seedCwd);
+      // A held machine (kept for its records, switched off) gives and takes no
+      // session or checkout, this one included, so that is asked before a host is woken, once it is chosen
+      // and once it is reached; the placement itself asks last.
+      const refuseHeld = async (to: Array<string | undefined>) => {
+        const why = await placementRefusal({ client, token, api }, conversationId, localDeviceId(), to);
+        if (!why) return;
+        progress.line(why);
+        await progress.flush();
+        console.error(`This session can't move: ${why}`);
+        process.exit(1);
+      };
+      const devicesOf = (hostId: string) => hostDeviceIds({ client, token, api }, hostId, readHosts());
+      await refuseHeld(askedHost ? await devicesOf(askedHost) : [parkedDevice]);
       // Autoscale (Settings > Machines) lets a full fleet wake or launch a
       // host; a shared checkout is about one host and never scales.
       const autoscale = mode === "shared" || stay ? undefined : await autoscalePlanFor(client, api, token, askedHost);
@@ -420,6 +435,15 @@ export function registerCloudCommand(program: Command): void {
       const placedWhere = { asked: chosen.from?.id ?? askedHost ?? hostArg, moved: chosen.moved };
       const deviceId = chosen.moved ? chosen.host.deviceId : parkedDevice;
       progress.host(hostArg, chosen.host.deviceId, chosen.moved && chosen.from ? { host_id: chosen.from.id, ...(chosen.from.deviceId ? { host_device_id: chosen.from.deviceId } : {}), why: chosen.why ?? "no room" } : undefined);
+      await refuseHeld([...await devicesOf(hostArg), chosen.host.deviceId]);
+      // Which machine it is, by its own word, before anything is written there.
+      const onReached = async (reached: string) => {
+        if (deviceId && deviceId !== reached) {
+          console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${hostArg} is device ${reached.slice(0, 8)}`);
+          process.exit(1);
+        }
+        await refuseHeld([...await devicesOf(hostArg), reached]);
+      };
       // Every step below reports as it begins; a throw lands its message as
       // the last log line before the daemon records the failure.
       const onStep = (step: Parameters<typeof progress.step>[0]) => progress.step(step);
@@ -453,11 +477,8 @@ export function registerCloudCommand(program: Command): void {
           // was. A throw here prints the server's message and exits 1 — the
           // daemon stamps it on the row as session_error, which by the
           // occupancy rule frees the checkout for the next claimant.
-          const prepared = await wakeCloudHost({ hostArg, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
-          if (deviceId && deviceId !== prepared.deviceId) {
-            console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${prepared.cloud.id} is device ${prepared.deviceId.slice(0, 8)}`);
-            process.exit(1);
-          }
+          const prepared = await wakeCloudHost({ hostArg, onReached, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
+          await refuseHeld([prepared.deviceId]);
           const claim = await client.mutation(api.cloud.claimSharedCheckout, {
             api_token: token, conversation_id: conversationId, device_id: prepared.deviceId,
             project_path: prepared.repoPath, expect_token: expectToken,
@@ -471,6 +492,7 @@ export function registerCloudCommand(program: Command): void {
           refreshCloudCheckout(prepared, { moveHead: true }, say);
           await waitForDeviceOnline(client, api, token, prepared.deviceId, say);
           const branch = `codecast/${freshWorktreeName()}`;
+          await refuseHeld([prepared.deviceId]);
           onStep("worktree");
           say(`preparing the host checkout on ${branch} (cast ws root: ports, secret files, install)`);
           const ws = await acquireRemoteRootCheckout(prepared.host, prepared.repoPath, prepared.seedCwd, branch, { onProgress: say });
@@ -495,17 +517,15 @@ export function registerCloudCommand(program: Command): void {
           return;
         }
 
-        const prepared = await prepareCloudHost({ hostArg, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
-        if (deviceId && deviceId !== prepared.deviceId) {
-          console.error(`the row is parked on device ${deviceId.slice(0, 8)} but host ${prepared.cloud.id} is device ${prepared.deviceId.slice(0, 8)}`);
-          process.exit(1);
-        }
+        const prepared = await prepareCloudHost({ hostArg, onReached, seedCwd, repoRoot, startFrom, onProgress: say, onStep, session: conversationId });
         await waitForDeviceOnline(client, api, token, prepared.deviceId, say);
+        await refuseHeld([prepared.deviceId]);
         onStep("seed");
         const seed = await seedForHost(prepared, { startFrom });
         if (seed.reason) say(`starting from origin/main: ${seed.reason}`);
         else say(seed.source === "checkout" ? `seeding from ${seed.branch ?? "detached HEAD"} @ ${seed.base.slice(0, 8)}${seed.dirty ? " with uncommitted changes" : ""}` : `starting from origin/main @ ${seed.base.slice(0, 8)}`);
         const name = target.worktree_name || freshWorktreeName();
+        await refuseHeld([prepared.deviceId]);
         onStep("worktree");
         say(`acquiring worktree ${name} on the host (install runs there)`);
         const ws = await acquireRemoteWorkspace(prepared.host, prepared.repoPath, name, prepared.seedCwd, seed, { onProgress: say, moved: chosen.moved });

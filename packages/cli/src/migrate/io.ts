@@ -221,6 +221,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
     loadBatch: () => client.query(api.sessionMigrations.runnerBatch, { api_token: token, batch_id: batchId, device_id: myDeviceId }),
     begin: (migrationId) => mutate(api.sessionMigrations.beginSession, { api_token: token, migration_id: migrationId, device_id: myDeviceId, rereads_wait: true }),
     facts: (migrationId) => client.query(api.sessionMigrations.sessionFacts, { api_token: token, migration_id: migrationId }),
+    hold: async (migrationId) => (await client.query(api.sessionMigrations.sessionFacts, { api_token: token, migration_id: migrationId }))?.held ?? null,
     report: async (migrationId, patch) => {
       await mutate(api.sessionMigrations.reportSession, { api_token: token, migration_id: migrationId, ...patch });
     },

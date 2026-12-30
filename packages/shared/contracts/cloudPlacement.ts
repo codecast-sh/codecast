@@ -184,6 +184,30 @@ export function isRecordsReservation(d: { reserved_for?: string | null } | null 
   return /^records/i.test(d?.reserved_for?.trim() ?? "");
 }
 
+/** A machine a person switched off: its reservation is exactly "off" or starts with "off:". Nothing wakes it by itself while that stands; its wake stamp, messages and sessions stay for when it is lifted. */
+export function isOffReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^off(:|$)/i.test(d?.reserved_for?.trim() ?? "");
+}
+
+type MachineRow = { device_id: string; reserved_for?: string | null; cloud_host?: { instance_id?: string } | null };
+
+/**
+ * The row that says whether this machine is held (kept for its records, or switched off). A cloud machine set up again
+ * gets a new device id and can leave its old row behind, so one instance can have several rows, and a hold on any of
+ * them holds the machine. The row itself when it is held, or when none of its machine is.
+ */
+export function machineHoldRow<T extends MachineRow>(d: T, devices: ReadonlyArray<T>): T {
+  const held = (r: T) => isRecordsReservation(r) || isOffReservation(r);
+  const instance = d.cloud_host?.instance_id;
+  if (held(d) || !instance) return d;
+  return devices.find((r) => r.cloud_host?.instance_id === instance && held(r)) ?? d;
+}
+
+/** Whether automatic placement skips this machine: reserved itself, or held under another of its ids. */
+export function isReservedMachine<T extends MachineRow>(d: T, devices: ReadonlyArray<T>): boolean {
+  return isReservedDevice(machineHoldRow(d, devices));
+}
+
 /** What a continue or an account switch left out, named by machine: "3 left stopped: Worker 1 is kept for its records". Empty when nothing was. */
 export function keptStoppedText(count: number | undefined, machines: readonly string[] = []): string {
   if (!count) return "";
