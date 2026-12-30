@@ -257,7 +257,15 @@ describe("a queued move never starts a machine that is switched off", () => {
     expect(s.rows()).toEqual(before);
   });
 
-  test.each([undefined, "records, until lifted", "ci: pool"])("a machine reserved as %p takes its moves as before", async (reserved_for) => {
+  test("a new move to a machine kept for its records is refused before it is queued", async () => {
+    const s = setup({ conversations: [local("c1")], box: { reserved_for: "records, until lifted" } });
+    const before = structuredClone(s.rows());
+    await expect(queued(s, ["c1"], "box")).rejects.toThrow(/reserved for its records/);
+    expect(s.rows()).toEqual(before);
+    expect(s.runners()).toEqual([]);
+  });
+
+  test.each([undefined, "ci: pool"])("a machine reserved as %p takes its moves as before", async (reserved_for) => {
     const s = setup({ conversations: [local("c1")], box: { reserved_for } });
     const batch = await queued(s, ["c1"], "box");
     expect(await reissueWaitingMigrations(s.ctx, ME as any, "laptop")).toHaveLength(1);

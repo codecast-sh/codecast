@@ -16,6 +16,7 @@
 // worktree gets a merge_back command on the machine that holds the worktree,
 // which reports back here; blocked and killed workers keep their worktree, and
 // the parent is told either way.
+import { keepRefusedWords, recordsRefusalOn, refuseNewWorkOn, RecordsRefusal } from "./lib/recordsMachine";
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -26,6 +27,7 @@ import { enqueuePendingMessage, formatSessionMessage } from "./pendingMessages";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "./inboxFilters";
 import { titleWaitingSession } from "./lib/provisionalTitle";
 import { runningSlotOf } from "./lib/fleetSlots";
+import { liveRunOfSession } from "./lib/parkedWake";
 export { fleetSlotOf, runningSlotOf } from "./lib/fleetSlots";
 import {
   ACTIVE_AGENT_STATUSES,
@@ -70,13 +72,19 @@ export interface QueuedStart {
   // would have (spawnSessionCore's `queueable`: a `cast spawn --subagent`
   // worker). A Ship or a line-chat reply starts as soon as its slot frees.
   queueable?: boolean;
+  // The machine a live run this worker is a station of ran on when it was filed: found by the server (spawn.ts
+  // liveRunMachineOf), never taken from a caller. Read through stationMachineOf, which asks whether the run still goes on.
+  stationOfRunOn?: string;
 }
 
 /** Start a spawned row: the start_session command and its seeded first turn. */
-export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean } = {}): Promise<void> {
+export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean; stationOfRunOn?: string; refusalAsSessionError?: boolean } = {}): Promise<string | null> {
+  const refused: { text?: string } = {};
   await enqueueStartSession(ctx, runnerUserId, {
     queueable: opts.queueable,
     targetIsDefault: opts.targetIsDefault,
+    ...(opts.stationOfRunOn ? { stationOfRunOn: opts.stationOfRunOn } : {}),
+    ...(opts.refusalAsSessionError ? { onRefusal: (r: string) => { refused.text = r; } } : {}),
     conversationId,
     agentType: start.agentType,
     projectPath: start.projectPath,
@@ -99,11 +107,18 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
   // is ready. Never before the start: a pending message on a row nobody runs
   // yet would bring the session up and walk past the queue.
   const prompt = (start.prompt ?? "").trim();
+  // Refused on a machine reserved for its records: nothing starts, and a waiting first message would be any machine's
+  // to claim. Its words stay on the row, in the refusal.
+  if (refused.text) {
+    await keepRefusedWords(ctx, conversationId, { author: (start.briefFromUserId ?? start.callerUserId ?? runnerUserId) as Id<"users">, content: prompt });
+    return refused.text;
+  }
   if (prompt) {
     const conversation = await ctx.db.get(conversationId);
     const author = (start.briefFromUserId ?? start.callerUserId ?? runnerUserId) as Id<"users">;
     await enqueuePendingMessage(ctx, conversation, author, { content: prompt });
   }
+  return null;
 }
 
 const SLOT_SCAN = 500;
@@ -187,7 +202,7 @@ async function runningSlotsOf(ctx: { db: any }, userId: Id<"users">): Promise<Ru
 }
 
 /** Give a running worker's slot back. */
-async function freeSlot(ctx: { db: any }, slot: RunningSlot): Promise<void> {
+async function freeSlot(ctx: { db: any }, slot: Pick<RunningSlot, "slotId" | "conversationId">): Promise<void> {
   if (slot.slotId) await ctx.db.delete(slot.slotId);
   else await ctx.db.patch(slot.conversationId, { subagent_slot: undefined });
 }
@@ -254,6 +269,12 @@ async function atRest(ctx: any, slot: RunningSlot, now: number): Promise<boolean
   return now - slot.row.at >= WORKER_START_WINDOW_MS;
 }
 
+/** The machine a waiting station may start on though it is reserved for its records: its run's, while that run goes on. */
+async function stationMachineOf(ctx: { db: any }, doc: any): Promise<string | undefined> {
+  const machine = (doc.subagent_queued_start as QueuedStart | undefined)?.stationOfRunOn;
+  return machine && await liveRunOfSession(ctx, doc.parent_conversation_id) ? machine : undefined;
+}
+
 /**
  * Start every queued worker the limits now admit. Returns the started ids.
  *
@@ -264,7 +285,7 @@ async function atRest(ctx: any, slot: RunningSlot, now: number): Promise<boolean
  * reads is one a running worker's heartbeat rewrites, and so a commit the
  * spawn may lose.
  */
-export async function drainFleet(ctx: any, userId: Id<"users">, opts: { reap?: "always" | "when_blocked" } = {}): Promise<string[]> {
+export async function drainFleet(ctx: any, userId: Id<"users">, opts: { reap?: "always" | "when_blocked"; again?: boolean } = {}): Promise<string[]> {
   const reap = opts.reap ?? "always";
   const now = Date.now();
   const queuedDocs = await queuedDocsOf(ctx, userId);
@@ -288,10 +309,11 @@ export async function drainFleet(ctx: any, userId: Id<"users">, opts: { reap?: "
     started = drainQueue([...running.map((s) => s.row), ...queued], machines);
   }
   const byId = new Map(queuedDocs.map((d) => [String(d._id), d]));
+  const refusedIds = new Set<string>();
   for (const id of started) {
     const doc = byId.get(id)!;
     const start = doc.subagent_queued_start as QueuedStart | undefined;
-    await ctx.db.insert("subagent_slots", {
+    const slotId = await ctx.db.insert("subagent_slots", {
       user_id: doc.user_id,
       conversation_id: doc._id,
       ...(doc.parent_conversation_id ? { parent_conversation_id: doc.parent_conversation_id } : {}),
@@ -302,9 +324,32 @@ export async function drainFleet(ctx: any, userId: Id<"users">, opts: { reap?: "
     await ctx.db.patch(doc._id, { subagent_slot: undefined, subagent_queued_start: undefined });
     // A row queued before this code knew how to start it has nothing to run;
     // it still takes the slot it was given, and its owner sees it idle.
-    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable });
+    // Started while another session's slot is settled: a refusal costs only this row, and its slot goes back at once.
+    if (start && await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable, stationOfRunOn: await stationMachineOf(ctx, doc), refusalAsSessionError: true })) {
+      await freeSlot(ctx, { slotId, conversationId: doc._id });
+      refusedIds.add(id);
+    }
   }
-  return started;
+  if (!refusedIds.size) return started;
+  // One refusal turns away every worker waiting for any machine reserved for its records, so a long queue costs one
+  // sweep, not a pass per worker, and the one more pass below gives their slots to the workers behind them with none
+  // left to refuse. Judged as its start would be (enqueueStartSession): only by the machine it names, since a start
+  // that names none is never routed to a reserved one, and not when it already lives there or is a station of a run
+  // going on there.
+  const refusals = new Map<string, string | null>();
+  for (const doc of await queuedDocsOf(ctx, userId)) {
+    const start = doc.subagent_queued_start as QueuedStart | undefined;
+    const device = start?.targetDeviceId;
+    if (!device || device === doc.owner_device_id) continue;
+    if (!refusals.has(device)) refusals.set(device, await recordsRefusalOn(ctx, userId, device));
+    const refusal = refusals.get(device);
+    if (!refusal || device === await stationMachineOf(ctx, doc)) continue;
+    await ctx.db.patch(doc._id, { subagent_slot: undefined, subagent_queued_start: undefined, session_error: refusal, updated_at: Date.now() });
+    await keepRefusedWords(ctx, doc._id, start.prompt ? { author: (start.briefFromUserId ?? start.callerUserId ?? doc.user_id) as Id<"users">, content: start.prompt } : undefined);
+  }
+  // Refused workers never started: only the ones that did are returned.
+  const ran = started.filter((id) => !refusedIds.has(id));
+  return opts.again ? ran : [...ran, ...(await drainFleet(ctx, userId, { reap: "when_blocked", again: true }))];
 }
 
 /** A machine reported a new limit: judge the user's queue again. */
@@ -360,6 +405,12 @@ export async function admitSubagent(
   runnerUserId: Id<"users">,
   opts: { device: string | null; caps: SubagentCaps; start: QueuedStart },
 ): Promise<{ queued: boolean }> {
+  // Admission is the caller's request, even when a full fleet would delay the drain.
+  // Refuse a known closed destination now; later drains keep failures on their own rows.
+  const doc = await ctx.db.get(conversationId);
+  const target = opts.start.targetDeviceId;
+  const station = target && target === opts.start.stationOfRunOn && await liveRunOfSession(ctx, doc?.parent_conversation_id);
+  if (target && target !== doc?.owner_device_id && !station) await refuseNewWorkOn(ctx, runnerUserId, target);
   await ctx.db.patch(conversationId, {
     subagent_slot: "queued",
     subagent_slot_at: Date.now(),
@@ -368,7 +419,10 @@ export async function admitSubagent(
     subagent_queued_start: opts.start,
   });
   const started = await drainFleet(ctx, runnerUserId, { reap: "when_blocked" });
-  const queued = !started.includes(String(conversationId));
+  // Refused on a machine reserved for its records, it is neither started nor waiting.
+  const row = await ctx.db.get(conversationId);
+  const queued = !started.includes(String(conversationId)) && row?.subagent_slot === "queued";
+  if (!queued && !started.includes(String(conversationId)) && row?.session_error) throw new RecordsRefusal(row.session_error);
   if (queued) await titleWaitingSession(ctx, await ctx.db.get(conversationId));
   return { queued };
 }

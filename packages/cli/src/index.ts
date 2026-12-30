@@ -22614,7 +22614,8 @@ workflow
           // Nobody's run: its gates never fall back to the session the task's change came from.
           ...(noSubject ? { no_subject: true } : {}),
           ...(options.force ? { force: true } : {}),
-          ...(options.detach ? { detach: true, run_on_device: deviceId() } : {}),
+          run_on_device: deviceId(),
+          ...(options.detach ? { detach: true } : {}),
           ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).originOf(projectPath) ?? undefined, ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
         });
         if (createResult?.queued) { // the role's machines are full: nothing starts here, and the problem waits in the line's queue
