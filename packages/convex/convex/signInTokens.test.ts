@@ -167,3 +167,55 @@ test("signing out forgets the session's hashes", async () => {
   expect(await t.run((ctx) => ctx.db.query("refresh_secrets").collect())).toEqual([]);
   expect((await refresh(t, first.refreshToken))!.tokens).toBeNull();
 });
+
+test("emergency sign-out revokes existing reads and writes but preserves a later sign-in for the same user", async () => {
+  const t = start();
+  delete process.env.SIGN_IN_KEY_SOURCE;
+  const first = await signUp(t);
+  const claims = (await jwtVerify(first.token, own.publicKey)).payload;
+  const old = t.withIdentity({ subject: claims.sub!, issuer: claims.iss! });
+  await old.mutation(api.users.updateProfile, { bio: "before" });
+  expect(await old.query(api.users.getCurrentUser, {})).toMatchObject({ bio: "before" });
+  const before = await t.run(async (ctx) => (await ctx.db.query("authSessions").first())!._creationTime + 1);
+  process.env.SIGN_IN_KEY_SOURCE = "kms";
+  const later = (await t.action(api.auth.signIn, { provider: "password", params: { email: "ana@example.test", password: PASSWORD, flow: "signIn" } }) as any).tokens;
+  const subject = (await verifiedByKms(later.token)).sub!;
+  const current = t.withIdentity({ subject });
+  // An empty question reaches validation only after the action checks the session.
+  const ask = { conversation_id: "unused", question: "" };
+  expect(await t.action(internal.endSessions.run, { dry: false, before })).toMatchObject({ done: true, rows: { authSessions: 1 } });
+  expect(await old.query(api.users.getCurrentUser, {})).toBeNull();
+  expect(await old.query(api.auth.isAuthenticated, {})).toBe(false);
+  await expect(old.action(api.sessionAsk.askFromWeb, ask)).rejects.toMatchObject({ data: { code: "UNAUTHENTICATED" } });
+  await expect(current.action(api.sessionAsk.askFromWeb, ask)).rejects.toMatchObject({ data: { code: "INVALID" } });
+  await expect(old.mutation(api.users.updateProfile, { bio: "revoked" })).rejects.toThrow("Not authenticated");
+  expect(await current.query(api.users.getCurrentUser, {})).toMatchObject({ bio: "before" });
+  await current.mutation(api.users.updateProfile, { bio: "after" });
+  expect(await current.query(api.users.getCurrentUser, {})).toMatchObject({ bio: "after" });
+});
+
+test("missing and mismatched legacy refresh rows cannot end the named session", async () => {
+  const t = start();
+  const first = await signUp(t);
+  const other = await signUp(t, "ben@example.test");
+  await forgetHashes(t);
+  const [row] = other.refreshToken.split("|");
+  const [, session] = first.refreshToken.split("|");
+  const wrong = `${row}|${session}`;
+  expect((await refresh(t, wrong))!.tokens).toBeNull();
+  await t.run(async (ctx) => { await ctx.db.delete(row as any); });
+  expect((await refresh(t, wrong))!.tokens).toBeNull();
+  expect((await refresh(t, asOld(first.refreshToken)))!.tokens).not.toBeNull();
+});
+
+test("a malformed matching public key leaves the same refresh token usable after repair", async () => {
+  const t = start();
+  const first = await signUp(t);
+  const right = process.env.SIGN_IN_JWKS!;
+  const broken = JSON.parse(right);
+  delete broken.keys[0].n;
+  process.env.SIGN_IN_JWKS = JSON.stringify(broken);
+  expect(await refresh(t, first.refreshToken)).toBeNull();
+  process.env.SIGN_IN_JWKS = right;
+  expect((await refresh(t, first.refreshToken))!.tokens).not.toBeNull();
+});

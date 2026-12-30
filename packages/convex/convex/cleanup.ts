@@ -1,3 +1,4 @@
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { noteWriteCause } from "./lifecycleEvents";
 import { internalMutation, mutation } from "./functions";
@@ -757,13 +758,9 @@ export const deleteConversationBySessionId = internalMutation({
 export const deleteCursorConversationsWithMessages = mutation({
   args: {},
   handler: async (ctx) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
-    const user = await ctx.db
-      .query("users")
-      .withIndex("email", (q) => q.eq("email", identity.email))
-      .first();
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const user = await ctx.db.get(userId);
     if (!user) throw new Error("User not found");
     // A leftover bulk delete with no caller in the repo: operators only.
     if (!isStaff(user)) throw new Error("Not authorized");

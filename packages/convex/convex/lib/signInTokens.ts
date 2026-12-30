@@ -55,9 +55,13 @@ export async function signInToken(subject: string, now = Date.now()): Promise<st
   const input = jwtInput(claims, kid);
   const signature = (await signRs256(SIGN_IN_KEY_ENV, text.encode(input))) as Uint8Array<ArrayBuffer>;
   const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
-  const key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e }, rsa, false, ["verify"]);
-  if (!(await crypto.subtle.verify(rsa, key, signature, text.encode(input)))) throw notPublished();
-  return `${input}.${encodeBase64(signature, "base64url")}`;
+  try {
+    const key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e }, rsa, false, ["verify"]);
+    if (await crypto.subtle.verify(rsa, key, signature, text.encode(input))) return `${input}.${encodeBase64(signature, "base64url")}`;
+  } catch {
+    // An unusable public key needs the same retry as a missing or mismatched one.
+  }
+  throw notPublished();
 }
 
 /** Sign a token nobody can use (it ended in 1971), to learn whether signing works. */

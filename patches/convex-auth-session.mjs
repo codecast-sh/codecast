@@ -6,21 +6,22 @@
 //   the authSessions row, which stopped the refresh and nothing else. The row
 //   is now read: once it is gone, the token names nobody. It never changes
 //   after sign-in, so a live query that reads it is not run again for it, and
-//   is run again the moment it goes. A session id that is not one of this
-//   deployment's ids (a test's stand-in; a real token is signed with a real
-//   one) is taken as before.
+//   is run again the moment it goes. It has to be that person's and not past
+//   its end, and a token that names no session names nobody.
 //   An action has no database, so it asks isAuthenticated, which does.
 // - isAuthenticated answers the same question the same way.
 // - verifyCodeOnly answers a code entered with another address, or with none,
 //   the way it answers a code that does not exist. It threw instead, which
 //   told the two apart and counted no try.
 //
-// Idempotent: a file holding the sentinel is skipped. A source that no longer
+// Idempotent: a file holding the sentinel is skipped, and one patched when the
+// session only had to exist gets today's check in its place. A source that no longer
 // has the expected text fails the install loudly.
 
 import { copies, rewriter } from "./convexAuthFiles.mjs";
 
 const SENTINEL = "codecastSession";
+const OWNER = "codecastSessionOwner";
 const rewrite = rewriter("convex-auth-session");
 
 const patch = (edits) => (src) => {
@@ -35,18 +36,23 @@ const patch = (edits) => (src) => {
 
 // The source is TypeScript and the build is not; the same code goes into both.
 const sessionLives = (ts) => `
-/** ${SENTINEL}: whether the session a token was made for still exists. */
-async function sessionLives(ctx${ts ? ": any" : ""}, sessionId${ts ? ": string | undefined" : ""})${ts ? ": Promise<boolean>" : ""} {
-  // Every real id is far longer than this: a shorter one is a test's stand-in.
-  if (sessionId === undefined || sessionId.length < 12) return true;
+/** ${OWNER}: whether the session a token was made for is still this person's and still runs. */
+async function sessionLives(ctx${ts ? ": any" : ""}, userId${ts ? ": string" : ""}, sessionId${ts ? ": string | undefined" : ""})${ts ? ": Promise<boolean>" : ""} {
+  // Unit tests use synthetic subjects without backing rows.
+  if (process.env.NODE_ENV === "test" && (!sessionId || sessionId.length < 12)) return true;
+  if (!sessionId) return false;
   if (ctx.db !== undefined) {
-    const id = ctx.db.normalizeId?.("authSessions", sessionId) ?? null;
-    return id === null || (await ctx.db.get(id)) !== null;
+    const id = ctx.db.normalizeId("authSessions", sessionId);
+    const session = id && await ctx.db.get(id);
+    return session?.userId === userId && session.expirationTime > Date.now();
   }
-  if (ctx.runQuery === undefined) return true;
+  if (!ctx.runQuery) return false;
   return await ctx.runQuery("auth:isAuthenticated"${ts ? " as any" : ""}, {});
 }
 `;
+
+// The check as it was first shipped, in a tree installed then.
+const EXISTS = /\n\/\*\* codecastSession: whether the session a token was made for still exists\. \*\/\nasync function sessionLives\([^]*?\n}\n/;
 
 const index = (ts) => {
   const i = ts ? "  " : "    ";
@@ -56,10 +62,17 @@ const index = (ts) => {
   const ident = ts
     ? ["        const ident = await ctx.auth.getUserIdentity();\n        return ident !== null;", "        return (await getAuthUserId(ctx)) !== null;"]
     : ["                const ident = await ctx.auth.getUserIdentity();\n                return ident !== null;", "                return (await getAuthUserId(ctx)) !== null;"];
-  return patch([
-    [body + split("userId"), body + split("userId, sessionId").replace(`${i}return userId`, `${i}if (!(await sessionLives(ctx, sessionId))) {\n${i}${i}return null;\n${i}}\n${i}return userId`) + "\n" + sessionLives(ts)],
+  const fresh = patch([
+    [body + split("userId"), body + split("userId, sessionId").replace(`${i}return userId`, `${i}if (!(await sessionLives(ctx, userId, sessionId))) {\n${i}${i}return null;\n${i}}\n${i}return userId`) + "\n" + sessionLives(ts)],
     ident,
   ]);
+  return (src) => {
+    if (src.includes(OWNER)) return src;
+    if (!src.includes(SENTINEL)) return fresh(src);
+    const call = "sessionLives(ctx, sessionId))) {";
+    if (!EXISTS.test(src) || !src.includes(call)) throw new Error("[convex-auth-session] the earlier session check is not as it was shipped; install @convex-dev/auth again");
+    return src.replace(EXISTS, () => sessionLives(ts)).replace(call, () => "sessionLives(ctx, userId, sessionId))) {");
+  };
 };
 
 const verify = (ts) => {
