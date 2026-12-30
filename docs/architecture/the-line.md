@@ -207,10 +207,12 @@ Node fidelity. `definition`, `reviewer`, `timeout` and `temperature` are
 persisted on `workflows.nodes` (schema, `workflows.upsert`, the CLI push) so a
 run the daemon executes from the stored graph matches a local run.
 
-A run's own session that is out of usage goes on as the other agent after a
-few minutes (`subjectLimit.ts`). `keeps_agent=true` on a station turns that
-off: the session waits for its limit and gets no message, for a reviewer whose
-verdict counts only when nothing reached it after its brief.
+A run may write to its session after the brief: one out of usage goes on as the
+other agent, one that ends without a verdict or handoff is asked for it once,
+and one whose process died is woken. `one_brief=true` on a station turns all
+three off, for a reviewer whose verdict counts only when nothing reached it
+after its brief: the session waits for its limit, and the station ends without
+an answer when the session does.
 
 ## L9. The sweep starts the line
 
