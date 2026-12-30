@@ -8,6 +8,7 @@ import { makeDecisionPageReferencesDb } from "./lib/decisionParkWake";
 import { userMayRead } from "./lib/decisionAccess";
 import { finishPageIndex } from "./pagesShown.testkit";
 import { OPTIONS, type World, world } from "./cardPages.testkit";
+import { attachedPages, pageAccessLine } from "../../cli/src/decidePages";
 
 async function cli(w: World, run: (publish: (args: string[], input: string) => Promise<{ code: number; out: string; err: string }>) => Promise<void>, beforeWrite?: () => Promise<void>, indexReady = true) {
   if (indexReady) await finishPageIndex(w);
@@ -47,6 +48,30 @@ async function page(w: World, path: string) {
   await w.askedBefore(session, { report_slug: slug });
   return slug;
 }
+
+for (const requestedPublic of [false, true]) test(`an expired public file republished as a decision report is not described as open${requestedPublic ? " with --public" : " for its decision"}`, async () => {
+  const w = await world();
+  const session = await w.session("team");
+  const source_path = "/w/expired-report.html";
+  const { slug } = await w.publish(session, { access: undefined, source_path });
+  const row = await w.page(slug);
+  await w.t.run((ctx) => ctx.db.patch(row._id, { expires_at: 1 }));
+  const republished = await w.publish(session, { source_path, access: { card_only: !requestedPublic } });
+  expect([republished.slug, republished.card_only]).toEqual([slug, false]);
+  const posted = await w.post("/cli/decide", { session_id: String(session), question: "Which?", options: OPTIONS, blocking: true, report_slug: slug });
+  expect(posted.body.error).toBeUndefined();
+  const published = [{ ...republished, url: `https://codecast.sh/a/${slug}` }];
+  const { open, shut } = attachedPages(posted.body, [slug], published);
+  const line = pageAccessLine(published, requestedPublic, open, shut)!;
+  expect(line).toContain("The link alone did not open it when the decision was posted");
+  expect(line).not.toContain("it opens for you");
+  expect(line).not.toContain("--public");
+  expect((await w.serve(slug)).status).toBe(410);
+  expect(await w.opens(w.owner, slug)).toBe(false);
+  expect((await w.page(slug)).card_gate).toBeUndefined();
+  await w.t.run((ctx) => ctx.db.patch(row._id, { expires_at: undefined }));
+  expect((await w.serve(slug)).status).toBe(200);
+});
 
 test("a real list with an unreadable team decision changes no pages, while named closes still work", async () => {
   const w = await world();
