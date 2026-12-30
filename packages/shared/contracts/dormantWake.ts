@@ -99,6 +99,8 @@ export interface DormantWakeSession {
   pending_api_error?: boolean | null;
   pending_api_error_kind?: string | null;
   recovery_until?: number | null;
+  session_error?: string | null;
+  last_turn_origin?: string | null;
   /** The pane's heartbeat, which vouches for the daemon's open-task report (sessionActivity). */
   last_heartbeat?: number | null;
   workflow_run_id?: string | null;

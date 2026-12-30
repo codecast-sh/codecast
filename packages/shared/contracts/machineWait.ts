@@ -29,6 +29,10 @@ export function isUnservedSession(input: {
     (input.hasPending || (input.lastRoleIsUser && !input.runsInParent)) && !input.recentlyUpdated;
 }
 
+/** What a session on a machine kept for its records shows beside its stop reason, as session_error (convex lib/recordsHold.ts). */
+export const RECORDS_KEPT_NOTE =
+  "Its machine is kept for its records, so nothing wakes this session by itself. Once that ends, a stop of the last 8 days is picked up again. A message to it gets through at any time.";
+
 /** How long a session behind an undelivered machine message keeps what it
  *  declared. Measured from when the wait began, never from updated_at: each
  *  message queued behind a frozen machine moves that, so a bound on it never

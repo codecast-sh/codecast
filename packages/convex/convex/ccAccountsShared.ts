@@ -772,6 +772,8 @@ export const LOGIN_FLOW_STALE_MS = 6 * 60 * 1000;
 // An account that parked sessions is spent for its rolling 5h window; after
 // that it becomes a candidate again even without fresh usage data.
 export const AUTO_SWITCH_SESSION_WINDOW_MS = 5 * 60 * 60 * 1000;
+// How soon another account must have room for a machine with a dead login to wait for it instead of its person's sign-in.
+export const DEAD_LOGIN_WAIT_MS = 24 * 60 * 60 * 1000;
 // A usage snapshot can overrule an attempt's blackout only if it was fetched
 // this long after the attempt: by then the switch has settled (kill + resume
 // + continue takes a couple of minutes) and a limit the fleet hit right away

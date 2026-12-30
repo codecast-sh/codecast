@@ -1,4 +1,5 @@
 import { UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
+import { RECORDS_KEPT_NOTE } from "@codecast/shared/contracts/machineWait";
 import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 
 // The rows a fleet revive acts on, those with a process of their own first.
@@ -44,9 +45,7 @@ export function skippedBlockedWorkers<T extends { _id?: unknown; pending_api_err
   return workers.filter((c) => !acted.has(String(c._id)));
 }
 
-/** What a session on a machine kept for its records shows beside its stop reason, as session_error (recordsHold.ts). */
-export const RECORDS_KEPT_NOTE =
-  "Its machine is kept for its records, so nothing wakes this session by itself. Once that ends, a stop of the last 8 days is picked up again. A message to it gets through at any time.";
+export { RECORDS_KEPT_NOTE };
 
 /** Takes that note off again. Part of every patch that ends the stop. */
 export const withoutKeptNote = (conv: { session_error?: string | null }): { session_error?: undefined } =>

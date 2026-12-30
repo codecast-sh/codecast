@@ -380,7 +380,7 @@ export const CLIENT_ERROR_BANNER_PREFIX = "⚠ Turn stopped:";
 // Then it's kind "auth" and gets the "Authentication required" card with the
 // client-correct remedy; otherwise it's an informative "error".
 const CLIENT_AUTH_ERROR_RE =
-  /\b(?:api[\s_-]?key|apikey|authenticat|unauthori[sz]|not logged in|\/login\b|invalid.{0,12}(?:key|token|credential)|missing.{0,20}(?:key|token|credential|api|location)|no .{0,16}(?:api key|credential)|credential|GOOGLE_VERTEX_LOCATION|location setting is missing|oauth|permission denied|forbidden|\b401\b|\b403\b)/i;
+  /\b(?:api[\s_-]?key|apikey|authenticat|unauthori[sz]|not logged in|\/login\b|invalid.{0,12}(?:key|token|credential)|access token could not be refreshed|missing.{0,20}(?:key|token|credential|api|location)|no .{0,16}(?:api key|credential)|credential|GOOGLE_VERTEX_LOCATION|location setting is missing|oauth|permission denied|forbidden|\b401\b|\b403\b)/i;
 
 // A codex plan-window park recorded BEFORE codecast learned to read the
 // structured code (ct-49676). Those turns kept only the provider's prose,

@@ -26,7 +26,7 @@ import {
   ccAccountsArgValidator,
   normalizeCcAccounts,
   decideAutoSwitch,
-  AUTO_SWITCH_SESSION_WINDOW_MS,
+  DEAD_LOGIN_WAIT_MS,
   fallbackProfiles,
   recoveryModeOf,
   splitAuthParks,
@@ -95,6 +95,8 @@ import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark
 import {
   MAX_REVIVE,
   onCodexLogin,
+  isCodexStop,
+  codexLoginServes,
   raisesAccountNotice,
   listBlockedConversations,
   dismissSkippedWorkersAutomatically,
@@ -1725,9 +1727,8 @@ export const autoSwitchCheck = internalMutation({
     const recentEnough = (c: Doc<"conversations">): boolean =>
       allowSwitch || blockedAt(c) >= now - AUTO_CONTINUE_WINDOW_MS;
     const actable = (c: Doc<"conversations">): boolean => onClaudeAccount(c) && recentEnough(c) &&
-      (c.pending_api_error_kind === "limit"
-        ? c.agent_type !== "codex" || onCodexLogin(c)
-        : c.pending_api_error_kind === "auth" && (!c.owner_device_id || c.owner_device_id === primary.device_id));
+      (c.agent_type === "codex" ? isCodexStop(c) : c.pending_api_error_kind === "limit" || c.pending_api_error_kind === "auth" && (!c.owner_device_id || c.owner_device_id === primary.device_id));
+    const signedOut = (c: Doc<"conversations">) => c.pending_api_error_kind === "auth" && c.agent_type !== "codex";
     // Let the paced batches finish before another pass can replace their probe.
     // Their next tick starts as late as every other job.
     if (state.limit_probe && state.throttle_check_at && state.throttle_check_at >= now - THROTTLE_CONTINUE_SPACING_MS - ((await jobLagMs(ctx)) ?? 0)) {
@@ -1741,14 +1742,14 @@ export const autoSwitchCheck = internalMutation({
     const turns = recoveryTurns(pass, now, activeProfile, codex?.profiles.find((p) => p.email === codex.active_email), held ? state.last_action_at : undefined);
     const parks = listed.blocked.filter(actable);
     // A dead login needs a switch. Leave those slots for sessions we can resume.
-    const auth = parks.filter((c) => c.pending_api_error_kind === "auth");
+    const auth = parks.filter(signedOut);
     const dead = allowSwitch ? 0 : splitAuthParks(auth, primary, attempts, now).dead.length;
-    const candidates = dead ? parks.filter((c) => c.pending_api_error_kind !== "auth") : parks;
+    const candidates = dead ? parks.filter((c) => !signedOut(c)) : parks;
     const { taken, left } = capPass(await turns.candidates(ctx, candidates, args.sweep_at), MAX_REVIVE);
     const recordContinue = (rows: Doc<"conversations">[], res: RecoveryDelivery & { probe: { conversation_id: string } | null }) =>
       turns.record(ctx, listed.blocked, res.probe ? rows.filter((c) => c._id === res.probe?.conversation_id) : rows, res);
     const blocked = [...taken, ...[...parents, ...stations].filter(actable)];
-    const limitBlocked = blocked.filter((c) => c.pending_api_error_kind === "limit");
+    const limitBlocked = blocked.filter((c) => !signedOut(c));
     // A park is evidence about the account the session RAN on, and a Codex
     // session does not run on a Claude account: its window, its reset time and
     // its reset credit are all Codex's. So each provider gets its own pass of
@@ -1794,7 +1795,7 @@ export const autoSwitchCheck = internalMutation({
     }
     const pinned = allowSwitch ? await pinModelLimitParks(ctx, args.user_id, { parks: minority, online, primary, now }) : [];
     await turns.record(ctx, listed.blocked, minority.map((p) => p.conv), { sentIds: pinned.map((p) => p.conversation_id) });
-    const authParks = blocked.filter((c) => c.pending_api_error_kind === "auth");
+    const authParks = blocked.filter(signedOut);
     const { restart: authRestart, dead: authDead } = splitAuthParks(
       authParks,
       primary,
@@ -1805,12 +1806,12 @@ export const autoSwitchCheck = internalMutation({
     const activeDead = dead > 0 || authDead.length > 0;
     const authSwitch = allowSwitch && activeDead ? authParks : [];
     // A dead login waits for the person's sign-in, unless a switch may leave it for an account with room now or within a
-    // session window. A park on one model's week has no check booked. A Codex park on a records machine is never acted
+    // day. A park on one model's week has no check booked. A Codex park on a records machine is never acted
     // on, nor is one whose machine has no meter and has spent its one try.
-    const canLeave = allowSwitch && fallbackProfiles(activeProfiles, activeEmail, now + AUTO_SWITCH_SESSION_WINDOW_MS).length > 0;
+    const canLeave = allowSwitch && fallbackProfiles(activeProfiles, activeEmail, now + DEAD_LOGIN_WAIT_MS).length > 0;
     const triedBlind = new Set(online.filter((d) => stillParked.includes(d.device_id) && !codexMeterOf(d)).map((d) => d.device_id));
     waits.recoverable = parks.filter((c) => c.agent_type === "codex"
-      ? !recordsHosts.has(c.owner_device_id ?? primary.device_id) && !triedBlind.has(c.owner_device_id ?? "")
+      ? !recordsHosts.has(c.owner_device_id ?? primary.device_id) && !triedBlind.has(c.owner_device_id ?? "") && codexLoginServes(c, online.find((d) => d.device_id === c.owner_device_id) ?? primary, now)
       : (canLeave || !activeDead) && !minority.some((m) => m.conv._id === c._id && !pinned.some((p) => p.conversation_id === c._id)));
     const targets = [...claudeLimit, ...authSwitch];
     if (targets.length === 0 && authRestart.length === 0 && codexLimit.length === 0) {
