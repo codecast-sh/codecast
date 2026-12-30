@@ -9,8 +9,8 @@ import { userMayRead } from "./lib/decisionAccess";
 import { finishPageIndex } from "./pagesShown.testkit";
 import { OPTIONS, type World, world } from "./cardPages.testkit";
 
-async function cli(w: World, run: (publish: (args: string[], input: string) => Promise<{ code: number; out: string; err: string }>) => Promise<void>, beforeWrite?: () => Promise<void>) {
-  await finishPageIndex(w);
+async function cli(w: World, run: (publish: (args: string[], input: string) => Promise<{ code: number; out: string; err: string }>) => Promise<void>, beforeWrite?: () => Promise<void>, indexReady = true) {
+  if (indexReady) await finishPageIndex(w);
   const home = mkdtempSync(join(tmpdir(), "pages-shown-cli-"));
   const config = join(home, ".codecast");
   mkdirSync(config);
@@ -77,6 +77,49 @@ test("a real list without unreadable decisions closes normally", async () => {
       expect(await w.opens(w.mate, slug)).toBe(true);
     }
   });
+}, 60_000);
+
+for (const status of ["pending", "answered"] as const) {
+  test(`an unrelated ${status} private teammate decision does not block an indexed list`, async () => {
+    const w = await world();
+    const slugs = [await page(w, "/w/first.html"), await page(w, "/w/second.html")];
+    await w.t.run(async (ctx) => {
+      const conversation_id = await ctx.db.insert("conversations", { user_id: w.mate, team_id: w.team, session_id: "unrelated-private-decision", started_at: 1, updated_at: 1, message_count: 0, is_private: true });
+      await ctx.db.insert("session_decisions", { conversation_id, session_id: "unrelated-private-decision", user_id: w.mate, asked_user_ids: [w.mate], team_id: w.team, question: "Which?", options: OPTIONS, blocking: true, status, created_at: 1 });
+    });
+    await cli(w, async (publish) => {
+      const result = await publish(["set", "-", "--team", "--json"], slugs.join("\n"));
+      expect(result.code).toBe(0);
+      expect(result.out.trim().split("\n").map((line) => JSON.parse(line).result)).toEqual(["closed", "closed"]);
+      for (const slug of slugs) {
+        expect((await w.serve(slug)).status).toBe(403);
+        expect(await w.opens(w.mate, slug)).toBe(true);
+      }
+    });
+  }, 60_000);
+}
+
+test("an index still being prepared changes nothing and asks the real CLI caller to retry the list", async () => {
+  const w = await world();
+  const slugs = [await page(w, "/w/first.html"), await page(w, "/w/second.html")];
+  let writes = 0;
+  await cli(w, async (publish) => {
+    const before = await Promise.all(slugs.map(w.page));
+    const result = await publish(["set", "-", "--team", "--json"], slugs.join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.out.trim().split("\n").map((line) => JSON.parse(line).result)).toEqual(["index_preparing", "index_preparing"]);
+    expect(result.err).toContain("Retry this list later");
+    expect(result.err).not.toContain("one by one");
+    expect(result.err).not.toContain("--public");
+    expect(await Promise.all(slugs.map(w.page))).toEqual(before);
+    expect(writes).toBe(0);
+    await finishPageIndex(w);
+    const retry = await publish(["set", "-", "--team", "--json"], slugs.join("\n"));
+    expect(retry.code).toBe(0);
+    expect(retry.out.trim().split("\n").map((line) => JSON.parse(line).result)).toEqual(["closed", "closed"]);
+    expect(writes).toBe(2);
+    for (const slug of slugs) expect((await w.serve(slug)).status).toBe(403);
+  }, async () => { writes++; }, false);
 }, 60_000);
 
 for (const mixed of [false, true]) {

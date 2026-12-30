@@ -3,6 +3,10 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+// Start and recover the one-time page-reference fill after deployment, without waiting for a list lookup.
+// Once complete this reads one marker and stops; an active fill already owns its single continuation.
+crons.interval("prepare decision page references", { minutes: 5 }, internal.pagesShown.ensureIndex, {});
+
 // Temporary sessions: expire the idle ones, delete those a day past expiry (sessionDelete.sweepTemporary).
 crons.interval("temporary session sweep", { minutes: 5 }, internal.sessionDelete.sweepTemporary, {});
 

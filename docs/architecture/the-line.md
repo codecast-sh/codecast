@@ -172,11 +172,15 @@ the open decisions by `by_task`.
   and leaves open a page another readable decision shows too (`lib/pagesShown.ts`).
   A derived page-to-decision index stores references only; the shared mutation
   writer maintains it and lookup checks the live decision's readability.
-  The first signed-in list lookup starts a one-time automatic legacy fill in
-  small, spaced pages. Lists refuse until its final page marks completion;
-  no production admin key or manual backfill is needed. A per-page lookup
-  bound gives the same generic refusal. An unreadable reference from any
-  workspace, an unreadable team decision, or an incomplete preflight leaves
+  A deployed five-minute cron starts or recovers a one-time automatic legacy
+  fill in small, spaced pages, without waiting for a list lookup. A tick during
+  a running fill creates no second continuation; after completion it only reads
+  the marker. Lists change nothing until its final page marks completion and
+  tell the caller to retry later, not to close pages individually. No production
+  admin key or manual backfill is needed. Once complete, lookups read only indexed
+  references to the requested own pages; unrelated decisions cannot block a list.
+  A per-page lookup bound gives the same generic refusal as an unreadable or stale
+  reference from any workspace. Such a reference, or an incomplete preflight, leaves
   every page unchanged with that refusal. The closing transaction checks
   every current reference against its proposed gate, including late filings.
   Named single-page closes are unchanged. The closing mutation checks the

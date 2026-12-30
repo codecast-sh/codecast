@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { internal } from "./_generated/api";
+import crons from "./crons";
+import { ensureIndex } from "./pagesShown";
 import { OPTIONS, world, type World } from "./cardPages.testkit";
 import { finishPageIndex } from "./pagesShown.testkit";
 import { makeDecisionPageReferencesDb, PAGE_REFERENCE_BATCH, PAGE_REFERENCE_DELAY, PAGE_REFERENCE_LIMIT } from "./lib/decisionParkWake";
@@ -27,7 +29,7 @@ test("missing and partially filled indexes refuse lists; dry runs never mark com
   expect([dry.read, dry.references, dry.complete]).toEqual([PAGE_REFERENCE_BATCH, PAGE_REFERENCE_BATCH, false]);
   expect([await state(w), (await refs(w)).length]).toEqual([null, 0]);
   const missing = await look(w, slug);
-  expect(missing.body).toEqual({ shown: [], not_known: true, next: null });
+  expect(missing.body).toEqual({ shown: [], not_known: true, preparing: true, next: null });
   const initial = (await state(w))!;
   expect(initial.complete).toBe(false);
   const job = await w.t.run((ctx) => ctx.db.system.get(initial.job_id!));
@@ -41,6 +43,35 @@ test("missing and partially filled indexes refuse lists; dry runs never mark com
   expect((await state(w))!.complete).toBe(true);
   expect((await refs(w)).length).toBe(PAGE_REFERENCE_BATCH + 1);
   expect((await fill(w)).read).toBe(0);
+});
+
+test("the deployed cron starts preparation without a lookup, owns one continuation, and stops at completion", async () => {
+  const job = (crons as any).crons["prepare decision page references"];
+  expect(job.schedule).toEqual({ type: "interval", minutes: 5 });
+  expect(job.name).toBe("pagesShown:ensureIndex");
+  const w = await world();
+  await legacy(w, PAGE_REFERENCE_BATCH + 1);
+  expect(await state(w)).toBeNull();
+  await w.t.mutation(internal.pagesShown.ensureIndex, {});
+  const first = (await state(w))!;
+  expect(first.complete).toBe(false);
+  await w.t.mutation(internal.pagesShown.ensureIndex, {});
+  expect((await state(w))!.job_id).toBe(first.job_id);
+  await fill(w);
+  const halfway = (await state(w))!;
+  await w.t.mutation(internal.pagesShown.ensureIndex, {});
+  expect((await state(w))!.job_id).toBe(halfway.job_id);
+  await fill(w);
+  const calls: string[] = [];
+  const complete = await w.t.run((ctx) => (ensureIndex as any)._handler({ ...ctx, db: new Proxy(ctx.db, {
+    get(target, key) {
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? (...args: unknown[]) => { calls.push(String(key)); return value.apply(target, args); } : value;
+    },
+  }) }, {}));
+  expect(complete).toBe(true);
+  expect(calls).toEqual(["query"]);
+  expect(await state(w)).toMatchObject({ complete: true });
 });
 
 test("the legacy fill stays idempotent across live filings, edits and deletion", async () => {

@@ -325,5 +325,6 @@ test("decision page references stay on the shared mutation write path", () => {
   const referenceWriter = readFileSync(join(DIR, "lib", "decisionParkWake.ts"), "utf8");
   for (const method of ["insert", "patch", "replace", "delete"]) expect(referenceWriter).toContain(`async ${method}(`);
   expect(referenceWriter).toContain("syncDecisionPageReferences(rawDb, id)");
-  expect(readFileSync(join(DIR, "lib", "pagesShown.ts"), "utf8")).not.toContain('withIndex("by_status_created"');
+  const lookup = readFileSync(join(DIR, "lib", "pagesShown.ts"), "utf8");
+  for (const index of ["by_status_created", "by_team_status_created", "by_user_status_created"]) expect(lookup).not.toContain(`withIndex("${index}"`);
 });
