@@ -20,14 +20,16 @@ import { staticClosure } from "./staticClosure.testkit";
 // 2026-12-29: users, conversations, cloud and devices each allow one more for lib/machineChange, the leaf every writer of a session's machine asks whether that machine is held.
 // 2026-12-27: users and conversations sat at their budget again, and the one more is lib/answerRoute, a leaf over the
 // shared contracts: the rule for priority cards (lib/priorityCardAccess) reads an answer's route.
+// users and teams now load sealedPlaces to carry the account selected for a
+// GitHub or Slack token through to the action that sends it.
 const BUDGETS: Record<string, number> = {
-  "users.ts": 164, // 2026-12-29: main sat at 161. The two more are who may read a profile's activity (lib/activityAccess) and the list of rows that act as an account (lib/accountAccess, a leaf that imports nothing), shared by sign-in and account deletion
+  "users.ts": 165, // 2026-12-30: lib/sealedPlaces (above) is the one more. 2026-12-29: main sat at 161. The two more are who may read a profile's activity (lib/activityAccess) and the list of rows that act as an account (lib/accountAccess, a leaf that imports nothing), shared by sign-in and account deletion
   "conversations.ts": 206, // 2026-12-26: main sat at 201, and the one helper that turns a storage id into an address (lib/storageUrl, a leaf that imports nothing) is the one more. 2026-12-30: blame reads the rows of a sha within limits (lib/commitRows), and whether a repository is the person's own (lib/ownRemote) is asked before a moved session clones it
   "agentTasks.ts": 183, // 2026-12-30: main sat 7 into its room, and a doc limited to its owner is told in three small files (lib/docLimit, a leaf every access check reads; lib/limitedDoc; lib/roleDocs), which load nothing else new
   "messages.ts": 151,
   "idleSummary.ts": 150,
   "notifications.ts": 160,
-  "teams.ts": 152, // 2026-12-30: main sat at 150. The two more are what removing a member ends: the seat in a running call (lib/callSeatEnd) and the rows that act as an account (lib/accountAccess), leaves that load no other convex file
+  "teams.ts": 153, // 2026-12-30: lib/sealedPlaces (above) is the one more. 2026-12-30: main sat at 150. The two more are what removing a member ends: the seat in a running call (lib/callSeatEnd) and the rows that act as an account (lib/accountAccess), leaves that load no other convex file
   "cloud.ts": 130, // 2026-12-29: main sat at 126, and opening a stored GitHub token where it is sent (lib/sealed, lib/sealedPlaces, lib/keyService, leaves that reach no app module) are the three more. 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,

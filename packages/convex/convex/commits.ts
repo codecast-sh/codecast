@@ -1,6 +1,6 @@
 import { mutation, query, internalAction, internalQuery, internalMutation } from "./functions";
 import { v } from "convex/values";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { Id } from "./_generated/dataModel";
 import { internal, api } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";

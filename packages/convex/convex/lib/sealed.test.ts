@@ -30,10 +30,10 @@ describe("under the key service", () => {
     const parts = enc.split(".");
     for (const i of [1, 2, 3, 4]) {
       const mixed = parts.map((p, k) => (k === i ? other[k] : p)).join(".");
-      expect(await openSealed(mixed, null)).toBeNull();
+      expect(await openSealed(mixed, PLACE)).toBeNull();
     }
-    expect(await openSealed(parts.slice(0, 4).join("."), null)).toBeNull();
-    expect(await openSealed("k1.e30.x.x.x", null)).toBeNull();
+    expect(await openSealed(parts.slice(0, 4).join("."), PLACE)).toBeNull();
+    expect(await openSealed("k1.e30.x.x.x", PLACE)).toBeNull();
   });
 
   test("a wrapped key is asked for under its workspace's name, so another workspace's name does not open it", async () => {
@@ -179,9 +179,9 @@ describe("a stored token", () => {
   test("opens where it is sent; one from before opens as it is; a damaged one is never sent", async () => {
     const stored = await sealToken(null, "xo" + "xb-1", PLACE);
     expect(stored).toStartWith("k1.");
-    expect(await openToken(stored)).toBe("xo" + "xb-1");
-    expect(await openToken("gh" + "o_plain")).toBe("gh" + "o_plain");
-    expect(await refusal(openToken(`${stored.slice(0, -4)}AAAA`))).toBeInstanceOf(KeyServiceError);
+    expect(await openToken(stored, PLACE)).toBe("xo" + "xb-1");
+    expect(await openToken("gh" + "o_plain", PLACE)).toBe("gh" + "o_plain");
+    expect(await refusal(openToken(`${stored.slice(0, -4)}AAAA`, PLACE))).toBeInstanceOf(KeyServiceError);
   });
 });
 

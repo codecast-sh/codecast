@@ -36,7 +36,7 @@ export function slackHostedUrl(f: any): string | null {
 /** Read a hosted file. A redirect is handed back, not followed, so the token stays on Slack's file host. The host is
  *  one constant name, so guardedFetch's checks on a host someone else chose have nothing to add here. */
 const readHosted = async (install: Doc<"slack_installations">, url: string) =>
-  fetch(url, { headers: { Authorization: `Bearer ${await openToken(install.bot_token)}` }, redirect: "manual" });
+  fetch(url, { headers: { Authorization: `Bearer ${await openToken(install.bot_token, "slack")}` }, redirect: "manual" });
 
 // Slack titles a pasted snippet "untitled": that names nothing, so the link
 // reads as the kind of file instead.

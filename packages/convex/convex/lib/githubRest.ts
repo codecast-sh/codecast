@@ -9,7 +9,7 @@ export const GITHUB = "https://api.github.com";
 
 /** The headers of one request. `token` is as it is stored: a sealed one is opened here, where it is used. */
 export async function githubHeaders(token: string, accept = "application/vnd.github+json") {
-  return { Authorization: `Bearer ${await openToken(token)}`, Accept: accept, "X-GitHub-Api-Version": "2022-11-28" };
+  return { Authorization: `Bearer ${await openToken(token, "github")}`, Accept: accept, "X-GitHub-Api-Version": "2022-11-28" };
 }
 
 /** One request: a 404 reads as `{ status: 404 }`, any other failure throws, `timeout_ms` without an answer included; a raw or diff `accept` answers text, else JSON. */

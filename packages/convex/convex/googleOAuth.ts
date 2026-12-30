@@ -563,7 +563,7 @@ export const finishConfirm = internalMutation({
   handler: async (
     ctx,
     args,
-  ): Promise<{ ok: boolean; error?: string; revoke_enc?: string }> => {
+  ): Promise<{ ok: boolean; error?: string; revoke_enc?: string; revoke_place?: ReturnType<typeof googlePlace> }> => {
     const rowId = (ctx.db as any).normalizeId("google_installations", args.installation_id);
     const row = rowId ? await ctx.db.get(rowId) : null;
     if (!row) return { ok: false, error: "no_such_installation" };
@@ -574,7 +574,7 @@ export const finishConfirm = internalMutation({
       // Expired pending rows are dead weight AND a live grant on the user's
       // Google account — delete here, revoke upstream (via the action).
       await ctx.db.delete(rowId);
-      return { ok: false, error: "expired", revoke_enc: r.refresh_token_enc };
+      return { ok: false, error: "expired", revoke_enc: r.refresh_token_enc, revoke_place: googlePlace(r.scope_user_id, r.email, "refresh_token_enc") };
     }
     if (r.pending_confirm_hash !== args.token_hash) {
       // Wrong token, e.g. guessed. The row stays pending — the browser holding
@@ -586,7 +586,7 @@ export const finishConfirm = internalMutation({
       // user the state named. The row binds the confirmer's Gmail to someone
       // else's account — destroy it and revoke the grant.
       await ctx.db.delete(rowId);
-      return { ok: false, error: "wrong_account", revoke_enc: r.refresh_token_enc };
+      return { ok: false, error: "wrong_account", revoke_enc: r.refresh_token_enc, revoke_place: googlePlace(r.scope_user_id, r.email, "refresh_token_enc") };
     }
     await (ctx.db as any).patch(rowId, {
       pending_confirm_hash: undefined,
@@ -616,7 +616,7 @@ export const confirmConnection = action({
     });
     if (res.revoke_enc) {
       const revokeEnc = res.revoke_enc;
-      const refreshToken = await openOr(revokeEnc, null, () => decryptRefreshToken(revokeEnc, env.clientSecret)).catch(() => null);
+      const refreshToken = await openOr(revokeEnc, res.revoke_place, () => decryptRefreshToken(revokeEnc, env.clientSecret)).catch(() => null);
       if (refreshToken) await revokeAtGoogle(refreshToken);
     }
     if (res.ok) return { ok: true };
@@ -760,7 +760,7 @@ export const disconnect = action({
     });
     if (!conn) return { ok: false, error: "no_such_installation" };
     // Best effort like the revoke itself: the row goes even when the key service is away.
-    const refreshToken = await openOr(conn.refresh_token_enc, null, () => decryptRefreshToken(conn.refresh_token_enc, env.clientSecret)).catch(() => null);
+    const refreshToken = await openOr(conn.refresh_token_enc, googlePlace(conn.user_id, conn.email, "refresh_token_enc"), () => decryptRefreshToken(conn.refresh_token_enc, env.clientSecret)).catch(() => null);
     if (refreshToken) await revokeAtGoogle(refreshToken);
     await ctx.runMutation(internalApi.googleOAuth.deleteConnection, {
       installation_id: args.installation_id,

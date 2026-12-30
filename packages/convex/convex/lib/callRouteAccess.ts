@@ -8,6 +8,7 @@ import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { canSendProductMessage } from "../pendingMessages";
 import { canAccessChannel } from "../chatAccess";
 import { isTeamMember } from "../privacy";
+import { slackBotToken } from "./sealedPlaces";
 
 /** The session a route names, when `userId` may feed it, else null. A session room's own session is its home: the room's
  *  door already decided who is in it. */
@@ -40,7 +41,7 @@ export async function slackTokenForRoute(ctx: any, args: { channel: string; team
       .query("slack_installations")
       .withIndex("by_workspace", (q: any) => q.eq("workspace_id", row.workspace_key))
       .first();
-    if (install?.bot_token) return install.bot_token;
+    if (install?.bot_token) return slackBotToken(install);
   }
   return null;
 }

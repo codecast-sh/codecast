@@ -13,8 +13,8 @@ import { fakeKms, type FakeKms } from "./keyService.testkit";
 import { getInstallationToken } from "./lib/githubAppToken";
 import { githubConnectCallbackHandler } from "./lib/githubConnect";
 import { signStateWith } from "./lib/hmac";
-import { forgetDataKeys, openToken } from "./lib/sealed";
-import { githubUserPlace } from "./lib/sealedPlaces";
+import { forgetDataKeys, openToken, sealToken } from "./lib/sealed";
+import { githubUserPlace, slackBotPlace, slackUserPlace } from "./lib/sealedPlaces";
 import { slackApi } from "./lib/slackApi";
 import { signState } from "./lib/slackOAuth";
 import { api } from "./secrets.testkit";
@@ -66,16 +66,17 @@ describe("Slack", () => {
     const state = await signState({ user_id: ana, team_id: team, scope_type: "team", return_to: "/settings", ts: Date.now() });
     before();
     const out = await t.withIdentity({ subject: `${ana}|s` }).action(api.slack.completeSlackInstall, { code: "c", state });
-    return { t, out };
+    return { t, out, ana, team };
   }
 
   test("an install stores both tokens sealed, and a call opens the one it sends", async () => {
-    const { t, out } = await install();
+    const { t, out, ana, team } = await install();
     expect(out).toMatchObject({ ok: true });
-    const [bot, person] = await t.run(async (ctx: any) => [(await ctx.db.query("slack_installations").first()).bot_token, (await ctx.db.query("slack_user_tokens").first()).token]);
-    for (const token of [bot, person]) expect(token).toStartWith("k1.");
+    const [storedBot, storedPerson] = await t.run(async (ctx: any) => [(await ctx.db.query("slack_installations").first()).bot_token, (await ctx.db.query("slack_user_tokens").first()).token]);
+    for (const token of [storedBot, storedPerson]) expect(token).toStartWith("k1.");
     const all = await everything(t);
     for (const token of [BOT, PERSON]) expect(all).not.toContain(token);
+    const { bot_token: bot, user_token: person } = await t.withIdentity({ subject: `${ana}|s` }).query(internal.slackSync.teamSlackContext, { team_id: team }) as any;
     answers["auth.test"] = () => Response.json({ ok: true });
     expect(await slackApi(bot, "auth.test")).toMatchObject({ ok: true });
     expect(await slackApi(person, "auth.test")).toMatchObject({ ok: true });
@@ -85,6 +86,21 @@ describe("Slack", () => {
     const asked = sent.length;
     expect(await slackApi(bot, "auth.test")).toMatchObject({ ok: false });
     expect(sent).toHaveLength(asked);
+  });
+
+  test("copied bot and personal tokens never reach Slack", async () => {
+    const { t, ana, team } = await install();
+    const bot = await sealToken(null, BOT, slackBotPlace("T2"));
+    const person = await sealToken(null, PERSON, slackUserPlace("T1", "U2"));
+    await t.run(async (ctx: any) => {
+      await ctx.db.patch((await ctx.db.query("slack_installations").first())._id, { bot_token: bot });
+      await ctx.db.patch((await ctx.db.query("slack_user_tokens").first())._id, { token: person });
+    });
+    const auth: any = await t.withIdentity({ subject: `${ana}|s` }).query(internal.slackSync.teamSlackContext, { team_id: team });
+    expect(auth.ok).toBe(true);
+    const before = sent.length;
+    for (const token of [auth.bot_token, auth.user_token, bot]) expect((await slackApi(token, "auth.test")).ok).toBe(false);
+    expect(sent).toHaveLength(before);
   });
 
   test("with the key service away an install fails and stores no token", async () => {
@@ -115,10 +131,23 @@ describe("a person's GitHub token", () => {
     expect(stored).toStartWith("k1.");
     expect(await openToken(stored, githubUserPlace("7"))).toBe(GITHUB);
     answers["api.github.com/repos"] = () => new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
-    const out = await t.action(internal.githubApi.postPRComment, { repository: "o/r", pr_number: 1, comment_body: "hi", github_access_token: stored, user_id: id });
+    const selected = await t.withIdentity({ subject: `${id}|s` }).query(internal.users.githubTokenForCaller, {});
+    const out = await t.action(internal.githubApi.postPRComment, { repository: "o/r", pr_number: 1, comment_body: "hi", github_access_token: selected!, user_id: id });
     expect(sent.at(-1)!.authorization).toBe(`Bearer ${GITHUB}`);
     expect(out).toEqual({ success: false, reason: "token_revoked" });
     expect((await row(t, id)).github_access_token).toBeUndefined();
+  });
+
+  test("a different account or provider cannot supply a GitHub comment token", async () => {
+    const t = convexTest(schema, allModules);
+    const id = await ada(t);
+    for (const place of [githubUserPlace("8"), slackBotPlace("T1")]) {
+      const stored = await sealToken(null, GITHUB, place);
+      await t.run((ctx: any) => ctx.db.patch(id, { github_access_token: stored }));
+      const selected = await t.withIdentity({ subject: `${id}|s` }).query(internal.users.githubTokenForCaller, {});
+      await expect(t.action(internal.githubApi.postPRComment, { repository: "o/r", pr_number: 1, comment_body: "hi", github_access_token: selected!, user_id: id })).rejects.toThrow("no longer opens");
+    }
+    expect(sent).toHaveLength(0);
   });
 
   test("with the key service away connecting fails, stores nothing and ends the token at GitHub", async () => {
