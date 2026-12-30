@@ -90,13 +90,12 @@ function unwrap(key: WrappedKey, scope: string, purpose: KeyPurpose): Promise<Ui
 
 /** The workspace's data key for `purpose`: the stored one, or a new one stored for the next write. */
 async function dataKeyFor(ctx: KeyCtx, scope: string, purpose: KeyPurpose): Promise<WrappedKey & { raw: Uint8Array }> {
-  const refs = (internal as any).dataKeys;
-  let stored: WrappedKey | null = ctx ? await ctx.runQuery(refs.current, { scope, purpose, master: currentMasterKey().id }) : null;
+  let stored: WrappedKey | null = ctx ? await ctx.runQuery((internal as any).dataKeys.current, { scope, purpose, master: currentMasterKey().id }) : null;
   if (!stored) {
     const { plain, ...made } = await newDataKey(scope, purpose);
     // Still validate recovery settings during a preview, without choosing a permanent key.
     const recovery = ctx ? await recoveryCopy(plain) : undefined;
-    stored = ctx?.runMutation ? ((await ctx.runMutation(refs.keep, { scope, purpose, ...made, recovery })) as WrappedKey) : made;
+    stored = ctx?.runMutation ? ((await ctx.runMutation((internal as any).dataKeys.keep, { scope, purpose, ...made, recovery })) as WrappedKey) : made;
     if (stored.wrapped === made.wrapped) {
       void keep(keptId(made, scope, purpose), Promise.resolve(plain));
       return { ...made, raw: plain };
