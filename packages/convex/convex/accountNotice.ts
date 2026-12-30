@@ -19,10 +19,13 @@ import { internalAction, internalMutation } from "./functions";
 import { BRAND } from "./emails/render";
 import { sha256Hex } from "./lib/hash";
 import { addressHolders, normalAddress } from "./accountDelete";
-import { usesOf } from "./lib/secretUses";
+import { publicPersonName } from "./lib/personNaming";
 
 const USERS_PER_PAGE = 25; // each reads a whole conversation row
 const SECRETS_PER_PAGE = 100;
+const VAULT_USE_PER_PAGE = 10;
+const EVENTS_PER_ENTRY = 300;
+const READ_KINDS: ReadonlySet<string> = new Set(["read", "signed_in", "revealed"]);
 const MAILS_PER_PASS = 25;
 const PAUSE_MS = 600; // Resend refuses bursts, and sign-in mails share its rate
 const MAX_FAILURES_IN_A_ROW = 3;
@@ -194,57 +197,75 @@ export const count = internalAction({
   },
 });
 
-type VaultEntry = { user_id: Id<"users">; name: string; test: boolean; owner: boolean; workspace: string; kind: string; managed: boolean; uses: number; saved_at: number; used_at: number };
+type VaultLabel = { name: string | null; test: boolean; owner: boolean };
+type VaultEntry = { workspace: string; saved_by: Id<"users">; kind: string; managed: boolean; created_at: number; readers: { user_id: Id<"users"> | null; reads: number; last: number }[]; more_reads: boolean };
 
-/** What the filled Vault entries say about their use. Reads no value, and returns no entry's name or id and no address. */
+/** Who made each filled Vault entry and who read it, from the audit trail. Reads no value, and returns no entry's name
+ *  or id and no address: a person's name goes through publicPersonName, and a workspace is its key. */
 export const vaultUsePage = internalQuery({
   args: { owner: v.id("users"), domains: v.array(v.string()), user_ids: v.array(v.string()), cursor: v.union(v.string(), v.null()) },
-  handler: async (ctx, args): Promise<{ entries: VaultEntry[]; cursor: string; done: boolean }> => {
-    const found = await ctx.db.query("secrets").paginate({ cursor: args.cursor, numItems: SECRETS_PER_PAGE });
+  handler: async (ctx, args): Promise<{ entries: VaultEntry[]; labels: Record<string, VaultLabel>; cursor: string; done: boolean }> => {
+    const found = await ctx.db.query("secrets").paginate({ cursor: args.cursor, numItems: VAULT_USE_PER_PAGE });
     const entries: VaultEntry[] = [];
+    const labels: Record<string, VaultLabel> = {};
+    const meet = async (id: Id<"users">) => {
+      if (labels[id]) return;
+      const user = await ctx.db.get(id);
+      labels[id] = { name: user && publicPersonName(user), test: !!user && isTest(user, normalAddress(user.email), args), owner: id === args.owner };
+    };
     for (const row of found.page) {
       if (row.status !== "ready") continue;
-      const user = await ctx.db.get(row.created_by);
-      const address = normalAddress(user?.email);
-      const team = row.team_id ? await ctx.db.get(row.team_id) : null;
-      const uses = await usesOf(ctx, row);
+      await meet(row.created_by);
+      const events = await ctx.db.query("secret_events").withIndex("by_secret_at", (q) => q.eq("secret_id", row._id)).order("desc").take(EVENTS_PER_ENTRY);
+      const readers = new Map<string, VaultEntry["readers"][number]>();
+      for (const { kind, actor_user_id, at } of events) {
+        if (!READ_KINDS.has(kind)) continue;
+        if (actor_user_id) await meet(actor_user_id);
+        const reader = readers.get(actor_user_id ?? "") ?? { user_id: actor_user_id ?? null, reads: 0, last: at };
+        readers.set(actor_user_id ?? "", { ...reader, reads: reader.reads + 1 });
+      }
       entries.push({
-        user_id: row.created_by, name: user ? user.name ?? "no name" : "deleted account", owner: row.created_by === args.owner,
-        test: !!user && isTest(user, address, args),
-        workspace: team?.name ?? (row.workspace.startsWith("user:") ? "personal" : "team gone"), kind: row.kind, managed: !!row.managed_by,
-        uses: uses.use_count ?? 0, saved_at: row.created_at, used_at: uses.last_used_at ?? 0,
+        workspace: row.workspace, saved_by: row.created_by, kind: row.kind, managed: !!row.managed_by, created_at: row.created_at,
+        readers: [...readers.values()], more_reads: events.length === EVENTS_PER_ENTRY,
       });
     }
-    return { entries, cursor: found.continueCursor, done: found.isDone };
+    return { entries, labels, cursor: found.continueCursor, done: found.isDone };
   },
 });
 
-/** The same, added up per person and workspace. */
+/** The same, added up per workspace: what each person created there, and what each person read there. */
 export const vaultUse = internalAction({
   args: { ...testListArgs, vault_owner: v.id("users") },
   handler: async (ctx, args) => {
     const tests = await testAccounts(args);
-    const day = (at: number) => (at ? new Date(at).toISOString().slice(0, 10) : null);
-    const people = new Map<string, VaultEntry[]>();
+    const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+    const labels: Record<string, VaultLabel> = {};
+    const created = new Map<string, { workspace: string; user_id: string; entries: number; kinds: Record<string, number>; managed: number; read_by_anyone: number; first_created: number; last_created: number }>();
+    const read = new Map<string, { workspace: string; user_id: string | null; entries: number; reads: number; last_read: number; more: boolean }>();
     for (let cursor: string | null = null, done = false; !done; ) {
-      const got: { entries: VaultEntry[]; cursor: string; done: boolean } = await ctx.runQuery(internal.accountNotice.vaultUsePage, { owner: args.vault_owner, ...tests, cursor });
-      for (const entry of got.entries) {
-        const key = `${entry.user_id} ${entry.workspace}`;
-        people.set(key, [...(people.get(key) ?? []), entry]);
+      const got: { entries: VaultEntry[]; labels: Record<string, VaultLabel>; cursor: string; done: boolean } = await ctx.runQuery(internal.accountNotice.vaultUsePage, { owner: args.vault_owner, ...tests, cursor });
+      for (const [id, met] of Object.entries(got.labels)) labels[id] = met;
+      for (const { workspace, saved_by, kind, managed, created_at, readers, more_reads } of got.entries) {
+        const key = `${workspace} ${saved_by}`;
+        const c = created.get(key) ?? { workspace, user_id: saved_by, entries: 0, kinds: {}, managed: 0, read_by_anyone: 0, first_created: created_at, last_created: created_at };
+        created.set(key, {
+          ...c, entries: c.entries + 1, kinds: { ...c.kinds, [kind]: (c.kinds[kind] ?? 0) + 1 }, managed: c.managed + Number(managed), read_by_anyone: c.read_by_anyone + Number(readers.length > 0),
+          first_created: Math.min(c.first_created, created_at), last_created: Math.max(c.last_created, created_at),
+        });
+        for (const { user_id, reads, last } of readers) {
+          const r = read.get(`${workspace} ${user_id}`) ?? { workspace, user_id, entries: 0, reads: 0, last_read: last, more: false };
+          read.set(`${workspace} ${user_id}`, { ...r, entries: r.entries + 1, reads: r.reads + reads, last_read: Math.max(r.last_read, last), more: r.more || more_reads });
+        }
       }
       ({ cursor, done } = got);
     }
-    return [...people.values()].map((entries) => {
-      const { user_id, name, test, owner, workspace } = entries[0];
-      const kinds: Record<string, number> = {};
-      for (const { kind } of entries) kinds[kind] = (kinds[kind] ?? 0) + 1;
-      return {
-        user_id, name, test, owner, workspace, entries: entries.length, kinds, managed: entries.filter((e) => e.managed).length,
-        entries_read: entries.filter((e) => e.uses > 0).length, reads: entries.reduce((sum, e) => sum + e.uses, 0),
-        first_saved: day(Math.min(...entries.map((e) => e.saved_at))), last_saved: day(Math.max(...entries.map((e) => e.saved_at))),
-        last_read: day(Math.max(...entries.map((e) => e.used_at))),
-      };
-    }).sort((a, b) => b.entries - a.entries);
+    return {
+      labels,
+      // An entry's date is when it was made or first asked for.
+      created: [...created.values()].sort((a, b) => b.entries - a.entries).map((c) => ({ ...c, first_created: day(c.first_created), last_created: day(c.last_created) })),
+      // `more`: an entry had more events than are looked at, so the reads are the latest ones only.
+      read: [...read.values()].sort((a, b) => b.reads - a.reads).map((r) => ({ ...r, last_read: day(r.last_read) })),
+    };
   },
 });
 

@@ -151,30 +151,33 @@ test("count says how many filled Vault entries are other people's, and nothing a
   expect(JSON.stringify(counted)).not.toContain("made-up");
 });
 
-test("vaultUse adds the filled entries up per person and workspace, without a name, an address or an id of an entry", async () => {
-  const { t, ids } = await world([{ email: "owner@people.dev" }, { email: "user@people.dev" }, { email: "bot@example.test" }]);
-  await t.run(async (ctx) => {
-    const team = await ctx.db.insert("teams", { name: "Acme" } as any);
+test("vaultUse tells who created entries from who read them, per workspace, and shows no address or entry", async () => {
+  const { t, ids } = await world([{ email: "owner@people.dev" }, { email: "user@people.dev" }, { email: "bot@example.test" }, { email: "reader@people.dev" }]);
+  const DAY = 86_400_000;
+  const [one, two] = await t.run(async (ctx) => {
+    await ctx.db.patch(ids[1], { name: "user@people.dev", hide_email: true } as any);
+    const teams = [await ctx.db.insert("teams", { name: "Acme boss@people.dev" } as any), await ctx.db.insert("teams", { name: "Acme boss@people.dev" } as any)];
     const entry = (created_by: any, fields: object = {}) =>
-      ctx.db.insert("secrets", { workspace: `user:${created_by}`, short_id: "sec-77", name: "made-up-name", kind: "key", status: "ready", created_by, created_at: 86_400_000, updated_at: 1, ...fields } as any);
+      ctx.db.insert("secrets", { workspace: `user:${created_by}`, short_id: "sec-77", name: "made-up-name", kind: "key", status: "ready", created_by, created_at: DAY, updated_at: 1, ...fields } as any);
+    const event = (secret_id: any, kind: string, actor_user_id: any, at: number) => ctx.db.insert("secret_events", { secret_id, workspace: "w", secret_name: "made-up-name", kind, actor_user_id, at } as any);
     await entry(ids[0]);
-    const read = await entry(ids[1]);
-    await ctx.db.insert("secret_uses", { secret_id: read, use_count: 4, last_used_at: 3 * 86_400_000 } as any);
-    await entry(ids[1], { kind: "login", created_at: 2 * 86_400_000 });
+    const shared = await entry(ids[1], { workspace: `team:${teams[0]}`, team_id: teams[0] });
+    await event(shared, "created", ids[1], DAY);
+    await event(shared, "read", ids[3], 3 * DAY);
+    await event(shared, "revealed", ids[3], 4 * DAY);
+    await entry(ids[1], { workspace: `team:${teams[0]}`, team_id: teams[0], kind: "login", created_at: 2 * DAY });
+    await entry(ids[1], { workspace: `team:${teams[1]}`, team_id: teams[1], managed_by: "mcp_server" });
     await entry(ids[1], { status: "requested" });
-    await entry(ids[1], { workspace: `team:${team}`, team_id: team, managed_by: "mcp_server" });
     await entry(ids[2]);
+    return teams.map((id) => `team:${id}`);
   });
-  const rows = await t.action(internal.accountNotice.vaultUse, { ...NO_TESTS, vault_owner: ids[0] });
-  expect(rows).toHaveLength(4);
-  expect(rows[0]).toMatchObject({
-    user_id: ids[1], test: false, owner: false, workspace: "personal", entries: 2, kinds: { key: 1, login: 1 }, managed: 0,
-    entries_read: 1, reads: 4, first_saved: "1970-01-02", last_saved: "1970-01-03", last_read: "1970-01-04",
-  });
-  expect(rows.find((r) => r.workspace === "Acme")).toMatchObject({ user_id: ids[1], entries: 1, managed: 1, reads: 0, last_read: null });
-  expect(rows.find((r) => r.user_id === ids[0])).toMatchObject({ owner: true, test: false });
-  expect(rows.find((r) => r.user_id === ids[2])).toMatchObject({ test: true });
-  for (const hidden of ["made-up", "sec-77", "@"]) expect(JSON.stringify(rows)).not.toContain(hidden);
+  const got = await t.action(internal.accountNotice.vaultUse, { ...NO_TESTS, vault_owner: ids[0] });
+  expect(got.created).toHaveLength(4);
+  expect(got.created[0]).toEqual({ workspace: one, user_id: ids[1], entries: 2, kinds: { key: 1, login: 1 }, managed: 0, read_by_anyone: 1, first_created: "1970-01-02", last_created: "1970-01-03" });
+  expect(got.created.find((c) => c.workspace === two)).toMatchObject({ user_id: ids[1], entries: 1, managed: 1, read_by_anyone: 0 });
+  expect(got.read).toEqual([{ workspace: one, user_id: ids[3], entries: 1, reads: 2, last_read: "1970-01-05", more: false }]);
+  expect([ids[0], ids[1], ids[2], ids[3]].map((id) => [got.labels[id].owner, got.labels[id].test])).toEqual([[true, false], [false, false], [false, true], [false, false]]);
+  for (const hidden of ["made-up", "sec-77", "@"]) expect(JSON.stringify(got)).not.toContain(hidden);
 });
 
 test("one opt-out counts for every account with that address", async () => {
