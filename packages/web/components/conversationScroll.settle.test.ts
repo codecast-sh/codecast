@@ -6,6 +6,7 @@
 // Run: bun test --timeout 240000 components/conversationScroll.settle.test.ts
 import { expect, test } from "bun:test";
 import { settleTimelineItemAtOffset } from "./conversationScroll";
+import { until } from "../test-helpers/until";
 
 (globalThis as any).requestAnimationFrame ??= (cb: (t: number) => void) => setTimeout(() => cb(performance.now()), 16);
 
@@ -36,8 +37,6 @@ function fakeFeed(rowTop: number) {
 }
 const virtualizer = { scrollToIndex() {} };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** Until `ready` holds or `ms` pass: a loaded runner can be slower than any fixed sleep. */
-const until = async (ready: () => boolean, ms = 2000) => { const end = Date.now() + ms; while (!ready() && Date.now() < end) await sleep(10); };
 const rowOffset = (feed: ReturnType<typeof fakeFeed>) => feed.rowTop - feed.scrollTop;
 
 test("pins the row at the offset, reports once, and keeps correcting a re-measure above it", async () => {
