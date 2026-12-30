@@ -454,7 +454,7 @@ function printAcquireJson(r: AcquireResult): void {
   const ws = r.workspace;
   console.log(JSON.stringify({
     name: ws.name, path: ws.path, branch: ws.branch, state: ws.state,
-    ports: ws.ports, created: r.created,
+    ports: ws.ports, created: r.created, ...(r.made ? { made: r.made } : {}),
     ...(ws.noPorts ? { noPorts: true } : {}),
     ...(r.notices?.length ? { notices: r.notices } : {}),
     contract: ws.contract ? {

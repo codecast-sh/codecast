@@ -6,6 +6,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
+import { acquireWorkspace } from "../workspace/lifecycle";
+import { madeTree } from "../workspace/madeTree";
 import { madeCopy, markRunCopy, mayPassOverForRun, removeRunCopy, RUN_COPY_MACHINES, runCopyRecord, runOver } from "./runOwnCopy";
 import { releaseEndedRunTree, restoreRunTree } from "./runWorktree";
 
@@ -54,7 +56,10 @@ beforeEach(() => {
   write(tree, ".codecast/logs/setup-1.log", "installed");
   write(tree, "server/.env", "KEY=1");
   holds({ host: "records are kept", paths: [] });
-  markRunCopy(repo, "run-1", tree);
+  // The setup is done here. The pauses keep what it wrote and what a test writes apart on the file system's clock.
+  Bun.sleepSync(30);
+  markRunCopy(repo, "run-1", { tree, made: madeTree(tree) });
+  Bun.sleepSync(30);
 });
 afterEach(() => {
   for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -65,9 +70,9 @@ const CHECKS = { machine: () => LISTED as string | null, reservedFor: () => "CI 
 const remove = (checks: Partial<typeof CHECKS> = {}, run = "run-1") => removeRunCopy(repo, run, tree, { ...CHECKS, ...checks });
 const files = (dir: string) => (fs.readdirSync(dir, { recursive: true }) as string[]).sort();
 const seen = () => [files(tree), git(repo, "worktree", "list"), git(repo, "for-each-ref", "refs/heads", "refs/stash"), fs.readFileSync(runCopyRecord(repo, "run-1"), "utf-8")];
-function expectStays(why: string | RegExp, act: () => ReturnType<typeof remove> = remove) {
+async function expectStays(why: string | RegExp, act: () => ReturnType<typeof remove> = remove) {
   const before = seen();
-  const r = act();
+  const r = await act();
   expect(r).toMatchObject({ removed: false });
   expect((r as { why: string }).why).toMatch(why);
   expect(seen()).toEqual(before);
@@ -75,9 +80,9 @@ function expectStays(why: string | RegExp, act: () => ReturnType<typeof remove> 
 const quiet = async <T>(fn: () => Promise<T>): Promise<T> => { const log = console.log; console.log = () => {}; try { return await fn(); } finally { console.log = log; } };
 
 describe("the copy a change run made", () => {
-  test("goes, with a line that says how much room it gave; its branch and its setup log stay", () => {
+  test("goes, with a line that says how much room it gave; its branch and its setup log stay", async () => {
     const head = git(tree, "rev-parse", "HEAD");
-    const r = remove();
+    const r = await remove();
     expect(r?.removed && r.line).toMatch(new RegExp(`^Removed the run's own copy ${tree} at ${head}, \\d+ MB, `));
     expect(fs.existsSync(tree)).toBe(false);
     expect(git(repo, "worktree", "list")).not.toContain(NAME);
@@ -88,11 +93,11 @@ describe("the copy a change run made", () => {
     expect(fs.readFileSync(path.join(repo, "server/.env"), "utf-8")).toBe("KEY=1");
   });
 
-  test("goes when it stood on a detached commit that is on GitHub", () => {
+  test("goes when it stood on a detached commit that is on GitHub", async () => {
     git(tree, "switch", "-q", "--detach");
     git(tree, "commit", "-q", "--allow-empty", "-m", "rebased");
     git(tree, "push", "-q", "origin", "HEAD:refs/heads/keep/ct-1");
-    expect(remove()?.removed).toBe(true);
+    expect((await remove())?.removed).toBe(true);
   });
 
   for (const [what, act, why] of [
@@ -107,29 +112,29 @@ describe("the copy a change run made", () => {
     ["an env file that is a link", () => { fs.rmSync(path.join(tree, "server/.env")); fs.symlinkSync(path.join(repo, "server/.env"), path.join(tree, "server/.env")); }, "the first is server/.env"],
     ["recordings in an ignored folder", () => write(tree, "recordings/a.webm"), "the first is recordings/a.webm"],
     ["a dump in an ignored folder", () => write(tree, "recordings/db.sql"), "the first is recordings/db.sql"],
-    ["a hold that names it", () => holds({ host: "records are kept", paths: [{ path: tree, reason: "look at it" }] }), "the machine's hold list names it"],
-    ["a hold list that cannot be read", () => fs.writeFileSync(path.join(root, "home/.codecast/host-trees.json"), "{"), /JSON|parse/i],
+    ["a hold that names it", () => holds({ host: "records are kept", paths: [{ path: tree, reason: "look at it" }] }), "on this host's never-touch list: look at it"],
+    ["a hold list that cannot be read", () => fs.writeFileSync(path.join(root, "home/.codecast/host-trees.json"), "{"), /never-touch list cannot be read/],
     ["a session that worked in it", () => write(repo, `.codecast/workspaces/${NAME}/state.json`, JSON.stringify({ sessions: ["s1"] })), "a session worked in it"],
     ["GitHub that does not answer", () => { process.env.GIT_SSH_COMMAND = "false"; }, /^git failed/],
   ] as Array<[string, () => void, string | RegExp]>) {
-    test(`stays with ${what}`, () => { act(); expectStays(why); });
+    test(`stays with ${what}`, async () => { act(); await expectStays(why); });
   }
 
-  test("stays on a machine kept for records, on one that is not listed, and where that cannot be told", () => {
-    for (const purpose of ["records, until lifted", "Evidence", "legal hold"]) expectStays("this machine is reserved", () => remove({ reservedFor: () => purpose }));
-    expectStays("no answer", () => remove({ reservedFor: () => { throw new Error("no answer"); } }));
+  test("stays on a machine kept for records, on one that is not listed, and where that cannot be told", async () => {
+    for (const purpose of ["records, until lifted", "Evidence", "legal hold"]) await expectStays("this machine is reserved", () => remove({ reservedFor: () => purpose }));
+    await expectStays("no answer", () => remove({ reservedFor: () => { throw new Error("no answer"); } }));
     // The machines kept for records, whatever cast says they are reserved for.
     for (const id of ["28d80e22", "841f4f04", "f68a7744", "f1dfa382", "95160bc5"]) expect(RUN_COPY_MACHINES.some((m) => m.startsWith(id))).toBe(false);
     // An id that is not on the list, one that only begins like a listed one, and none.
     for (const id of ["0000aaaa0000aaaa", `${LISTED.slice(0, 8)}00000000`, null]) {
-      expectStays("a run removes no copy on this machine", () => remove({ machine: () => id }));
+      await expectStays("a run removes no copy on this machine", () => remove({ machine: () => id }));
     }
   });
 
-  test("another run's copy, and one no run marked, are not this run's", () => {
-    expect(remove({}, "run-2")).toBeNull();
+  test("another run's copy, and one no run marked, are not this run's", async () => {
+    expect(await remove({}, "run-2")).toBeNull();
     fs.copyFileSync(runCopyRecord(repo, "run-1"), runCopyRecord(repo, "run-2"));
-    expectStays("another run made it", () => remove({}, "run-2"));
+    await expectStays("another run made it", () => remove({}, "run-2"));
   });
 
   test.skipIf(process.platform !== "linux")("stays while a process works in it", async () => {
@@ -137,7 +142,7 @@ describe("the copy a change run made", () => {
     try {
       await new Promise((r) => p.once("spawn", r));
       const { nothingOpen: _, ...checks } = CHECKS;
-      expectStays("a process has it open", () => removeRunCopy(repo, "run-1", tree, { ...checks, passOver: () => true }));
+      await expectStays("a process has it open", () => removeRunCopy(repo, "run-1", tree, { ...checks, passOver: () => true }));
     } finally { p.kill("SIGKILL"); }
   });
 });
@@ -172,15 +177,31 @@ describe("a run's end on a held machine", () => {
   });
 
   test("a copy that was gone and is made again is marked again", async () => {
-    expect(remove()?.removed).toBe(true);
+    expect((await remove())?.removed).toBe(true);
     expect(fs.existsSync(runCopyRecord(repo, "run-1"))).toBe(false);
     expect(await quiet(() => restoreRunTree(repo, context()))).toBeNull();
     expect(JSON.parse(fs.readFileSync(runCopyRecord(repo, "run-1"), "utf-8"))).toMatchObject({ run: "run-1", tree });
   });
 });
 
+describe("an acquire says whether git made the worktree in that call", () => {
+  const acquire = (name: string) => acquireWorkspace(repo, name, { branch: `codecast/${name}`, skipPool: true, noPorts: true, despiteDiskHold: true });
+  test("for a new one, and never for one that was there, with a record or without", async () => {
+    await quiet(async () => {
+      const first = await acquire("change-ct-2");
+      expect(first).toMatchObject({ created: true, made: { id: madeTree(first.workspace.path).id } });
+      expect((await acquire("change-ct-2")).made).toBeUndefined();
+      // Somebody's checkout whose record is gone: the acquire takes it over and says "created" of the record.
+      fs.rmSync(path.join(repo, ".codecast/workspaces/change-ct-2"), { recursive: true });
+      const again = await acquire("change-ct-2");
+      expect(again.created).toBe(true);
+      expect(again.made).toBeUndefined();
+    });
+  });
+});
+
 describe("what counts", () => {
-  test("a run is over when it completed and its landing did not fail", () => {
+  test("a run is over when it completed and its landing did not fail", async () => {
     expect(runOver("completed", {})).toBe(true);
     expect(runOver("completed", { merge: "success" })).toBe(true);
     expect(runOver("completed", { merge: "failure" })).toBe(false);
@@ -189,17 +210,21 @@ describe("what counts", () => {
     expect(runOver(undefined, {})).toBe(false);
   });
 
-  test("only an acquire that made the worktree gives a copy to mark", () => {
-    expect(madeCopy('{"name":"x","path":"/r/x","created":true}\n')).toBe("/r/x");
-    expect(madeCopy('a line\n{"name":"x","path":"/r/x","created":true}')).toBe("/r/x");
-    expect(madeCopy('{"name":"x","path":"/r/x","created":false}')).toBeNull();
+  test("only an acquire that made the worktree gives a copy to mark", async () => {
+    const made = { id: "1:2:3", at: "2026-01-02T03:04:05.678Z" };
+    expect(madeCopy(`${JSON.stringify({ path: "/r/x", created: true, made })}\n`)).toEqual({ tree: "/r/x", made });
+    expect(madeCopy(`a line\n${JSON.stringify({ path: "/r/x", created: true, made })}`)).toEqual({ tree: "/r/x", made });
+    // A checkout that was there and had no record: "created" is said of the record.
+    expect(madeCopy('{"name":"x","path":"/r/x","created":true}')).toBeNull();
+    expect(madeCopy('{"path":"/r/x","created":true,"made":{"id":"1:2:3"}}')).toBeNull();
     expect(madeCopy("")).toBeNull();
     markRunCopy(repo, "run-3", null);
-    markRunCopy(repo, undefined, tree);
+    markRunCopy(repo, undefined, { tree, made: madeTree(tree) });
+    markRunCopy(repo, "run-3", { tree, made: { ...madeTree(tree), id: "1:2:3" } });
     expect(fs.existsSync(runCopyRecord(repo, "run-3"))).toBe(false);
   });
 
-  test("CI's hidden processes are passed over by their slice, and only from a home closed to them", () => {
+  test("CI's hidden processes are passed over by their slice, and only from a home closed to them", async () => {
     const ci = { name: "bun", parent: "1", uid: 988, cgroup: "0::/ownci.slice/ownci-1.slice/step.service\n" };
     expect(mayPassOverForRun(ci, 1000, 0o40750)).toBe(true);
     expect(mayPassOverForRun({ ...ci, uid: 0 }, 1000, 0o40750)).toBe(true);

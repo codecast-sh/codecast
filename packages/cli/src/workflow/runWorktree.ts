@@ -17,6 +17,7 @@ import * as path from "node:path";
 import { c } from "../colors.js";
 import { execFileSync, spawnSync } from "../proc.js";
 import { keepStationLogs } from "../workspace/recordHold.js";
+import type { MadeCopy } from "./runOwnCopy.js";
 import type { WorkflowGraph, WorkflowNode } from "./types.js";
 
 const NAMES_TREE = /\$(?:worktree\b|\{worktree\})/;
@@ -53,13 +54,11 @@ export async function restoreRunTree(cwd: string, context: Record<string, string
   try {
     // A change run's stations run no dev server of their own, so its tree takes no port (ct-101923).
     const { readFrozenChange } = await import("./flowChangeFile.js");
-    const done = await restoreRunWorktree(cwd, worktree, branch, { noPorts: !!readFrozenChange(context["run_dir"]) });
-    if (done === "restored") {
-      console.log(`${c.dim}Made worktree ${worktree} on ${branch}${c.reset}`);
-      const { markRunCopy } = await import("./runOwnCopy.js");
-      const { runWorktreePath } = await import("./subjectStation.js");
-      markRunCopy(cwd, context["run_id"], await runWorktreePath(cwd, worktree));
-    }
+    const done = await restoreRunWorktree(cwd, worktree, branch, {
+      noPorts: !!readFrozenChange(context["run_dir"]),
+      onMade: async (copy) => (await import("./runOwnCopy.js")).markRunCopy(cwd, context["run_id"], copy),
+    });
+    if (done === "restored") console.log(`${c.dim}Made worktree ${worktree} on ${branch}${c.reset}`);
     if (done === "taken") {
       const { worktreeOf } = await import("../lineTrialBranch.js");
       const holder = worktreeOf(cwd, branch);
@@ -93,8 +92,11 @@ export async function branchForRemovedTree(repoRoot: string, branch: string): Pr
   return worktreeOf(repoRoot, branch) ? "taken" : "free";
 }
 
-/** Put the run's worktree `name` back on `branch` when its directory is gone; `cwd` is the run's checkout. */
-export async function restoreRunWorktree(cwd: string, name: string, branch: string, opts: { noPorts?: boolean } = {}): Promise<RunWorktreeRestore> {
+/**
+ * Put the run's worktree `name` back on `branch` when its directory is gone; `cwd` is the run's checkout. `onMade` gets
+ * the tree only when git made it here: another session may have made it since this looked, and then it is "present".
+ */
+export async function restoreRunWorktree(cwd: string, name: string, branch: string, opts: { noPorts?: boolean; onMade?: (copy: MadeCopy) => Promise<void> } = {}): Promise<RunWorktreeRestore> {
   const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   // The root `cast ws path` resolves from a station's directory, so the checkout lands where it looks.
   const repoRoot = git("rev-parse", "--show-toplevel");
@@ -111,7 +113,9 @@ export async function restoreRunWorktree(cwd: string, name: string, branch: stri
   // An explicit branch with no start point attaches to the branch as it stands and never takes a warm pool slot cut from main.
   const { acquireWorkspace } = await import("../workspace/lifecycle.js");
   // The run is already under way, so a disk short of room does not keep its own tree from coming back.
-  await acquireWorkspace(repoRoot, name, { branch, skipPool: true, despiteDiskHold: true, ...(opts.noPorts ? { noPorts: true } : {}) });
+  const { workspace, made } = await acquireWorkspace(repoRoot, name, { branch, skipPool: true, despiteDiskHold: true, ...(opts.noPorts ? { noPorts: true } : {}) });
+  if (!made) return "present";
+  await opts.onMade?.({ tree: workspace.path, made });
   return "restored";
 }
 
@@ -156,7 +160,7 @@ export async function releaseEndedRunTree(cwd: string, context: Record<string, s
       }
       // The run's own typecheck watchers work in the tree, and would keep it.
       await stopTreeWatchers(tree);
-      const done = removeRunCopy(cwd, runId, tree, opts.checks)!;
+      const done = (await removeRunCopy(cwd, runId, tree, opts.checks))!;
       const text = done.removed ? done.line : done.partly ? done.why : `Kept the run's own copy ${tree}: ${done.why}. The machine: ${held}.`;
       console.log(`${c.dim}${text}${c.reset}`);
       await opts.tell?.(text);

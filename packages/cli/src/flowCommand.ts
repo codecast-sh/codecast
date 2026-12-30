@@ -541,7 +541,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       if (change && placed && landsBranch(graph)) change.lands = true;
       const changeFile = change && placed ? (await import("./workflow/placedChange.js")).handOffPlacedChange(top, runDir, change) : null;
       // The worktree this start made, if it made one: the run's own once the run has an id (workflow/runOwnCopy.ts).
-      let made: string | null = null;
+      let made: import("./workflow/runOwnCopy.js").MadeCopy | null = null;
       const { madeCopy, markRunCopy } = await import("./workflow/runOwnCopy.js");
       if (change && !placed) {
         // The workspace's setup (its install) runs here, before the run starts: it can take minutes.

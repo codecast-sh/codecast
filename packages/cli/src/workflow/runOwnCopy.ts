@@ -3,7 +3,8 @@
  * Without it, copies of the code fill such a machine: the hold keeps every one a run ever made.
  * workspace/ownCopy.ts decides and removes; this file says which copies are a run's own and what holds for them:
  *
- *   - the run marked the copy when it made it (markRunCopy). One that was there already has no marker of this run
+ *   - the run marked the copy when it made it (markRunCopy), with its acquire's proof that git made the folder then. One
+ *     that was there already has no marker of this run, though an acquire may have made a record for it
  *   - every commit it stood on is on GitHub; one only this machine has keeps it
  *   - its branch stays, so whoever wants the change checked out again gets the same content
  *
@@ -14,6 +15,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { c } from "../colors.js";
 import { execFileSync } from "../proc.js";
+import type { MadeTree } from "../workspace/madeTree.js";
 import { type HiddenProcess, markOwnCopy, mayPassOver, type OwnCopyResult, removeOwnCopy } from "../workspace/ownCopy.js";
 
 /**
@@ -33,24 +35,26 @@ export function runCopyRecord(cwd: string, runId: string): string {
   return path.join(common, "codecast", "run-copies", `${runId.replace(/[^A-Za-z0-9_-]+/g, "-")}.json`);
 }
 
-/** Whether `cast ws acquire --json` says it made the worktree, and where. Null for one that was there already. */
-export function madeCopy(out: string): string | null {
+export interface MadeCopy { tree: string; made: MadeTree }
+
+/** The worktree `cast ws acquire --json` says it had git make, with its proof. Null for one that was there already. */
+export function madeCopy(out: string): MadeCopy | null {
   for (const text of out.trim().split("\n").reverse()) {
     try {
-      const said = JSON.parse(text) as { created?: unknown; path?: unknown };
-      return said.created === true && typeof said.path === "string" ? said.path : null;
+      const { path: tree, made } = JSON.parse(text) as { path?: unknown; made?: Partial<MadeTree> };
+      return typeof tree === "string" && typeof made?.id === "string" && typeof made.at === "string" ? { tree, made: { id: made.id, at: made.at } } : null;
     } catch {}
   }
   return null;
 }
 
-/** Marks the worktree `tree` as made by this run. A run goes on without its marker: its copy then stays. */
-export function markRunCopy(cwd: string, runId: string | undefined, tree: string | null): void {
-  if (!runId || !tree) return;
+/** Marks a worktree as made by this run. A run goes on without its marker: its copy then stays. */
+export function markRunCopy(cwd: string, runId: string | undefined, copy: MadeCopy | null): void {
+  if (!runId || !copy) return;
   try {
-    markOwnCopy(runCopyRecord(cwd, runId), { run: runId, tree });
+    markOwnCopy(runCopyRecord(cwd, runId), { run: runId, ...copy });
   } catch (err) {
-    console.error(`${c.yellow}Could not mark worktree ${path.basename(tree)} as this run's own, so it will stay: ${(err as Error).message.split("\n")[0]}${c.reset}`);
+    console.error(`${c.yellow}Could not mark worktree ${path.basename(copy.tree)} as this run's own, so it will stay: ${(err as Error).message.split("\n")[0]}${c.reset}`);
   }
 }
 
@@ -71,7 +75,7 @@ export function mayPassOverForRun(p: HiddenProcess, me: number, homeMode: number
 }
 
 /** Removes the worktree the run made, or says why it stays. Null when the run has no marker, so there is nothing of its own. */
-export function removeRunCopy(cwd: string, runId: string, tree: string, deps: Parameters<typeof removeOwnCopy>[3] = {}): OwnCopyResult | null {
+export async function removeRunCopy(cwd: string, runId: string, tree: string, deps: Parameters<typeof removeOwnCopy>[3] = {}): Promise<OwnCopyResult | null> {
   const record = runCopyRecord(cwd, runId);
   if (!fs.existsSync(record)) return null;
   // CI's users are passed over only for a copy inside a home that is closed to them.
