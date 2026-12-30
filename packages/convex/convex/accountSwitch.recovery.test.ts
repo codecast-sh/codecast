@@ -234,22 +234,29 @@ describe("Codex limit parks through the backend handler", () => {
     if (remote) f.tables.devices.push(host);
     const park = { ...f.park(), owner_device_id: remote ? "host" : "mac" };
     f.tables.conversations.push(park, f.park("another"));
+    const polls: any[] = [];
+    const schedule = async (_time: number, _fn: unknown, args: unknown) => { polls.push(args); };
+    const ctx = { db: f.db, scheduler: { runAt: schedule, runAfter: schedule } };
+    const poll = () => (autoSwitchCheck as any)._handler(ctx, polls.shift());
     const auth = { async getUserIdentity() { return { subject: "users_owner|session" }; } };
-    await (requestAccountSwitch as any)._handler({ db: f.db, auth, scheduler: f.scheduler }, {
+    await (requestAccountSwitch as any)._handler({ ...ctx, auth }, {
       device_id: "mac", continue_blocked: false, conversation_ids: [park._id],
       continue_client_ids: { [park._id]: "manual" },
       codex_switch: { profile: "next", from: accounts.active_email, to: "next@example.org" },
     });
+    // A different laptop wins the heartbeat tie before the receipt arrives.
+    f.tables.devices.push({ ...f.device, device_id: "other", _id: "devices_other",
+      last_seen: f.now + 1, cc_auto_switch_state: {}, codex_accounts: undefined });
     f.tables.daemon_commands[0].executed_at = f.now;
-    await f.run();
+    expect(await poll()).toMatchObject({ acted: "wait" });
     expect(f.tables.pending_messages).toHaveLength(0);
     accounts.active_email = "next@example.org";
     if (remote) {
-      await f.run();
+      expect(await poll()).toMatchObject({ acted: "wait" });
       expect(f.tables.pending_messages).toHaveLength(0);
       host.codex_accounts.active_email = accounts.active_email;
     }
-    await f.run();
+    await poll();
     await f.run();
     expect(f.tables.pending_messages).toMatchObject([{ conversation_id: park._id, client_id: "manual" }]);
     expect(f.tables.daemon_commands).toHaveLength(1);
@@ -272,10 +279,16 @@ describe("Codex limit parks through the backend handler", () => {
     accounts.profiles[1].reserved_for = "review";
     await expect(approve()).rejects.toThrow("unavailable");
     delete accounts.profiles[1].reserved_for;
+    const hold = {
+      last_action: "manual", last_action_at: f.now - 60_000,
+      last_decision: { kind: "switch", at: f.now - 60_000, target_email: f.device.cc_accounts.active_email },
+    };
+    Object.assign(f.device.cc_auto_switch_state, hold);
     await approve();
     await approve();
     expect(commandArgs(f)).toEqual([{ codex_switch: { profile: "next", from: "codex@example.com", to: "next@example.org" }, continue_blocked: false }]);
     expect(f.device.cc_auto_switch_state.codex_proposal).toBeUndefined();
+    expect(f.device.cc_auto_switch_state).toMatchObject(hold);
   });
 
   test("a refused switch leaves the target eligible after cooldown", async () => {
