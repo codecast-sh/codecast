@@ -1436,10 +1436,6 @@ describe("workflow/runner (LE1.4: a refused or failed registration stops a cause
     expect(runRegistrationIsFatal({ planId: "pl-3" })).toBe(true);
     expect(runRegistrationIsFatal({ detach: true })).toBe(true);
   });
-  test("an explicit records refusal stops even an unbound foreground run", () => {
-    expect(runRegistrationIsFatal({ error: new Error("Archive is reserved for its records (records) and takes no new work") })).toBe(true);
-    expect(runRegistrationIsFatal({ error: new Error("connection unavailable") })).toBe(false);
-  });
   test("an unbound local run carries on unregistered", () => {
     expect(runRegistrationIsFatal({})).toBe(false);
   });

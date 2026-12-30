@@ -22617,7 +22617,7 @@ workflow
           run_on_device: deviceId(),
           ...(options.detach ? { detach: true } : {}),
           ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).originOf(projectPath) ?? undefined, ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
-        }, { throwOnError: true });
+        });
         if (createResult?.queued) { // the role's machines are full: nothing starts here, and the problem waits in the line's queue
           console.log(options.json ? JSON.stringify({ run_id: null, task: runOpts.taskId ?? null, queued: createResult.queued }) : createResult.queued);
           return;
@@ -22631,7 +22631,7 @@ workflow
           runOpts.spawnerSession ??= createResult.spawner_conversation_id || undefined;
         }
       } catch (err: any) {
-        if (runRegistrationIsFatal({ detach: options.detach, taskId: runOpts.taskId, planId: runOpts.planId, error: err })) {
+        if (runRegistrationIsFatal({ detach: options.detach, taskId: runOpts.taskId, planId: runOpts.planId })) {
           console.error(`Failed to register workflow run: ${err.message}`);
           process.exit(1);
         }

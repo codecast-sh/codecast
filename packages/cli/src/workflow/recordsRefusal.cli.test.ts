@@ -7,14 +7,14 @@ const MAIN = path.join(import.meta.dir, "../main.ts");
 const REFUSAL = "Archive is reserved for its records (records, until lifted) and takes no new work. Choose another machine with --device <another machine>.";
 const PARENT = "jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-async function fixture() {
+async function fixture(refusal = REFUSAL, status = 400) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "records-cli-"));
   const bodies: Array<{ route: string; body: any }> = [];
   const server = Bun.serve({ port: 0, async fetch(req) {
     const route = new URL(req.url).pathname;
     const body = await req.json().catch(() => ({}));
     bodies.push({ route, body });
-    if (route === "/cli/workflow-runs/create" || route === "/cli/spawn") return Response.json({ error: REFUSAL }, { status: 400 });
+    if (route === "/cli/workflow-runs/create" || route === "/cli/spawn") return Response.json({ error: refusal }, { status });
     if (route === "/cli/workflows/upsert") return Response.json({ id: "workflow-test" });
     if (route === "/cli/role/self") return Response.json(null);
     return Response.json({});
@@ -64,5 +64,20 @@ test("a refused spawn response never prints spawned or promises a wake", async (
     expect(r.out).not.toContain("spawned");
     expect(r.out).not.toContain("wakes you");
     expect(f.bodies.filter((b) => b.route === "/cli/spawn")).toHaveLength(1);
+  } finally { f.server.stop(true); }
+}, 90_000);
+
+// Preserve the existing fail-closed handling of every answered refusal, not only records reservations.
+test("an unauthorized unbound foreground run never executes its first script node", async () => {
+  const f = await fixture("Not authorized", 401);
+  const marker = path.join(f.home, "must-not-run");
+  const graph = path.join(f.home, "local.cast");
+  fs.writeFileSync(graph, `digraph local { start [shape=Mdiamond]; script [shape=parallelogram, script="touch ${marker}"]; exit [shape=Msquare]; start -> script -> exit; }`, { flag: "wx" });
+  try {
+    const r = await f.run(["workflow", "run", graph]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Not authorized");
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(f.bodies.filter((b) => b.route === "/cli/workflow-runs/create")).toHaveLength(1);
   } finally { f.server.stop(true); }
 }, 90_000);
