@@ -29,7 +29,7 @@ const BUDGETS: Record<string, number> = {
   "messages.ts": 151,
   "idleSummary.ts": 150,
   "notifications.ts": 160,
-  "teams.ts": 153, // 2026-12-30: lib/sealedPlaces (above) is the one more. 2026-12-30: main sat at 150. The two more are what removing a member ends: the seat in a running call (lib/callSeatEnd) and the rows that act as an account (lib/accountAccess), leaves that load no other convex file
+  "teams.ts": 155, // 2026-12-30: opening a stored GitHub token where it is sent (lib/sealedPlaces above, with lib/sealed and lib/keyService, leaves that reach no app module) is the three more. 2026-12-30: main sat at 150. The two more are what removing a member ends: the seat in a running call (lib/callSeatEnd) and the rows that act as an account (lib/accountAccess), leaves that load no other convex file
   "cloud.ts": 130, // 2026-12-29: main sat at 126, and opening a stored GitHub token where it is sent (lib/sealed, lib/sealedPlaces, lib/keyService, leaves that reach no app module) are the three more. 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
