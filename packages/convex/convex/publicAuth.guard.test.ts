@@ -51,6 +51,7 @@ const OPEN_FUNCTIONS: Record<string, string[]> = {
   ],
   "the preview of a public web page, cached": ["linkPreviews.get"],
   "a name an older client still calls: it answers nothing": [
+    "emails/send.notifyPasswordChanged",
     "priorities.cliMilestone", "priorities.cliSetStepTier", "priorities.passReadTo",
   ],
 };
