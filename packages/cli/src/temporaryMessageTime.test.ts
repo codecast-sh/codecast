@@ -275,7 +275,7 @@ describe("whether the transcript ends at the message the server held last", () =
     const dequeue = { type: "queue-operation", operation: "dequeue", timestamp: at(1) };
     const said = (content: string, uuid = "q") => ({ type: "user", uuid, timestamp: at(1), message: { role: "user", content } });
     const attached = (prompt: string) => ({ type: "attachment", uuid: "q", timestamp: at(1), attachment: { type: "queued_command", prompt } });
-    const cases: [string, unknown[], boolean][] = [
+    const cases: [string, object[], boolean][] = [
       ["queued while the reply was written", [first, enqueue("next"), held], false],
       ["taken out of the queue, and delivered nowhere", [first, enqueue("next"), { ...enqueue("next"), operation: "remove" }, held], false],
       ["dequeued, and delivered nowhere", [first, enqueue("next"), dequeue, held], false],
