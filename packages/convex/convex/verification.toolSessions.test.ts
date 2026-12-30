@@ -7,7 +7,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import schema from "./schema";
-import { internal } from "./_generated/api";
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(120_000);
@@ -57,6 +58,60 @@ test("a refresh works until the session's end and is refused past it: 12 hours f
     expect(await refresh(next!.refreshToken)).toBeNull();
     expect(await sessions()).toEqual([]);
   }
+});
+
+/** The identity Convex reads from an access token: its claims, until it expires. */
+function identityOf(token: string): Record<string, any> | null {
+  const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
+  return claims.exp * 1000 > Date.now() ? { ...claims, subject: claims.sub, issuer: claims.iss, tokenIdentifier: `${claims.iss}|${claims.sub}` } : null;
+}
+/** Whether a token reads as signed in, in a query and in an action. */
+async function reads(t: Awaited<ReturnType<typeof setup>>["t"], token: string): Promise<[boolean, boolean]> {
+  const identity = identityOf(token);
+  const as = identity ? t.withIdentity(identity as any) : t;
+  const inQuery = (await as.query(api.users.getCurrentUser, {})) !== null;
+  expect(await as.query(api.auth.isAuthenticated, {})).toBe(inQuery);
+  const inAction = (await as.run((ctx) => getAuthUserId({ auth: ctx.auth, runQuery: (_name: string, args: any) => t.query(internal.verification.toolSessionOpen, args) } as any))) !== null;
+  return [inQuery, inAction];
+}
+
+test("tokens already handed out stop at the session's end, one refreshed a second before it included", async () => {
+  for (const [mark, hours] of [[server(3401), 12], [asUser, 2]] as const) {
+    const { t, mint, refresh } = await setup();
+    const minted = await mint(mark);
+    setSystemTime(START + hours * HOUR - 1000);
+    const next = (await refresh(minted.refreshToken)) as unknown as { token: string };
+    for (const token of [minted.token, next.token]) {
+      expect(identityOf(token)!.exp * 1000).toBe(START + hours * HOUR);
+      expect(await reads(t, token)).toEqual([true, true]);
+    }
+    // Held to the row too, not only to the token's own end.
+    const late = identityOf(next.token)!;
+    setSystemTime(START + hours * HOUR);
+    expect(await t.withIdentity(late as any).query(api.users.getCurrentUser, {})).toBeNull();
+    for (const token of [minted.token, next.token]) expect(await reads(t, token)).toEqual([false, false]);
+  }
+});
+
+test("a session ended early ends the tokens it handed out, and no other session's", async () => {
+  const { t, mint, refresh } = await setup();
+  const mine = await mint(server(3401));
+  const next = (await refresh(mine.refreshToken)) as unknown as { token: string };
+  const other = await mint(server(3402));
+  const plain = await mint();
+  await t.mutation(internal.verification.endToolSessions, { session_ids: [mine.session_id!], made_by: server(3401) });
+  for (const token of [mine.token, next.token]) expect(await reads(t, token)).toEqual([false, false]);
+  for (const token of [other.token, plain.token]) expect(await reads(t, token)).toEqual([true, true]);
+});
+
+test("a person's sign-in has no mark in its token and is read without its session row, as before", async () => {
+  const { t, mint, sessions } = await setup();
+  const { token } = await mint();
+  expect(identityOf(token)).not.toHaveProperty("codecast_tool");
+  const [row] = await sessions();
+  await t.run((ctx) => ctx.db.delete(row._id));
+  setSystemTime(START + 300 * 24 * HOUR);
+  expect(await reads(t, token)).toEqual([true, true]);
 });
 
 test("a sign-in with no mark keeps the ordinary length", async () => {

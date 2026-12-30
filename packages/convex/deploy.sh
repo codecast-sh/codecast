@@ -243,6 +243,9 @@ run_push() {
     trap - TERM INT HUP
     return "$code"
 }
+# The push bundles the auth library from node_modules, and one installed before this patch would leave a tool's ended
+# sessions open for the tokens they handed out (ct-119227).
+(cd "$ROOT" && bun patches/convex-auth-tool-sessions.mjs)
 # Files that register no function are left out of the push as modules of their own (scripts/entry-filter.cjs says why).
 # CONVEX_DEPLOY_ALL_FILES=1 in front of this script pushes every file.
 ENTRY_FILTER="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$PWD/scripts/entry-filter.cjs\""
