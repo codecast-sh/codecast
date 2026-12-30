@@ -15,6 +15,7 @@ const row = { _id: 'd1', short_id: 'sd-1', conversation_id: 'conv-x', question: 
 const item = { key: 'decide:d1', source: 'decide', decisionId: 'd1', conversationId: 'conv-x', question: row.question, options: row.options, blocking: true };
 const answered: unknown[] = [];
 const inInbox: string[] = [];
+let gone = false;
 const state = { sessionDecisions: { d1: row }, sessions: {}, currentUser: { _id: 'me' }, answerDecision: (_id: string, input: unknown) => answered.push(input), snoozeDecision: nothing };
 const useInboxStore = Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state });
 
@@ -65,7 +66,8 @@ mock.module('@codecast/web/lib/putSessionInInbox', () => ({ putSessionInInbox: (
 mock.module('@codecast/web/hooks/useDecisionQueue', () => ({ useDecisionQueue: () => [item] }));
 mock.module('@codecast/web/hooks/useParkCandidates', () => ({ parkedOnOf: nothing, useParkCandidates: () => [] }));
 mock.module('@codecast/web/hooks/useDecisionDraft', () => ({ useDecisionDraft: () => [{ otherText: 'use the second one' }, nothing] }));
-mock.module('@codecast/web/hooks/useSyncDecisionDetail', () => ({ useSyncDecisionDetail: nothing, useDecisionDetail: () => undefined }));
+mock.module('@codecast/web/hooks/useSyncDecisionDetail', () => ({ useSyncDecisionDetail: () => ({ ready: true, missing: gone, gone }), useDecisionDetail: () => undefined }));
+mock.module('@codecast/web/hooks/useDecisionSet', () => ({ useDecisionSet: () => new Map() }));
 mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => 0 }));
 
 let TestRenderer: typeof import('react-test-renderer');
@@ -96,7 +98,7 @@ beforeAll(async () => {
 });
 
 let closeAll: Array<() => void> = [];
-beforeEach(() => { answered.length = 0; inInbox.length = 0; });
+beforeEach(() => { gone = false; answered.length = 0; inInbox.length = 0; });
 afterEach(() => { closeAll.forEach((close) => close()); closeAll = []; });
 
 /** Open these screens, bottom first; one drawn by a session screen names its conversation. */
@@ -187,4 +189,16 @@ test('picking an option is not talking: no session opens from a card', () => {
   answerIn(<DecisionCard decisionRef="d1" />, { index: 1 });
   expect(screens()).toEqual(['(tabs)', 'session/[id] conv-y']);
   expect(inInbox).toEqual([]);
+});
+
+test('a decision the server says is gone shows none of the copy the phone holds', () => {
+  open(tabs, page);
+  gone = true;
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  TestRenderer.act(() => { r = TestRenderer.create(<DecisionScreen />); });
+  const drawn = JSON.stringify(r.toJSON());
+  expect(drawn).toContain('This decision is gone.');
+  expect(drawn).not.toContain(row.question);
+  expect(r.root.findAll((n) => (n.type as unknown) === 'AnswerControls')).toEqual([]);
+  TestRenderer.act(() => r.unmount());
 });

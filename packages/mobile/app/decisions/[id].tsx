@@ -60,7 +60,7 @@ export default function DecisionScreen() {
 
   // The document body, the asking people and an answered row all come from
   // the detail feed; the queue item paints first from the store.
-  useSyncDecisionDetail(id);
+  const { gone } = useSyncDecisionDetail(id);
   const detail = useDecisionDetail(id);
   const row: SessionDecisionItem | undefined = useInboxStore((s) => {
     if (!id) return undefined;
@@ -124,12 +124,13 @@ export default function DecisionScreen() {
     ),
   } : {};
 
-  if (!source) {
+  // A decision the server says is gone or not theirs shows none of the copy this phone holds; a set keeps its arrows.
+  if (gone || !source) {
     return (
       <>
         <Stack.Screen options={{ title: inSet ? `${inSet.at + 1} of ${scope.kind === 'set' ? scope.set.length : 0}` : 'Decision', ...setSteps }} />
         <View style={[styles.center, { backgroundColor: Theme.bg }]}>
-          <Text style={styles.muted}>{detail === undefined && members.get(id ?? '') !== 'missing' ? 'Loading…' : 'This decision is gone.'}</Text>
+          <Text style={styles.muted}>{!gone && detail === undefined && members.get(id ?? '') !== 'missing' ? 'Loading…' : 'This decision is gone.'}</Text>
         </View>
       </>
     );
