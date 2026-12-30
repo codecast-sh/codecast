@@ -83,8 +83,8 @@ describe("a landing uses one place again", () => {
 
   test("what the landing's own generators and install wrote is put back at the end, and the place is used again", async () => {
     const r = repository();
-    const at = r.land({ ".codecast/generated.toml": `[[generated]]\npaths = ["gen/*.txt"]\nrun = "true"\n`, "gen/out.txt": "one\n", "bun.lock": "{}\n" });
-    const one = await landing(r.root, at, { heal: async () => {} });
+    const at = r.land({ ".codecast/generated.toml": `[[generated]]\npaths = ["gen/*.txt"]\nrun = "true"\n`, "gen/out.txt": "one\n", "bun.lock": "{}\n", ".codecast/workspace.toml": `[setup]\ninstall = ["true"]\n` });
+    const one = await landing(r.root, at);
     await one.tree.setup();
     write(one.tree.path, "gen/out.txt", "written by the generator\n");
     write(one.tree.path, "bun.lock", "{ }\n");
@@ -159,7 +159,7 @@ describe("a landing uses one place again", () => {
     await three.tree.setup();
     const said = await three.done();
     expect(installs()).toBe(2);
-    expect(said.some((l) => l.startsWith("installed dependencies in land-place-1 again"))).toBe(true);
+    expect(said.some((l) => l.startsWith("installed dependencies in land-place-1: what an install reads changed"))).toBe(true);
   }, T);
 });
 
@@ -204,19 +204,103 @@ describe("the place's setup", () => {
     expect([".env.b", ".envs/new", ".env.mine"].map(r.inPlace)).toEqual([null, "new\n", "MINE=1\n"]);
   }, T);
 
-  test("a rotated key that cannot be copied stops the landing instead of leaving it on the old one", async () => {
+  test("a rotated key that cannot be put in stops the landing instead of leaving it on the old one", async () => {
     const r = withSetup([".env.a"]);
     write(r.root, ".env.a", "A=old\n");
-    expect(await r.setUp(r.main())).toBeNull();
-    // The place cannot take the new one: a folder stands where the file goes.
+    const one = await landing(r.root, r.main());
+    await one.tree.setup();
     write(r.root, ".env.a", "A=rotated\n");
-    const at = path.join(r.place("land-place-1"), ".env.a");
+    const at = path.join(one.tree.path, ".env.a");
     fs.renameSync(at, path.join(r.dir, "before"));
     fs.mkdirSync(at);
-    expect(await r.setUp(r.main())).toMatch(/^the env files of land-place-1 could not be brought up to date: \.env\.a \(/);
+    await expect(one.tree.setup(true)).rejects.toThrow("the env files of land-place-1 could not be brought up to date: .env.a is not as the landing put it there");
     fs.rmdirSync(at);
-    expect(await r.setUp(r.main())).toBeNull();
+    await one.tree.setup(true);
     expect(r.inPlace(".env.a")).toBe("A=rotated\n");
+    await one.done();
+  }, T);
+
+  test("a key withdrawn, or an entry taken off the list, after a first landing that never set the place up does not reach the next", async () => {
+    const r = withSetup([".env.a", ".env.b"]);
+    write(r.root, ".env.a", "A=1\n");
+    write(r.root, ".env.b", "B=1\n");
+    await (await landing(r.root, r.main())).done();
+    expect([".env.a", ".env.b"].map(r.inPlace)).toEqual([null, null]);
+    fs.renameSync(path.join(r.root, ".env.a"), path.join(r.dir, "withdrawn.a"));
+    expect(await r.setUp(r.main())).toBeNull();
+    expect([".env.a", ".env.b"].map(r.inPlace)).toEqual([null, "B=1\n"]);
+  }, T);
+
+  test("the landing's commit alone says which env files a new place gets, not the main checkout's older list", async () => {
+    const r = withSetup([".env.a", ".env.b"]);
+    write(r.root, ".env.a", "A=1\n");
+    write(r.root, ".env.b", "B=1\n");
+    // The main checkout stays on the list that names both.
+    expect(await r.setUp(r.land({ ".codecast/workspace.toml": r.manifest([".env.b"]) }))).toBeNull();
+    expect(fs.readFileSync(path.join(r.root, ".codecast/workspace.toml"), "utf-8")).toContain(".env.a");
+    expect([".env.a", ".env.b"].map(r.inPlace)).toEqual([null, "B=1\n"]);
+  }, T);
+
+  for (const [what, spoil, why] of [
+    ["a link in place of the tool's copy", (tree: string, outside: string) => { fs.renameSync(path.join(tree, ".env.a"), `${outside}.was`); fs.symlinkSync(outside, path.join(tree, ".env.a")); }, ".env.a is not as the landing put it there"],
+    ["a folder of copies moved away and linked", (tree: string, outside: string) => { fs.renameSync(path.join(tree, ".envs"), `${outside}.dir`); fs.symlinkSync(`${outside}.dir`, path.join(tree, ".envs")); }, ".envs is no longer a folder of its own"],
+    ["a copy replaced by a folder", (tree: string, outside: string) => { fs.renameSync(path.join(tree, ".env.a"), `${outside}.was`); write(tree, ".env.a/mine", "mine\n"); }, ".env.a is not as the landing put it there"],
+    ["a copy somebody edited", (tree: string) => write(tree, ".envs/config", "mine, longer\n"), ".envs/config is not as the landing put it there"],
+  ] as const) {
+    test(`${what} keeps the place as it is, writes nothing outside it, and the next landing takes land-place-2`, async () => {
+      const r = withSetup([".env.a", ".envs"]);
+      write(r.root, ".env.a", "A=1\n");
+      write(r.root, ".envs/config", "config\n");
+      expect(await r.setUp(r.main())).toBeNull();
+      const tree = r.place("land-place-1"), outside = path.join(r.dir, "outside");
+      fs.writeFileSync(outside, "marker\n");
+      spoil(tree, outside);
+      const was = { a: fs.lstatSync(path.join(tree, ".env.a")).ino, config: r.inPlace(".envs/config") };
+      write(r.root, ".env.a", "A=2\n");
+      write(r.root, ".envs/config", "config 2\n");
+      const two = await landing(r.root, r.main());
+      await two.tree.setup();
+      expect(two.tree.path).toBe(r.place("land-place-2"));
+      expect(two.lines).toContain(`left the land place land-place-1 where it is: ${why}`);
+      expect(fs.readFileSync(path.join(two.tree.path, ".env.a"), "utf-8")).toBe("A=2\n");
+      await two.done();
+      expect(fs.readFileSync(outside, "utf-8")).toBe("marker\n");
+      expect({ a: fs.lstatSync(path.join(tree, ".env.a")).ino, config: r.inPlace(".envs/config") }).toEqual(was);
+    }, T);
+  }
+
+  test("a file somebody put beside the copies stays, whatever happens to the folder's sources; one where a new copy goes keeps the place", async () => {
+    const r = withSetup([".envs"]);
+    write(r.root, ".envs/config", "config\n");
+    write(r.root, ".envs/deep/key", "key\n");
+    expect(await r.setUp(r.main())).toBeNull();
+    const tree = r.place("land-place-1");
+    write(tree, ".envs/mine", "mine\n");
+    write(tree, ".envs/deep/mine", "mine too\n");
+    write(r.root, ".envs/config", "rotated\n");
+    expect(await r.setUp(r.main())).toBeNull();
+    fs.renameSync(path.join(r.root, ".envs"), path.join(r.dir, "withdrawn"));
+    expect(await r.setUp(r.main())).toBeNull();
+    expect([".envs/config", ".envs/deep/key", ".envs/mine", ".envs/deep/mine"].map(r.inPlace)).toEqual([null, null, "mine\n", "mine too\n"]);
+    write(r.root, ".envs/mine", "the checkout's\n");
+    const two = await landing(r.root, r.main());
+    expect(two.tree.path).toBe(r.place("land-place-2"));
+    expect(two.lines).toContain("left the land place land-place-1 where it is: .envs/mine is there and is not the landing's copy");
+    await two.done();
+    expect(r.inPlace(".envs/mine")).toBe("mine\n");
+  }, T);
+
+  test("a landing killed while it put the env files in leaves them known as the tool's", async () => {
+    const r = withSetup([".env.a", ".env.b"]);
+    write(r.root, ".env.a", "A=1\n");
+    write(r.root, ".env.b", "B=1\n");
+    await (await landing(r.root, r.main())).done();
+    // As it stands between the record and the second write: .env.a half written, .env.b not there yet.
+    fs.writeFileSync(path.join(r.records(), "land-place-1.copied"), JSON.stringify({ ".env.a": "writing a file", ".env.b": "writing a file" }));
+    write(r.place("land-place-1"), ".env.a", "A=");
+    fs.renameSync(path.join(r.root, ".env.b"), path.join(r.dir, "withdrawn.b"));
+    expect(await r.setUp(r.main())).toBeNull();
+    expect([".env.a", ".env.b"].map(r.inPlace)).toEqual(["A=1\n", null]);
   }, T);
 
   test("a place whose first landing never set it up is installed by the first one that does, once", async () => {

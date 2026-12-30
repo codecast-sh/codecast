@@ -386,6 +386,8 @@ export interface AcquireOptions {
   resourceIndex?: number;
   /** Skip install/generate/migrate (assume already done). */
   skipSetup?: boolean;
+  /** Copy no env files in: the caller puts them there itself (a land place, workflow/landCopies.ts). */
+  skipCopy?: boolean;
   /** Skip running hooks. */
   skipHooks?: boolean;
   /**

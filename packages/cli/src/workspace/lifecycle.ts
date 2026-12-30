@@ -280,7 +280,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       }
 
       // Copy gitignored files from main worktree.
-      copyWorkspaceFiles(manifest, repoRoot, made.path, inputRoot, freshWorktree);
+      if (!opts.skipCopy) copyWorkspaceFiles(manifest, repoRoot, made.path, inputRoot, freshWorktree);
 
       // Borrow the shared dependency directories (ct-49541): the ones the
       // project asks for, and detected ones its setup leaves alone.

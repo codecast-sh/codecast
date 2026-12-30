@@ -1032,8 +1032,10 @@ The station works in a worktree with a fixed name under the main checkout,
 `land-place-1`, or the next number when that one is in use or not as the last
 landing left it (`workflow/landPlace.ts`). The next landing uses it again, so
 its setup (env files, `bun install`) runs only when a step will run. It copies
-the env files afresh each time, removes one whose source is gone and stops the
-landing when a copy fails, and installs unless the last install there finished
+the env files the landing's own commit lists afresh each time, removes one of
+its own whose source or entry is gone and stops the landing when a copy fails
+(`workflow/landCopies.ts`; a file it did not put there is never touched, and
+keeps the place out of use when it is in the way), and installs unless the last install there finished
 and read what an install reads now. The workspace state marks
 it as the station's own (`purpose: land-place`). It is released afterwards, and
 stays. On SIGTERM it is released only once the
