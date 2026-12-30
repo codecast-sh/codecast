@@ -20,6 +20,7 @@
 //   - save-on-fresher: whenever the live auth.json is newer than the saved
 //     profile covering it (a re-login or codex's own refresh), re-snapshot.
 
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { deriveProfileName, isLegacyDerivedName } from "./ccAccounts.js";
@@ -65,7 +66,7 @@ function activeAuthPath(): string {
 // auth.json identity (pure, unit-tested)
 // ---------------------------------------------------------------------------
 
-import { decodeCodexAuth, type CodexAuthSummary } from "./codexAuthDecode.js";
+import { codexAuthIdentity, decodeCodexAuth, type CodexAuthSummary } from "./codexAuthDecode.js";
 export { decodeCodexAuth, type CodexAuthSummary };
 
 export function readActiveCodexAuth(): string | null {
@@ -630,18 +631,43 @@ export function codexRefusalReset(message: string | undefined, now: number): num
 const SAME_RESET_MS = 2 * 60 * 1000;
 const sameReset = (a?: number, b?: number) => a !== undefined && b !== undefined && Math.abs(a - b) <= SAME_RESET_MS;
 
+/** What a cloud host heard, apart from the probed meters: the receiver of the laptop's login deletes those at every push,
+ *  a token refresh included, and they are kept by workspace, which two members can share. Here each entry is one member's,
+ *  under a hash of the login, so a push loses nothing, a reading never passes to another member, and no address is left. */
+function heardLimitsPath(): string {
+  return path.join(defaultConfigDir(), "codex-limits-heard.json");
+}
+
+/** The login's entry, or undefined for one that names no member: an API key, or a ChatGPT login without a readable email. */
+function heardKey(login: string | undefined): string | undefined {
+  return login && /^chatgpt:[^:]+:.+$/.test(login) ? createHash("sha256").update(login).digest("hex") : undefined;
+}
+
+function readHeardLimits(): Record<string, CodexUsageSnapshot> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(heardLimitsPath(), "utf-8"));
+    if (parsed?.accounts && typeof parsed.accounts === "object") return parsed.accounts;
+  } catch {}
+  return {};
+}
+
+/** What this machine heard of the limits of the login it holds now (recordCodexLimits). */
+export function heardCodexLimits(): CodexUsageSnapshot | undefined {
+  const key = heardKey(codexAuthIdentity(codexHome()));
+  return key ? readHeardLimits()[key] : undefined;
+}
+
 /**
- * Save what Codex said of its limits while a turn ran, under the account that ran it. This is the only reading a cloud
+ * Save what Codex said of its limits while a turn ran, under the login that ran it. This is the only reading a cloud
  * host has: it never probes, because a probe can rotate the login it shares with the laptop. A refused turn comes with an
  * empty report, so a refusal fills the window its own time names, and a turn that was already running cannot lower it.
  * Answers whether anything was saved.
  */
 export function recordCodexLimits(login: string, seen: CodexLimitsSeen, now: number = Date.now()): boolean {
-  const [, account_id, email] = login.match(/^chatgpt:([^:]+)(?::(.+))?$/) ?? [];
-  if (!account_id) return false;
-  const key = codexUsageKey({ account_id, email }, readProfileIndex())!;
-  const cache = readUsageCache();
-  const prev = cache.accounts[key];
+  const key = heardKey(login);
+  if (!key) return false;
+  const accounts = readHeardLimits();
+  const prev = accounts[key];
   const live: Pick<CodexUsageSnapshot, "session" | "weekly"> = {};
   for (const k of ["session", "weekly"] as const) if ((prev?.[k]?.resets_at ?? 0) > now) live[k] = prev[k];
 
@@ -665,9 +691,10 @@ export function recordCodexLimits(login: string, seen: CodexLimitsSeen, now: num
     const same = (["session", "weekly"] as const).every((k) => next[k]?.percent === prev?.[k]?.percent && (next[k]?.resets_at === prev?.[k]?.resets_at || sameReset(next[k]?.resets_at, prev?.[k]?.resets_at)));
     if (same && now - prev!.fetched_at < 60_000) return false;
   }
-  cache.accounts[key] = JSON.parse(JSON.stringify(next));
-  atomicWriteFile(usageCachePath(), JSON.stringify(cache, null, 2), { mode: 0o644 });
-  invalidateCodexAccountsCache();
+  accounts[key] = next;
+  // An entry whose windows have all reset says nothing any more.
+  for (const [k, u] of Object.entries(accounts)) if (k !== key && !((u.session?.resets_at ?? 0) > now || (u.weekly?.resets_at ?? 0) > now)) delete accounts[k];
+  atomicWriteFile(heardLimitsPath(), JSON.stringify({ accounts }, null, 2), { mode: 0o600 });
   return true;
 }
 
