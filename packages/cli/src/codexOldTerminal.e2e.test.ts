@@ -6,9 +6,10 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { codexSessionStartMs, stampRunTerminal } from "./codexOldTerminal.js";
+import { closeOldCodexTerminals, codexSessionStartMs, stampRunTerminal } from "./codexOldTerminal.js";
 import { hibernationConcurrencyForTests as h } from "./daemon.js";
 import { generateCodexJsonl, writeCodexSession } from "./jsonlGenerator.js";
+import { snapshotProcessTableAsync } from "./processTable.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { hasTmux, tmuxRun, tmuxRunAsync } from "./tmux.js";
 import { runningTriggerRuns } from "./triggerPane.js";
@@ -127,4 +128,31 @@ describe.skipIf(!hasTmux())("resuming a Codex session whose trigger run left its
     await stampRunTerminal(task, id, tmux);
     expect(await resume(id)).toContain(terminal);
   }, 90_000);
+
+  // Whatever happens between the last look and the closing: only the pane that was checked may go.
+  test("a terminal that changed while it was checked stays, and so does one that took its name", async () => {
+    const open = (terminal: string) => tmuxRun(["new-session", "-d", "-s", terminal, "-c", cwd]);
+    const meanwhile: Record<string, [(terminal: string, id: string) => void, boolean]> = {
+      nothing: [() => {}, true],
+      "another one took the name": [(terminal) => { tmuxRun(["kill-session", "-t", terminal]); open(terminal); }, false],
+      "another one took the name, for the same session": [(terminal, id) => { tmuxRun(["kill-session", "-t", terminal]); open(terminal); tmuxRun(["set-option", "-t", terminal, "@codecast_run_session_id", id]); }, false],
+      "somebody added a window": [(terminal) => { tmuxRun(["new-window", "-d", "-t", terminal]); }, false],
+      "somebody split the pane": [(terminal) => { tmuxRun(["split-window", "-d", "-t", terminal]); }, false],
+      "its run goes on after all": [(terminal) => { runningTriggerRuns.add(terminal); }, false],
+    };
+    for (const [what, [change, closes]] of Object.entries(meanwhile)) {
+      const { task, terminal } = await runTerminal();
+      const id = sessionAt(Date.now());
+      await stampRunTerminal(task, id, tmux);
+      const reaped: string[] = [];
+      const said: string[] = [];
+      await closeOldCodexTerminals(id, "cx-resume-new", {
+        tmux, runGoesOn: (t) => runningTriggerRuns.has(t), agentPid: async (pid) => pid, processes: () => snapshotProcessTableAsync(),
+        plan: async () => ({ targets: [], complete: true, roots: [], sideSessions: [] }), busy: () => null,
+        draft: async (t) => { change(t, id); return ""; },
+        locked: (_t, fn) => fn(), closed: async (t) => { reaped.push(t); }, log: (line) => { said.push(line); },
+      });
+      expect({ what, open: names().includes(terminal), reaped, lines: said.length }).toEqual({ what, open: !closes, reaped: closes ? [terminal] : [], lines: 1 });
+    }
+  }, 180_000);
 });

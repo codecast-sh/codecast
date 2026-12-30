@@ -31,37 +31,48 @@ export async function stampRunTerminal(taskId: string, sessionId: string, tmux: 
   await tmux(["set-option", "-q", "-t", target.slice(1), RUN_SESSION, sessionId]);
 }
 
-export interface OldTerminalDeps {
+type ClosePlan = { targets: ProcRow[]; complete: boolean; serverPid?: number; roots: number[]; sideSessions: readonly unknown[] };
+
+export interface OldTerminalDeps<P extends ClosePlan = ClosePlan> {
   tmux: Tmux;
   /** Whether a trigger run is still going in this terminal: its scheduler would take the closing for the run's end. */
   runGoesOn: (terminal: string) => boolean;
   agentPid: (panePid: number) => Promise<number | null>;
   processes: () => Promise<ProcRow[]>;
   /** Everything closing the terminal would stop. */
-  plan: (terminal: string) => Promise<{ targets: ProcRow[]; complete: boolean; serverPid?: number; roots: number[] }>;
+  plan: (terminal: string) => Promise<P>;
   /** Why the screen says the agent is not idle, or null. */
   busy: (screen: string) => string | null;
   /** The text in the input box, or null when no box can be seen. */
   draft: (terminal: string) => Promise<string | null>;
   /** Runs `fn` while nothing else types into the terminal. */
   locked: (terminal: string, fn: () => Promise<void>) => Promise<void>;
-  close: (terminal: string) => Promise<void>;
+  /** After the pane is closed: stop what the checked plan still names, and forget the terminal. */
+  closed: (terminal: string, plan: P) => Promise<void>;
   log: (line: string) => void;
 }
 
-const PANE = "#{pane_pid}|#{session_attached}|#{pane_dead}";
+/** What makes a pane the one that was checked: a terminal opened since under the same name differs in one of these. */
+const IDENTITY = ["#{pid}", "#{session_id}", "#{pane_id}", "#{pane_pid}", "#{@codecast_session_id}", `#{${RUN_SESSION}}`];
+/** One pane, running, that nobody has open. */
+const ALONE = ["#{==:#{session_attached},0}", "#{==:#{session_windows},1}", "#{==:#{window_panes},1}", "#{==:#{pane_dead},0}"];
 
-/** Why this terminal of the session has to stay, or null when it is codecast's own, idle and empty. */
-async function keepReason(terminal: string, sessionId: string, deps: OldTerminalDeps): Promise<string | null> {
-  const rows = (await deps.tmux(["list-panes", "-s", "-t", `=${terminal}`, "-F", PANE])).stdout.trim().split("\n");
+/** Close this terminal of the session, or say why it has to stay: only codecast's own, idle and empty, is closed. */
+async function closeOrKeep<P extends ClosePlan>(terminal: string, sessionId: string, deps: OldTerminalDeps<P>): Promise<string | null> {
+  if (deps.runGoesOn(terminal)) return "its trigger run goes on";
+  const target = `=${terminal}:`;
+  const rows = (await deps.tmux(["list-panes", "-s", "-t", `=${terminal}`, "-F", ["#{session_attached}", "#{pane_dead}", ...IDENTITY].join("|")])).stdout.trim().split("\n");
   if (rows.length !== 1) return "it has more than one pane";
-  const [pid, attached, dead] = rows[0].split("|");
+  const [attached, dead, ...identity] = rows[0].split("|");
+  const [, , pane, pid, session, run] = identity;
   const panePid = Number(pid);
   if (attached !== "0") return "somebody has it open";
-  if (dead !== "0" || !(panePid > 1)) return "its pane cannot be read";
+  if (dead !== "0" || !(panePid > 1) || !/^%\d+$/.test(pane)) return "its pane cannot be read";
+  if ((session || run) !== sessionId) return "another terminal has its name now";
   const agentPid = await deps.agentPid(panePid);
   if (!agentPid) return "no agent was found in it";
-  const [plan, procs] = [await deps.plan(terminal), await deps.processes()];
+  const plan = await deps.plan(terminal);
+  const procs = await deps.processes();
   const agent = procs.find((p) => p.pid === agentPid);
   if (!agent || !plan.complete) return "its processes cannot be read";
   const named = argvSessionId(agent.command);
@@ -70,11 +81,18 @@ async function keepReason(terminal: string, sessionId: string, deps: OldTerminal
   const launchers = new Set<number>();
   for (let p = procs.find((r) => r.pid === agent.ppid); p && p.pid !== panePid && launchers.size < 5; p = procs.find((r) => r.pid === p!.ppid)) launchers.add(p.pid);
   const server = plan.serverPid ? { pid: plan.serverPid, panes: plan.roots.filter((root) => root !== plan.serverPid) } : undefined;
-  if (parkTargetsBeyondAgent(plan.targets, procs, { panePid, agentPid, server }).some((p) => !launchers.has(p.pid))) return "something else runs in it";
-  const busy = deps.busy((await deps.tmux(["capture-pane", "-p", "-J", "-t", `${terminal}:`, "-S", "-25"])).stdout);
+  if (plan.sideSessions.length || parkTargetsBeyondAgent(plan.targets, procs, { panePid, agentPid, server }).some((p) => !launchers.has(p.pid))) return "something else runs in it";
+  const busy = deps.busy((await deps.tmux(["capture-pane", "-p", "-J", "-t", target, "-S", "-25"])).stdout);
   if (busy) return `it is not idle (${busy})`;
   const draft = await deps.draft(terminal);
-  return draft === "" ? null : draft === null ? "its input cannot be read" : "it holds unsent text";
+  if (draft !== "") return draft === null ? "its input cannot be read" : "it holds unsent text";
+  if (deps.runGoesOn(terminal)) return "its trigger run goes on";
+  // tmux asks and closes in one step, so nobody can open the terminal, add a pane or take its name in between.
+  const same = [...ALONE, ...IDENTITY.map((format, i) => `#{==:${format},${identity[i]}}`)].reduce((a, b) => `#{&&:${a},${b}}`);
+  const { stdout } = await deps.tmux(["if-shell", "-F", "-t", target, same, `display-message -p closed ; kill-pane -t ${pane}`, "display-message -p changed"]);
+  if (stdout.trim() !== "closed") return "it changed while it was checked";
+  await deps.closed(terminal, plan);
+  return null;
 }
 
 /**
@@ -82,15 +100,14 @@ async function keepReason(terminal: string, sessionId: string, deps: OldTerminal
  * before the message goes in: both show the session's turns, so after that the old one would read as working. Any doubt
  * leaves a terminal open, and no failure here reaches the resume.
  */
-export async function closeOldCodexTerminals(sessionId: string, current: string, deps: OldTerminalDeps): Promise<void> {
+export async function closeOldCodexTerminals<P extends ClosePlan>(sessionId: string, current: string, deps: OldTerminalDeps<P>): Promise<void> {
   try {
     const { stdout } = await deps.tmux(["list-sessions", "-F", `#{session_name}|#{@codecast_session_id}|#{${RUN_SESSION}}`]);
     for (const line of stdout.split("\n")) {
       const [terminal, session, run] = line.split("|");
       if (terminal === current || (session || run) !== sessionId || !isCodecastCreatedTmuxName(terminal)) continue;
       await deps.locked(terminal, async () => {
-        const keep = deps.runGoesOn(terminal) ? "its trigger run goes on" : await keepReason(terminal, sessionId, deps);
-        if (!keep) await deps.close(terminal);
+        const keep = await closeOrKeep(terminal, sessionId, deps);
         deps.log(keep ? `Codex session ${sessionId} also stays open in ${terminal}: ${keep}` : `Closed ${terminal}: Codex session ${sessionId} runs in ${current} now`);
       }).catch((err) => deps.log(`Could not close ${terminal}: ${err instanceof Error ? err.message : String(err)}`));
     }
