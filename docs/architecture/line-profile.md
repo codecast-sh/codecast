@@ -175,7 +175,7 @@ a declaration.
   to three other fix rounds (a conflict, a failed check, review changes), in
   any order; a fourth red stops it at "Not merged: CI stayed red". Exit 4
   means it is still in line for the repository's lease and kept its place: the
-  run asks again, three times at most, then stops at Still in line. Any other
+  run asks again, three times at most (for a day in the change flow's Land), then stops at Still in line. Any other
   refusal fails the run at Not merged. Both stops keep the approved task in
   review, file a task for the flow's machine owner (`@release`), tell the run's
   owner, and resume with `cast workflow resume <task> --at ship`. The Ship
