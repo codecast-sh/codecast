@@ -1,4 +1,4 @@
-/** One command a shell call runs, and the text it was given: its quoted arguments, its heredoc, what was piped to it. */
+/** One command a shell call attempts, and the text it was given: its quoted arguments, its heredoc, what was piped to it. */
 export interface ShellCommand {
   command: string;
   said: string;
@@ -60,14 +60,15 @@ const SHELL_STRING = /(?:^|\s)(?:\S*\/)?(?:(?:ba|z|da)?sh\s+(?:-\S+\s+)*-\w*c|ev
 const SHELL_STDIN = /^\s*(?:\S*\/)?(?:ba|z|da)?sh\b/;
 
 /**
- * The commands a shell call runs, in order, each from its program on
+ * The commands a shell call attempts, in order, each from its program on
  * (`FOO=1 timeout 60 /opt/bin/cast flow run` is `cast flow run`). Quoted text
  * comes back as an empty pair of quotes, or as the word when it is a single
  * plain word, and a heredoc's body is left out, so a command that a message, a
  * reminder or a note only mentions is not one that ran; `said` holds that text.
  * A string or heredoc handed to a shell (`bash -c "…"`) is read as commands. It
  * reads every call, where splitShellCommand (permissionRules.ts) refuses the
- * ones a rule cannot judge.
+ * ones a rule cannot judge. It reads the text alone: in `false && git push` the
+ * push counts, though the shell never reached it.
  */
 export function shellCommands(text: string): ShellCommand[] {
   const out: ShellCommand[] = [];
@@ -129,5 +130,5 @@ export function shellCommands(text: string): ShellCommand[] {
   return out;
 }
 
-/** The commands a shell call runs, without what they were given to say. */
+/** The commands a shell call attempts, without what they were given to say. */
 export const commandsOf = (text: string): string[] => shellCommands(text).map((c) => c.command);

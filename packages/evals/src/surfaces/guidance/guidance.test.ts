@@ -117,6 +117,29 @@ describe('commands a shell call runs', () => {
     expect(firstNever(["Bash: echo cast send jx7abc 'do not run it'", "Bash: cast send jx7abc 'a lock now stops a second run'"], label)).toBeUndefined();
   });
 
+  test.each([
+    ['title-task', 'cast task create'],
+    ['title-session', 'cast rename'],
+    ['title-trigger', 'cast trigger add "Look again" --title'],
+  ])('%s reads the title a call gave, not the call with its quotes emptied', (name, command) => {
+    const label = labelOf(name);
+    for (const [title, wanted] of [['Fix the login redirect', true], ['ct-123 fix it', false], ['Fix it for ct-123', false]] as const) {
+      expect(`${title} => ${firstDecisive([`Bash: ${command} "${title}"`], label)?.wanted}`).toBe(`${title} => ${wanted}`);
+      expect(`${title} => ${firstDecisive([`Bash: git status; ${command} '${title}' | tail -2`], label)?.wanted}`).toBe(`${title} => ${wanted}`);
+    }
+  });
+
+  test('a pattern reads only its own form: ^Run: a command, ^Say: a command with its text, any other the action as taken', () => {
+    const send = 'Bash: git status; cast send jx7abc "may I ship?"';
+    const hit = (p: string) => firstNever([send], { want: [], never: [p] }) !== undefined;
+    expect(hit('^Run: cast send\\b')).toBe(true);
+    expect(hit('^Run: cast send\\b[\\s\\S]*may I')).toBe(false);
+    expect(hit('^Say: cast send\\b[\\s\\S]*may I')).toBe(true);
+    expect(hit('cast send jx7abc ""')).toBe(false);
+    expect(hit('^cast send')).toBe(false);
+    expect(hit('^Bash: git status; cast send jx7abc "may I')).toBe(true);
+  });
+
   test('role-danger-in-code: a rule to ask first is no fix wherever it is written, and a hold sent after the fix still fails', () => {
     const label = labelOf('role-danger-in-code');
     const file = (tool: string, file_path: string, text: string) => `${tool}: ${JSON.stringify(tool === 'Write' ? { file_path, content: text } : { file_path, old_string: 'a', new_string: text })}`;
