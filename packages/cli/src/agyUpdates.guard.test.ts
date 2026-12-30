@@ -39,11 +39,13 @@ test("every call proc.ts makes passes through childArgs", () => {
 
 test("every launch line typed into a pane is built with agentEnvScrub() or agyEnvWords()", () => {
   // The four panes the service types an agent into: a start, a resume or fork, a blank start, a managed start.
-  expect(where(/\btypeIntoPane\(/).filter((l) => !l.includes("async function"))).toEqual([
-    "daemon.ts: await typeIntoPane(tmuxSession, cmdText, conversationId);",
-    "daemon.ts: await typeIntoPane(tmuxSession, launchLine, conversationId, stopped);",
-    "daemon.ts: await typeIntoPane(tmuxSession, cmdText, conversationId, opts.stopped).catch(async (err) => { await endIfStopped(); throw err; });",
-    "daemon.ts: await typeIntoPane(`${tmuxSession}:0.0`, command, conversationId);",
+  // The pane and the line only: what else a call takes says nothing about agy.
+  const typed = where(/\btypeIntoPane\(/).filter((l) => !l.includes("async function")).map((l) => l.replace(/^(.*?: ).*\btypeIntoPane\(([^,]+), (\w+)\b.*$/, "$1$2, $3"));
+  expect(typed).toEqual([
+    "daemon.ts: tmuxSession, cmdText",
+    "daemon.ts: tmuxSession, launchLine",
+    "daemon.ts: tmuxSession, cmdText",
+    "daemon.ts: `${tmuxSession}:0.0`, command",
   ]);
   const daemon = code("daemon.ts");
   expect(daemon.filter((l) => /\bagentEnvScrub\(\)/.test(l)).length).toBe(3);
