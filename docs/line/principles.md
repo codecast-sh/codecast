@@ -40,7 +40,7 @@ When a result keeps needing manual intervention or a workaround, change the syst
 
 Why: manual one-offs, silent spinners and fragile daemons push ongoing work and support back onto the owner.
 
-Evidence: 63 corrections across 56 sessions [PR-code-2]: codecast/446fdf0b, codecast/64995d35, codecast/9bb93b3f, codecast/fa0d609c, codecast/a13c6b2d, codecast/bc05fcae, codecast/906a0808, codecast/c760787a, codecast/1861a847, codecast/738de269, codecast/6d66a45e, codecast/0f33215d, codecast/204dc98c, codecast/c8c6771d, codecast/616fbff1, codecast/jx7162g, codecast/jx79098, codecast/jx7e9av, codecast/b7e8002b, codecast/jx73zke, codecast/c3f8856c, codecast/91cd1654, union-mobile-outreach/281e2ac7, bookmark/67e9d943, aurora/fc51b6ab, codecast/e6d9c003, codecast/0c1345c3, codecast/c35bef55, codecast/6fee4a65, codecast/ad386d76, codecast/ca17cd9c, codecast/a52e0a86, codecast/bb01e8f8, codecast/27e92264, codecast/d1c54572, codecast/8c983e64, codecast/262eb4b2, codecast/2de89e01, codecast/184842c5, codecast/ace992a7, codecast/90b055ca, codecast/75ad7b70, codecast/8c5048dc, codecast/c9d6048e, codecast/fb8238be, codecast/fc1d4250, codecast/f0a880ee, codecast/7b16546f, codecast/9f10f68d, codecast/0dcf79c1, codecast/68ddbe83, codecast/64c8abc9, codecast/f5f5ce2f, codecast/11e3ccec, codecast/b963ef61, codecast/41142d30.
+Evidence: 56 corrections across 49 sessions [PR-code-2]: codecast/446fdf0b, codecast/64995d35, codecast/9bb93b3f, codecast/fa0d609c, codecast/a13c6b2d, codecast/bc05fcae, codecast/906a0808, codecast/c760787a, codecast/1861a847, codecast/738de269, codecast/6d66a45e, codecast/0f33215d, codecast/204dc98c, codecast/c8c6771d, codecast/616fbff1, codecast/jx7162g, codecast/jx79098, codecast/jx7e9av, codecast/b7e8002b, codecast/jx73zke, codecast/c3f8856c, codecast/91cd1654, union-mobile-outreach/281e2ac7, bookmark/67e9d943, aurora/fc51b6ab, codecast/e6d9c003, codecast/0c1345c3, codecast/c35bef55, codecast/6fee4a65, codecast/ad386d76, codecast/ca17cd9c, codecast/a52e0a86, codecast/bb01e8f8, codecast/27e92264, codecast/d1c54572, codecast/8c983e64, codecast/262eb4b2, codecast/2de89e01, codecast/184842c5, codecast/ace992a7, codecast/90b055ca, codecast/75ad7b70, codecast/8c5048dc, codecast/c9d6048e, codecast/fb8238be, codecast/fc1d4250, codecast/f0a880ee, codecast/7b16546f, codecast/9f10f68d.
 
 ### CC-code-2 Cut load at its source
 
@@ -48,7 +48,7 @@ Many sessions share one machine, so work that contends for it is shared or batch
 
 Why: a copy of the same work per session put the machine into swap and stalled everything on it, and gates that ration duplicated work keep the waste while adding a new way to fail.
 
-Evidence: 5 corrections across 5 sessions: codecast/6d66a45e, codecast/1adfe699, codecast/1b910ce2, codecast/2488bb2c, codecast/01a29ff9. Recorded in CLAUDE.md (Typechecking) and packages/web/store/AGENTS.md (One window syncs; Reading state in components).
+Evidence: 4 corrections across 4 sessions: codecast/6d66a45e, codecast/1adfe699, codecast/1b910ce2, codecast/2488bb2c. Recorded in CLAUDE.md (Typechecking) and packages/web/store/AGENTS.md (One window syncs; Reading state in components).
 
 ## Shipping
 
@@ -84,7 +84,7 @@ Before changing or rebuilding something, list everything the current version doe
 
 Why: redesigns silently dropped features the owner relied on, and a broken tool that used to work is a release blocker.
 
-Evidence: 22 corrections across 19 sessions [PR-verify-2]: codecast/c26c9845, codecast/4b84ce1d, codecast/jx7evm9, codecast/91cd1654, codecast/a9c89211, codecast/0f83ee96, codecast/1ee27c51, codecast/378a9c20, codecast/fb8e21ef, codecast/c6f40e40, codecast/3f51d2f8, codecast/fa8d6b6a, codecast/581cec6f, codecast/b6184991, codecast/a46aab69, codecast/98bc695f, codecast/a9cc57a7, codecast/d24811bc, codecast/2fce778d.
+Evidence: 20 corrections across 17 sessions [PR-verify-2]: codecast/c26c9845, codecast/4b84ce1d, codecast/jx7evm9, codecast/91cd1654, codecast/a9c89211, codecast/0f83ee96, codecast/1ee27c51, codecast/378a9c20, codecast/fb8e21ef, codecast/c6f40e40, codecast/3f51d2f8, codecast/fa8d6b6a, codecast/581cec6f, codecast/b6184991, codecast/a46aab69, codecast/98bc695f, codecast/a9cc57a7.
 
 ### CC-verify-2 A prompt change is proven on frozen moments
 
@@ -110,7 +110,7 @@ Interactions never leave the user guessing or surprise them. Every action gets i
 
 Why: hidden actions, jumping layouts, silent states and unexpected view switches made features feel broken even when they worked.
 
-Evidence: 59 corrections across 49 sessions: codecast/5cd65a63, codecast/8a5da82a, codecast/356f3371, codecast/2622f9a4, codecast/f388ef97, codecast/d78076a5, codecast/7603dece, codecast/bae26244, codecast/357dc99a, codecast/d0e1b2a5, codecast/d1b0172a, codecast/fcfb7767, codecast/6b76b81e, codecast/57e10167, codecast/3d3a114d, codecast/ba3755d7, codecast/23b202ab, codecast/26856fb1, codecast/377c6024, codecast/9924c5e6, codecast/03d88c38, codecast/2912b750, union-mobile/96cc4996, union-mobile-outreach/afd41522, codecast/904f00f7, codecast/81cae024, codecast/9e5d1eb5, codecast/665f4c2a, codecast/ca4d8feb, codecast/edddcb88, codecast/8d8ff33a, codecast/0cc88547, codecast/422f463a, codecast/f241b445, codecast/ff004dc3, codecast/3353b41a, codecast/6b3bfe46, codecast/4a6c2b32, codecast/64bc358e, codecast/87dd1a90, codecast/51985f9d, codecast/03778d17, codecast/30ec3f89, codecast/efba3465, codecast/4d298911, codecast/3e224db6, codecast/563b5f06, codecast/0e3c08b1, codecast/96b1d9e5.
+Evidence: 58 corrections across 48 sessions: codecast/5cd65a63, codecast/8a5da82a, codecast/356f3371, codecast/2622f9a4, codecast/f388ef97, codecast/d78076a5, codecast/7603dece, codecast/bae26244, codecast/357dc99a, codecast/d0e1b2a5, codecast/d1b0172a, codecast/fcfb7767, codecast/6b76b81e, codecast/57e10167, codecast/3d3a114d, codecast/ba3755d7, codecast/23b202ab, codecast/26856fb1, codecast/377c6024, codecast/9924c5e6, codecast/03d88c38, codecast/2912b750, union-mobile/96cc4996, union-mobile-outreach/afd41522, codecast/904f00f7, codecast/81cae024, codecast/9e5d1eb5, codecast/665f4c2a, codecast/ca4d8feb, codecast/edddcb88, codecast/8d8ff33a, codecast/0cc88547, codecast/422f463a, codecast/f241b445, codecast/ff004dc3, codecast/3353b41a, codecast/6b3bfe46, codecast/4a6c2b32, codecast/64bc358e, codecast/87dd1a90, codecast/51985f9d, codecast/03778d17, codecast/30ec3f89, codecast/efba3465, codecast/4d298911, codecast/3e224db6, codecast/563b5f06, codecast/0e3c08b1.
 
 ### CC-design-2 One scroller, content first
 
@@ -134,7 +134,7 @@ When a person acts on something from one surface (replies from a decision card, 
 
 Why: an action that makes its item vanish, leaves the old selection in place or strands the person in another view reads as broken, and they stop trusting that acting from a card or alert lands anywhere useful.
 
-Evidence [CC-design-1, CC-store-1]: 15 corrections across 15 sessions: codecast/55c400b3, codecast/7d29c234, codecast/76fe128d, codecast/39df5298, codecast/8e5223fc, codecast/8561dae2, codecast/c96a9c00, codecast/1f3d41ae, codecast/88643666, codecast/3908e2bc, codecast/dfcace80, codecast/37c85d23, codecast/3b43d9e1, codecast/2affbfb2, codecast/22f56683.
+Evidence [CC-design-1, CC-store-1]: 11 corrections across 11 sessions: codecast/55c400b3, codecast/7d29c234, codecast/76fe128d, codecast/39df5298, codecast/8e5223fc, codecast/8561dae2, codecast/c96a9c00, codecast/1f3d41ae, codecast/88643666, codecast/3908e2bc, codecast/dfcace80.
 
 ### CC-design-5 Every question takes a free answer, shown first
 
@@ -144,22 +144,6 @@ Why: options an agent wrote rarely hold the answer a person has in mind, and a f
 
 Evidence: 3 corrections across 3 sessions: codecast/b2a3d34d, codecast/7f1330b9, codecast/3904ca65.
 
-### CC-design-6 Every item says where it came from and where it stands
-
-A card, row or message shows who or what produced it (a person, a session, a station, a trigger) and which step of its process it is at, drawn the same way everywhere. Text an agent relayed or a system generated is never drawn as if the person it mentions wrote it.
-
-Why: a person deciding or replying needs to know whose words they are reading and what happens after they act; a misattributed or unplaced item makes them guess.
-
-Evidence: 3 corrections across 2 sessions: codecast/6fa43885, codecast/295241c0.
-
-### CC-design-7 A status is shown only while it is known to be true
-
-A label that says something is broken, waiting, offline or expired is drawn from evidence fresh enough to support it. When the source behind it has failed or gone stale, the surface says the state is unknown and since when, and never keeps the last value or falls back to a default that reads as a fault. The label names the thing it is about, so a problem with one copy or one machine does not read as a problem with the whole.
-
-Why: a false alarm sends the person to repair something that works, hides the failure that produced it, and teaches them to ignore the label when it is right.
-
-Evidence: 3 corrections across 3 sessions: codecast/ebf70d26, codecast/b23070ee, codecast/61a8109d.
-
 ## Product
 
 ### CC-product-1 Defaults just work
@@ -168,7 +152,7 @@ Defaults make a feature work the first time and never lose what the user already
 
 Why: a feature that fails quietly or forgets the user's state looks broken, even when the code behind it is correct.
 
-Evidence: 14 corrections across 13 sessions: codecast/5cd65a63, codecast/c64919c4, codecast/106d22b7, codecast/f8e404e4, codecast/c8c6771d, codecast/36878dea, -Users-ashot/b22e7a56, codecast/2ec12812, codecast/c91f47c0, codecast/ec16e62c, codecast/b3c70aa8, codecast/40012324, codecast/8010f279.
+Evidence: 13 corrections across 12 sessions: codecast/5cd65a63, codecast/c64919c4, codecast/106d22b7, codecast/f8e404e4, codecast/c8c6771d, codecast/36878dea, -Users-ashot/b22e7a56, codecast/2ec12812, codecast/c91f47c0, codecast/ec16e62c, codecast/b3c70aa8, codecast/40012324.
 
 ### CC-product-2 A message reaches the people it is for, once, and gets noticed
 
