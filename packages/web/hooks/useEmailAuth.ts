@@ -8,8 +8,6 @@
 // for a signed-in session.
 import { useState, type FormEvent } from "react";
 import { useAuthActions } from "@convex-dev/auth/react";
-import { useMutation } from "convex/react";
-import { api } from "@codecast/convex/convex/_generated/api";
 
 export type EmailAuthFlow = "signIn" | "signUp";
 
@@ -135,7 +133,6 @@ export function useResetConfirm(email: string, onDone: () => void) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const { signIn } = useAuthActions();
-  const notifyPasswordChanged = useMutation(api.emails.send.notifyPasswordChanged);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -151,10 +148,6 @@ export function useResetConfirm(email: string, onDone: () => void) {
     setLoading(true);
     try {
       await signIn("password", { email, code, newPassword, flow: "reset-verification" });
-      // Security notice to the account's inbox. The reset just signed us in,
-      // so the authenticated mutation targets our own address. Best effort:
-      // never block the redirect on it.
-      notifyPasswordChanged({}).catch(() => {});
       onDone();
     } catch (err) {
       setError(
