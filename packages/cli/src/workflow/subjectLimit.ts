@@ -11,6 +11,10 @@ export const SUBJECT_LIMIT_MS = 10 * 60_000;
 /** What a session is parked on when it cannot work under the account it has: out of usage, or a login that fails. */
 const OUT: Record<string, string> = { limit: "out of usage", auth: "signed out" };
 
+/** A session's pin that says its turn's outcome, made after the brief reached it: a progress pin, or an older one, is no answer. */
+export const pinAnswers = (pin: { status?: string; at?: unknown } | null | undefined, since: number): boolean =>
+  ["done", "dormant", "blocked"].includes(pin?.status ?? "") && typeof pin?.at === "number" && pin.at > since;
+
 /** The subject read unable to work, poll after poll; `over` once it has for `limitMs` (never, when none is given). */
 export class LimitWatch {
   private since = 0;

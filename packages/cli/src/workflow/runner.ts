@@ -53,7 +53,7 @@ import { behindWords, frozenChangeContext, heldWords, readFrozenChange } from ".
 import { carriedFailureNote } from "./unpushedCommits.js";
 import { webBaseUrl } from "../config/readLocalConfig.js";
 import { checkoutChangeOf, completeBanner, failureExcerpt, findingRoots, gateAnswerMessage, lastSaid, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
-import { HandRelay, LimitWatch, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
+import { HandRelay, LimitWatch, pinAnswers, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
 import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { lineRunsRoot } from "./runDirs.js";
@@ -1119,7 +1119,7 @@ async function waitOnStation(
     // has also pinned since the brief went out. `sentAt` is this machine's clock and the pin's `at` the server's, so
     // the two are compared with a skew's grace: held strictly, a pin in the same millisecond as the send, or a server
     // clock behind this one, never counted and the run waited on an answer it already had.
-    if (subject?.awaitDelivery && briefAt === null && !row.is_killed && !(typeof pinned?.at === "number" && pinned.at >= subject.sentAt - CLOCK_SKEW_MS)) {
+    if (subject?.awaitDelivery && briefAt === null && !row.is_killed && row.blocked_on !== "auth" && !(typeof pinned?.at === "number" && pinned.at >= subject.sentAt - CLOCK_SKEW_MS)) {
       askedOnce = false;
       continue;
     }
@@ -1190,12 +1190,12 @@ async function waitOnStation(
       console.log(`  ${c.red}✗ ${shortId} never ran a turn${c.reset}`);
       return failWith(`hand ${shortId} at ${node.id} never ran a turn: its session holds no messages and no result`);
     }
-    // A hand that stopped on an API error it does not come back from by itself
-    // (a logged-out machine answers every prompt "Not logged in") and pinned
-    // nothing did no work. Read as a settle, it passed, and the run routed on
-    // the task's old fields: a whole box's runs parked their causes unread
-    // (Union, 2026-10-14). The station fails with the error instead.
-    if (!pinnedStatus && row.blocked_on && !CONTINUE_BANNER_KINDS.includes(row.blocked_on)) {
+    // A hand that stopped on an API error it does not come back from by itself (a logged-out machine answers every
+    // prompt "Not logged in") and pinned nothing did no work. Read as a settle, it passed, and the run routed on the
+    // task's old fields (Union, 2026-10-14). The station fails with the error instead. On a failed login a pin counts
+    // only as this visit's outcome: a progress pin left standing is no answer, a session's or a writer's included.
+    const unanswered = !pinnedStatus || (row.blocked_on === "auth" && !(subject ? pinAnswers(pinned, briefAt ?? subject.sentAt - CLOCK_SKEW_MS) : await leftOutcome(conversationId, answeredAfter)));
+    if (unanswered && row.blocked_on && !CONTINUE_BANNER_KINDS.includes(row.blocked_on)) {
       console.log(`  ${c.red}✗ ${shortId} stopped on an ${row.blocked_on} error${c.reset}`);
       return failWith(`hand ${shortId} at ${node.id} stopped on an ${row.blocked_on} error before doing the work${row.session_error ? `: ${String(row.session_error).slice(0, 1500)}` : ""}`);
     }
