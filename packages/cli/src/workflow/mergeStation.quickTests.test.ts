@@ -176,7 +176,7 @@ test("this repository's own quick tests parse, and each names a test file that e
   const root = resolve(import.meta.dir, "../../../..");
   const read = readQuickTests((cmd, args, cwd) => (args[0] === "show" ? defaultExec("cat", [join(root, QUICK_TESTS_FILE)], root) : defaultExec(cmd, args, cwd)), root, "HEAD");
   expect(read.error).toBeUndefined();
-  expect(read.tests.map((t) => t.name)).toEqual(["max lines", "convex entry closure", "counted limits"]);
+  expect(read.tests.map((t) => t.name)).toEqual(["max lines", "convex entry closure", "counted limits", "cast startup size"]);
   for (const t of read.tests) {
     expect(t.run).toMatch(/^bun test( \.\/\S+)+$/);
     for (const file of t.run.split(" ").slice(2)) expect(existsSync(join(root, file))).toBe(true);
