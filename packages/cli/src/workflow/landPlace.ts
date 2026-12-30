@@ -5,7 +5,7 @@
 //
 // Beside the repository, in <git common dir>/codecast/land-scratch, the tool keeps for each place the commit it left it
 // at (<name>.head, one line) and who uses it now (<name>.lock/pid), as Local CI keeps its own (local_ci.sh
-// open_scratch). A place is used again only when the tool made it, left it clean at that recorded commit, the commit is
+// open_scratch), and which env files it copied in (<name>.copied). A place is used again only when the tool made it, left it clean at that recorded commit, the commit is
 // on origin, and no process works in it. Any other stays exactly where it is, said in one line, and the next number is
 // taken: nothing here overwrites or removes a checkout it did not leave clean itself. The workspaces of other names
 // (merge-scratch-*, deploy-* and everything else) are never read or touched.
@@ -14,6 +14,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
 import { defaultExec } from "../lineMerge.js";
+import type { WorkspaceManifest } from "../workspace/types.js";
+import { LOCKFILES } from "../workspace/installStamp.js";
+import { readGenerators, writtenBy } from "./generatedFiles.js";
 import { holderGone, releaseOnSignal, startedAt, type ScratchTree } from "./mergeScratch.js";
 
 export const LAND_PLACE_PREFIX = "land-place-";
@@ -123,15 +126,18 @@ export type LandPlaceOptions = {
   park?: string;
   /** The workspace's own setup the first time a place is set up (tests stand in for it). */
   heal?: (repo: string, name: string) => Promise<unknown>;
+  /** Makes the workspace of a new place (tests stand in for it). */
+  acquire?: typeof import("../workspace/lifecycle.js").acquireWorkspace;
   worksIn?: (tree: string) => boolean;
 };
 
 /**
  * A place of this repository with `at` checked out, off any branch, held by this process until `release`: the first of
  * land-place-1, land-place-2, ... that the tool may use again (whyLeft), or the first name no workspace, branch or
- * folder has yet, made here. `setup` copies the workspace's env files in and installs only when what an install reads
- * differs from its last install. `release` puts back tracked files the landing's own steps changed, leaves it on a
- * commit origin has, and records that commit; a place left with anything else in it is not used again.
+ * folder has yet, made here. `setup` makes the workspace's env files what the main checkout holds now, and installs
+ * unless the place's last install finished and read what an install reads now. `release` puts back the tracked files its
+ * own generators and installs write (ownOutput), leaves it on a commit origin has, and records that commit; a place
+ * left with anything else in it is not used again.
  */
 export function landPlace(opts: LandPlaceOptions = {}): (repo: string, at: string) => Promise<ScratchTree> {
   const log = opts.log ?? (() => {});
@@ -145,7 +151,7 @@ export function landPlace(opts: LandPlaceOptions = {}): (repo: string, at: strin
       const lock = takePlaceLock(path.join(records, `${name}.lock`));
       if ("heldBy" in lock) { passed.push(`${name} is in use by ${lock.heldBy}`); continue; }
       try {
-        const opened = await openPlace(repo, name, at, records, worksIn);
+        const opened = await openPlace(repo, name, at, records, worksIn, opts.acquire);
         if ("why" in opened) {
           log(`left the land place ${name} where it is: ${opened.why}`);
           passed.push(`${name}: ${opened.why}`);
@@ -164,7 +170,7 @@ export function landPlace(opts: LandPlaceOptions = {}): (repo: string, at: strin
 
 type Opened = { tree: string; from: string | null };
 
-async function openPlace(repo: string, name: string, at: string, records: string, worksIn: (tree: string) => boolean): Promise<Opened | { why: string }> {
+async function openPlace(repo: string, name: string, at: string, records: string, worksIn: (tree: string) => boolean, acquire?: LandPlaceOptions["acquire"]): Promise<Opened | { why: string }> {
   const { readState } = await import("../workspace/contract.js");
   const headFile = path.join(records, `${name}.head`);
   const state = readState(repo, name);
@@ -186,9 +192,16 @@ async function openPlace(repo: string, name: string, at: string, records: string
   const sha = git(repo, "rev-parse", "--verify", `${at}^{commit}`).stdout.trim();
   if (!sha) return { why: `${at} is no commit here` };
   if (git(repo, "update-ref", `refs/heads/${branch}`, sha, "0".repeat(40)).status !== 0) return { why: `its branch ${branch} exists` };
-  const { acquireWorkspace } = await import("../workspace/lifecycle.js");
+  // Given back when no workspace came of it, or a landing that failed here would use a number up. Only the branch as it
+  // was made: one that moved, or that a worktree has checked out, is somebody's by now.
+  const giveBack = () => {
+    const used = git(repo, "worktree", "list", "--porcelain");
+    if (used.status === 0 && !used.stdout.split("\n").includes(`branch refs/heads/${branch}`)) git(repo, "update-ref", "-d", `refs/heads/${branch}`, sha);
+  };
+  const acquireWorkspace = acquire ?? (await import("../workspace/lifecycle.js")).acquireWorkspace;
   const purpose = { kind: "land-place" as const, pid: process.pid, started_at: Date.now() };
-  const { workspace, created } = await acquireWorkspace(repo, name, { branch, purpose, skipPool: true, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true });
+  const { workspace, created } = await acquireWorkspace(repo, name, { branch, purpose, skipPool: true, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true })
+    .catch((err) => { giveBack(); throw err; });
   if (!created) return { why: "somebody else made it meanwhile" };
   // Off its branch, so a rebase in it never moves one.
   git(workspace.path, "checkout", "-q", "--detach");
@@ -202,30 +215,34 @@ function heldPlace(repo: string, name: string, opened: Opened, records: string, 
   const log = opts.log;
   let released = false;
   let setUp = false;
+  let installed = false;
   const release = async () => {
     if (released) return;
     released = true;
     off();
-    try { leave(tree, name, headFile, opts.park, log); } finally { unlock(); }
+    try { leave(tree, name, headFile, installed, opts.park, log); } finally { unlock(); }
   };
   const off = releaseOnSignal(release);
   return {
     path: tree,
     setup: async (again = false) => {
       if (setUp && !again) return;
+      const { resolveManifest } = await import("../workspace/resolver.js");
+      const manifest = resolveManifest(tree);
+      // Each time, so a rotated or withdrawn key reaches the next landing.
+      await syncCopies(manifest, repo, tree, path.join(records, `${name}.copied`));
+      installed = true;
       if (from === null && !setUp) {
         const heal = opts.heal ?? (async (r: string, n: string) => (await import("../workspace/lifecycle.js")).healWorkspace(r, n));
         await heal(repo, name);
       } else {
-        const { resolveManifest } = await import("../workspace/resolver.js");
-        const { copyFiles } = await import("../workspace/copy.js");
-        const { reinstallIfStale } = await import("../workspace/reinstall.js");
-        const manifest = resolveManifest(tree);
-        // The checkout's env files again, so a rotated key reaches the next landing.
-        copyFiles(manifest, repo, tree, { log: () => {}, overwrite: true });
-        const installed = await reinstallIfStale(tree, from ?? undefined);
-        if (installed.why === "install failed") throw new Error(`installing dependencies in ${name} failed: ${"error" in installed ? installed.error : ""}`);
-        if (installed.ran) log(`installed dependencies in ${name} again: ${installed.why}`);
+        const { installKey, readInstallStamp } = await import("../workspace/installStamp.js");
+        const { install } = manifest.setup;
+        const last = readInstallStamp(tree);
+        if (install.length && last !== installKey(tree, install, manifest.run?.depsKey)) {
+          await installIn(tree, name, manifest);
+          log(`installed dependencies in ${name} again: ${last ? "what an install reads changed since the last install" : "no install of it is on record as finished"}`);
+        }
         if (!setUp && (manifest.setup.generate.length || manifest.setup.migrate.length)) {
           const { runSetup } = await import("../workspace/setup.js");
           await runSetup(manifest, tree, { skipPhases: ["install"], stream: null });
@@ -238,6 +255,49 @@ function heldPlace(repo: string, name: string, opened: Opened, records: string, 
   };
 }
 
+/** The workspace's install step in the place. The record of the last one goes first, so an install that fails or is
+ *  killed part way is run again by the next landing, whatever its commit. */
+async function installIn(tree: string, name: string, manifest: WorkspaceManifest): Promise<void> {
+  const { dropInstallStamp } = await import("../workspace/installStamp.js");
+  const { runSetup } = await import("../workspace/setup.js");
+  dropInstallStamp(tree);
+  try { await runSetup(manifest, tree, { skipPhases: ["generate", "migrate"], stream: null }); } catch (err) {
+    throw new Error(`installing dependencies in ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * The place's env files (`[setup] copy`) made what the main checkout holds now. `record` lists what the tool copied in
+ * earlier: a file of it whose source or manifest entry is gone is removed, and a folder is copied anew, so no landing
+ * runs on a key that was withdrawn. Only untracked files inside the place that the tool itself copied are ever removed.
+ * A copy or a removal that fails throws: a landing never goes on with an old key.
+ */
+async function syncCopies(manifest: WorkspaceManifest, repo: string, tree: string, record: string): Promise<void> {
+  const { copyFiles } = await import("../workspace/copy.js");
+  const wanted = manifest.setup.copy.map((p) => path.normalize(p));
+  const before = (readText(record) ?? "").split("\n").filter(Boolean);
+  for (const rel of before) {
+    const src = path.join(repo, rel);
+    const kept = wanted.includes(rel) && fs.existsSync(src);
+    if (!kept || fs.statSync(src).isDirectory()) removeCopy(tree, rel);
+  }
+  // Written before the copy, so a landing killed in it still leaves every copied file on the record.
+  writeRecord(record, wanted.filter((rel) => fs.existsSync(path.join(repo, rel))).join("\n"));
+  const { failed } = copyFiles(manifest, repo, tree, { log: () => {}, overwrite: true });
+  if (failed.length) throw new Error(`the env files of ${path.basename(tree)} could not be brought up to date: ${failed.map((f) => `${f.path} (${f.why})`).join(", ")}`);
+}
+function removeCopy(tree: string, rel: string): void {
+  const at = path.join(tree, rel);
+  if (!fs.existsSync(at)) return;
+  const inside = path.relative(fs.realpathSync(tree), path.join(fs.realpathSync(path.dirname(at)), path.basename(at)));
+  if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) throw new Error(`${rel} is not a file inside ${path.basename(tree)}`);
+  const tracked = git(tree, "ls-files", "--", rel);
+  if (tracked.status !== 0) throw new Error(`git could not say whether ${rel} is tracked: ${tail(tracked.stderr)}`);
+  // The commit's own file, whatever a copy once wrote over it.
+  if (tracked.stdout.trim()) return;
+  fs.rmSync(at, { recursive: true });
+}
+
 /** A `file:` dependency's installed copy that differs from its folder is installed again, once; still stale fails. */
 async function requireFreshCopies(tree: string, name: string, log: (line: string) => void): Promise<void> {
   const { staleFileDepCopy } = await import("../workspace/reinstall.js");
@@ -245,25 +305,36 @@ async function requireFreshCopies(tree: string, name: string, log: (line: string
   if (!stale) return;
   log(`${stale} in ${name}; installing again`);
   const { resolveManifest } = await import("../workspace/resolver.js");
-  const { runSetup } = await import("../workspace/setup.js");
-  await runSetup(resolveManifest(tree), tree, { skipPhases: ["generate", "migrate"], stream: null });
+  await installIn(tree, name, resolveManifest(tree));
   const still = staleFileDepCopy(tree);
   if (still) throw new Error(`${still} in ${name}, even after installing again`);
 }
 
-/** The end of a landing in the place: tracked files its own steps changed are put back (a deploy's codegen), and the
- *  place is left on a commit origin has, which is recorded. A place with anything else left in it is said and kept as
- *  it is, unrecorded, so the next landing leaves it alone too. */
-function leave(tree: string, name: string, headFile: string, park: string | undefined, log: (line: string) => void): void {
+/** The tracked files a landing's own steps are known to write: those its commit lists as generated
+ *  (.codecast/generated.toml), and the lockfiles, which an install may rewrite. */
+function ownOutput(tree: string, installed: boolean): (file: string) => boolean {
+  const { generators } = readGenerators(defaultExec, tree, "HEAD");
+  return (file) => writtenBy(generators, file) || (installed && LOCKFILES.includes(file));
+}
+
+/** The end of a landing in the place: tracked files its own steps wrote are put back (ownOutput), and the place is left
+ *  on a commit origin has, which is recorded. Any other edit may be somebody's, so a place with one, or with an
+ *  untracked file, is said and kept whole as it is, unrecorded, and the next landing leaves it alone too. */
+function leave(tree: string, name: string, headFile: string, installed: boolean, park: string | undefined, log: (line: string) => void): void {
   const kept = (why: string) => log(`left the land place ${name} as it is: ${why}`);
   const open = openGitWork(tree);
   if (open) return kept(`git has work open there (${open})`);
-  const changed = git(tree, "diff", "--name-only", "HEAD").stdout.trim().split("\n").filter(Boolean);
-  if (changed.length) {
-    log(`put back what the landing's steps changed in ${name} (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""})`);
-    git(tree, "reset", "-q", "--hard", "HEAD");
+  const status = () => git(tree, "status", "--porcelain", "--untracked-files=all", "--no-renames", "-z");
+  const changed = status().stdout.split("\0").filter(Boolean).map((l) => ({ how: l.slice(0, 2), file: l.slice(3) }));
+  const own = ownOutput(tree, installed);
+  if (changed.length && changed.every((c) => own(c.file) && !/[?AU]/.test(c.how))) {
+    const files = changed.map((c) => c.file);
+    git(tree, "checkout", "-q", "HEAD", "--", ...files);
+    log(`put back what the landing's steps wrote in ${name} (${files.slice(0, 5).join(", ")}${files.length > 5 ? ", …" : ""})`);
   }
-  if (git(tree, "status", "--porcelain", "--untracked-files=all").stdout.trim()) return kept("it holds files that are not committed");
+  const now = status();
+  if (now.status !== 0) return kept(`git could not read it: ${tail(now.stderr)}`);
+  if (now.stdout.trim()) return kept("it holds files that are not committed");
   const head = git(tree, "rev-parse", "HEAD").stdout.trim();
   if (!onOrigin(tree, head)) {
     const to = [park, "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]

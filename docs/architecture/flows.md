@@ -1031,14 +1031,19 @@ Two holds keep deploys and merges in order:
 The station works in a worktree with a fixed name under the main checkout,
 `land-place-1`, or the next number when that one is in use or not as the last
 landing left it (`workflow/landPlace.ts`). The next landing uses it again, so
-its setup (env files, `bun install`) runs only when a step will run, and
-installs only when a file an install reads changed. The workspace state marks
+its setup (env files, `bun install`) runs only when a step will run. It copies
+the env files afresh each time, removes one whose source is gone and stops the
+landing when a copy fails, and installs unless the last install there finished
+and read what an install reads now. The workspace state marks
 it as the station's own (`purpose: land-place`). It is released afterwards, and
 stays. On SIGTERM it is released only once the
 running step's whole process group has stopped, which boots out deploy.sh's
 launchd job; a step that will not stop leaves its tree in place. A
 place with uncommitted files, at a commit the landing did not record, or with a
-process working in it stays where it is, and the log names it. No station
+process working in it stays where it is, and the log names it. At its end a
+landing puts back only the tracked files its own steps write (those
+`.codecast/generated.toml` lists, and a lockfile its install rewrote); with any
+other edit in it the place is kept whole. No station
 removes a tree, and the `merge-scratch-*` trees of earlier releases are never
 touched. Each round
 fetches the default branch fresh and rebases onto it. A conflict only in
