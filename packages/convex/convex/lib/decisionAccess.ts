@@ -1,5 +1,5 @@
-import { decisionPageSlugs } from "./decisionPageReferences";
-export { decisionPageSlugs } from "./decisionPageReferences";
+import { decisionPageSlugs } from "./decisionParkWake";
+export { decisionPageSlugs } from "./decisionParkWake";
 // Who may read a session decision, act on one, and the pages filed on it. A leaf, so a
 // module sessionDecisions.ts itself imports (artifacts.ts) can ask the same
 // question without an import cycle.

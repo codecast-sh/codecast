@@ -1,3 +1,4 @@
+import { PAGE_REFERENCE_INDEX, PAGE_REFERENCE_LIMIT } from "./decisionParkWake";
 // The pages a decision card publishes, and who may open one.
 //
 // A page `cast decide` publishes with a card is closed from its first moment
@@ -262,4 +263,19 @@ export async function readerView<S extends { report_url?: string; options: Array
   if (!pages) return {};
   const options = shaped.options.map((o) => (o.page_url ? { ...o, page_url: pages.options.find((p) => p.label === o.label)?.url ?? o.page_url } : o));
   return { report_url: pages.report_url, options, reader_pages: pages };
+}
+
+
+/** A list's proposed gate must still cover every live reference at the instant access is written. */
+export async function listKeepsPageReaders(ctx: { db: QueryCtx["db"] }, page: Artifact, gate: Id<"session_decisions">[]): Promise<boolean> {
+  const state = await ctx.db.query("decision_page_reference_index").withIndex("by_key", (q) => q.eq("key", PAGE_REFERENCE_INDEX)).first();
+  if (!state?.complete) return false;
+  const refs = await ctx.db.query("decision_page_references").withIndex("by_page", (q) => q.eq("page_id", page._id)).take(PAGE_REFERENCE_LIMIT + 1);
+  if (refs.length > PAGE_REFERENCE_LIMIT) return false;
+  for (const ref of refs) {
+    const card = await ctx.db.get(ref.decision_id);
+    if (!card || !decisionPageSlugs(card).includes(page.slug)) return false;
+    if (!gate.includes(card._id)) return false;
+  }
+  return true;
 }

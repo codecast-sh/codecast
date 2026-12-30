@@ -4,11 +4,12 @@ import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { makeDecisionPageReferencesDb } from "./lib/decisionParkWake";
 import { userMayRead } from "./lib/decisionAccess";
 import { finishPageIndex } from "./pagesShown.testkit";
 import { OPTIONS, type World, world } from "./cardPages.testkit";
 
-async function cli(w: World, run: (publish: (args: string[], input: string) => Promise<{ code: number; out: string; err: string }>) => Promise<void>) {
+async function cli(w: World, run: (publish: (args: string[], input: string) => Promise<{ code: number; out: string; err: string }>) => Promise<void>, beforeWrite?: () => Promise<void>) {
   await finishPageIndex(w);
   const home = mkdtempSync(join(tmpdir(), "pages-shown-cli-"));
   const config = join(home, ".codecast");
@@ -17,6 +18,8 @@ async function cli(w: World, run: (publish: (args: string[], input: string) => P
     try {
       let body = "";
       for await (const part of req) body += part;
+      const input = JSON.parse(body);
+      if (req.url === "/cli/artifacts/audience" && input.from_list && !input.dry_run) await beforeWrite?.();
       const response = await w.t.fetch(req.url!, { method: "POST", headers: { "Content-Type": "application/json" }, body });
       res.writeHead(response.status, { "Content-Type": "application/json" });
       res.end(await response.text());
@@ -112,3 +115,58 @@ test("a real list preserves a personal option page readable through legacy sessi
     expect((await w.serve(slug)).status).toBe(200);
   });
 }, 60_000);
+
+
+for (const kind of ["readable", "private-team", "private-other-team"] as const) {
+  test(`a late ${kind} reference leaves the page open inside the real closing transaction`, async () => {
+    const w = await world();
+    const slug = await page(w, "/w/late-reference.html");
+    let added = false;
+    await cli(w, async (publish) => {
+      const preflight = await w.post("/cli/artifacts/audience", { slug, audience: "team", from_list: true, dry_run: true });
+      expect(preflight.body.result).toBe("would_close");
+      expect(preflight.body.decisions).toHaveLength(1);
+      const result = await publish(["set", "-", "--team", "--json"], slug);
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.out)).toEqual({ slug, result: "not_known", note: "This page was not closed. Close pages one by one by name." });
+      expect((await w.page(slug)).card_gate).toBeUndefined();
+      expect((await w.serve(slug)).status).toBe(200);
+    }, async () => {
+      if (added) return;
+      added = true;
+      await w.t.run(async (ctx) => {
+        const conversation_id = await ctx.db.insert("conversations", { user_id: w.mate, session_id: "late-reference", started_at: 1, updated_at: 1, message_count: 0, is_private: true, ...(kind === "private-team" ? { team_id: w.team } : kind === "private-other-team" ? { team_id: w.other } : {}) });
+        const id = await makeDecisionPageReferencesDb(ctx.db, ctx.db).insert("session_decisions", { conversation_id, user_id: w.mate, asked_user_ids: kind === "readable" ? [w.owner, w.outsider] : [w.mate, w.outsider], session_id: "late-reference", question: "Which?", options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]], blocking: true, status: "pending", created_at: 1, ...(kind === "private-team" ? { team_id: w.team } : kind === "private-other-team" ? { team_id: w.other } : {}) });
+        expect(await userMayRead(ctx, w.owner, (await ctx.db.get(id))!)).toBe(kind === "readable");
+      });
+    });
+    expect(added).toBe(true);
+  }, 60_000);
+}
+
+
+for (const cleanup of ["drop", "delete"] as const) {
+  test(`a cross-workspace unreadable reference holds the whole list until ${cleanup} removes it`, async () => {
+    const w = await world();
+    const slugs = [await page(w, "/w/held.html"), await page(w, "/w/eligible.html")];
+    const ref = await w.t.run(async (ctx) => {
+      const conversation_id = await ctx.db.insert("conversations", { user_id: w.outsider, team_id: w.other, session_id: "private-reference", started_at: 1, updated_at: 1, message_count: 0, is_private: true });
+      return makeDecisionPageReferencesDb(ctx.db, ctx.db).insert("session_decisions", { conversation_id, user_id: w.outsider, asked_user_ids: [w.outsider], team_id: w.other, session_id: "private-reference", question: "Which?", options: [{ ...OPTIONS[0], page_slug: slugs[0] }, OPTIONS[1]], blocking: true, status: "pending", created_at: 1 });
+    });
+    await cli(w, async (publish) => {
+      const held = await publish(["set", "-", "--team", "--json"], slugs.join("\n"));
+      expect(held.code).toBe(1);
+      expect(held.out.trim().split("\n").map((s) => JSON.parse(s).result)).toEqual(["not_known", "not_known"]);
+      for (const slug of slugs) expect((await w.serve(slug)).status).toBe(200);
+      await w.t.run(async (ctx) => {
+        const db = makeDecisionPageReferencesDb(ctx.db, ctx.db);
+        if (cleanup === "drop") await db.patch(ref, { options: OPTIONS });
+        else await db.delete(ref);
+      });
+      const closed = await publish(["set", "-", "--team", "--json"], slugs.join("\n"));
+      expect(closed.code).toBe(0);
+      expect(closed.out.trim().split("\n").map((s) => JSON.parse(s).result)).toEqual(["closed", "closed"]);
+      for (const slug of slugs) expect((await w.serve(slug)).status).toBe(403);
+    });
+  }, 60_000);
+}
