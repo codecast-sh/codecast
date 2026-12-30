@@ -101,7 +101,7 @@ const countRows = [row("c1", "codecast", true), row("c2", "codecast", true), row
 const NO_NESTING = new Map();
 const bucketByConv: Record<string, string> = { [countRows[0]._id]: A, [countRows[3]._id]: A };
 
-type Extra = Partial<Pick<Parameters<typeof RailFilterMenu>[0], "showTeam" | "teamScope" | "onTeamScope" | "oldCount" | "showOld" | "onShowOld">>;
+type Extra = Partial<Pick<Parameters<typeof RailFilterMenu>[0], "showTeam" | "teamScope" | "onTeamScope" | "oldCount" | "showOld" | "onShowOld" | "cardsFor">>;
 async function mount(priorityCounts: Array<[string, number]> = [], machineCounts: Array<[string, number]> = [], workspaceCounts: Array<[string, number]> = [], extra: Extra = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -118,7 +118,7 @@ async function mount(priorityCounts: Array<[string, number]> = [], machineCounts
           workspaceCounts={workspaceCounts}
           projectActivity={projectActivity}
           dropSessionOnLabel={() => {}}
-          cardsFor={(state) => countFilterMatches(countRows, state, bucketByConv, NO_NESTING)}
+          cardsFor={extra.cardsFor ?? ((state) => countFilterMatches(countRows, state, bucketByConv, NO_NESTING))}
           showTeam={extra.showTeam ?? false}
           teamScope={extra.teamScope ?? false}
           onTeamScope={extra.onTeamScope ?? (() => {})}
@@ -141,6 +141,15 @@ async function mount(priorityCounts: Array<[string, number]> = [], machineCounts
   const folders = () => [...document.querySelectorAll<HTMLElement>("[data-filter-folder]")].map((el) => el.dataset.filterFolder);
   return { container, button, open, folders };
 }
+
+test("closed filters calculate no row counts, and opening calculates them", async () => {
+  let calls = 0;
+  const m = await mount([], [], [], { cardsFor: () => { calls++; return 3; } });
+  expect(calls).toBe(0);
+  await m.open();
+  expect(calls).toBeGreaterThan(0);
+  expect(document.querySelector("[data-filter-count]")?.textContent).toBe("3");
+});
 
 test("the idle header is one Filter button, no chip row", async () => {
   const m = await mount();

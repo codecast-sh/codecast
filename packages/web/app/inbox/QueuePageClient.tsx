@@ -1,7 +1,7 @@
 import { withInboxView } from "../../lib/inboxViewHistory";
 import { useState, useCallback, useRef, memo, useMemo, Suspense, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { useBoundedDeferredValue } from "../../hooks/useBoundedDeferredValue";
+import { useDeferredSessionProps } from "../../hooks/useBoundedDeferredValue";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useEventListener } from "../../hooks/useEventListener";
 import { useMissingSessionLookup } from "../../hooks/useMissingSessionRow";
@@ -70,22 +70,15 @@ export type SeatConversation = {
   head: { title: ReactNode; end: ReactNode };
 };
 
-export const InboxConversation = memo(function InboxConversation({ sessionId: liveSessionId, isIdle, onSendAndAdvance, onSendAndDismiss, lastUserMessage, sessionError, onBack, targetMessageId, targetNonce, targetTimestamp, highlightQuery, onClearHighlight, seat, headerEnd, autoFocusInput = true, diffOnlyWithChanges, hideHeaderTitle }: { sessionId: string; isIdle: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; lastUserMessage?: string | null; sessionError?: string; onBack?: () => void; targetMessageId?: string; targetNonce?: number; targetTimestamp?: number; highlightQuery?: string; onClearHighlight?: () => void; seat?: SeatConversation; headerEnd?: ReactNode; autoFocusInput?: boolean; diffOnlyWithChanges?: boolean; hideHeaderTitle?: boolean }) {
+export type InboxConversationProps = { sessionId: string; isIdle: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; lastUserMessage?: string | null; sessionError?: string; onBack?: () => void; targetMessageId?: string; targetNonce?: number; targetTimestamp?: number; highlightQuery?: string; onClearHighlight?: () => void; seat?: SeatConversation; headerEnd?: ReactNode; autoFocusInput?: boolean; diffOnlyWithChanges?: boolean; hideHeaderTitle?: boolean };
+
+export const InboxConversation = memo(function InboxConversation(props: InboxConversationProps) {
+  const visible = useDeferredSessionProps(props);
+  return <ConversationBody {...visible} />;
+});
+
+const ConversationBody = memo(function ConversationBody({ sessionId, isIdle, onSendAndAdvance, onSendAndDismiss, lastUserMessage, sessionError, onBack, targetMessageId, targetNonce, targetTimestamp, highlightQuery, onClearHighlight, seat, headerEnd, autoFocusInput = true, diffOnlyWithChanges, hideHeaderTitle }: InboxConversationProps) {
   devRenderCount("InboxConversation2");
-  // Non-blocking switch: the heavy work of a session switch is mounting the new
-  // conversation's message tree (every block keyed by msg._id unmounts/remounts,
-  // re-parsing markdown). Defer the id the BODY renders from so a switch stays
-  // interruptible — React keeps the previous conversation painted and
-  // interactive while it mounts the next one at transition priority, instead of
-  // freezing the main thread on one synchronous render. The parent's sidebar
-  // highlight still moves instantly off the live id. Renaming the prop to
-  // liveSessionId means every existing reference below reads the deferred value,
-  // so the whole pane (body + banners + resume target) stays self-consistent and
-  // swaps atomically when the next conversation is ready. Bounded: a session
-  // streaming on screen re-renders this pane on every message, and each of
-  // those renders restarts the deferred mount, so a plain useDeferredValue
-  // never lands and the pane stays on the old conversation.
-  const sessionId = useBoundedDeferredValue(liveSessionId);
   const {
     conversation,
     hasMoreAbove,
@@ -272,7 +265,6 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
   );
 });
 
-export type InboxConversationProps = React.ComponentProps<typeof InboxConversation>;
 
 /** The seat's history above its provisioning prompt, folded to one row: the
  *  role's brief, and the earlier work of an agent the role was seated on. */

@@ -37,6 +37,7 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 import { KeyCap, ShortcutTooltip } from "./KeyboardShortcutsHelp";
+import { FilterMenuBody } from "./FilterMenuBody";
 import { isMac } from "../shortcuts";
 
 type ChipCtxPayload =
@@ -484,6 +485,7 @@ export function RailFilterMenu({
             }
           }}
         >
+          <FilterMenuBody>{() => <>
           {view === "main" ? (
             <>
               {filtered && (
@@ -703,6 +705,7 @@ export function RailFilterMenu({
             </span>
             <span className="flex items-center gap-1"><KeyCap size="xs">{isMac ? "⌥" : "Alt"}</KeyCap>exclude</span>
           </div>
+          </>}</FilterMenuBody>
         </DropdownMenuContent>
       </DropdownMenu>
 
