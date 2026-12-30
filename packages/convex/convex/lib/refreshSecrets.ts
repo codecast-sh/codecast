@@ -38,6 +38,8 @@ const firstUseIn = async (ctx: Ctx, session: Parts["session"]) =>
 export async function admitRefreshToken(ctx: Ctx, refreshToken: string, now = Date.now()): Promise<boolean> {
   const parts = partsOf(ctx, refreshToken);
   if (!parts) return false;
+  // The library ends the named session on a missing or mismatched row.
+  if ((await ctx.db.get(parts.row))?.sessionId !== parts.session) return false;
   const held = await secretsOf(ctx, parts.row);
   if (held) {
     if (held.session_id !== parts.session || !parts.secret || !held.hashes.includes(await sha256Hex(parts.secret))) return false;

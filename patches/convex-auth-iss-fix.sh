@@ -5,11 +5,11 @@
 #
 #   1. iss-fix  — OAuth callback "unexpected iss response parameter" (RFC 9207)
 #   2. reuse-window — widen refresh-token reuse window 10s -> 30 days
-#   7. signing — tokens are signed by the key service (see convex-auth-signing.mjs)
 #   3. ios-oauth — Chrome iOS GitHub sign-in (see convex-auth-ios-oauth.mjs)
 #   4. refresh-keep — a failed refresh keeps the refresh token (see convex-auth-refresh-keep.mjs)
 #   5. refresh-signout — no refresh token signs the library out too (see convex-auth-refresh.mjs)
 #   6. session — a sign-in ends with its session (see convex-auth-session.mjs)
+#   7. signing — tokens are signed by the key service (see convex-auth-signing.mjs)
 #
 # ---------------------------------------------------------------------------
 # Patch 1: OAuth callback "unexpected iss (issuer) response parameter value"
