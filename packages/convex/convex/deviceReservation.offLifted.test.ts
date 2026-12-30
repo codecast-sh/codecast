@@ -9,7 +9,7 @@ import { makeFakeDb } from "./testDb";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { performSetDeviceReservation, sendHeldMoves, startParkedSessions } from "./deviceReservation";
 import { claimCloudWake, recoverPending, reconcileCloudWakes, requestRemoteWake, wakeDevicesFor } from "./cloudWake";
-import { performBeginSession, performCreateBatch } from "./sessionMigrations";
+import { performBeginSession, performCreateBatch, performFinishSession } from "./sessionMigrations";
 import { reissueWaitingMigrations, runnerRowsOf, WAITING_MIGRATION_LOOKBACK_MS } from "./lib/migrationReissue";
 import { summarizeBatch } from "./lib/sessionMigrationPlan";
 import { catchUpCameOnline } from "./users";
@@ -166,9 +166,12 @@ describe("a queued move never starts a machine that is switched off", () => {
   const local = (id: string) => onBox(id, { owner_device_id: "laptop" });
   const beat = (s: ReturnType<typeof setup>, device_id = "laptop") => (catchUpCameOnline as any)._handler(s.ctx, { user_id: ME, device_id });
   const settle = (s: ReturnType<typeof setup>) => { for (const c of s.db._tables.daemon_commands) c.executed_at = Date.now(); };
-  /** Moves queued a moment ago whose first runner command is spent. */
+  /** Moves queued a moment ago, before the machine was reserved, whose first runner command is spent. */
   const queued = async (s: ReturnType<typeof setup>, conversation_ids: string[], to: string, at = Date.now() - 1000) => {
+    const { reserved_for } = await s.box();
+    await s.db.patch("d2", { reserved_for: undefined });
     const { batch_id } = await performCreateBatch(s.ctx, ME as any, { conversation_ids, to_device_id: to }, at);
+    await s.db.patch("d2", { reserved_for });
     s.db._tables.daemon_commands.length = 0;
     return batch_id!;
   };
@@ -191,6 +194,25 @@ describe("a queued move never starts a machine that is switched off", () => {
     expect(s.runners()).toEqual([["laptop", batch]]);
     expect(await handed(s, batch)).toEqual([id]);
     expect((await performBeginSession(s.ctx, ME as any, { migration_id: before[0]._id, device_id: "laptop" })).ok).toBe(true);
+  });
+
+  test("a session no machine owned: held on the laptop that sends it, it waits when that is off and ends when it is kept for records", async () => {
+    const s = setup({ conversations: [onBox("c1", { owner_device_id: undefined })], box: { reserved_for: undefined } });
+    const batch = await queued(s, ["c1"], "box");
+    const [row] = s.rows();
+    expect(row).toMatchObject({ executor_device_id: "laptop", status: "queued" });
+    expect(row.from_device_id).toBeUndefined();
+    const begin = () => performBeginSession(s.ctx, ME as any, { migration_id: row._id, device_id: "laptop" });
+
+    await s.db.patch("d1", { reserved_for: "off" });
+    expect(await handed(s, batch)).toEqual([]);
+    expect(await begin()).toEqual({ ok: false, reason: expect.stringContaining("switched off") });
+    expect(s.rows()[0].status).toBe("queued");
+
+    await s.db.patch("d1", { reserved_for: "records, until lifted" });
+    expect(await begin()).toEqual({ ok: false, reason: expect.stringContaining("kept for its records") });
+    expect(s.rows()[0].status).toBe("failed");
+    expect((await s.db.get("c1")).migration).toBeUndefined();
   });
 
   test("a batch with other rows is sent, and only those are handed out", async () => {
@@ -257,7 +279,44 @@ describe("a queued move never starts a machine that is switched off", () => {
     expect(s.rows()).toEqual(before);
   });
 
-  test.each([undefined, "records, until lifted", "ci: pool"])("a machine reserved as %p takes its moves as before", async (reserved_for) => {
+  test("a laptop that is switched off holds its moves the same way, in both directions", async () => {
+    const s = setup({ conversations: [local("c1"), onBox("c2")], box: { reserved_for: undefined } });
+    const out = await queued(s, ["c1"], "box");
+    const back = await queued(s, ["c2"], "laptop");
+    await s.db.patch("d1", { reserved_for: "off" });
+    const before = structuredClone(s.rows());
+    await beat(s);
+    expect(s.runners()).toEqual([]);
+    expect([await handed(s, out), await handed(s, back)]).toEqual([[], []]);
+    for (const row of before) expect(await performBeginSession(s.ctx, ME as any, { migration_id: row._id, device_id: "laptop" })).toMatchObject({ ok: false });
+    expect(s.rows()).toEqual(before);
+    await performSetDeviceReservation(s.ctx, ME as any, "laptop", "");
+    await s.runJobs();
+    expect(s.runners().map(([, batch]) => batch).sort()).toEqual([out, back].sort());
+  });
+
+  // Kept for its records after the move was queued: the row ends and says why, and nothing was started for it.
+  test.each([["to it", "c1", "box", "nothing moves there"], ["off it", "c2", "laptop", "its sessions stay there"]])("a queued move %s ends when the machine is kept for its records", async (_name, id, to, why) => {
+    const s = setup({ conversations: [local("c1"), onBox("c2")], box: { reserved_for: "records, until lifted" } });
+    await queued(s, [id], to);
+    const begun = await performBeginSession(s.ctx, ME as any, { migration_id: s.rows()[0]._id, device_id: "laptop" });
+    expect(begun).toEqual({ ok: false, reason: expect.stringContaining(why) });
+    expect(s.rows()[0]).toMatchObject({ status: "failed", error: expect.stringContaining("Box is kept for its records") });
+    expect((await s.db.get(id)).migration).toBeUndefined();
+    expect(s.runners()).toEqual([]);
+  });
+
+  test("a machine kept for its records while the files were on their way does not get the session", async () => {
+    const s = setup({ conversations: [local("c1")], box: { reserved_for: undefined } });
+    await queued(s, ["c1"], "box");
+    const migration_id = s.rows()[0]._id;
+    expect((await performBeginSession(s.ctx, ME as any, { migration_id, device_id: "laptop" })).ok).toBe(true);
+    await s.db.patch("d2", { reserved_for: "records, until lifted" });
+    expect(await performFinishSession(s.ctx, ME as any, { migration_id, project_path: "/x" })).toEqual({ ok: false, reason: expect.stringContaining("Box is kept for its records") });
+    expect((await s.db.get("c1")).owner_device_id).toBe("laptop");
+  });
+
+  test.each([undefined, "ci: pool"])("a machine reserved as %p takes its moves as before", async (reserved_for) => {
     const s = setup({ conversations: [local("c1")], box: { reserved_for } });
     const batch = await queued(s, ["c1"], "box");
     expect(await reissueWaitingMigrations(s.ctx, ME as any, "laptop")).toHaveLength(1);
