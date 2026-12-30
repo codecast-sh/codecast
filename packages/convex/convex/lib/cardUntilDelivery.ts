@@ -2,7 +2,7 @@
 // cannot be taken back safely; its recipient must check the card again before acting.
 import type { Doc, Id } from "../_generated/dataModel";
 import { cancelRows } from "./sendRows";
-import { cancelPendingMessageForUser } from "../pendingMessages";
+import { cancelPendingMessageForUser } from "./cancelMessages";
 
 type Card = Doc<"session_decisions">;
 type Sent = NonNullable<NonNullable<Card["until"]>["sent"]>;
