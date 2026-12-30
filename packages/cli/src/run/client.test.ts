@@ -18,7 +18,7 @@ import {
   type Out,
   type Transport,
 } from "./client.js";
-import { parseRunArgs, parseVerbArgs, shieldCommandArgv } from "./cli.js";
+import { parseRunArgs, parseVerbArgs, registeredHostId, shieldCommandArgv } from "./cli.js";
 import type { HostInfoWire, RunStateWire } from "./hostRunner.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 
@@ -346,8 +346,26 @@ describe("pure pieces", () => {
     expect(matchJob(jobs, ["cast"])).toBeUndefined();
   });
 
+  test("an unknown device id after --host cannot become the command and swallow --dry-run", () => {
+    for (const id of ["abcdef12", "abcdef1234567890"]) {
+      expect(() => parseRunArgs(["--host", id, "--dry-run"], (word) => registeredHostId(word, []))).toThrow(`no cloud host ${id} is registered`);
+    }
+  });
+
+  test("only an unambiguous device id selects a registered host", () => {
+    const hosts = [{ id: "i-1", deviceId: "abcdef1234567890" }];
+    const resolve = (word: string) => registeredHostId(word, hosts);
+    for (const id of ["abcdef12", "abcdef1234567890"]) {
+      expect(parseRunArgs(["--host", id, "--dry-run", "bun"], resolve)).toEqual({
+        flags: { env: {}, host: "i-1", dryRun: true }, rest: ["bun"], consumed: 3,
+      });
+    }
+    hosts.push({ id: "i-2", deviceId: "abcdef1234567891" });
+    expect(() => parseRunArgs(["--host", "abcdef12", "--dry-run"], resolve)).toThrow("no cloud host abcdef12 is registered");
+  });
+
   test("our flags stop at -- or the first word; the command keeps its own", () => {
-    const isHost = (w: string) => w === "i-1";
+    const isHost = (w: string) => registeredHostId(w, [{ id: "i-1" }]);
     expect(parseRunArgs(["--host", "i-1", "--max-wait", "5", "--", "bun", "test", "--bail"], isHost)).toEqual({ flags: { env: {}, host: "i-1", maxWaitS: 5 }, rest: ["bun", "test", "--bail"], consumed: 5 });
     expect(parseRunArgs(["--host", "--", "x"], isHost).flags.host).toBe(true);
     expect(parseRunArgs(["--host", "bun", "test"], isHost)).toEqual({ flags: { env: {}, host: true }, rest: ["bun", "test"], consumed: 1 });
