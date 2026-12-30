@@ -6,6 +6,7 @@ import { onBranch, branchOfRun, pullBranch, repositoryOfRun } from "./changeBran
 import { changeOpen, type CodeChange } from "./codeChangeRead";
 import { normalizeRepository, prByNumber } from "./gitRefs";
 import { runLive } from "./runLive";
+import { runBehindPullRequest } from "./runRepository";
 import { shipOption } from "@codecast/shared/contracts/shipAnswer";
 
 type Ctx = { db: any };
@@ -123,7 +124,7 @@ export async function looseRunRefusal(ctx: Ctx, run: RunPlace): Promise<string |
  */
 export async function runBehindPull(ctx: Ctx, pull: { repository: string; number: number }): Promise<Run | null> {
   const repository = normalizeRepository(pull.repository);
-  const reported: Run | null = await ctx.db.query("workflow_runs").withIndex("by_pr", (q: any) => q.eq("pr.repository", repository).eq("pr.number", pull.number)).order("desc").first();
+  const reported = await runBehindPullRequest(ctx, repository, pull.number);
   const row = await prByNumber(ctx as any, repository, pull.number);
   const branch = row && pullBranch(row, new Set());
   const holder = branch ? await holderOf(ctx, repository, branch) : null;
