@@ -68,7 +68,6 @@ import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
 import type { ConversationData, NewSessionAgentControls, PickerHandle, RecentProject } from "./types";
 import { hoverFocus } from "../../shortcuts/focusSource";
 import { lookup } from "../../lib/liveEntities";
-import { useT } from "../../hooks/useI18n";
 
 const api = _typedApi as any;
 
