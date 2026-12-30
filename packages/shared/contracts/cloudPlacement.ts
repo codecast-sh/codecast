@@ -113,31 +113,57 @@ export function machineOutOfService<T extends RetiredProbe & { last_seen: number
 }
 
 /**
- * The machines a picker, a move menu or a machine list shows: every one still
+ * The machines a machine list or a bulk move shows: every one still
  * in service, plus the ones named in `keep` (the machine a session runs on,
  * has picked or is moving to), so their rows still say where it is. A dead VM,
  * a laptop's old install that has not reported in a day, or a cloud host whose
  * instance is gone stays out; Settings → Devices shows it as inactive and
- * removes it.
+ * removes it. Everyday pickers show fewer: everydayMachines.
  */
-export function listedMachines<T extends RetiredProbe & InfrastructureProbe & { device_id: string; last_seen: number }>(
+export function listedMachines<T extends RetiredProbe & { device_id: string; last_seen: number }>(
   machines: readonly T[],
-  keep?: string | null | ReadonlyArray<string | null | undefined>,
+  keep?: MachinesToKeep,
   now = Date.now(),
 ): T[] {
-  const kept = new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
-  return machines.filter((d) => kept.has(d.device_id) || (!isInfrastructureMachine(d) && !machineOutOfService(d, machines as T[], now)));
+  const kept = keptIds(keep);
+  return machines.filter((d) => kept.has(d.device_id) || !machineOutOfService(d, machines as T[], now));
+}
+
+/**
+ * The machines offered when a person chooses where a session runs: the listed
+ * ones without dedicated workers and held machines (isInfrastructureMachine), plus the
+ * ones named in `keep`. Pass the machine the session resolves to, whether or
+ * not it was picked by hand, so the person always sees where it runs.
+ */
+export function everydayMachines<T extends RetiredProbe & InfrastructureProbe & MachineRow & { last_seen: number }>(
+  machines: readonly T[],
+  keep?: MachinesToKeep,
+  now = Date.now(),
+): T[] {
+  const kept = keptIds(keep);
+  return listedMachines(machines, keep, now).filter((d) => kept.has(d.device_id) || !(isInfrastructureMachine(d) || isInfrastructureMachine(machineHoldRow(d, machines))));
+}
+
+type MachinesToKeep = string | null | ReadonlyArray<string | null | undefined>;
+
+function keptIds(keep: MachinesToKeep | undefined): Set<string> {
+  return new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
 }
 
 type InfrastructureProbe = { infrastructure?: boolean; is_remote?: boolean; line_host?: boolean; reserved_for?: string | null };
 
-/** Dedicated workers, CI machines and line hosts, stay in administration, outside everyday machine choices.
+/** Dedicated workers and held machines stay in administration, outside everyday machine choices: CI machines, line hosts,
+ * and remote machines kept for their records or switched off, where no session may move (convex lib/machineChange.ts).
+ * A CI machine is one reserved as "ci: ...", or a remote one whose reservation names CI as its job ("Union CI (own runner)").
+ * The second kind may still carry logins, so isCiReservation does not count it.
  * A machine reserved for any other job stays a choice: naming it is how it takes work (isReservedDevice).
- * That holds for one kept for records too ("records: ..."): no session moves there or off it (convex lib/machineChange.ts), but a new one that names it still starts there, so starting none is up to people.
- * Names never determine purpose. Existing sessions can always keep their host.
+ * This hides a choice and refuses nothing: a new session that names a machine kept for its records still starts there.
+ * A machine's own name never decides. Existing sessions can always keep their host.
  */
 export function isInfrastructureMachine(d: InfrastructureProbe): boolean {
-  return d.infrastructure === true || isCiReservation(d) || (d.is_remote === true && d.line_host === true);
+  if (d.infrastructure === true || isCiReservation(d)) return true;
+  if (d.is_remote !== true) return false;
+  return d.line_host === true || isRecordsReservation(d) || isOffReservation(d) || /\bci\b/i.test(d.reserved_for?.split(/[(;,:]/)[0] ?? "");
 }
 
 /** True if `p` is at or below a known project root (`root` or a child of it). */
