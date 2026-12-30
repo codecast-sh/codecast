@@ -987,6 +987,14 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
     for (const s of steps.slice(0, from)) expect(JSON.stringify(s), s.name).not.toContain("RELEASE_TOKEN");
   });
 
+  test("the new GitHub token is asked for after the publication claim, and every later GitHub call uses it", () => {
+    const claim = runs.find(({ run }) => run.includes("http://localhost/publish"))!;
+    expect(at(claim.name)).toBeLessThan(at(NEW_TOKEN));
+    const later = steps.slice(at(NEW_TOKEN)).flatMap((s) => s.env?.GH_TOKEN ? [{ name: s.name, token: String(s.env.GH_TOKEN) }] : []);
+    expect(later.length).toBeGreaterThan(0);
+    for (const s of later) expect(s.token, s.name).toBe("${{ env.RELEASE_TOKEN || github.token }}");
+  });
+
   test("a dry run builds the non-macOS binaries too", () => {
     const build = step("Build the non-macOS binaries");
     expect(build.if).toBeUndefined();
