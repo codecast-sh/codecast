@@ -572,6 +572,18 @@ describe("cast vault on the wire", () => {
       expect(h.out()).toContain("Admins only is on in Acme");
     });
 
+    test("admins-only turned off while its cleanup stopped reads as off, and --yes turns it on again", async () => {
+      const off = { on: false, closing: { left: 0, stopped: true }, shared: [], open: 3, asked: 0, restricted: 1, everyone: 0, loses: ["Raj"], stored: true };
+      let on = false;
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/admins-only" ? ((on = true), { on: true }) : on ? { ...off, on: true, closing: { left: 3, stopped: false } } : off);
+      await h.run("admins-only", "--team", "Acme");
+      expect(h.out()).toContain("Admins only is off in Acme");
+      expect(h.out()).not.toContain("is on in");
+      await h.run("admins-only", "--team", "Acme", "--yes");
+      expect(h.calls.find((c) => c.path === "/cli/vault/admins-only")?.body).toEqual({ team_id: "t1", on: true });
+      expect(h.out()).toContain("still open to the team     3 secrets");
+    });
+
     test("add --only resolves people in the team it lands in and sends the restriction with the value", async () => {
       process.env.VAULT_TEST_VALUE = VALUE;
       h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/chat/people" ? PEOPLE : { id: "x", short_id: "sec-4", name: "stripe-test" });
