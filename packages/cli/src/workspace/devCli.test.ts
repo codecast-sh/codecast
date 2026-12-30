@@ -68,6 +68,7 @@ describe("cast dev --fixture", () => {
     const { service, manifest } = fixtureStart(root, []);
     expect(service.spec.start).toBe('cd packages/web && bun run dev:fixture --port "$PORT_FIXTURE"');
     expect(manifest.vault).toBeUndefined();
+    expect(service.fixture).toBe(true);
   });
 
   test("with no such script it stops, and never offers the ordinary dev server instead", () => {
