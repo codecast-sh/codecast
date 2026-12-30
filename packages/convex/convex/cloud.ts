@@ -1074,11 +1074,7 @@ export const reportCloudHost = mutation({
   },
 });
 
-/**
- * Settings > Machines: turn autoscale on or off with this Linux host as the
- * template. Only the policy is stored; the laptop that prepares a placement
- * reads it and does the waking and launching (cli cloud/hostHeadroom).
- */
+/** The CLI and web save the policy here. The preparing laptop applies it in cloud/hostHeadroom. */
 export async function performSetCloudAutoscale(ctx: any, userId: Id<"users">, hostDeviceId: string, policy: { enabled: boolean; max_extra: number; size: string }) {
   const host = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).filter((q: any) => q.eq(q.field("device_id"), hostDeviceId)).first();
   if (!host?.is_remote) throw new Error("Not a cloud host of yours");
@@ -1093,8 +1089,6 @@ export async function performSetCloudAutoscale(ctx: any, userId: Id<"users">, ho
   await ctx.db.patch(host._id, { cloud_autoscale: { enabled: policy.enabled, max_extra: policy.max_extra, size: policy.size, at: Date.now() } });
 }
 
-/** Set a host's autoscale policy: the CLI's `cast hosts autoscale`. The web
- *  writes it through the store's setCloudAutoscale dispatch. */
 export const setCloudAutoscale = mutation({
   args: {
     api_token: v.optional(v.string()),
@@ -1103,11 +1097,11 @@ export const setCloudAutoscale = mutation({
     max_extra: v.number(),
     size: v.string(),
   },
-  handler: async (ctx, args) => {
-    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+  handler: async (ctx, { api_token, host_device_id, ...policy }) => {
+    const userId = await getAuthenticatedUserId(ctx, api_token);
     if (!userId) throw new Error("Authentication required");
-    await performSetCloudAutoscale(ctx, userId, args.host_device_id, { enabled: args.enabled, max_extra: args.max_extra, size: args.size });
-    return { enabled: args.enabled, max_extra: args.max_extra, size: args.size };
+    await performSetCloudAutoscale(ctx, userId, host_device_id, policy);
+    return policy;
   },
 });
 
