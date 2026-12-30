@@ -290,7 +290,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/teamInvites.ts:recordAdminRemoval", server(1, "files the removed member's address on the team's own removal record, which only its admins read")],
   ["lib/teamInvites.ts:removedSinceCodeIssued", match(1)],
   ["lib/teamSeats.ts:countSeats", match(5)],
-  ["lib/workDomain.ts:emailProven", match(1)],
+  ["lib/accountAccess.ts:providerProvesEmail", match(1)],
   ["lib/temporaryScan.ts:readPage", row(1, "reads only the key fields of the last row to build a cursor")],
   ["lib/whiskEvents.ts:mailEventRef", mail(3)],
   ["lib/whiskEvents.ts:mailFilterAdmits", mail(1)],

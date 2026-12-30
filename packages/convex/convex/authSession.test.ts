@@ -110,6 +110,49 @@ describe("proving the address for the first time", () => {
     expect(await left(t)).toEqual({ api_tokens: 1, mcp_grants: 1, phone_links: 1 });
   });
 
+  test("in-app proof ends earlier sessions and grants only on a correct first code", async () => {
+    const { t, first, signIn } = await world();
+    const { _id } = await me(first);
+    const other = (await signIn({ email: EMAIL, password: PASSWORD, flow: "signIn" }))!;
+    const issue = () => t.run(async (ctx) => {
+      await ctx.db.insert("work_email_codes", {
+        user_id: _id, email: EMAIL, code_hash: await sha256Hex("123456"), attempts: 0, expires_at: Date.now() + 60_000,
+      });
+    });
+    await handOut(t, _id);
+    await issue();
+    const confirm = api.teamDiscovery.confirmWorkEmailCode;
+    expect((await first.mutation(confirm, { code: "111111" })).proven).toBe(false);
+    expect(await left(t)).toEqual({ api_tokens: 1, mcp_grants: 1, phone_links: 1 });
+    expect(await first.mutation(confirm, { code: "123456" })).toEqual({ proven: true });
+    expect(await left(t)).toEqual({ api_tokens: 0, mcp_grants: 0, phone_links: 0 });
+    expect(await me(first)).toBeNull();
+    expect(await me(other)).toBeNull();
+    const later = (await signIn({ email: EMAIL, password: PASSWORD, flow: "signIn" }))!;
+    await handOut(t, _id);
+    await issue();
+    expect(await later.mutation(confirm, { code: "123456" })).toEqual({ proven: true });
+    expect(await left(t)).toEqual({ api_tokens: 1, mcp_grants: 1, phone_links: 1 });
+    expect((await me(later)).email).toBe(EMAIL);
+  });
+
+  for (const [provider, emailVerified, count] of [
+    ["google", undefined, 0],
+    ["google", "someone@example.test", 0],
+    ["google", EMAIL.toUpperCase(), 1],
+    ["github", "someone@example.test", 0],
+  ] as const) {
+    test(`password reset with ${provider} verification ${emailVerified ?? "absent"} keeps grants only for a match`, async () => {
+      const { t, first, signIn, mailCode } = await world();
+      const { _id } = await me(first);
+      await t.run((ctx) => ctx.db.insert("authAccounts", { userId: _id, provider, providerAccountId: "7", emailVerified }));
+      await handOut(t, _id);
+      await mailCode("ABC123");
+      await signIn({ email: EMAIL, code: "ABC123", newPassword: "second " + "password", flow: "reset-verification" });
+      expect(await left(t)).toEqual({ api_tokens: count, mcp_grants: count, phone_links: count });
+    });
+  }
+
   test("leaves an account that signs in with GitHub alone", async () => {
     const { t, first, signIn, mailCode } = await world();
     const { _id } = await me(first);

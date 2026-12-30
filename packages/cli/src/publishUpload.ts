@@ -22,14 +22,21 @@ export async function uploadMediaFile(deps: PublishDeps, abs: string, label: str
   const hash = crypto.createHash("sha256");
   for await (const chunk of fs.createReadStream(abs)) hash.update(chunk as Buffer);
   const ext = path.extname(abs).slice(1).toLowerCase();
-  const signed = await apiPost(deps, "/cli/media/sign", { sha256: hash.digest("hex"), size, ext }, { exitOnError: false });
+  const media = { sha256: hash.digest("hex"), size, ext };
+  const sign = () => apiPost(deps, "/cli/media/sign", media, { exitOnError: false });
+  const signed = await sign();
   if (!signed.exists) {
     process.stderr.write(fmt.muted(`uploading ${label} (${formatBytes(size)})\n`));
     const put = await fetch(signed.upload_url, {
       method: "PUT",
-      headers: { "Content-Type": signed.content_type ?? "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable" },
+      headers: { "If-None-Match": "*", "Content-Type": signed.content_type ?? "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable" },
       body: await fs.openAsBlob(abs),
     });
+    // Another publisher may have won the race. Recheck the stored size before reuse.
+    if (put.status === 412) {
+      const winner = await sign();
+      if (winner.exists) return { url: winner.url, bytes: size, existed: true };
+    }
     if (!put.ok) throw new Error(`Upload of ${label} failed (${put.status}): ${(await put.text()).slice(0, 200)}`);
   }
   return { url: signed.url as string, bytes: size, existed: !!signed.exists };
