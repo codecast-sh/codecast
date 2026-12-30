@@ -311,35 +311,67 @@ account in the same organization is under the same management account, so it add
 little. The limit: whoever administers that account can rewrite a key's
 policy, or copy the host's disk and run code on the host, and so reach every key.
 They are trusted with that already. The `changed` alarm says when a policy was
-rewritten; it does not prevent it. Before you start, check that no other user or
-role there can do it:
+rewritten; it does not prevent it. Before you start, and again after step 3, check that no
+other user or role there can do it. It changes nothing, and names everybody who can and is not
+in `--allowed`:
 
 ```bash
-aws iam simulate-principal-policy --policy-source-arn <arn of the user or role> \
-  --action-names kms:PutKeyPolicy kms:CreateGrant iam:CreateAccessKey ec2:CreateSnapshot ssm:SendCommand \
-  --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text
+packages/convex/scripts/vault-kms-check.sh who --profile <admin> --account <12 digits> --host <instance id> --allowed <administrators>
 ```
 
-Every answer is `implicitDeny` for anyone but the administrators. Ask it for each
-user and role that starts or stops machines for codecast too.
-
 **The mail key.** `RESEND_API_KEY` has to be a key with Sending access, since codecast only
-sends. One with Full access can also read back sent mail, sign-in codes included. After
-step 1, `packages/convex/run.sh mailKey:kind` says which it is. It asks Resend for a domain
-that does not exist, which lists nothing. `sending` is right. On `full`, make a key at Resend
-with Sending access for codecast's domain alone, set it, ask again until it says
-`sending`, send yourself a password reset, and delete the old key 35 minutes later. On
-`unclear`, read the key's permission on Resend's own page. Undo: set the old key, until it
-is deleted.
+sends. One with Full access can also read back sent mail, sign-in codes included. The function
+`mailKey:kind` says which it is. It asks Resend for a domain that does not exist, which lists
+nothing. `sending` is right. On `full`, make a key at Resend with Sending access for codecast's
+domain alone, put it in a file of its own with mode 600, and replace it:
+`key-move replace RESEND_API_KEY <file> <save-to>`. That refuses a key that can do more than
+send, sends one mail with it to Resend's own test address, saves the old key, and asks
+`mailKey:kind` again. Delete the old key at Resend 35 minutes later. On `unclear`, read the key's
+permission on Resend's own page. Undo: `key-move restore`, until the old key is deleted.
 
 **What stays.** The other settings are still in the database: webhook secrets, OAuth
 client secrets, and the keys of the storage, call, mail and model providers.
 
-A person runs these steps at their own terminal: `run.sh` refuses an agent's shell. A
-running action keeps the settings it started with for up to 30 minutes, which is why the
-steps wait. Every value is readable at every step, and nobody is signed out before the
-last step. `env set` below is `npx convex env set` from `packages/convex`, with the CLI
-pointed at the deployment.
+**Who runs it.** `run.sh` refuses an agent's shell, except for the named run, with which an agent
+makes the calls and changes below and no other:
+
+```bash
+CODECAST_PROD_RUN=vault-key-move CODECAST_PROD_YES=sd-N packages/convex/run.sh <call>
+```
+
+`sd-N` is the decision with a person's yes. Each call reads it first
+(`scripts/decision-yes.mjs`): a card of the category `production` whose question or context
+names `vault-key-move`, answered Ship or Yes on the card itself, at most 60 days ago. The way
+back stays open after that. This keeps a session from starting without the yes or on the yes to
+something else. It is no lock against one that sets out to forge it: a session on a person's
+machine holds that person's sign-in and can edit the script. An answered card cannot be taken
+back in codecast, so to stop the run, tell the session that has it.
+
+- **Reads and the move of what is stored:** `connectionKeyRotation:keyServiceCheck`, `:check`
+  and `:run`, `refreshSecrets:countOld`, `mailKey:kind`.
+- **Settings, `key-move <verb>`** (`scripts/key-move.mjs`). The names are a fixed list, and each
+  has its own conditions, read from production at that moment:
+
+| | Refused unless | Undo |
+|---|---|---|
+| `state` | Shows what is set and since when: names, lengths, fingerprints | |
+| `send <file>` | The file holds the seven settings of step 4 and nothing else, and names no other key than one already in use | `unsend`, while no switch is on and nothing is stored under KMS |
+| `switch VAULT_KEY_SOURCE`, `SIGN_IN_KEY_SOURCE`, `GITHUB_APP_KEY_SOURCE` | `keyServiceCheck` names that key | `back <name>`, while the old key is set |
+| `switch SIGN_IN_OLD_REFRESH_TOKENS` | The settings of step 4 were sent 14 days ago, and `JWKS` is retired | `back` |
+| `replace RESEND_API_KEY <file> <save-to>` | The new key can only send, and does | `restore` |
+| `retire CONNECTION_SECRETS_KEY <save-to>` | `VAULT_KEY_SOURCE` has been on for 7 days, `check` says `safe_to_remove`, and a recovery key is set | `restore` |
+| `retire JWKS <save-to>` | `SIGN_IN_KEY_SOURCE` has been on for 7 days, and the new key signs | `restore` |
+| `retire JWT_PRIVATE_KEY <save-to>` | The same, and `JWKS` was retired a day ago | `restore` |
+| `retire GITHUB_APP_PRIVATE_KEY <save-to>` | `GITHUB_APP_KEY_SOURCE` has been on for 7 days, and the new key signs | `restore`, while the old key exists at GitHub |
+
+`retire` and `replace` save the old value to a new file (mode 600, outside any checkout) and
+read it back before production changes. `restore` takes only such a file, unaltered, and never
+overwrites something newer. Give the files and `<save-to>` by full path. No value is in an
+argument, the output or the access log, which gets each change and its decision.
+
+Everything in AWS and at GitHub happens outside this run. A running action keeps the settings
+it started with for up to 30 minutes, which is why the steps wait. Every value is readable at
+every step, and nobody is signed out before the last step.
 
 1. Deploy this code with `VAULT_KEY_SOURCE`, `SIGN_IN_KEY_SOURCE` and
    `GITHUB_APP_KEY_SOURCE` unset, and wait 35 minutes. Nothing stored changes, and each client that refreshes gets a refresh
@@ -351,11 +383,13 @@ pointed at the deployment.
    in two places outside codecast and outside AWS:
 
    ```bash
-   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -aes256 -out vault-recovery.pem
-   openssl pkey -in vault-recovery.pem -pubout | grep -v -- ----- | tr -d '\n'
+   umask 077; openssl rand -base64 24 > passphrase
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -aes256 -pass file:passphrase -out vault-recovery.pem
+   openssl pkey -in vault-recovery.pem -passin file:passphrase -pubout | grep -v -- ----- | tr -d '\n'
    ```
 
-   The second command prints the public half, for step 4. The signing key needs no
+   The last command prints the public half, for step 4. Move both files to their two places
+   apart from each other, and leave neither on the computer. The signing key needs no
    recovery: a new one can take its place (below).
 3. On the GitHub App's settings page, make a new private key. GitHub downloads it as a
    `.pem` file and shows its fingerprint. Leave the keys that are there. Run the setup
@@ -364,44 +398,38 @@ pointed at the deployment.
    trash too. Confirm the subscription AWS mails to the alarm address.
    Undo: "Undoing it" below, and delete the new key at GitHub.
 4. Add `VAULT_RECOVERY_PUBLIC_KEY='…'` to the file the script wrote and send it with
-   `env set --force --from-file <file>`. Run
-   `packages/convex/run.sh connectionKeyRotation:keyServiceCheck`: it must answer
+   `key-move send <file>`. Call `connectionKeyRotation:keyServiceCheck`: it must answer
    `ok: true` with `vault`, `sign-in` and `github-app` in `checked`. For the last, GitHub
-   itself has said that the key is this App's. Wait 35 minutes. Undo: unset the
-   `VAULT_KMS_*`, `SIGN_IN_KMS_KEY_ARN`, `SIGN_IN_JWKS`, `GITHUB_APP_KMS_KEY_ARN` and
-   `VAULT_RECOVERY_PUBLIC_KEY` values.
-5. Try the credential from another address, which also tests an alarm. On your own
-   computer, with the file from step 4 as `$f`:
+   itself has said that the key is this App's. Wait 35 minutes. Undo: `key-move unsend`.
+5. Try the credential from another address, which also tests an alarm. On a computer that is
+   not the backend, with the file from step 4:
 
    ```bash
-   ( . "$f"; export AWS_ACCESS_KEY_ID="$VAULT_KMS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$VAULT_KMS_SECRET_ACCESS_KEY" AWS_REGION=us-east-1
-     unset AWS_PROFILE AWS_SESSION_TOKEN
-     for key in "$SIGN_IN_KMS_KEY_ARN" "$GITHUB_APP_KMS_KEY_ARN"; do
-       aws kms sign --key-id "$key" --message "$(printf check | base64)" --message-type RAW --signing-algorithm RSASSA_PKCS1_V1_5_SHA_256
-     done
-     aws kms generate-data-key --key-id "$VAULT_KMS_KEY_ARN" --key-spec AES_256 --encryption-context app=codecast,workspace=check,purpose=value ) >/dev/null
+   packages/convex/scripts/vault-kms-check.sh elsewhere <file>
+   packages/convex/scripts/vault-kms-check.sh alarm --profile <admin> --account <12 digits>
    ```
 
-   All three must end in `AccessDeniedException`. Step 4 showed the same calls work from
-   the backend. Within about 15 minutes the `refused` alarm must reach the alarm
-   address. **Go no further until both have happened**: without them nothing shows
-   that the address counts, or that anybody would hear of it. Then delete the file.
-6. Run `connectionKeyRotation:check` and note `unreadable`. Set
-   `VAULT_KEY_SOURCE=kms`. New values are sealed under KMS from here. Save a test
-   secret in the Vault, reveal it, and delete it. Wait 35 minutes. Undo: unset it,
+   The first tries all three keys, and each has to refuse. Step 4 showed the same calls work
+   from the backend. The second says whether AWS then sent the `refused` alarm to an address
+   somebody confirmed: ask again until 15 minutes have passed. **Go no further until both
+   have passed**: without them nothing shows that the address counts, or that anybody would
+   hear of it. Then delete the file.
+6. Run `connectionKeyRotation:check` and note `unreadable`. Then
+   `key-move switch VAULT_KEY_SOURCE`. New values are sealed under KMS from here. Save a test
+   secret in the Vault, reveal it, and delete it. Wait 35 minutes. Undo: `key-move back`,
    then run `run` with `{"dry":false}`, which writes what was sealed back in the
    old format. Do that before redeploying older code, which cannot read the new one.
 7. Three things, one after the other:
 
-   **Signing in.** Set `SIGN_IN_KEY_SOURCE=kms`. Sign out and in again in one browser and on one phone,
+   **Signing in.** `key-move switch SIGN_IN_KEY_SOURCE`. Sign out and in again in one browser and on one phone,
    and watch the other windows stay signed in. Tokens the old key signed stay good.
-   Undo: unset it. Tokens KMS signed stay good for as long as `SIGN_IN_JWKS` is set, so
+   Undo: `key-move back`. Tokens KMS signed stay good for as long as `SIGN_IN_JWKS` is set, so
    leave that, and do not redeploy older code, which does not know their issuer.
 
-   **The GitHub App.** Set `GITHUB_APP_KEY_SOURCE=kms`. Tokens last an hour, so look
+   **The GitHub App.** `key-move switch GITHUB_APP_KEY_SOURCE`. Tokens last an hour, so look
    after more than one: codecast's status still arrives on a new pull request, and
-   CloudTrail shows `Sign` with this key. Undo: unset it, as long as step 10 has not
-   deleted the old key.
+   CloudTrail shows `Sign` with this key. Undo: `key-move back`, as long as step 10 has not
+   taken the old key away.
 
    **CLI releases.** Not before step 6, so that the Vault never holds this key under the
    old one. Make one more private key at GitHub, note its fingerprint, store it with
@@ -414,37 +442,38 @@ pointed at the deployment.
 9. `check` until `safe_to_remove` is true (or `needs_older` is 0 and `unreadable`
    is the count from step 6). `dead` counts sign-ins their own app's secret stopped
    opening earlier: those people have to connect again, and no key helps.
-10. After a week with no alarm, take the old keys away:
-    - Unset `CONNECTION_SECRETS_KEY` and `CONNECTION_SECRETS_KEY_PREVIOUS`. Keep the old
-      key offline until step 11 ends. Undo: set it again.
-    - Save the public set, `curl -s https://<site>/.well-known/jwks.json`, then empty it:
-      `env set JWKS '{"keys":[]}'`. From here no token the old key signed is taken. A
-      client that still holds one refreshes and goes on; nobody signs in again. Undo:
-      set `JWKS` to what you saved.
+10. After a week with no alarm, take the old keys away. Each `retire` refuses until its
+    conditions hold, saves what it takes, and is undone with `restore`:
+    - `key-move retire CONNECTION_SECRETS_KEY <save-to>`, which takes
+      `CONNECTION_SECRETS_KEY_PREVIOUS` along. Keep the saved file offline until step 11 ends.
+    - `key-move retire JWKS <save-to>`. Within a minute, which is how long the set may be
+      cached, no token the old key signed is taken. A client that still holds one refreshes
+      and goes on; nobody signs in again.
     - A connection that was already open stays open with the token it began with, so
       close them all once: have Caddy reread its files (infra/convex-host/README.md,
       "Rules on the host"). Clients connect again by themselves.
-    - A day later, unset `JWT_PRIVATE_KEY`. Undo: none needed, since a new pair can be made.
-    - Once a CLI release has gone out with its new key, delete the App's old private keys at
+    - A day later, `key-move retire JWT_PRIVATE_KEY <save-to>`.
+    - Once a CLI release has gone out with its new key, `key-move retire GITHUB_APP_PRIVATE_KEY
+      <save-to>`. After another day without trouble, delete the App's old private keys at
       GitHub: every one but the two whose fingerprints you noted. That ends each copy of
-      them, wherever it is, and tokens bought with them end within the hour. Then unset
-      `GITHUB_APP_PRIVATE_KEY`. Undo: a deleted key does not come back. Make a new one at
-      GitHub, set it as docs/SELF-HOSTING.md says, and unset `GITHUB_APP_KEY_SOURCE`.
+      them, wherever it is, and tokens bought with them end within the hour. **This has no
+      undo**: a deleted key does not come back. If it was wrong, make a new one at GitHub, set
+      it as docs/SELF-HOSTING.md says, and take `GITHUB_APP_KEY_SOURCE` back.
 11. The old keys stay in Postgres as old revisions for as long as Convex keeps
     those (5 days, longer while the cleanup is behind: infra/convex-host/README.md),
-    and in each nightly backup for 14 days after that. Then destroy the offline copy.
+    and in each nightly backup for 14 days after that. Then destroy the saved files. **This has
+    no undo**: a backup from before the move cannot be opened afterwards.
 12. Stop taking refresh tokens from before. This does not wait for step 11: do it two
     weeks after step 1, once step 10 has closed the open connections, since each client
     gets a new one as it connects again. Until this step, whoever holds a copy of the
     database, an old backup included, can still make one for each session that has not
-    used a new one. `packages/convex/run.sh refreshSecrets:countOld` prints numbers
-    only: `old` is how many sessions would have to sign in again, and `old_seen_7_days`,
+    used a new one. `refreshSecrets:countOld` prints numbers only: `old` is how many sessions would have to sign in again, and `old_seen_7_days`,
     `old_seen_30_days` and `old_seen_90_days` how many of those last refreshed that
     recently. `given` is sessions handed a new one they have not used, which are still
     open to this too, and `moved` those that are safe. When you accept
-    `old_seen_30_days` people signing in once more, set
-    `SIGN_IN_OLD_REFRESH_TOKENS=refuse`. Only an app not opened since step 1 has to sign
-    in again. Undo: unset it, and those that have not signed in again yet work as
+    `old_seen_30_days` people signing in once more,
+    `key-move switch SIGN_IN_OLD_REFRESH_TOKENS`. Only an app not opened since step 1 has to sign
+    in again. Undo: `key-move back`, and those that have not signed in again yet work as
     before.
 
 **A copy of the database from before step 11 ends holds both the old Vault key and values
@@ -458,7 +487,8 @@ nothing once step 12 is done.
 
 Those two steps stop new sign-ins from a copy. A session or an API token somebody got with
 one earlier goes on working. When a copy may have been read, and only then, sign everybody
-out after step 10: `packages/convex/run.sh endSessions:run` counts, and with
+out after step 10. This is not in the named run: a person at their own terminal calls
+`packages/convex/run.sh endSessions:run`, which counts, and with
 `{"dry":false}` it ends every session and refresh token. Everyone signs in again once. With
 `"api_tokens":true` as well, every CLI, machine and connected agent loses its token and stops
 until its person signs it in again (`cast auth`). A run that answers `done: false` goes on
@@ -468,11 +498,10 @@ person for the rest of its year.
 
 ### Undoing it
 
-Unset `VAULT_KEY_SOURCE` with `CONNECTION_SECRETS_KEY` set, wait 35 minutes, run
-`run` with `{"dry":false}`, and `check` until `needs_older` is 0. Unset
-`SIGN_IN_KEY_SOURCE` with `JWT_PRIVATE_KEY` and `JWKS` set, and `GITHUB_APP_KEY_SOURCE` with
-`GITHUB_APP_PRIVATE_KEY` set. Only then unset the
-`VAULT_KMS_*` values, delete the user's access key, and disable the Vault's key. Leave
+`key-move restore` whatever was retired. Then `key-move back VAULT_KEY_SOURCE`, wait 35
+minutes, run `run` with `{"dry":false}`, and `check` until `needs_older` is 0. Take
+`SIGN_IN_KEY_SOURCE` and `GITHUB_APP_KEY_SOURCE` back too. Only then `key-move unsend`, delete
+the user's access key in AWS, and disable the Vault's key. `unsend` leaves
 `SIGN_IN_JWKS` for a year, the life of a token, or empty it to have everyone refresh. Schedule
 the Vault key's deletion only once no backup you would restore holds values sealed under it.
 
