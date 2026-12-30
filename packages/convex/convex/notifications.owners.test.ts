@@ -56,6 +56,23 @@ describe("agent owners answer a session's waits", () => {
     expect([answered.conv.wait_up_at, plain.conv.wait_up_at, answered.booked.length + plain.booked.length]).toEqual([undefined, undefined, 0]);
   });
 
+  test("a held ask goes to its people though an account stop cut off the turn after its pin; the catch-up look books no other", async () => {
+    const asked = async (patch: Rec) => {
+      const { ctx, tables } = roleWorld(true);
+      await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+      const conv = tables.conversations[0];
+      Object.assign(conv, { thread_state: "Website chat wording\nYou: go on with it or drop it", last_turn_at: conv.thread_state_at + 1_000, last_turn_origin: "machine", pending_api_error: true, pending_api_error_kind: "limit", ...patch });
+      const booked: number[] = [];
+      (ctx as any).scheduler = { runAfter: async (ms: number) => { booked.push(ms); } };
+      return [await performRaiseHeldAsk(ctx as any, { conversation_id: "conv1" as any, episode: conv.hand_wake_notified_key, once: true }), booked];
+    };
+    expect(await asked({})).toEqual(["raised", [0]]);
+    // The agent took the later turn, or a person opened it, or nothing is asked: the pin is not a standing ask.
+    expect(await asked({ pending_api_error: false })).toEqual(["later", []]);
+    expect(await asked({ last_turn_origin: "person" })).toEqual(["later", []]);
+    expect(await asked({ thread_state: "Website chat wording" })).toEqual(["later", []]);
+  });
+
   test("a role that cannot be told sends the wait to its people: rung, and Needs You (wait_up_at)", async () => {
     const { ctx, tables } = roleWorld(true);
     const trigger = await ensureRoleNeedsInputTrigger(ctx as any, tables.org_roles[0] as any, tables.conversations[1] as any);

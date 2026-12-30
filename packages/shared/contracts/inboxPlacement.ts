@@ -200,6 +200,15 @@ type StoppedRow = { pending_api_error?: boolean | null; pending_api_error_kind?:
 
 const accountStopped = (row: StoppedRow) => row.pending_api_error === true && (row.pending_api_error_kind === "limit" || row.pending_api_error_kind === "auth");
 
+/** The pin's "You:" line: what the agent asks of the person. */
+const pinAsksPerson = (row: { thread_state?: string | null }) => !!row.thread_state && !!threadStateAskRow(threadStateRows(`.\n${row.thread_state}`));
+
+/** A machine's message opened a turn the account refused, so the agent never
+ *  took it: what its pin asks of the person still stands, whatever its status. */
+export function pinAskCutOff(row: StoppedRow & { thread_state?: string | null }): boolean {
+  return accountStopped(row) && row.last_turn_origin === "machine" && pinAsksPerson(row);
+}
+
 /** Codecast continues this stopped session by itself: the recovery pass wrote
  *  when it looks again (convex lib/recoveryWait.ts), and that time is ahead.
  *  On a machine kept for its records it waits for that to end, unless the
@@ -237,7 +246,7 @@ export function rowWakeInputs(
 ): WakeInputs {
   const current = isSettleVerdictCurrent(row) && (row.settle_verdict_at ?? 0) >= (row.thread_state_at ?? 0);
   const verifiedWake = childProducing || rowVerifiedWake(row, epoch);
-  const pinAsks = () => !!row.thread_state && !!threadStateAskRow(threadStateRows(`.\n${row.thread_state}`));
+  const pinAsks = () => pinAsksPerson(row);
   const machineQueued = row.pending_since != null && row.person_waiting_since == null;
   // The classifier said the agent stopped with its own work left. A verified
   // wake resumes that work, so the hint leaves a dormant pin carried. An ask

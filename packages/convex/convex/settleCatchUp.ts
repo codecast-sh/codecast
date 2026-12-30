@@ -4,18 +4,23 @@
 // verdict and sat in Needs You with nothing saying why. Each session is looked
 // at again as it reaches each of these ages of quiet, so a failing one costs a
 // few calls and never one per run. A judged session is refused as current.
+// From ROLE_ANSWER_MS on, an ask its role still holds is offered to its people
+// too: the job booked when the role was told may be missing, or may have found
+// the session in the middle of a turn.
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { internalMutation } from "./functions";
+import { waitReachedPeople } from "@codecast/shared/contracts";
 import { missedSettleCheck, revisionOf } from "./idleSummary";
 import { skipsOptionalWork } from "./lib/optionalWork";
+import { ROLE_ANSWER_MS } from "./lib/roleRouteUp";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 /** How long a session has been quiet at each look. The first is past the live check and its model call. */
-export const CATCH_UP_AGES = [10 * MINUTE, 6 * HOUR, 24 * HOUR, 72 * HOUR, 7 * 24 * HOUR];
+export const CATCH_UP_AGES = [10 * MINUTE, ROLE_ANSWER_MS, 6 * HOUR, 24 * HOUR, 72 * HOUR, 7 * 24 * HOUR];
 /** One look's span: the cron's step and some overlap, for a run that starts late. */
 export const CATCH_UP_SPAN = 20 * MINUTE;
 const USERS_PER_PAGE = 50;
@@ -30,6 +35,8 @@ const windowOf = (ctx: MutationCtx, { user_id, age, now }: Look) => ctx.db.query
 async function judge(ctx: MutationCtx, rows: Doc<"conversations">[], age: number, booked: number): Promise<number> {
   let n = 0;
   for (const conv of rows) {
+    const episode = conv.hand_wake_notified_key;
+    if (episode && age >= ROLE_ANSWER_MS && !waitReachedPeople(conv)) await ctx.scheduler.runAfter(0, internal.notifications.raiseHeldAsk, { conversation_id: conv._id, episode, once: true });
     if (await missedSettleCheck(ctx, conv)) continue;
     // Hours later the wait is old news: say what it is, and ring nobody.
     await ctx.scheduler.runAfter((booked + n++) * STAGGER_MS, internal.idleSummary.generateIdleSummary, { conversation_id: conv._id, revision: revisionOf(conv), ...(age > HOUR ? { silent: true } : {}) });
