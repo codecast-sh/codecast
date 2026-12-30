@@ -273,3 +273,33 @@ describe("the targets a deploy reads", () => {
     expect(r.out).toContain(`new send from scripts/send.sh for ${landed} at ${landed}, verdict green`);
   }, T);
 });
+
+test("Send bounds a missing commit's silent origin and never starts publication", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "send-silent-"));
+  git(root, "init", "-q", "-b", "main");
+  git(root, "commit", "--allow-empty", "-qm", "local");
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 120,
+    fetch: () => new Promise<Response>(() => {}) });
+  git(root, "remote", "add", "origin", String(server.url));
+  const reports: any[] = [];
+  let started = false, timer: ReturnType<typeof setTimeout> | undefined;
+  const began = Date.now();
+  const send = runDeployStep({ step: "send", deploy: "dp-9", root, profile: { command: "./send.sh" },
+    read: async () => row("a".repeat(40)), post: async (_route, body) => { reports.push(structuredClone(body)); return {}; },
+    log: () => {}, exec: async () => { started = true; return 0; } });
+  try {
+    const result = await Promise.race([send, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Send still waiting after 95s on a silent origin")), 95_000);
+    })]);
+    expect(Date.now() - began).toBeLessThan(95_000);
+    expect(result.code).toBe(1);
+    expect(result.note).toContain("device cannot fetch commit:");
+    expect(result.note).toContain("origin");
+    expect(started).toBe(false);
+    expect(reports.some(body => body.sent)).toBe(false);
+  } finally {
+    clearTimeout(timer);
+    server.stop(true);
+    await send;
+  }
+}, 110_000);
