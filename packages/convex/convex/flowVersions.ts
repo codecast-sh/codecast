@@ -36,6 +36,7 @@ import { LIBRARY_LINE, graphOfVersion, holdsGraph, libraryVersionOf, newestOfLin
 import { extendsFile, isExtendsPath } from "./lib/flowRoute";
 import { flowBySlug, holdsFlow } from "./lib/flowOwner";
 import { isTeamAdmin } from "./privacy";
+import { userCanAccessRole } from "./lib/orgAccess";
 
 type Snapshot = NonNullable<Doc<"workflow_versions">["snapshot"]>;
 
@@ -241,6 +242,17 @@ export async function lentMachineRefusal(ctx: any, o: { workflowId: Id<"workflow
     return `the current version of ${flow?.slug ?? row.slug} was saved by someone who is not an admin, and ${library}`;
   }
   return null;
+}
+
+/**
+ * Why `userId` may not start this run on the machine the role's pool placed it on, or null when they may. A teammate
+ * borrowing another account's machine brings a task, never a graph of their own, and only to a role they may steer
+ * (orgLine.requeueCore asks the same). The role's own runner starts what its sweep would.
+ */
+export async function lentStartRefusal(ctx: any, o: { userId: Id<"users">; role: Doc<"org_roles"> | null; runner: string | undefined; host: string | undefined; workflowId: Id<"workflows"> | undefined }): Promise<string | null> {
+  if (!o.role || !o.host || o.host === String(o.userId) || o.runner === String(o.userId)) return null;
+  if (!(await userCanAccessRole(ctx, o.userId, o.role))) return `you cannot steer @${o.role.handle}'s line`;
+  return lentMachineRefusal(ctx, { workflowId: o.workflowId, host: o.host as Id<"users">, teamId: o.role.team_id });
 }
 
 /** The versions after each segment their versions pinned, breadth first, each flow and slug once (a runner reads a
