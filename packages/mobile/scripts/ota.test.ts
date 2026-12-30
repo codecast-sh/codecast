@@ -108,6 +108,14 @@ exit 1
     expect(steps(r.log)).toEqual(['update', 'sleep 30', 'update', 'sleep 60', 'update']);
   }, SLOW_MS);
 
+  // What dp-9839 ended on: the build stopped at 61%, and eas took it for finished.
+  test('a build cut off partway is made again', () => {
+    const r = ota({ VAULT_HAS: '1', UPDATE_FAILS: '1', UPDATE_SAYS: "✔ Exported bundle(s)\\n- Uploading...\\n✖ Failed to upload\\nCan't read JSON file: /tmp/codecast-ota.usQw23/packages/mobile/dist/metadata.json\\n└─ Cause: Error: ENOENT: no such file or directory\\n    Error: update command failed." });
+    expect(r.code).toBe(0);
+    expect(steps(r.log)).toEqual(['update', 'sleep 30', 'update']);
+    expect(r.log.filter((l) => /^eas .* update /.test(l)).some((l) => l.includes('--skip-bundler'))).toBe(false);
+  }, SLOW_MS);
+
   test('three network errors end the send, its last words in the output', () => {
     const r = ota({ VAULT_HAS: '1', UPDATE_FAILS: '9', UPDATE_SAYS: NETWORK });
     expect(r.code).toBe(1);
