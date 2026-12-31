@@ -400,6 +400,7 @@ import { withPlanRound, writeBody, type PlanReviewActions, type PlanReviewMark }
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
+import { DISK_WAIT_MS, lateDiskKeys, lateDiskList, takeLateDiskMarks, type DiskWait } from "./lateDisk";
 import { sessionFocusKind, type SessionFocusKind } from "../lib/inboxRouting";
 // Team chat lives in its own slice: four delta-synced collections plus the
 // optimistic writers over them. Spread into the config below, and its state
@@ -17491,7 +17492,7 @@ function writeHydrationCosts(costs: Record<string, number>): void {
 }
 
 // -- IndexedDB cache: wire patch-driven writes + hydrate on load --
-async function hydrateInboxCacheFromIDB(bindOutbox: boolean, opened: { early: boolean }): Promise<boolean> {
+async function hydrateInboxCacheFromIDB(bindOutbox: boolean, wait: DiskWait): Promise<boolean> {
   if (!PERSISTENCE_AVAILABLE) return false;
   // A clear during this hydration (an account boundary) moves the epoch; from
   // then on every step here is a no-op and the store stays as the clear left it.
@@ -17526,12 +17527,14 @@ async function hydrateInboxCacheFromIDB(bindOutbox: boolean, opened: { early: bo
   // store. The full critical set still loads below, after splash can hide.
   // Desktop IndexedDB has no sync read; loadPaintCacheSync returns null.
   const paintCached = loadPaintCacheSync();
+  // Settled as the disk answers: whether the app opened without it (lateDisk).
+  let late = false;
 
     const apply = (source: Record<string, any> | null, pick: string[]) => {
       if (!source || superseded()) return;
       const state = useInboxStore.getState();
       const updates: Record<string, any> = {};
-      for (const key of pick) {
+      for (const key of late ? lateDiskKeys(pick, state) : pick) {
         const val = source[key];
         if (val == null) continue;
         const cur = (state as any)[key];
@@ -17601,7 +17604,8 @@ async function hydrateInboxCacheFromIDB(bindOutbox: boolean, opened: { early: bo
           updates[key] = merged;
           continue;
         }
-        const merge = hydrateMergeValue(key, val, cur);
+        const joined = late ? lateDiskList(key, val, cur) : null;
+        const merge = joined ? { apply: true, value: joined } : hydrateMergeValue(key, val, cur);
         if (merge.apply) updates[key] = merge.value;
       }
       if (updates.pendingMessages) updates.queuedMessages = queuedMessagesFromPending(updates.pendingMessages);
@@ -17628,6 +17632,8 @@ async function hydrateInboxCacheFromIDB(bindOutbox: boolean, opened: { early: bo
 
     const cached = withoutSharedArrangement(await loadCache(HYDRATION_CRITICAL_READ_KEYS));
     if (superseded()) return false;
+    late = wait.early;
+    if (late && cached) wait.marks = cached.syncMeta ?? {};
 
     // Strip stale large fields from cached conversations (git_diff, git_diff_staged, available_skills)
     if (cached?.conversations && typeof cached.conversations === "object") {
@@ -17702,7 +17708,7 @@ async function hydrateInboxCacheFromIDB(bindOutbox: boolean, opened: { early: bo
       useInboxStore.setState({ lastFocusedConversationId: ownId });
     }
     // A window that opened before its disk answered is in use by now: nothing takes its view.
-    if (!st.currentSessionId && !opened.early) {
+    if (!st.currentSessionId && !late) {
       // A fresh open onto the feed home goes to the new-session page
       // (DashboardLayout opens it) rather than back to the last conversation.
       // Decided from the address the window opened on: by now the tab shell
@@ -17822,27 +17828,23 @@ export function whenCacheHydrated(): Promise<void> {
   return cacheHydration;
 }
 
-/**
- * How long the boot loader waits for the disk. A read behind another window's open write waits as long as that window
- * keeps it, and one that stopped running keeps it for ever: every window opened after it stayed on the loader (Dec 31).
- * Past this the app opens on live data, as it does when the disk fails, and what the disk holds joins it when it comes.
- */
-const DISK_WAIT_MS = 8_000;
-
 function bootPersistence(bindOutbox = true): void {
   if (PERSISTENCE_AVAILABLE) {
-    const opened = { early: false };
+    const wait: DiskWait = { early: false };
     const epoch = hydrationEpoch;
-    const wait = setTimeout(() => {
+    const timer = setTimeout(() => {
       if (epoch !== hydrationEpoch || useInboxStore.getState().clientStateInitialized) return;
-      opened.early = true;
+      wait.early = true;
       console.warn("[store] the disk cache has not answered; opening on live data");
       useInboxStore.setState({ clientStateInitialized: true });
     }, DISK_WAIT_MS);
-    cacheHydration = hydrateInboxCacheFromIDB(bindOutbox, opened).finally(() => clearTimeout(wait)).then(() => {}, (error) => {
+    cacheHydration = hydrateInboxCacheFromIDB(bindOutbox, wait).then(() => {}, (error) => {
       console.error("[store] IDB hydration failed; continuing with live-only state", error);
       setHydrating(false);
       useInboxStore.setState({ clientStateInitialized: true, draftsHydrated: true });
+    }).then(() => {
+      clearTimeout(timer);
+      if (epoch === hydrationEpoch) takeLateDiskMarks(wait, useInboxStore);
     });
   } else {
     useInboxStore.setState({ clientStateInitialized: true, draftsHydrated: true });
