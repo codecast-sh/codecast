@@ -55,7 +55,12 @@ export interface CopyMarker extends MadeTree {
   run: string;
   tree: string;
   repo: string;
+  /** By the log of each setup that ran later: the first of what stood among the packages then and was nobody's to rebuild (noteBeforeSetup). */
+  setups?: Record<string, string[]>;
 }
+
+/** Where markers lie in a repository's git folder, outside every worktree, one per run. */
+export const RUN_COPIES = path.join("codecast", "run-copies");
 
 class Stays extends Error {}
 const stays = (why: string): never => { throw new Stays(why); };
@@ -83,6 +88,28 @@ export function markOwnCopy(record: string, copy: { run: string; tree: string; m
   const tree = fs.realpathSync(copy.tree);
   if (folderId(tree) !== copy.made.id) throw new Error("another folder stands where it was made");
   writeMarker(record, { run: copy.run, tree, ...copy.made, repo: line(tree, "rev-parse", "--path-format=absolute", "--git-common-dir") });
+}
+
+/**
+ * A setup is about to run in `tree` and write the log `log`. In a marked copy, what was written among the packages until
+ * now is noted in the marker: the setup may move the times of it, and they are all that shows it (writtenLater). A setup
+ * goes on without its note. What it writes then counts as anybody's, and the copy stays.
+ */
+export function noteBeforeSetup(tree: string, log: string): void {
+  try {
+    if (!fs.existsSync(path.join(tree, ".git"))) return;
+    const at = fs.realpathSync(tree);
+    const markers = path.join(line(at, "rev-parse", "--path-format=absolute", "--git-common-dir"), RUN_COPIES);
+    if (!fs.existsSync(markers)) return;
+    for (const name of fs.readdirSync(markers).filter((n) => n.endsWith(".json"))) {
+      const record = path.join(markers, name);
+      const marker = readMarker(record);
+      if (marker.tree !== at || marker.id !== folderId(at)) continue;
+      const admin = requireOwn(marker, marker.run);
+      const written = writtenLater(at, path.dirname(marker.repo), marker, stoodOn(admin, line(at, "rev-parse", "--verify", "HEAD^{commit}")));
+      writeMarker(record, { ...marker, setups: { ...marker.setups, [log]: written.slice(0, 20) } });
+    }
+  } catch {}
 }
 
 /** This machine's device id as cast recorded it (remote/device.ts), or null where that does not name this hardware. */
@@ -136,12 +163,15 @@ function alsoInMain(tree: string, main: string, rel: string): boolean {
   return fs.readFileSync(a).equals(fs.readFileSync(b));
 }
 
-/** When cast set the copy up, first and again (setup.ts): from the time in a log's name to its last line. One that failed or was cut short says no end. */
-function setupTimes(tree: string): Array<[number, number]> {
+/**
+ * When cast set the copy up again (setup.ts): from the time in a log's name to its last line. One that failed or was cut
+ * short says no end. One without a note of what stood there before may have written over that, so it does not count.
+ */
+function setupTimes(tree: string, noted: CopyMarker["setups"] = {}): Array<[number, number]> {
   const dir = path.join(tree, SETUP_LOGS);
   return (fs.existsSync(dir) ? fs.readdirSync(dir) : []).flatMap((name): Array<[number, number]> => {
     const at = SETUP_LOG.exec(name);
-    if (!at || !fs.lstatSync(path.join(dir, name)).isFile()) return [];
+    if (!at || !noted[name] || !fs.lstatSync(path.join(dir, name)).isFile()) return [];
     const text = fs.readFileSync(path.join(dir, name), "utf-8");
     if (!text.startsWith("=== workspace setup @ ") || !text.endsWith("\n=== setup complete ===\n")) return [];
     return [[Date.parse(`${at[1]}:${at[2]}:${at[3]}.${at[4]}Z`), fs.statSync(path.join(dir, name)).mtimeMs]];
@@ -155,14 +185,15 @@ function setupTimes(tree: string): Array<[number, number]> {
  * every file in it and has a new one itself, so a folder counts where nothing in it explains its own change. Only what
  * itself keeps the copy explains one: a file that `main` or a commit in `stood` also holds may lie beside older ones.
  * A setup can run again, after a rebase for one: what changed while it ran is its own, as a patch it puts on a package.
+ * It may also have touched what lay there before, which only the note from before it tells (noteBeforeSetup).
  */
-function writtenLater(tree: string, main: string, since: string, stood: Set<string>): string[] {
+function writtenLater(tree: string, main: string, { at: since, setups: noted }: CopyMarker, stood: Set<string>): string[] {
   if (!Number.isFinite(Date.parse(since))) stays("its marker says no time");
   const later = run("find", [tree, "(", "-type", "f", "-o", "-type", "d", ")", "-newerct", since, "-print0"], { timeout: 600_000 }).stdout.split("\0").filter(Boolean).sort();
   const all = later.map((at) => ({ at, st: fs.lstatSync(at) }));
   const here = new Map<number, number>();
   for (const { st } of all) here.set(st.ino, (here.get(st.ino) ?? 0) + 1);
-  const setups = setupTimes(tree);
+  const setups = setupTimes(tree, noted);
   // Among packages only: elsewhere git tells what is new.
   const own = all.filter(({ at, st }) => at.includes("/node_modules/", tree.length) && !setups.some(([from, to]) => st.ctimeMs >= from && st.ctimeMs <= to));
   const named = (some: typeof all) => some.map(({ at }) => path.relative(tree, at));
@@ -214,7 +245,7 @@ function requireNothingHidden(tree: string, admin: string): void {
 }
 
 /** Returns the setup logs, the one thing besides packages and build output that may be there; `main` and the commits it `stood` on hold what may be there as a copy. */
-function requireNothingWritten(tree: string, main: string, since: string, stood: Set<string>): string[] {
+function requireNothingWritten(tree: string, main: string, marker: CopyMarker, stood: Set<string>): string[] {
   // git says no more than the folder's name for a repository that somebody made in an ignored one.
   if (run("find", [tree, "-mindepth", "2", "-name", ".git", "-print", "-quit"]).stdout) stays("another repository lies in it");
   const logs: string[] = [];
@@ -223,7 +254,7 @@ function requireNothingWritten(tree: string, main: string, since: string, stood:
   /** Every file below, and every link itself, never what a link leads to. */
   const all = (rel: string): string[] => list(rel).flatMap((e) => (e.isDirectory() ? all(`${rel}/${e.name}`) : [`${rel}/${e.name}`]));
   // Packages are folders and links. A file beside them is no package's, and one written among them since is nobody's to rebuild.
-  const later = writtenLater(tree, main, since, stood);
+  const later = writtenLater(tree, main, marker, stood);
   const packages = (rel: string) => {
     const beside = list(rel).filter((e) => e.isFile() && !/^\.(package-lock\.json|modules\.yaml|yarn-integrity)$/.test(e.name)).map((e) => `${rel}/${e.name}`);
     unknown.push(...new Set([...beside, ...later.filter((at) => at.startsWith(`${rel}/`))]));
@@ -249,6 +280,8 @@ function requireNothingWritten(tree: string, main: string, since: string, stood:
   }
   const only = notCommitted(tree, unknown.filter((rel) => !alsoInMain(tree, main, rel)), stood);
   if (only.length) stays(`it holds ${only.length} ignored ${only.length === 1 ? "file" : "files"} not known to be rebuildable, the first is ${only[0]}`);
+  const before = Object.values(marker.setups ?? {}).flat()[0];
+  if (before) stays(`something was written among its packages before a setup ran there again, the first is ${before}`);
   return logs;
 }
 
@@ -390,7 +423,7 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
         requireNoSession(tree);
         requireNothingHidden(tree, admin);
         const head = line(tree, "rev-parse", "--verify", "HEAD^{commit}");
-        const logs = requireNothingWritten(tree, root, marker.at, stoodOn(admin, head));
+        const logs = requireNothingWritten(tree, root, marker, stoodOn(admin, head));
         if (fs.readFileSync(record, "utf-8") !== JSON.stringify(marker)) stays("its marker changed meanwhile");
         return { admin, logs, head, stood: fs.readFileSync(path.join(admin, "logs", "HEAD"), "utf-8") };
       };

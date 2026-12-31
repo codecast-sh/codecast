@@ -16,7 +16,7 @@ import * as path from "node:path";
 import { c } from "../colors.js";
 import { execFileSync } from "../proc.js";
 import type { MadeTree } from "../workspace/madeTree.js";
-import { type HiddenProcess, markOwnCopy, mayPassOver, type OwnCopyResult, removeOwnCopy } from "../workspace/ownCopy.js";
+import { type HiddenProcess, markOwnCopy, mayPassOver, type OwnCopyResult, removeOwnCopy, RUN_COPIES } from "../workspace/ownCopy.js";
 
 /**
  * The machines this is allowed on, by device id; any other keeps every copy. Those kept for records are not here, and
@@ -29,10 +29,10 @@ export const RUN_COPY_MACHINES: readonly string[] = [
   "fca1cbc851f02a7e",
 ];
 
-/** Where a run's marker lies: in the repository's git folder, outside every worktree, one per run. */
+/** Where this run's marker lies. */
 export function runCopyRecord(cwd: string, runId: string): string {
   const common = execFileSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  return path.join(common, "codecast", "run-copies", `${runId.replace(/[^A-Za-z0-9_-]+/g, "-")}.json`);
+  return path.join(common, RUN_COPIES, `${runId.replace(/[^A-Za-z0-9_-]+/g, "-")}.json`);
 }
 
 export interface MadeCopy { tree: string; made: MadeTree }
