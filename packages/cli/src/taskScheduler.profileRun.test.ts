@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
-import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
+import { dir, installSchedulerHarness, makeScheduler } from "./test-helpers/taskSchedulerHarness.js";
 import { codexMachine, type CodexMachine } from "./test-helpers/codexProfileHomes.js";
 import { fakeCodexRunHost, type FakeCodexRunHost } from "./test-helpers/codexRunHost.js";
+import { profileTask, setup } from "./test-helpers/profileRunScheduler.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { agentTempDir } from "./tempFiles.js";
 import { FINISH_CONFIRM_MS } from "./taskScheduler.js";
@@ -30,35 +31,6 @@ beforeEach(() => {
 afterEach(() => { clock.mockRestore(); machine.restore(); });
 
 const promptFile = (id: string) => `${agentTempDir("tasks")}/codecast-task-${id}.txt`;
-const profileTask = (id: string, extra: Record<string, unknown> = {}) => ({ ...spawnTask(id, dir), agent_type: "codex", codex_profile: "work", ...extra });
-
-/** A scheduler on a fake daemon side. `sends` notes who was listening when each prompt went in. */
-function setup(f: FakeCodexRunHost, tasks: any[], opts: { register?: () => Promise<string | undefined>; reject?: boolean; send?: () => Promise<void>; host?: () => Promise<any> } = {}) {
-  const registered: unknown[] = [];
-  /** What the server was asked to withdraw, and what it says to it: `skipped` once the prompt is delivered. */
-  const cancels = { asked: [] as string[], skipped: false, status: undefined as string | undefined, fails: false, error: "server down" };
-  const sends: Array<{ conv: string; text: string; sender: string; clientId: string; listening: number }> = [];
-  const h = makeScheduler(tasks, {
-    claimResult: (t) => t,
-    scheduler: {
-      codexRunHost: opts.host ?? (async () => f.host),
-      registerRun: async (run) => { registered.push(structuredClone(run)); return opts.register ? opts.register() : "conv-run-1"; },
-    },
-    sync: {
-      cancelPendingMessage: async (id: string) => {
-        cancels.asked.push(id);
-        if (cancels.fails) throw new Error(cancels.error);
-        return { skipped: cancels.skipped, status: cancels.status };
-      },
-      sendMessageToSession: async (conv: string, text: string, sender: string, clientId: string) => {
-        await opts.send?.();
-        sends.push({ conv, text, sender, clientId, listening: f.events.listenerCount("turnStarted") + f.events.listenerCount("turnCompleted") });
-        return opts.reject ? null : `pending-${sends.length}`;
-      },
-    },
-  });
-  return { ...h, registered, sends, cancels };
-}
 
 const settle = async (s: ReturnType<typeof setup>, id: string) => { skew += FINISH_CONFIRM_MS + 1; await s.scheduler.checkTaskCompletion(id); };
 
@@ -412,155 +384,6 @@ describe("a Codex profile run and the end of its withdrawn prompt", () => {
     expect(attempts).toBe(2); // the beat's own try, and no more
     expect(s.cancels.asked).toEqual([]);
     expect(s.calls.failed).toEqual([{ taskId: "task-cp-43", error: "Exceeded max runtime (1min)" }]);
-  });
-});
-
-describe("a Codex profile run a restarted daemon finds, with what the watch saved", () => {
-  const FILE = () => `${dir}/trigger-runs.json`;
-  const savedRun = () => JSON.parse(fs.readFileSync(FILE(), "utf8")).runs[0];
-  /** The daemon restarts: a new scheduler, a new host, and the run its predecessor saved. */
-  const restart = async (before: ReturnType<typeof setup>, f: FakeCodexRunHost, opts: Parameters<typeof setup>[2] = {}) => {
-    const run = savedRun();
-    before.scheduler.stop();
-    const after = setup(f, [], opts);
-    after.scheduler.adoptRun(run);
-    await pollUntil(async () => { const w = (await after.scheduler.profileRuns()).watches.get(run.taskId); return !!(w?.host || w?.failure) && !w.busy; }, "the adoption");
-    return after;
-  };
-
-  it("keeps how the turn ended, so a restart inside the confirm time still ends the run as the turn did", async () => {
-    for (const [status, message] of [["completed", undefined], ["failed", "out of credit"]] as const) {
-      const id = `task-cp-5${status}`;
-      const f = fakeCodexRunHost();
-      const s = setup(f, [profileTask(id)]);
-      await s.scheduler.poll();
-      f.turnStarted("thread-run-1", "turn-1");
-      f.turnCompleted("thread-run-1", "turn-1", status, message);
-      expect(savedRun().appServer).toMatchObject({ seen: true, ended: { status } });
-      const g = fakeCodexRunHost(); // the thread is not live in the new daemon: its turn is over and nothing resumes it
-      const after = await restart(s, g);
-      skew += FINISH_CONFIRM_MS + 1;
-      await after.scheduler.checkTaskCompletion(id);
-      if (status === "completed") expect(after.calls.completed).toEqual([id]);
-      else expect(after.calls.failed).toEqual([{ taskId: id, error: "out of credit" }]);
-      expect(g.steps.some((x) => x.startsWith("interrupt"))).toBe(false);
-    }
-  });
-
-  it("takes the end back when a turn follows it, in the record too", async () => {
-    const f = fakeCodexRunHost();
-    const s = setup(f, [profileTask("task-cp-51")]);
-    await s.scheduler.poll();
-    f.turnStarted("thread-run-1", "turn-1");
-    f.turnCompleted("thread-run-1", "turn-1", "completed");
-    f.turnStarted("thread-run-1", "turn-2");
-    expect(savedRun().appServer.ended).toBeUndefined();
-    expect(savedRun().appServer.seen).toBe(true);
-    s.scheduler.stop();
-  });
-
-  it("finds a turn that ended while the daemon was down by asking the thread's server, and one it cannot ask fails with the cause", async () => {
-    const f = fakeCodexRunHost();
-    const s = setup(f, [profileTask("task-cp-52", { max_runtime_ms: 3_600_000 })]);
-    await s.scheduler.poll();
-    f.turnStarted("thread-run-1", "turn-1"); // the daemon goes down with the turn running
-    const g = fakeCodexRunHost();
-    g.last = { status: "completed" };
-    const after = await restart(s, g);
-    await after.scheduler.checkTaskCompletion("task-cp-52");
-    skew += 3 * 60_000;
-    await after.scheduler.checkTaskCompletion("task-cp-52");
-    expect(g.steps).toContain("lastTurn conv-run-1");
-    expect(after.calls.completed).toEqual(["task-cp-52"]);
-  });
-
-  it("fails a queued run whose thread never comes back and whose server does not know it, withdrawing its prompt", async () => {
-    const f = fakeCodexRunHost();
-    const s = setup(f, [profileTask("task-cp-53", { max_runtime_ms: 3_600_000 })]);
-    await s.scheduler.poll();
-    const g = fakeCodexRunHost(); // not live, and its server knows no turn
-    const after = await restart(s, g);
-    await after.scheduler.checkTaskCompletion("task-cp-53");
-    skew += 3 * 60_000;
-    await after.scheduler.checkTaskCompletion("task-cp-53");
-    expect(after.cancels.asked).toEqual(["pending-1"]);
-    expect(after.calls.failed).toEqual([{ taskId: "task-cp-53", error: "Agent session ended" }]);
-  });
-
-  it("sends a failure found at adoption through the same end: the prompt withdrawn first", async () => {
-    const f = fakeCodexRunHost();
-    const s = setup(f, [profileTask("task-cp-54")]);
-    await s.scheduler.poll();
-    const after = await restart(s, f, { host: async () => { throw new Error("no app-server"); } });
-    await after.scheduler.checkTaskCompletion("task-cp-54");
-    expect(after.cancels.asked).toEqual(["pending-1"]);
-    expect(after.calls.failed).toEqual([{ taskId: "task-cp-54", error: expect.stringContaining("could not be picked up") }]);
-  });
-});
-
-describe("a Codex profile run and a daemon that shuts down", () => {
-  const FILE = () => `${dir}/trigger-runs.json`;
-  const restartOn = async (before: ReturnType<typeof setup>, g: FakeCodexRunHost) => {
-    const run = JSON.parse(fs.readFileSync(FILE(), "utf8")).runs[0];
-    before.scheduler.stop();
-    const after = setup(g, []);
-    after.scheduler.adoptRun(run);
-    await pollUntil(async () => { const w = (await after.scheduler.profileRuns()).watches.get(run.taskId); return !!(w?.host || w?.failure); }, "the adoption");
-    return after;
-  };
-
-  it("does not take a turn the shutdown interrupted for the run's end: the recovery's turn after the restart finishes it", async () => {
-    const f = fakeCodexRunHost();
-    const s = setup(f, [profileTask("task-cp-70", { max_runtime_ms: 3_600_000 })]);
-    await s.scheduler.poll();
-    f.turnStarted("thread-run-1", "turn-1");
-    f.shuttingDown = true;
-    f.turnCompleted("thread-run-1", "turn-1", "interrupted");
-    expect(JSON.parse(fs.readFileSync(FILE(), "utf8")).runs[0].appServer).toMatchObject({ seen: true });
-    expect(JSON.parse(fs.readFileSync(FILE(), "utf8")).runs[0].appServer.ended).toBeUndefined();
-    const g = fakeCodexRunHost();
-    const after = await restartOn(s, g);
-    skew += FINISH_CONFIRM_MS + 1;
-    await after.scheduler.checkTaskCompletion("task-cp-70");
-    expect(after.calls.failed).toEqual([]);
-    expect(after.scheduler.running.size).toBe(1);
-    g.liveConversations.add("conv-run-1"); // the daemon's recovery resumes the thread, and continues the turn a little later
-    g.turnStarted("thread-run-1", "turn-2");
-    g.turnCompleted("thread-run-1", "turn-2", "completed");
-    skew += FINISH_CONFIRM_MS + 1;
-    await after.scheduler.checkTaskCompletion("task-cp-70");
-    expect(after.calls.completed).toEqual(["task-cp-70"]);
-    expect(after.calls.failed).toEqual([]);
-  });
-
-  it("still ends the run for a turn a person stopped while the daemon was up", async () => {
-    const f = fakeCodexRunHost();
-    const s = setup(f, [profileTask("task-cp-71")]);
-    await s.scheduler.poll();
-    f.turnStarted("thread-run-1", "turn-1");
-    f.turnCompleted("thread-run-1", "turn-1", "interrupted");
-    await settle(s, "task-cp-71");
-    expect(s.calls.failed).toEqual([{ taskId: "task-cp-71", error: "The run was stopped before it finished" }]);
-  });
-
-  it("leaves an interrupted end it finds at adoption to the recovery and the server: a kill can come before the shutdown flag", async () => {
-    const f = fakeCodexRunHost();
-    const s = setup(f, [profileTask("task-cp-72", { max_runtime_ms: 3_600_000 })]);
-    await s.scheduler.poll();
-    f.turnStarted("thread-run-1", "turn-1");
-    f.turnCompleted("thread-run-1", "turn-1", "interrupted"); // saved as the end: the flag was not set yet
-    expect(JSON.parse(fs.readFileSync(FILE(), "utf8")).runs[0].appServer.ended.status).toBe("interrupted");
-    const g = fakeCodexRunHost();
-    g.liveConversations.add("conv-run-1");
-    const after = await restartOn(s, g);
-    skew += FINISH_CONFIRM_MS + 1;
-    await after.scheduler.checkTaskCompletion("task-cp-72");
-    expect(after.calls.failed).toEqual([]);
-    g.turnStarted("thread-run-1", "turn-2");
-    g.turnCompleted("thread-run-1", "turn-2", "completed");
-    skew += FINISH_CONFIRM_MS + 1;
-    await after.scheduler.checkTaskCompletion("task-cp-72");
-    expect(after.calls.completed).toEqual(["task-cp-72"]);
   });
 });
 

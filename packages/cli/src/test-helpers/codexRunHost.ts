@@ -2,6 +2,7 @@
 // shared thread start, with every step written to one ordered log, so a test can say what came before what.
 import { EventEmitter } from "node:events";
 import type { CodexRunHost } from "../codexTriggerRun.js";
+import type { CodexTurnEnd } from "../codexTurnRecovery.js";
 
 export interface FakeCodexRunHost {
   host: CodexRunHost;
@@ -12,6 +13,10 @@ export interface FakeCodexRunHost {
   events: EventEmitter;
   /** The conversations this daemon holds a live thread for. */
   liveConversations: Set<string>;
+  /** What the daemon's recovery found of a conversation's turn when it resumed the thread. */
+  recoveredEnds: Map<string, CodexTurnEnd>;
+  /** Ends the daemon's recovery of a conversation's turn. */
+  settle(conversationId: string): Promise<void>;
   /** The daemon is shutting down. */
   shuttingDown: boolean;
   /** What the thread's server says its last turn is (null: it cannot say). */
@@ -28,6 +33,7 @@ export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRun
   const starts: unknown[] = [];
   const events = new EventEmitter();
   const liveConversations = new Set<string>();
+  const recoveredEnds: FakeCodexRunHost["recoveredEnds"] = new Map();
   const fail: FakeCodexRunHost["fail"] = {};
   const state = { last: null as FakeCodexRunHost["last"], shuttingDown: false };
   const threadId = over.threadId ?? "thread-run-1";
@@ -70,11 +76,12 @@ export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRun
     events: events as never,
     live: (id) => liveConversations.has(id),
     shuttingDown: () => state.shuttingDown,
-    settle: async (id) => { steps.push(`settle ${id}`); },
+    recoveredEnd: (id) => recoveredEnds.get(id) ?? null,
     lastTurn: async (id) => { steps.push(`lastTurn ${id}`); return state.last; },
   };
   return {
-    host, steps, starts, events, liveConversations, fail,
+    host, steps, starts, events, liveConversations, recoveredEnds, fail,
+    settle: async (id) => { steps.push(`settle ${id}`); },
     get shuttingDown() { return state.shuttingDown; },
     set shuttingDown(value) { state.shuttingDown = value; },
     get last() { return state.last; },

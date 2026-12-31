@@ -4,6 +4,7 @@
 import { PIN_NEVER_FALLS_BACK } from "@codecast/shared/contracts/triggerAgent";
 import type { ApprovalPolicy, CodexAppServer, SandboxMode } from "./codexAppServer.js";
 import type { ResolvedCodexProfile } from "./codexProfileLaunch.js";
+import type { CodexTurnEnd } from "./codexTurnRecovery.js";
 import { bindCodexThread, createCodexThread, type CodexThreadBindDeps, type CodexThreadStartArgs, type CodexThreadStartDeps } from "./codexThreadStart.js";
 
 /** After its prompt was queued, a run whose first turn has not started this long is failed: its delivery did not happen. */
@@ -24,8 +25,8 @@ export interface CodexRunHost {
   live(conversationId: string): boolean;
   /** The daemon is shutting down: the turns its child reports as interrupted now are for its recovery to continue. */
   shuttingDown(): boolean;
-  /** Ends the daemon's own recovery of the conversation's turn, as a remote Escape does, so a failed run is not continued. */
-  settle(conversationId: string): Promise<void>;
+  /** How the turn a restart cut off ended, when the daemon's recovery resumed the thread and found it over: no event says so. Null once another turn starts. */
+  recoveredEnd(conversationId: string): CodexTurnEnd | null;
   /** The last turn of the thread as its server holds it (null: it cannot say). Status as Codex names it, `inProgress` while it runs. */
   lastTurn(conversationId: string): Promise<{ status: string; message?: string } | null>;
   log(line: string): void;
@@ -118,7 +119,7 @@ export async function sendRunPrompt(run: Pick<ProfileRunStart, "taskId" | "send"
 export type RunVerdict =
   | { kind: "running" }
   | { kind: "complete"; summary: string }
-  /** `unknown`: the thread said nothing, so how the turn went may be on its server. */
+  /** `unknown`: no end was seen, so how the turn went may be on its server. */
   | { kind: "fail"; reason: string; unknown?: true };
 
 const RUNNING: RunVerdict = { kind: "running" };
@@ -174,8 +175,15 @@ export class RunProgress {
   /** The thread's server named its last turn. Completed and failed are certain ends. Any other state is the daemon's own recovery's. */
   learn(last: { status: string; message?: string }, now: number): void {
     this.turns = Math.max(this.turns, 1);
-    if (last.status === "completed" || last.status === "failed") { this.active.clear(); this.ended = { ...last, at: LONG_AGO }; }
+    if (last.status === "completed" || last.status === "failed") this.settled(last);
     else this.lostSince = now;
+  }
+
+  /** The turn is over for certain, whatever its status: nothing continues it. */
+  settled(end: { status: string; message?: string }): void {
+    this.turns = Math.max(this.turns, 1);
+    this.active.clear();
+    this.ended = { ...end, at: LONG_AGO };
   }
 
   /** What the run is now. `live`: its thread is registered in this daemon. `confirmMs`: how long an end must stand before it counts. */
@@ -195,8 +203,9 @@ export class RunProgress {
     return { kind: "fail", reason: "The run was stopped before it finished" };
   }
 
+  /** Past the cap. After an outage longer than it the turn may have ended unseen, so its server is asked first (`unknown`). */
   private pastRuntimeCap(now: number, maxRuntimeMs: number): RunVerdict | undefined {
-    return now - this.startedAt > maxRuntimeMs ? { kind: "fail", reason: `Exceeded max runtime (${Math.round(maxRuntimeMs / 60000)}min)` } : undefined;
+    return now - this.startedAt > maxRuntimeMs ? { kind: "fail", unknown: true, reason: `Exceeded max runtime (${Math.round(maxRuntimeMs / 60000)}min)` } : undefined;
   }
 
   /** The prompt is queued and no turn came in time, counted from the queueing (an adopted run: from its thread being live again). */

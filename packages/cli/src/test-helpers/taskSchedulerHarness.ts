@@ -40,7 +40,7 @@ export interface MockCalls {
 
 export function makeScheduler(
   dueTasks: any[],
-  opts: { claimResult?: (task: any) => any; filing?: "stashed" | "killed" | null; frame?: string; runsFile?: string; definition?: (name: string) => Promise<unknown>; scheduler?: Pick<TaskSchedulerConfig, "registerRun" | "codexRunHost">; sync?: Record<string, unknown> } = {},
+  opts: { claimResult?: (task: any) => any; filing?: "stashed" | "killed" | null; frame?: string; runsFile?: string; definition?: (name: string) => Promise<unknown>; scheduler?: Pick<TaskSchedulerConfig, "registerRun" | "codexRunHost" | "settleCodexRun">; sync?: Record<string, unknown> } = {},
 ) {
   const calls: MockCalls = { claimed: [], failed: [], injected: [], completed: [], prompts: [], handedBack: [], skipped: [] };
   const byId = new Map(dueTasks.map((t) => [t._id, t]));

@@ -3,6 +3,8 @@ import { sandboxResumeParams, threadItemsToMessages, type ApprovalPolicy, type S
 import type { RawMessage } from "./daemon.js";
 import type { CodexHomePin } from "./profileShared.js";
 
+export interface CodexTurnEnd { status: "completed" | "failed" | "interrupted"; message?: string }
+
 export type PersistedCodexThread = {
   threadId: string;
   updatedAt: number;
@@ -15,6 +17,8 @@ export type PersistedCodexThread = {
   sandboxPolicy?: SandboxPolicy | null;
   activeTurnId?: string;
   recoveryAttempts?: number;
+  /** How the saved turn ended, when the recovery found that it had or gave up on it: no turn event says so. The next turn's record drops it. */
+  recoveredEnd?: CodexTurnEnd;
   /** The Codex profile the thread was started under and which of its homes it
    *  lives in. A kind, never a path. Absent for a thread with no profile. */
   profile?: CodexHomePin;
@@ -160,6 +164,15 @@ export function settledCodexRecord(record: PersistedCodexThread, turnId: string)
   return record.activeTurnId === turnId ? { ...record, activeTurnId: undefined, recoveryAttempts: undefined } : record;
 }
 
+export const CODEX_RECOVERY_EXHAUSTED = `Codex could not continue after ${MAX_CODEX_RECOVERY_ATTEMPTS} recovery attempts. The saved conversation is intact; send a message to retry.`;
+
+/** How a thread nobody continues ended, by its last turn. One that is neither completed nor failed was stopped. */
+function settledTurnEnd(thread: ThreadResumeResponse["thread"]): CodexTurnEnd {
+  const last = thread.turns?.at(-1) as { status?: string; error?: { message?: string } | null } | undefined;
+  if (last?.status === "completed") return { status: "completed" };
+  return last?.status === "failed" ? { status: "failed", message: last.error?.message } : { status: "interrupted" };
+}
+
 export async function recoverCodexTurn(options: {
   record: PersistedCodexThread;
   thread: ThreadResumeResponse["thread"];
@@ -168,7 +181,8 @@ export async function recoverCodexTurn(options: {
 }): Promise<ReturnType<typeof codexRecoveryAction>> {
   const { record, thread, save, start } = options;
   const action = codexRecoveryAction(record, thread);
-  if (action === "settled") save(settledCodexRecord(record, record.activeTurnId!));
+  if (action === "settled") save({ ...settledCodexRecord(record, record.activeTurnId!), recoveredEnd: settledTurnEnd(thread) });
+  if (action === "exhausted") save({ ...record, recoveredEnd: { status: "failed", message: CODEX_RECOVERY_EXHAUSTED } });
   if (action === "continue") {
     save({ ...record, recoveryAttempts: (record.recoveryAttempts ?? 0) + 1 });
     await start({ threadId: record.threadId, input: [{ type: "text", text: CODEX_RECOVERY_PROMPT }] });

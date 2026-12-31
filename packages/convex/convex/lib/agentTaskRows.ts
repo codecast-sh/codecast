@@ -8,7 +8,6 @@ import { internal } from "../_generated/api";
 import { armedTriggerKindFor, liveTasksOf, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { TRIGGER_PROFILE_FIELDS } from "@codecast/shared/contracts/triggerAgent";
-import { isCodexModelId, isCodexProfileId } from "@codecast/shared/contracts/codexProfile";
 import { hostedHomeStamp } from "../assistant/routines";
 import { canAccessConversation } from "./access";
 import { makePermanent } from "./accessKeys";

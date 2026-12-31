@@ -162,10 +162,10 @@ describe("a run's end", () => {
   test("the runtime cap fails the run, and says whether a prompt may still be waiting to be delivered", () => {
     const p = new RunProgress(record({ prompt: "queued" }), 0, 0, false);
     p.started("t1");
-    expect(p.verdict(600_001, LIVE)).toEqual({ kind: "fail", reason: "Exceeded max runtime (10min)" });
+    expect(p.verdict(600_001, LIVE)).toEqual({ kind: "fail", unknown: true, reason: "Exceeded max runtime (10min)" });
     expect(p.undelivered()).toBe(false);
     const idle = new RunProgress(record({ prompt: "queued" }), 0, 0, false);
-    expect(idle.verdict(600_001, LIVE)).toEqual({ kind: "fail", reason: "Exceeded max runtime (10min)" });
+    expect(idle.verdict(600_001, LIVE)).toEqual({ kind: "fail", unknown: true, reason: "Exceeded max runtime (10min)" });
     expect(idle.undelivered()).toBe(true);
   });
 

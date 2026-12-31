@@ -110,6 +110,8 @@ export interface TaskSchedulerConfig {
   registerRun?: RegisterTriggerRun;
   /** The daemon's side of a Codex run under a profile; a daemon without it fails such a run. */
   codexRunHost?: () => Promise<CodexRunHost>;
+  /** Ends the daemon's own recovery of a Codex conversation's turn. Apart from the host, which needs a running app-server. */
+  settleCodexRun?: (conversationId: string) => Promise<void>;
 }
 
 export class TaskScheduler {
@@ -136,11 +138,13 @@ export class TaskScheduler {
   private runsFile: string;
   private adoptable: TrackedRun[];
   private codexRunHost?: () => Promise<CodexRunHost>;
+  private settleCodexRun?: (conversationId: string) => Promise<void>;
   private runs?: Promise<ProfileRuns>;
 
-  constructor({ syncService, config, log, runsFile, registerRun, codexRunHost }: TaskSchedulerConfig) {
+  constructor({ syncService, config, log, runsFile, registerRun, codexRunHost, settleCodexRun }: TaskSchedulerConfig) {
     this.registerRun = registerRun;
     this.codexRunHost = codexRunHost;
+    this.settleCodexRun = settleCodexRun;
     this.runsFile = runsFile ?? codecastPath("trigger-runs.json");
     const saved = readSavedRuns(this.runsFile);
     this.daemonId = saved?.daemonId ?? crypto.randomUUID();
@@ -523,6 +527,7 @@ export class TaskScheduler {
   private profileRuns(): Promise<ProfileRuns> {
     return this.runs ??= import("./codexRunScheduler.js").then(({ ProfileRuns }) => new ProfileRuns({
       host: async () => { if (!this.codexRunHost) throw new Error("this daemon cannot start a Codex run in its profile's app-server"); return this.codexRunHost(); },
+      settle: async (id) => this.settleCodexRun?.(id),
       sync: this.syncService, daemonId: this.daemonId, log: this.log, register: this.registerRun, confirmMs: FINISH_CONFIRM_MS,
       untilAnswered: (what, call) => this.untilAnswered(what, call), release: (id) => this.cleanupTask(id),
       hold: (run) => { // a run the scheduler let go, or never started, is not taken up again by a late answer

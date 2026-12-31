@@ -2,7 +2,7 @@
 // The scheduler keeps the lease, the heartbeat and the record on disk, and hands the Codex side to this.
 // Loaded by dynamic import, so the daemon's boot graph does not hold it.
 import { codexHomeOfKind } from "./codexProfileInventory.js";
-import { ProfileRunStartError, RunProgress, sendRunPrompt, startProfileRun, watchRun, withoutHome, type CodexRunHost, type ProfileRunRecord, type ProfileRunStart, type RunVerdict } from "./codexTriggerRun.js";
+import { ProfileRunStartError, RunProgress, THREAD_BACK_MS, sendRunPrompt, startProfileRun, watchRun, withoutHome, type CodexRunHost, type ProfileRunRecord, type ProfileRunStart, type RunVerdict } from "./codexTriggerRun.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
 import type { SyncService } from "./syncService.js";
 import { readRunPrompt, removeRunFiles, writeRunPrompt } from "./triggerRunFiles.js";
@@ -17,6 +17,8 @@ export interface HeldProfileRun {
 
 export interface ProfileRunsDeps {
   host: () => Promise<CodexRunHost>;
+  /** Ends the daemon's own recovery of the conversation's turn, as a remote Escape does, so a failed run is not continued. */
+  settle(conversationId: string): Promise<void>;
   sync: Pick<SyncService, "completeTaskRun" | "failTaskRun" | "sendMessageToSession" | "cancelPendingMessage">;
   daemonId: string;
   log: (msg: string, level?: "debug" | "info" | "warn" | "error") => void;
@@ -37,8 +39,14 @@ const WITHDRAW_GRACE_MS = 5 * 60_000;
 
 interface Watch extends HeldProfileRun {
   progress: RunProgress;
+  /** When this daemon took the run up. */
+  openedAt: number;
   /** Not there until the daemon's host answers (an adopted run). */
   host?: CodexRunHost;
+  /** The host is being asked for now. */
+  asking?: boolean;
+  /** Why the host did not answer the last time it was asked. */
+  noHost?: string;
   stop?: () => void;
   /** The prompt is being sent now. */
   busy?: boolean;
@@ -61,7 +69,7 @@ export class ProfileRuns {
   constructor(private d: ProfileRunsDeps) {}
 
   private open(run: HeldProfileRun, adopted: boolean, host?: CodexRunHost): Watch {
-    const w: Watch = { ...run, progress: new RunProgress(run.appServer, run.startedAt, Date.now(), adopted) };
+    const w: Watch = { ...run, openedAt: Date.now(), progress: new RunProgress(run.appServer, run.startedAt, Date.now(), adopted) };
     this.watches.set(run.taskId, w);
     if (host) this.attach(w, host);
     return w;
@@ -126,15 +134,30 @@ export class ProfileRuns {
   /** Follows a run a previous daemon left. Its thread comes back through the daemon's own recovery, so this only watches. */
   async adopt(run: HeldProfileRun): Promise<void> {
     if (this.watches.has(run.taskId)) return;
-    const w = this.open(run, true);
+    await this.pickUp(this.open(run, true));
+  }
+
+  /** Asks for the daemon's host and follows the run on it. Codex can be slow to be ready after a boot, so each beat asks again. */
+  private async pickUp(w: Watch): Promise<void> {
+    if (w.host || w.asking) return;
+    w.asking = true;
     try {
-      this.attach(w, await this.d.host());
+      const host = await this.d.host();
+      if (this.watches.get(w.taskId) !== w) return; // let go while it was asked
+      this.attach(w, host);
       await this.queue(w);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      if (!w.host) w.failure = `The run could not be picked up after the daemon restarted (${reason})`;
-      else this.d.log(`The prompt of task ${w.taskId} could not be queued yet: ${reason}`, "warn");
+      if (!w.host) w.noHost = reason;
+      this.d.log(w.host ? `The prompt of task ${w.taskId} could not be queued yet: ${reason}` : `The run of task ${w.taskId} is not followed yet: ${reason}`, "warn");
+    } finally {
+      w.asking = false;
     }
+  }
+
+  /** A run whose host never came is failed at its runtime cap, and not sooner than a lost thread would be. */
+  private hostOverdue(w: Watch): boolean {
+    return !w.asking && !!w.noHost && Date.now() > Math.max(w.startedAt + w.maxRuntimeMs, w.openedAt + THREAD_BACK_MS);
   }
 
   /** Sends the prompt if its message may not be queued: it has one fixed id, so sending it again can only find the first. */
@@ -159,7 +182,7 @@ export class ProfileRuns {
   async check(run: HeldProfileRun): Promise<boolean> {
     const w = this.watches.get(run.taskId);
     if (!w) { void this.adopt(run); return false; }
-    if (!w.host && !w.failure) return false; // its host has not answered yet
+    if (!w.host && !this.hostOverdue(w)) { void this.pickUp(w); return false; }
     await this.queue(w).catch((err) => this.d.log(`The prompt of task ${w.taskId} could not be queued yet: ${err instanceof Error ? err.message : String(err)}`, "warn"));
     const verdict = await this.verdictOf(w);
     return verdict.kind === "running" ? false : this.end(w, verdict);
@@ -167,15 +190,23 @@ export class ProfileRuns {
 
   private async verdictOf(w: Watch): Promise<RunVerdict> {
     if (w.failure) return { kind: "fail", reason: w.failure };
-    const host = w.host!;
+    const { host } = w;
+    if (!host) return { kind: "fail", reason: `The run could not be picked up after the daemon restarted (${w.noHost})` };
+    const over = host.recoveredEnd(w.appServer.conversationId);
+    if (over) this.learned(w, () => w.progress.settled(over));
     const read = () => w.progress.verdict(Date.now(), { maxRuntimeMs: w.maxRuntimeMs, confirmMs: this.d.confirmMs, live: host.live(w.appServer.conversationId) });
     const verdict = read();
     if (verdict.kind !== "fail" || !verdict.unknown) return verdict;
     const last = await host.lastTurn(w.appServer.conversationId).catch(() => null);
     if (!last) return verdict;
-    w.progress.learn(last, Date.now());
-    this.keep(w, { ...w.appServer, ...w.progress.state() });
+    this.learned(w, () => w.progress.learn(last, Date.now()));
     return read();
+  }
+
+  /** What the watch was told of the thread's turns goes into the record too. */
+  private learned(w: Watch, tell: () => void): void {
+    tell();
+    this.keep(w, { ...w.appServer, ...w.progress.state() });
   }
 
   private async end(w: Watch, verdict: Exclude<RunVerdict, { kind: "running" }>): Promise<boolean> {
@@ -215,10 +246,9 @@ export class ProfileRuns {
   private async quiet(w: Watch): Promise<void> {
     const { host } = w;
     const { conversationId, threadId } = w.appServer;
-    if (!host) return;
-    await host.settle(conversationId).catch(() => {});
+    await this.d.settle(conversationId).catch(() => {});
     const turns = w.progress.activeTurns();
-    if (turns.length === 0 || !host.live(conversationId)) return; // a thread that is not live would be resumed only to be interrupted
+    if (!host || turns.length === 0 || !host.live(conversationId)) return; // a thread that is not live would be resumed only to be interrupted
     const server = await host.serverOf(conversationId).catch(() => null);
     for (const turn of turns) await server?.turnInterrupt(threadId, turn).catch(() => {});
   }

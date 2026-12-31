@@ -31,7 +31,18 @@ describe("the daemon hosts a trigger's Codex profile run", () => {
     const body = src.slice(start, src.indexOf("\n}\n", start));
     expect(body).toContain("settlePersistedAppServerConversation(conversationId)");
     expect(body).toContain("appServerRecoveringThreads.has(threadId)");
-    expect(src.slice(src.indexOf("function codexRunHost("), start)).toContain("settle: settleCodexRunRecovery, lastTurn: codexThreadLastTurn");
+    expect(src.slice(src.indexOf("function codexRunHost("), start)).toContain("lastTurn: codexThreadLastTurn");
+    const ctor = src.slice(src.indexOf("new TaskScheduler({"));
+    expect(ctor.slice(0, ctor.indexOf("});"))).toContain("settleCodexRun: settleCodexRunRecovery");
+  });
+
+  test("the host says how the recovery found a turn, and a turn that starts after it writes a record without that", () => {
+    const start = src.indexOf("function codexRunHost(");
+    expect(src.slice(start, src.indexOf("\n}\n", start))).toContain("recoveredEnd: (id) => persistedAppServerThreads.get(id)?.recoveredEnd ?? null");
+    const started = src.slice(src.indexOf('codexAppServerInstance.on("turnStarted"'));
+    const record = started.slice(started.indexOf("persistedAppServerThreads.set("), started.indexOf("persistAppServerThreadRegistrations()"));
+    expect(record).toContain("activeTurnId: turnId");
+    expect(record).not.toMatch(/\.\.\.previous|recoveredEnd/);
   });
 
   test("the thread's last turn is read from its own server, as the recovery reads it", () => {

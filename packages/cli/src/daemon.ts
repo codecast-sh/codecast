@@ -56,7 +56,7 @@ import { countingSemaphore } from "./semaphore.js";
 import { setSlowSyncSink, timeSyncFs, stepTimes } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
-import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerProgressSignature, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
+import { CODEX_RECOVERY_EXHAUSTED, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerProgressSignature, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
 import { descendantRows, findOtherDaemonRows, isAgentCommand, killProcessTree, liveTmuxServerPid, parseProcessTable, reapTargets, restoreTmuxServerSocket, sameProcess, snapshotProcessTableAsync, staleTmuxServerKillPlan, terminalOfPath, type ProcRow } from "./processTable.js";
 import { ProcessLineage } from "./processLineage.js";
 import {
@@ -20601,7 +20601,7 @@ async function codexRunHost(config: Config | null): Promise<import("./codexTrigg
   if (!codexAppServerInstance) throw new Error("the Codex app-server is not available on this machine");
   return {
     thread: codexThreadStartDeps(config), bind: codexThreadBindDeps(), log, ready: readyCodexAppServer, serverOf: (id) => readyCodexAppServer(id), events: codexAppServerInstance, live: (id) => appServerConversations.has(id),
-    settle: settleCodexRunRecovery, lastTurn: codexThreadLastTurn, shuttingDown: () => appServerShuttingDown,
+    recoveredEnd: (id) => persistedAppServerThreads.get(id)?.recoveredEnd ?? null, lastTurn: codexThreadLastTurn, shuttingDown: () => appServerShuttingDown,
   };
 }
 
@@ -21367,7 +21367,7 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
           },
           start: (input) => target.turnStart(input),
         });
-        if (action === "exhausted") throw new Error(`Codex could not continue after ${MAX_CODEX_RECOVERY_ATTEMPTS} recovery attempts. The saved conversation is intact; send a message to retry.`);
+        if (action === "exhausted") throw new Error(CODEX_RECOVERY_EXHAUSTED);
         if (action === "continue") {
           log(`[codex-app-server] recovered interrupted turn ${record.activeTurnId?.slice(0, 8)} for conv=${conversationId.slice(0, 12)}`);
           syncServiceRef?.setSessionError(conversationId, undefined, { force: true }).catch(logConvexFailure);
@@ -21424,6 +21424,7 @@ function loadPersistedAppServerThreadRegistrations(): void {
         sandboxPolicy: record.sandboxPolicy,
         activeTurnId: record.activeTurnId,
         recoveryAttempts: record.recoveryAttempts,
+        recoveredEnd: record.recoveredEnd,
         ...loadedThreadProfile(record),
       });
       loaded++;
@@ -31972,6 +31973,7 @@ async function main(): Promise<void> {
     syncService, config, log,
     registerRun: async (run) => (await import("./triggerRunRegister.js")).triggerRunRegistrar({ syncService, config: () => activeConfig ?? config, gitInfo: getGitInfo, log })(run),
     codexRunHost: () => codexRunHost(activeConfig ?? config),
+    settleCodexRun: settleCodexRunRecovery,
   });
   // A troubled boot holds the first poll back (bootPacing.ts); adoption of a
   // previous daemon's runs and their lease renewal are never held.
