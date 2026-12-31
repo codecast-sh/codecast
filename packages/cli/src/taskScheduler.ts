@@ -21,7 +21,7 @@ export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
 import { launchTokenLedger } from "./launchToken.js";
 import type { Config } from "./config/types.js";
-import type { AgentDefinitionSpec } from "@codecast/shared/contracts";
+import { stableLaunchMode, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { markClaudeSessionLive } from "./ccLiveGate.js";
 import { rememberFixedPin } from "./profileShared.js";
 import { definitionGoneReason } from "@codecast/shared/contracts/triggerAgent";
@@ -418,7 +418,7 @@ export class TaskScheduler {
     // launched as the trigger asks fails here, on the trigger's log, and starts on nothing else.
     let launched: PreparedRunLaunch;
     // Loaded here: the daemon's boot graph does not hold the client table's launch builders.
-    const { prepareRunLaunch } = await import("./triggerRunLaunch.js");
+    const { prepareRunLaunch, runArgsWithMemory } = await import("./triggerRunLaunch.js");
     try {
       launched = await prepareRunLaunch(task, this.config, definition, (msg) => this.log(msg, "warn"));
     } catch (err) {
@@ -431,6 +431,9 @@ export class TaskScheduler {
     for (const warning of launched.launch.warnings) this.log(`Task "${task.title}": ${warning}`, "warn");
     const agentType = launched.launch.agent;
     const tmuxSession = runTmuxSession(agentType, taskId);
+    // A run is a child of the session that set the trigger and takes its no-memory flag, asked of the server at each run.
+    const memory = await (await import("./noMemoryLaunch.js")).triggerRunMemory(this.syncService, task.created_by_conversation_id ?? task.originating_conversation_id, agentType, this.log, stableLaunchMode(this.config?.stable_mode) === null);
+    if (memory.refused) { await this.syncService.failTaskRun(task._id, this.daemonId, memory.refused); return false; }
 
     const parked = agentType === "claude" ? task.parked_run_session_uuid : undefined;
     const { problem } = parked ? placeTranscriptOrProblem({ sessionId: parked, cwd, log: (line) => this.log(line) }) : {};
@@ -446,7 +449,8 @@ export class TaskScheduler {
     const scriptFile = writeRunFiles(taskId, prompt, {
       agentType: launched.scriptKind,
       agentBin,
-      extraAgentArgs,
+      env: memory.env,
+      extraAgentArgs: runArgsWithMemory(extraAgentArgs, memory),
       runSessionUuid,
       accountPrefix: launched.account.prefix,
       providerKeyPrefix: launched.providerKeyPrefix,

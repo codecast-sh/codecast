@@ -138,12 +138,37 @@ export async function findAgentBoxSessionCreatedBy(
 }
 
 const CLAUDE_PROFILE_NOT_CLAUDE = "claude_profile only applies to Claude Code sessions";
-type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model"> & Partial<Pick<Doc<"conversations">, "cc_pin_fixed">> & Partial<CodexProfiledRow> & Partial<OpencodeProfiledRow>;
+type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model"> & Partial<Pick<Doc<"conversations">, "cc_pin_fixed">> & { no_memory?: boolean } & Partial<CodexProfiledRow> & Partial<OpencodeProfiledRow>;
 type ProfileDevice = (Pick<Doc<"devices">, "claude_profiles"> & Partial<Pick<Doc<"devices">, "run_pins">> & Partial<Exclude<CodexProfileDevice, null | undefined>> & Partial<Exclude<OpencodeProfileDevice, null | undefined>>) | null | undefined;
 
 async function deviceRow(ctx: { db: any }, userId: Id<"users">, deviceId: string | null | undefined) {
   if (!deviceId) return null;
   return await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
+}
+
+/**
+ * Why a session without memory cannot go to this machine, or null when it can (or the session has memory, or no machine
+ * is named). The machine says what it can do: its daemon reports `no_memory_launch` in its heartbeat settings, and a
+ * machine that says nothing (an older Codecast, which has no code that reads the flag) cannot. Without this such a
+ * machine would start the session with memory and answer with a plain success.
+ */
+export function noMemoryRefusal(device: { device_id?: string; label?: string; display_name?: string; settings?: { no_memory_launch?: boolean } } | null | undefined, noMemory: unknown, deviceId?: string | null): string | null {
+  if (noMemory !== true || (!device && !deviceId)) return null;
+  if (device?.settings?.no_memory_launch === true) return null;
+  return `${device?.display_name || device?.label || deviceId} cannot start a session without memory yet, because its Codecast is too old. Update Codecast there and try again.`;
+}
+
+/** noMemoryRefusal for a machine named by its id (the user's own device row is read only for a session without memory). */
+export async function noMemoryDeviceProblem(ctx: { db: any }, userId: Id<"users">, deviceId: string | null | undefined, noMemory: unknown): Promise<string | null> {
+  if (noMemory !== true || !deviceId) return null;
+  return noMemoryRefusal(await deviceRow(ctx, userId, deviceId), noMemory, deviceId);
+}
+
+/** `deviceId` as it came, or a throw with the refusal when a session without memory is sent to a machine that cannot start one. */
+export async function noMemoryTarget<T extends string | null | undefined>(ctx: { db: any }, userId: Id<"users">, deviceId: T, noMemory: unknown): Promise<T> {
+  const problem = await noMemoryDeviceProblem(ctx, userId, deviceId, noMemory);
+  if (problem) throw new Error(problem);
+  return deviceId;
 }
 
 /**
@@ -299,6 +324,10 @@ export const PIN_NEEDS_NEWER_DAEMON = "The codecast on that machine is too old t
  *  predates reading a session's profile from the server and would resume it on
  *  the default account. Null when it can, or has no profile. */
 export function claudeProfileMoveRefusal(conv: ProfiledRow, device: ProfileDevice, live = true): string | null {
+  // A session without memory goes only to a machine that says it can start one (noMemoryRefusal above), the same kind of
+  // ability as a daemon that reads a session's profile, so every move and every relaunch on another machine asks here.
+  const noMemory = noMemoryRefusal(device as any, conv.no_memory);
+  if (noMemory) return noMemory;
   if (live && conv.cc_pin_fixed === true && !device?.run_pins) return PIN_NEEDS_NEWER_DAEMON;
   // A Codex profile is held to the same rule (codexProfileLaunch.ts).
   const codexRefusal = codexProfileMoveRefusal(conv as CodexProfiledRow, device as CodexProfileDevice, live);
@@ -327,6 +356,8 @@ export async function requireClaudeProfileRestart(
   /** This relaunch picks, changes or clears the session's profile. */
   changesProfile = false,
 ): Promise<void> {
+  const noMemory = await noMemoryDeviceProblem(ctx, conv.user_id, deviceId, conv.no_memory);
+  if (noMemory) throw new Error(noMemory);
   const codexRefusal = conv.codex_profile ? await codexProfileRestartRefusalOn(ctx, conv as any, deviceId) : null;
   if (codexRefusal) throw new Error(codexRefusal);
   const opencodeRefusal = conv.opencode_profile ? await opencodeProfileRestartRefusalOn(ctx, conv as any, deviceId) : null;
@@ -353,7 +384,8 @@ export async function claudeProfileRestartRefusal(
   conv: ProfiledRow & Pick<Doc<"conversations">, "user_id" | "owner_device_id">,
 ): Promise<string | null> {
   // Every applicable check runs, and the first refusal wins, so a profile that passes does not skip the others.
-  return (conv.codex_profile ? await codexProfileRestartRefusal(ctx, conv as any) : null)
+  return (await noMemoryDeviceProblem(ctx, conv.user_id, conv.owner_device_id, conv.no_memory))
+    ?? (conv.codex_profile ? await codexProfileRestartRefusal(ctx, conv as any) : null)
     ?? (conv.opencode_profile ? await opencodeProfileRestartRefusal(ctx, conv as any) : null)
     ?? (runsOnClaudeProfile(conv) ? claudeProfileMoveRefusal(conv, await deviceRow(ctx, conv.user_id, conv.owner_device_id), false) : null);
 }

@@ -12508,6 +12508,7 @@ program
   .option("--ship", "Fire and forget a change: the session makes it, ships it through the project's default flow to production and is in no list of yours unless it needs you")
   .option("--one-brief", "Account recovery never continues the session: stopped on a usage limit it stays stopped, for you to replace (an independent reviewer). A message you send it still arrives")
   .option("--unattended", "Run as an unattended principal: reversible actions proceed, protected decisions go through cast decide, no inline questions (the briefing every line hand gets)")
+  .option("--no-memory", "Start the session without memory: no recent sessions or pinned docs in its start block, no cast search or read, no agent notes where the agent has a switch for them. Fixed for the session's life")
   .option("--json", "Machine-readable output")
   .action(async (rawPrompts: string[], options: any) => {
     const config = readConfig();
@@ -12552,6 +12553,11 @@ program
     // toConvexAgentType maps it to the wire spelling. A 7th client is covered
     // automatically — no literal map to keep in sync.
     const agentType = options.agent ? toConvexAgentType(fromConvexAgentType(String(options.agent).toLowerCase())) : undefined;
+    if (options.memory === false && options.agent) {
+      const { NO_MEMORY_COVERAGE } = await import("@codecast/shared/contracts/noMemoryLaunch");
+      const kept = NO_MEMORY_COVERAGE[fromConvexAgentType(String(options.agent).toLowerCase())];
+      if (kept && !kept.covers) console.error(`note: ${options.agent} has no switch for its own notes, so they stay on. ${kept.notCovered}`);
+    }
 
     // --subagent nests the new session under a parent. Bare flag = the session
     // running this command; a value names any of the caller's sessions. Failing
@@ -12707,6 +12713,7 @@ program
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
+          no_memory: options.memory === false || undefined,
           one_brief: options.oneBrief || undefined,
           ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           cloud_device_id: cloud.prepared.deviceId,
@@ -12840,6 +12847,7 @@ program
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
+          no_memory: options.memory === false || undefined,
           one_brief: options.oneBrief || undefined,
           ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           ...(parentSession ? { subagent_caps: fleetCaps, spawn_device_id: fleetDevice } : {}),

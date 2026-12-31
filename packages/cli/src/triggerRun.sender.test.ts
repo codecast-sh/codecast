@@ -5,8 +5,9 @@ import { Command } from "commander";
 import { makeFakeDb } from "../../convex/convex/testDb";
 import { hashToken } from "../../convex/convex/apiTokens";
 import { failTaskRun } from "../../convex/convex/agentTasks";
-import { createConversation } from "../../convex/convex/conversations";
+import { createConversation, getProjectInfo } from "../../convex/convex/conversations";
 import { performSessionSend, retryMessage } from "../../convex/convex/pendingMessages";
+import { NO_MEMORY_ENV, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
 import * as spawnModule from "./delivery/spawnAgentTmux.js";
 import { SwapHeldError } from "./herdTake.js";
 import { agentTempDir } from "./tempFiles.js";
@@ -43,6 +44,7 @@ async function firing(opts: { config?: Record<string, unknown>; create?: (n: num
     failTaskRun: (task_id: string, daemon_id: string, error: string, run_session_uuid?: string) =>
       (failTaskRun as any)._handler(ctx, { api_token: TOKEN, task_id, daemon_id, error, run_session_uuid }),
     renewTaskLease: async () => true,
+    getProjectInfo: (conversation_id: string) => (getProjectInfo as any)._handler(ctx, { conversation_id, api_token: TOKEN }),
     linkRunConversation: async () => ({ linked: false, retry: false }),
     createConversation: async (p: any) => {
       opts.create?.(++creates);
@@ -64,9 +66,10 @@ async function firing(opts: { config?: Record<string, unknown>; create?: (n: num
 
   let sendError: unknown;
   let spawned = 0;
+  let script = "";
   const pane = spyOn(spawnModule, "spawnAgentTmux").mockImplementation(async (req: any) => {
     spawned++;
-    const script = fs.readFileSync(req.command.replace(/^bash /, ""), "utf8");
+    script = fs.readFileSync(req.command.replace(/^bash /, ""), "utf8");
     const uuid = /CODECAST_RUN_SESSION_UUID='([^']+)'/.exec(script)?.[1];
     const program = new Command();
     registerSessionSendCommand(program, {
@@ -85,7 +88,7 @@ async function firing(opts: { config?: Record<string, unknown>; create?: (n: num
     for (const ext of ["txt", "sh"]) fs.rmSync(path.join(agentTempDir("tasks"), `codecast-task-agent_tasks_sweep.${ext}`), { force: true });
     scheduler.stop();
   }
-  return { rows: () => db._tables.conversations.filter((c: any) => c._id !== LEAD), sent: db._tables.pending_messages, sendError, spawned, task: () => db._tables.agent_tasks[0], creates: () => creates, log };
+  return { rows: () => db._tables.conversations.filter((c: any) => c._id !== LEAD), sent: db._tables.pending_messages, sendError, spawned, script, task: () => db._tables.agent_tasks[0], creates: () => creates, log };
 }
 
 // tr-14185, 2026-12-21: the run's row existed only once the daemon synced its transcript, over four minutes in on a
@@ -99,6 +102,16 @@ describe("a spawned trigger run messaging its parent", () => {
     expect(f.sent[0]).toMatchObject({ conversation_id: LEAD, from_conversation_id: run._id });
     // Born as the transcript sync would have made it: this trigger's run, nested under the session that armed it.
     expect(run).toMatchObject({ agent_task_id: "agent_tasks_sweep", parent_conversation_id: LEAD, is_subagent: true, project_path: dir, cli_flags: "--dangerously-skip-permissions --print" });
+  });
+
+  it("runs without memory when the session that armed the trigger does", async () => {
+    const armer = { _id: "armer_without_memory", session_id: "armer-session", user_id: USER, is_private: true, status: "active", updated_at: Date.now(), started_at: 1, message_count: 1, no_memory: true };
+    const without = await firing({ rows: [armer], task: { created_by_conversation_id: armer._id } });
+    expect(without.spawned).toBe(1);
+    for (const [name, value] of Object.entries(noMemorySwitches("claude").env)) expect(without.script).toContain(`export ${name}='${value}'`);
+    liveRunTasks.clear();
+    const withMemory = await firing();
+    expect(withMemory.script).not.toContain(NO_MEMORY_ENV);
   });
 
   it("asks again when the backend does not answer the first registration", async () => {

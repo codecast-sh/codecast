@@ -33,12 +33,11 @@ import { cloudPlacementFor,
   agentTypeChangeRefusal,
   titleLine,
 } from "@codecast/shared/contracts";
-import { enqueueCloudSpawn } from "./cloudPlacement";
 import { forkedFromDetails } from "./lib/forkedFromDetails";
 import { SHARE_LINK_CONVERSATION_FIELDS } from "./lib/shareLinkFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
-import { claudeAccountFork, claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
+import { claudeAccountFork, claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, noMemoryTarget, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
@@ -2297,6 +2296,8 @@ export const getProjectInfo = query({
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
       execution_protocol_state: conv.execution_protocol_state ?? null,
+      // Set at birth, and it only ever turns on (a row learns its parent within its first sync, lib/noMemory.ts). Every launch of the session asks again, so a resume, a revive and a fork keep it.
+      no_memory: conv.no_memory === true,
     };
   },
 });
@@ -6311,14 +6312,14 @@ export const forkFromMessage = mutation({
     // The fork lives where the parent's transcript lives: route daemon commands
     // to the parent's owner device (it has the JSONL and the checkout). Falls
     // back to project-root routing when the parent has no live owner.
-    // A fork under the source's provider profile stays on the source's machine, or is refused here.
+    // A fork under the source's provider profile stays on the source's machine, or is refused here. One of a session without memory (inherited, noMemoryFor below) is refused on a machine that cannot start it.
     refuseOpencodeProfileFork(original, userId, daemonAgentType);
     const profileTarget = await claudeProfileForkTarget(ctx, userId, original, daemonAgentType, args.cloud_device_id) ?? await codexProfileForkTarget(ctx, userId, original, daemonAgentType, args.cloud_device_id);
-    const ownerTarget = profileTarget ?? args.cloud_device_id ?? await resolveOwnerDevice(ctx, userId, {
+    const ownerTarget = await noMemoryTarget(ctx, userId, profileTarget ?? args.cloud_device_id ?? await resolveOwnerDevice(ctx, userId, {
       projectPath: original.project_path,
       gitRoot: original.git_root,
       ownerDeviceId: original.owner_device_id ?? null,
-    });
+    }), original.no_memory);
     // A fork is a new session: refused when it would itself run on a machine reserved for its records.
     await refuseNewWorkOn(ctx, userId, ownerTarget);
     const forkProjectPath = args.cloud_project_path ?? original.project_path;

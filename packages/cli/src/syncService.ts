@@ -2217,7 +2217,7 @@ export class SyncService {
     }
   }
 
-  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; git_remote_own?: boolean; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; cc_pin_fixed?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; execution_protocol_state: string | null } | null> {
+  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; git_remote_own?: boolean; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; cc_pin_fixed?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; execution_protocol_state: string | null; no_memory?: boolean } | null> {
     try {
       return await this.guarded(async () => {
         const result = await this.client.query("conversations:getProjectInfo" as any, {
@@ -2239,6 +2239,7 @@ export class SyncService {
           opencode_profile: result.opencode_profile ?? null,
           opencode_profile_model: result.opencode_profile_model ?? null,
           ...(result.cc_account_auto === true ? { cc_account_auto: true } : {}),
+          ...(result.no_memory === true ? { no_memory: true } : {}),
           ...(result.cc_pin_fixed === true ? { cc_pin_fixed: true } : {}),
           execution_protocol_state: result.execution_protocol_state ?? null,
         };

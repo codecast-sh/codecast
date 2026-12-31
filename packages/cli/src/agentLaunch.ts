@@ -120,7 +120,7 @@ export function describeDropped(name: string, dropped: string[]): string | null 
 export function definitionLaunchFragment(
   def: AgentDefinitionSpec,
   agent: AgentClientId,
-  io: { dir: string; key: string; escape: (s: string) => string },
+  io: { dir: string; key: string; escape: (s: string) => string; /** Text added to the prompt (a session without memory: its one line). */ extraPrompt?: string },
 ): { fragment: string; warning?: string } {
   const resolved = resolveAgentLaunch(def, { agent }, agent);
   const flags = definitionLaunchFlags(resolved, agent);
@@ -128,7 +128,7 @@ export function definitionLaunchFragment(
   const args = flags.agentsJson ? flags.args.filter((a, i, all) => a !== "--agents" && all[i - 1] !== "--agents") : flags.args;
   const parts: string[] = args.map(io.escape);
   if (flags.agentsJson) parts.push(`--agents ${promptFileShellWord(io.dir, `${io.key}-agents`, flags.agentsJson)}`);
-  const prompt = flags.systemPrompt ?? flags.appendSystemPrompt;
+  const prompt = joinPrompts(flags.systemPrompt ?? flags.appendSystemPrompt, io.extraPrompt);
   const dropped = [...flags.dropped];
   if (prompt) {
     if (agent === "claude" || agent === "pi") {
@@ -139,4 +139,15 @@ export function definitionLaunchFragment(
   }
   const warning = describeDropped(def.name, dropped) ?? undefined;
   return { fragment: parts.length ? ` ${parts.join(" ")}` : "", warning };
+}
+
+/** The prompts that are set, as one text (a blank line between them), or "". */
+export function joinPrompts(...parts: Array<string | undefined>): string {
+  return parts.filter(Boolean).join("\n\n");
+}
+
+/** `{ appendSystemPrompt }` for an SDK spec from the prompts that are set, or nothing. */
+export function appendedPrompt(...parts: Array<string | undefined>): { appendSystemPrompt?: string } {
+  const text = joinPrompts(...parts);
+  return text ? { appendSystemPrompt: text } : {};
 }

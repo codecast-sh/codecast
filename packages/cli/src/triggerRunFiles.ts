@@ -41,6 +41,8 @@ export function buildRunScript(input: {
   accountPrefix?: string;
   /** Sourcing the managed provider keys, for the clients that read them (providerKeySourcePrefix). */
   providerKeyPrefix?: string;
+  /** Variables the run's agent starts with (a run of a session without memory: its switches). */
+  env?: Record<string, string>;
 }): string {
   const { agentType, agentBin, extraAgentArgs, promptFile, scriptFile, runSessionUuid } = input;
   const quotedArgs = extraAgentArgs.map((a) => (agentType === "print" && a === RUN_PROMPT_PLACEHOLDER ? '"$run_prompt"' : `'${a.replace(/'/g, "'\\''")}'`)).join(" ");
@@ -54,6 +56,7 @@ export function buildRunScript(input: {
     // `cast trigger complete` can link the run's conversation back to the task
     // (the agent's own session_id IS this UUID, assigned via --session-id above).
     ...(runSessionUuid ? [`export CODECAST_RUN_SESSION_UUID='${runSessionUuid}'`] : []),
+    ...Object.entries(input.env ?? {}).map(([k, v]) => `export ${k}='${v}'`),
     `run_prompt="$(cat ${shellWord(promptFile)})"`,
     // Bash keeps the script it is reading open, so it may go too.
     ...(mayDelete(promptFile) ? [`rm -f ${shellWord(promptFile)} ${shellWord(scriptFile)}`] : []),

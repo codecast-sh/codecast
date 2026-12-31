@@ -4,12 +4,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fleetStoreDir, invalidateAccountsCache, putFleetOn, writeAccountToken } from "../ccAccounts.js";
+import { NO_MEMORY_ENV, NO_MEMORY_LINE } from "@codecast/shared/contracts/noMemoryLaunch";
 import { ClaudeCodeRuntime, paneCommand } from "./runtime.js";
 
 // Which login an agent started by these runtimes carries, read from the names
 // and values of the credential variables its process gets. `claude` is a
 // stand-in on PATH: no agent starts.
-const KEYS = ["HOME", "PATH", "CC_ACCOUNTS_FORCE_FILE", "CODECAST_DIR", "CODECAST_CC_FLEET", "CODECAST_REMOTE_DEVICE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_SECURESTORAGE_CONFIG_DIR"];
+const KEYS = ["HOME", "PATH", "CC_ACCOUNTS_FORCE_FILE", "CODECAST_DIR", "CODECAST_CC_FLEET", "CODECAST_REMOTE_DEVICE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_SECURESTORAGE_CONFIG_DIR", NO_MEMORY_ENV, "CODECAST_STABLE_MODE"];
 const saved: Record<string, string | undefined> = {};
 let home: string;
 const name = `runtime-account-${process.pid}`;
@@ -28,7 +29,7 @@ beforeEach(() => {
   fs.mkdirSync(path.join(home, "bin"));
   bin("claude", `env | grep -E '^(CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_SECURESTORAGE_CONFIG_DIR)=' > "${home}/env.tmp"; printf '%s\\n' "$@" > "${home}/args"; mv "${home}/env.tmp" "${home}/env"`);
   Object.assign(process.env, { HOME: home, PATH: `${home}/bin:/usr/bin:/bin`, CC_ACCOUNTS_FORCE_FILE: "1", CODECAST_REMOTE_DEVICE: "0", CLAUDE_CODE_OAUTH_TOKEN: "leftover" });
-  for (const k of ["CODECAST_DIR", "CODECAST_CC_FLEET", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]) delete process.env[k];
+  for (const k of ["CODECAST_DIR", "CODECAST_CC_FLEET", "CLAUDE_SECURESTORAGE_CONFIG_DIR", NO_MEMORY_ENV, "CODECAST_STABLE_MODE"]) delete process.env[k];
   fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: { tok: { email: "tok@x.com", uuid: "u-tok", saved_at: 1 } } }));
   writeAccountToken("tok", "sk-ant-oat01-" + "a".repeat(90));
   invalidateAccountsCache();
@@ -66,4 +67,15 @@ test("a machine with no saved account starts plain claude", async () => {
   invalidateAccountsCache();
   new ClaudeCodeRuntime().spawn(opts());
   expect(await until("env")).toBe("CLAUDE_CODE_OAUTH_TOKEN=leftover\n");
+});
+
+// A runner started from a session without memory (CODECAST_NO_MEMORY in its env) starts these agents on the same terms:
+// with no hook to print the one line, it rides the appended system prompt.
+test("an agent of a runner without memory gets the one line as its appended system prompt, in a pane too", async () => {
+  process.env[NO_MEMORY_ENV] = "1";
+  new ClaudeCodeRuntime().spawn(opts());
+  expect(await until("args")).toContain(`--append-system-prompt\n${NO_MEMORY_LINE}\n`);
+  fs.rmSync(path.join(home, "args"));
+  spawnSync("/bin/sh", ["-c", paneCommand({ model: "opus" })], { env: process.env, cwd: home });
+  expect(read("args")).toContain(`--append-system-prompt\n${NO_MEMORY_LINE}\n`);
 });
