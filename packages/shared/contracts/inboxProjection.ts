@@ -12,7 +12,7 @@ import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
-import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSession";
+import { closeHeldByAsk, closeWakeFields, isClosedSession, type ClosedFields } from "./closedSession";
 import { doneClaimRefuted, type WorkState } from "./workState";
 import { isUnservedSession, type MachineWaitRow } from "./machineWait";
 import { runsInParentProcess, type RunsInParentFacts } from "./runsInParent";
@@ -1148,7 +1148,7 @@ export interface WorkingSetRow extends InboxVisibilityRow, RollupRow, FinishedCh
   _id: string | { toString(): string };
   updated_at: number;
   inbox_dismissed_at?: number | null;
-  inbox_stashed_at?: number | null;
+  inbox_stashed_at?: number | null; inbox_closed_at?: number | null;
   inbox_snoozed_until?: number | null;
   has_pending_messages?: boolean | null;
   /** Membership in the viewer's session_owners set, stamped by the caller. */
@@ -1298,10 +1298,10 @@ export function escalatedToViewer(row: Pick<WorkingSetRow, "owners_model" | "wai
 }
 
 /** The escalated window's seat: a wait that reached the viewer
- *  (escalatedToViewer) inside the same 30 days the server's
- *  by_wait_up_person range reads. */
+ *  (escalatedToViewer) inside the same 30 days the server's by_wait_up_person
+ *  range reads. A closed session waits on nobody, there as here. */
 export function escalatedSeat(row: WorkingSetRow, viewer: ViewerRef, epoch: number): boolean {
-  return escalatedToViewer(row, viewer) && (row.wait_up_at ?? 0) >= epoch - WORKING_SET_RECENCY_MS;
+  return escalatedToViewer(row, viewer) && !isClosedSession(row) && (row.wait_up_at ?? 0) >= epoch - WORKING_SET_RECENCY_MS;
 }
 
 /** The nested window's seat: a subagent the viewer owns as its implicit starter, released from its parent by a person or

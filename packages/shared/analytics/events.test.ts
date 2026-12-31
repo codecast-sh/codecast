@@ -62,6 +62,7 @@ describe("the codecast event catalog", () => {
           extra: 0,
           bucket_deltas: 2,
           fold_deltas: 0,
+          extra_windows: { recent: 1 },
           payload_age_ms: 900,
           epoch: 41,
         },

@@ -182,6 +182,8 @@ export const CODECAST_EVENTS = defineCatalog({
     extra: COUNT,
     bucket_deltas: COUNT,
     fold_deltas: COUNT,
+    /** Which seats the replica gave its extra rows: rows per window. */
+    extra_windows: { type: "counters", maxKeys: 24 },
     payload_age_ms: COUNT,
     epoch: COUNT,
   },
