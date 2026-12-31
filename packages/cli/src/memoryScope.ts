@@ -296,6 +296,31 @@ export async function placeNewProcess(pid: number, kind: Kind, report: MemoryRep
   }
 }
 
+const shipSlice = "codecastship.slice";
+
+/** Whether work that ships shares the daemon's group with the sessions: with memory limits on they have a slice of their own. */
+export const shipsAmongSessions = (cgroup: string, limitsOn: boolean) => !limitsOn && cgroup.endsWith("/" + path.basename(serviceDir));
+
+/**
+ * Moves this process, and what it starts, out of the daemon's group into one of its own, so a release or a landing gets
+ * up to half the machine however many tests the sessions run there. On 2026-12-31 publishing a CLI release took 6 to 10
+ * minutes on a machine with a load of 80 to 100 on 16 cores. Anything in the way leaves it where it is.
+ */
+export async function takeShipShare(pid = process.pid): Promise<boolean> {
+  if (process.platform !== "linux" || !shipsAmongSessions(readKernelFile("/proc/" + pid + "/cgroup"), settings().enabled === true) || managerProblem()) return false;
+  const unit = "cast-ship-" + randomUUID() + ".scope";
+  const attached = () => readKernelFile("/proc/" + pid + "/cgroup").endsWith("/" + unit);
+  try {
+    if (!fs.existsSync(base + shipSlice)) await transient(shipSlice, [["CPUWeight", "t", "1000"]]).catch((e) => { if (!fs.existsSync(base + shipSlice)) throw e; });
+    await transient(unit, [["PIDs", "au", "1", String(pid)], ["Slice", "s", shipSlice]]);
+    return await waitForScope(attached);
+  } catch (error) {
+    if (attached()) return true;
+    warn("Shipping with the sessions' share of the CPU. " + String(error).trim().split("\n").at(-1));
+    return false;
+  }
+}
+
 export async function scopePane(target: string, tmux: (args: string[]) => string | Promise<string>, report: MemoryReport, limits = configuredLimits("agent")) {
   if (!limits) return;
   try {
