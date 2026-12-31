@@ -1,10 +1,12 @@
 // An update moves the program file it replaces to `<binary>.backup` and deletes that once the new one stands. A host
 // held for its records (`cast ws hold --host`) runs what it ran when they were made, so there the file is kept, under
 // a name with its version, compressed: about half the size, and every byte checked before the uncompressed one goes.
-import type { UpdaterFs } from "@platform/cli-kit/update";
+// Only the newest kept one stays: with the program that runs, that is the current and the previous version.
+import { compareVersions, type UpdaterFs } from "@platform/cli-kit/update";
 import * as nodeFs from "node:fs";
+import * as path from "node:path";
 import { execFileSync } from "./proc.js";
-import { hostHeldReason } from "./workspace/treePolicy.js";
+import { hostHeldReason, readTreePolicy } from "./workspace/treePolicy.js";
 
 const backupOf = (binary: string): string => `${binary}.backup`;
 
@@ -72,6 +74,27 @@ export function compressKept(file: string, free: (file: string) => number = free
   return packed;
 }
 
+/** The first version whose updates keep the program they replace. One from before it stays: a held machine's records were made with it. */
+const FIRST_KEPT = "1.1.914";
+
+/**
+ * Deletes the programs earlier updates of `binary` kept, all but `newest`, and returns the versions that went. Every one
+ * is a published release and can be downloaded again. Only a plain file with the exact name an update gives counts.
+ */
+export function dropOlderKept(binary: string, newest: string): string[] {
+  const dir = path.dirname(binary);
+  const start = `${path.basename(backupOf(binary))}-v`;
+  const gone: string[] = [];
+  for (const name of nodeFs.readdirSync(dir)) {
+    const version = name.startsWith(start) ? /^(\d+\.\d+\.\d+)(-\d+)?(\.gz)?$/.exec(name.slice(start.length))?.[1] : undefined;
+    const file = path.join(dir, name);
+    if (!version || file === newest || compareVersions(version, FIRST_KEPT) < 0 || !nodeFs.lstatSync(file).isFile()) continue;
+    nodeFs.unlinkSync(file);
+    gone.push(version);
+  }
+  return gone.sort(compareVersions);
+}
+
 /** `fs` for the updater of `binary`: while the host is held, deleting the replaced file renames it and compresses it instead, never over an earlier one. */
 export function keepReplacedWhileHeld(
   fs: UpdaterFs,
@@ -93,11 +116,19 @@ export function keepReplacedWhileHeld(
         log(`Kept the replaced program file at ${backup}; it could not be renamed: ${err instanceof Error ? err.message : String(err)}`);
         throw err;
       }
+      let newest = kept;
       try {
-        const packed = compressKept(kept);
+        const packed = newest = compressKept(kept);
         log(`Kept the replaced program file as ${packed}: ${why}. To go back to it: gzip -dc ${packed} > ${binary}.back && chmod +x ${binary}.back && mv ${binary}.back ${binary}`);
       } catch (err) {
         log(`Kept the replaced program file as ${kept}: ${why}. It is not compressed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      try {
+        // A never-touch list that cannot be read may say more than this knows: nothing goes.
+        const gone = "unreadable" in readTreePolicy() ? [] : dropOlderKept(binary, newest);
+        if (gone.length) log(`Deleted the older kept versions, which can be downloaded again: ${gone.join(", ")}`);
+      } catch (err) {
+        log(`Could not delete the older kept versions: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   };

@@ -1,7 +1,7 @@
 // What an update does with the program file it replaces, on a host held for its records and on any other. Runs the real
 // updater on a made-up program in a throwaway folder: no network, no real install.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -62,20 +62,23 @@ describe("the program file an update replaces", () => {
     expect(said.filter((line) => /kept/i.test(line))).toEqual([]);
   });
 
-  it("is kept under its version on a held host, every one of them, and the update says so", async () => {
+  it("is kept under its version on a held host until the next update keeps a newer one, and the update says both", async () => {
     hold(HELD);
     expect(await update("1.2.4")).toEqual({ success: true, version: "1.2.4" });
+    expect(files()).toEqual(["codecast", "codecast.backup-v1.2.3.gz"]);
     expect(await update("1.2.5", "1.2.4")).toEqual({ success: true, version: "1.2.5" });
-    expect(files()).toEqual(["codecast", "codecast.backup-v1.2.3.gz", "codecast.backup-v1.2.4.gz"]);
+    expect(files()).toEqual(["codecast", "codecast.backup-v1.2.4.gz"]);
     expect(readFileSync(exe, "utf8")).toBe(program("1.2.5"));
-    expect(unpacked(`${exe}.backup-v1.2.3.gz`)).toBe(program("1.2.3"));
+    expect(unpacked(`${exe}.backup-v1.2.4.gz`)).toBe(program("1.2.4"));
+    expect(said).toContain("Deleted the older kept versions, which can be downloaded again: 1.2.3");
     expect(keptLines().map((line) => line.split(". To go back")[0])).toEqual(["1.2.3", "1.2.4"].map((v) => `Kept the replaced program file as ${exe}.backup-v${v}.gz: on this host's never-touch list: kept for its records`));
   });
 
-  it("is kept when the hold cannot be read", async () => {
+  it("is kept, with every one before it, when the hold cannot be read", async () => {
     hold("{ not json");
+    install("1.2.2", `${exe}.backup-v1.2.2`);
     expect((await update("1.2.4")).success).toBe(true);
-    expect(files()).toEqual(["codecast", "codecast.backup-v1.2.3.gz"]);
+    expect(files()).toEqual(["codecast", "codecast.backup-v1.2.2", "codecast.backup-v1.2.3.gz"]);
     expect(keptLines()[0]).toContain("cannot be read");
   });
 
@@ -92,13 +95,13 @@ describe("the program file an update replaces", () => {
     expect(files()).toEqual(["codecast", "codecast.backup-v1.2.3.gz"]);
   });
 
-  it("never replaces one kept before, and keeps a backup a stopped update left", async () => {
+  it("never writes over one kept before, and treats a backup a stopped update left like any other", async () => {
     hold(HELD);
     install("1.2.2", `${exe}.backup`);
     await update("1.2.3");
     await update("1.2.3");
-    expect(files()).toEqual(["codecast", "codecast.backup-v1.2.2.gz", "codecast.backup-v1.2.3-2.gz", "codecast.backup-v1.2.3.gz"]);
-    expect(unpacked(`${exe}.backup-v1.2.2.gz`)).toBe(program("1.2.2"));
+    expect(files()).toEqual(["codecast", "codecast.backup-v1.2.3-2.gz"]);
+    expect(unpacked(`${exe}.backup-v1.2.3-2.gz`)).toBe(program("1.2.3"));
   });
 
   it("comes back from its compressed copy with the command the update names", async () => {
@@ -112,13 +115,17 @@ describe("the program file an update replaces", () => {
     expect(files()).toEqual(["codecast", "codecast.backup-v1.2.3.gz"]);
   });
 
-  it("leaves the uncompressed ones that are there already as they are", async () => {
+  it("takes the older kept ones with it, packed or not, and nothing else", async () => {
     hold(HELD);
-    install("1.2.3", `${exe}.backup-v1.2.3`);
-    install("1.2.1", `${exe}.backup-v1.2.1`);
+    for (const v of ["1.1.914", "1.2.1", "1.2.1-2", "1.2.2.gz"]) install(v, `${exe}.backup-v${v}`);
+    // One from before updates kept anything, an unfinished copy, a copy somebody named, another program's, a folder and a link.
+    const others = ["codecast.backup-v1.1.739", "codecast.backup-v1.2.1.gz.part", "codecast.backup-v1.2.1-mine", "codecast.backup-old", "other.backup-v1.2.1"];
+    for (const name of others) install("0", join(bin, name));
+    mkdirSync(`${exe}.backup-v1.2.0`);
+    symlinkSync(exe, `${exe}.backup-v1.1.999`);
     await update("1.2.4");
-    expect(files()).toEqual(["codecast", "codecast.backup-v1.2.1", "codecast.backup-v1.2.3", "codecast.backup-v1.2.3-2.gz"]);
-    expect(readFileSync(`${exe}.backup-v1.2.1`, "utf8")).toBe(program("1.2.1"));
+    expect(files()).toEqual(["codecast", ...others, "codecast.backup-v1.2.0", "codecast.backup-v1.1.999", "codecast.backup-v1.2.3.gz"].sort());
+    expect(said).toContain("Deleted the older kept versions, which can be downloaded again: 1.1.914, 1.2.1, 1.2.1, 1.2.2");
   });
 
   it("keeps its mode and time in the compressed copy", () => {
