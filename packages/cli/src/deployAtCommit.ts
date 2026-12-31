@@ -28,11 +28,23 @@ export async function headHolds(root: string, sha: string): Promise<boolean> {
   return (await gitTry(root, ["merge-base", "--is-ancestor", sha, "HEAD"])) !== null;
 }
 
-/** Whether this checkout has the commit, fetching origin once when it does not yet (a push it has not fetched).
- * Keep the wait timer alive for the fetch's full budget; fetchRemote itself ends silent transfers. */
+/** Origin's default branch as this checkout tracks it (`origin/main`). */
+async function defaultRef(root: string): Promise<string> {
+  return (await gitTry(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]))?.trim() || "origin/main";
+}
+
+/** Fetch the default branch alone. Keep the wait timer alive for the fetch's full budget; fetchRemote itself ends silent transfers. */
+const fetchDefault = (root: string, ref: string) => waitAtMost(fetchRemote(root, ["-q", "origin", ref.replace(/^origin\//, "")]), FETCH_LIMIT_MS);
+
+/** Whether this checkout has the commit, fetching when it does not yet (a push it has not fetched). A deploy's commit is
+ * on the default branch, so that is fetched first: every branch of a repository with thousands held Union's sends for
+ * up to 84s. The rest is fetched only when origin answered and the commit is still missing. */
 export async function hasCommit(root: string, sha: string): Promise<boolean> {
   const here = async () => (await gitTry(root, ["cat-file", "-e", `${sha}^{commit}`])) !== null;
   if (await here()) return true;
+  const got = await fetchDefault(root, await defaultRef(root));
+  if (await here()) return true;
+  if (!got || got.timedOut) return false;
   await waitAtMost(fetchRemote(root, ["-q", "origin"]), FETCH_LIMIT_MS);
   return here();
 }
@@ -43,12 +55,11 @@ export async function hasCommit(root: string, sha: string): Promise<boolean> {
  * judged by its HEAD alone.
  */
 async function headMerged(root: string): Promise<boolean> {
-  const named = (await gitTry(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]))?.trim();
-  const ref = named || "origin/main";
+  const ref = await defaultRef(root);
   if ((await gitTry(root, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])) === null) return true;
   const on = async () => (await gitTry(root, ["merge-base", "--is-ancestor", "HEAD", ref])) !== null;
   if (await on()) return true;
-  await waitAtMost(fetchRemote(root, ["-q", "origin", ref.replace(/^origin\//, "")]), FETCH_LIMIT_MS);
+  await fetchDefault(root, ref);
   return on();
 }
 
