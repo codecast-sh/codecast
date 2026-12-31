@@ -11,6 +11,19 @@ import "./deploys.css";
 /** What each mark says to a reader who cannot see it. */
 const STEP_WORDS: Record<StepState, string> = { done: "done", active: "in progress", waiting: "waiting", failed: "failed", idle: "not begun", unknown: "not recorded" };
 
+/** The steps alone; `mini` draws the marks and keeps each step's name in its hover and for a screen reader. */
+export function Stepper({ track, steps, mini = false }: { track: readonly Step[]; steps: StepState[]; mini?: boolean }) {
+  return (
+    <ol className="dpp-stepper" data-mini={mini ? "" : undefined} aria-label="Steps">
+      {track.map((s, i) => (
+        <li key={s.word} className="dpp-step" data-state={steps[i]} aria-label={`${s.word}: ${STEP_WORDS[steps[i] ?? "idle"]}`} title={mini ? `${s.word}: ${STEP_WORDS[steps[i] ?? "idle"]}` : steps[i] === "unknown" ? "Not recorded" : undefined}>
+          <i aria-hidden>{steps[i] === "done" ? <Check strokeWidth={3} /> : steps[i] === "failed" ? <X strokeWidth={3} /> : steps[i] === "active" ? <Loader2 className={mini ? undefined : "animate-spin"} /> : steps[i] === "unknown" ? "?" : null}</i>{mini ? <span className="sr-only">{s.word}</span> : s.word}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function ShipTrack({ track, steps, state, word }: {
   /** The steps drawn, in order. */
   track: readonly Step[];
@@ -22,13 +35,7 @@ export function ShipTrack({ track, steps, state, word }: {
 }) {
   return (
     <div className="dpp-track">
-      <ol className="dpp-stepper" aria-label="Steps">
-        {track.map((s, i) => (
-          <li key={s.word} className="dpp-step" data-state={steps[i]} aria-label={`${s.word}: ${STEP_WORDS[steps[i] ?? "idle"]}`} title={steps[i] === "unknown" ? "Not recorded" : undefined}>
-            <i aria-hidden>{steps[i] === "done" ? <Check strokeWidth={3} /> : steps[i] === "failed" ? <X strokeWidth={3} /> : steps[i] === "active" ? <Loader2 className="animate-spin" /> : steps[i] === "unknown" ? "?" : null}</i>{s.word}
-          </li>
-        ))}
-      </ol>
+      <Stepper track={track} steps={steps} />
       <span className="dpp-run-now" data-tone={state.tone} data-deploy-run-state>{word ?? state.word}</span>
       {state.detail ? <Detail text={state.detail} /> : null}
     </div>

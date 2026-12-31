@@ -449,6 +449,20 @@ export function openPrStatus(pr: OpenPr, runVerdict: string | null): ChangeStatu
   return out("person", "Someone reviews it", null);
 }
 
+/** The session a change is with, and whether it works. `id` null: one the viewer may not read. `word` null: no sign of life was read. */
+export type SessionNow = { id: string | null; tone: "green" | "orange" | "muted"; word: string | null };
+
+export function sessionNow(run: Pick<ShippingRun, "waiting_on_session" | "spawner_conversation_id" | "stand_in">, life: ShipPulseRun | null, now: number): SessionNow | null {
+  const s = life?.session ?? null;
+  // A session that was read but may not be named is not the one that started the run.
+  const id = run.waiting_on_session?.conversation_id ?? (s ? s.conversation_id : run.stand_in ? null : run.spawner_conversation_id) ?? null;
+  if (!s) return id ? { id, tone: "muted", word: null } : null;
+  const wrote = mins(now - s.last_active_at);
+  if (s.stopped) return { id, tone: "orange", word: s.stopped.kind === "limit" ? "account limit" : "stopped on an error" };
+  if (now - s.last_active_at <= QUIET_SESSION_MS) return { id, tone: "green", word: `wrote ${wrote} ago` };
+  return { id, tone: "muted", word: s.running ? `quiet ${wrote}` : `not running, ${wrote}` };
+}
+
 /** How many changes stand in each kind. */
 export function kindCounts(statuses: ReadonlyArray<Pick<ChangeStatus, "kind">>): Record<ChangeKind, number> {
   const out = Object.fromEntries(CHANGE_KINDS.map((k) => [k, 0])) as Record<ChangeKind, number>;
