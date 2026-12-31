@@ -11,11 +11,12 @@ import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { trackFor, type Step, type StepState } from "../../lib/deploys/board";
 import { deploysShown, liveIn, type MainCommit, type OnItsWay, type Stop } from "../../lib/deploys/commits";
-import { spanWords } from "../../lib/deploys/forecast";
+import { clock, soon, spanWords } from "../../lib/deploys/forecast";
+import { marksOf, runHref, runNow, runTitle } from "../../lib/deploys/runNow";
 import { EntityIdPill } from "../EntityIdPill";
 import { CommitReach } from "./ChangeFacts";
 import { RepoTag } from "./RepoFace";
-import { RunBody, RunWords, Who, marksOf, runHref, runNow, runTitle, type RunSetting } from "./RunBody";
+import { RunBody, RunWords, Who, type RunSetting } from "./RunBody";
 import { Stepper } from "./ShipTrack";
 import { useOnTheWay, type EveryChangeProps } from "./useOnTheWay";
 import "./commitLine.css";
@@ -26,11 +27,8 @@ const LIVE_STEP = 50;
 /** How many places of a merge line are listed before the rest folds. */
 const LINE_SHOWN = 10;
 
-export const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const day = (at: number) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
-/** A time still ahead, to the nearest five minutes. */
-export const soon = (at: number) => clock(Math.ceil(at / 300_000) * 300_000);
 
 export function CommitLine(p: EveryChangeProps) {
   const t = useT();

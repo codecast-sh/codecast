@@ -29,11 +29,11 @@
 .trk-on { grid-row: 3 / 5; display: flex; flex-direction: column; justify-content: center; gap: 6px; min-width: 0; padding: 12px 0; z-index: 1; }
 .trk-down { grid-row: 5; min-width: 0; padding-top: 10px; }
 .trk-rail { grid-row: 3 / 5; grid-column: 1 / 6; margin: 0 -112px 0 -26px; background: color-mix(in srgb, var(--sol-text) 6%, transparent); border-radius: 0 10px 10px 0; }
-[data-stage="unsent"] > * { grid-column: 1; }
-[data-stage="check"] > * { grid-column: 2; }
-[data-stage="review"] > * { grid-column: 3; }
-[data-stage="fix"] > * { grid-column: 4; }
-[data-stage="land"] > * { grid-column: 5; }
+.trk-stage[data-stage="unsent"] > * { grid-column: 1; }
+.trk-stage[data-stage="check"] > * { grid-column: 2; }
+.trk-stage[data-stage="review"] > * { grid-column: 3; }
+.trk-stage[data-stage="fix"] > * { grid-column: 4; }
+.trk-stage[data-stage="land"] > * { grid-column: 5; }
 /* Check and review run side by side, so what is at both spans the two columns, above what is at one. */
 .trk-both { grid-column: 2 / 4; grid-row: 3; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 0 0; z-index: 1; }
 .trk-both h3 { display: none; }
@@ -75,6 +75,7 @@
 .trk .trk-on .trk-row { color: var(--sol-text); }
 .trk .trk-row:hover, .trk .trk-row[data-on] { color: var(--sol-text); text-decoration: underline; text-underline-offset: 2px; }
 .trk-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--sol-blue); }
+.trk-unread { margin: 0; padding: 6px 0; font-size: 12px; color: var(--sol-text-muted); }
 .trk .trk-pile { display: grid; gap: 5px; width: 100%; padding: 6px 0; border: 0; background: none; font-size: 12px; color: var(--sol-text-muted); }
 .trk .trk-pile:hover { color: var(--sol-text); }
 .trk-pile b { font-weight: 650; color: var(--trk-c, var(--sol-text)); }
