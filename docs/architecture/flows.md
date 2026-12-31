@@ -677,8 +677,10 @@ default branch, or that CI finds red at its turn or in a batch ahead of it,
 goes back to the session and keeps its place in line for four hours, so the
 fixed change does not start again at the back. One red run sends the round to the session,
 except where the default branch's own run fails the same tests; no verdict
-holds nothing, since Land asks the pool itself, unless the gate is off, when
-the run stops.
+says nothing about the change, and Land asks the pool again. With the gate off
+CI does not judge it, so Rebase runs the project's check on a change its flow
+has not checked, also when the default branch has not moved, and Land refuses
+one no machine could check.
 
 Before it asks CI, a Land with the gate on runs the repository's quick tests
 (`.codecast/quick-tests.toml`, read from the default branch;

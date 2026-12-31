@@ -26,6 +26,7 @@ echo "$*" >> "$FAKE_STATE/calls.log"
 arg() { prev=""; for a in "$@"; do [ "$prev" = "$want" ] && { echo "$a"; return; }; prev="$a"; done; }
 case "$1 $2" in
   "ws path") [ "$FAKE_WT" = here ] && echo "$PWD/.codecast/worktrees/change-ct-9" || echo "$FAKE_WT" ;;
+  "ci gate") echo "$FAKE_GATE" ;;
   "flow landed")
     want=--out; out=$(arg "$@")
     echo "{\\"sha\\": \\"$(git -C "$([ "$FAKE_ORIGIN" = here ] && git remote get-url origin || echo "$FAKE_ORIGIN")" rev-parse main)\\"}" > "$out" ;;
@@ -62,7 +63,7 @@ const graph = () => parseWorkflowFile(FLOW);
 
 let worlds = 0;
 /** A repository that ships straight to main, with a ship command of its own; the change makes a.txt bad. */
-function world(o: { verdicts: string[]; ship?: string }) {
+function world(o: { verdicts: string[]; ship?: string; check?: string }) {
   const n = ++worlds;
   const origin = path.join(sandbox, `origin-${n}.git`);
   const root = path.join(sandbox, `repo-${n}`);
@@ -75,7 +76,7 @@ function world(o: { verdicts: string[]; ship?: string }) {
   fs.mkdirSync(path.join(root, ".codecast"));
   fs.writeFileSync(path.join(root, ".codecast", "workspace.toml"), `[ship]\nmode = "direct"\n`);
   const ship = o.ship ?? SHIP;
-  fs.writeFileSync(path.join(root, ".codecast", "line.toml"), `[line.commands]\ncheck = "true"\nship = ${JSON.stringify(ship)}\n`);
+  fs.writeFileSync(path.join(root, ".codecast", "line.toml"), `[line.commands]\ncheck = ${JSON.stringify(o.check ?? "true")}\nship = ${JSON.stringify(ship)}\n`);
   fs.writeFileSync(path.join(root, ".gitignore"), ".codecast/worktrees/\n");
   fs.writeFileSync(path.join(root, "a.txt"), "base\n");
   git(root, "add", "-A");
@@ -193,6 +194,24 @@ describe("codecast's change flow: one review, one fix, CI, Land", () => {
     expect(fs.readFileSync(path.join(w.runDir, "run-9-ci-brief.md"), "utf-8")).toContain("a.txt says bad");
     expect(s.spawned).toHaveLength(1);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
+  }, 120_000);
+
+  test("with the landing gate off, a change on an unmoved main is checked before it lands, and one no machine can check does not land", async () => {
+    const good = (w: ReturnType<typeof world>) => { fs.writeFileSync(path.join(w.wt, "a.txt"), "good\n"); git(w.wt, "commit", "-qam", "good from the start"); };
+    const ran = path.join(sandbox, "gate-off-check");
+    const checked = world({ verdicts: ["approve"], check: `echo x >> ${ran}` });
+    good(checked);
+    server(checked);
+    expect(await run(checked)).toBe("completed");
+    expect(fs.readFileSync(ran, "utf-8")).toBe("x\n");
+    // The ship command refuses on the empty mark, as `cast ship land` does (landSplit.ts landingRound).
+    const none = world({ verdicts: ["approve"], check: "echo no room; exit 2", ship: `[ -f "${"$"}{FAKE_MARK}" ] && { echo "nothing has judged this change"; exit 2; }; ${SHIP}` });
+    good(none);
+    process.env.FAKE_MARK = path.join(none.runDir, "rebase-unchecked");
+    const s = server(none);
+    try { expect(await run(none)).toBe("failed"); } finally { delete process.env.FAKE_MARK; }
+    expect(s.ends("land__rebase")).toBeGreaterThan(0);
+    expect(git(none.origin, "show", "main:a.txt")).toBe("base");
   }, 120_000);
 
   test("a rejected change lands nothing, with CI green", async () => {

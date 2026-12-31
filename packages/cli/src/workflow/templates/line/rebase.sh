@@ -173,7 +173,12 @@ fi
 # back here, and the check runs even when the base has not moved again. A check that passes takes it away, and so
 # does one no machine could run: the run then goes on as any gate-off run with no machine does.
 unchecked="$dir/rebase-unchecked"
-if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
+# A flow that ships straight to the default branch may leave out its Check, since Land tests the change (codecast's own
+# does). Nothing has judged such a change yet, so with the gate on it carries the mark whether or not the base moved,
+# and with the gate off the check runs here. No machine to run it leaves an empty mark, on which Land refuses.
+reviewed="$direct_review.outcome" verified="$direct_check__verify.outcome" unseen=""
+[ "$reviewed" = success ] && [ "$verified" != success ] && unseen=1
+if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ] || [ -n "$unseen" ]; then
   # The base moved: the approved change is checked again on what it now sits on.
   # A tree installed on the old base is stale when the rebase changed what an
   # install reads (the lockfiles, or a file: dependency's folder, which bun
@@ -212,8 +217,9 @@ if [ "$(git rev-parse HEAD)" != "$was" ] || [ -f "$unchecked" ]; then
     git reset -q --keep "$was"
     restore
     deps_back
-    rm -f "$unchecked"
-    cast flow note "After rebasing $br onto $upstream no machine could run the project's check, and nothing else judges it before it lands, so ship decides on the branch as it was. The check said: ${said}" -t progress > /dev/null
+    decides="ship decides on the branch as it was"
+    if [ -n "$unseen" ]; then : > "$unchecked"; decides="it does not land"; else rm -f "$unchecked"; fi
+    cast flow note "After rebasing $br onto $upstream no machine could run the project's check, and nothing else judges it before it lands, so ${decides}. The check said: ${said}" -t progress > /dev/null
     answer false false "no machine could run the check on the branch rebased onto $upstream: ${said}"
     exit 2
   elif [ "${checked}" != 0 ]; then
