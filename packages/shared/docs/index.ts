@@ -212,11 +212,11 @@ function leadingHeadingMatch(body: string): { text: string; start: number; end: 
   return { text: (m[1] ?? "").trim(), start, end };
 }
 
-/** The heading a doc opens with ("" for a bare `#`), or null when the content starts with anything else. */
-export function leadingHeading(content: string | null | undefined): string | null {
+/** The heading a doc opens with ("" for a bare `#`), or null when the content starts with anything else. A title is cut at `max` characters (200, the length a stored title keeps). */
+export function leadingHeading(content: string | null | undefined, max = 200): string | null {
   if (!content) return null;
   const m = leadingHeadingMatch(splitFrontmatter(content).body);
-  return m ? m.text.slice(0, 200) : null;
+  return m ? m.text.slice(0, max) : null;
 }
 
 /** The stored `title` for a body: its leading heading, else the given fallback. */
