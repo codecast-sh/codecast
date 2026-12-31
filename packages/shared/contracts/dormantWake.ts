@@ -47,7 +47,7 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
    *  "worker"). Its end or report wakes the session. */
   | { kind: "worker" }
   /** A priority's own session that its priority holds asleep (parked_wake_kind
-   *  "priority"): set aside, snoozed, or evaluating with its next check ahead.
+   *  "priority" or "priority_rest"): set aside, quiet, snoozed, or evaluating with its next check ahead.
    *  A restore, the snooze's end or the check wakes it. */
   | { kind: "priority" }
   /** An armed `--spawn` trigger it created (parked_wake_kind "spawn"): each run
@@ -220,7 +220,7 @@ export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWake
  *  classifier's own rule (rowParkedWakeLive): a live one is named as a wake,
  *  one it dropped (quiet past its trust) is named unconfirmed rather than hidden. */
 export function serverParkOf(session: Pick<DormantWakeSession, "parked_wake_kind" | "updated_at">, now: number): ParkWake | null {
-  const kind = session.parked_wake_kind;
+  const kind = session.parked_wake_kind === "priority_rest" ? "priority" : session.parked_wake_kind;
   if (kind !== "run" && kind !== "blocker" && kind !== "worker" && kind !== "priority" && kind !== "spawn" && kind !== "wait") return null;
   const row = { parked_wake_kind: kind, updated_at: session.updated_at ?? now };
   if (rowParkedWakeLive(row, now)) return { kind };

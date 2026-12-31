@@ -191,6 +191,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   55: "fb4411d0e118d188",
   // v56: a settle judged done stays done when its process exits. No fixture row has both, so none moved.
   56: "fb4411d0e118d188",
+  // v57: an ask surfaces under a priority resting on the system's word. No fixture row has that stamp, so none moved.
+  57: "fb4411d0e118d188",
 };
 
 type Expected = {

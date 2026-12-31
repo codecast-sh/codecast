@@ -10,9 +10,10 @@
 // counts as much as one at work. So does a worker that gave its slot up to
 // sleep, pinned dormant on a wake of its own (workerParksLead): that wake
 // runs it again, and its report reaches the session.
-// "priority": a priority's own session whose priority holds it asleep: set
-// aside or quiet (a restore wakes it), snoozed (wakeFromSnooze wakes it when
-// the snooze ends), or evaluating with its next check ahead (wakeForCheck).
+// "priority": a priority's own session whose priority the person put to sleep:
+// set aside (a restore wakes it) or snoozed (wakeFromSnooze wakes it when the
+// snooze ends). "priority_rest": one whose priority the pass found quiet, or
+// that is evaluating with its next check ahead (wakeForCheck).
 // Exact: every write to the priority's status, snooze, check or session
 // recomputes it, and both scheduled wakes restamp it as time passes them.
 // "spawn": an armed `cast trigger add --spawn` trigger it created
@@ -43,7 +44,7 @@ import { priorityOfOwnSession } from "./prioritySessionRow";
 import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
 import { ARMED_TRIGGER_STATUSES } from "@codecast/shared/contracts/armedTrigger";
 
-export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "priority" | "spawn" | "wait";
+export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "priority" | "priority_rest" | "spawn" | "wait";
 
 // LE1.4: a run that has not ended. Defined here, a leaf functions.ts can
 // import, and re-exported by workflow_runs.ts for its callers.
@@ -104,7 +105,8 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
   }
   const reviewing = !!conv.active_task_id && String(conv.review_of_task_id ?? "") === String(conv.active_task_id);
   const held = conv.active_task_id && !reviewing ? await heldTaskBlocker(ctx, conv.active_task_id) : null;
-  if (conv.persistent && priorityHoldsAsleep(await priorityOfOwnSession(ctx, conv), Date.now())) return { kind: "priority", repairs: held?.repairs ?? [], parkedOn };
+  const asleep = conv.persistent ? priorityHoldsAsleep(await priorityOfOwnSession(ctx, conv), Date.now()) : null;
+  if (asleep) return { kind: asleep, repairs: held?.repairs ?? [], parkedOn };
   if (held?.kind === "blocker") return { kind: "blocker", repairs: held.repairs, parkedOn };
   for (const status of LIVE_RUN_STATUSES) {
     const runs: Doc<"workflow_runs">[] = await ctx.db
@@ -118,15 +120,18 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
   return { kind: held || parkedOn.length || (await waitingOnOpen(ctx, conv)) || (await hasOpenCard(ctx, conv._id)) ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
 }
 
-/** Whether a priority holds its own session asleep, with a wake coming that no
- *  row field shows: set aside or quiet (a restore), snoozed (wakeFromSnooze at
- *  snoozed_until), or evaluating with its next check ahead (wakeForCheck). Only
+/** How a priority holds its own session asleep, with a wake coming that no row
+ *  field shows. "priority" is the person's own act: set aside (a restore), or
+ *  snoozed (wakeFromSnooze at snoozed_until). "priority_rest" is not: the pass
+ *  found it quiet, or it is evaluating with its next check ahead (wakeForCheck),
+ *  so what the session asks of the person still reaches them (jx7975r's pick of
+ *  a first change sat asleep under a priority the pass had marked quiet). Only
  *  a persistent session is read for it, so an ordinary one costs no priority read. */
-export function priorityHoldsAsleep(p: Pick<Doc<"priorities">, "status" | "snoozed_until" | "check_at"> | null, now: number): boolean {
-  if (!p) return false;
-  if (p.status === "set_aside" || p.status === "quiet") return true;
-  if (p.status === "active") return (p.snoozed_until ?? 0) > now;
-  return p.status === "evaluating" && (p.check_at ?? 0) > now;
+export function priorityHoldsAsleep(p: Pick<Doc<"priorities">, "status" | "snoozed_until" | "check_at"> | null, now: number): "priority" | "priority_rest" | null {
+  if (!p) return null;
+  if (p.status === "set_aside" || (p.status === "active" && (p.snoozed_until ?? 0) > now)) return "priority";
+  if (p.status === "quiet" || (p.status === "evaluating" && (p.check_at ?? 0) > now)) return "priority_rest";
+  return null;
 }
 
 /** Recompute one session's stamp by id, for what no wrapped write sees: time
@@ -315,7 +320,7 @@ const HOLDER_FIELDS = ["active_task_id", "inbox_killed_at", "review_of_task_id"]
 // (or legacy running) one on its row; a running one is a subagent_slots row,
 // followed on its insert and delete.
 const SLOT_FIELDS = ["subagent_slot", "parent_conversation_id"] as const;
-// A priority's sleep, which its own session's "priority" stamp reads (priorityHoldsAsleep).
+// A priority's sleep, which its own session's "priority" and "priority_rest" stamps read (priorityHoldsAsleep).
 const PRIORITY_FIELDS = ["status", "snoozed_until", "check_at", "session_id"] as const;
 // A worker's pin and own wake, which its lead's "worker" stamp reads
 // (workerParksLead). Its own parked_wake_kind is followed by stampParkedWake.

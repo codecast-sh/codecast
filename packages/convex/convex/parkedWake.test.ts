@@ -777,7 +777,7 @@ describe("parked_wake_kind backfill", () => {
       let args: any = { dry };
       while (args) {
         const r: any = await s.t.mutation(internal.parkedWakeBackfill.backfill, args);
-        priority += r.stamped.priority;
+        priority += r.stamped.priority_rest;
         args = r.next ? { dry, ...r.next } : null;
       }
       return priority;
@@ -785,7 +785,7 @@ describe("parked_wake_kind backfill", () => {
     expect(await walk(true)).toBe(1);
     expect(await s.kind()).toBe("none");
     expect(await walk(false)).toBe(1);
-    expect(await s.kind()).toBe("priority");
+    expect(await s.kind()).toBe("priority_rest");
     expect(await walk(false)).toBe(0);
   });
 });
