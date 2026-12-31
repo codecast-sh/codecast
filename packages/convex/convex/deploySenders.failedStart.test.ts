@@ -39,6 +39,32 @@ describe("a machine that takes a send and cannot start it", () => {
     }
   });
 
+  // dp-10394, Dec 31: the machine could not fetch the commit, and its failure report timed out.
+  test("an exit whose output says the machine stopped the send stands in for the failure report that never came", async () => {
+    const stop = "device cannot fetch commit: this checkout does not hold c57be43 and origin did not provide it; nothing was sent";
+    const output = `▶ Send\n  ${stop}\n  ✗ failed (exit 1)\nThe codecast backend timed out after 45000ms on /cli/deploys/get\n`;
+    const { fallback_workflow: _f, ...plain } = CLI;
+    for (const [opts, fields, over, status] of [
+      [{}, {}, {}, "GitHub"],
+      [{ target: plain }, {}, {}, "failed"],
+      [{}, { sent_at: 1 }, {}, "running"],
+      [{}, { send_phase: "publishing" }, {}, "running"],
+      [{}, {}, { output: "▶ Send\nuploading\n" }, "running"],
+      [{}, {}, { exited: 0 }, "running"],
+      [{}, {}, { device_id: "bbbb2222c0ffee02" }, "running"],
+    ] as const) {
+      const w = await world(opts);
+      await w.patchDeploy({ status: "running", entered: "send", ...fields });
+      const r = await w.t.mutation(api.deploys.report, { api_token: TOKEN, deploy: "dp-1", device_id: MAC, exited: 1, output, note: "timed out", ...over } as any);
+      expect(r).toMatchObject(status === "GitHub" ? { status: "requested", moved_to: "GitHub" } : { status });
+      const d = await w.dp();
+      expect(d.dispatch?.state).toBe(status === "GitHub" ? "queued" : undefined);
+      if (status === "GitHub") expect(d.note).toBe(`Mac - main-mac stopped the send (${stop}): cutting on GitHub`);
+      if (status === "failed") expect(d.note).toBe(`Stopped at Send: ${stop}`);
+      if (status !== "running") expect(d.output_tail).toBe(output);
+    }
+  });
+
   test("a failure once a step began, a clean exit, another machine's report, a rollback or no fallback stays as it was", async () => {
     const { fallback_workflow: _f, ...plain } = CLI;
     for (const [opts, fields, over, status] of [
