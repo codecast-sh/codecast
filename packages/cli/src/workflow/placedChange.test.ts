@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, pushDenied, repoKeyMatches, runNameHere, standInDevice, startPlacedChange, unfitForRuns, type CastRun, type RunDevice } from "./placedChange";
+import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, pushDenied, repoKeyMatches, roomierDevice, runNameHere, standInDevice, startPlacedChange, unfitForRuns, type CastRun, type RunDevice } from "./placedChange";
 import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowChangeFile";
 import { refreezeSessionChange } from "./flowChange";
 import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
@@ -62,6 +62,15 @@ describe("a default machine that cannot take the run", () => {
     expect(standInDevice(devices, runs, REPO)?.device_id).toBe("free");
     expect(standInDevice(devices.filter((d) => d.device_id !== "free"), runs, REPO)?.device_id).toBe("busy");
     expect(standInDevice([devices[0], devices[3]], runs, REPO)).toBeNull();
+  });
+
+  test("a machine with usage left stands in before a freer one without, and a run leaves a spent machine only for one with room", () => {
+    const runs = [run("spent", "completed"), run("busy", "completed"), run("busy", "running")];
+    const spent = box("spent", { out_of_usage: true });
+    expect(standInDevice([spent, box("busy")], runs, REPO)?.device_id).toBe("busy");
+    expect(roomierDevice([spent, box("busy")], runs, REPO)?.device_id).toBe("busy");
+    expect(standInDevice([spent], runs, REPO)?.device_id).toBe("spent");
+    expect(roomierDevice([spent, box("busy", { out_of_usage: true })], runs, REPO)).toBeNull();
   });
 });
 

@@ -50,6 +50,7 @@ import { sanitizeSshHost } from "./sshHost";
 import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
 import { holdRowOf, leaveRefusal, requireMovable, takeRefusal } from "./lib/machineChange";
+import { outOfUsage } from "./lib/deviceUsage";
 import { ownDevice } from "./lib/startQueue";
 import { roleSeatMoved } from "./lib/seatPlace";
 import { rosterHealth } from "./lib/rosterHealth";
@@ -1005,6 +1006,8 @@ export const listDevices = query({
         tailnet: d.tailnet ?? undefined,
         direct_links_off: d.direct_links_off ?? undefined,
         reserved_for: d.reserved_for ?? undefined,
+        // A flow run's start passes it over for a machine with room (cli workflow/placedChange.ts).
+        ...(outOfUsage(d, now) ? { out_of_usage: true } : {}),
         records_allow: d.records_allow,
         peer_links: peerLinksFrom(d.device_id),
         online: now - d.last_seen < DEVICE_ONLINE_MS,

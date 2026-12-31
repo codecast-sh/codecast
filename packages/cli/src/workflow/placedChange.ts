@@ -57,7 +57,7 @@ export const placeOrigin = (dir: string, device: string): string | undefined => 
 
 /** What choosing a machine reads of a `devices.listDevices` row. */
 export type RunDevice = {
-  device_id: string; label?: string | null; display_name?: string | null; hostname?: string | null; online?: boolean; reserved_for?: string | null; cli_version?: string | null;
+  device_id: string; label?: string | null; display_name?: string | null; hostname?: string | null; online?: boolean; reserved_for?: string | null; /** Known to have no Claude or Codex usage left (convex lib/deviceUsage.ts). */ out_of_usage?: boolean; cli_version?: string | null;
   git_plane?: ReadonlyArray<{ root: string; origin?: string | null; fetch_ok?: boolean }> | null;
 };
 const deviceName = (d: RunDevice) => d.display_name || d.label || d.hostname || d.device_id.slice(0, 8);
@@ -74,14 +74,20 @@ export function unfitForRuns(d: RunDevice, repo: string): string | null {
 /**
  * The machine that stands in for a default that cannot take the run: open to any work, and with a completed run in its
  * checkout of `repo` among the recent `runs`, which proves it can fetch, push and start the agents. Of several, the
- * one with the fewest runs going.
+ * one with usage left, then the fewest runs going.
  */
 export function standInDevice<D extends RunDevice>(devices: readonly D[], runs: ReadonlyArray<{ status: string; runner_device?: string | null; project_path?: string | null }>, repo: string): D | null {
   const at = (d: D, status: string) => runs.filter((r) => r.status === status && r.runner_device === d.device_id
     && checkoutsOf(d, repo).some((c) => r.project_path === c.root || r.project_path?.startsWith(`${c.root}/`))).length;
   return devices
     .filter((d) => !d.reserved_for && !unfitForRuns(d, repo) && at(d, "completed") > 0)
-    .sort((a, b) => at(a, "running") - at(b, "running") || at(b, "completed") - at(a, "completed"))[0] ?? null;
+    .sort((a, b) => Number(!!a.out_of_usage) - Number(!!b.out_of_usage) || at(a, "running") - at(b, "running") || at(b, "completed") - at(a, "completed"))[0] ?? null;
+}
+
+/** The machine that takes a run from one with no usage left: a stand-in that has some, or null, and the run stays. */
+export function roomierDevice<D extends RunDevice>(...of: Parameters<typeof standInDevice<D>>): D | null {
+  const other = standInDevice(...of);
+  return other?.out_of_usage ? null : other;
 }
 
 const behindOriginWords = (branch: string) =>
@@ -326,7 +332,7 @@ export async function refreezePlacedChange(top: string, placed: FrozenChange, si
 
 /**
  * The machine `cast flow run` places the run on, or null to run here: --device, else the configured default, else, when
- * that default cannot take a run (unfitForRuns), one that can (standInDevice). A machine named with --device is never
+ * that default cannot take a run (unfitForRuns) or has no usage left while another has, one that can (standInDevice). A machine named with --device is never
  * swapped. With none named or configured, any machine codecast picks (`anywhere` asks whether one can take this graph), and
  * here when none can. Exits with why when no machine can, or when --foreground (which runs here) meets a placement.
  */
@@ -342,10 +348,11 @@ export async function runDeviceFor(explicit: string | undefined, config: FlowDev
   let target = await resolveOwnDevice(choice.name, choice.from);
   const repo = origin ? normalizeGitOrigin(origin) : null;
   const unfit = explicit === undefined && repo ? unfitForRuns(target.row, repo) : null;
-  if (unfit) {
-    const other = standInDevice(target.devices, await recentRuns(), repo!);
+  const spent = !unfit && explicit === undefined && !!repo && !!target.row.out_of_usage;
+  const other = unfit ? standInDevice(target.devices, await recentRuns(), repo!) : spent ? roomierDevice(target.devices, await recentRuns().catch(() => []), repo!) : null;
+  if (unfit || other) {
     if (!other) { console.error(`${target.name} (${choice.from}) ${unfit}, and no other machine of yours has finished a run of ${repo} lately: name one with --device, or run with --device here`); process.exit(1); }
-    console.error(`${target.name} (${choice.from}) ${unfit}, so this runs on ${deviceName(other)}`);
+    console.error(`${target.name} (${choice.from}) ${unfit ?? "has no Claude or Codex usage left"}, so this runs on ${deviceName(other)}`);
     target = { ...target, device_id: other.device_id, name: deviceName(other), online: true, knows_changes: knowsChanges(other.cli_version), row: other };
   }
   const { deviceId } = await import("../remote/device.js");
