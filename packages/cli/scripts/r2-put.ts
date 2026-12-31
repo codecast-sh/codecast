@@ -29,7 +29,7 @@ if (!endpoint || !accessKeyId || !secretAccessKey) {
   process.exit(2);
 }
 
-const s3 = new S3Client({ bucket, endpoint, accessKeyId, secretAccessKey, region: "auto" });
+const s3 = new S3Client({ bucket, endpoint, accessKeyId, secretAccessKey, region: "auto", retry: 0 }); // write() ignores its own `retry` for a file
 
 /** Waits before each further try; a test shortens them. */
 const WAITS_MS = (process.env.R2_PUT_WAITS_MS ?? "3000,10000,30000").split(",").map(Number);
@@ -59,7 +59,7 @@ async function putOnce(key: string, file: string): Promise<string> {
     return `${key} already uploaded, left as is`;
   }
   const started = Date.now();
-  await remote.write(local, { type: "application/octet-stream", retry: 0 });
+  await remote.write(local, { type: "application/octet-stream" });
   return `uploaded ${key} (${local.size} bytes, transferred in ${((Date.now() - started) / 1000).toFixed(1)}s)`;
 }
 
