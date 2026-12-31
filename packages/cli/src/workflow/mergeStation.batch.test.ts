@@ -186,6 +186,80 @@ describe("cast ship land waiting in line", () => {
     } finally { s.done(); }
   }, T);
 
+  // A landing tested on top of what is ahead of it (trainCi.ts): a holder landing its own change, asked to CI from land/run_h.
+  const holderTests = (s: Setup) => {
+    const h = mate(s, "run_h", [["holder.txt", "the holder's\n"]]);
+    const dir = holderClone(s);
+    s.git(dir, "fetch", "-q", "origin", "refs/heads/land/run_h");
+    s.git(dir, "checkout", "-q", "--detach", "FETCH_HEAD");
+    const top = withRunTrailer(defaultExec, dir, "run_h");
+    if ("failed" in top) throw new Error(top.failed);
+    s.git(dir, "push", "-q", "--force", "origin", `${top.sha}:refs/heads/land/run_h`);
+    return { note: h.place, top: top.sha, land: () => { s.git(dir, "push", "-q", "origin", `${top.sha}:main`); s.git(dir, "push", "-q", "origin", "--delete", "land/run_h"); } };
+  };
+  const inTrain = (s: Setup, head: string, ahead: any[], holder: any) => ({ repository: "o/r", holder, waiting: [...ahead, { holder: MATE_HOLDER(head, RUN) }], grants: [] });
+
+  test("tested on top of the holder and the landing ahead, and both land: it lands on that pass, with no second CI run", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n"), h = holderTests(s);
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]);
+      const w = whileInLine(s, () => (w.asked.length && w.seen.at(-1)!.ci === "answered" ? held() : inLine), () => "success");
+      s.answers["/cli/repo-lease/history"] = () => (s.originMain() === h.top || landed ? { repository: "o/r", holder: null, waiting: [], grants: [] } : inTrain(s, head, [two.place], h.note));
+      let landed = false;
+      const take = s.answers["/cli/repo-lease"]!;
+      s.answers["/cli/repo-lease"] = (body) => {
+        const r = take(body);
+        if (r.held && body.op === "take" && !landed) {
+          landed = true;
+          // The holder's batch: its own change, and run_2's carried onto it.
+          const dir = holderClone(s);
+          s.git(dir, "fetch", "-q", "origin", `${w.asked[0]}`);
+          s.git(dir, "push", "-q", "origin", `${w.asked[0]}~1:main`);
+        }
+        return r;
+      };
+      const r = await s.land(head, w.args);
+      expect(r.code).toBe(0);
+      expect(w.asked).toEqual([r.line]);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(s.git(s.work, "rev-parse", `${r.line}~2`)).toBe(h.top);
+      expect(subjects(s, `${h.top}..${r.line}`)[0]).toBe("run_2: two.txt");
+    } finally { s.done(); }
+  }, T);
+
+  test("red on top of a landing CI has not passed: it is tested by itself, and passes; on top of one CI passed, the red is its own", async () => {
+    for (const passedBelow of [false, true]) {
+      const s = setup();
+      try {
+        const head = s.branch("feature.txt", "new\n"), h = holderTests(s);
+        const w = whileInLine(s, () => (w.seen.at(-1)!.ci === "answered" ? held() : inLine), (sha) => (sha === head || (sha === h.top && passedBelow) ? "success" : w.asked.length < 2 ? "failure" : "success"));
+        const show = s.answers["/cli/ci/show"]!;
+        s.answers["/cli/ci/show"] = (b) => (b.sha === h.top && passedBelow ? { requests: [{ run_kind: "landing", status: "completed", conclusion: "success" }] } : show(b));
+        s.answers["/cli/repo-lease/history"] = () => inTrain(s, head, [], h.note);
+        const r = await s.land(head, w.args);
+        expect(r.code).toBe(passedBelow ? 7 : 0);
+        expect(w.asked.slice(0, 2)).toEqual(passedBelow ? [w.asked[0]] : [w.asked[0], head]);
+        expect(w.asked[0]).not.toBe(head);
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("its turn comes while CI still runs on the very tree it would land: it keeps its turn and waits for that run", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]);
+      let shows = 0;
+      const w = whileInLine(s, () => (w.asked.length ? held() : inLine), () => (++shows > 12 ? "success" : "running"));
+      s.answers["/cli/repo-lease/history"] = () => (w.seen.length > 1 && w.asked.length ? { waiting: [two.place], holder: null } : inTrain(s, head, [], null));
+      const r = await s.land(head, w.args);
+      expect(r.code).toBe(0);
+      expect(new Set(w.asked)).toEqual(new Set([r.line]));
+      expect(w.seen.some((x) => x.op === "park")).toBe(false);
+    } finally { s.done(); }
+  }, T);
+
   test("a Land that waits in line sends none of a person's tags, though push.followTags is on", async () => {
     const s = setup();
     try {
@@ -481,6 +555,25 @@ describe("cast ship land holding the lease: a batch", () => {
       expect(s.posts.filter((x) => x.path === "/cli/repo-lease").length).toBe(leases);
       expect(onOrigin(s, `refs/heads/land/run_2`)).toBe("");
       expect(onOrigin(s, `refs/heads/land/run_3`)).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("the longest stack CI passed while its landings waited goes at once, with no CI run; the one after it keeps its place", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]), three = mate(s, "run_3", [["three.txt", "three\n"]]);
+      const p = line(s, [two.place, three.place]);
+      const before = s.originMain();
+      s.answers["/cli/ci/show"] = (b) => {
+        const subject = spawnSync("git", ["log", "-1", "--format=%s", b.sha], { cwd: s.work, encoding: "utf-8" }).stdout.trim();
+        return subject === "run_2: two.txt" ? { requests: [{ run_kind: "landing", status: "completed", conclusion: "success" }] } : {};
+      };
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(p.asks).toEqual([]);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(subjects(s, `${before}..origin/main`).at(-1)).toBe("run_2: two.txt");
+      expect(subjects(s, `${before}..origin/main`)).not.toContain("run_3: three.txt");
     } finally { s.done(); }
   }, T);
 
