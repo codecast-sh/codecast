@@ -573,6 +573,15 @@ describe("a process whose open files are hidden", () => {
     expect(may({ name: "cron", cgroup: "0::/system.slice/system-postgresql.slice/postgresql@16-main.service\n" })).toBe(true);
     expect(may({ name: "kworker/0:1", parent: "2", cgroup: "0::/\n" })).toBe(true);
   });
+  test("earlyoom and packagekitd are passed over in their own service, and nowhere else", async () => {
+    const at = (name: string, uid: number, cgroup: string | null) => mayPassOver({ name, uid, parent: "1", cgroup }, 1000);
+    expect(at("earlyoom", 61876, "0::/system.slice/earlyoom.service\n")).toBe(true);
+    expect(at("packagekitd", 0, "0::/system.slice/packagekit.service\n")).toBe(true);
+    for (const name of ["earlyoom", "packagekitd"]) {
+      for (const cgroup of ["0::/system.slice/x.service\n", "0::/system.slice/codecast-daemon.service\n", "0::/system.slice/earlyoom.service/x\n", "0::/system.slice/packagekit.service.slice/a.service\n", "0::/user.slice/user-1000.slice/user@1000.service/earlyoom.service\n", "0::/user.slice/user-1000.slice/session-4.scope\n", "0::/docker/ab\n", "0::/\n", "", null]) expect(at(name, 0, cgroup)).toBe(false);
+    }
+    expect(at("earlyoom", 0, "0::/system.slice/packagekit.service\n")).toBe(false);
+  });
   test("a foreign name keeps the copy, wherever it runs", async () => {
     for (const name of ["git", "cat", "kthreadd", "cron "]) expect(may({ name })).toBe(false);
   });
