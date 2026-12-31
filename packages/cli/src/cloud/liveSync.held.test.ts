@@ -237,6 +237,26 @@ test("so does a folder with anything else no snapshot carries, and what a machin
   expect(read(local, "conf")).toBe("a file\n");
 });
 
+test("a file no snapshot carries is not replaced by the other machine's, nor by a folder there", async () => {
+  const state: SyncState = {};
+  const scope = { maxFileBytes: 100 };
+  const tick = () => syncTick(local, state, side(scope), { ...opts, scope });
+  await tick();
+  const large = "only here ".repeat(20);
+  put(local, "data/take.bin", large);
+  put(hostDir, "data/take.bin", "small\n");
+  put(hostDir, "aaa.txt", "new\n");
+  await expect(tick()).rejects.toThrow("data/take.bin, which stays on this one; nothing was changed");
+  expect([read(local, "data/take.bin"), read(local, "aaa.txt")]).toEqual([large, null]);
+  fs.rmSync(path.join(hostDir, "data/take.bin"));
+  put(hostDir, "data/take.bin/part.txt", "x\n");
+  await expect(tick()).rejects.toThrow("data/take.bin, which stays on this one; nothing was changed");
+  expect([read(local, "data/take.bin"), read(local, "aaa.txt")]).toEqual([large, null]);
+  fs.rmSync(path.join(local, "data/take.bin"));
+  expect(await tick()).toMatchObject({ kind: "synced" });
+  expect([read(local, "data/take.bin/part.txt"), read(local, "aaa.txt")]).toEqual(["x\n", "new\n"]);
+});
+
 test("one a pattern names travels both ways, and no push goes anywhere but the other machine", async () => {
   const named = [LOOSE, TRACKED, "deploy.pem", "app/prod.env"];
   const scope = { always: named };
