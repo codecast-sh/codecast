@@ -241,12 +241,12 @@ jobs:
     if: needs.code_paths.outputs.run_test_convex == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # One process for the whole suite on GitHub; a runner with no job cap
-    # (CI_WIDE, see typecheck) splits it by recorded time.
+    # Split by recorded time: as one process the suite took 10 to 15 minutes, and
+    # main's runs were cut off at the limit (2026-12-30).
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/3","2/3","3/3"]' || '["1/1"]') }}
+        shard: ["1/3", "2/3", "3/3"]
     name: test-convex (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -255,17 +255,14 @@ jobs:
 
       - name: Unit tests (convex package)
         working-directory: packages/convex
-        # Split (CI_WIDE), a shard spreads its files over one worker per CPU,
-        # each file in a fresh global (--parallel implies --isolate): a timer
-        # one file left behind otherwise fires inside a later file and calls
-        # its stubbed fetch, which only the split's file order exposed
-        # (ct-112575). A serial shard used one CPU of its runner's four. The
-        # single GitHub process keeps one global: isolating every file there
-        # holds each one's global to the end.
+        # A shard spreads its files over one worker per CPU, each file in a fresh
+        # global (--parallel implies --isolate): a timer one file left behind
+        # otherwise fires inside a later file and calls its stubbed fetch
+        # (ct-112575).
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bun test ${{ vars.CI_WIDE == 'true' && '--parallel' || '' }} --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun test --parallel --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       - name: Upload test timings
         if: always()
