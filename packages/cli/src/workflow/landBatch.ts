@@ -145,7 +145,7 @@ export function landedByRun(exec: Exec, at: string, target: string, since: strin
  * landing and a red marker (`check`), and leaves the line when it finds one (`outcome` says which). `cleanup` takes
  * land/<runId> off origin once the run no longer waits: it landed, failed, or gave up its place.
  *
- * `ownCi` is CI on the head by itself, started with the wait and run beside it, so that a change joins the line as soon as
+ * `ownCi` is CI on the change, on top of the landings ahead of it (trainCi.ts) or by itself, started with the wait and run beside it, so that a change joins the line as soon as
  * its review is done rather than after a CI run of its own (2026-12-30: 7 minutes before every landing). While it runs
  * the note says so (`testing`), red it ends the wait with its brief, keeping the place, and with any other answer the
  * change can be stacked. A Land that gets the lease at once never asks for it: the landing's own run judges it.
@@ -410,7 +410,7 @@ const overBuilt = (rest: number, stacked: number) => `the batch took over ${BUIL
  * of a turn's 19 minutes with 6 landings (2026-12-30, 06:55 UTC). Past BUILD_MS no mate is added and a red
  * ends the building: the mates stacked so far go to CI, and the others keep their places. Writes commits only: the tree's checkout is as it was.
  */
-export async function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null; now?: () => number }): Promise<{ top: string; stacked: StackedMate[]; own?: QuickRed }> {
+export async function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null; now?: () => number; keepRefs?: boolean }): Promise<{ top: string; stacked: StackedMate[]; own?: QuickRed }> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
   const skipped = (mate: Mate, why: string) => o.log(`${mate.task ?? `run ${mate.run}`} stays out of the batch and keeps its place in line: ${why}`);
   const now = o.now ?? Date.now, began = now();
@@ -460,7 +460,7 @@ export async function stackMates(o: { exec: Exec; at: string; onto: string; top:
       await carry(after);
     }
   } finally {
-    forgetMates(o.exec, o.at, o.mates);
+    if (!o.keepRefs) forgetMates(o.exec, o.at, o.mates);
   }
   return { top: topOf(), stacked };
 }

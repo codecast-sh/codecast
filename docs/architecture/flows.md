@@ -670,6 +670,11 @@ A flow can have the pool judge the change before Land: `cast ci judge <ref>`
 Land asks the same of a change that waits in line (`workflow/landBatch.ts`
 `ownCi`): CI runs on it beside the wait, no batch takes it until CI has
 answered, and one whose turn comes first lets a change CI passed go ahead of it.
+CI tests the change on top of what the holder is landing and the landings
+waiting ahead (`workflow/trainCi.ts`), so when those land as tested, its turn
+finds that very commit passed and lands it with no CI run, with any behind it
+that passed the same way (`landSplit.ts` `provenStack`). When the guess was
+wrong, its turn runs CI on the batch.
 A change granted the lease at once is judged by the landing's own run alone. So
 codecast's `change` has no CI step of its own: its review leads straight to Land.
 A change that has come to conflict with the

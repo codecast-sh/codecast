@@ -298,7 +298,8 @@ describe("cast ship land holding the lease: a red batch split", () => {
     const s = setup();
     try {
       const w = three(s);
-      const p = pool(s, { red: w.isThree, passedBefore: w.isTwo });
+      // Passed since the turn began (a run asked while run_2 waited): one passed before it lands with no run at all.
+      const p: ReturnType<typeof pool> = pool(s, { red: w.isThree, passedBefore: (sha) => p.asks.length > 0 && w.isTwo(sha) });
       const r = await s.land(w.head, fast);
       expect(r.code).toBe(0);
       expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
