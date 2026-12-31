@@ -117,7 +117,7 @@ test("a jump and the later and older pages around it load while the socket is st
     expect(ids()).toEqual(["m47", "m48", "m49", "m50", "m51", "m52", "m53"]);
     expect(view.isLoadingNewer).toBe(false);
     await settle(() => view.loadOlder());
-    expect(ids()[0]).toBe("m42");
+    expect(ids()[0]).toBe("m43"); // five rows up to and including m47, the oldest held (fetchOlderMessages)
     expect(view.isLoadingOlder).toBe(false);
     await settle(() => view.jumpToStart());
     expect(ids()).toEqual(["m0", "m1", "m2"]);

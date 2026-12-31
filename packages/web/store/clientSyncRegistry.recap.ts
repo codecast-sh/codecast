@@ -8,6 +8,19 @@
 import type { ClientSyncRegistryEntry } from "./clientSyncRegistry";
 
 export const RECAP_SYNC_COLLECTIONS = {
+  // Per-session read marks (sessionReads.listMine): where the viewer's
+  // attention stopped in each conversation. Unread is DERIVED from the mark
+  // against the session's own updated_at (shared isSessionUnread), never
+  // stored, so an ack and a new turn cannot disagree. A delta overlay because
+  // the query carries a bounded window of the newest marks; altKey lets the
+  // server row supersede the `sessionread-<id>` stub the optimistic ack wrote.
+  sessionReads: {
+    persistence: { kind: "collection", key: "sessionReads" },
+    localFirst: true,
+    sync: { isDelta: true, altKey: "conversation_id" },
+    indexes: "_id, conversation_id",
+    feeds: ["sessionReads.listMine"],
+  },
   sessionRecaps: {
     persistence: { kind: "collection", key: "sessionRecaps" },
     hydration: { phase: "deferred" },

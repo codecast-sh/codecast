@@ -70,10 +70,19 @@ describe("mobile result-dependent create callers", () => {
   // (lib/startLinkShare).
   test("the start-link notice's Share summary, for the folder and machine picked now, is what shares the create", () => {
     const submit = sourceBetween("const handleSubmit", "\n  return (");
-    expect(submit).toContain("...(shareSummary ? { team_visibility: 'summary' as const } : {})");
+    expect(submit).toContain("...startSharing(temporary, shareSummary)");
+    expect(readFileSync(`${import.meta.dir}/../components/session/temporaryStart.ts`, "utf8")).toContain("shareSummary ? { team_visibility: 'summary' }");
     expect(sheetSource).toMatch(/const \[sharePressedFor, setSharePressedFor\] = useState<string \| null>\(null\)/);
     expect(sheetSource).toContain("const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);");
     expect(sheetSource).toContain("shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)}");
+  });
+
+  // The Temporary switch makes the session private at the create (startSharing) and marks it once the create has an id: the mark is
+  // this line, behavior-tested in the store (markWhenCreated), so without it the switch would start an ordinary session.
+  test("a create with the Temporary switch on is marked once it has an id", () => {
+    const submit = sourceBetween("const handleSubmit", "\n  return (");
+    expect(submit).toContain("return temporary ? markWhenCreated(store, stubId, made) : made;");
+    expect(sheetSource).toContain("import { markWhenCreated } from '@codecast/web/store/temporarySlice';");
   });
 
   // A refused create must not vanish silently once the sheet is gone: it is
