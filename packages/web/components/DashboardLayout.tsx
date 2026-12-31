@@ -371,7 +371,7 @@ export function DashboardLayout(props: DashboardLayoutProps) {
   const isNested = useContext(DashboardNestCtx);
   const authGate = useAuthGate(useLocalAuth);
   // Hold the boot loader until the IDB hydration pass lands (clientStateInitialized
-  // flips true even when the cache is empty or unreadable, so this can't hang).
+  // flips true even when the cache is empty, unreadable or slower than bootPersistence waits, so this can't hang).
   // Without it, React's first frame races loadCache(): the shell mounts on an
   // empty store and paints zero-session null states ("No sessions") for a beat
   // before cached content pops in. AppLoader is pixel-identical to the static
