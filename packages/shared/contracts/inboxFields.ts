@@ -86,6 +86,8 @@ export const INBOX_ROW_FIELDS = [
   "has_pending", "pending_since", "person_waiting_since", "send_held", "pending_hold_reason", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "recovery_until", "session_error", "hosted_stop", "tool_blocker",
   // Started on the promise that nothing reaches it after its brief: the recovery card leaves it out.
   "one_brief",
+  // Runs without memory (docs/architecture/no-memory.md): on the row only when set, so the phone's list can mark it.
+  "no_memory",
   "idle_summary", "thread_state", "thread_state_at", "thread_state_msg_count", "thread_state_status",
   "open_comment_threads", "last_comment_at", "last_comment_author", "last_comment_author_id", "last_comment_excerpt",
   "active_plan", "active_task", "agent_task_id", "armed_trigger_kind", "parked_wake_kind", "waiting_on", "last_turn_at", "pin_predates_user_message", "owner_told", "loop_state", "pr_status",

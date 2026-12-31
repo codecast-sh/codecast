@@ -3,6 +3,7 @@ import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 import { opencodeProfileMoveRefusal, opencodeProfileReconfigure, opencodeProfileResumeArgs, opencodeProfileRestartRefusal, opencodeProfileRestartRefusalOn, refuseOpencodeProfileHandoff, refuseHostedOpencodeProfile, type OpencodeProfileDevice, type OpencodeProfiledRow } from "./opencodeProfileLaunch";
 import { codexProfileMoveRefusal, codexProfileReconfigure, codexProfileResumeArgs, codexProfileRestartRefusal, codexProfileRestartRefusalOn, refuseCodexProfileHandoff, refuseHostedCodexProfile, type CodexProfileDevice, type CodexProfiledRow } from "./codexProfileLaunch";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
+import { noMemoryRefusalText } from "@codecast/shared/contracts/noMemoryLaunch";
 import type { Doc, Id } from "./_generated/dataModel";
 import { pickOwnerDevice, type RoutableDevice } from "./deviceRouting";
 import { isTeamMember } from "./privacy";
@@ -156,7 +157,8 @@ async function deviceRow(ctx: { db: any }, userId: Id<"users">, deviceId: string
 export function noMemoryRefusal(device: { device_id?: string; label?: string; display_name?: string; settings?: { no_memory_launch?: boolean } } | null | undefined, noMemory: unknown, deviceId?: string | null): string | null {
   if (noMemory !== true || (!device && !deviceId)) return null;
   if (device?.settings?.no_memory_launch === true) return null;
-  return `${device?.display_name || device?.label || deviceId} cannot start a session without memory yet. If its Codecast is older, update it there and try again. If that machine uses this server as an extra server, no version can do it yet.`;
+  // The sentence and the phrase the phone looks for come from one place; a machine with no row is "That machine", never its raw id.
+  return noMemoryRefusalText(device?.display_name || device?.label);
 }
 
 /** noMemoryRefusal for a machine named by its id (the user's own device row is read only for a session without memory). */

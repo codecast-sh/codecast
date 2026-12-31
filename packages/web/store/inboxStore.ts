@@ -894,6 +894,9 @@ export type InboxSession = ToolBlockerRow & DialogStamps & TemporaryIntentFields
   fire_and_forget?: boolean | null;
   /** Held to its brief: account recovery never continues it (convex lib/recordsHold.ts keepsToBrief). */
   one_brief?: boolean;
+  /** Runs without memory (docs/architecture/no-memory.md): set at birth and never turned off. A new-session stub holds the
+   *  composer's switch here (setStubNoMemory), and the create asks for it (createOptionsFromStub). */
+  no_memory?: boolean;
   // Rides its lead's stash while the lead holds it (shared stashRideLeadOf).
   inbox_stash_ride?: number | null;
   // The RETIRED marker — the user tore this session down. Set by every kill
@@ -12927,6 +12930,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (isHostedAgentType(agentType)) {
       // The composer offers no Temporary switch for the hosted assistant, so the intent an earlier agent left on the stub (on both rows) is dropped, not honored.
       s.setStubTemporary(stubId, false);
+      s.setStubNoMemory(stubId, false);
       return s.createSession({
         agent_type: agentType,
         session_id: stubId,
@@ -17098,6 +17102,8 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
           // A Codex or OpenCode stub's model is its profile's own id while one is set, so a profile this machine cannot start leaves no model behind.
           : modelKey !== "default" && !(agentType === "codex" && cur?.codex_profile) && !(agentType === "opencode" && cur?.opencode_profile) ? { model: modelKey } : {}),
     ...(cur?.effort ? { effort: cur.effort } : {}),
+    // The No memory switch rides every create made from the stub and changes nothing about who sees the session.
+    ...(cur?.no_memory === true ? { no_memory: true } : {}),
     // A cloud session's worktree is made on the HOST, by the daemon that
     // prepares it — so `isolated` (which asks a local daemon to make one
     // here) must not ride along with it. The composer's cloud-mode toggle
