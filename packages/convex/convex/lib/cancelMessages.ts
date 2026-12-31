@@ -15,6 +15,7 @@ export async function cancelPendingMessageForUser(
   userId: Id<"users">,
   conversationId: Id<"conversations">,
   ref: { messageId?: string; clientId?: string },
+  inFlight: "throw" | "leave" = "throw",
 ): Promise<string> {
   if (!ref.messageId && !ref.clientId) throw new Error("Message identity required");
   const message = ref.messageId
@@ -35,6 +36,7 @@ export async function cancelPendingMessageForUser(
       message.delivery_status === "ambiguous" ||
       message.delivery_status === "claimed"
     ) {
+      if (inFlight === "leave") return message.delivery_status;
       throw new Error("This message is already being delivered to the session");
     }
     await ctx.db.patch(message._id, {
@@ -64,4 +66,28 @@ export async function cancelQueuedMachineMessages(ctx: { db: any }, conversation
     }
   }
   return cancelled;
+}
+
+/** Stop and the automatic continue use the same queue key for a person's turn. */
+export const quietTurnClientId = (personTurn: number) => `quiet-turn:${personTurn}`;
+
+/** Withdraw the automatic continue still waiting for the turn it was sent for: a newer request can already be in the transcript. */
+export async function cancelQuietTurn(ctx: { db: any }, conv: Doc<"conversations">): Promise<void> {
+  if (!conv.quiet_turn_continued_at || !conv.has_pending_messages) return;
+  // Once delivery starts, Escape must still reach the daemon.
+  await cancelPendingMessageForUser(ctx, conv.user_id, conv._id, { clientId: quietTurnClientId(conv.quiet_turn_continued_at) }, "leave");
+}
+
+/** A person's send replaces the automatic continue and lifts the hold their Stop left, unless it was pressed before that Stop.
+ *  A queued send counts here: its release and echo may follow another Stop, so neither lifts the hold then. */
+export async function humanSendEndsQuietTurn(ctx: { db: any }, conv: Doc<"conversations">, pressedAt?: number): Promise<void> {
+  await cancelQuietTurn(ctx, conv);
+  const stopped = conv.quiet_turn_stopped_at;
+  if (stopped !== undefined && (pressedAt === undefined || pressedAt > stopped)) await ctx.db.patch(conv._id, { quiet_turn_stopped_at: undefined });
+}
+
+/** A person's words typed at the terminal do the same once they sync. pinTurnKind also counts interruptions, so only a
+ *  fresh human opener comes here; an undated replay proves no new request. */
+export async function supersedeQuietTurn(ctx: { db: any }, conv: Doc<"conversations">, at: number): Promise<void> {
+  if (at > (conv.last_person_turn_at ?? 0)) await humanSendEndsQuietTurn(ctx, conv, at);
 }
