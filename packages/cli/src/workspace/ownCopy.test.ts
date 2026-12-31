@@ -76,6 +76,24 @@ const remove = (c: Copy, run = "run-1", machine: string | null = LISTED, nothing
   removeOwnCopy(c.record, run, [LISTED], { machine: () => machine, reservedFor: () => null, nothingOpen });
 const files = (dir: string): string[] => (fs.readdirSync(dir, { recursive: true }) as string[]).sort();
 
+/** The copy's own commit, then the same work put on a newer main as `text` and pushed. The first one's id. */
+function rebased(c: Copy, text: string, author = "t@t"): string {
+  const commit = (at: string, what: string, by: string) => git(at, "commit", "-q", "-m", what, `--author=t <${by}>`, "--date=2026-01-02T03:04:05Z");
+  c.write("mine.txt", "mine\n");
+  git(c.tree, "add", "mine.txt");
+  commit(c.tree, "mine", "t@t");
+  const own = git(c.tree, "rev-parse", "HEAD");
+  fs.writeFileSync(path.join(c.repo, "a.txt"), "newer\n");
+  git(c.repo, "commit", "-q", "-a", "-m", "newer");
+  git(c.repo, "push", "-q", "origin", "main");
+  git(c.tree, "reset", "-q", "--hard", "main");
+  c.write("mine.txt", text);
+  git(c.tree, "add", "mine.txt");
+  commit(c.tree, "mine", author);
+  git(c.tree, "push", "-q", "origin", c.branch);
+  return own;
+}
+
 /** Leaves files out of the copy as a project's own setup does: everything, but for these by name. */
 function leaveOut(c: Copy, ...names: string[]) {
   git(c.repo, "config", "extensions.worktreeConfig", "true");
@@ -154,6 +172,14 @@ describe("a run's own copy goes", () => {
     markOwnCopy(record, { run: "run-2", tree, made: madeTree(tree) });
     expect(await removeOwnCopy(record, "run-2", [LISTED], { machine: () => LISTED, reservedFor: () => null, nothingOpen: () => {} })).toMatchObject({ removed: true });
     expect([fs.existsSync(tree), fs.existsSync(cast), fs.readFileSync(path.join(c.tree, "a.txt"), "utf-8"), git(c.tree, "status", "--porcelain")]).toEqual([false, false, "a\n", ""]);
+  });
+
+  test("a commit from before a rebase goes when GitHub has the same change", async () => {
+    const c = setup();
+    const own = rebased(c, "mine\n");
+    expect(git(c.tree, "rev-parse", "HEAD")).not.toBe(own);
+    await remove(c);
+    expect(fs.existsSync(c.tree)).toBe(false);
   });
 
   test("one that leaves files out by name goes", async () => {
@@ -304,9 +330,31 @@ describe("a run's own copy stays", () => {
     git(c.tree, "reset", "-q", "--hard", "main");
     await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
   });
+  test("a commit rebased with another change, by so little as a space, or saved by another author", async () => {
+    for (const [text, author] of [["mine\n", "o@o"], ["mine \n", "t@t"]]) {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.mkdirSync(root, { recursive: true });
+      const c = setup();
+      const own = rebased(c, text, author);
+      await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
+    }
+  });
+  test("a merge that was rebased away", async () => {
+    const c = setup();
+    git(c.tree, "checkout", "-q", "-b", "side");
+    c.write("side.txt", "side\n");
+    git(c.tree, "add", "side.txt");
+    git(c.tree, "commit", "-q", "-m", "side");
+    git(c.tree, "push", "-q", "origin", "side");
+    git(c.tree, "checkout", "-q", c.branch);
+    git(c.tree, "merge", "-q", "--no-ff", "-m", "both", "side");
+    const both = git(c.tree, "rev-parse", "HEAD");
+    git(c.tree, "reset", "-q", "--hard", "main");
+    await expectStays(c, `its commit ${both.slice(0, 12)} is not on GitHub`);
+  });
   test("a commit only this machine's bookmark of GitHub has", async () => {
     const c = setup();
-    git(c.repo, "push", "-q", "-f", "origin", `${git(c.repo, "commit-tree", "main^{tree}", "-m", "other")}:refs/heads/main`);
+    git(c.repo, "push", "-q", "-f", "origin", `${git(c.repo, "commit-tree", "main:old", "-m", "other")}:refs/heads/main`);
     git(c.repo, "update-ref", "refs/remotes/origin/main", "main");
     await expectStays(c, /is not on GitHub$/);
   });
