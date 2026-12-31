@@ -193,7 +193,9 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     // It ships straight to main, so every station there must name only stations that path keeps.
     expect(validateWorkflow(runGraph(g, { ship_mode: "direct" }))).toEqual([]);
     // Nothing but the start leads to the review, so no change can go round it again.
-    expect(g.edges.filter((e) => e.to === "direct_review").map((e) => e.from)).toEqual(["start"]);
+    expect(g.edges.filter((e) => e.to === "direct_review").map((e) => e.from)).toEqual(["early_ci"]);
+    // CI is asked for as the review starts, and nothing depends on it.
+    expect(g.edges.filter((e) => e.to === "early_ci" || e.from === "early_ci").map((e) => [e.from, e.to, e.condition ?? null])).toEqual([["start", "early_ci", "ship_mode = direct"], ["early_ci", "direct_review", null]]);
     // A finding is always fixed, by the change's session or a hand of the run's own; it never stops the change.
     expect(g.edges.filter((e) => e.from === "direct_review" && /changes/.test(e.condition ?? "")).map((e) => [e.to, e.condition])).toEqual([["direct_revise", "review_verdict = changes"]]);
     // So are a conflict and a red CI at Land.
