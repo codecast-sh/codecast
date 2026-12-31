@@ -13,7 +13,7 @@ import { SYNC_REBUILT_DIRS } from "./cloud/syncSide.js";
 import { codecastPath, homeDir } from "./codecastDir.js";
 import { readHold, treeGitDir } from "./land/hold.js";
 import { mapLimit } from "./land/scan.js";
-import { gitBuffer, gitRead } from "./gitRead.js";
+import { commitsHere, gitBuffer, gitRead } from "./gitRead.js";
 import { isCredentialFilePath, liveVendorToken, PRIVATE_KEY_RE } from "./secretPatterns.js";
 import { remoteTakesRefs } from "./snapshotRefs.js";
 import { readState, type PersistedWorkspaceState } from "./workspace/contract.js";
@@ -348,8 +348,7 @@ async function reflogOnly(tree: string, gitDir: string, head: string, onRemotes:
   }
   if (startPoint) oids.delete(await gitTry(tree, ["rev-parse", "--verify", "--quiet", `${startPoint}^{commit}`]) ?? "");
   oids.delete(head);
-  if (!oids.size) return [];
-  const present = (await git(tree, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: `${[...oids].join("\n")}\n` })).split("\n").filter((l) => l.endsWith(" commit")).map((l) => l.split(" ")[0]);
+  const present = await commitsHere(tree, oids);
   if (!present.length) return [];
   const only = new Set((await git(tree, ["rev-list", "--stdin"], { input: beyond(present, [head, ...onRemotes]) })).split("\n"));
   return present.filter((o) => only.has(o));

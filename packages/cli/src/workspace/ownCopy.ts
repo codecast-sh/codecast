@@ -25,6 +25,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
+import { HELD_COMMITS } from "../gitRead.js";
 import { spawnSync } from "../proc.js";
 import { folderId, type MadeTree } from "./madeTree.js";
 import { withWorkspaceOperation } from "./portReservations.js";
@@ -322,8 +323,7 @@ function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string)
   // Both as configured and as git resolves it.
   if (![line(marker.repo, "config", "--get", "remote.origin.url"), line(marker.repo, "ls-remote", "--get-url", "origin")].every((u) => GITHUB.test(u))) stays("its origin is not GitHub");
   const tips = lines(git(marker.repo, "ls-remote", "origin")).map((l) => l.split("\t")[0]);
-  const known = run("git", ["-C", marker.repo, "cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: `${[...new Set(tips)].join("\n")}\n` }).stdout;
-  const there = lines(known).filter((l) => l.endsWith(" commit") || l.endsWith(" tag")).map((l) => l.split(" ")[0]);
+  const there = lines(run("git", ["-C", marker.repo, ...HELD_COMMITS], { input: `${[...new Set(tips)].join("\n")}\n` }).stdout);
   if (!there.length) stays("GitHub has no commit this repository knows");
   const tipsThere = `${there.join("\n")}\n`;
   const missing = lines(run("git", ["-C", marker.repo, "rev-list", "--stdin"], { input: `${[...stood].join("\n")}\n${there.map((t) => `^${t}`).join("\n")}\n` }).stdout);

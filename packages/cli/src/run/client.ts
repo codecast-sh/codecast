@@ -31,6 +31,7 @@ import { EXIT_BUSY, EXIT_CANCELLED, EXIT_INFRA, EXIT_WAIT_ELAPSED, formatHint } 
 import type { RunSpecWire, RunStateWire } from "./hostRunner.js";
 import { callRunner, collect, InfraError, lastLine, runnerCommand, runnerJsonAsync, runnerProgram, type Transport } from "./transport.js";
 import { GIT_PUSH } from "../gitPush.js";
+import { HELD_COMMITS } from "../gitRead.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { dropRecord, newRunId, pruneRecords, readRecord, runsDir, saveRecord, type RunRecord } from "./records.js";
 
@@ -86,8 +87,8 @@ export function estimateUpload(cwd: string, sha: string, hostTips?: string[]): U
 function knownCommits(cwd: string, tips: string[]): string[] {
   const shas = tips.filter((t) => /^[0-9a-f]{40,64}$/.test(t));
   if (!shas.length) return [];
-  const r = spawnSync("git", ["-C", cwd, "cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: shas.join("\n"), encoding: "utf-8" });
-  return String(r.stdout ?? "").split("\n").filter((l) => / commit$/.test(l)).map((l) => l.split(" ")[0]!);
+  const r = spawnSync("git", ["-C", cwd, ...HELD_COMMITS], { input: `${shas.join("\n")}\n`, encoding: "utf-8" });
+  return String(r.stdout ?? "").split("\n").filter(Boolean);
 }
 
 export const fmtBytes = (n: number) => n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;

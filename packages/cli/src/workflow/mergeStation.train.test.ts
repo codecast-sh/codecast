@@ -207,19 +207,22 @@ describe("cast ship land tested while it waits in line", () => {
     } finally { s.done(); }
   }, T);
 
-  test("red on top of a landing CI has not passed: it is tested by itself, and passes; on top of one CI passed, the red is its own", async () => {
+  test("red on top of a landing CI has not passed: it is tested on main as it is now, and lands on that pass; on top of one CI passed, the red is its own", async () => {
     for (const passedBelow of [false, true]) {
       const s = setup();
       try {
-        const head = s.branch("feature.txt", "new\n"), h = holderTests(s);
-        const w = whileInLine(s, () => (w.seen.at(-1)!.ci === "answered" ? held() : inLine), (sha) => (sha === head || (sha === h.top && passedBelow) ? "success" : w.asked.length < 2 ? "failure" : "success"));
+        const head = s.branch("feature.txt", "new\n"), moved = holderClone(s);
+        s.git(moved, "commit", "-q", "--allow-empty", "-m", "main moved on");
+        s.git(moved, "push", "-q", "origin", "HEAD:main");
+        const h = holderTests(s);
+        const w = whileInLine(s, () => (w.seen.at(-1)!.ci === "answered" ? held() : inLine), (sha) => ((sha === h.top && passedBelow) ? "success" : w.asked.length < 2 ? "failure" : "success"));
         const show = s.answers["/cli/ci/show"]!;
         s.answers["/cli/ci/show"] = (b) => (b.sha === h.top && passedBelow ? { requests: [{ run_kind: "landing", status: "completed", conclusion: "success" }] } : show(b));
         s.answers["/cli/repo-lease/history"] = () => inTrain(s, head, [], h.note);
         const r = await s.land(head, w.args);
         expect(r.code).toBe(passedBelow ? 7 : 0);
-        expect(w.asked.slice(0, 2)).toEqual(passedBelow ? [w.asked[0]] : [w.asked[0], head]);
-        expect(w.asked[0]).not.toBe(head);
+        expect(w.asked.slice(1)).toEqual(passedBelow ? [] : [r.line]);
+        expect(w.asked).not.toContain(head);
       } finally { s.done(); }
     }
   }, T);

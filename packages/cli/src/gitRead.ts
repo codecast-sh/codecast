@@ -21,3 +21,19 @@ export function gitBuffer(cwd: string, args: string[], o: { input?: string | Buf
 
 /** gitBuffer's output as text, trimmed. */
 export const gitRead = async (cwd: string, args: string[], o: Parameters<typeof gitBuffer>[2] = {}) => (await gitBuffer(cwd, args, o)).toString("utf-8").trim();
+
+/**
+ * rev-list's arguments to say which of the commits on stdin the repository holds. In a partial clone cat-file answers a
+ * missing one only after asking the remote for it (GIT_NO_LAZY_FETCH stops that) and then reading every commit and tree
+ * of every pack a fetch left, which nothing stops: over a minute at 13,700 packs, with the landing line waiting
+ * (2026-12-31). `--missing` turns both off.
+ */
+export const HELD_COMMITS = ["rev-list", "--no-walk=unsorted", "--ignore-missing", "--missing=allow-any", "--stdin"];
+
+/** Those of `oids` that are commits this repository holds, in their order. */
+export async function commitsHere(cwd: string, oids: Iterable<string>): Promise<string[]> {
+  const asked = [...new Set(oids)];
+  if (!asked.length) return [];
+  const held = new Set((await gitRead(cwd, HELD_COMMITS, { input: `${asked.join("\n")}\n` })).split("\n"));
+  return asked.filter((oid) => held.has(oid));
+}
