@@ -248,7 +248,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
       </nav>
       {list ? (
         <ServiceProofs.Provider value={proofs}><CommitLine
-          targets={ordered} deploys={deploys} productions={productions} shipping={shipping.shipping} shippingError={shipping.error} pulse={pulse} queues={queues} asking={{ pulse: pulseAsked, queue: queuesAsked }}
+          targets={ordered} deploys={deploys} productions={productions} shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} pulse={pulse} queues={queues} asking={{ pulse: pulseAsked, queue: queuesAsked }}
           checkouts={checkouts} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} me={me ? String(me) : null} now={now}
         /></ServiceProofs.Provider>
       ) : picked ? (

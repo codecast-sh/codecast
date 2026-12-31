@@ -95,3 +95,24 @@ test("a pause says so in place of a time, and nothing read yet is never called n
   expect(cold.group("way").textContent).toContain("Reading what is shipping");
   cold.unmount();
 });
+
+test.each([[{ known: false }, "What waits for backend can't be read"], [{ reading: true }, "Reading what waits for backend…"]] as const)("a target whose queue is not read is named, and nothing claims to be live everywhere (%o)", (state, says) => {
+  const empty = { ...target.queue, commits: 0, shown: 0, groups: [] };
+  const { host, group, unmount } = mount({ targets: [{ ...target, queue: empty }, { ...target, _id: "backend", name: "backend", queue: { ...empty, ...state } }] });
+  expect(group("next").querySelector("[data-commit-unread]")!.textContent).toContain(says);
+  expect(host.textContent).not.toContain("Everything on main is live");
+  expect(group("next").querySelector("[data-commit-count]")!.textContent).toBe("–");
+  expect(host.querySelector("[data-commit-glance]")!.textContent).toContain("– Next deploy");
+  const row = group("live").querySelector("[data-commit-row]")!;
+  expect(row.getAttribute("data-tone")).toBe("idle");
+  expect(row.querySelector(".cln-words")!.textContent).toBe("Live on web, not known for backend");
+  unmount();
+});
+
+test("everything read and nothing waiting says so; a failed read of the Ship runs is said beside the kept rows", () => {
+  const { host, unmount } = mount({ targets: [{ ...target, queue: { ...target.queue, commits: 0, shown: 0, groups: [] } }], shippingError: true });
+  expect(host.textContent).toContain("Everything on main is live");
+  expect(host.querySelectorAll('[data-commit-group="way"] [data-commit-run]')).toHaveLength(3);
+  expect(host.textContent).toContain("Ship runs can't be read right now");
+  unmount();
+});

@@ -16,20 +16,25 @@ export type MainCommit = {
   /** Its place in the list: when it reached main while it waits, when it last went live once it has. */
   at: number;
   stops: Stop[];
+  /** Targets of its repository whose queue could not be read, so whether it still waits there is not known. */
+  unread: string[];
 };
+
+/** A target whose queue says nothing about what waits. `reading`: its answer is still on its way. */
+export type UnreadTarget = { target: string; repository: string; reading: boolean };
 
 const keyOf = (repository: string, sha: string) => `${repository.toLowerCase()}@${sha.slice(0, 7).toLowerCase()}`;
 
 export function commitsOnMain(o: {
   targets: ReadonlyArray<DeployTargetRow>; deploys: ReadonlyArray<TeamDeployRow>; productions: ReadonlyArray<DeployProductionRow>;
   shippers: ReadonlyArray<ShippingShipper>; lines?: ReadonlyMap<string, ReadonlyArray<DeployLine>>; now: number;
-}): { next: MainCommit[]; live: MainCommit[]; unlisted: number } {
+}): { next: MainCommit[]; live: MainCommit[]; unlisted: number; unread: UnreadTarget[] } {
   const credit = shipperOf(o.shippers);
   const all = new Map<string, MainCommit>();
-  const put = (c: Omit<MainCommit, "key" | "stops">, stop: Stop) => {
+  const put = (c: Omit<MainCommit, "key" | "stops" | "unread">, stop: Stop) => {
     const key = keyOf(c.repository, c.sha);
     const had = all.get(key);
-    if (!had) { all.set(key, { ...c, key, stops: [stop] }); return; }
+    if (!had) { all.set(key, { ...c, key, stops: [stop], unread: [] }); return; }
     // What waits on a target is judged before what its earlier deploys carried, so a rolled back commit reads as waiting.
     if (!had.stops.some((s) => s.target === stop.target)) had.stops.push(stop);
     had.at = Math.max(had.at, c.at);
@@ -38,9 +43,11 @@ export function commitsOnMain(o: {
     for (const t of c.tasks) if (!had.tasks.includes(t)) had.tasks.push(t);
   };
   let unlisted = 0;
+  const unread: UnreadTarget[] = [];
   const reads = o.targets.map((t) => ({ t, n: targetNow(t, o.deploys) }));
   for (const { t, n } of reads) {
-    if (t.record_only || !t.queue.known || t.queue.reading) continue;
+    if (t.record_only) continue;
+    if (!t.queue.known || t.queue.reading) { unread.push({ target: t.name, repository: t.repository, reading: !!t.queue.reading }); continue; }
     const { going, sending, next } = splitQueue(queueCommits(t.queue.groups), n.history, t.queue.head_sha);
     const took = left(deployTimes(n.history), 0);
     const goingEta = going && isGoing(going) ? left(deployTimes(n.history), o.now - going.created_at) : null;
@@ -78,15 +85,16 @@ export function commitsOnMain(o: {
     }
   }
   const rows = [...all.values()];
+  for (const c of rows) c.unread = unread.filter((u) => u.repository === c.repository && !c.stops.some((s) => s.target === u.target)).map((u) => u.target);
   const isLive = (c: MainCommit) => c.stops.every((s) => s.state === "live");
   const order = (a: MainCommit, b: MainCommit) => b.at - a.at;
-  return { next: rows.filter((c) => !isLive(c)).sort(order), live: rows.filter(isLive).sort(order), unlisted };
+  return { next: rows.filter((c) => !isLive(c)).sort(order), live: rows.filter(isLive).sort(order), unlisted, unread };
 }
 
-/** When the last target still owed goes live; null while any of them has no time. */
-export function liveIn(c: Pick<MainCommit, "stops">): Span | null {
+/** When the last target still owed goes live; null while any of them has no time, or may owe it unread. */
+export function liveIn(c: Pick<MainCommit, "stops" | "unread">): Span | null {
   const owed = c.stops.filter((s) => s.state !== "live");
-  if (!owed.length || owed.some((s) => !s.eta)) return null;
+  if (!owed.length || c.unread.length || owed.some((s) => !s.eta)) return null;
   return owed.map((s) => s.eta!).reduce((a, b) => (b.mid > a.mid ? b : a));
 }
 

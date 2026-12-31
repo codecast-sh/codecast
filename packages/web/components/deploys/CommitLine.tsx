@@ -95,6 +95,10 @@ export function CommitLine(p: CommitLineProps) {
   const nextTimes = main.next.map(liveIn);
   const nextAt = nextTimes.length && nextTimes.every(Boolean) ? Math.max(...nextTimes.map((x) => x!.mid)) : null;
   const paused = p.productions.find((x) => x.pause && repositories.includes(x.repository))?.pause ?? null;
+  // What a target nobody could read still owes is not in the count.
+  const owed = main.next.length + main.unlisted;
+  const nextCount = main.unread.length ? (owed ? `${owed}+` : "–") : owed;
+  const lastLive = main.live.find((c) => !c.unread.length);
   const soonest = way.findLast((x) => x.live);
   const goTo = (id: string) => (e: MouseEvent<HTMLButtonElement>) => e.currentTarget.closest("[data-commit-line]")?.querySelector(`[data-commit-group="${id}"]`)?.scrollIntoView({ block: "start" });
   const runRow = (x: OnItsWay) => {
@@ -105,8 +109,8 @@ export function CommitLine(p: CommitLineProps) {
     <section className="cln" data-commit-line>
       <nav className="cln-glance" data-commit-glance>
         <button type="button" onClick={goTo("way")}><b>{p.shipping ? way.length : "–"}</b> {t("On the way")}{soonest?.live ? <span>{t("first live in {span}", { span: spanWords(soonest.live) })}</span> : null}</button>
-        <button type="button" onClick={goTo("next")}><b>{main.next.length + main.unlisted}</b> {t("Next deploy")}{paused ? <span className="cln-paused">{t("Paused by {name}", { name: paused.by })}</span> : nextAt != null ? <span>{t("live about {time}", { time: soon(now + nextAt) })}</span> : null}</button>
-        {main.live[0] ? <button type="button" onClick={goTo("live")}>{t("Live")}<span>{sameDay(main.live[0].at, now) ? clock(main.live[0].at) : `${day(main.live[0].at)}, ${clock(main.live[0].at)}`}</span></button> : null}
+        <button type="button" onClick={goTo("next")}><b>{nextCount}</b> {t("Next deploy")}{paused ? <span className="cln-paused">{t("Paused by {name}", { name: paused.by })}</span> : nextAt != null ? <span>{t("live about {time}", { time: soon(now + nextAt) })}</span> : null}</button>
+        {lastLive ? <button type="button" onClick={goTo("live")}>{t("Live")}<span>{sameDay(lastLive.at, now) ? clock(lastLive.at) : `${day(lastLive.at)}, ${clock(lastLive.at)}`}</span></button> : null}
       </nav>
       <Group id="way" word={t("On the way")} count={p.shipping ? way.length : null}>
         {way.map(runRow)}
@@ -118,11 +122,14 @@ export function CommitLine(p: CommitLineProps) {
           {showStopped ? <ul>{stopped.map(runRow)}</ul> : null}
         </div>
       ) : null}
-      <Group id="next" word={t("Next deploy")} count={main.next.length + main.unlisted}
+      <Group id="next" word={t("Next deploy")} count={nextCount}
         end={paused ? <span className="cln-paused" title={paused.reason}>{t("Paused by {name}", { name: paused.by })}</span> : nextAt != null ? <span>{t("live about {time}", { time: soon(now + nextAt) })}</span> : null}>
         {main.next.map((c) => <CommitRow key={c.key} c={c} tagIn={tagIn} now={now} when={null} />)}
         {main.unlisted ? <li className="cln-none">{t("{count, plural, one {# older commit} other {# older commits}} not listed", { count: main.unlisted })}</li> : null}
-        {!main.next.length && !main.unlisted ? <li className="cln-none">{t("Everything on main is live")}</li> : null}
+        {main.unread.map((u) => (
+          <li key={`${u.repository} ${u.target}`} className="cln-none" role="status" data-commit-unread={u.target}>{tagIn ? <RepoTag workspace={tagIn} repository={u.repository} /> : null} {u.reading ? t("Reading what waits for {target}…", { target: u.target }) : t("What waits for {target} can't be read", { target: u.target })}</li>
+        ))}
+        {!owed && !main.unread.length ? <li className="cln-none">{t("Everything on main is live")}</li> : null}
       </Group>
       <Group id="live" word={t("Live")} count={null}>
         {live.map((c, i) => <CommitRow key={c.key} c={c} tagIn={tagIn} now={now} when={i && clock(live[i - 1].at) === clock(c.at) && sameDay(live[i - 1].at, c.at) ? "" : sameDay(c.at, now) ? clock(c.at) : `${day(c.at)}, ${clock(c.at)}`} />)}
@@ -132,7 +139,7 @@ export function CommitLine(p: CommitLineProps) {
   );
 }
 
-function Group({ id, word, count, end, children }: { id: "way" | "next" | "live"; word: string; count: number | null; end?: ReactNode; children: ReactNode }) {
+function Group({ id, word, count, end, children }: { id: "way" | "next" | "live"; word: string; count: number | string | null; end?: ReactNode; children: ReactNode }) {
   return (
     <div className="cln-group" data-commit-group={id}>
       <h3>{word}{count != null ? <span data-commit-count>{count}</span> : null}{end ? <em>{end}</em> : null}</h3>
@@ -241,14 +248,14 @@ function CommitRow({ c, tagIn, now, when }: { c: MainCommit; tagIn: string | nul
   const eta = liveIn(c);
   const held = c.stops.find((s) => s.held)?.held ?? null;
   const live = c.stops.every((s) => s.state === "live");
-  const words = live ? null
+  const words = live ? (c.unread.length ? t("Live on {targets}, not known for {unread}", { targets: c.stops.map((s) => s.target).join(", "), unread: c.unread.join(", ") }) : null)
     : failed.length ? t("Deploy to {targets} failed", { targets: failed.map((s) => s.target).join(", ") })
     : held === "paused" ? t("Production is paused") : held === "ci" ? t("CI failed on main") : held === "press" && !going.length ? t("Waits for Deploy")
     : going.length ? t("Going out to {targets}", { targets: going.map((s) => s.target).join(", ") }) : t("Waiting for the next deploy");
   return (
     <Row
       when={when ?? (eta ? <span title={t("In {span}", { span: spanWords(eta) })}>~{soon(now + eta.mid)}</span> : null)}
-      tone={live ? "green" : failed.length || held === "ci" ? "red" : held === "paused" ? "orange" : going.length ? "yellow" : "next"}
+      tone={live ? (c.unread.length ? "idle" : "green") : failed.length || held === "ci" ? "red" : held === "paused" ? "orange" : going.length ? "yellow" : "next"}
       title={c.subject} href={`/commit/${c.repository}/${c.sha}`} tag={tagIn ? <RepoTag workspace={tagIn} repository={c.repository} /> : null}
       facts={<>
         <Who id={c.session?.user_id ?? null} name={c.author} />
