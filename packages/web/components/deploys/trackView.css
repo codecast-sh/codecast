@@ -56,6 +56,7 @@
 .trk .trk-more:hover { color: var(--sol-text); }
 
 /* On the rail */
+.trk-trains { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .trk-train { display: grid; gap: 3px; min-width: 0; font-size: 12px; }
 .trk-train > :first-child:not(.trk-cars) { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trk-cars { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

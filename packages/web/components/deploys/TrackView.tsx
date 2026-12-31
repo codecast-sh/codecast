@@ -28,7 +28,7 @@ type Placed = { x: OnItsWay; at: Station | "both"; lane: Lane };
 type Kind = "person" | "failed" | "limit";
 
 /** How much a pile shows before the rest folds into one press. */
-const STUCK_SHOWN = 4, ROWS_SHOWN = 5, CARS_NAMED = 3, UNSENT_SHOWN = 5;
+const STUCK_SHOWN = 4, ROWS_SHOWN = 5, TRAINS_SHOWN = 7, LINE_SHOWN = 8, CARS_NAMED = 3, UNSENT_SHOWN = 5;
 /** A target's line covers this long, up to now. */
 const BEAT_MS = 6 * 60 * 60_000;
 const RECENT_MS = 24 * 60 * 60_000;
@@ -87,12 +87,12 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
   const car = (c: Placed, named: boolean) => (
     <button key={c.x.run._id} type="button" className="trk-car" title={hint(c.x)} aria-label={title(c.x)} onClick={() => show(c.x)} {...rowProps(c)}><b>{c.lane === "unknown" ? "?" : ago(now, sinceOf(c.x))}</b>{named ? <span>{title(c.x)}</span> : null}</button>
   );
-  const trains = (list: Placed[]) => bySession(list, (c) => runNow(c.x, setting(c.x)).with_ ?? null).map((g) => (
-    <div key={g.session ?? g.items[0].x.run._id} className="trk-train" data-many={g.items.length > CARS_NAMED ? "" : undefined}>
+  const trains = (list: Placed[]) => <Capped className="trk-trains" max={TRAINS_SHOWN} items={bySession(list, (c) => runNow(c.x, setting(c.x)).with_ ?? null).map((g) => (
+    <li key={g.session ?? g.items[0].x.run._id} className="trk-train" data-many={g.items.length > CARS_NAMED ? "" : undefined}>
       {g.session ? <EntityIdPill type="session" id={g.session} wide /> : null}
       <div className="trk-cars">{g.items.map((c) => car(c, g.items.length <= CARS_NAMED))}</div>
-    </div>
-  ));
+    </li>
+  ))} />;
   const row = (c: Placed) => <li key={c.x.run._id}><button type="button" className="trk-row" title={hint(c.x)} onClick={() => show(c.x)} {...rowProps(c)}><span>{title(c.x)}</span><time>{ago(now, sinceOf(c.x))}</time></button></li>;
 
   // What is landing now goes first, then the line in its order.
@@ -142,9 +142,9 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
                   <Capped className="trk-bricks" max={STUCK_SHOWN} items={stuck.map(brick)} />
                 </div>
                 <div className="trk-on">
-                  {s === "land" ? <>{line.map((c) => (
-                    <button key={c.x.run._id} type="button" className="trk-line" title={hint(c.x)} onClick={() => show(c.x)} {...rowProps(c)}><b>{c.x.status.place ?? "›"}</b><span>{title(c.x)}</span>{c.x.live ? <time>~{soon(now + c.x.live.mid)}</time> : null}</button>
-                  ))}{trains(on.filter((c) => c.lane === "unknown"))}</> : trains(on)}
+                  {s === "land" ? <><Capped className="trk-rows" max={LINE_SHOWN} items={line.map((c) => (
+                    <li key={c.x.run._id}><button type="button" className="trk-line" title={hint(c.x)} onClick={() => show(c.x)} {...rowProps(c)}><b>{c.x.status.place ?? "›"}</b><span>{title(c.x)}</span>{c.x.live ? <time>~{soon(now + c.x.live.mid)}</time> : null}</button></li>
+                  ))} />{trains(on.filter((c) => c.lane === "unknown"))}</> : trains(on)}
                 </div>
                 <div className="trk-down"><Capped className="trk-rows" max={ROWS_SHOWN} items={parked.map(row)} /></div>
               </section>

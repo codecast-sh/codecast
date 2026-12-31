@@ -162,3 +162,17 @@ test("the track names a target it could not read, and never calls everything liv
   expect(read.host.querySelector(".trk-main")!.textContent).toBe("mainall live");
   read.unmount();
 });
+
+test("the far end of a long merge line folds in both views; the next to land stay, and a press shows all", () => {
+  const waiting = Array.from({ length: 30 }, (_, i) => run(`L${i + 1}`, { current_node_id: "land__merge", current_node_label: "Merge", node_statuses: [{ node_id: "land__merge", status: "running", started_at: NOW - MIN }], lease_place: { holds: false, since: NOW - MIN, position: i + 1 }, spawner_conversation_id: `s${i}` }));
+  for (const [View, attr, more, first] of [[CommitLine, "data-commit-run", "[data-commit-line-more]", 10], [TrackView, "data-track-run", '[data-stage="land"] .trk-more', 8]] as const) {
+    const { host, unmount } = mount({ shipping: { runs: [run("Early", {}), ...waiting], shippers }, pulse: null, prs: [], onTarget: () => {} }, View);
+    const shown = () => [...host.querySelectorAll(`[${attr}^="L"]`)].map((r) => Number(r.getAttribute(attr)!.slice(1))).sort((a, b) => a - b);
+    expect(shown()).toEqual(Array.from({ length: first }, (_, i) => i + 1));
+    expect(host.querySelector(`[${attr}="Early"]`)).not.toBeNull();
+    expect(host.querySelector(more)!.textContent).toContain(String(30 - first));
+    click(host.querySelector(more));
+    expect(shown()).toHaveLength(30);
+    unmount();
+  }
+});

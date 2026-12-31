@@ -23,6 +23,8 @@ import "./commitLine.css";
 /** Live commits shown at first, and how many more each press brings. */
 const LIVE_SHOWN = 25;
 const LIVE_STEP = 50;
+/** How many places of a merge line are listed before the rest folds. */
+const LINE_SHOWN = 10;
 
 export const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const day = (at: number) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -35,6 +37,7 @@ export function CommitLine(p: EveryChangeProps) {
   const { now } = p;
   const { main, owed, nextCount, way, stopped, tagIn, paused, nextAt, repoOf, askOf, queueOf, ownerOf } = useOnTheWay(p);
   const [showStopped, setShowStopped] = useState(false);
+  const [wholeLine, setWholeLine] = useState(false);
   const [liveShown, setLiveShown] = useState(LIVE_SHOWN);
   const live = main.live.slice(0, liveShown);
   const wanted = deploysShown(live, p.deploys).join(",");
@@ -42,6 +45,10 @@ export function CommitLine(p: EveryChangeProps) {
   useWatchEffect(() => { onLinesWanted?.(wanted ? wanted.split(",") : []); }, [wanted, onLinesWanted]);
 
   const lastLive = main.live.find((c) => !c.unread.length);
+  // The far end of a long line folds where it stands, so what needs a look above it and what lands next stay in one view.
+  const inLine = way.filter((x) => x.status.kind === "line");
+  const far = !wholeLine && inLine.length > LINE_SHOWN + 1 ? inLine.slice(0, -LINE_SHOWN) : [];
+  const farAt = far.length ? way.indexOf(far[0]) : 0;
   const soonest = way.findLast((x) => x.live);
   const goTo = (id: string) => (e: MouseEvent<HTMLButtonElement>) => e.currentTarget.closest("[data-commit-line]")?.querySelector(`[data-commit-group="${id}"]`)?.scrollIntoView({ block: "start" });
   const runRow = (x: OnItsWay) => <RunRow key={x.run._id} x={x} tagIn={tagIn} ask={askOf(x.run)} pulse={p.pulse ?? null} reading={!!p.asking?.pulse} queue={queueOf(x.run)} repository={repoOf(x.run)} owner={ownerOf(x.run)} now={now} />;
@@ -53,7 +60,9 @@ export function CommitLine(p: EveryChangeProps) {
         {lastLive ? <button type="button" onClick={goTo("live")}>{t("Live")}<span>{sameDay(lastLive.at, now) ? clock(lastLive.at) : `${day(lastLive.at)}, ${clock(lastLive.at)}`}</span></button> : null}
       </nav>
       <Group id="way" word={t("On the way")} count={p.shipping ? way.length : null}>
-        {way.map(runRow)}
+        {way.slice(0, farAt).map(runRow)}
+        {far.length ? <li><button type="button" className="cln-fold" onClick={() => setWholeLine(true)} data-commit-line-more={far.length}><ChevronRight aria-hidden />{t("{count} further back in the merge line", { count: far.length })}</button></li> : null}
+        {way.slice(farAt + far.length).map(runRow)}
         {p.shippingError ? <li className="cln-none" role="status">{t("Ship runs can't be read right now")}</li> : !p.shipping ? <li className="cln-none">{t("Reading what is shipping…")}</li> : !way.length ? <li className="cln-none">{t("Nothing on the way")}</li> : null}
       </Group>
       {stopped.length ? (
