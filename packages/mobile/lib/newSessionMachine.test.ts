@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { intendedMachineId } from '@codecast/web/lib/machinePicker';
-import { newSessionMachine } from './newSessionMachine';
+import { newSessionMachine, sessionMoveMachines } from './newSessionMachine';
 
 const base = { online: true, last_seen: Date.now(), platform: 'linux', is_remote: true, local_project_roots: [] as string[] };
 const mac = { ...base, device_id: 'mac', label: 'Studio', platform: 'darwin', is_remote: false };
@@ -39,4 +39,13 @@ test('a hand pick is stamped, and the default stays listed beside it', () => {
   expect(r.targetDeviceId).toBe('mac');
   expect(r.defaultDeviceId).toBe('reserved');
   expect(ids(r)).toEqual(['mac', 'reserved']);
+});
+
+test('moving a session offers no CI, line or held machine, and keeps the one it is on', () => {
+  const held = { ...base, device_id: 'held', label: 'Codecast Worker 1', reserved_for: 'records: kept' };
+  const worker = { ...base, device_id: 'worker', label: 'Codecast Worker 2' };
+  const all = [held, worker, ...roster];
+  expect(sessionMoveMachines(all, 'mac').map((d) => d.device_id)).toEqual(['mac', 'worker']);
+  expect(sessionMoveMachines(all, 'held').map((d) => d.device_id).sort()).toEqual(['held', 'mac', 'worker']);
+  expect(sessionMoveMachines(all, null).map((d) => d.device_id)).toEqual(['mac', 'worker']);
 });
