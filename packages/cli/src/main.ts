@@ -20,7 +20,7 @@ let workerArgs: string[] = [];
 
 /** The command runs after the server it talks to is chosen (serverSelectBoot.ts), which only a servers.json or `--server` makes a difference to. */
 function start(): void {
-  workerArgs = process.argv.slice(process.argv[2] === "--" ? 3 : 2);
+  workerArgs = process.argv.slice(verbAt);
   // A prompt dry run (scripts/prompt-dry-run.ts) gives its agent an empty state
   // directory and answers every `cast` through a guard, which hands the real CLI
   // the real state directory back. Started with that empty directory, this CLI
@@ -54,6 +54,11 @@ function start(): void {
 // The daemon, its watchdog and its workers are the machine, not a command for one server: a CODECAST_SERVER in their environment is dropped and never chooses (or refuses) anything.
 const verb = process.argv[process.argv[2] === "--" ? 3 : 2];
 const isMachineProcess = verb === "_daemon" || verb === "_watchdog" || verb === "_worker";
+// The compiled binary runs itself again as `cast -- <verb> …` (selfExec.ts). Left there, the `--` makes commander read
+// every option after it as a plain word and drop it without a sound (ct-122920). A machine process keeps its own argv,
+// which its launcher must match and a daemon replacing itself repeats.
+if (process.argv[2] === "--" && !isMachineProcess) process.argv.splice(2, 1);
+const verbAt = process.argv[2] === "--" ? 3 : 2;
 if (isMachineProcess) delete process.env.CODECAST_SERVER;
 // A `cast` inside a session follows the server the session is pinned to, which only the ledger (session-servers.jsonl, LEDGER_FILE in servers/ledger.ts) knows.
 const inSession = process.env.CODECAST_CONVERSATION_ID || process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION;
