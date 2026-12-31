@@ -14,7 +14,7 @@
 // older than its row. Two places ask: a parked row's own beat
 // (managedSessions.heartbeatBatch), and the dead-row reaper for a machine that
 // has gone quiet.
-import { isClosedSession } from "@codecast/shared/contracts";
+import { isClosedSession, isSettleVerdictCurrent, openDialogOf, ownerToldThisEpisode, waitReachedPeople } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
 
 type Ctx = { db: any };
@@ -23,10 +23,21 @@ type ParkedRow = Pick<Doc<"managed_sessions">, "_id" | "agent_status" | "agent_s
 /** How long a finished session stays listed as parked. */
 export const PARK_RETIRE_MS = 60 * 60_000;
 
+/**
+ * The agent pinned done, or never pinned and its last turn is delivered: the session it reports to was told of it, or
+ * the settle classifier judged it done. Most one-off workers end without a pin: on 2026-12-31 they were three in four of
+ * an account's 4,700 live rows, all read by every inbox status run. Any other pin is the agent's word and stands.
+ */
+function delivered(conv: Doc<"conversations">): boolean {
+  if (conv.thread_state_status) return conv.thread_state_status === "done";
+  if (openDialogOf(conv) || waitReachedPeople(conv)) return false;
+  return ownerToldThisEpisode(conv) || (conv.settle_verdict === "done" && isSettleVerdictCurrent(conv));
+}
+
 /** The session is over and no wake is due that needs its row beating. */
 export function isFinishedSession(conv: Doc<"conversations">): boolean {
   if (conv.inbox_killed_at || isClosedSession(conv)) return true;
-  return conv.thread_state_status === "done"
+  return delivered(conv)
     && (conv.parked_wake_kind ?? "none") === "none"
     && !conv.has_pending_messages
     && !conv.pending_api_error
