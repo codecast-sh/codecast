@@ -18,6 +18,7 @@ export async function originatorRoute(ctx: any, body: any) {
       ...(typeof conversation_id === "string" ? { conversation_id } : {}),
       ...(typeof task === "string" ? { task } : {}),
       ...(typeof run_id === "string" ? { run_id } : {}),
+      ...(body.agent_read === true ? { agent_read: true } : {}),
     }),
     typedStep: typedStepOf(ctx, api_token),
   });

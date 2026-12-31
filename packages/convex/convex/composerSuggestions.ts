@@ -11,6 +11,7 @@ import { NO_TEAM_CONTENT_GATE, vendorAllowedFor, vendorRefusalFromDb, type Vendo
 import { MAX_SUGGESTIONS, MAX_SUGGESTION_CHARS, outcomeArgs, suggestionsProvider, writeSuggestionOutcome } from "./lib/suggestionOutcomeWrite";
 import { rankInputs } from "./lib/suggestionInputRanking";
 import { isConversationOwner } from "./privacy";
+import { leavesNoMemory } from "./lib/searchSelf";
 export { MAX_SUGGESTIONS, MAX_SUGGESTION_CHARS };
 
 // Suggested replies for the composer ("suggestion pills"). Fourth member of
@@ -250,6 +251,8 @@ export const getRecentUserInputs = internalQuery({
     for (const conv of conversations) {
       if (out.length >= 400) break;
       if (isMachineDrivenConversation(conv)) continue;
+      // What the profile holds, an agent can read back (POST /cli/suggestion-profile): a session without memory adds no line to it.
+      if (leavesNoMemory(conv)) continue;
       // The miner sends this corpus to the suggester's vendor, so a regulated
       // team's conversation stays out of it while that vendor has no BAA.
       if (await vendorRefusalFromDb(ctx, { conversationId: conv._id }, suggestionsProvider())) continue;
