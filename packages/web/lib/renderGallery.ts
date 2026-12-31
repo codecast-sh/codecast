@@ -609,6 +609,8 @@ export function renderGalleryMessages(now: number): Row[] {
   user("<local-command-stdout>Set model to opus (claude-opus-5-5)</local-command-stdout>");
   user(formatAgentSwitchNotice({ toAgent: "codex", fromAgent: "claude", toModel: "gpt-5.5" }));
   user(formatMachineSwitchNotice({ toLabel: "MacBook Pro", fromLabel: "Mac mini" }));
+  asst("Moved again.");
+  user(formatMachineSwitchNotice({ toLabel: "cloud-1", fromLabel: "MacBook Pro", why: "MacBook Pro went offline for over 1 hour with work waiting" }));
 
   section("Stops and notices");
   user("[Request interrupted by user]");

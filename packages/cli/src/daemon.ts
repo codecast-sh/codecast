@@ -2861,7 +2861,7 @@ function sendAgentStatus(
   // without the stamp the server sees one unchanging status across two turns
   // and the second turn never announces its completion (ct-49533).
   const settled = status === "idle" || SETTLE_VERDICT_STATUSES.has(status);
-  const settle = { sessionBoundary: opts?.sessionBoundary, turnCompletedAt: settled ? turnCompletedAtBySession.get(sessionId) : undefined };
+  const settle = { sessionId, sessionBoundary: opts?.sessionBoundary, turnCompletedAt: settled ? turnCompletedAtBySession.get(sessionId) : undefined };
   void serializeSessionStatus(sessionId, async () => {
     if (status === "hibernated" && !hibernatedSessions.has(sessionId)) return false;
     const acknowledged = await syncService.updateSessionAgentStatus(
@@ -9549,6 +9549,14 @@ async function executeRemoteCommand(
               await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun);
               await clearConversationDeliveryAndResumeState(conversationId, undefined, "resume_session_refused_start");
               result = JSON.stringify({ started_fresh: true, tmux_session: startedSessionTmux.get(conversationId)?.tmuxSession });
+              break;
+            }
+            // Moved here and not to be brought up: back to the machine it left, whose copy is the whole session, never a blank one.
+            const handedTo = parsed.moved === true ? await syncServiceRef?.handBackMove(conversationId) : null;
+            if (handedTo) {
+              restartingSessionIds.delete(sessionId);
+              error = `Could not resume the session here, so it went back to ${handedTo}`;
+              log(`[REPARENT] ${sessionId.slice(0, 8)}: ${error}`, "warn");
               break;
             }
             const blankAgentType = resumeAgentType || "claude";
@@ -23639,7 +23647,7 @@ export function publishHookStatus(sync: SyncService, conversationId: string, ses
     const restartTs = restartingSessionIds.get(sessionId);
     if (!restartTs || Date.now() - restartTs >= RESTART_GUARD_TTL_MS) {
       log(`[COMPLETE] conv=${conversationId.slice(0, 12)} sid=${sessionId.slice(0, 8)} via=hook-stopped`);
-      void sync.markSessionCompleted(conversationId).catch(logConvexFailure);
+      void sync.markSessionCompleted(conversationId, sessionId).catch(logConvexFailure);
     }
   }
   return true;
@@ -30996,7 +31004,7 @@ async function queueRevive(syncService: SyncService, convId: string, now: number
 // A session whose process is gone and that nothing will bring back: completed, stopped, its status file gone.
 function markDeadSessionCompleted(syncService: SyncService, convId: string, sessionId: string, why: string): void {
   log(`[COMPLETE] ${why}, marking completed`);
-  syncService.markSessionCompleted(convId).catch(logConvexFailure);
+  syncService.markSessionCompleted(convId, sessionId).catch(logConvexFailure);
   sendAgentStatus(syncService, convId, sessionId, "stopped");
   forgetStatusFile(sessionId);
 }

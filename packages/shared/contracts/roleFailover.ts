@@ -37,6 +37,8 @@ export type RoleMove = {
   from: { device_id: string; label: string };
   to: { device_id: string; label: string };
   reason?: RoleFailoverReason;
+  /** Said as it stands, for a move no person and no trouble with `from` caused: the session came back from a move that failed. */
+  why?: string;
   by?: string;
 };
 
@@ -45,6 +47,7 @@ export const ROLE_MOVES_KEPT = 5;
 
 /** Why a move happened, in a phrase: "cloud-1 kept freezing", "moved by Dana". With no names to hand, "moved by hand". */
 export function roleMoveWhy(m: RoleMove, nameOf: ((userId: string) => string) | null): string {
+  if (m.why) return m.why;
   return [m.reason ? roleFailoverReasonOf(m.from.label, m.reason) : null, m.by ? `moved by ${nameOf ? nameOf(m.by) : "hand"}` : null].filter(Boolean).join(", ") || "moved by hand";
 }
 

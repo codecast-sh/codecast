@@ -32,6 +32,7 @@ type DeliverableConversation = ConversationSafetyState & {
   register_only?: boolean;
   ended_at?: number;
   start_queue_key?: number;
+  move_wait?: unknown;
 };
 
 export function canDaemonSeePendingMessage(
@@ -77,6 +78,8 @@ function canDeliverPendingMessage(
   // destination does not own it yet. Nobody delivers; the message waits as
   // pending and rides the resume on the destination once the fence clears.
   if ((conversation as any).migration) return false;
+  // A moved session whose old machine has not ended its agent yet: a delivery would start a second one beside it.
+  if (conversation.move_wait) return false;
   // A session waiting in the work queue (workQueue.ts) has not started, and a
   // delivery would bring it up past the queue. Its messages wait as pending
   // and deliver once the drain starts it.

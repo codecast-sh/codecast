@@ -18,6 +18,7 @@ export const TRACE_FIELDS: Record<string, string> = {
   "conversations.handed_off_from_conversation_id": "found: a session that handed off to this one points at it (handed_off_to_conversation_id): its own field is read, and by_handed_off_from finds the sessions handed off from it",
   "conversations.handed_off_to_conversation_id": "away: points at the successor, which points back (handed_off_from_conversation_id) and is found through that",
   "conversations.session_id": "away: the session's own id",
+  "conversations.left_places[].session_id": "away: the session's own ids on the machines it left, each kept in left_session_ids too",
   "conversations.stop_record.session": "away: a display label for who stopped this session. It stays with the stopped session and is never used to look up the caller.",
   "conversations.restored_from_conversation_id": "found: by_restored_from",
   "workflow_runs.spawner_conversation_id": "found: by_spawner",

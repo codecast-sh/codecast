@@ -575,7 +575,8 @@ export default defineSchema({
     // (device-agnostic commands like status/restart, or sessions whose owner
     // can't be resolved yet).
     target_device_id: v.optional(v.string()),
-    waits_for_device: v.optional(v.boolean()), // no TTL: a held spawn's start and delete kill (daemonCommandUtils.ts)
+    waits_for_device: v.optional(v.boolean()), // no TTL: a held spawn's start and delete kill (daemonCommandUtils.ts), a release (sessionRelease.ts)
+    held_for_move: v.optional(v.boolean()), // a moved session's start, held until the machine it left has ended its agent (lib/moveOrder.ts)
     // Exclusive lease, held by one daemon PROCESS on one DEVICE. Two daemons
     // can share a device (a launchd instance and a self spawned one, or both
     // sides of an upgrade) and both poll this queue, so without a claim both
@@ -1778,6 +1779,10 @@ export default defineSchema({
     // only manages sessions whose owner_device_id matches its own device id.
     // "Move to remote" flips this from the local device to the Mac's device.
     owner_device_id: v.optional(v.string()),
+    // A move whose start waits for the machine left to end its agent, and the
+    // id and folder the session had on machines it left (lib/moveOrder.ts).
+    move_wait: v.optional(v.object({ release: v.id("daemon_commands"), start: v.id("daemon_commands"), from_device: v.string(), at: v.number(), handed_back: v.optional(v.boolean()) })),
+    left_places: v.optional(v.array(v.object({ device_id: v.string(), user_id: v.id("users"), session_id: v.string(), agent_type: v.string(), project_path: v.optional(v.string()), git_root: v.optional(v.string()), at: v.number() }))),
     register_only: v.optional(v.boolean()),
     registered_at: v.optional(v.number()),
     delivery_target: v.optional(deliveryTargetValidator),

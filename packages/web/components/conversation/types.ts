@@ -426,7 +426,7 @@ export type UserMessageKind =
   // the agent's brief from the workflow script; a user request is the
   // launching session's ask, relayed as context.
   | { kind: 'workflow_frame'; frame: 'user request' | 'computed task'; body: string }
-  | { kind: 'machine_move'; destination?: string; fromLabel?: string; machineChanged: boolean }
+  | { kind: 'machine_move'; destination?: string; fromLabel?: string; why?: string; machineChanged: boolean }
   | { kind: 'agent_switch'; toLabel: string; fromLabel?: string }
   // `variant: 'agent'` is a subagent's report to the session that launched it
   // (<agent-message from="…">): the same card, chrome that says so, and a sender

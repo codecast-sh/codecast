@@ -1,6 +1,6 @@
 // Which machine a card's readers start on when the server starts them (cardRescue.ts). A reader on a spent or signed out
 // Claude login stops before it reads a word and uses up a try, so a machine is taken for its account first.
-import { isReservedMachine, limitWindows, livePercent, pathHome, pathUnderRoot } from "@codecast/shared/contracts";
+import { isHomeDirectoryPath, isReservedMachine, limitWindows, livePercent, pathHome, pathUnderRoot } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
 import { PoolReads, poolUsageOverlay } from "../accountPool";
 import { claudeSignedOut, isFleetProfile, profileCanRun } from "../ccAccountsShared";
@@ -38,7 +38,7 @@ type Asker = Pick<Doc<"conversations">, "owner_device_id" | "git_root" | "projec
 export type ReaderPlace = { device: Doc<"devices">; projectPath?: string; gitRoot?: string };
 
 /** `p` on a machine that has its folder at the same place under a home folder of its own (~/src/app), or null. */
-function underOwnHome(p: string | undefined, device: Doc<"devices">): string | null {
+function underOwnHome(p: string | undefined, device: Pick<Doc<"devices">, "local_project_roots">): string | null {
   const at = p && pathHome(p);
   if (!at) return null;
   const rest = p.slice(at.length);
@@ -47,6 +47,13 @@ function underOwnHome(p: string | undefined, device: Doc<"devices">): string | n
     if (home && root !== home && pathUnderRoot(rest, root.slice(home.length))) return home + rest;
   }
   return null;
+}
+
+/** Whether this machine has the folder a session runs in: the same path, or the same place under its own home. A session
+ *  with no folder, or in a home folder itself, runs on any machine. */
+export function hasSessionFolder(device: Pick<Doc<"devices">, "local_project_roots">, conv: Pick<Doc<"conversations">, "git_root" | "project_path">): boolean {
+  const paths = [conv.git_root, conv.project_path].filter((p): p is string => !!p && !isHomeDirectoryPath(p));
+  return !paths.length || (device.local_project_roots ?? []).some((r) => paths.some((p) => pathUnderRoot(p, r))) || paths.some((p) => !!underOwnHome(p, device));
 }
 
 /** Where one card's readers start: the asker's own machine, else the one with the most room that has the folder, else one
