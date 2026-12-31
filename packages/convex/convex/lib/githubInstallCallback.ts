@@ -67,14 +67,14 @@ const intentStillAuthorized = async (ctx: { db: any }, intent: InstallIntent): P
 /** Spend an intent: single use, unexpired, and its authority still current.
  *  Consuming and checking happen in one mutation, so two callbacks racing the
  *  same nonce cannot both bind. */
-export async function spendInstallIntent(ctx: { db: any }, args: { nonce_hash: string }): Promise<({ ok: true; return_to?: InstallReturn } & InstallOwner) | Refused> {
+export async function spendInstallIntent(ctx: { db: any }, args: { nonce_hash: string }): Promise<({ ok: true } & InstallOwner) | Refused> {
   const intent = await intentByNonce(ctx, args.nonce_hash);
   const refusal = intentRefusal(intent);
   if (intent && refusal === "intent_expired") await ctx.db.delete(intent._id);
   if (!intent || refusal) return { ok: false, error: refusal ?? "unknown_intent" };
   await ctx.db.patch(intent._id, { consumed_at: Date.now() });
   if (!(await intentStillAuthorized(ctx, intent))) return { ok: false, error: "not_a_team_member" };
-  return { ok: true, user_id: intent.user_id, scope: intent.scope, team_id: intent.team_id, return_to: intent.return_to };
+  return { ok: true, user_id: intent.user_id, scope: intent.scope, team_id: intent.team_id };
 }
 
 /* ==========================================================================
@@ -297,8 +297,7 @@ export async function verifyInstallerControlsInstallation(
 
   if (account.type === "Organization") {
     const owner = await githubOrgOwnership(token, account.login);
-    if (owner === "unknown") return { ok: false, error: "install_owner_unconfirmed" };
-    if (owner === "no") return { ok: false, error: "installer_does_not_control_installation" };
+    if (owner !== "yes") return { ok: false, error: owner === "no" ? "installer_does_not_control_installation" : "install_owner_unconfirmed" };
   } else if (account.id == null || String(account.id) !== String(me.id)) {
     return { ok: false, error: "installer_does_not_control_installation" };
   }
@@ -384,27 +383,42 @@ export async function installCallbackHandler(ctx: any, request: Request): Promis
   const setupAction = url.searchParams.get("setup_action");
   const nonce = parseGithubAppInstallState(url.searchParams.get("state"));
   const client = githubAppClient();
+  let returnTo: InstallReturn;
   const refused = (reason: string) => {
     console.warn("[github-app install] refused", { reason, installation_id: fromUrl });
-    return installRedirect(`?error=${reason}`);
+    return installRedirect(`?error=${reason}`, returnTo);
+  };
+  /** The intent as it stands, unspent. From here on every redirect goes where it says. */
+  const readIntent = async (nonceHash: string): Promise<Awaited<ReturnType<typeof checkInstallIntent>>> => {
+    const intent = await ctx.runMutation(internal.githubApp.readTicketIntent, { nonce_hash: nonceHash });
+    returnTo = intent.return_to;
+    return intent;
   };
 
   if (fromUrl === null && !(nonce && (code || url.searchParams.has("error")))) return new Response("Missing installation_id", { status: 400 });
-  if (fromUrl !== null && setupAction !== "install" && setupAction !== "update") return installRedirect("");
+  if (fromUrl !== null && setupAction !== "install" && setupAction !== "update") {
+    if (nonce) await readIntent(await sha256Hex(nonce)).catch(() => null);
+    // The settings page shows where things stand by itself; the app's screen has only what it is told.
+    return installRedirect(returnTo === "app" ? `?error=${setupAction === "request" ? "install_requested" : "installation_failed"}` : "", returnTo);
+  }
   if (!nonce) {
     if (!client && fromUrl !== null) await noteArrival(ctx, request, fromUrl);
     return installRedirect("?error=missing_intent");
   }
 
   try {
-    if (url.searchParams.has("error")) return refused("access_denied");
-
     const nonceHash = await sha256Hex(nonce);
+    if (url.searchParams.has("error")) {
+      await readIntent(nonceHash);
+      return refused("access_denied");
+    }
     if (!client) {
       if (fromUrl === null) return new Response("Missing installation_id", { status: 400 });
       return await ticketCallback(ctx, request, nonceHash, fromUrl);
     }
 
+    const known = await readIntent(nonceHash);
+    if (!known.ok) return refused(known.error);
     // Ownership before the intent is spent: a GitHub hiccup should cost the
     // caller a retry of the same link, not a new one.
     const started: InstallStarter = await ctx.runMutation(
@@ -424,9 +438,9 @@ export async function installCallbackHandler(ctx: any, request: Request): Promis
 
     const details = await ctx.runAction(internal.githubApp.fetchInstallationDetails, { installation_id: installationId });
     await bindInstallation(ctx, intent, details, { proof: "user_token", verified_login: proof.login });
-    return installRedirect("?success=true", intent.return_to);
+    return installRedirect("?success=true", returnTo);
   } catch (error) {
     console.error("Failed to process GitHub App installation:", error);
-    return installRedirect("?error=installation_failed");
+    return refused("installation_failed");
   }
 }

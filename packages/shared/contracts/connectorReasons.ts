@@ -36,6 +36,7 @@ const REASONS: Readonly<Record<string, string>> = {
   install_verification_failed: "GitHub could not be reached to verify the install. Try again.",
   install_owner_unconfirmed:
     "GitHub would not say whether you own that organization. The Codecast app needs permission to read its members, and an organization owner has to finish the install.",
+  install_requested: "An owner of that organization has to approve the install. GitHub has asked them.",
   install_not_fresh:
     "That GitHub installation existed before this install started. Uninstall the Codecast app on GitHub, then install it again from the GitHub card.",
   too_many_installs: "That was a lot of installs in a short time. Wait an hour, then start again.",

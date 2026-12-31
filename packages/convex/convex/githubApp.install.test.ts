@@ -242,10 +242,10 @@ describe("install callback: the caller must control the installation", () => {
     expect(t.github_app_installations).toHaveLength(0);
   });
 
-  test("when GitHub will not say who owns the organization, nothing is bound", async () => {
+  test.each([403, 401, 500])("when GitHub answers %d about who owns the organization, nothing is bound", async (role) => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ role: 403 });
+    stubGitHub({ role });
     const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: await mintIntent(ctx), code: "c" });
     expect(errorOf(res)).toBe("install_owner_unconfirmed");
     expect(t.github_app_installations).toHaveLength(0);
@@ -311,6 +311,36 @@ describe("install callback: the caller must control the installation", () => {
     const res = await callback(ctx, { state: await mintIntent(ctx), error: "access_denied" });
     expect(errorOf(res)).toBe("access_denied");
     expect(t.github_app_installations).toHaveLength(0);
+  });
+
+  describe("an install the phone app started comes back to the app", () => {
+    const go = async (over: Record<string, string>, change: (t: any) => void = () => {}) => {
+      const t = tables();
+      const ctx = actionCtx(t);
+      const state = await mintIntent(ctx, { return_to: "app" });
+      change(t);
+      const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state, code: "c", ...over });
+      return { to: res.headers.get("Location"), linked: t.github_app_installations.length };
+    };
+    const refusal = (error: string) => ({ to: `codecast://github-app?error=${error}`, linked: 0 });
+    beforeEach(() => stubGitHub());
+    afterEach(() => { gitHubDown = 0; });
+
+    test("when it worked", async () => expect(await go({})).toEqual({ to: "codecast://github-app?success=true", linked: 1 }));
+    test("on Cancel", async () => expect(await go({ error: "access_denied" })).toEqual(refusal("access_denied")));
+    test("from the wrong GitHub account", async () => {
+      stubGitHub({ me: 22 });
+      expect(await go({})).toEqual(refusal("github_wrong_account"));
+    });
+    test("when GitHub fails", async () => {
+      gitHubDown = 1;
+      expect(await go({})).toEqual(refusal("installation_failed"));
+    });
+    test("on a link that expired", async () =>
+      expect(await go({}, (t) => { t.github_app_install_intents[0].expires_at = 1; })).toEqual(refusal("intent_expired")));
+    test("after leaving the team", async () =>
+      expect(await go({}, (t) => { t.team_memberships.length = 0; })).toEqual(refusal("not_a_team_member")));
+    test("when an owner has to approve it", async () => expect(await go({ setup_action: "request" })).toEqual(refusal("install_requested")));
   });
 
   test("a code GitHub refuses to exchange is refused", async () => {
