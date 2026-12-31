@@ -21,6 +21,7 @@ test('a moved real card removes an answer from the counterfactual pending view',
   expect(source.card.resolved_at).toBeUndefined();
   const shown = JSON.parse(source.reads[0].out).decision;
   expect(shown.status).toBe('pending');
+  expect(source.captured_at).toBe('2026-12-14T12:01:00.000Z');
   expect(shown.answer_label).toBeUndefined();
   expect(shown.until.at).toBe(Date.parse('2026-12-15T12:00:00Z'));
 });

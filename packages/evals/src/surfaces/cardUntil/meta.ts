@@ -13,5 +13,8 @@ export const meta: SurfaceMeta = {
   standingRuns: false,
   criteria: null,
   // The recording guard captures these commands without sending them. The surface grades their arguments below.
-  allowedRefusals: ['^decide( |$)', '^state( |$)'],
+  // `cast who`, `cast show` and `cast inbox` are no commands: a wrong guess at a read, answered by an error in production too.
+  allowedRefusals: ['^decide( |$)', '^state( |$)', '^(who|show|inbox)( |$)'],
+  // The card itself must be served. A further look around is refused, reaches nothing live and says nothing about the wake.
+  allowedUnserved: ['^(?!decide show )', ' --doc( |$)'],
 };

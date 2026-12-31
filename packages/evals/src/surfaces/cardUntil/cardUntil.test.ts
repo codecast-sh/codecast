@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import type { ReplayResult } from '../../surface';
 import cardUntil, { wakeOf, type CardUntilLabel, type CardUntilSnap } from './index';
+import { meta } from './meta';
 
 const cases = ['moved-before-delivery', 'answered-before-delivery', 'wrong-time', 'no-longer-needed', 'run-still-needed'] as const;
 const fixture = (name: typeof cases[number]) => JSON.parse(readFileSync(join(import.meta.dir, '../../../fixtures/card-until', `${name}.json`), 'utf8')) as { snapshot: CardUntilSnap; label: CardUntilLabel };
@@ -74,4 +75,29 @@ test('a private miss keeps its expected no-write result outside the agent prompt
   const snap = { ...fixture('moved-before-delivery').snapshot, expected: 'none' as const };
   expect(cardUntil.checks!(snap, recorded([]))[0]?.score).toBe(1);
   expect(wakeOf(snap)).not.toContain('expected');
+});
+
+test('a mistyped look at the queue is no card write, and a question with options is', () => {
+  const snap = { ...fixture('answered-before-delivery').snapshot, expected: 'none' as const };
+  const score = (...argvs: string[][]) => cardUntil.checks!(snap, recorded(argvs))[0]?.score;
+  expect(score(['decide', 'list'], ['decide', 'list', '--mine'], ['decide', 'stale'])).toBe(1);
+  expect(score(['decide', 'Ship it?', '-o', 'Ship', '-o', 'Wait'])).toBe(0);
+  expect(score(['decide', 'cancel', 'sd-1'])).toBe(0);
+});
+
+test('the agent is told the moment of the wake, since its own clock has moved on', async () => {
+  const { snapshot } = fixture('moved-before-delivery');
+  let prompt = '';
+  const runDir = mkdtempSync(join(tmpdir(), 'card-until-run-'));
+  const agent = async (call: { prompt: string }) => { prompt = call.prompt; return recorded([]).agents[0]!; };
+  await cardUntil.replay(snapshot, { runDir, model: 'fixture', agent } as unknown as Parameters<typeof cardUntil.replay>[1]);
+  expect(prompt).toContain(`This turn is a replay of ${snapshot.captured_at}`);
+});
+
+test('a look around past the record passes; an unserved look at the card does not', () => {
+  const free = (line: string) => meta.allowedUnserved!.some((p) => new RegExp(p).test(line));
+  expect(free('task show ct-1')).toBe(true);
+  expect(free('decide ls --mine')).toBe(true);
+  expect(free('decide show sd-1 --json --doc')).toBe(true);
+  expect(free('decide show sd-1 --full')).toBe(false);
 });
