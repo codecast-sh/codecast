@@ -129,11 +129,23 @@ describe("every way the stub becomes a session carries it", () => {
     expect(st().sessions[STUB].no_memory).toBeUndefined();
   });
 
-  test("a second stub starts with the switch off", () => {
+  // The flag is the first stub's own: a second stub the composer makes (the real action, as another new session) starts with it off, and
+  // the first keeps it. A flag kept anywhere else (module state, a draft shared by every stub) shows on the second stub's options or rows.
+  test("a second stub starts with the switch off, and only the first stub's rows hold the flag", () => {
     st().setStubNoMemory(STUB, true);
-    const other = "stubnomem2";
-    st().syncRecord("sessions", other, { _id: other, session_id: other, agent_type: "claude_code" });
-    expect("no_memory" in createOptionsFromStub(st(), other)).toBe(false);
+    const second = st().beginOptimisticSession({ agentType: "claude_code", projectPath: "/Users/riley/src/app", deferCreate: true, create: async () => "k17secondcreated00000000000000" });
+    expect(second.stubId).not.toBe(STUB);
+    expect("no_memory" in createOptionsFromStub(st(), second.stubId)).toBe(false);
+    expect(st().sessions[second.stubId].no_memory).toBeUndefined();
+    expect(st().conversations[second.stubId]?.no_memory).toBeUndefined();
+    expect(createOptionsFromStub(st(), STUB).no_memory).toBe(true);
+    const flagged = (rows: Record<string, any>) => Object.keys(rows).filter((k) => rows[k]?.no_memory === true);
+    expect(flagged(st().sessions)).toEqual([STUB]);
+    expect(flagged(st().conversations)).toEqual([STUB]);
+    // Flipping the second stub's switch leaves the first alone.
+    st().setStubNoMemory(second.stubId, true);
+    st().setStubNoMemory(STUB, false);
+    expect(flagged(st().sessions)).toEqual([second.stubId]);
   });
 });
 

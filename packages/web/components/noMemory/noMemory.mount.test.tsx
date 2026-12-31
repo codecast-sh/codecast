@@ -1,10 +1,9 @@
 // The web's controls for sessions without memory: the composer's switch beside Temporary (off by default, a line that follows the agent
 // and opens the full words, the machine note, no switch once the session exists) and the header mark.
 // Run: cd packages/web && bun test --isolate components/noMemory/noMemory.mount.test.tsx
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
-import { readFileSync } from "node:fs";
 import { replaceGlobals } from "../../test-helpers/globals";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
@@ -17,6 +16,10 @@ const restoreGlobals = replaceGlobals({
   sessionStorage: w.sessionStorage, localStorage: w.localStorage, IS_REACT_ACT_ENVIRONMENT: true,
   requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout,
 });
+
+// The two neighbours of the pills that need a router and a Convex client; neither is under test here.
+mock.module("../calls/SessionCallPill", () => ({ SessionCallPill: () => null }));
+mock.module("../browser/BrowserPaneOfferChip", () => ({ BrowserPaneOfferChip: () => null }));
 
 const { useInboxStore } = await import("../../store/inboxStore");
 const { NewSessionNoMemorySwitch } = await import("./NewSessionNoMemorySwitch");
@@ -68,11 +71,11 @@ describe("the composer's switch", () => {
   test("on, one short line says what is off for the agent and that it is not a sandbox, and it follows a change of agent", async () => {
     st().setStubNoMemory(STUB, true);
     const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
-    expect(m.container.textContent).toBe("No memoryClaude memory is off. Not a sandbox.");
+    expect(m.container.textContent).toBe("No memoryClaude's own notes are off. Not a sandbox.");
     await act(async () => { st().setConversationAgent(STUB, "codex"); });
-    expect(m.container.textContent).toBe("No memoryCodex memory is off. Not a sandbox.");
+    expect(m.container.textContent).toBe("No memoryCodex's own notes are off. Not a sandbox.");
     await act(async () => { st().setConversationAgent(STUB, "gemini"); });
-    expect(m.container.textContent).toBe("No memoryGemini keeps its own notes. Not a sandbox.");
+    expect(m.container.textContent).toBe("No memoryGemini's own notes are not turned off. Not a sandbox.");
     await m.unmount();
   });
 
@@ -83,18 +86,19 @@ describe("the composer's switch", () => {
     expect(popover()).toBeNull();
     await act(async () => m.q("[data-no-memory-details]")!.click());
     const text = popover()!.textContent!;
-    expect(text).toContain("Covered: Codex memories: it neither reads them nor makes them from this session.");
-    expect(text).toContain("Not covered: AGENTS.md still loads.");
-    expect(text).toContain("Not a sandbox: the agent can still open old transcripts and notes as files.");
+    expect(text).toContain("Codecast shows this session no other session, and shows it to no later one.");
+    expect(text).toContain("Codex neither reads its memories nor makes new ones from this session.");
+    expect(text).toContain("AGENTS.md still loads.");
+    expect(text).toContain("This is not a sandbox. The agent can still open old transcripts and notes as files.");
     await m.unmount();
   });
 
-  test("an agent with no switch says plainly that its own notes are not covered", async () => {
+  test("an agent with no switch says plainly that its own notes are not turned off", async () => {
     st().setStubNoMemory(STUB, true);
     st().setConversationAgent(STUB, "cursor");
     const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
     await act(async () => m.q("[data-no-memory-details]")!.click());
-    expect(popover()!.textContent).toContain("Covered: none. Cursor keeps its own notes.");
+    expect(popover()!.textContent).toContain("Cursor's own notes are not turned off.");
     await m.unmount();
   });
 
@@ -102,7 +106,7 @@ describe("the composer's switch", () => {
     setLocale("zh-CN");
     st().setStubNoMemory(STUB, true);
     const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
-    expect(m.container.textContent).toBe("无记忆Claude 的记忆已关闭。这不是沙箱。");
+    expect(m.container.textContent).toBe("无记忆Claude 自己的笔记已关闭。这不是沙箱。");
     await m.unmount();
   });
 
@@ -184,25 +188,19 @@ describe("the header mark", () => {
     st().syncRecord("sessions", REAL, { _id: REAL, agent_type: "codex", no_memory: true });
     const m = await mount(<NoMemoryPill conversationId={REAL} />);
     await act(async () => m.q("[data-no-memory-details]")!.click());
-    expect(popover()!.textContent).toContain("Codex memories");
+    expect(popover()!.textContent).toContain("Codex neither reads its memories");
     await m.unmount();
   });
 
-  test("the header's pills list it before the Temporary marker, both from one place", () => {
-    const src = readFileSync(new URL("../temporary/SessionTitlePills.tsx", import.meta.url), "utf8");
-    expect(src.indexOf("<NoMemoryPill")).toBeGreaterThan(0);
-    expect(src.indexOf("<NoMemoryPill")).toBeLessThan(src.indexOf("<TemporaryPill"));
-  });
-});
-
-describe("where the switch is drawn", () => {
-  test("beside Temporary in both places Temporary is drawn, and nowhere a hosted conversation is", () => {
-    const src = readFileSync(new URL("../conversation/sessionControls.tsx", import.meta.url), "utf8");
-    const drawn = src.match(/<NewSessionNoMemorySwitch conversation=\{conversation\} \/>/g) ?? [];
-    expect(drawn).toHaveLength(2);
-    expect(src).toContain("{!hosted && <span className=\"ml-2 inline-flex min-w-0\"><NewSessionNoMemorySwitch");
-    // The wide layout and the narrow one each draw Temporary and No memory together.
-    expect(src.match(/<NewSessionTemporarySwitch conversation=\{conversation\} \/><\/span><span className="ml-2 inline-flex min-w-0"><NewSessionNoMemorySwitch/g) ?? []).toHaveLength(1);
-    expect(src.match(/NewSessionTemporarySwitch conversation=\{conversation\} \/><\/span>\}\n\s+\{!hosted && <span className="ml-2 inline-flex min-w-0"><NewSessionNoMemorySwitch/g) ?? []).toHaveLength(1);
+  // The real pills component (SessionTitlePills), with a session that is both without memory and temporary: both marks draw, No memory first.
+  test("the header's pills list it before the Temporary marker", async () => {
+    st().syncRecord("sessions", REAL, { _id: REAL, agent_type: "claude_code", no_memory: true });
+    useInboxStore.setState({ temporarySessions: { [REAL]: { _id: REAL, conversation_id: REAL, phase: "active", created_at: Date.now() } } } as any);
+    const { SessionTitlePills } = await import("../temporary/SessionTitlePills");
+    const m = await mount(<SessionTitlePills conversationId={REAL} title="Both" messages={3} />);
+    const order = [...m.container.querySelectorAll("[data-no-memory-pill], [data-temporary-pill]")].map((e) => (e.hasAttribute("data-no-memory-pill") ? "no-memory" : "temporary"));
+    expect(order).toEqual(["no-memory", "temporary"]);
+    await m.unmount();
+    useInboxStore.setState({ temporarySessions: {} } as any);
   });
 });

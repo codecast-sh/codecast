@@ -17,7 +17,8 @@ export function NewSessionNoMemorySwitch({ conversation }: { conversation: Conve
   const on = useInboxStore((s) => (s.sessions[id] as any)?.no_memory === true);
   const agentType = useInboxStore((s) => ((s.sessions[id] as any)?.agent_type ?? (s.conversations[id] as any)?.agent_type) as string | undefined);
   const words = useNoMemoryWords(agentType);
-  const machineNote = useNoMemoryMachineNote(id);
+  const target = useInboxStore((s) => (s.sessions[id] as any)?.target_device_id as string | undefined);
+  const machineNote = useNoMemoryMachineNote(target);
   if (isConvexId(id)) return null;
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2" data-no-memory-switch>

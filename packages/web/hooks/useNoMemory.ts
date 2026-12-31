@@ -2,7 +2,7 @@
 // session is read from. A new-session stub carries it from the composer's switch (setStubNoMemory); a created one from the server's
 // row, which sets it at birth and never turns it off, so a fork, a subagent or a spawned session shows it as well.
 import { useInboxStore } from "../store/inboxStore";
-import { noMemoryMachineNote, noMemoryWords, type NoMemoryWords } from "@codecast/shared/contracts/noMemoryWords";
+import { machineLackingNoMemory, noMemoryMachineNote, noMemoryWords, type NoMemoryMachine, type NoMemoryWords } from "@codecast/shared/contracts/noMemoryWords";
 import { useT } from "./useI18n";
 
 /** The session's agent when it runs without memory, else null. Reads primitives, so a heartbeat on the row never wakes the reader. */
@@ -21,15 +21,10 @@ export function useNoMemoryWords(agentType: string | null | undefined): NoMemory
   return noMemoryWords(agentType, t);
 }
 
-/** The note before the start for the machine a new-session stub will run on (its roster row says nothing of support), or null:
- *  nothing is claimed before the roster has been read live, nor for a machine the roster does not hold. */
-export function useNoMemoryMachineNote(stubId: string): string | null {
+/** The note before the start for the machine a session will run on (web: the stub's target, phone: the sheet's), or null. One hook
+ *  for both: nothing is said before the roster has been read live (a persisted roster is stale), nor for a machine it does not hold. */
+export function useNoMemoryMachineNote(deviceId: string | null | undefined): string | null {
   const t = useT();
-  const name = useInboxStore((s) => {
-    if (!s.machineRosterLive) return null;
-    const target = (s.sessions[stubId] as any)?.target_device_id as string | undefined;
-    const machine = target ? (s.machineRoster as any[]).find((d) => d.device_id === target) : null;
-    return machine && machine.settings?.no_memory_launch !== true ? String(machine.display_name || machine.label || machine.device_id) : null;
-  });
-  return name === null ? null : noMemoryMachineNote({ device_id: name, display_name: name }, t);
+  const machine = useInboxStore((s) => machineLackingNoMemory(s.machineRoster as NoMemoryMachine[], s.machineRosterLive, deviceId));
+  return noMemoryMachineNote(machine, t);
 }
