@@ -5,7 +5,7 @@ import { httpAction } from "./_generated/server";
 // Handlers whose modules reach the app's import graph load on the request that
 // needs them (lib/lazyHttp.ts): every request runs this file, so everything it
 // imports statically is paid for by every heartbeat and every 404.
-import { lazyHttp, registerLazyRoutes } from "./lib/lazyHttp";
+import { gateMemoryRoutes, lazyHttp, registerLazyRoutes } from "./lib/lazyHttp";
 import { LAZY_ROUTE_GROUPS } from "./lib/httpLazyGroups";
 import {
   CAST_ENV_PATH,
@@ -61,7 +61,7 @@ import {
   PUBLIC_REPO_PREFIXES as repoPublicPrefixes,
 } from "./repoPublicHttp";
 
-const http = httpRouter();
+const http = gateMemoryRoutes(httpRouter());
 // A `cast` route on this router: POST + OPTIONS, the device-binding gate and the CLI error shape (lib/cliRoute.ts).
 // A decision's 1-5 weight from `cast decide --impact`, on ask and on edit.
 const decisionImpactOf = (body: any) => ({ impact: typeof body.impact === "number" ? body.impact : undefined, impact_reason: typeof body.impact_reason === "string" ? body.impact_reason : undefined });
@@ -522,11 +522,7 @@ http.route({
   path: "/cli/search",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const corsHeaders = {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    };
+    const corsHeaders = CLI_CORS_HEADERS;
 
     try {
       const body = await request.json();
@@ -565,6 +561,7 @@ http.route({
         titles_only,
         self_conversation_id: typeof self_conversation_id === "string" ? self_conversation_id : undefined,
         self_session_id: typeof self_session_id === "string" ? self_session_id : undefined,
+        agent_read: body.agent_read === true ? true : undefined,
         include_self: include_self === true ? true : undefined,
       });
 
@@ -779,6 +776,7 @@ http.route({
         state,
         label,
         all_teams: all_teams === true ? true : undefined,
+        agent_read: body.agent_read === true ? true : undefined,
         inbox_cards: inbox_cards === true ? true : undefined,
         show_all: show_all === true ? true : undefined,
       });
@@ -852,11 +850,7 @@ http.route({
   path: "/cli/inbox",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const corsHeaders = {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    };
+    const corsHeaders = CLI_CORS_HEADERS;
 
     try {
       const body = await request.json();
@@ -870,6 +864,7 @@ http.route({
       }
 
       const result = await ctx.runQuery(api.conversations.inboxForCLI, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         show_all,
         state,
@@ -1016,6 +1011,7 @@ http.route({
       }
 
       const result = await ctx.runMutation(api.bookmarks.listFromCLI, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         project_path,
         limit,
@@ -1124,6 +1120,7 @@ http.route({
       }
 
       const result = await ctx.runMutation(api.decisions.list, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         id,
         touching,
@@ -1513,6 +1510,7 @@ http.route({
       }
 
       const result = await ctx.runMutation(api.patterns.list, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         search,
         tags,
@@ -1619,6 +1617,7 @@ http.route({
       }
 
       const result = await ctx.runMutation(api.patterns.get, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         name,
       });
@@ -1701,11 +1700,7 @@ http.route({
   path: "/cli/similar",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const corsHeaders = {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    };
+    const corsHeaders = CLI_CORS_HEADERS;
 
     try {
       const body = await request.json();
@@ -1732,6 +1727,7 @@ http.route({
         limit,
         self_conversation_id: typeof self_conversation_id === "string" ? self_conversation_id : undefined,
         self_session_id: typeof self_session_id === "string" ? self_session_id : undefined,
+        agent_read: body.agent_read === true ? true : undefined,
         include_self: include_self === true ? true : undefined,
       });
 
@@ -1762,11 +1758,7 @@ http.route({
   path: "/cli/blame",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const corsHeaders = {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    };
+    const corsHeaders = CLI_CORS_HEADERS;
 
     try {
       const body = await request.json();
@@ -1781,6 +1773,7 @@ http.route({
 
       const result = await ctx.runMutation(api.fileTouches.findByFile, {
         api_token,
+        agent_read: body.agent_read === true ? true : undefined,
         file_path,
         limit,
       });
@@ -1833,6 +1826,7 @@ http.route({
       }
 
       const result = await ctx.runQuery(api.blame.resolveBlame, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         shas,
         commits,
@@ -2812,7 +2806,7 @@ cliRoute("/cli/projects/set-session", async (ctx, body) => {
   return await ctx.runMutation(api.sessionProjects.setSessionProject, body);
 });
 // What a project produced (ct-94262): `cast project outputs`.
-cliRoute("/cli/projects/outputs", async (ctx, body) => ctx.runQuery((api as any).projectOutputs.get, { api_token: body.api_token, project_id: body.id }));
+cliRoute("/cli/projects/outputs", async (ctx, body) => ctx.runQuery((api as any).projectOutputs.get, { api_token: body.api_token, project_id: body.id, agent_read: body.agent_read, no_memory: body.no_memory }));
 
 // Initiatives (initiatives-projects-role-page.md I1): `cast initiative`.
 for (const [verb, fn] of [
