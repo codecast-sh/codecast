@@ -11,7 +11,8 @@ function canContinue(state: ReturnType<typeof useInboxStore.getState>, id: strin
   if (!row || row.has_pending || row.awaiting_input || row.pending_api_error || row.send_held ||
       row.inbox_killed_at || row.thread_state_status === "blocked" || (row.settle_ask && !row.settle_ask.stalled) ||
       convHasPendingSend(state.pendingMessages[id])) return false;
-  return agentStatusAt(row, now) === "stopped" && sidebarStatusOf(state, row, now) === "blocked";
+  // Stopped mid-turn, or read as stopped with its own work left: a process that slept since then reports no stop.
+  return (agentStatusAt(row, now) === "stopped" || !!row.settle_ask?.stalled) && sidebarStatusOf(state, row, now) === "blocked";
 }
 
 export function ContinueSession({ id, send }: { id: string; send: (text: string) => void }) {
