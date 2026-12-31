@@ -51,6 +51,7 @@ export * from "./cloudPlacementProgress";
 export * from "./cloudWorkspace";
 export * from "./localMirror";
 export * from "./cloudHostReport";
+export * from "./loginReport";
 export * from "./worktrees";
 export * from "./deviceName";
 export * from "./providerKeys";

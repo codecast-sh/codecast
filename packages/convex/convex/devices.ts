@@ -1001,6 +1001,9 @@ export const listDevices = query({
         // A cloud host's readiness and its laptop's report: each changes only when its content does.
         host_readiness: d.host_readiness ?? undefined,
         cloud_host: d.cloud_host ?? undefined,
+        // The logins it sends to the person's machines (loginReports.ts).
+        login_report: d.login_report ?? undefined,
+        login_answers: d.login_answers ?? undefined,
         // A wake in progress (web: lib/hostWake): work is waiting for the host
         // since wake_requested_at (its next beat clears it), and, when the
         // server starts it itself, how far that start has got. The lease fields

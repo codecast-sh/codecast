@@ -25,6 +25,7 @@ import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
 import { DeviceReservationControl } from "../../../components/settings/DeviceReservationControl";
+import { LeavingLogins } from "../../../components/settings/LeavingLogins";
 import { DevicePoolControl, PoolTeamControl } from "../../../components/settings/MachinePoolControls";
 import { ManagedDevicePill } from "../../../components/settings/ManagedDevicePill";
 import { useSharedWithLabel } from "../../../hooks/useDeviceSharing";
@@ -448,6 +449,7 @@ function MachineSummaryRow({ d, distinction, waiting, inactive }: { d: Device; d
         </button>
         <RemoveMachineButton d={d} />
       </div>
+      {!inactive && <LeavingLogins d={d} />}
       {waiting && <MachineWaitingSessions deviceId={d.device_id} />}
       {open && (
         <div className="pb-1.5 pl-9">

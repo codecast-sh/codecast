@@ -129,6 +129,7 @@ import { execGitIn, getCheckoutLocation, getGitLocation, repoCheckoutRoot } from
 import { bundleToSend } from "./remote/recordsHost.js";
 import { takeCopies } from "./remote/recordsCounts.js";
 import { copyAgentAuthToRemoteAsync, currentBranch, listScalewayHosts, remoteHome, type RemoteHost } from "./remote/session-move.js";
+import { LoginReporter } from "./remote/loginReport.js";
 import { LoginRounds, readKeyStore } from "./remote/loginRounds.js";
 import { KEY_STORE, LoginWatch } from "./remote/loginsGone.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush } from "./remote/agentAuth.js";
@@ -4468,8 +4469,10 @@ async function reachableTransferHosts(): Promise<RemoteHost[]> {
 
 /** Since when a login is gone here, and whether for good. Its look runs each minute, before the agent logins ask which hosts are awake. */
 const loginWatch = new LoginWatch({ dir: CONFIG_DIR, home: laptopHome });
+/** What the machines page and the phone show about those logins (remote/loginReport.ts). */
+const loginReporter = new LoginReporter({ dir: CONFIG_DIR, deviceId });
 /** The Claude login and provider key rounds (remote/loginRounds.ts); the agent logins below share its line on why a machine only gets renewals. */
-const loginRounds = new LoginRounds({ hosts: reachableTransferHosts, readKeys: () => readKeyStore(providerKeyStorePath(CONFIG_DIR)), keysGone: () => loginWatch.look().has(KEY_STORE), revive: async () => (await syncServiceRef?.reviveRemoteAuthBlocked()) ?? 0, log: (line) => log(line) });
+const loginRounds = new LoginRounds({ hosts: reachableTransferHosts, readKeys: () => readKeyStore(providerKeyStorePath(CONFIG_DIR)), keysGone: () => loginWatch.look().has(KEY_STORE), cleared: (host) => loginReporter.keysCleared(host), revive: async () => (await syncServiceRef?.reviveRemoteAuthBlocked()) ?? 0, log: (line) => log(line) });
 async function pushCredentialToRemoteHosts(reason: string, opts: { onlyIfChanged?: boolean } = {}): Promise<void> {
   if (!isRemoteDevice()) await loginRounds.claude(reason, opts);
 }
@@ -4585,6 +4588,7 @@ async function pushAgentAuthToRemoteHosts(reason: string, opts: { onlyIfChanged?
         continue;
       }
       agentAuthRefusalLogged.delete(key);
+      loginReporter.pushed(host, sent, res);
       for (const k of res.kept) {
         const kk = `${key}:${k}`;
         if (!agentAuthKeptLogged.has(kk)) { agentAuthKeptLogged.add(kk); log(`[REMOTE-AUTH] ${key}: ${keptLoginNote(k)}`); }
@@ -5933,6 +5937,7 @@ async function sendHeartbeat(): Promise<void> {
 
   // Counts about machines kept for their records, gone from here once the server took them (remote/recordsCounts.ts).
   const copies = takeCopies(logSwitch?.logUploadsOff());
+  const logins = isRemoteDevice() ? undefined : loginReporter.next();
   try {
     const deviceHostname = await stableHostnameAsync();
     // A slow tailscaled never holds the beat: past the wait this beat says
@@ -6051,6 +6056,8 @@ async function sendHeartbeat(): Promise<void> {
         tailnet,
         ...await syncHealthFields(),
         records_copies: copies?.counts,
+        // The logins about to go from this laptop's machines, and those another laptop is on record for: when it changed (remote/loginReport.ts).
+        login_report: logins?.report,
     }));
     // Bound the request: an untimed fetch here can hang indefinitely (observed
     // on a long-running daemon), starving device presence. Fail fast + retry.
@@ -6088,7 +6095,9 @@ async function sendHeartbeat(): Promise<void> {
     if (capabilityPayload) markCapabilityPayloadSent(capabilityPayload.hash);
     if (capabilityContents) markCapabilityContentsSent(capabilityContents.map((c) => c.hash));
     markHarnessChangesSent(harnessChanges);
+    logins?.sent();
     const data = await response.json();
+    for (const said of loginReporter.answer(data.login_answers)) log(`[REMOTE-AUTH] answered on the machines page: ${said}`);
     if (logSwitch?.noteHeartbeat(data, LOG_QUEUE_FILE)) remoteLogQueue = [];
     // Live replies (replyStream.ts): on for any of the user's teams. Before
     // the beat's commands, so a session this beat starts gets the hook; saved

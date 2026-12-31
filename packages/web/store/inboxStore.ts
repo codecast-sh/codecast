@@ -7346,6 +7346,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setDeviceReservation: (deviceId: string, purpose: string) => void;
   /** Settings > Machines' "Accept direct links" (peer-transport.md); the server home is devices.direct_links_off. */
   setDeviceDirectLinks: (deviceId: string, enabled: boolean) => void;
+  /** Remove a login that is gone from this computer from the machines now, or keep it there (Settings > Machines); `since` names the time it went. */
+  answerLeavingLogin: (deviceId: string, login: string, since: number, says: import("@codecast/shared/contracts").LoginAnswerSays) => void;
   setDeviceAppearance: (deviceId: string, change: { display_name?: string; icon?: string; icon_color?: string }, ownerUserId?: string) => void;
   /** Put one of the viewer's accounts in exactly these teams' pools (empty
    *  takes it back): Settings > Claude Accounts' pool pill. Server home is
@@ -10947,6 +10949,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
   setDeviceDirectLinks: action(function (this: Draft, deviceId: string, enabled: boolean) {
     const row = this.machineRoster.find((d) => d.device_id === deviceId) as any;
     if (row) row.direct_links_off = enabled ? undefined : true;
+  }),
+  answerLeavingLogin: action(function (this: Draft, deviceId: string, login: string, since: number, says: import("@codecast/shared/contracts").LoginAnswerSays) {
+    const row = this.machineRoster.find((d) => d.device_id === deviceId) as any;
+    if (row) row.login_answers = [...(row.login_answers ?? []).filter((a: { login: string }) => a.login !== login), { login, since, says, at: Date.now() }];
   }),
   // Settings > Devices' name and icon paint the machine's row: the roster's
   // for the viewer's own machines, the agent box list's for a box they admin.

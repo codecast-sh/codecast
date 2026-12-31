@@ -95,6 +95,9 @@ export type Device = {
   /** A cloud host's own readiness (its heartbeat) and its managing laptop's report (Settings > Machines). */
   host_readiness?: import("@codecast/shared/contracts").HostReadiness;
   cloud_host?: import("@codecast/shared/contracts").CloudHostReport;
+  /** The logins this computer sends to the person's machines: what is about to leave them, what one refused, and the presses its daemon has not carried out yet. */
+  login_report?: import("@codecast/shared/contracts").LoginReport;
+  login_answers?: import("@codecast/shared/contracts").LoginAnswer[];
   /** Work waiting for this host since then (its next beat clears it), and the server's own start of it when it owns one (lib/hostWake). */
   wake_requested_at?: number;
   cloud_wake?: { request_at: number; status: "pending" | "starting" | "awake" | "failed"; attempt: number; last_error?: string };
