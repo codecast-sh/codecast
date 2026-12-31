@@ -176,6 +176,7 @@ export const LITERAL_FALSE_POSITIVES: Record<string, string> = {
   "packages/convex/convex/signals.test.ts": "docs/line/principles.md is a principles value in a fixture",
   "packages/web/server/staticAssets.test.ts": "/docs/guide.js is a URL path passed to isBuildArtifactPath",
   "packages/cli/src/cloudAgents/codex.test.ts": "packages/web is a directory it makes inside a temporary git repo",
+  "packages/cli/src/workspace/ownCopy.test.ts": "packages/web/node_modules is a directory it makes inside a temporary git repo",
   "packages/web/lib/__tests__/tabLocation.test.ts": "/docs/test and docs/why?#.md are tab URLs it parses",
 };
 
