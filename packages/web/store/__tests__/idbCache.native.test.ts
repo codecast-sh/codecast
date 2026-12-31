@@ -558,11 +558,30 @@ describe("idbCache.native cache ownership", () => {
     expect(kv.get("catchup:watermark")).toBe("{}");
   });
 
-  it("deletes a cache when no account is signed in", async () => {
-    await writeCacheFor("userA");
-    signedInAs(null);
-    expect(loadPaintCacheSync()).toBeNull();
-    await purgeLocalCache();
+  // Launched with the sign-in gone and no sign-out behind it: the cache goes,
+  // and what its owner typed waits for them alone (ct-122568).
+  it("with nobody signed in, keeps only what the owner typed, and only for them", async () => {
+    const launchSignedOut = async () => {
+      kv.clear();
+      await writeCacheFor("userA");
+      writePatchesToIDB([{ op: "replace", path: ["drafts"], value: {} } as any], { drafts: { c: { draft_message: "half a thought" } } });
+      kv.set("col:sessions:c", JSON.stringify({ _id: "c", title: "not started" }));
+      await flushPersistence();
+      persistPendingMessageChanges({}, { c: [{ _id: "p1", _clientId: "p1", role: "user", content: "A typed", timestamp: 2 }] }, "userA");
+      signedInAs(null);
+      expect(loadPaintCacheSync()).toBeNull();
+      expect(await loadCache()).toBeNull();
+      expect(ownedKeys().sort()).toEqual(["col:sessions:c", "meta:currentUser", "meta:drafts", "pendingInput:v1:userA:p1"]);
+    };
+    await launchSignedOut();
+    signedInAs("userA");
+    const back = await loadCache();
+    expect(back?.drafts).toEqual({ c: { draft_message: "half a thought" } });
+    expect(back?.pendingMessages?.c?.map((m: any) => m.content)).toEqual(["A typed"]);
+
+    await launchSignedOut();
+    signedInAs("userB");
+    expect(await loadCache()).toBeNull();
     expect(ownedKeys()).toEqual([]);
   });
 

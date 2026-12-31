@@ -18,7 +18,8 @@ import { putStampedOutboxRow, rewriteOutboxRow } from "./outboxStampedPut";
 import { authPrincipal } from "../lib/authPrincipal";
 import { DOCS_SHOTS } from "../lib/docsShots/flag";
 import { recordCacheEvent } from "./cacheEvents";
-import { createCacheOwnership } from "./cacheOwnership";
+import { createCacheOwnership, diskNames, ownerStampRow } from "./cacheOwnership";
+import { PENDING_INPUT_PREFIX, purgeKeepingInput, type TypedInput } from "./keptInput";
 import { salvageV2Outboxes } from "./idbV2Salvage";
 import { connectLivenessLane, flushLivenessWrites, holdLiveMeta, holdLivenessRows, holdLivenessSyncMeta, resetLivenessLane } from "./idbLivenessLane";
 import { persistableFromThisTab } from "./agentTabArrangement";
@@ -219,7 +220,6 @@ export function isPersistedStoreKey(key: string): boolean {
   return isPersistedClientStoreKey(key);
 }
 
-const PENDING_INPUT_PREFIX = "pendingInput:v1:";
 let pendingJournalFlush: Promise<void> | null = null;
 let pendingJournalEpoch = 0;
 
@@ -300,7 +300,6 @@ async function loadPendingInput(ownerId?: string): Promise<PendingMessages> {
 const ownershipApi = createCacheOwnership({
   db,
   sessions: COLLECTION_TABLES.sessions,
-  pendingInputPrefix: PENDING_INPUT_PREFIX,
   purge: (opts) => purgeLocalCache(opts),
   onServed: () => { cacheServed = true; },
 });
@@ -434,7 +433,8 @@ export async function loadCache(
 ): Promise<Record<string, any> | null> {
   try {
     const wanted = keys ? new Set(keys) : null;
-    if ((await ensureCacheOwnership()) === null) {
+    const served = await ensureCacheOwnership();
+    if (served === null) {
       // No collection row is served without a matching persisted user row.
       // Pending input is keyed by its owner, so the principal's own rows are
       // theirs whatever the rest of the disk holds; they are served even
@@ -531,7 +531,7 @@ export async function loadCache(
     }
 
     if (!wanted || wanted.has("pendingMessages") || wanted.has("queuedMessages")) {
-      const ownerId = context.currentUser?._id ?? result.currentUser?._id ?? (await db.meta.get("currentUser"))?.value?._id;
+      const ownerId = context.currentUser?._id ?? result.currentUser?._id ?? (await db.meta.get("currentUser"))?.value?._id ?? served;
       if (ownerId) {
         result.pendingMessages = await loadPendingInput(ownerId);
         result.queuedMessages = queuedMessagesFromPending(result.pendingMessages);
@@ -824,6 +824,10 @@ let purging: Promise<void> | null = null;
 
 export function purgeLocalCache(opts?: {
   keepPendingInputFor?: string | null;
+  /** That account is no longer signed in, so the emptied disk is nobody's. */
+  signedOut?: boolean;
+  /** What that account's window held in memory (store/typedInput.ts). */
+  typed?: TypedInput;
   /** Why, for the record (store/cacheEvents.ts). */
   reason?: string;
   detail?: Record<string, unknown>;
@@ -831,20 +835,22 @@ export function purgeLocalCache(opts?: {
   if (purging) return purging;
   const keep = opts?.keepPendingInputFor ?? null;
   recordCacheEvent("purge", { reason: opts?.reason ?? "unspecified", keepPendingInputFor: keep, ...opts?.detail });
-  purging = purgeLocalCacheNow(keep).finally(() => { purging = null; });
+  purging = purgeLocalCacheNow(keep, opts?.signedOut ?? false, opts?.typed ?? null).finally(() => { purging = null; });
   return purging;
 }
 
-async function purgeLocalCacheNow(keepPendingInputFor: string | null): Promise<void> {
+async function purgeLocalCacheNow(keepPendingInputFor: string | null, signedOut: boolean, typed: TypedInput | null): Promise<void> {
   purgeInProgress = true;
   try {
-    await purgeLocalCacheSteps(keepPendingInputFor);
+    await purgeLocalCacheSteps(keepPendingInputFor, signedOut, typed);
   } finally {
     purgeInProgress = false;
   }
 }
 
-async function purgeLocalCacheSteps(keepPendingInputFor: string | null): Promise<void> {
+async function purgeLocalCacheSteps(keepPendingInputFor: string | null, signedOut: boolean, typed: TypedInput | null): Promise<void> {
+  // A message typed a moment ago may still be only in the journal; it is filed before the journal goes.
+  if (keepPendingInputFor) await flushPendingMessageJournal().catch(() => {});
   pendingJournalEpoch++;
   clearPendingMessageJournal(localStorage);
   await pendingJournalFlush;
@@ -853,12 +859,19 @@ async function purgeLocalCacheSteps(keepPendingInputFor: string | null): Promise
   metaWriter.drop();
   resetLivenessLane();
   lastPersisted.clear();
-  // A cache purged from under a signed-in principal (someone else's rows were
-  // on disk) keeps that principal's own pending input: keyed by owner, it was
-  // never the other account's, and a typed message must not vanish.
-  let kept: Array<{ key: string; value: any }> = [];
+  // Purged for one principal (someone else's rows were on disk, or their own
+  // sign-in ended under them), the cache keeps what that principal typed
+  // (keptInput.ts). A disk that refuses is deleted whole, as on a sign-out.
   if (keepPendingInputFor) {
-    try { kept = await db.meta.where("key").startsWith(`${PENDING_INPUT_PREFIX}${keepPendingInputFor}:`).toArray(); } catch { kept = []; }
+    try {
+      return await purgeKeepingInput(db as any, keepPendingInputFor, {
+        typed,
+        ownsDisk: (evidence) => diskNames(keepPendingInputFor, evidence),
+        stamp: ownerStampRow(signedOut ? null : keepPendingInputFor, signedOut ? "purged-sign-in-ended" : "purged-for-principal"),
+      });
+    } catch (error) {
+      recordCacheEvent("db-open-failed", { step: "purge-keeping-input", error: String(error) });
+    }
   }
   closeExpected = "purge";
   try {
@@ -871,10 +884,10 @@ async function purgeLocalCacheSteps(keepPendingInputFor: string | null): Promise
     // account, so reopen (an empty database with the current schema) now.
     await db.open().catch((error) => recordCacheEvent("db-open-failed", { step: "reopen-after-purge", error: String(error) }));
   }
-  if (kept.length) await db.meta.bulkPut(kept);
   // Stamp the emptied disk at once, so the next window to boot reads an owner
   // instead of rows that name nobody and purging again: the principal it was
   // purged for, or the signed-out tombstone, which makes anything a sibling
   // re-persists for the account just left provably foreign.
-  await writeOwnerStamp(keepPendingInputFor, keepPendingInputFor ? "purged-for-principal" : "purged-leaving-account");
+  const owner = signedOut ? null : keepPendingInputFor;
+  await writeOwnerStamp(owner, owner ? "purged-for-principal" : "purged-leaving-account");
 }
