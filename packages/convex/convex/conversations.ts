@@ -146,7 +146,7 @@ import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { linkedPullRequestNumbers } from "./lib/prSessions";
-import { inheritNoMemory, noMemoryFor } from "./lib/sessionStarts";
+import { inheritNoMemory, noMemoryFor, RESTART_GHOST_ARGS, type RestartGhostContext } from "./lib/sessionStarts";
 import { leavesNoMemory, resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
 import { copyPrivacy, patchConversationVisibility } from "./lib/conversationVisibility";
 import { isStaff } from "./lib/staff";
@@ -13962,20 +13962,6 @@ export const rewindSession = mutation({
 // cached copy, because for a deleted row the server knows nothing.
 // ---------------------------------------------------------------------------
 
-const RESTART_GHOST_ARGS = {
-  session_id: v.optional(v.string()),
-  project_path: v.optional(v.string()),
-  agent_type: v.optional(v.string()),
-  title: v.optional(v.string()),
-};
-
-type RestartGhostContext = {
-  session_id?: string;
-  project_path?: string;
-  agent_type?: string;
-  title?: string;
-};
-
 export async function resolveRestartTarget(
   ctx: MutationCtx,
   userId: Id<"users">,
@@ -14090,6 +14076,7 @@ export async function resolveRestartTarget(
     session_id: sessionId,
     title: ghost.title,
     project_path: ghost.project_path,
+    ...(await noMemoryFor(ctx, ghost.no_memory)),
     started_at: now,
     updated_at: now,
     message_count: 0,

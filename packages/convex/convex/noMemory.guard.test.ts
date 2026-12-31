@@ -152,7 +152,7 @@ describe("every place that makes a conversation says whether it hands the flag d
   };
   // hand-downs: calls of noMemoryFor (a birth, or a parent learned later: a link, a station joining its run, a run stamped under its parent).
   const HAND_DOWNS: Record<string, number> = {
-    "dispatch.ts": 1, "spawn.ts": 1, "tasks.ts": 1, "workflow_runs.ts": 2, "conversations.ts": 5, "lib/agentTaskRows.ts": 1,
+    "dispatch.ts": 1, "spawn.ts": 1, "tasks.ts": 1, "workflow_runs.ts": 2, "conversations.ts": 6, "lib/agentTaskRows.ts": 1,
   };
   test("the inserts and the hand-downs are the ones listed", () => {
     expect(countIn(/insert\("conversations"/g)).toEqual(INSERTS);
