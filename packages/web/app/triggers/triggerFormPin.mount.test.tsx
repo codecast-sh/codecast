@@ -40,7 +40,7 @@ const choose = (host: HTMLElement, label: string, value: string) => act(async ()
 test("a copy shows the pin it carries, and drops it with the agent that cannot take it", async () => {
   const f = await mount({ seedTask: pinned });
   expect(runsOn(f.host)).toBe("account:work");
-  await choose(f.host, "Agent", "codex");
+  await choose(f.host, "Agent", "gemini");
   expect(runsOn(f.host)).toBeUndefined();
   await f.unmount();
 });
@@ -182,15 +182,15 @@ test("a change of agent takes off the profile of the old one in the same edit, s
 
 test("a change to an agent with no picker takes the pin off too, and moving back shows it again", async () => {
   const sent = await saved(opencodePinned, async (host) => {
-    await choose(host, "Agent", "codex");
+    await choose(host, "Agent", "gemini");
     expect(runsOn(host)).toBeUndefined();
     expect(host.textContent).toContain("profile go comes off");
     await choose(host, "Agent", "opencode");
     expect(runsOn(host)).toBe("opencode:go");
     expect(host.textContent).not.toContain("comes off");
-    await choose(host, "Agent", "codex");
+    await choose(host, "Agent", "gemini");
   });
-  expect(sent).toMatchObject({ agent_type: "codex", opencode_profile: "" });
+  expect(sent).toMatchObject({ agent_type: "gemini", opencode_profile: "" });
 });
 
 test("a copy of my OpenCode trigger names the original so the server copies its profile", async () => {

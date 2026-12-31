@@ -6,8 +6,8 @@ import type { TriggerRunValues } from "./triggerFormFields";
 
 export interface TriggerPin { cc_account?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string }
 /** Every field a pin lives in. The picker sets an account and a Claude provider profile for a Claude run and an OpenCode
- *  profile for an OpenCode run, and carries the others untouched: a Codex profile set from the command line is shown, kept
- *  through an edit of anything else, and comes off only when the person picks the machine's login. */
+ *  or Codex profile for a run of that agent, and carries the others untouched: a profile of another agent that a row still
+ *  holds is shown, kept through an edit of anything else, and comes off only when the person picks something else. */
 const PIN_KEYS = ["cc_account", "claude_profile", "codex_profile", "opencode_profile"] as const;
 
 /** The pin a stored or copied trigger carries, as the form shows it. Names reach only the trigger's owner. */
@@ -15,8 +15,8 @@ export function pinOf(t: TriggerPins | undefined): TriggerPin {
   return Object.fromEntries(PIN_KEYS.filter((k) => t?.[k]).map((k) => [k, t![k]]));
 }
 
-/** The part of a pin the agent can take: a Claude run takes an account or a Claude provider profile, an OpenCode run its
- *  own profile, and no other agent any. The server refuses a pin of another agent, so a change of agent drops the rest. */
+/** The part of a pin the agent can take: a Claude run takes an account or a Claude provider profile, a Codex or an
+ *  OpenCode run its own profile, and no other agent any. The server refuses a pin of another agent, so a change of agent drops the rest. */
 export function pinForAgent(agent: string, pin: TriggerPin): TriggerPin {
   const client = triggerClientOf(agent);
   const kind = triggerProfileKindOf(client);
