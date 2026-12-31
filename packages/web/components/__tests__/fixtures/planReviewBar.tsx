@@ -170,6 +170,19 @@ test("a card that is not waiting says what happened, in the agent's words when i
   expect(opened).toEqual(["k17x"]);
 });
 
+test("an answer given in an agent's tab says so, as the decision's page does, and one given in a person's tab says nothing of it", async () => {
+  for (const [answer_index, state] of [[0, "approved"], [1, "changes"]] as const) {
+    document.body.innerHTML = "";
+    const tab = await mount({ status: "answered", answer_index, answered_by: { kind: "user", id: "u_me", agent_tab: true } });
+    expect(bar(tab).dataset.planReview).toBe(state);
+    expect(tab.textContent).toContain("in an agent's tab");
+    document.body.innerHTML = "";
+    const own = await mount({ status: "answered", answer_index, answered_by: { kind: "user", id: "u_me" } });
+    expect(bar(own).dataset.planReview).toBe(state);
+    expect(own.textContent).not.toContain("agent's tab");
+  }
+});
+
 test("a press that could not be sent yet stays painted: the outbox sends it when it can", async () => {
   failWith = new Error("Your request timed out");
   const host = await mount({}, "h2");

@@ -117,6 +117,8 @@ export type PlanReviewRow = {
   plan_review?: { plan_id: string; round: number; hash: string } | null;
   /** The asking session ended or was killed (convex planReviewFor): nobody waits for an answer. */
   asker_ended?: boolean;
+  /** Who answered it, and the route (convex lib/answerRoute.ts): `agent_tab` for an answer pressed in a tab an agent drives. */
+  answered_by?: { kind: string; id: string; via?: string; agent_tab?: boolean } | null;
   /** The agent's own words when it took the card back (cast decide cancel --reason). */
   withdrawn_reason?: string;
   /** Whom the card asks (else its owner): the people who may answer it (shared personMayResolve). */
@@ -149,7 +151,7 @@ export function planReviewSig(rows: Record<string, PlanReviewRow | undefined>, p
   let sig = "";
   for (const id in rows) {
     const r = rows[id];
-    if (r?.plan_review && String(r.plan_review.plan_id) === planId) sig += `${r._id}|${r.plan_review.round}|${r.plan_review.hash}|${r.status}|${r.answer_index ?? ""}|${r.asker_ended ? 1 : 0}|${r.conversation_id ?? ""}|${r.withdrawn_reason ?? ""}|${r.user_id ?? ""}|${r.asked_user_ids?.join(",") ?? ""};`;
+    if (r?.plan_review && String(r.plan_review.plan_id) === planId) sig += `${r._id}|${r.plan_review.round}|${r.plan_review.hash}|${r.status}|${r.answer_index ?? ""}|${r.asker_ended ? 1 : 0}|${r.answered_by?.agent_tab ? 1 : 0}|${r.conversation_id ?? ""}|${r.withdrawn_reason ?? ""}|${r.user_id ?? ""}|${r.asked_user_ids?.join(",") ?? ""};`;
   }
   return sig;
 }

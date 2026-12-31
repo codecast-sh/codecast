@@ -8,7 +8,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { api } from "../_generated/api";
 import { canAccessConversation } from "./access";
-import { decisionRowsForViewer, askCore, finalizeAnswer, inViewerQueue, personMayResolve, withdrawCore, withLiveSession, userMayRead } from "../sessionDecisions";
+import { answerRefusal, decisionRowsForViewer, askCore, finalizeAnswer, inViewerQueue, personMayResolve, withdrawCore, withLiveSession, userMayRead } from "../sessionDecisions";
 import { writingSessionOfRef } from "../conversationSessionLookup";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { decisionAnswerClientId, formatDecisionAnswer } from "@codecast/shared/contracts";
@@ -171,7 +171,7 @@ export const approvalMessage = (title: string, round: number, hash: string, path
  * notes (nothing to send). One press wins; a second, or one from another device, finds the card answered and changes
  * nothing, so every note goes once. The answer is delivered into the asking session, which a stopped one wakes for.
  */
-export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decision_id: string; action: PlanReviewAnswer; hash?: string; notes?: unknown }): Promise<any> {
+export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decision_id: string; action: PlanReviewAnswer; hash?: string; notes?: unknown; agent_tab?: boolean }): Promise<any> {
   const id = ctx.db.normalizeId("session_decisions", a.decision_id);
   const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
   const review = row?.plan_review;
@@ -187,6 +187,11 @@ export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decis
     return { refused: "superseded", error: `Round ${latest.round} replaced this one`, round: latest.round, ...(open ? { decision_id: open._id, short_id: open.short_id } : {}) };
   }
   if (row.status !== "pending") return { already_resolved: true, status: row.status, sent: await sentAmong(ctx, userId, review.plan_id, a.notes) };
+  // Who answers, and by which route (lib/answerRoute.ts): refused as any card's answer is, before a note is written.
+  const verdict = { status: "answered" as const, answer_index: a.action === "approve" ? APPROVE : CHANGES };
+  const by = { kind: "user" as const, id: String(userId), user_id: userId, signed_in: true, plan_review: true, ...(a.agent_tab ? { agent_tab: true } : {}) };
+  const refusal = await answerRefusal(ctx as any, row, by, verdict);
+  if (refusal) return { error: refusal };
   // Approve names the text the screen drew (the plan's page draws the round's own text, plans.webGet), so no one approves words they did not read.
   if ((a.action === "approve" && !a.hash) || (a.hash && a.hash !== review.hash)) return { refused: "stale", error: "The plan on your screen is not the one this card asks about" };
   const plan: Doc<"plans"> | null = await ctx.db.get(review.plan_id);
@@ -215,8 +220,6 @@ export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decis
   if (a.action === "changes" && unsent.length === 0) return { refused: "no_notes", error: "Write a note first" };
 
   const now = Date.now();
-  const verdict = { status: "answered" as const, answer_index: a.action === "approve" ? APPROVE : CHANGES };
-  const by = { kind: "user" as const, id: String(userId), user_id: userId, signed_in: true, plan_review: true };
   const result = await finalizeAnswer(ctx as any, row, verdict, by, { deliver: false, now });
   if (result.already_resolved) return { already_resolved: true };
 
