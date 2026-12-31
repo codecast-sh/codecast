@@ -26,3 +26,17 @@ export const RUN_WORKTREE_WAIT_MS = 20 * 60_000;
  * at half that wait it failed 24 runs in an hour that were only waiting their turn for a worktree (ct-121887).
  */
 export const STRANDED_PENDING_MS = RUN_WORKTREE_WAIT_MS + 5 * 60_000;
+
+/** How often a machine still making a run's worktree says so (cli workflow/launchAlive.ts, workflow_runs.preparing_at). */
+export const PREPARING_REPORT_MS = 2 * 60_000;
+
+/** How long after its last report such a machine counts as gone. */
+export const PREPARING_GONE_MS = 10 * 60_000;
+
+/**
+ * Whether a pending run a machine took at `since` has no runner coming: its machine reported since then and fell
+ * silent, or never reported (a CLI from before the reports) and the longest wait is over.
+ */
+export function strandedPending(run: { preparing_at?: number }, since: number, now: number): boolean {
+  return run.preparing_at && run.preparing_at >= since ? now - run.preparing_at > PREPARING_GONE_MS : now - since > STRANDED_PENDING_MS;
+}
