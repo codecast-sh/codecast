@@ -1,7 +1,9 @@
 // A send its machine takes and fails before any step began goes to the target's `fallback_workflow` on GitHub.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
-import { CLI, MAC, TOKEN, world } from "./deploySendersFallback.testkit";
+import { SKIP_SENDER_MS } from "./deploySenders";
+import { requestTargetDeployCore } from "./deployTargetRequest";
+import { CLI, MAC, REPO, sha, TOKEN, world } from "./deploySendersFallback.testkit";
 
 setDefaultTimeout(120_000);
 
@@ -109,4 +111,50 @@ test("a send that expired unread is asked of its machine again once it is back, 
     // The new one is on its way: the next sweep asks nothing more.
     expect(await w.sweep()).toEqual({ moved: [] });
   }
+});
+
+// dp-10417, Dec 31: its Send could not read the deploy, and its run was on record.
+test("a step that could not read its deploy ran nothing, so the send is cut on GitHub; once the send is entered it fails", async () => {
+  const note = "Stopped at a step: The codecast backend timed out after 45000ms on /cli/deploys/get; it may be overloaded.";
+  for (const [fields, said, moved] of [
+    [{}, note, true],
+    [{ entered: "send" }, note, false],
+    [{ sent_at: 1 }, note, false],
+    [{}, note.replace("/cli/deploys/get", "/cli/line/deploy/report"), false],
+  ] as const) {
+    const w = await world();
+    const run_id = await w.t.run((ctx) => ctx.db.insert("workflow_runs", { user_id: w.user, status: "running", node_statuses: [], created_at: 1, updated_at: 1 } as any));
+    await w.patchDeploy({ status: "running", run_id, ...fields });
+    const r = await w.t.mutation(api.deploys.report, { api_token: TOKEN, deploy: "dp-1", device_id: MAC, status: "failed", note: said } as any);
+    expect(r).toMatchObject(moved ? { status: "requested", moved_to: "GitHub" } : { status: "failed" });
+    expect((await w.dp()).dispatch?.workflow).toBe(moved ? "cut-cli-release.yml" : undefined);
+  }
+});
+
+test("an automatic send skips a machine that just could not take one, and only for a while", async () => {
+  const w = await world({ macSeen: 0 });
+  const auto = (over: Record<string, unknown> = {}) => w.t.run((ctx) => requestTargetDeployCore(ctx as any, w.user, { team_id: w.team, repository: REPO, target: "cli", sha: sha(3), auto: true, ...over } as any));
+  const commands = async () => (await w.t.run((ctx) => ctx.db.query("daemon_commands").collect())).length;
+  await w.sweep(); // offline: dp-1 goes to GitHub
+  expect((await w.dp()).dispatch?.workflow).toBe("cut-cli-release.yml");
+  const end = (short: string, fields: Record<string, unknown> = {}) => w.patchDeploy({ status: "failed", ...fields }, short);
+  await end("dp-1");
+
+  await auto();
+  const d = await w.dp("dp-2");
+  expect(d).toMatchObject({ status: "requested", sha: sha(3), dispatch: { state: "queued", workflow: "cut-cli-release.yml" }, note: "Its machine could not send dp-1: cutting on GitHub" });
+  expect([d.device_id, d.send_command, await commands()]).toEqual([undefined, undefined, 1]);
+  await end("dp-2");
+
+  // A person's press asks the machine.
+  await auto({ auto: false });
+  expect((await w.dp("dp-3")).device_id).toBe(MAC);
+  expect(await commands()).toBe(2);
+  await end("dp-3");
+
+  // dp-2 went straight to GitHub, so it is no evidence once dp-1 is old.
+  await end("dp-1", { created_at: Date.now() - SKIP_SENDER_MS - 1 });
+  await auto();
+  expect(await w.dp("dp-4")).toMatchObject({ device_id: MAC });
+  expect((await w.dp("dp-4")).dispatch).toBeUndefined();
 });

@@ -151,8 +151,8 @@ async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now: number, f
  * which the cut and its finalize carry in their run-names, so their runs land on it (deployTargetsCi.ts
  * recordFallbackCut).
  */
-export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"deploy_targets">, command: Doc<"daemon_commands">, why: string, now = Date.now()): Promise<void> {
-  if (!command.executed_at && !command.claimed_at) await ctx.db.patch(command._id, { executed_at: now, error: `${d.short_id} sent through GitHub` });
+export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"deploy_targets">, command: Doc<"daemon_commands"> | null, why: string, now = Date.now()): Promise<void> {
+  if (command && !command.executed_at && !command.claimed_at) await ctx.db.patch(command._id, { executed_at: now, error: `${d.short_id} sent through GitHub` });
   // A deploy asked for with no commit (a press of Deploy) learns it at its machine's first step, which never comes: it
   // takes main's head as codecast has read it, as a GitHub-sent deploy does, so its live reader can finish it.
   const sha = d.sha ?? (await mainCommitsAfter(ctx, t.repository, (await latestLiveDeploy(ctx, d.workspace, d.target, t.repository))?.sha ?? null)).commits.at(-1)?.sha;
@@ -187,6 +187,24 @@ async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now
   return true;
 }
 
+/** A step that could not read its deploy from the server ran nothing: the read comes before the step says it begins and
+ *  before its command (dp-10417, Dec 31, whose run was on record). */
+const UNREAD_DEPLOY = /^Stopped at [^:\n]+: The codecast backend timed out after \d+ms on \/cli\/deploys\/get\b/;
+
+/** An automatic send skips a machine that could not take one of the target's sends this recently. */
+export const SKIP_SENDER_MS = 3 * 60 * 60_000;
+
+/**
+ * The deploy of `recent` that shows a target's machine cannot send now: asked of it, and cut on GitHub instead. While
+ * there is one, an automatic send goes to GitHub at once. On Dec 31 the Main Mac failed every CLI release for six hours,
+ * and each lost minutes there first. A send that went straight to GitHub names no command, so it is no evidence, and the
+ * machine gets the next one after SKIP_SENDER_MS. A person's press always asks the machine.
+ */
+export function senderFailing(t: Pick<Doc<"deploy_targets">, "fallback_workflow" | "device_id">, recent: Doc<"deploys">[], now: number): Doc<"deploys"> | null {
+  if (!t.fallback_workflow || !t.device_id) return null;
+  return recent.find((d) => sentThroughGithub(d) && !!d.send_command && d.device_id === t.device_id && now - d.created_at < SKIP_SENDER_MS) ?? null;
+}
+
 /**
  * A deploy its own machine reports failed while it is still requested, or whose runner there ended with nothing sent and
  * nothing left to go on with it (diedBeforeSend): the failure is the machine's (each step says running before it does
@@ -195,7 +213,9 @@ async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now
  * dp-10351, and no CLI release went out for an hour and a half. Returns whether it went.
  */
 export async function failedStartToGithub(ctx: any, d: Doc<"deploys">, args: { api_token?: string; device_id?: string; note?: string; status?: string }, now = Date.now()): Promise<boolean> {
-  if ((args.status && d.status !== "requested") || !diedBeforeSend(d) || !d.device_id || reportingDevice(args) !== d.device_id) return false;
+  const unread = args.status === "failed" && UNREAD_DEPLOY.test(args.note ?? "") && diedBeforeSend({ ...d, run_id: undefined });
+  if (!unread && ((args.status && d.status !== "requested") || !diedBeforeSend(d))) return false;
+  if (!d.device_id || reportingDevice(args) !== d.device_id) return false;
   return await stoppedSendToGithub(ctx, d, (args.note ?? "no cause given").split("\n")[0]!.slice(0, 300), now, `failed before its ${d.status === "requested" ? "first step" : "send"}`);
 }
 
