@@ -26,6 +26,19 @@ const lay = (rows: AssembledChange[], runs: ShippingRun[], over: Partial<RunRows
   layRuns(repo, rows, { runs, shippers: [], checkouts: [{ path: "/src/app", repository: repo }] as RunRows["checkouts"], readerOf: () => ({ id: "u_me" }), tasksOfPull: () => [], ...over });
 
 describe("groups", () => {
+  test("a stopped change needs attention only while nobody has it: a session's moves, and one behind a blocker waits", () => {
+    const at = (owed?: object) => {
+      const c = one(changeAnswer(2, { runs: [checkingRun("r2", { status: "failed", current_node_id: "ci", node_statuses: [{ node_id: "ci", status: "failed" }], ...(owed ? { owed } : {}) } as never)] }));
+      return [listGroupOf(c, now), c.lifecycle.now.detail];
+    };
+    expect(at()).toEqual(["you", null]);
+    expect(at({ by: "nobody", why: "Its session could not be reached" })).toEqual(["you", null]);
+    expect(at({ by: "session", why: "A new session has it" })).toEqual(["moving", "a session has it"]);
+    expect(at({ by: "blocked", why: "Waits for ct-7" })).toEqual(["waiting", "waits for ct-7"]);
+    // A server from before said only why.
+    expect(at({ why: "A new session has it" })).toEqual(["you", null]);
+  });
+
   test("by who acts next until it is out, then shipped or closed", () => {
     const at = (c: CodeChangeView) => listGroupOf(one(c), now);
     expect(at(changeAnswer(1, { runs: [checkingRun("r1")] }))).toBe("moving");

@@ -30,7 +30,7 @@ function liveAt(now: LifecycleNow, reach: DeployReach | null): number | null {
 /** When a now that failed, was stopped or went back began. */
 function stoppedAt(now: LifecycleNow, reach: DeployReach | null): number | null {
   if (now.word === "rolled back") return latest(speaking(reach!).filter((t) => t.state === "rolled_back").map((t) => t.now?.at));
-  if (now.state !== "failed" && now.state !== "stopped") return null;
+  if (now.state !== "failed" && now.state !== "stopped" && now.word !== "stopped") return null;
   return now.since ?? (now.word === "deploy failed" && reach ? latest(speaking(reach).filter((t) => t.state === "failed").map((t) => t.deploy?.at)) : null);
 }
 

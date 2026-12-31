@@ -123,6 +123,12 @@ test('one whose run stopped says who has it, and opens that session', async () =
   expect(pushed).toEqual([`/session/${session.conversation_id}`]);
 });
 
+test('one that waits names what it waits for once, in the ink of a wait', async () => {
+  await page({ runs: [{ ...ended('Stopped: CI failed on this change'), owed: { why: 'Waits for ct-77', by: 'blocked', session } }] });
+  expect(words(one('change-next'))).toContain('Waits for');
+  expect(now()).toBe('Stopped <textMuted>');
+});
+
 test('why a run stopped is said once: by the station that gave the reason', async () => {
   await page({ runs: [ended('Stopped: CI failed on this change', { node_statuses: [{ node_id: 'ci', label: 'Local CI', status: 'failed', outcome: 'failure', started_at: CHANGE_NOW - 9e5, completed_at: CHANGE_NOW, result_preview: 'CI failed on this change' }] })] });
   expect(words(one('change-stage-detail-check')).split('CI failed on this change')).toHaveLength(2);

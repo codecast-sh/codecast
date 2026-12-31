@@ -28,8 +28,10 @@ const TABLE: ReadonlyArray<{ row: string; facts: Omit<ChangeFacts, "vehicle">; r
   { row: "held while main is red", facts: { run: run("main_red") }, reads: ["land", "main is red", "muted", "main_run"] },
   { row: "the merge is off, or handed to a role", facts: { run: run("handed", { who: "release", live: false }) }, reads: ["land", "with @release", "muted", "role"] },
   { row: "the landing could not be confirmed", facts: { run: run("landing_unknown", { live: false }) }, reads: ["land", "landing unknown", "dim", "attempt"] },
-  { row: "stopped, and can resume where it stopped", facts: { run: run("stopped", { live: false, resume_at: "pr" }) }, reads: ["check", "stopped", "red", "resume"] },
-  { row: "stopped, and has to run again", facts: { run: run("stopped", { live: false, stage: "land" }) }, reads: ["land", "stopped", "red", "ship_again"] },
+  { row: "stopped, and nobody has it: it can resume where it stopped", facts: { run: run("stopped", { live: false, resume_at: "pr" }) }, reads: ["check", "stopped", "red", "resume"] },
+  { row: "stopped, and nobody has it: it has to run again", facts: { run: run("stopped", { live: false, stage: "land" }) }, reads: ["land", "stopped", "red", "ship_again"] },
+  { row: "stopped, and a session has it", facts: { run: run("stopped", { live: false, resume_at: "pr", owed: { by: "session", why: "A new session has it" } }) }, reads: ["check", "stopped", "orange", "resume"] },
+  { row: "stopped, and it waits for something or restarts by itself", facts: { run: run("stopped", { live: false, stage: "land", owed: { by: "blocked", why: "Waits for ct-7" } }) }, reads: ["land", "stopped", "muted", "ship_again"] },
   { row: "stopped by a person", facts: { run: run("cancelled", { live: false, who: "Sam" }) }, reads: ["check", "stopped by Sam", "muted", "ship_again"] },
   { row: "on main, the deploy is held for a person", facts: { land: landed, reach: reach("waiting"), run: run("deploy_held", { mine: true }) }, reads: ["deploy", "deploy held", "blue", "press_deploy"] },
   { row: "on main, waiting for a deploy", facts: { land: landed, reach: reach("waiting"), run: run("deploy_waiting") }, reads: ["deploy", "not live yet", "muted", null] },
@@ -50,8 +52,15 @@ describe("CH2's run-state table", () => {
     const doc = readFileSync(new URL("../../../docs/architecture/changes.md", import.meta.url), "utf8");
     const rows = doc.slice(doc.indexOf("| Run state |")).split("\n\n")[0].split("\n").slice(2).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
     expect(rows.map((r) => r[0])).toEqual(TABLE.map((t) => t.row));
-    const words = (w: string) => w.replace("`<name>`", "Sam").replace("`<role>`", "release");
+    const words = (w: string) => w.replace("`<name>`", "Sam").replace("`<role>`", "release").replace(/^stopped, .*/, "stopped");
     expect(rows.map((r) => [words(r[2]), r[3]])).toEqual(TABLE.map((t) => [t.reads[1], t.reads[2]]));
+  });
+
+  test("a stop says who has it, or what it waits for, before why it stopped", () => {
+    const detail = (state: ChangeRunState, owed?: ChangeRunFacts["owed"]) => read({ run: run(state, { live: false, owed }) }).now.detail;
+    expect([undefined, { by: "session", why: "x" }, { by: "itself", why: "x" }, { by: "blocked", why: "Waits for ct-7, sd-9" }].map((o) => detail("machine_died", o as ChangeRunFacts["owed"])))
+      .toEqual(["its machine died", "a session has it", "restarts by itself", "waits for ct-7, sd-9"]);
+    expect(detail("stopped")).toBeNull();
   });
 
   test("every run state has a row, so a new one cannot ship without its word", () => {

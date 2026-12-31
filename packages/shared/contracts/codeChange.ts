@@ -83,6 +83,11 @@ export type CodeChangePull = {
 };
 /** What a person's newest review of a pull request says: one per reviewer, a plain comment left out since it settles nothing. */
 export type CodeChangeReview = { _id: string; by: string; state: "approved" | "changes_requested"; text?: string; url?: string; at: number };
+/**
+ * Who has a change whose run stopped: a session, codecast (it starts again by itself), or nobody until what it waits for
+ * is over. `nobody`: no session could be reached, or a person was told that it is theirs.
+ */
+export type OwedBy = "session" | "itself" | "blocked" | "nobody";
 /** A run as a change reads it: its row without the graph or its log (changeLifecycle's ChangeRunRow, and its own page's id). */
 export type CodeChangeRun = {
   _id: string; workflow_name?: string; status: string; user_id: string; task_id?: string; created_at: number; updated_at: number;
@@ -97,8 +102,8 @@ export type CodeChangeRun = {
   machine_tries?: { station: string; tries: number; at: number; gave_up?: boolean };
   ci_verdict?: { green: boolean; head_sha: string; at: number };
   review_verdict?: { verdict: string; head_sha: string; at: number; note_id?: string };
-  /** It stopped with its change still to ship (convex owedChanges.ts): what happens next, and the session that was told. In a change's detail alone. */
-  owed?: { why: string; session?: Judged<CodeChangeSession> };
+  /** It stopped with its change still to ship (convex owedChanges.ts): what happens next and who has it; the session that was told, in a change's detail alone. */
+  owed?: { why: string; by?: OwedBy; session?: Judged<CodeChangeSession> };
 };
 export type CodeChangeNote = { _id: string; kind: ChangeNoteKind; text: string; created_at: number; run_id?: string; author: string | null; session: Judged<CodeChangeSession> | null };
 export type CodeChangeFinding = { _id: string; content: string; file_path?: string; line_number?: number; severity?: string; disposition?: "fixed" | "deferred" | "rejected"; resolved: boolean; created_at: number };

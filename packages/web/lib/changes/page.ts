@@ -45,7 +45,8 @@ export function nextOf(change: Pick<CodeChangeView, "runs" | "landed_at" | "clos
   if (!run?.owed || run.status !== "failed" || change.landed_at || change.closed_at) return null;
   // The now above it says that it stopped.
   const why = run.owed.why.replace(/^Its run stopped, and (.)/, (_, c: string) => c.toUpperCase());
-  return { why, session: seen<CodeChangeSession>(run.owed.session) };
+  // One that waits is opened by what it waits for, which the words name.
+  return { why, session: run.owed.by === "blocked" ? null : seen<CodeChangeSession>(run.owed.session) };
 }
 
 /** The card a run asked that somebody answered: it folds into Land, the stage it settled. One withdrawn or set aside was answered by nobody. */
