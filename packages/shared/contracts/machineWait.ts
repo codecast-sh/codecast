@@ -54,6 +54,8 @@ export type MachineWaitRow = {
   thread_state_at?: number | null;
   thread_state_status?: string | null;
   last_turn_at?: number | null;
+  /** When the turn behind its current status ended (managed_sessions.turn_completed_at). */
+  turn_completed_at?: number | null;
 };
 
 /** When a session stops keeping what it declared over a wait: 72 hours after
@@ -99,9 +101,8 @@ export const MACHINE_WAIT_SHOWN_MS = 15 * 60 * 1000;
 export const DELIVERY_GRACE_MS = 2 * 60 * 1000;
 
 /** What a row says of its queue beyond the clock. */
-type QueueWaitRow = Pick<MachineWaitRow, "pending_since" | "thread_state_at" | "last_turn_at"> & {
+type QueueWaitRow = Pick<MachineWaitRow, "pending_since" | "thread_state_at" | "last_turn_at" | "turn_completed_at"> & {
   updated_at?: number;
-  turn_completed_at?: number | null;
   start_queue_key?: number | null;
   cloud_placement?: string | null;
   migration_batch_id?: string | null;
@@ -124,12 +125,13 @@ const closedItsTurn = (row: MachineWaitRow): boolean =>
   row.last_turn_at != null && (row.thread_state_at ?? 0) >= row.last_turn_at;
 
 /** When a message the terminal has not taken stops being on its way: the hold
- *  has lasted MACHINE_WAIT_SHOWN_MS since the session was last served. Null for
+ *  has lasted MACHINE_WAIT_SHOWN_MS since the session was last served, its
+ *  latest turn's end included: a long turn holds its own queue. Null for
  *  any other hold, or none. Two sessions sat a night under Working behind one,
  *  until someone restarted them (jx78kyqv, jx794f6w, 2026-12-30). */
 export function terminalHoldStallsAt(row: MachineWaitRow): number | null {
   if (!row.has_pending_messages || row.pending_since == null || !isTerminalHold(row.pending_hold_reason)) return null;
-  return Math.max(row.pending_since, row.thread_state_at ?? 0, row.last_turn_at ?? 0) + MACHINE_WAIT_SHOWN_MS;
+  return Math.max(row.pending_since, row.thread_state_at ?? 0, row.last_turn_at ?? 0, row.turn_completed_at ?? 0) + MACHINE_WAIT_SHOWN_MS;
 }
 
 export type MachineWait<Row> = {

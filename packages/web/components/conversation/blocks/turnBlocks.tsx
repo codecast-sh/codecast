@@ -746,7 +746,8 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           While the agent is mid-turn ("in_turn") the bubble adds no line: the stripes mark
           the message until the agent takes it. Cancel is in the right-click menu. */}
       {/* The daemon said why it is holding the message: say that, not "stuck".
-          Restarting cannot fix it; the message goes out once the cause clears. */}
+          The message goes out once the cause clears, and the note offers the press
+          that clears it, if there is one. */}
       {isPending && holdReason && (
         <HeldDeliveryNote
           conversationId={conversationId}

@@ -33,6 +33,7 @@ export function liveFactsOf(s: {
   pending_hold_reason?: string | null;
   thread_state_at?: number | null;
   last_turn_at?: number | null;
+  turn_completed_at?: number | null;
 } & RunsInParentFacts & DialogStamps): LiveFactsRow {
   return {
     status: s.status ?? "active",
@@ -64,6 +65,7 @@ export function liveFactsOf(s: {
     pending_hold_reason: s.pending_hold_reason ?? null,
     thread_state_at: s.thread_state_at ?? null,
     last_turn_at: s.last_turn_at ?? null,
+    turn_completed_at: s.turn_completed_at ?? null,
   };
 }
 

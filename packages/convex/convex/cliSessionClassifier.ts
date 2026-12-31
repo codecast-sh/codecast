@@ -126,7 +126,7 @@ export function cliSessionClassifier(ctx: any, now: number) {
       declaredStatus: conv.thread_state_status ?? null,
       ...rowWakeInputs({
         ...conv,
-        open_tasks: managed?.open_tasks, open_tasks_at: managed?.open_tasks_at, last_heartbeat: managed?.last_heartbeat,
+        open_tasks: managed?.open_tasks, open_tasks_at: managed?.open_tasks_at, last_heartbeat: managed?.last_heartbeat, turn_completed_at: managed?.turn_completed_at,
       }, { trusted: agentStatus, raw: managed?.agent_status }, now, childProducing),
       sessionBoundary: managed?.agent_status_boundary === true,
       pendingApiError: conv.pending_api_error === true,

@@ -10708,7 +10708,7 @@ export function ownAsk(
 // projection omits reads as absent, and an absent heartbeat reads as a dead one.
 export const PLACEMENT_LIVENESS_FIELDS = [
   "agent_status", "updated_at", "is_idle", "awaiting_input", "is_unresponsive", "agent_status_boundary",
-  "open_tasks", "open_tasks_at", "producing_until", "last_heartbeat",
+  "open_tasks", "open_tasks_at", "producing_until", "last_heartbeat", "turn_completed_at",
 ] as const satisfies ReadonlyArray<keyof LivenessFields>;
 
 // The conversation fields placement reads off a row (placeProjectableRow: the
