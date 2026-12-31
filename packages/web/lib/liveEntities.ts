@@ -154,6 +154,21 @@ export function ownsConversationAccount(
   return !!conv?.user_id && !!myId && String(conv.user_id) === String(myId);
 }
 
+/**
+ * Does the page open this session as the viewer's own (owner controls and the
+ * owner's box)? The server's verdict decides once it is here. The store's copy
+ * can lack it, so until then the session row's owners do, and only a session
+ * with no owner known at all is taken for the viewer's.
+ */
+export function opensAsOwn(
+  conv: { user_id?: unknown; is_own?: boolean; owned_by_me?: boolean; owner_user_id?: unknown },
+  myId: string | null | undefined,
+): boolean {
+  if (conv.is_own !== undefined) return conv.is_own;
+  if (conv.owned_by_me || !conv.user_id || !myId) return true;
+  return String(conv.user_id) === myId || String(conv.owner_user_id ?? "") === myId;
+}
+
 /** A session's inbox pin: its card's when the store holds one, else the conversation copy's (a search result has no card). */
 export function inboxPinned(state: any, id: string): boolean {
   const card = state?.sessions?.[id];
