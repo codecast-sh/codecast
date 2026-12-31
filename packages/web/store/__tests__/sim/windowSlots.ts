@@ -29,6 +29,7 @@ const IDB: SlotClass = { shared: "IndexedDB persistence: sim windows persist thr
 const DISK_LEDGER: SlotClass = { shared: "disk-write ledger: syncTable writes it, only the IndexedDB writer and hydration read it, and the sim runs neither" };
 const OPEN_INTENT: SlotClass = { shared: "an open-beside intent set by a pointer gesture on a page; the sim makes none" };
 const DRAFTS: SlotClass = { shared: "compose draft debounce; the sim types no drafts" };
+const SIGN_IN: SlotClass = { shared: "the renewal of a real Convex client's sign-in; sim windows have no such client, so nothing asks for one" };
 const ANALYTICS: SlotClass = { shared: "analytics runtime; the sim never initializes analytics" };
 const NO_WARM: SlotClass = { shared: "message-page warming (warmVisibleSessions); sim windows mount the feeders without it" };
 const AUDIO: SlotClass = { shared: "audio output; bun has no AudioContext, so it stays null" };
@@ -384,6 +385,15 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "lib/openIntent.ts:prewarmTabIds": { shared: "background tabs TabContent mounts hidden; read only by components, and the sim mounts no React" },
   "lib/pendingDraftWrites.ts:exitHooked": DRAFTS,
   "lib/pendingDraftWrites.ts:pending": DRAFTS,
+  "lib/pendingUploads.ts:pendingUploadFiles": { shared: "the pictures of uploads a composer started; the sim uploads none" },
+  // The sign-in renewal wraps the app's real Convex client (authRoot, the phone's convex.ts); the sim's network is its own.
+  "lib/signInRenewal.ts:waiting": SIGN_IN,
+  "lib/signInRenewal.ts:asked": SIGN_IN,
+  "lib/signInRenewal.ts:renewed": SIGN_IN,
+  // Typed input kept across a sign-in: noted by the IndexedDB writer, handed over by its purge and hydration.
+  "store/keptInput.ts:restoredChatSends": IDB,
+  "store/typedEdits.ts:editedAt": IDB,
+  "store/typedEdits.ts:KEYS": CONSTANT,
   "lib/pendingUploads.ts:pendingImageUploads": {
     shared: "in-flight image uploads keyed by blob preview URL; only the composer (a component) adds one, and the sim mounts no React",
   },
