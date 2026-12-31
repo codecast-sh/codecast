@@ -56,6 +56,7 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
     { id: "conflicts", tone: "failed", label: t("with conflicts"), of: (w: string) => w === "Merge conflicts" },
     { id: "failing", tone: "failed", label: t("failing CI"), of: (w: string) => w === "CI failing" },
     { id: "review", tone: "person", label: t("in review"), of: (w: string) => w === "Changes requested" || w === "Waiting on review" || w === "CI running" },
+    { id: "draft", tone: undefined, label: t("in draft"), of: (w: string) => w === "Draft" },
     { id: "ready", tone: "live", label: t("ready to merge"), of: (w: string) => w === "Ready to merge" },
   ].map((g) => ({ ...g, prs: pulls.filter((pr) => g.of(prState(pr).word)) })).filter((g) => g.prs.length);
 
@@ -118,7 +119,7 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
             <h3>{t("Not sent")}</h3>
             <div className="trk-up">
               {pullGroups.map((g) => (
-                <button key={g.id} type="button" className="trk-pile" data-kind={g.tone} onClick={() => setOpen({ pile: g.id })} data-track-pile={g.id}><span><b>{g.prs.length}</b> {t("PRs")} {g.label}</span><Cells n={g.prs.length} /></button>
+                <button key={g.id} type="button" className="trk-pile" data-kind={g.tone} onClick={() => setOpen({ pile: g.id })} data-track-pile={g.id}><span><b>{g.prs.length}</b> {g.prs.length === 1 ? t("PR") : t("PRs")} {g.label}</span><Cells n={g.prs.length} /></button>
               ))}
             </div>
             <div className="trk-on">
@@ -127,7 +128,7 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
             </div>
             <div className="trk-down">{quiet.length ? <button type="button" className="trk-pile" onClick={() => setOpen({ pile: "quiet" })} data-track-pile="quiet"><span><b>{quiet.length}</b> {t("quiet")}</span><Cells n={quiet.length} /></button> : null}</div>
           </section>
-          {both.length ? <div className="trk-both">{trains(both)}</div> : null}
+          {both.length ? <div className="trk-both"><h3>{t("Check and review")}</h3>{trains(both)}</div> : null}
           {STATIONS.map((s) => {
             const stuck = lanes.stuck.filter((c) => inColumn(c, s)).sort((a, b) => RANK[kindOf(a.x.status)] - RANK[kindOf(b.x.status)] || sinceOf(b.x) - sinceOf(a.x));
             const past = older.filter((c) => inColumn(c, s) && c.lane !== "parked");
@@ -164,9 +165,9 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
                     <button type="button" className="trk-target" onClick={() => p.onTarget(x)} data-track-target={x.name}>
                       <span className="trk-target-top">
                         <b>{x.name}</b>
-                        {n.open ? <em data-tone="going">{isGoing(n.open) ? (eta ? t("going out, live in {span}", { span: spanWords(eta) }) : t("going out")) : t("asked for")}</em> : n.failed ? <em data-tone="failed">{t("last deploy failed")}</em> : unread ? <em data-track-unread={x.name}>{unread.reading ? t("reading what waits…") : t("can't read what waits")}</em> : waiting ? <em>{t("{count} waiting", { count: waiting })}</em> : null}
                         {went ? <time title={new Date(went).toLocaleString()}>{ago(now, went)}</time> : null}
                       </span>
+                      {n.open ? <em data-tone="going">{isGoing(n.open) ? (eta ? t("going out, live in {span}", { span: spanWords(eta) }) : t("going out")) : t("asked for")}</em> : n.failed ? <em data-tone="failed">{t("last deploy failed")}</em> : unread ? <em data-track-unread={x.name}>{unread.reading ? t("reading what waits…") : t("can't read what waits")}</em> : waiting ? <em>{t("{count} waiting", { count: waiting })}</em> : null}
                       <span className="trk-beat" aria-hidden>{n.history.filter((d) => d.live_at && now - d.live_at < BEAT_MS).map((d) => <i key={d._id} style={{ left: `${100 - ((now - d.live_at!) / BEAT_MS) * 100}%` }} />)}</span>
                     </button>
                   </li>
