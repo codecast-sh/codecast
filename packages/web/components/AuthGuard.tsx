@@ -87,7 +87,8 @@ export function AuthGuard({
 }) {
   return (
     <LocalFirstAuthGuard
-      guestOk={guestOk}
+      // A page a guest may read still sends a person whose sign-in just ended to sign in again.
+      guestOk={guestOk && endedSignInHref() === null}
       useLocalAuth={useLocalAuth}
       loading={blankSignedOut ? null : <AppLoader />}
       unauthenticated={blankSignedOut ? null : <RedirectUnsignedIn to="/" />}
