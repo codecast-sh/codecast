@@ -63,6 +63,20 @@ describe("rule 12: what a person answered holds for the next run, which asked no
     expect(await door(w, X, { pressed: true })).toBeNull();
   });
 
+  test("their own Ship press since the Revise is their newer word; an older, a revoked or another person's press is not", async () => {
+    const pressed = async (over: (w: W) => Record<string, unknown>) => {
+      const { w, next } = await answeredThenAgain(REVISE);
+      await runPr(w, next, 7, X);
+      const { change_id } = await w.get(next);
+      await w.run((db) => db.insert("change_approvals", { repository: REPO, files: [], user_id: w.ann, source: "ship_press", change_id, created_at: Date.now() + 1000, ...over(w) } as any));
+      return [(await ask(w, next, X)).refused, await door(w, X)];
+    };
+    expect(await pressed(() => ({}))).toEqual([null, null]);
+    for (const over of [() => ({ created_at: 1 }), () => ({ revoked_at: 2 }), (w: W) => ({ user_id: w.bob })]) {
+      for (const no of await pressed(over)) expect(no).toContain("Revise");
+    }
+  });
+
   test("new work after a Revise lands directly, and through its pull request once its review passed it", async () => {
     const { w, next } = await answeredThenAgain(REVISE);
     expect((await ask(w, next, Z)).refused).toBeNull();

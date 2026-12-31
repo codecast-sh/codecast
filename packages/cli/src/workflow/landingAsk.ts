@@ -58,7 +58,7 @@ export async function askLanding(post: Post, runId: string, head: string, confir
   return { no: uncoveredWords(shown, head, why) };
 }
 
-/** Take the mark a yes gave back when the push or the merge did not go through, so a Drop waits for nothing. The station's end clears it too, so a call that fails is let go. */
+/** Take the mark a yes gave back when the push or the merge did not go through, so a Drop waits for nothing. A call that fails is let go: the mark lapses by itself ten minutes after it was asked for. */
 export async function takeLandingBack(post: Post, runId: string, head: string, mark: number | undefined): Promise<void> {
   await post("/cli/workflow-runs/ask-landing", { run_id: runId, head_sha: head, going: false, ...(mark === undefined ? {} : { mark }) }).catch(() => {});
 }
@@ -87,7 +87,7 @@ export function landingMarks(post: Post) {
       held.clear();
       for (const [run, l] of all) await takeLandingBack(post, run, l.sha, l.mark);
     },
-    /** It landed: the marks stay until each run's own station ends. */
+    /** It landed: each mark stays until its run's own station ends, or lapses when this landing carried the run. */
     landed: () => held.clear(),
   };
 }

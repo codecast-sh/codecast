@@ -610,7 +610,9 @@ change's newest answer from a person decides, so a later Revise or Drop ends an
 earlier Ship. A role's Ship on a later card is no person's: it ends no Revise, and what
 lands is still held to the person's own Ship. While the run's own card waits nothing of it lands, and a card still with its
 readers waits the same. A run that asked nobody lands on its own CI and review, but never the
-commit the newest answer sent back, nor a recorded rebase of it, reviewed again or not.
+commit the newest answer sent back, nor a recorded rebase of it, reviewed again or not. A
+Ship press on the change by the person who gave that answer, made after it, is their newer
+word: the run lands as if nobody had answered. Another person's press overrules nobody.
 
 `pauseAtGate` keeps the commit on the card (`shown_head`): what the runner sent, or
 the newest commit the run's stations reported. `lib/shipCover.ts` answers whether a

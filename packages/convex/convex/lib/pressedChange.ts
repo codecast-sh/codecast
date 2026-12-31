@@ -2,6 +2,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { canReadChange, changeOpen, type CodeChange } from "./codeChangeRead";
 import { normalizeRepository } from "./gitRefs";
+import { verdictAt, verdictPerson } from "./taskVerdicts";
 
 type Ctx = { db: any };
 
@@ -34,4 +35,11 @@ export async function pressesFor(ctx: Ctx, change: Id<"code_changes">, now: numb
 export async function openPressesOf(ctx: Ctx, conversationId: Id<"conversations">, now: number): Promise<Doc<"change_approvals">[]> {
   const rows: Doc<"change_approvals">[] = await ctx.db.query("change_approvals").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId).gte("created_at", now - PRESS_CLAIM_MS).lte("created_at", now)).order("desc").take(PRESSES);
   return rows.filter(untaken);
+}
+
+/** Whether whoever gave this answer has pressed Ship on the change since: the press is their newer word (rule 12). Another person's press overrules nobody. */
+export async function pressedSince(ctx: Ctx, run: Pick<Doc<"workflow_runs">, "change_id">, answer: Doc<"session_decisions">): Promise<boolean> {
+  if (!run.change_id) return false;
+  const rows: Doc<"change_approvals">[] = await ctx.db.query("change_approvals").withIndex("by_change_key", (q: any) => q.eq("change_id", run.change_id)).collect();
+  return rows.some((p) => p.source === "ship_press" && !p.revoked_at && p.created_at > verdictAt(answer) && String(p.user_id) === verdictPerson(answer));
 }
