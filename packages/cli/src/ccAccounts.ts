@@ -30,10 +30,11 @@ import { atomicWriteFile } from "./atomicWrite.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
 import { attributeFingerprint } from "./ccMintIdentity.js";
 export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint } from "./ccRateLimitHeaders.js";
+import { assertSwitchTarget, keptFlags, setTokenRevoked } from "./ccProfileFlags.js";
 export { CC_SCOPED_PROBE_SYSTEM, fetchRateLimitFingerprint, fetchTokenUsageSnapshot } from "./ccTokenProbe.js";
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
-import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
+import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, markFleetMoving, readFleetState, type FleetState } from "./ccFleetState.js";
 export { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
 import {
   ccCredentialFile,
@@ -47,6 +48,7 @@ import {
   readLocalCredential,
   readLocalCredentialAsync,
   type CcKeychainItem,
+  useFileStore,
 } from "./ccKeychain.js";
 import { isRemoteDevice } from "./remote/device.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
@@ -79,15 +81,14 @@ export interface CcProfileMeta {
   // Anthropic refused the ACCOUNT, not a token: its organization disallows
   // subscription OAuth (403 oauth_not_allowed_for_organization), so neither
   // the login nor a setup token can carry a session and signing in again does
-  // not help. Set by the daemon's usage refresh, cleared by its next good probe.
-  access_refused_at?: number;
+  // not help. Cleared by the next good probe. With `token_revoked` it is this copy's setup-token (setTokenRevoked).
+  access_refused_at?: number; token_revoked?: true;
   // Kept for one job (`cast accounts reserve <name> --for reviews`): auto-switch
   // never moves this machine's sessions onto it, so the job keeps the
   // account's windows to itself. A person sets and clears it; a re-save of the
   // same account keeps it.
   reserved_for?: string;
-  // Pooled copy: ccPool.ts
-  pool_share_id?: string;
+  pool_share_id?: string; // a pooled copy: ccPool.ts
   pool_contributor?: string;
   pool_own?: boolean; // the machine's owner put this account in the pool, so it is theirs and not a colleague's
   pool_hidden?: boolean; pool_label?: string; // whether the sharer hides the login from this person, and the name the copy goes by then (poolDisplay.ts)
@@ -105,10 +106,6 @@ export function assertValidProfileName(name: string): void {
       `Invalid profile name "${name}" (use letters/digits/dot/dash/underscore, max 41 chars)`,
     );
   }
-}
-
-export function useFileStore(): boolean {
-  return process.platform !== "darwin" || process.env.CC_ACCOUNTS_FORCE_FILE === "1";
 }
 
 /** $HOME first (bun's os.homedir() caches at startup and ignores later env
@@ -287,7 +284,7 @@ export function adoptPushedCredential(now = Date.now()): boolean {
   return submitAdoptJob(file, ccKeychainWriteItem(), ccCredentialFile(), defaultConfigDir(), now);
 }
 
-function claudeJsonPath(): string {
+export function claudeJsonPath(): string {
   return path.join(homeDir(), ".claude.json");
 }
 
@@ -858,8 +855,7 @@ function prepareSnapshot(name: string, cred: string, oauthAccount: Record<string
 function recordSnapshot(name: string, profile: CcProfile): CcProfileMeta {
   const meta = profileMeta(profile);
   const index = readProfileIndex();
-  const existing = index.profiles[name];
-  index.profiles[name] = existing?.reserved_for ? { ...meta, reserved_for: existing.reserved_for } : meta;
+  index.profiles[name] = { ...meta, ...keptFlags(index.profiles[name]) };
   writeProfileIndex(index);
   invalidateAccountsCache();
   return { name, ...meta, active: true };
@@ -1310,7 +1306,7 @@ export function writeAccountToken(name: string, token: string): string {
   const file = accountTokenFilePath(name);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   atomicWriteFile(file, renderProviderEnvFile({ CLAUDE_CODE_OAUTH_TOKEN: extracted }), { mode: 0o600 });
-  invalidateAccountsCache();
+  setTokenRevoked(name, null);
   return file;
 }
 
@@ -1326,7 +1322,7 @@ export function removeAccountToken(name: string): boolean {
   const existed = fs.existsSync(file);
   try { fs.rmSync(file, { force: true }); } catch {}
   if (readLaunchRecord()?.profile === name) clearLaunchProfile();
-  invalidateAccountsCache();
+  setTokenRevoked(name, null);
   return existed;
 }
 
@@ -1455,7 +1451,7 @@ function holdsPoolCopies(ownOnly = false): boolean {
   return Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id && (!ownOnly || !!m.pool_own));
 }
 
-/** A cloud host holding pool copies (ccPool.ts, accountPool.deviceMayHold). */
+/** A cloud host holding pool copies (ccPool.ts, poolPlacement.deviceMayHold). */
 export function drawsPool(): boolean {
   return isRemoteDevice() && holdsPoolCopies();
 }
@@ -1591,13 +1587,13 @@ async function writeFleetStoreBlob(blob: string): Promise<void> {
  *  it from now on runs on that account.
  *  Throws when the profile can carry nothing now. */
 export async function putFleetOn(name: string, now = Date.now()): Promise<FleetState> {
-  assertValidProfileName(name);
+  assertSwitchTarget(name);
   const { login, machine } = await fleetLoginFor(name);
   const bearer = fleetBearer(name, login, now);
   if (!bearer) {
     throw new CcAccountError(`Profile "${name}" has no setup-token and no live login to put on the fleet — sign into it again from Settings`);
   }
-  if ((await readFleetStoreBlob()) !== bearer.blob) await writeFleetStoreBlob(bearer.blob);
+  if ((await readFleetStoreBlob()) !== bearer.blob) { markFleetMoving(); await writeFleetStoreBlob(bearer.blob); }
   const before = readFleetState();
   // After the write: a pane launched before it holds the old account.
   const profileSince = before?.profile === name ? before.profile_since : Math.max(now, Date.now());
@@ -1703,7 +1699,8 @@ async function failFleetOver(dead: string, login: string | null, now: number, te
   if (!fleetLoginDead(dead, login, now)) return null;
   const ownOnly = await ownAccountsOnly(teamMachine);
   const state = await moveFleetToFallback(dead, now, { ownOnly, orSpent: ownOnly });
-  const why = readProfileIndex().profiles[dead]?.access_refused_at
+  const left = readProfileIndex().profiles[dead];
+  const why = left?.token_revoked ? `"${dead}"'s token was revoked (cast accounts token ${dead})` : left?.access_refused_at
     ? `"${dead}"'s organization refuses subscription access`
     : `"${dead}" is signed out (cast accounts signin ${dead})`;
   return state && `${why}; moved the ${describeFleetWrite(state)}`;
@@ -1776,7 +1773,7 @@ function isPoolCopy(name: string | undefined): boolean {
 
 /** A pin to a pool copy, on this machine or gone from it: one that was taken back, or that stayed on the machine the
  *  session moved from, left no profile and no token here and is known by its name. */
-function pinsPoolCopy(pin: string): boolean {
+export function pinsPoolCopy(pin: string): boolean {
   return isPoolCopy(pin) || (isPoolProfileName(pin) && !readProfileIndex().profiles[pin] && !accountSourcePrefix(pin));
 }
 
@@ -1823,12 +1820,13 @@ function launchRouteOnto(name: string): LaunchRoute | null {
  *  `pinBy: "machine"`, a pin the server kept) moves to an account with room
  *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent,
  *  unless it names a pool copy the store does not carry: nobody chose the
- *  account that runs then. */
+ *  account that runs then. `profile` is the saved account that runs: a pool copy
+ *  runs through the store, so its `account` is the store's and never its name. */
 export function launchAccountPrefix(
   pin: string | undefined,
   warn?: (msg: string) => void,
   opts: { pinBy?: "person" | "machine"; now?: number } = {},
-): { prefix: string; account?: string } {
+): LaunchRoute {
   adoptPushedCredential();
   const asked = askedLaunchRoute(pin, warn);
   const now = opts.now ?? Date.now();
@@ -1850,8 +1848,7 @@ export function launchAccountPrefix(
   });
   if (choice.note) warn?.(choice.note);
   const moved = choice.kind === "keep" ? undefined : routes.get(choice.to);
-  const { prefix, account } = moved ?? asked;
-  return { prefix, account };
+  return moved ?? asked;
 }
 
 /** `argv` run under the unpinned launch account (launchAccountPrefix), for a
@@ -2122,7 +2119,7 @@ function switchMode(name: string, raw: string | null, now: number): SwitchMode |
  *  launch record; the keychain login stays put). Throws with the fix in hand
  *  when the profile can carry nothing. */
 export async function switchProfile(name: string, now = Date.now()): Promise<SwitchResult & { mode: SwitchMode }> {
-  assertValidProfileName(name);
+  assertSwitchTarget(name);
   const raw = await readProfileSecretAsync(name, true);
   const mode = switchMode(name, raw, now);
   if (mode === "keychain") {
@@ -2153,7 +2150,7 @@ export function poolCopyForAccount(name: string): string | null {
   if (!want) return null;
   return Object.keys(profiles).find((n) => {
     const p = profiles[n];
-    return !!p.pool_share_id && (p.email ?? "").trim().toLowerCase() === want && !!readAccountTokenValue(n);
+    return !!p.pool_share_id && !p.token_revoked && (p.email ?? "").trim().toLowerCase() === want && !!readAccountTokenValue(n);
   }) ?? null;
 }
 
@@ -2773,7 +2770,7 @@ interface ActiveStamp {
   since: number;
 }
 
-function activeStampPath(): string {
+export function activeStampPath(): string {
   return path.join(defaultConfigDir(), "cc-active.json");
 }
 

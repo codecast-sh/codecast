@@ -6,16 +6,19 @@
 //
 // POST routes are listed by path, GET routes as GET:path.
 export const OPEN_CLI_ROUTES = `
-GET:/cli/a/* GET:/cli/data.js GET:/cli/email/unsubscribe GET:/cli/mcp GET:/cli/motion.js GET:/cli/pictures/* GET:/cli/player.js
+GET:/cli/a/* GET:/cli/data.js GET:/cli/email/unsubscribe GET:/cli/mcp GET:/cli/motion.js GET:/cli/pictures/*
+GET:/cli/player.js
 GET:/cli/public/repo/* GET:/cli/replays/chunk GET:/cli/replays/player GET:/cli/share/call/audio
 GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-blocked /cli/accounts/publish
 /cli/accounts/recovery-status /cli/accounts/restamp-park /cli/accounts/save /cli/accounts/switch
 /cli/agents/get /cli/agents/list /cli/agents/remove /cli/agents/resolve /cli/agents/upsert /cli/alert
 /cli/anchor/brief /cli/anchor/channels /cli/anchor/create /cli/anchor/decommission /cli/anchor/link-channel
 /cli/anchor/list /cli/anchor/resolve /cli/anchor/say /cli/anchor/say-chat /cli/anchor/unlink-channel
-/cli/anchor/wake /cli/artifacts/attach /cli/artifacts/audience /cli/artifacts/comment /cli/artifacts/data /cli/artifacts/delete
+/cli/anchor/wake /cli/artifacts/attach /cli/artifacts/audience /cli/artifacts/comment /cli/artifacts/data
+/cli/artifacts/delete
 /cli/artifacts/edit /cli/artifacts/email-unlock /cli/artifacts/identity /cli/artifacts/list
-/cli/artifacts/manage /cli/artifacts/publish /cli/artifacts/rollback /cli/artifacts/unlock /cli/artifacts/upload /cli/artifacts/view /cli/auth-request
+/cli/artifacts/manage /cli/artifacts/publish /cli/artifacts/rollback /cli/artifacts/shown /cli/artifacts/unlock
+/cli/artifacts/upload /cli/artifacts/view /cli/auth-request
 /cli/bookmark /cli/bookmark/delete /cli/brief/edit /cli/browser/frame /cli/browser/pane-offer
 /cli/calls/board /cli/calls/bots/cancel /cli/calls/bots/list /cli/calls/bots/send /cli/calls/frame-share
 /cli/calls/get /cli/calls/hold /cli/calls/list /cli/calls/pin /cli/calls/pins /cli/calls/recordings
@@ -30,16 +33,20 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/chat/slack/link /cli/chat/slack/map /cli/chat/slack/people /cli/chat/slack/status /cli/chat/slack/unlink
 /cli/chat/slack/update /cli/chat/stop /cli/chat/thread /cli/checkouts /cli/checkouts/report /cli/ci/failures
 /cli/ci/gate /cli/ci/lease/claim /cli/ci/lease/enqueue /cli/ci/lease/finish /cli/ci/lease/heartbeat
-/cli/ci/lease/pending /cli/ci/lease/register-pool /cli/ci/lease/release /cli/ci/log /cli/ci/record
-/cli/ci/request /cli/ci/show /cli/claim-auth /cli/closed-pictures/remove /cli/closed-pictures/upload /cli/command-claim /cli/command-result /cli/connector/calls
+/cli/ci/lease/pending /cli/ci/lease/register-pool /cli/ci/lease/release /cli/ci/log /cli/ci/post /cli/ci/record
+/cli/ci/request /cli/ci/runners /cli/ci/runners/set /cli/ci/show /cli/claim-auth /cli/closed-pictures/remove
+/cli/closed-pictures/upload /cli/code-changes/drop /cli/code-changes/link /cli/code-changes/list /cli/code-changes/note
+/cli/code-changes/replaced /cli/code-changes/resolve /cli/code-changes/update /cli/command-claim /cli/command-result
+/cli/connector/calls
 /cli/connector/capabilities /cli/connector/do /cli/connector/read /cli/connector/refresh
 /cli/conversations/count /cli/conversations/delete-by-path /cli/decide /cli/decide/answer /cli/decide/comment
 /cli/decide/escalate /cli/decide/pass-to /cli/decide/read /cli/decide/readers /cli/decide/recommend
 /cli/decide/show /cli/decide/stale /cli/decisions/delete /cli/deploys/added-by /cli/deploys/get
 /cli/deploys/main-commits /cli/deploys/pause /cli/deploys/pause/grant /cli/deploys/pause/lift
-/cli/deploys/pause/status /cli/deploys/rollback /cli/deploys/ship-pass /cli/deploys/target/for-deploy
+/cli/deploys/pause/status /cli/deploys/queue-finalize /cli/deploys/release-token /cli/deploys/rollback /cli/deploys/ship-pass
+/cli/deploys/target/for-deploy
 /cli/deploys/target/request /cli/deploys/targets/poll /cli/deploys/targets/publish
-/cli/devices/claim-account /cli/docs/comment /cli/docs/delete /cli/docs/get /cli/docs/lab
+/cli/devices/claim-account /cli/docs/comment /cli/docs/delete /cli/docs/get /cli/docs/lab /cli/docs/limit
 /cli/docs/share /cli/docs/unshare /cli/email/unsubscribe /cli/enroll /cli/entities/type
 /cli/envs/cases/log /cli/envs/cases/open /cli/envs/cases/page /cli/envs/cases/put /cli/envs/get
 /cli/envs/goal-levels /cli/envs/held/log /cli/envs/held/open /cli/envs/held/page /cli/envs/held/put
@@ -99,10 +106,12 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/plans/templates /cli/plans/unbind /cli/plans/unshare /cli/plans/update /cli/pr/auto-merge /cli/pr/close
 /cli/pr/comment /cli/pr/draft /cli/pr/edit /cli/pr/events /cli/pr/ls /cli/pr/merge /cli/pr/notes
 /cli/pr/reopen /cli/pr/resolve /cli/pr/review /cli/pr/reviewers /cli/pr/shepherd /cli/pr/threads
-/cli/pr/threads/resolve /cli/pr/threads/unresolve /cli/pr/update-branch /cli/priorities/correct /cli/priorities/correction-delete
-/cli/priorities/create /cli/priorities/link /cli/priorities/milestone /cli/priorities/notes-seen /cli/priorities/run /cli/priorities/set
+/cli/pr/threads/resolve /cli/pr/threads/unresolve /cli/pr/update-branch /cli/priorities/correct
+/cli/priorities/correction-delete
+/cli/priorities/create /cli/priorities/link /cli/priorities/milestone /cli/priorities/notes-seen /cli/priorities/run
+/cli/priorities/set
 /cli/priorities/step /cli/priorities/tell /cli/progress/append /cli/progress/latest /cli/progress/replay
-/cli/projects/comment-update /cli/projects/create /cli/projects/get /cli/projects/list 
+/cli/projects/comment-update /cli/projects/create /cli/projects/get /cli/projects/list
 /cli/projects/post /cli/projects/set-session /cli/projects/timeline /cli/projects/update /cli/projects/updates
 /cli/push-relay/live-activity /cli/push-relay/receipts /cli/push-relay/send /cli/release/sweep
 /cli/replays/backfill /cli/replays/backfill-stop /cli/replays/frame-admit /cli/replays/get /cli/replays/import
@@ -111,20 +120,21 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/repo-flows/report /cli/repo-lease /cli/repo-lease/history /cli/repo-lease/place /cli/review/add
 /cli/review/disposition /cli/review/edit /cli/review/list /cli/review/rm /cli/review/send /cli/reviews/cancel
 /cli/reviews/claim /cli/reviews/done /cli/reviews/renew /cli/reviews/retry /cli/reviews/start
-/cli/reviews/status /cli/role/adopt /cli/role/authority /cli/role/autonomy /cli/role/caps /cli/role/create
+/cli/reviews/status /cli/role/adopt /cli/role/authority /cli/role/autonomy /cli/role/caps /cli/role/create /cli/role/failover
 /cli/role/follow /cli/role/handoff /cli/role/handoff/settle /cli/role/icon /cli/role/icon/generate
 /cli/role/icon/set /cli/role/limits /cli/role/line /cli/role/line/merge /cli/role/line/set /cli/role/move
 /cli/role/pause /cli/role/provision /cli/role/reports /cli/role/restart /cli/role/resume /cli/role/retire
 /cli/role/self /cli/role/split /cli/role/trust /cli/role/tune /cli/role/unfollow /cli/role/update
 /cli/role/wake /cli/screen-recordings/begin /cli/screen-recordings/uploaded /cli/session/ack
 /cli/session/unread /cli/sessions/command-results /cli/sessions/dim /cli/sessions/dismiss
-/cli/sessions/disown /cli/sessions/kill /cli/sessions/own 
+/cli/sessions/disown /cli/sessions/kill /cli/sessions/own
 /cli/sessions/owners/apply /cli/sessions/owners/set /cli/sessions/pass-up
 /cli/sessions/pin /cli/sessions/reparent
 /cli/sessions/retire /cli/sessions/share
 /cli/sessions/undismiss /cli/sessions/unpin /cli/sharing/delete /cli/sharing/impact /cli/sharing/overview
 /cli/sharing/rule /cli/sharing/rule/remove /cli/sharing/session /cli/sharing/session/level /cli/sharing/stats
-/cli/sharing/sync /cli/sharing/team /cli/signal/add /cli/signal/diagnosis
+/cli/sharing/sync /cli/sharing/team /cli/ship-to-live/ciLeases /cli/ship-to-live/deploys /cli/ship-to-live/grants
+/cli/ship-to-live/runs /cli/signal/add /cli/signal/diagnosis
 /cli/signal/judge-defects /cli/signal/ls /cli/signal/merge /cli/signal/move /cli/signal/show /cli/signal/split
 /cli/sources/create /cli/sources/get /cli/sources/list /cli/sources/remove /cli/sources/rotate-key
 /cli/sources/update /cli/stable-context /cli/stack/add /cli/stack/create /cli/stack/ls
@@ -135,15 +145,19 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/team-cli-floor/fleet /cli/team-cli-floor/forced /cli/team-cli-floor/lower /cli/team-cli-floor/set
 /cli/team-cli-floor/tell-other-teams /cli/team-cli-floor/tell-release /cli/team/focus /cli/teams
 /cli/teams/mappings /cli/teams/mappings/update /cli/teams/projects /cli/terminal/clipboard /cli/terminal/frame
-/cli/terminal/input /cli/text/me /cli/text/send /cli/vault/ask-first /cli/vault/create 
-/cli/vault/fulfill /cli/vault/list /cli/vault/read /cli/vault/redaction-values /cli/vault/redaction-version
-/cli/vault/refresh /cli/vault/register /cli/vault/request /cli/vault/restore /cli/vault/rm /cli/vault/rotate
+/cli/terminal/input /cli/text/me /cli/text/send /cli/vault/admins-only /cli/vault/admins-only-preview /cli/vault/ask-first
+/cli/vault/create
+/cli/vault/fulfill /cli/vault/list /cli/vault/read /cli/vault/redaction-digests /cli/vault/redaction-values
+/cli/vault/redaction-version
+/cli/vault/refresh /cli/vault/register /cli/vault/request /cli/vault/restore /cli/vault/restrict /cli/vault/rm
+/cli/vault/rotate
 /cli/vault/show /cli/vault/touch-id /cli/vault/update /cli/vault/upload /cli/vault/upload-url
 /cli/vault/upsert /cli/vault/versions /cli/whoami /cli/work/claim /cli/work/comment
 /cli/work/create /cli/work/dep /cli/work/evidence /cli/work/heartbeat /cli/work/list
 /cli/work/page /cli/work/promote /cli/work/relate /cli/work/resume
 /cli/work/stranded /cli/work/supersede /cli/work/undep /cli/work/unrelate /cli/work/unwait /cli/work/update
-/cli/work/wait /cli/workflow-runs/admit /cli/workflow-runs/by-external /cli/workflow-runs/cancel
+/cli/work/wait /cli/workflow-runs/admit /cli/workflow-runs/ask-landing /cli/workflow-runs/by-external
+/cli/workflow-runs/cancel
 /cli/workflow-runs/ci-verdict /cli/workflow-runs/clear /cli/workflow-runs/gate
 /cli/workflow-runs/get /cli/workflow-runs/graph /cli/workflow-runs/ingest /cli/workflow-runs/landing
 /cli/workflow-runs/list /cli/workflow-runs/live-on-device /cli/workflow-runs/merge-proof

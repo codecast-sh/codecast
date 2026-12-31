@@ -50,7 +50,7 @@ describe("red main", () => {
     const tasks = await w.t.run(async (ctx) => await ctx.db.query("tasks").collect());
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ assignee: String(w.bo), priority: "high" });
-    expect(tasks[0].title).toBe(`Fix red main: ${sha(2).slice(0, 7)} broke CI`);
+    expect(tasks[0].title).toBe("Fix red main: one commit broke CI");
     expect(tasks[0].description).toContain("parser > reads");
   });
 
@@ -688,7 +688,7 @@ describe("who may be told", () => {
     expect([e.data?.main_red?.culprit_exact, e.data?.main_red?.candidates.length]).toEqual([false, 7]);
     expect([(await w.briefs(w.anaConv)).length, (await w.briefs(w.boConv)).length]).toEqual([0, 0]);
     const tasks = await w.t.run(async (ctx) => await ctx.db.query("tasks").collect());
-    expect(tasks.map((t) => [t.assignee, t.title])).toEqual([[String(w.bo), `Find which of 7 commits broke main: ${sha(2).slice(0, 7)}..${sha(8).slice(0, 7)}`]]);
+    expect(tasks.map((t) => [t.assignee, t.title])).toEqual([[String(w.bo), "Find which of 7 commits broke main"]]);
   });
 
   test("a candidate's trailer naming someone else's session is skipped, its own author's is briefed", async () => {

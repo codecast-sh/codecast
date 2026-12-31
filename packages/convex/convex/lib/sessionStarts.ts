@@ -14,7 +14,9 @@ import { teamVisibleConvTeam } from "../privacy";
 
 /** The conversation fields a session_starts row derives from. */
 const CARD_FIELDS = ["title", "project_path", "character_avatar", "character_name", "drawn_icon", "org_role_id", "standing_role_id"] as const;
-const DERIVED_FROM = ["user_id", "team_id", "is_private", "auto_shared", "team_visibility", "agent_type", "started_at", "is_subagent", "parent_conversation_id", ...CARD_FIELDS];
+/** What checkConversationAccess reads of a conversation. */
+const ACCESS_FIELDS = ["user_id", "owner_user_id", "team_id", "is_private", "team_visibility", "share_token", "temporary_expired_at"] as const;
+const DERIVED_FROM = ["user_id", "team_id", "is_private", "auto_shared", "team_visibility", "agent_type", "started_at", "is_subagent", "parent_conversation_id", ...ACCESS_FIELDS, ...CARD_FIELDS];
 
 export function sessionStartFields(conv: Doc<"conversations">) {
   const visible = teamVisibleConvTeam(conv);
@@ -26,7 +28,14 @@ export function sessionStartFields(conv: Doc<"conversations">) {
     started_at: conv.started_at,
     subagent: !!(conv.is_subagent || conv.parent_conversation_id),
     card: cardOf(conv),
+    access: accessOf(conv),
   };
+}
+
+function accessOf(conv: Doc<"conversations">) {
+  const access: Record<string, any> = {};
+  for (const f of ACCESS_FIELDS) if ((conv as any)[f] !== undefined) access[f] = (conv as any)[f];
+  return access as Pick<Doc<"conversations">, (typeof ACCESS_FIELDS)[number]>;
 }
 
 // The card holds only the fields the conversation has set, so a row compares
@@ -46,7 +55,8 @@ const same = (row: any, next: ReturnType<typeof sessionStartFields>) =>
   row.agent_type === next.agent_type &&
   row.started_at === next.started_at &&
   row.subagent === next.subagent &&
-  sameCard(row.card, next.card);
+  sameCard(row.card, next.card) &&
+  !!row.access && ACCESS_FIELDS.every((f) => row.access[f] === (next.access as any)[f]);
 
 /** Re-derive one conversation's row from what it is now: write it, rewrite it, or drop it with the conversation. */
 export async function syncSessionStart(db: any, conversationId: Id<"conversations">): Promise<void> {
@@ -134,7 +144,7 @@ export function startedInRun(conv: Pick<Doc<"conversations">, "user_id" | "_crea
 // primaries of the runs it started. The wrapper above calls this on any patch
 // that turns the flag on, so no link has to remember to. The walk is a stack of
 // pages, a few pages per mutation, and the rest goes to a scheduled follow-up
-// (spawn.ts handDownNoMemoryPage). It only turns the flag on and skips a row
+// (registeredSessions.ts handDownNoMemoryPage). It only turns the flag on and skips a row
 // that has it (that row's own descendants were handed it when it got it), so a
 // second run changes nothing.
 
@@ -148,7 +158,7 @@ export const handDownItemsValidator = v.array(v.object({
   src: v.union(v.literal("parent"), v.literal("spawned"), v.literal("fork"), v.literal("run")),
   after: v.union(v.number(), v.null()),
 }));
-const HAND_DOWN_NEXT = makeFunctionReference<"mutation", { stack: HandDownItem[] }>("spawn:handDownNoMemoryPage");
+const HAND_DOWN_NEXT = makeFunctionReference<"mutation", { stack: HandDownItem[] }>("registeredSessions:handDownNoMemoryPage");
 /** The rows a walk is patching now. The follow-up writes through the wrapper above, which must not start a walk of its own for them. By row, so a link written beside a walk still gets its own. */
 const walking = new Set<string>();
 
@@ -192,4 +202,17 @@ export async function handDownNoMemory(db: any, scheduler: any, stack: HandDownI
       stack.push(...handDownItems(id));
     }
   }
+}
+
+/** THE rule for staying out of memory: a session started without memory is not offered to any agent that looks through the others (search, context, the recent sessions list, similar, blame, Ask, the MCP cards). What a person sees in the app, their own list, search and the session itself, never asks it. */
+export function leavesNoMemory(conv: Pick<Doc<"conversations">, "no_memory">): boolean {
+  return conv.no_memory === true;
+}
+
+/** The two fields the gate adds to the body of a route that hides sessions (`reads: "hides"`, lib/noMemory.ts): spread them into the function's args, and give the args to `sessionLeftOut`. */
+export const hiddenSessions = { agent_read: v.optional(v.boolean()), no_memory: v.optional(v.boolean()) };
+
+/** Which sessions a read that stays open (a task's context) leaves out of its answer for an agent: those that ran without memory, and all of them for a caller that runs without memory itself (`no_memory`, which the gate sets). None for a person's own shell. */
+export function sessionLeftOut(args: { agent_read?: boolean; no_memory?: boolean }): ((conv: Pick<Doc<"conversations">, "no_memory">) => boolean) | undefined {
+  return args.no_memory ? () => true : args.agent_read ? leavesNoMemory : undefined;
 }

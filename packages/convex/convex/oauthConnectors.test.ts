@@ -623,7 +623,7 @@ describe("personal scope on the shared table", () => {
   test("getConnection prefers the team's row and falls back to the person's", async () => {
     const teamRow = { _id: "ai_team", provider: "linear", team_id: TEAM, connected_by: "u_other", access_token_enc: "team-enc", granted_scopes: [], created_at: 1, updated_at: 1 };
     const mine = { _id: "ai_me", provider: "linear", scope_user_id: OWNER, connected_by: OWNER, access_token_enc: "my-enc", granted_scopes: [], created_at: 1, updated_at: 1 };
-    const both = ctx({ app_installations: [teamRow, mine] });
+    const both = ctx({ app_installations: [teamRow, mine], team_memberships: [{ _id: "tm_other", user_id: OWNER, team_id: "team_other" }] });
     expect((await (getConnection as any)._handler(both, { provider: "linear", team_id: TEAM, user_id: OWNER }))?._id).toBe("ai_team");
     // A team with no connection of its own borrows the acting user's.
     expect((await (getConnection as any)._handler(both, { provider: "linear", team_id: "team_other", user_id: OWNER }))?._id).toBe("ai_me");

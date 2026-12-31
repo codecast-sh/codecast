@@ -11,6 +11,8 @@
 // lease (ciForkGate) post when it happens, and one GitHub refuses is not tried again. The status is a copy
 // for GitHub's readers: codecast's own decisions read commit_ci (deployTargetsCi.ts deployCiRows).
 
+import { MARK_GRACE_MS } from "./lib/ciMarkGrace";
+export { MARK_GRACE_MS };
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
@@ -24,8 +26,6 @@ import { installationRoutingRepoTo } from "./githubApp";
 import { getInstallationToken } from "./lib/githubAppToken";
 
 export type CommitStatus = { state: "pending" | "success" | "failure" | "error"; description: string; context: string };
-/** How long a lease's change may wait for GitHub to take its status before the check posts it again. */
-export const MARK_GRACE_MS = 2 * 60_000;
 export type RunKind = NonNullable<Doc<"commit_ci">["run_kind"]>;
 
 /**

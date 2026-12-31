@@ -181,7 +181,7 @@ function normalize(p: string): string {
 /** Shell words before the command they open: `do sed -i ...` runs sed. */
 const KEYWORDS = /^(?:do|then|else|elif|if|while|until|!|\{|\})$/;
 /** The words after those, env assignments and prefixes like sudo: what runs, then its arguments. */
-export function commandArgs(words: string[]): string[] {
+function commandArgs(words: string[]): string[] {
   let k = 0;
   while (k < words.length) {
     if (/^\w+=/.test(words[k]) || PREFIXES.has(words[k]) || KEYWORDS.test(words[k])) { k++; continue; }

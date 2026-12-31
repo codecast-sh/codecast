@@ -1,4 +1,6 @@
+import { connectionDec, connectionEnc } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "./lib/publicDns.testkit";
 import { makeFakeDb } from "./testDb";
 import { getFunctionName } from "convex/server";
 import {
@@ -7,8 +9,6 @@ import {
   TOKEN_CONNECTIONS_NOT_CONFIGURED,
   connectTarget,
   connectWithToken,
-  decryptConnectionSecret,
-  encryptConnectionSecret,
   getTokenCredential,
   normalizeBaseUrl,
   parseToken,
@@ -22,6 +22,8 @@ import {
 } from "./tokenConnectors";
 import { encryptRefreshToken, decryptRefreshToken } from "./googleOAuth";
 import { APP_DESCRIPTORS, APP_INSTALLATION_APPS } from "@codecast/shared/contracts";
+
+beforeEach(() => knowPublicHosts("sentry.io", "sentry.acme.dev", "us.posthog.com", "eu.posthog.com", "app.acme.dev", "api.acme.com", "app.example.com", "api.example.com"));
 
 // Token connectors reuse the OAuth connectors' table, crypto and membership
 // rule; these tests pin what is theirs: the config each provider accepts, the
@@ -221,13 +223,13 @@ describe("validateToken", () => {
 
 describe("encryption", () => {
   test("round trips under the token info string, and is separated from the OAuth key family", async () => {
-    const enc = await encryptConnectionSecret("sntrys_abc", KEY);
-    expect(await decryptConnectionSecret(enc, KEY)).toBe("sntrys_abc");
+    const enc = await connectionEnc("sntrys_abc", KEY);
+    expect(await connectionDec(enc, KEY)).toBe("sntrys_abc");
     // Same secret, default (Google refresh-token) info: does not decrypt.
     expect(await decryptRefreshToken(enc, KEY)).toBeNull();
     // And an OAuth ciphertext does not decrypt as a token connection.
     const oauth = await encryptRefreshToken("refresh", KEY);
-    expect(await decryptConnectionSecret(oauth, KEY)).toBeNull();
+    expect(await connectionDec(oauth, KEY)).toBeNull();
     expect(await decryptRefreshToken(oauth, KEY)).toBe("refresh");
     expect(TOKEN_CONNECTION_HKDF_INFO).toBe("codecast-token-connection-v1");
   });
@@ -346,7 +348,7 @@ describe("connectWithToken", () => {
     expect(fetched).toEqual(["https://sentry.io/api/0/organizations/acme/"]);
     const row = t.app_installations[0];
     expect(row.access_token_enc).not.toContain("sntrys_SECRET");
-    expect(await decryptConnectionSecret(row.access_token_enc, KEY)).toBe("sntrys_SECRET");
+    expect(await connectionDec(row.access_token_enc, KEY)).toBe("sntrys_SECRET");
     expect(row.account_label).toBe("Acme Inc");
   });
 
@@ -432,7 +434,7 @@ describe("resolve and read", () => {
   test("tokenConnectionFor prefers the team's row, falls back to the person's, and returns no secret", async () => {
     const team = { _id: "ai_team", provider: "sentry", team_id: TEAM, connected_by: OWNER, access_token_enc: "ENC_TEAM", config: { org: "t" }, granted_scopes: [], created_at: 1, updated_at: 1 };
     const mine = { _id: "ai_me", provider: "sentry", scope_user_id: OWNER, connected_by: OWNER, access_token_enc: "ENC_ME", config: { org: "m" }, granted_scopes: [], created_at: 1, updated_at: 1 };
-    const c = dbCtx({ app_installations: [team, mine] });
+    const c = dbCtx({ app_installations: [team, mine], team_memberships: [{ _id: "tm_other", user_id: OWNER, team_id: "team_other" }] });
     const viaTeam = await (tokenConnectionFor as any)._handler(c, { provider: "sentry", team_id: TEAM, user_id: OWNER });
     expect(viaTeam).toMatchObject({ connection_id: "ai_team", scope: "team", config: { org: "t" } });
     expect(JSON.stringify(viaTeam)).not.toContain("ENC_TEAM");
@@ -443,7 +445,7 @@ describe("resolve and read", () => {
 
   test("getTokenCredential decrypts a token row and refuses OAuth and pending rows", async () => {
     process.env.CONNECTION_SECRETS_KEY = KEY;
-    const enc = await encryptConnectionSecret("phx_SECRET", KEY);
+    const enc = await connectionEnc("phx_SECRET", KEY);
     const rows = [
       { _id: "ai_ph", provider: "posthog", team_id: TEAM, connected_by: OWNER, access_token_enc: enc, config: { project_id: "7", host: "https://us.posthog.com" }, granted_scopes: [], created_at: 1, updated_at: 1 },
       { _id: "ai_lin", provider: "linear", team_id: TEAM, connected_by: OWNER, access_token_enc: enc, granted_scopes: [], created_at: 1, updated_at: 1 },

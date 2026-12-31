@@ -33,12 +33,13 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { sshControlPath, sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
+import { sshSocketOption } from "../remote/sshSocket.js";
 import { codecastPath } from "../codecastDir.js";
 import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
 import type { WakePhase } from "@codecast/shared/contracts";
-import { isRecordsReservation, machineCopies } from "@codecast/shared/contracts";
-import type { HostLogins } from "../remote/agentAuth.js";
+import { deviceDisplayName, isCiReservation, isRecordsReservation, machineCopies, type DeviceNameSource, type MachineCopies } from "@codecast/shared/contracts";
+import { withoutOptInLogins, type HostLogins } from "../remote/agentAuth.js";
 import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
 
 export { AwsCliFailed, instanceNameTag } from "../hosts/providers/aws.js";
@@ -75,6 +76,14 @@ export interface CloudHost {
   /** The job this host's daemon is kept for (devices.reserved_for), as last read
    *  from the server by hostReservations. Automatic host picks skip it. */
   reservedFor?: string;
+  /** The CI label of a machine that is kept for its records too (reservationsThatCount). */
+  alsoForCi?: string;
+  /** The server said, in the read that returned this entry (hostReservations), that the machine is open to no team. Never stored: another device can open it at any time. */
+  ownerOnly?: true;
+  /** Set when `cast hosts create` or `add --provision` registers the host, cleared once `cast hosts provision` finishes with its daemon running. Until then no automatic pick uses or wakes it, even after its device id is learned. */
+  setupUnfinished?: boolean;
+  /** Set with `setupUnfinished` when `cast hosts create` itself launched the machine (launchedNow), and read only together with it. */
+  firstSetup?: boolean;
   /** When the server last said whether this host is reserved. */
   reservationReadAt?: number;
   /** When the server first answered with no device row for this host: nobody has reserved it, which is not the same as never having asked. */
@@ -150,14 +159,17 @@ export function resolveCloudHost(hostArg?: string): CloudHost {
   return defaultHostOf(hosts);
 }
 
+/** Whether a session or run that names no host may go to this one: not kept for one job, and its setup finished. */
+export const takesUnnamedWork = (h: CloudHost): boolean => !h.reservedFor && !h.setupUnfinished;
+
 /** The default among hosts automatic placement may use: a Linux EC2 host, else the first. */
 export function defaultHostOf(hosts: CloudHost[]): CloudHost {
-  const open = hosts.filter((h) => !h.reservedFor);
+  const open = hosts.filter(takesUnnamedWork);
   const pick = open.find((h) => isEc2Host(h) && h.platform !== "darwin") ?? open[0];
   if (pick) return pick;
   throw new Error(
     hosts.length
-      ? `every registered cloud host is reserved for one job (${hosts.map((h) => `${h.id}: ${h.reservedFor}`).join(", ")}); name one to use it anyway`
+      ? `every registered cloud host is reserved for one job or not set up yet (${hosts.map((h) => `${h.id}: ${h.reservedFor ?? "setup not finished"}`).join(", ")}); name one to use it anyway`
       : "no cloud host is registered — cast hosts add <instance-id> --key <pem>, then cast hosts provision",
   );
 }
@@ -165,32 +177,52 @@ export function defaultHostOf(hosts: CloudHost[]): CloudHost {
 interface ReservationRow {
   device_id: string;
   reserved_for?: string;
+  shared_team_ids?: string[];
   cloud_host?: { instance_id: string } | null;
 }
 
-async function reservationRows(): Promise<ReservationRow[]> {
+/** The user's machines as the server lists them. */
+async function deviceRows(): Promise<Array<ReservationRow & DeviceNameSource>> {
   const { convexClient } = await import("../remote/convexClient.js");
   const cc = await convexClient({ timeoutMs: 5000 });
   return cc.client.query(cc.api.devices.listDevices, { api_token: cc.token });
 }
 
+/** Device id → its shown name; empty while the server is out of reach. */
+export async function deviceNames(rows: typeof deviceRows = deviceRows): Promise<Map<string, string>> {
+  return new Map((await rows().catch(() => [])).map((d) => [d.device_id, deviceDisplayName(d)]));
+}
+
 /** An entry's reservation as last read, and whether the server has ever answered for it: an entry with neither a label nor a time says nothing either way. */
-export function reservationOf(h: CloudHost): Pick<RemoteHost, "reservedFor" | "reservationKnown"> {
+export function reservationOf(h: CloudHost): Pick<RemoteHost, "reservedFor" | "alsoForCi" | "reservationKnown"> {
   const known = !!(h.reservedFor || h.reservationReadAt || h.reservationAskedAt);
-  return { ...(h.reservedFor ? { reservedFor: h.reservedFor } : {}), ...(known ? { reservationKnown: true } : {}) };
+  return { ...(h.reservedFor ? { reservedFor: h.reservedFor } : {}), ...(h.alsoForCi ? { alsoForCi: h.alsoForCi } : {}), ...(known ? { reservationKnown: true } : {}) };
 }
 
 /** How long a reservation read from the server still answers for a host while the server is out of reach. */
 const RESERVATION_READ_MS = 10 * 60_000;
+
+/** Of one machine's several reservation labels, those that count, in whatever order they come: records, then CI, then any. A CI label beside a records one holds as well (copiesFor). */
+export function reservationsThatCount(all: Array<string | undefined>): Pick<CloudHost, "reservedFor" | "alsoForCi"> {
+  const labels = all.map((l) => l?.trim()).filter((l): l is string => !!l);
+  const records = labels.find((l) => isRecordsReservation({ reserved_for: l })), ci = labels.find((l) => isCiReservation({ reserved_for: l }));
+  return { reservedFor: records ?? ci ?? labels[0], alsoForCi: records && ci };
+}
+
+/** machineCopies for a machine with these labels. One kept for its records and for CI gets nothing: no renewal, and no home. */
+export const copiesFor = (r: Pick<CloudHost, "reservedFor" | "alsoForCi">): MachineCopies =>
+  r.alsoForCi ? { signIns: "none", home: false } : machineCopies({ reserved_for: r.reservedFor });
 
 /**
  * These hosts (the registered ones, unless others are given) with their reservations as the server has them now, each
  * recorded on its registry entry when it has one. A device row is a host's when it carries the host's device id or
  * reports its instance, and any reservation among them holds: an entry may never have learned its device id, or keep
  * one the host has since left. `told` is false when nobody can say whether the host is reserved: no device row is
- * its, or the server is out of reach and the last answer is old.
+ * its, or the server is out of reach and the last answer is old. `ownerOnly` has no such fallback: only an answer in
+ * this read sets it, and only when the device id the entry knows is among the rows, because an instance reported by
+ * another device alone does not say who can use the one there now.
  */
-export async function hostReservations(rows: () => Promise<ReservationRow[]> = reservationRows, now = Date.now(), hosts = readHosts()): Promise<Array<{ host: CloudHost; told: boolean }>> {
+export async function hostReservations(rows: () => Promise<ReservationRow[]> = deviceRows, now = Date.now(), hosts = readHosts()): Promise<Array<{ host: CloudHost; told: boolean }>> {
   if (!hosts.length) return [];
   const devices = await rows().catch(() => null);
   // Recorded for a later read with the server out of reach, so a registry that cannot be written now costs that alone:
@@ -200,49 +232,49 @@ export async function hostReservations(rows: () => Promise<ReservationRow[]> = r
     if (writable) try { patchHost(id, patch); } catch { writable = false; }
   };
   return hosts.map((host) => {
-    if (!devices) return { host, told: !!host.reservedFor || now - (host.reservationReadAt ?? 0) < RESERVATION_READ_MS };
+    if (!devices) return { host: { ...host, ownerOnly: undefined }, told: !!host.reservedFor || now - (host.reservationReadAt ?? 0) < RESERVATION_READ_MS };
     const mine = devices.filter((d) => d.device_id === host.deviceId || d.cloud_host?.instance_id === host.id);
     if (!mine.length) {
       // An empty roster is what a signed-out laptop gets, so it is no answer.
-      if (!devices.length || host.reservationAskedAt) return { host, told: false };
-      record(host.id, { reservationAskedAt: now });
-      return { host: { ...host, reservationAskedAt: now }, told: false };
+      if (!devices.length) return { host: { ...host, ownerOnly: undefined }, told: false };
+      const reservationAskedAt = host.reservationAskedAt ?? now;
+      if (!host.reservationAskedAt) record(host.id, { reservationAskedAt });
+      return { host: { ...host, reservationAskedAt, ownerOnly: undefined }, told: false };
     }
-    // A machine with several device rows is kept for its records when any of them says so.
-    const labels = mine.map((d) => d.reserved_for?.trim()).filter((l): l is string => !!l);
-    const reservedFor = labels.find((l) => isRecordsReservation({ reserved_for: l })) ?? labels[0];
-    if (host.reservedFor !== reservedFor || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, reservationReadAt: now });
-    return { host: { ...host, reservedFor, reservationReadAt: now }, told: true };
+    const { reservedFor, alsoForCi } = reservationsThatCount(mine.map((d) => d.reserved_for));
+    const ownerOnly = (mine.some((d) => d.device_id === host.deviceId) && mine.every((d) => d.shared_team_ids?.length === 0)) || undefined;
+    if (host.reservedFor !== reservedFor || host.alsoForCi !== alsoForCi || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, alsoForCi, reservationReadAt: now });
+    return { host: { ...host, reservedFor, alsoForCi, ownerOnly, reservationReadAt: now }, told: true };
   });
 }
 
 /**
  * The registered hosts a session may be placed on when none is named: those not known to be reserved for one job
- * (devices.reserved_for). A host set up a minute ago has no device row yet and is still one of them. A host named by
+ * (devices.reserved_for), with their setup finished. A host set up a minute ago has no device row yet and is still one of them. A host named by
  * hand skips this.
  */
 export async function openCloudHosts(): Promise<CloudHost[]> {
-  return (await hostReservations()).map((r) => r.host).filter((h) => !h.reservedFor);
+  return (await hostReservations()).map((r) => r.host).filter(takesUnnamedWork);
 }
 
 /** Whether cast ever picks this host for a run that names none: Linux, the default a cloud session gets, with an address. A Mac host is used when named. */
 export const pickedUnnamed = (h: CloudHost): boolean => !!h.address && !isMacHost(h);
 
 /**
- * The registered hosts cast may send a run to on its own: those the server says are not reserved. Nobody watches where
+ * The registered hosts cast may send a run to on its own: those the server says are not reserved, with their setup finished. Nobody watches where
  * such a run goes, so a host whose reservation cannot be told takes none.
  */
 export async function hostsOpenToRuns(rows?: () => Promise<ReservationRow[]>): Promise<CloudHost[]> {
-  return (await hostReservations(rows)).filter((r) => r.told && !r.host.reservedFor).map((r) => r.host);
+  return (await hostReservations(rows)).filter((r) => r.told && takesUnnamedWork(r.host)).map((r) => r.host);
 }
 
 /**
  * The registered hosts a laptop's credentials travel to (the Claude login, provider keys, the agent-login bundle):
  * all but CI machines (isCiReservation), whose reservation is read from their device rows by hostReservations. A
- * machine kept for its records stays in: the copies themselves only renew there (remote/recordsHost.ts).
+ * machine kept for its records alone stays in: the copies themselves only renew there (remote/recordsHost.ts).
  */
 export function credentialPushHosts(hosts: CloudHost[]): CloudHost[] {
-  return hosts.filter((h) => machineCopies({ reserved_for: h.reservedFor }).signIns !== "none");
+  return hosts.filter((h) => copiesFor(h).signIns !== "none");
 }
 
 /**
@@ -287,7 +319,7 @@ export function writeHosts(hosts: CloudHost[]): void {
   const p = registryPath();
   fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
   const tmp = `${p}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify({ hosts }, null, 2), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ hosts: hosts.map((h) => ({ ...h, ownerOnly: undefined })) }, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, p);
 }
 
@@ -346,13 +378,15 @@ export function withHostFileLock<T>(lock: string, body: () => T): T {
  * fresh gitAccess dropped the same way. Re-reading inside a `wx` lockfile
  * and merging only the patch removes the lost-update window rather than
  * narrowing it. Returns the merged entry, or undefined (and writes nothing)
- * when no entry has that id.
+ * when no entry has that id. A patch that depends on the entry is a function of
+ * it, asked under the same lock; one that throws writes nothing.
  */
-export function patchHost(id: string, patch: Partial<CloudHost>): CloudHost | undefined {
+export function patchHost(id: string, change: Partial<CloudHost> | ((entry: CloudHost) => Partial<CloudHost>)): CloudHost | undefined {
   return withHostFileLock(registryLockPath(), () => {
     const hosts = readHosts();
     const i = hosts.findIndex((h) => h.id === id);
     if (i === -1) return undefined;
+    const patch = typeof change === "function" ? change(hosts[i]!) : change;
     const merged = { ...hosts[i]!, ...patch } as CloudHost & Record<string, unknown>;
     // An explicit `undefined` in the patch clears the field (gitPubkey when the host lost its key).
     for (const [k, v] of Object.entries(patch)) if (v === undefined) delete merged[k];
@@ -409,6 +443,19 @@ export async function neverAcceptedSsh(host: CloudHost, address: string, reboote
 }
 
 /**
+ * How long a host may take to answer SSH. A first boot from a machine image
+ * streams its disk in from the snapshot: cloud-init finished at 140s on
+ * 2026-09-29. One already running has booted: if it does not answer within a
+ * slow handshake or two its OS is gone (AWS "impaired", 2026-10-24), and a
+ * caller with a fallback (cloud-first spawns) should not wait 6 minutes for it.
+ * Until its setup has finished, "running" may still be that first boot.
+ */
+export function sshLeashMs(host: Pick<CloudHost, "platform" | "setupUnfinished">, wasRunning: boolean): number {
+  if (wasRunning && !host.setupUnfinished) return 90_000;
+  return host.platform === "darwin" ? 25 * 60_000 : 6 * 60_000;
+}
+
+/**
  * Make a host reachable, starting it if it is asleep.
  *
  * A booted instance gets a NEW public address, so the registry is rewritten
@@ -458,18 +505,13 @@ export async function ensureUp(
   // round trip is evicted: `-O exit` ends a HEALTHY master too, and with it
   // every transfer riding it (the daemon's mirror push died with a silent
   // exit 255 each time a spawn woke the same host, 2026-09-29).
-  const masterRunning = spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-O", "check", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" }).status === 0;
+  const masterRunning = spawnSync("ssh", ["-o", sshSocketOption(socket), "-O", "check", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" }).status === 0;
   if (masterRunning) {
-    const answered = spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-o", "ControlMaster=no", "-o", "BatchMode=yes", sshDestination({ ...host, address: dial }), "true"], { timeout: 10_000, stdio: "ignore" }).status === 0;
-    if (!answered) spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-O", "exit", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" });
+    const answered = spawnSync("ssh", ["-o", sshSocketOption(socket), "-o", "ControlMaster=no", "-o", "BatchMode=yes", sshDestination({ ...host, address: dial }), "true"], { timeout: 10_000, stdio: "ignore" }).status === 0;
+    if (!answered) spawnSync("ssh", ["-o", sshSocketOption(socket), "-O", "exit", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" });
   }
-  // A host's first boot from a machine image streams its disk in from the
-  // snapshot: cloud-init finished at 140s on 2026-09-29, past the old 150s.
-  // A host that was already running has booted: if it does not answer within
-  // a slow handshake or two its OS is gone (AWS "impaired", 2026-10-24), and a
-  // caller with a fallback (cloud-first spawns) should not wait 6 minutes for it.
-  const bootLeash = host.platform === "darwin" ? 25 * 60_000 : 6 * 60_000;
-  let sshDeadline = Date.now() + (wasRunning ? 90_000 : bootLeash);
+  const bootLeash = sshLeashMs(host, false);
+  let sshDeadline = Date.now() + sshLeashMs(host, wasRunning);
   let rebooted = false;
   for (;;) {
     try {
@@ -481,7 +523,7 @@ export async function ensureUp(
          // Keepalives on the MASTER: without them a dead link is never
          // noticed and the socket stays wedged for ControlPersist's lifetime.
          "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
-         "-o", "ControlMaster=auto", "-o", `ControlPath=${socket}`, "-o", "ControlPersist=120",
+         "-o", "ControlMaster=auto", "-o", sshSocketOption(socket), "-o", "ControlPersist=120",
          sshDestination({ ...host, address: dial }), "true"],
         { timeout: 60_000, stdio: "ignore" },
       );
@@ -539,7 +581,7 @@ export async function ensureUp(
  */
 function learnHostTailnet(host: CloudHost, dial: string, socket: string): TailnetRecord | undefined {
   const r = spawnSync("ssh", [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-    "-o", "ControlMaster=auto", "-o", `ControlPath=${socket}`, "-o", "ControlPersist=120",
+    "-o", "ControlMaster=auto", "-o", sshSocketOption(socket), "-o", "ControlPersist=120",
     sshDestination({ ...host, address: dial }), HOST_TAILNET_COMMAND], { encoding: "utf-8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] });
   return r.status === 0 ? readHostTailnet(r.stdout) : host.tailnet;
 }
@@ -549,7 +591,7 @@ function authorizeKey(host: CloudHost, dial: string, socket: string, publicKey: 
   const line = publicKey.trim();
   const quoted = `'${line.replace(/'/g, `'\\''`)}'`;
   const r = spawnSync("ssh", [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-    "-o", "ControlMaster=auto", "-o", `ControlPath=${socket}`, "-o", "ControlPersist=120",
+    "-o", "ControlMaster=auto", "-o", sshSocketOption(socket), "-o", "ControlPersist=120",
     sshDestination({ ...host, address: dial }),
     `mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && (grep -qxF ${quoted} ~/.ssh/authorized_keys || echo ${quoted} >> ~/.ssh/authorized_keys)`],
     { timeout: 20_000, stdio: "ignore" });
@@ -596,7 +638,7 @@ export async function reachableRemoteHost(
   return (await deps.sshReachable(pub)) ? pub : null;
 }
 
-const muxCheckArgs = (host: RemoteHost): string[] => ["-o", `ControlPath=${sshControlPath(host)}`, "-O", "check", sshDestination(host)];
+const muxCheckArgs = (host: RemoteHost): string[] => ["-o", sshSocketOption(sshControlPath(host)), "-O", "check", sshDestination(host)];
 
 const MASTER_LOST_HOLD_OFF_MS = 90_000;
 const NSC_RUNNING_TTL_MS = 10_000;
@@ -690,9 +732,17 @@ export function sshReachable(host: RemoteHost, timeoutMs = 4000): Promise<boolea
  * the host's tailnet IP while this laptop sees its node online there
  * (cloud/tailnet.ts), else its public address.
  */
+/** Whether an opt-in login may go to this host now: its owner's alone by the read it came from (an entry straight from the registry takes none), and not one that only gets renewals (recordsHost.ts copiesTo). */
+export const takesOptInLogins = (host: CloudHost): boolean =>
+  !!host.ownerOnly && !host.shared && copiesFor(host).signIns === "all";
+
+/** The host's login setting as a push may use it now. */
+const loginsTo = (host: CloudHost): HostLogins | undefined => (takesOptInLogins(host) ? host.logins : withoutOptInLogins(host.logins));
+
 export function toRemoteHost(host: CloudHost): RemoteHost {
   if (!host.address) throw new Error(`host ${host.id} has no address — start it first`);
   const home = isMacHost(host) ? `/Users/${host.user}` : `/home/${host.user}`;
+  const logins = loginsTo(host);
   return {
     address: tailnetDialAddress(host.tailnet) ?? host.address,
     user: host.user,
@@ -700,7 +750,7 @@ export function toRemoteHost(host: CloudHost): RemoteHost {
     remoteBaseDir: `${home}/work`,
     homeDir: home,
     ...(host.proxyCommand ? { proxyCommand: host.proxyCommand } : {}),
-    ...(host.logins ? { logins: host.logins } : {}),
+    ...(logins ? { logins } : {}),
     ...reservationOf(host),
     fromRegistry: true,
   };

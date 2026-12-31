@@ -9,7 +9,9 @@
 import { callPartDeepHref } from '@codecast/shared/contracts';
 import { closedPictureToken } from '@codecast/shared/contracts/closedPictures';
 import { entityRoute, flowSlugOf, isOrgObjectKind, orgObjectOfRef, parseProposalChangeRef, parseEntityUrl, parseMessageRefUrl, parseRepoObjectId, parseSharedEntityUrl, parseSharePath, sharePath, isAppHost, type EntityType } from '@codecast/shared/entities';
+import { editionHref } from '@codecast/web/lib/changesEdition';
 import { laneRedirectTarget, pageAliasTarget } from '@codecast/web/lib/laneRedirect';
+import { DECISION_SET_PARAM, decisionSetHref, parseDecisionSet } from '@codecast/web/lib/decisions/decisionSet';
 import { settingsPathFor } from '@codecast/web/lib/settingsSections';
 import { notificationHref } from '@codecast/web/lib/notificationTypes';
 import { isMobileSettingsSection } from './settingsSections';
@@ -91,6 +93,9 @@ export const MOBILE_ENTITY_ROUTE: Partial<Record<EntityType, string>> = {
   // A priority (`pri-N`) has a screen of its own (app/priority); the web's
   // /priorities list is a page (PAGE_ROUTES), not one priority.
   priority: '/priority',
+  // A code change (`chg-N`) has a screen of its own (app/change); /changes is
+  // the list, and an old link to the daily edition is neither.
+  change: '/change',
 };
 
 /** The mobile route for an object id, or null when that type has no screen.
@@ -116,7 +121,7 @@ export function mobileEntityRoute(type: EntityType, id: string): string | null {
     const slug = flowSlugOf(/^flow:/i.test(id) ? id : `flow:${id}`);
     return slug ? `${base}/${encodeURIComponent(slug)}` : null;
   }
-  if (type === 'priority') return `${base}/${id.toLowerCase()}`;
+  if (type === 'priority' || type === 'change') return `${base}/${id.toLowerCase()}`;
   if (type === 'proposal') {
     const change = parseProposalChangeRef(id);
     return change ? `${base}/${change.proposal}?focus=${change.seq}` : `${base}/${id.toLowerCase()}`;
@@ -139,6 +144,8 @@ const opensOwnScreen = (type: EntityType): boolean => !isOrgObjectKind(type) || 
 function safeDecode(segment: string): string {
   try { return decodeURIComponent(segment); } catch { return segment; }
 }
+
+const queryParam = (url: string, key: string): string | null => new URLSearchParams(url.split('#')[0].split('?')[1] ?? '').get(key);
 
 /** The web's pages the phone has a screen of its own for. Routines are a
  *  segment of the Tasks tab, which reads `segment` from its address. */
@@ -165,6 +172,8 @@ const PAGE_ROUTES: Record<string, string> = {
   [settingsPathFor('team')]: '/settings/team',
   [settingsPathFor('plan')]: '/settings/plan',
   [settingsPathFor('integrations')]: '/settings/mail',
+  // Moves of sessions between machines (app/moves).
+  [settingsPathFor('migrate')]: '/moves',
   // Passkeys are the web's Accounts section; the phone gives them a screen of their own.
   [settingsPathFor('accounts')]: '/passkeys',
 };
@@ -190,6 +199,11 @@ export function mobileRouteForUrl(url: string): string | null {
     if (route && ref.type === 'call') {
       const partHref = callPartDeepHref(url, ref.id);
       if (partHref?.includes('?')) return `${route}${partHref.slice(partHref.indexOf('?'))}`;
+    }
+    // A decision opened as one of a set (`?set=sd-1,sd-2`) keeps the set to go through.
+    if (route && ref.type === 'decision') {
+      const set = parseDecisionSet(queryParam(url, DECISION_SET_PARAM));
+      return set.length > 1 ? decisionSetHref(route.slice('/decisions/'.length), set) : route;
     }
     return route && msg?.kind === 'message' ? `${route}?message=${msg.id}` : route;
   }
@@ -256,6 +270,18 @@ export function mobileRouteForUrl(url: string): string | null {
   // either mode.
   const alias = pageAliasTarget(path);
   if (alias) return mobileRouteForUrl(alias);
+  // Decisions named without one opened (`/decisions?set=sd-1,sd-2`) open at the first.
+  if (/^\/decisions\/?$/.test(path)) {
+    const set = parseDecisionSet(queryParam(url, DECISION_SET_PARAM));
+    if (set.length) return decisionSetHref(set[0], set);
+  }
+  // The daily edition has no phone screen: an old /changes link to a day of it is not the list of changes.
+  if (editionHref(url)) return null;
+  // The list of changes keeps the filters its address names (web lib/changes/listGroups LIST_PARAMS).
+  if (/^\/changes\/?$/.test(path)) {
+    const named = (url.split('#')[0].split('?')[1] ?? '').split('&').filter((p) => /^(mine|repo|task)=./.test(p));
+    return named.length ? `/changes?${named.join('&')}` : '/changes';
+  }
   const page = PAGE_ROUTES[path.length > 1 ? path.replace(/\/+$/, '') : path];
   if (page) return page;
   // A settings section the phone has a page of its own for, under the web's

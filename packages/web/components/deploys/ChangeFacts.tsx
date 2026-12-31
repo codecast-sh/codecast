@@ -47,7 +47,7 @@ export function RunDetails({ run, life, reading = false, now }: { run: ShippingR
   return (
     <div className="dpp-drill">
       <button type="button" className="dpp-drill-btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} data-change-details={run._id}>
-        <ChevronRight className="dpp-chev" aria-hidden />Details<span className="sr-only"> of {run.task_title ?? run.task_short_id ?? "this change"}</span>
+        <ChevronRight className="dpp-chev" aria-hidden />Details<span className="sr-only"> of {run.change_title ?? run.task_title ?? run.change_short_id ?? run.task_short_id ?? "this change"}</span>
       </button>
       {open ? <div id={id} className="dpp-drill-body"><RunDetailsBody run={run} life={life} reading={reading} now={now} /></div> : null}
     </div>

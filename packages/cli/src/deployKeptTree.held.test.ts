@@ -22,7 +22,8 @@ const holdHost = () => hold({ host: "kept for now" });
 const tree = (n = 1) => path.join(repo, ".codecast", "worktrees", n === 1 ? "deploy-web" : `deploy-web-${n}`);
 const trees = () => fs.readdirSync(path.join(repo, ".codecast", "worktrees")).sort();
 const beside = (file: string) => path.join(repo, ".git", "codecast", file);
-const manifest = (install: string) => write(repo, ".codecast/workspace.toml", `[setup]\ncopy = [".env"]\ninstall = ["echo ${install} >> .codecast/installs"]\n`);
+const manifest = (install: string, more = "") => write(repo, ".codecast/workspace.toml", `[setup]\ncopy = [".env"]\ninstall = ["echo ${install} >> .codecast/installs"]\n${more}`);
+const installs = (dir: string) => fs.readFileSync(path.join(dir, ".codecast", "installs"), "utf8");
 
 /** main moves on by one commit writing `files`, and the checkout stays where it is. */
 function land(files: Record<string, string>): string {
@@ -106,7 +107,13 @@ const CASES: Array<[string, string, (dir: string) => void]> = [
   ["a commit somebody made in it", "it is not at the commit the deploy step left it at", (d) => { write(d, "other.txt", "edited\n"); git(d, "commit", "-qam", "work"); }],
   ["a detached HEAD", "it is not on the branch the deploy step left it on", (d) => { git(d, "checkout", "-q", "--detach"); }],
   ["no record of the step", "the deploy step has no record of it", () => fs.rmSync(beside("deploy-web.head"), { force: true })],
-  ["another manifest", "it was made with another workspace manifest", () => manifest("two")],
+  ["another list of shared folders", "it was made with another list of shared folders", () => manifest("one", 'share = ["cache"]\n')],
+  ["a file of its own that the list of files to copy now names", "it was made with another list of files to copy", (d) => {
+    write(d, "notes.local", "mine\n");
+    write(repo, "notes.local", "source\n");
+    write(repo, ".codecast/workspace.toml", `[setup]\ncopy = [".env", "notes.local"]\ninstall = ["echo one >> .codecast/installs"]\n`);
+  }],
+  ["another manifest and an unsaved file", "it holds files that are not committed", (d) => { manifest("two"); write(d, "other.txt", "edited\n"); }],
   ["a lost .git link", "it is no checkout of its own", (d) => fs.rmSync(path.join(d, ".git"))],
   ["a folder that is gone", "its folder is gone", (d) => fs.renameSync(d, path.join(root, "moved-away"))],
 ];
@@ -206,6 +213,38 @@ describe("a deploy step on a held machine", () => {
     expect(said).toEqual([]);
   });
 
+  test("a changed manifest sets the same tree up again, once", async () => {
+    holdHost();
+    await step(first);
+    write(tree(), "notes.local", "mine\n");
+    manifest("two");
+    const second = land({ "app.txt": "two\n" });
+    expect(await step(second)).toBe(tree());
+    expect(installs(tree())).toBe("one\ntwo\n");
+    expect(await step(land({ "app.txt": "three\n" }))).toBe(tree());
+    expect(installs(tree())).toBe("one\ntwo\n");
+    expect(fs.readFileSync(path.join(tree(), "notes.local"), "utf8")).toBe("mine\n");
+    expect(trees()).toEqual(["deploy-web"]);
+    expect(said).toEqual([]);
+  });
+
+  test("a changed setup that fails is run again by the next step", async () => {
+    holdHost();
+    await step(first);
+    write(repo, ".codecast/workspace.toml", `[setup]\ncopy = [".env"]\ninstall = ["echo tried >> .codecast/installs; test -e ${path.join(root, "ready")}"]\n`);
+    const next = land({ "app.txt": "two\n" });
+    const got = await keptTree("web", (line) => said.push(line))(repo, next);
+    expect(got.path).toBe(tree());
+    await expect(got.setup()).rejects.toThrow();
+    await got.release();
+    expect(fs.existsSync(beside("deploy-web.setup"))).toBe(false);
+    write(root, "ready", "");
+    expect(await step(next)).toBe(tree());
+    expect(installs(tree())).toBe("one\ntried\ntried\n");
+    expect(fs.readFileSync(beside("deploy-web.setup"), "utf8").trim()).toBe(next);
+    expect(said).toEqual([]);
+  });
+
   test("a commit the step's own command made and did not push stays on its branch; one origin has is the step's", async () => {
     holdHost();
     const next = land({ "app.txt": "two\n" });
@@ -213,6 +252,22 @@ describe("a deploy step on a held machine", () => {
     expect(await step(first)).toBe(tree());
     let made = "";
     await step(next, (d) => { write(d, "other.txt", "by the step\n"); git(d, "commit", "-qam", "made by the step"); made = git(d, "rev-parse", "HEAD"); });
+    expect(await step(next)).toBe(tree(2));
+    expect(git(repo, "rev-parse", "codecast/deploy-web")).toBe(made);
+  });
+
+  test("a commit only the bookmark of a branch origin deleted still names is not the step's", async () => {
+    holdHost();
+    const next = land({ "app.txt": "two\n" });
+    let made = "";
+    await step(next, (d) => {
+      write(d, "other.txt", "by the step\n");
+      git(d, "commit", "-qam", "made by the step");
+      made = git(d, "rev-parse", "HEAD");
+      git(d, "push", "-q", "origin", "HEAD:refs/heads/short");
+      git(path.join(root, "origin.git"), "update-ref", "-d", "refs/heads/short");
+    });
+    expect(git(repo, "rev-parse", "refs/remotes/origin/short")).toBe(made);
     expect(await step(next)).toBe(tree(2));
     expect(git(repo, "rev-parse", "codecast/deploy-web")).toBe(made);
   });

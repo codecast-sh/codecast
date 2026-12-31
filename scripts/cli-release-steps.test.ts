@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { hostStepTimes, JOB_SETUP, slowestSteps, stepDurations } from "./cli-release-steps";
+import { deployCauseLine, sendResourceFailure } from "../packages/shared/contracts/lineDeploy";
+import { failureLines, hostStepTimes, JOB_SETUP, slowestSteps, stepDurations } from "./cli-release-steps";
 
 describe("a release half's step times, from its job log", () => {
   const log = [
@@ -51,5 +52,31 @@ describe("a release half's step times, from its job log", () => {
 
   test("names the slowest first", () => {
     expect(slowestSteps(stepDurations(log), 2)).toBe("Build and sign the binaries 141s · Upload the staging objects to R2 105s");
+  });
+});
+
+describe("why a job failed, from its job log", () => {
+  const at = (l: string) => `2026-12-30T22:38:00.000Z ${l}`;
+
+  test("the lines before its first error, without times, and nothing of the clean-up after it", () => {
+    const log = [...["##[group]Run Build and sign the binaries", "  set -euo pipefail", "##[endgroup]", "building darwin-arm64", "codesign: timestamp service not available", "##[error]Process completed with exit code 1.", "##[group]Run Remove the signing keychain", "gone"].map(at), ""].join("\n");
+    expect(failureLines(log)).toEqual(["building darwin-arm64", "codesign: timestamp service not available"]);
+    expect(failureLines(log, 1)).toEqual(["codesign: timestamp service not available"]);
+  });
+
+  // What the release prints around them, read as the deploy step reads it for the headline people see.
+  const printed = (error: string) => [
+    "   [cut] build: failure", "   [cut]   build                        failure     45s  Build and sign the binaries: failed", "   why the cut failed:",
+    ...failureLines(["##[group]Run Build and sign the binaries", "  ./scripts/build-binaries.sh", "##[endgroup]", "building darwin-arm64", "error: The timestamp service is not available.", error, "##[group]Run Remove the signing keychain"].map(at).join("\n")).map((l) => `   ${l}`),
+    "release stopped: the cut ended red (log: /tmp/cut.log)",
+  ].join("\n");
+
+  test("the deploy's headline is the real reason, and a killed step still reads as one", () => {
+    expect(deployCauseLine(printed("##[error]Process completed with exit code 1."))).toBe("error: The timestamp service is not available.");
+    expect(sendResourceFailure(printed("##[error]Process completed with exit code 137."))).toBe("SIGKILL (exit 137)");
+  });
+
+  test("a log with no error line gives its end", () => {
+    expect(failureLines(["a", "b", "c"].map(at).join("\n"), 2)).toEqual(["b", "c"]);
   });
 });

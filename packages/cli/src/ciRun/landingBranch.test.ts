@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { landingRefusal } from "./command.js";
+import { innerUnit, landingRefusal } from "./command.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "landing-branch-"));
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
@@ -81,4 +81,10 @@ describe("a landing run's sha must be on its branch", () => {
   test("a fetch that fails for another reason throws: that run is infra, not refused", () => {
     expect(() => landingRefusal(path.join(dir, "no-such-mirror.git"), "ana/feature", onBranch)).toThrow("fetching branch ana/feature");
   });
+});
+
+test("the root half of a run never updates cast, which would leave the host's binary root's and never updated again", () => {
+  const unit = innerUnit("abc-1", "/out");
+  expect(unit).toContain("--setenv=CODECAST_NO_AUTO_UPDATE=1");
+  expect(unit).toContain("--unit=ownci-abc-1");
 });

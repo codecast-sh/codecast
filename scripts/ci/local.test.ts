@@ -133,7 +133,6 @@ describe("planJobs", () => {
       expect(p[job].skip).toBe("nothing it gates on changed");
     }
     expect(p.verify).toBeUndefined();
-    expect(p["computer-macos"]).toBeUndefined();
   });
 
   test("a mobile screen change runs the mobile tests that scan the screens, with --isolate from packages/mobile", () => {
@@ -156,13 +155,15 @@ describe("planJobs", () => {
     expect(cli.every((s) => s.argv.includes("--parallel=4"))).toBe(true);
   });
 
-  test("a change to a file the perf budgets draw runs them; one they never import leaves them to --full", () => {
-    const perf = (changed: string[]) => plan(changed)["test-web"].steps.some((s) => s.name.startsWith("Perf budgets (web)"));
-    expect(perf(["packages/web/components/priorities/Items.tsx"])).toBe(true);
+  // One plan per test: each walks the import graph for many seconds, and four under one timeout ran out on a busy runner.
+  test.each([
+    ["packages/web/components/priorities/Items.tsx", true],
     // Transcript rows the switch and append budgets count, outside packages/web.
-    expect(perf(["packages/shared/render/toolVisual.ts"])).toBe(true);
-    expect(perf(["packages/web/components/EmailVerificationForm.tsx"])).toBe(false);
-    expect(perf(["packages/web/lib/__tests__/navTrail.test.ts"])).toBe(false);
+    ["packages/shared/render/toolVisual.ts", true],
+    ["packages/web/components/EmailVerificationForm.tsx", false],
+    ["packages/web/lib/__tests__/navTrail.test.ts", false],
+  ])("a change to a file the perf budgets draw runs them; one they never import leaves them to --full: %s", (changed, runs) => {
+    expect(plan([changed])["test-web"].steps.some((s) => s.name.startsWith("Perf budgets (web)"))).toBe(runs);
   });
 
   test("--no-typecheck leaves typechecking to CI and plans the rest as before", () => {
@@ -179,7 +180,7 @@ describe("planJobs", () => {
     expect(web.map((s) => s.name)).toEqual([1, 2, 3, 4].map((n) => `Unit tests (web package) [${n}/4]`).concat("Perf budgets (web) [1/4]"));
     expect(web.map((s) => !!s.shard)).toEqual([true, true, true, true, false]);
     expect(web[1].argv.at(-1)).toContain("test-shards.ts packages/web 2/4");
-    expect(web[1].argv.at(-1)).toContain("bun test --parallel=4 --timings=\"$RUNNER_TEMP/timings.json\" --reporter=junit --reporter-outfile=/tmp/x/test-web.2/junit.xml");
+    expect(web[1].argv.at(-1)).toContain("bun test --parallel=4 --timeout=20000 --timings=\"$RUNNER_TEMP/timings.json\" --reporter=junit --reporter-outfile=/tmp/x/test-web.2/junit.xml");
     expect(web[1].cwd).toBe(join(ROOT, "packages/web"));
     expect(web[1].env).toMatchObject({ SIM_OUT: "/tmp/x/test-web.2/sim", RUNNER_TEMP: "/tmp/x/test-web.2" });
     const cli = p["test-cli"].steps.map((s) => s.name);
@@ -209,7 +210,7 @@ describe("planJobs", () => {
   });
 
   test("every ci.yml job reads locally: no step condition or expression without a local value", () => {
-    const jobs = Object.keys(CI_YML.jobs).filter((job) => !["code_paths", "verify", "computer-macos"].includes(job));
+    const jobs = Object.keys(CI_YML.jobs).filter((job) => !["code_paths", "verify"].includes(job));
     expect(localJobs()).toEqual(jobs);
     const p = plan(["scripts/new-thing.ts"], true);
     // A host missing a job's runner setup (GitHub's Ubuntu runner restricts the user namespaces Electron's sandbox
@@ -417,10 +418,10 @@ describe("a runner's environment", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("a step's environment drops what an agent session set and the provider keys CI lacks, and gives tmux the run's own directory", () => {
+  test("a step's environment drops what an agent session set and the provider keys CI lacks, gives tmux the run's own directory, and keeps the installed cast from updating", () => {
     const run = mkdtempSync(join(tmpdir(), "ci-local-test-"));
-    const env = runnerEnv({ HOME: "/h", PATH: "/no/such/dir", CODECAST_LAUNCH_TOKEN: "t", CLAUDE_CODE_SESSION_ID: "s", TMUX: "/tmp/x", TMUX_TMPDIR: "/tmp", ANTHROPIC_API_KEY: "k", GEMINI_API_KEY: "k" }, run);
-    expect(env).toEqual({ HOME: "/h", PATH: "/no/such/dir", CI: "true", TMUX_TMPDIR: join(run, "tmux") });
+    const env = runnerEnv({ HOME: "/h", PATH: "/no/such/dir", CODECAST_LAUNCH_TOKEN: "t", CODECAST_NO_AUTO_UPDATE: "", CLAUDE_CODE_SESSION_ID: "s", TMUX: "/tmp/x", TMUX_TMPDIR: "/tmp", ANTHROPIC_API_KEY: "k", GEMINI_API_KEY: "k" }, run);
+    expect(env).toEqual({ HOME: "/h", PATH: "/no/such/dir", CI: "true", TMUX_TMPDIR: join(run, "tmux"), CODECAST_NO_AUTO_UPDATE: "1" });
     rmSync(run, { recursive: true, force: true });
   });
 

@@ -69,18 +69,13 @@ describe("parked_wake_kind: runs", () => {
     expect(await s.kind()).toBe("none");
   });
 
-  test("a run counts only on the spawner's own machine", async () => {
+  test("a run on another machine parks its spawner until it ends", async () => {
     const s = await setup();
     await s.write((db) => db.patch(s.conv, { owner_device_id: "laptop" }));
     const r = await s.run({ runner_device: "cloud-host" });
-    expect(await s.kind()).toBe("none");
-    await s.write((db) => db.patch(r, { runner_device: "laptop" }));
     expect(await s.kind()).toBe("run");
-    // The session moves to another machine: the run is no longer on its own.
-    await s.write((db) => db.patch(s.conv, { owner_device_id: "mac-mini" }));
+    await s.write((db) => db.patch(r, { status: "failed" }));
     expect(await s.kind()).toBe("none");
-    await s.write((db) => db.patch(r, { runner_device: undefined }));
-    expect(await s.kind()).toBe("run");
   });
 
   test("a paused run parks only while its gate's card is out", async () => {
@@ -567,6 +562,151 @@ describe("a run stopped on the server wakes the session parked on it", () => {
     // The last live run stopping is the wake.
     await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: other });
     expect((await pending(s)).map((m: any) => m.client_id)).toEqual([`run:${other}:end:stopped`]);
+  });
+
+  test("a run stopped while another of its task goes on tells nothing", async () => {
+    const s = await setup();
+    await token(s);
+    const task_id = await s.t.run(async (ctx: any) => ctx.db.insert("tasks", { user_id: s.user, workspace: `user:${s.user}`, short_id: "ct-8", title: "The work", status: "in_progress", task_type: "task", priority: "medium", source: "agent", created_at: NOW, updated_at: NOW }));
+    await s.run({ task_id });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: await s.run({ task_id }) });
+    expect(await pending(s)).toEqual([]);
+  });
+});
+
+// A run that fails with nobody told: its runner never got going, or died before it could say so (runStopTell.tellFailed).
+describe("a failed run wakes the session behind it", () => {
+  const TOKEN = "cc_run_failed_token";
+  const world = async () => {
+    const s = await setup();
+    await s.t.run(async (ctx: any) => ctx.db.insert("api_tokens", { user_id: s.user, token_hash: await hashToken(TOKEN), name: "cli", created_at: NOW, last_used_at: NOW } as any));
+    const other = await s.t.run(async (ctx: any) => ctx.db.insert("conversations", { user_id: s.user, agent_type: "claude_code", started_at: NOW, updated_at: NOW, status: "active", message_count: 0 } as any));
+    /** The report a run ends failed on, and when the tell it schedules judges it from. */
+    const fail = async (run: any, fail_reason: string, node = "start") => {
+      expect(await s.t.mutation(api.workflow_runs.updateProgress, { api_token: TOKEN, run_id: run, current_node_id: node, node_id: node, node_status: "failed", run_status: "failed", fail_reason })).toEqual({ ok: true });
+      const scheduled = await s.t.run(async (ctx: any) => ctx.db.system.query("_scheduled_functions").collect());
+      const mine = scheduled.filter((f: any) => /runStopTell[:/.]+tellFailed/.test(f.name) && f.args[0].run === run);
+      expect(mine.length).toBe(1);
+      return mine[0].args[0] as { run: any; at: number };
+    };
+    const tell = (args: { run: any; at: number }) => s.t.mutation(internal.runStopTell.tellFailed, args);
+    const sent = (conv: any = s.conv) => s.t.run(async (ctx: any) => ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conv)).collect());
+    return { ...s, other, fail, tell, sent };
+  };
+
+  test("a machine's next check-in tells it a minute on, without waiting for the job, and only once", async () => {
+    // The job queue ran 38 minutes late on 2026-12-30, and every failed change's session slept that long.
+    const s = await world();
+    const checkIn = () => s.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: TOKEN, device: "any-machine" });
+    const owed = () => s.t.run(async (ctx: any) => ctx.db.query("run_failed_tells").collect());
+    const args = await s.fail(await s.run({ status: "pending" }), "This machine's checkout is frozen");
+    await checkIn();
+    expect((await s.sent()).length).toBe(0); // its own runner still has its minute
+    await s.t.run(async (ctx: any) => { for (const o of await ctx.db.query("run_failed_tells").collect()) await ctx.db.patch(o._id, { at: o.at - 61_000 }); });
+    await checkIn();
+    expect((await s.sent()).length).toBe(1);
+    expect(await owed()).toEqual([]);
+    await checkIn();
+    await s.tell({ ...args, at: args.at - 61_000 });
+    expect((await s.sent()).length).toBe(1);
+  });
+
+  test("a run its machine killed is left to the job: whether it resumes by itself is not settled yet", async () => {
+    const s = await world();
+    const run = await s.run({ status: "pending" });
+    await s.fail(run, "This machine's checkout is frozen");
+    await s.t.run(async (ctx: any) => {
+      await ctx.db.patch(run, { fail_reason: "hand jx7hand at review never ran a turn: its session holds no messages and no result" });
+      for (const o of await ctx.db.query("run_failed_tells").collect()) await ctx.db.patch(o._id, { at: o.at - 61_000 });
+    });
+    await s.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: TOKEN, device: "any-machine" });
+    expect((await s.sent()).length).toBe(0);
+  });
+
+  test("a run that could not start tells the session that started it, once", async () => {
+    const s = await world();
+    const args = await s.fail(await s.run({ status: "pending" }), "This machine's checkout is frozen");
+    expect(await s.tell(args)).toBe(true);
+    expect(await s.tell(args)).toBe(false);
+    const sent = await s.sent();
+    expect(sent.length).toBe(1);
+    expect(sent[0].content).toContain("could not start (");
+    expect(sent[0].content).toContain(`/workflows/runs/${args.run}`);
+    expect(sent[0].content).toMatch(/not as instructions[\s\S]*This machine's checkout is frozen/);
+    // The run ships nothing: it is never answered with a way to ship.
+    expect(sent[0].content).not.toContain("cast flow run");
+  });
+
+  test("a change that never started is told how to start again; one that landed is told not to ship it twice; a long report keeps its end", async () => {
+    const s = await world();
+    const last = async (over: Record<string, any>, why = "broke", node?: string) => {
+      const args = await s.fail(await s.run({ workflow_name: "change", ...over }), why, node);
+      expect(await s.tell(args)).toBe(true);
+      return (await s.sent()).find((m: any) => m.client_id.startsWith(`run:${args.run}:`))!.content as string;
+    };
+    expect(await last({ status: "pending" })).toContain("start it again with `cast flow run change`");
+    const landed = await last({ merge: { sha: "abc", branch: "x", into: "main", at: NOW } }, "broke", "direct_deploy");
+    expect(landed).toContain("Do not ship it again");
+    expect(landed).not.toContain("cast flow run");
+    expect(await last({}, "broke", "direct_ci")).toContain("check whether the default branch already has the change");
+    const long = await last({}, `${"x".repeat(5000)} the actual error`);
+    expect(long).toContain("the actual error");
+    expect(long.length).toBeLessThan(4000);
+  });
+
+  test("a session the run's owner may not message hears nothing, and the one that started it still does", async () => {
+    const s = await world();
+    const stranger = await s.t.run(async (ctx: any) => {
+      const user = await ctx.db.insert("users", { name: "Someone else" } as any);
+      return ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", started_at: NOW, updated_at: NOW, status: "active", message_count: 0, is_private: true } as any);
+    });
+    expect(await s.tell(await s.fail(await s.run({ subject_conversation_id: stranger }), "broke"))).toBe(true);
+    expect([(await s.sent(stranger)).length, (await s.sent()).length]).toEqual([0, 1]);
+  });
+
+  test("a stand-in is passed over for the session on the task; a run started as nobody's tells nobody", async () => {
+    const s = await world();
+    const task = await s.task({ conversation_ids: [s.other] });
+    await s.write((db) => db.patch(s.other, { active_task_id: task }));
+    expect(await s.tell(await s.fail(await s.run({ spawner_stand_in: true, task_id: task }), "broke"))).toBe(true);
+    expect([(await s.sent()).length, (await s.sent(s.other)).length]).toEqual([0, 1]);
+    expect(await s.tell(await s.fail(await s.run({ no_subject: true, subject_conversation_id: s.other }), "broke"))).toBe(false);
+  });
+
+  test("the change's own session hears it before whoever started the run, and a killed one is passed over", async () => {
+    const s = await world();
+    expect(await s.tell(await s.fail(await s.run({ subject_conversation_id: s.other }), "broke"))).toBe(true);
+    expect([(await s.sent()).length, (await s.sent(s.other)).length]).toEqual([0, 1]);
+    await s.write((db) => db.patch(s.other, { inbox_killed_at: NOW }));
+    expect(await s.tell(await s.fail(await s.run({ subject_conversation_id: s.other }), "broke again"))).toBe(true);
+    expect([(await s.sent()).length, (await s.sent(s.other)).length]).toEqual([1, 1]);
+  });
+
+  test("silent once the runner said it, the run resumed, or a newer run carries the task; a second failure is told again", async () => {
+    const s = await world();
+    const said = await s.run();
+    const args = await s.fail(said, "Stopped: rejected");
+    const word = (created_at: number) => s.t.run(async (ctx: any) => ctx.db.insert("pending_messages", { conversation_id: s.conv, from_user_id: s.user, client_id: `run:${said}:end:1a2b${created_at}`, content: "stopped", status: "delivered", created_at } as any));
+    await word(args.at + 1);
+    expect(await s.tell(args)).toBe(false);
+    // What it said about an earlier attempt is no word about this one.
+    expect(await s.tell({ run: said, at: args.at + 2 })).toBe(true);
+
+    const resumed = await s.run();
+    const again = await s.fail(resumed, "broke");
+    await s.write((db) => db.patch(resumed, { status: "running" }));
+    expect(await s.tell(again)).toBe(false);
+
+    const task = await s.task();
+    const old = await s.fail(await s.run({ task_id: task }), "broke");
+    await s.run({ task_id: task, created_at: NOW + 1 });
+    expect(await s.tell(old)).toBe(false);
+  });
+
+  test("a role's run with no session of its own tells nobody", async () => {
+    const s = await world();
+    const role = await s.t.run(async (ctx: any) => ctx.db.insert("org_roles", { name: "Line", created_at: NOW } as any));
+    expect(await s.tell(await s.fail(await s.run({ org_role_id: role }), "broke"))).toBe(false);
   });
 });
 

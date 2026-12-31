@@ -16,6 +16,7 @@ import type { FlowRun } from "../../../../../hooks/useFlowLibrary";
 import { segmentTopOf } from "@codecast/shared/contracts/flowPool";
 import { useSyncRunsByIds } from "../../../../../hooks/useSyncRuns";
 import { ageShort } from "../../../../../lib/lineFlow";
+import { RunSubjectId } from "../../../../ship/RunSubject";
 import type { LineViewProps } from "../types";
 
 /** The rows the rail draws before "Show more". */
@@ -131,16 +132,17 @@ export function FlowActivity({ runs, byId, map, lane = null, at = null, narrowed
             const flow = flowLabel(r);
             return (
               <li key={r._id}>
-                <Link className="fs-act" href={href({ view: "problems", run: r._id, case: r.task_short_id ?? r.task_id ?? null })} data-state={st} data-flow-activity-run={r._id}>
+                {/* The whole row opens the run; the change it names opens the change. */}
+                <div className="fs-act" data-state={st}>
                   <i className="fs-act-dot" data-state={st} aria-hidden />
-                  <span className="fs-act-what">{runWords(r, st)}</span>
+                  <Link className="fs-act-what fs-act-open" href={href({ view: "problems", run: r._id, case: r.task_short_id ?? r.task_id ?? null })} data-state={st} data-flow-activity-run={r._id}>{runWords(r, st)}</Link>
                   <span className="fs-act-age lw-num">{ageShort(Math.max(0, now - r.updated_at))}</span>
                   <span className="fs-act-task">
-                    {r.task_short_id ? <span className="fs-act-ref">{r.task_short_id}</span> : null}
-                    {r.task_title ?? (r.task_short_id ? "" : "no task")}
+                    {r.change_short_id ? <RunSubjectId run={r} className="fs-act-ref" /> : r.task_short_id ? <span className="fs-act-ref">{r.task_short_id}</span> : null}
+                    {r.change_title ?? r.task_title ?? (r.change_short_id || r.task_short_id ? "" : "no task")}
                   </span>
                   {flow ? <span className="fs-act-flow">{flow}</span> : null}
-                </Link>
+                </div>
               </li>
             );
           })}

@@ -9,6 +9,9 @@
 //
 // Rules:
 //  - Values live only in memory. Logs name sources and counts, never a value.
+//  - The Vault's arrive as digests (digestMatcher.ts): this process finds them
+//    in a text and cannot say what they are. Only a server too old to send
+//    digests sends the values themselves.
 //  - Only CREDENTIAL_FILES, codecast's config dir, and `.env` / `.env.*` in a
 //    tracked cwd (and its git root) are read.
 //  - Length floors keep words from being "secrets": 8 chars, 12 if all digits,
@@ -31,7 +34,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mapLimit } from "@codecast/shared/async";
 import { isCredentialName, parseDotenv } from "@codecast/shared/contracts/secretRules";
-import { type KnownValue, type KnownValueMatcher, buildInPieces, buildMatcher, redactWithMatcher, scan } from "./knownValueMatcher.js";
+import type { DigestMatcher } from "./digestMatcher.js";
+import {
+  BoundedReads, type Collector, EnvFolderList, FolderNotReadableError, type KnownValue, type KnownValueMatcher, ParsedFiles, SpacedTry,
+  buildInPieces, buildMatcher, inTime, isGone, mayPass, redactWithMatcher, scan,
+} from "./knownValueMatcher.js";
 
 export { type KnownValue, type KnownValueMatcher, buildMatcher, qualifiesAsKnownValue, redactWithMatcher } from "./knownValueMatcher.js";
 
@@ -189,8 +196,6 @@ export function collectFromJson(text: string): KnownValue[] {
   return out;
 }
 
-type Collector = (text: string) => KnownValue[];
-
 /** Every credential file read, relative to HOME. Nothing outside this list (plus codecast's dir and session .env files) is read. */
 export const CREDENTIAL_FILES: Array<{ rel: string; collect: Collector }> = [
   { rel: ".netrc", collect: collectFromNetrc },
@@ -208,23 +213,25 @@ export const CREDENTIAL_FILES: Array<{ rel: string; collect: Collector }> = [
 let active: KnownValueMatcher | null = null;
 /** The values `active` does not hold yet, in force while a matcher that holds them is built. */
 let early: KnownValueMatcher | null = null;
+/** The Vault's values, as digests. */
+let digests: DigestMatcher | null = null;
 
 /** Replace exact occurrences of this machine's known secret values. A pass-through until the daemon starts the store. */
 export function redactKnownValues(text: string): string {
-  return active ? redactWithMatcher(text, active, early) : text;
+  return active ? redactWithMatcher(text, active, early, digests) : text;
 }
 
 /** The names of the known values in `text` ("" for an unnamed one), never the values. Empty until the daemon starts the store. */
 export function knownValueNames(text: string): string[] {
   const names = new Set<string>();
-  if (active) scan(text, active, early, (_, entry) => names.add(entry.name ?? ""));
+  if (active) scan(text, { matcher: active, also: early, digests }, (_at, _length, _marker, name) => names.add(name ?? ""));
   return [...names];
 }
 
 /** Test seam: install values directly (null clears). */
 export function setKnownValuesForTest(values: KnownValue[] | null): void {
   active = values ? buildMatcher(values) : null;
-  early = null;
+  early = digests = null;
 }
 
 export type KnownValueSources = {
@@ -238,6 +245,8 @@ export type KnownValueSources = {
   /** Named values held in memory and refreshed off the network: the Vault (secrets/redactionSource.ts). */
   vault?: {
     values: () => KnownValue[];
+    /** The same list as digests, from a server that sends them; `values` is empty then. */
+    digests?: () => DigestMatcher | null;
     refresh: () => Promise<boolean>;
     /** Whether a poll has said what the values are; absent counts as yes. */
     settled?: () => boolean;
@@ -249,17 +258,9 @@ export type KnownValueSources = {
   warn?: (line: string) => void;
   /** The wait's timings, shorter in tests. */
   settle?: { retryMs?: number; warnMs?: number; warnAgainMs?: number };
+  /** The timings of a folder's own reads, shorter in tests. */
+  reads?: { answerMs?: number; retryMs?: number; retryMaxMs?: number };
 };
-
-function readSmall(file: string): string | null {
-  try {
-    const st = fs.statSync(file);
-    if (!st.isFile() || st.size > 1024 * 1024) return null;
-    return fs.readFileSync(file, "utf-8");
-  } catch {
-    return null;
-  }
-}
 
 /** The git root above `dir`, or null. Stops at the filesystem root. */
 function gitRoot(dir: string): string | null {
@@ -289,8 +290,6 @@ export function envFilesIn(dir: string): string[] {
 const sameValues = (a: KnownValue[], b: KnownValue[]) =>
   a.length === b.length && a.every((x, i) => x.value === b[i]!.value && x.name === b[i]!.name && x.vault === b[i]!.vault);
 
-const dirIsGone = (e: unknown) => ["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException)?.code ?? "");
-
 // The periodic relist reads one directory at a time. libuv's thread pool has 4
 // threads, and a stuck directory holds one until its read fails, so reading
 // many at once lets a few stuck folders stall every other async fs call.
@@ -299,7 +298,7 @@ const RELIST_CONCURRENCY = 1;
 // A directory read this slow means the filesystem is stuck, not busy. On macOS a
 // wedged tccd makes every open() of a privacy-protected folder (~/Documents)
 // block for about 5s and then fail with EINTR, while stat keeps working. After
-// one, new directories are listed only by the async relist for a while.
+// one, each new directory is read on its own off the loop for a while.
 const SLOW_DIR_READ_MS = 500;
 const SLOW_DIR_BACKOFF_MS = 5 * 60_000;
 
@@ -315,16 +314,15 @@ const SETTLE_WARN_AGAIN_MS = 10 * 60_000;
 export type VaultWait = { since: number; error: string | null };
 
 export class KnownValueStore {
-  private cwds = new Set<string>();
+  /** Each tracked cwd, with the directories it stands for: itself and its git root. */
+  private cwds = new Map<string, string[]>();
   private watched = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private rebuildQueued = false;
   // Set by stop(): a Vault refresh or file poll already in flight then lands
   // on nothing instead of reinstalling a matcher and its file watches.
   private stopped = false;
-  // Parsed values per file, reused while the file's mtime and size hold, so a
-  // boot that tracks many cwds one by one rereads only what changed.
-  private parsed = new Map<string, { mtimeMs: number; size: number; values: KnownValue[] }>();
+  private parsed: ParsedFiles;
   // The .env files of each tracked directory (a cwd and its git root), as last
   // listed. A daemon tracks every cwd any transcript ever recorded, thousands
   // for a heavy user, so a rebuild reads this map and never lists a directory:
@@ -334,6 +332,16 @@ export class KnownValueStore {
   // drops them. `dirs` holds every tracked directory, listed or not yet.
   private dirs = new Set<string>();
   private envFiles = new Map<string, string[]>();
+  // What the start before this one knew (EnvFolderList), of folders no
+  // session has named since. Each file counts once it was read.
+  private remembered = new Map<string, string[]>();
+  private known: string[] = []; // all of its folders, also once a session named them
+  private recalled: Promise<void> = Promise.resolve();
+  private list: EnvFolderList;
+  // The reads of one folder or file, off the loop.
+  private reads: BoundedReads;
+  private timings: { answerMs: number; retryMs: number; retryMaxMs: number };
+  private tries = new Map<string, SpacedTry>();
   private relisting: Promise<void> | null = null;
   private relistAgain: Promise<void> | null = null;
   private syncReadsBlockedUntil = 0;
@@ -350,14 +358,16 @@ export class KnownValueStore {
   // Set by start(): resolves once the first Vault poll's values are in force.
   private settling: Promise<void> = Promise.resolve();
   private waitingSince: number | null = null;
-
-  constructor(private readonly src: KnownValueSources) {}
-
+  constructor(private readonly src: KnownValueSources) {
+    this.timings = { answerMs: 5_000, retryMs: 3_000, retryMaxMs: 60_000, ...src.reads };
+    this.reads = new BoundedReads(this.timings.answerMs);
+    this.parsed = new ParsedFiles(this.reads);
+    this.list = new EnvFolderList(src.configDir, () => [...this.remembered, ...[...this.envFiles].filter(([, files]) => files.length)], src.log);
+  }
   /** Resolves once the first Vault poll after a start has its values in force. */
   whenVaultSettled(): Promise<void> {
     return this.settling;
   }
-
   /** The wait for that poll, or null when it is over. */
   vaultWait(): VaultWait | null {
     if (this.waitingSince === null) return null;
@@ -397,35 +407,37 @@ export class KnownValueStore {
     files.push({ file: path.join(this.src.configDir, "access-headers.json"), collect: collectFromAccessHeaders });
     files.push({ file: path.join(this.src.configDir, "client-certs.json"), collect: collectFromClientCerts });
     for (const list of this.envFiles.values()) for (const file of list) files.push({ file, collect: collectFromDotenv });
+    for (const list of this.remembered.values()) for (const file of list) if (this.parsed.has(file)) files.push({ file, collect: collectFromDotenv });
     return files;
   }
 
   /**
    * Track a cwd and its git root, listing directories not seen before on the
-   * loop so a session's first message is covered. While reads are stuck a new
-   * directory is left for the async relist. Says whether a .env file was found
-   * and whether a directory was left unlisted.
+   * loop so a session's first message is covered. While reads are stuck, or when
+   * that listing failed for a reason that may pass, the directory is read on its
+   * own off the loop. Says whether a .env file was found.
    */
-  private addCwd(cwd: string): { found: boolean; deferred: boolean } {
-    const out = { found: false, deferred: false };
-    if (this.cwds.has(cwd)) return out;
-    this.cwds.add(cwd);
+  private addCwd(cwd: string): boolean {
+    let found = false;
+    if (this.cwds.has(cwd)) return found;
     const root = gitRoot(cwd);
-    for (const dir of root && root !== cwd ? [cwd, root] : [cwd]) {
+    const dirs = root && root !== cwd ? [cwd, root] : [cwd];
+    this.cwds.set(cwd, dirs);
+    for (const dir of dirs) {
       this.dirs.add(dir);
       if (this.envFiles.has(dir)) continue;
       const started = Date.now();
       if (started < this.syncReadsBlockedUntil) {
-        out.deferred = true;
+        this.readOwn(dir).catch(() => {});
         continue;
       }
       try {
         const list = envFilesFrom(dir, fs.readdirSync(dir));
-        this.envFiles.set(dir, list);
-        if (list.length) out.found = true;
+        this.setFiles(dir, list);
+        if (list.length) found = true;
       } catch (e) {
-        if (dirIsGone(e)) this.envFiles.set(dir, []);
-        else out.deferred = true;
+        if (mayPass(e)) this.readOwn(dir).catch(() => {});
+        else this.setFiles(dir, this.withoutListing(dir, e));
       }
       const took = Date.now() - started;
       if (took >= SLOW_DIR_READ_MS) {
@@ -433,9 +445,98 @@ export class KnownValueStore {
         this.src.log?.(`[KNOWN-VALUES] listing ${dir} took ${took}ms; listing new directories only in the background for ${SLOW_DIR_BACKOFF_MS / 60_000} min`);
       }
     }
-    return out;
+    return found;
   }
 
+  private setFiles(dir: string, list: string[]): void {
+    const before = this.remembered.get(dir) ?? this.envFiles.get(dir) ?? [];
+    if (before.join("\0") !== list.join("\0")) this.list.touch();
+    this.remembered.delete(dir);
+    this.envFiles.set(dir, list);
+  }
+  /** The .env files of a directory that will not be listed: none once it is gone, those known before when this user may not. */
+  private withoutListing(dir: string, e: unknown): string[] {
+    return isGone(e) ? [] : this.envFiles.get(dir) ?? this.remembered.get(dir) ?? [];
+  }
+  /**
+   * Resolves once `cwd` and its git root are listed, and each .env file there
+   * was read and is in force, is gone, or is closed to this user. Else it throws
+   * a FolderNotReadableError, after 5 seconds at the latest. `waits` is called
+   * when it does not resolve at once.
+   */
+  async folderReady(cwd: string, waits?: () => void): Promise<void> {
+    this.trackCwd(cwd);
+    const open = (this.cwds.get(cwd) ?? []).filter((dir) => !this.isReady(dir));
+    if (open.length) {
+      waits?.();
+      await Promise.all(open.map((dir) => this.readOwn(dir)));
+    }
+    this.list.save();
+  }
+  /**
+   * Whether the .env values of these folders are in force, or without `folders`
+   * those of every folder the last start knew. What is missing is read meanwhile.
+   */
+  inForce(folders: string[] | null): boolean {
+    for (const cwd of folders ?? []) this.trackCwd(cwd);
+    const open = folders
+      ? folders.flatMap((cwd) => this.cwds.get(cwd) ?? []).filter((dir) => !this.isReady(dir))
+      : this.known.filter((dir) => !(this.envFiles.get(dir) ?? this.remembered.get(dir) ?? []).every((file) => this.parsed.isRead(file)));
+    for (const dir of open) this.readOwn(dir).catch(() => {});
+    return !this.buildFailed && !open.length;
+  }
+  private isReady(dir: string): boolean {
+    return !this.buildFailed && !!this.envFiles.get(dir)?.every((file) => this.parsed.isRead(file));
+  }
+  /** Read this directory alone: its listing, if there is none yet, and its files. */
+  private readOwn(dir: string): Promise<void> {
+    let own = this.tries.get(dir);
+    if (!own) this.tries.set(dir, (own = new SpacedTry(async () => {
+      let list = this.envFiles.get(dir);
+      if (!list) {
+        list = await this.reads.run(() => fs.promises.readdir(dir)).then((names) => envFilesFrom(dir, names), (e) => {
+          if (e instanceof FolderNotReadableError || mayPass(e)) throw e;
+          return this.withoutListing(dir, e);
+        });
+      }
+      const found = await this.readAll(list.filter((file) => !this.parsed.isRead(file)));
+      if (this.stopped) throw new FolderNotReadableError();
+      if (!this.envFiles.has(dir)) this.setFiles(dir, list); // a relist may have been faster
+      this.parsed.set(found);
+      await this.rebuildSoon();
+      if (this.stopped || !this.isReady(dir)) throw new FolderNotReadableError();
+      this.list.saveSoon();
+      this.tries.delete(dir);
+    }, this.timings)));
+    return own.ask();
+  }
+  private async readAll(files: string[]) {
+    const found = new Map<string, Awaited<ReturnType<ParsedFiles["read"]>>>();
+    for (const file of files) found.set(file, await this.parsed.read(file, collectFromDotenv));
+    return found;
+  }
+  /** Read the files the last start knew, off the loop. One that is there no more goes from the list. */
+  private async recall(): Promise<void> {
+    const inForce = () => { if (!this.stopped) void this.rebuildSoon(); };
+    let late = false; // one does not answer: what was read counts, and each of the rest as it comes
+    const soon = setTimeout(() => { late = true; inForce(); }, this.timings.answerMs * 0.8);
+    await mapLimit([...this.remembered], 2, async ([dir, list]) => {
+      const found = await this.readAll(list);
+      if (this.stopped || !this.remembered.has(dir)) return;
+      this.parsed.set(found);
+      if (late) inForce();
+      if (!list.every((file) => this.parsed.isGone(file))) return;
+      this.remembered.delete(dir);
+      this.list.touch();
+    });
+    clearTimeout(soon);
+    this.list.saveSoon();
+    inForce();
+  }
+  /** Resolves once the files the last start knew are read, after 5 seconds at the latest. */
+  whenRecalled(): Promise<void> {
+    return this.recalled;
+  }
   /**
    * Relist every tracked directory without blocking the loop, and rebuild if any
    * .env file came or went. A call during a pass gets one more pass after it, so
@@ -452,21 +553,21 @@ export class KnownValueStore {
         try {
           list = envFilesFrom(dir, await fs.promises.readdir(dir));
         } catch (e) {
-          if (!dirIsGone(e)) return;
+          if (!isGone(e)) return;
           list = [];
         }
         const prev = this.envFiles.get(dir);
         if (!prev || prev.length !== list.length || prev.some((f, i) => f !== list[i])) {
-          this.envFiles.set(dir, list);
+          this.setFiles(dir, list);
           if (list.length || prev?.length) changed = true;
         }
       });
       if (changed && !this.stopped) await this.rebuildSoon();
+      this.list.saveSoon();
     };
     this.relisting = run().finally(() => { this.relisting = null; });
     return this.relisting;
   }
-
   collect(): KnownValue[] {
     // Vault values first: the first name wins, so a value also held in an env
     // var or a .env file still reads as the secret's Vault name.
@@ -478,24 +579,16 @@ export class KnownValueStore {
     const seen = new Set<string>();
     for (const { file, collect } of this.files()) {
       seen.add(file);
-      let st: fs.Stats;
-      try { st = fs.statSync(file); } catch { this.parsed.delete(file); continue; }
-      let hit = this.parsed.get(file);
-      if (!hit || hit.mtimeMs !== st.mtimeMs || hit.size !== st.size) {
-        const text = readSmall(file);
-        hit = { mtimeMs: st.mtimeMs, size: st.size, values: text == null ? [] : collect(text) };
-        this.parsed.set(file, hit);
-      }
-      values.push(...hit.values);
+      values.push(...this.parsed.now(file, collect));
     }
-    for (const file of this.parsed.keys()) if (!seen.has(file)) this.parsed.delete(file);
+    this.parsed.keepOnly(seen);
     return values;
   }
-
   /** Collect the values again and install a matcher for them, all in one go: at a start, and for the Vault's whole first list after it. rebuildSoon does it on a running daemon. */
   rebuild(): KnownValueMatcher {
     try {
       const values = this.collect();
+      digests = this.src.vault?.digests?.() ?? null;
       if (!this.holds(values)) this.install(values, buildMatcher(values));
       // A build in pieces began with older values.
       this.era++;
@@ -508,7 +601,6 @@ export class KnownValueStore {
     this.watchFiles();
     return this.built!.matcher;
   }
-
   /**
    * Collect the values again and build a matcher for them in pieces, since one
    * for 112,000 Vault values takes a second or more. The installed matcher
@@ -527,6 +619,7 @@ export class KnownValueStore {
     }
     try {
       const values = this.collect();
+      digests = this.src.vault?.digests?.() ?? null;
       if (this.building ? this.wanted && sameValues(this.wanted, values) : this.holds(values)) {
         this.buildFailed = false;
         this.watchFiles();
@@ -541,7 +634,6 @@ export class KnownValueStore {
     this.watchFiles();
     return (this.building ??= this.buildWanted());
   }
-
   private async buildWanted(): Promise<void> {
     while (this.wanted) {
       const values = this.wanted;
@@ -561,11 +653,9 @@ export class KnownValueStore {
     }
     this.building = null;
   }
-
   private holds(values: KnownValue[]): boolean {
     return !!this.built && this.built.matcher === active && sameValues(this.built.values, values);
   }
-
   /** Hide the values the installed matcher lacks. */
   private cover(values: KnownValue[]): void {
     const held = new Map<string, boolean>();
@@ -573,7 +663,6 @@ export class KnownValueStore {
     const missing = values.filter(({ value, vault }) => (vault ? !held.get(value) : !held.has(value)));
     early = missing.length ? buildMatcher(missing) : null;
   }
-
   private install(values: KnownValue[], matcher: KnownValueMatcher): void {
     const before = active?.size ?? -1;
     this.built = { values, matcher };
@@ -581,23 +670,22 @@ export class KnownValueStore {
     early = null;
     if (matcher.size !== before) this.src.log?.(`[KNOWN-VALUES] ${matcher.size} values from env, credential files, the Vault and ${this.cwds.size} session dirs`);
   }
-
   private failed(e: unknown): void {
     this.buildFailed = true;
     this.src.log?.(`[KNOWN-VALUES] rebuild failed: ${(e as Error)?.message ?? e}`);
   }
-
   /** A session's working directory. Loads its .env files now, so its first message is covered. */
   trackCwd(cwd: string | undefined | null): void {
     if (!cwd) return;
-    const { found, deferred } = this.addCwd(cwd);
-    if (found) void this.rebuildSoon();
-    if (deferred) void this.refreshDirs();
+    if (this.addCwd(cwd)) void this.rebuildSoon();
+    this.list.saveSoon();
   }
-
   start(intervalMs = 60_000): void {
     this.stopped = false;
+    this.remembered = this.list.read();
+    this.known = [...this.remembered.keys()];
     this.rebuild();
+    this.recalled = inTime(this.recall(), this.timings.answerMs).catch(() => {});
     this.settling = this.settleVault();
     this.timer = setInterval(() => {
       for (const cwd of this.src.cwds?.() ?? []) if (cwd) this.addCwd(cwd);
@@ -605,11 +693,12 @@ export class KnownValueStore {
       // relist catches .env files created or removed in the rest.
       void this.rebuildSoon();
       void this.refreshDirs();
+      this.parsed.retryFailed(this.files(), () => { if (!this.stopped) void this.rebuildSoon(); });
+      this.list.save(true);
       this.refreshVault();
     }, intervalMs);
     (this.timer as any).unref?.();
   }
-
   /** Poll the Vault source and rebuild once its values arrive or change. */
   refreshVault(): Promise<void> {
     if (!this.src.vault) return Promise.resolve();
@@ -618,8 +707,8 @@ export class KnownValueStore {
       (e) => this.src.log?.(`[KNOWN-VALUES] vault refresh failed: ${(e as Error)?.message ?? e}`),
     );
   }
-
   stop(): void {
+    this.list.save();
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
@@ -629,7 +718,7 @@ export class KnownValueStore {
     this.era++;
     this.wanted = null;
     active = null;
-    early = null;
+    early = digests = null;
   }
 
   // fs.watchFile polls stat, so it works for files that do not exist yet and
@@ -671,6 +760,17 @@ export function trackKnownValueCwd(cwd: string | undefined | null): void {
 export function whenVaultSettled(): Promise<void> {
   return store?.whenVaultSettled() ?? Promise.resolve();
 }
+
+/** Resolves once `cwd`'s .env files are in force; throws a FolderNotReadableError when they are not after 5 seconds (KnownValueStore.folderReady). At once in a process with no store. */
+export async function folderReady(cwd: string, waits?: () => void): Promise<void> {
+  await store?.folderReady(cwd, waits);
+}
+
+/** Whether the .env values of `folders` are in force, or of every folder the last start knew (KnownValueStore.inForce). Yes in a process with no store. */
+export const valuesInForce = (folders: string[] | null): boolean => store?.inForce(folders) ?? true;
+
+/** Resolves once the .env files the last start knew are read, after 5 seconds at the latest. */
+export const whenEnvFoldersRecalled = (): Promise<void> => store?.whenRecalled() ?? Promise.resolve();
 
 /** This start's wait for them, or null when there is none. */
 export const vaultWait = (): VaultWait | null => store?.vaultWait() ?? null;

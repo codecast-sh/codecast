@@ -11,6 +11,7 @@ const activity = { text: "running bun test", tool: "Bash", at: 100 };
 function fixture(agent_status = "working") {
   const db = makeFakeDb({
     users: [{ _id: "owner" }],
+    authSessions: [{ _id: "auth-session", userId: "owner", expirationTime: Date.now() + 60_000 }],
     conversations: [{ _id: "conv", user_id: "owner", session_id: "session", activity }],
     managed_sessions: [{ _id: "managed", user_id: "owner", conversation_id: "conv", session_id: "session", agent_status, agent_status_updated_at: 100, last_heartbeat: 100 }],
     pending_messages: [],

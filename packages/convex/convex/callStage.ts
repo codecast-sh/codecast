@@ -9,6 +9,7 @@
 // The call's board is the one pin the room gets without asking: the first
 // agent to join makes it (ensureCallBoard), and its briefing tells it to keep
 // the board as the room's shared picture of the talk.
+import { channelMemberIds, isRestricted } from "./chatAccess";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
@@ -140,21 +141,33 @@ export async function grantRoomBoard(ctx: MutationCtx, roomKey: string, people?:
   if (!t?.board_doc_id) return;
   const board = await ctx.db.get(t.board_doc_id);
   // Only a board has readers: the temporary delete check finds a doc shared by name by reading the boards (lib/temporaryFullTrace).
-  if (!board || board.doc_type !== "board" || board.archived_at || String(board.workspace ?? "").startsWith("team:")) return;
+  // A board limited to its owner takes the grant into what opening writes back (lib/docLimit).
+  const limit = board?.owner_limit;
+  if (!board || board.doc_type !== "board" || board.archived_at || String((limit ?? board).workspace ?? "").startsWith("team:")) return;
   let wanted = people;
   if (!wanted) {
     const parsed = parseRoomKey(roomKey);
     const seated = await ctx.db.query("call_members").withIndex("by_room", (q: any) => q.eq("room_key", roomKey)).collect();
     wanted = [
       ...(parsed?.kind === "dm" ? (parsed.users as Id<"users">[]) : []),
+      ...((await restrictedChannelOf(ctx, roomKey)) ?? []),
       ...liveMembers(seated, Date.now()).map((m) => m.user_id),
     ];
   }
-  const readers = new Set((board.readers ?? []).map(String));
+  const readers = new Set(((limit ?? board).readers ?? []).map(String));
   const before = readers.size;
   for (const id of wanted) if (String(id) !== String(board.user_id)) readers.add(String(id));
   if (readers.size === before) return;
-  await ctx.db.patch(board._id, { readers: [...readers].sort() as Id<"users">[] });
+  const granted = [...readers].sort() as Id<"users">[];
+  await ctx.db.patch(board._id, limit ? { owner_limit: { ...limit, readers: granted } } : { readers: granted });
+}
+
+/** The people of a private channel or DM whose huddle this is, or null for any other room. */
+async function restrictedChannelOf(ctx: MutationCtx, roomKey: string): Promise<Id<"users">[] | null> {
+  const parsed = parseRoomKey(roomKey);
+  const id = parsed?.kind === "channel" ? ctx.db.normalizeId("chat_channels", parsed.channelId) : null;
+  const channel = id ? await ctx.db.get(id) : null;
+  return channel && isRestricted(channel) ? await channelMemberIds(ctx, channel._id) : null;
 }
 
 /** The call's board, made on first need and pinned on the stage when made.
@@ -177,7 +190,7 @@ export async function ensureCallBoard(
     const doc = await ctx.db.get(t.board_doc_id);
     if (doc && !doc.archived_at) return t.board_doc_id;
   }
-  const isPrivate = !!(await readRoomState(ctx, t.room_key))?.private || (await isOwnerOnlyRoom(ctx, t.room_key));
+  const isPrivate = !!(await readRoomState(ctx, t.room_key))?.private || (await isOwnerOnlyRoom(ctx, t.room_key)) || !!(await restrictedChannelOf(ctx, t.room_key));
   const day = new Date(t.started_at).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
   const title = `${t.title?.trim() || "Huddle"} board · ${day}`;
   const { id } = await createDocAs(ctx, userId, {
@@ -392,10 +405,11 @@ export const cliUnpin = mutation({
 export const cliPins = mutation({
   args: { api_token: v.string(), session: v.string() },
   handler: async (ctx, args) => {
-    const { t } = await sessionRoom(ctx, args.api_token, args.session);
+    const { userId, t } = await sessionRoom(ctx, args.api_token, args.session);
     const out = [];
     for (const p of await roomPins(ctx, t.room_key)) {
-      const doc = p.doc_id ? await ctx.db.get(p.doc_id) : null;
+      const row = p.doc_id ? await ctx.db.get(p.doc_id) : null;
+      const doc = row && (await canAccessDoc(ctx, userId, row)) ? row : null;
       out.push({ ref: p.ref, kind: p.kind, title: doc?.title ?? null, doc_type: doc?.doc_type ?? null, board: !!t.board_doc_id && String(p.doc_id) === String(t.board_doc_id), at: p.at });
     }
     return { call: t.short_id ?? null, board: t.board_doc_id ?? null, pins: out };

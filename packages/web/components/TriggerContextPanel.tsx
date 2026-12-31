@@ -20,7 +20,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { describeTaskCadence, fmtClock, fmtDuration, isTaskOverdue, readableTimes, taskStateLabel } from "./triggerCadence";
+import { describeTaskCadence, fmtClock, fmtDuration, isTaskOverdue, readableTimes, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import {
   ARMED_STATUSES,
@@ -38,7 +38,7 @@ import { SchedFireBadge, SchedHealthDot } from "./TriggerRow";
 import { schedAccent } from "../lib/triggerAccent";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useTriggers } from "../hooks/useSyncTriggers";
 import { TriggerPromptView } from "./TriggerPromptView";
 import { RailChip, RailDetail, railChipClass } from "./ContextRail";
@@ -105,7 +105,7 @@ export function TriggerContextPanel({
   // and foreign alike — so the strip never goes missing on the session that
   // created the trigger. No-throw: pure enrichment, and the query is newer
   // than some deployed backends.
-  const { data: convTasks } = useQueryNoThrow(
+  const { data: convTasks } = useStoredQuery(
     api.agentTasks.webListForConversation,
     isConvexId(conversationId) ? { conversation_id: conversationId } : "skip"
   );
@@ -294,7 +294,7 @@ function StatusWord({ task, now, compact = false }: { task: TaskRow; now: number
     default:
       return (
         <span className="text-sol-text-dim">
-          done
+          {stoppedByCloseText(task, now) ? (compact ? "stopped" : stoppedByCloseText(task, now)) : "done"}
           {!compact && task.last_run_at ? ` · ran ${fmtDuration(Math.max(0, now - task.last_run_at))} ago` : ""}
         </span>
       );
@@ -785,7 +785,7 @@ function TriggerDetail({
         )}
         {canManage && ARMED_STATUSES.has(primary.status) && (
           <>
-            <ShortcutTooltip label="Queue a run immediately — doesn't shift the regular cadence">
+            <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
               <button
                 onClick={() => act("runNow")}
                 className={`${actionBtn} border-sol-cyan/40 text-sol-cyan bg-sol-cyan/10 hover:bg-sol-cyan/20`}
@@ -861,8 +861,8 @@ function TriggerDetail({
         </span>
       </div>
 
-      {/* The triage-verb contract, stated where the user decides. Stash vs
-          dismiss/kill do different things to a trigger and nothing else in
+      {/* The triage-verb contract, stated where the user decides. Hide and
+          Done do different things to a trigger and nothing else in
           the UI says so at the moment of choice. */}
       {ARMED_STATUSES.has(primary.status) && (
         <p className="text-meta leading-relaxed text-sol-text-dim/80 border-t border-sol-border/20 pt-1.5">

@@ -1,3 +1,6 @@
+import { orKeyServiceError } from "./lib/keyService";
+import { openToken, sealToken } from "./lib/sealed";
+import { slackBotPlace, slackBotToken, slackUserPlace } from "./lib/sealedPlaces";
 import { publicPersonName } from "./lib/personNaming";
 import { mutation, query, internalMutation, internalQuery, internalAction, action } from "./functions";
 import { v } from "convex/values";
@@ -256,12 +259,14 @@ export const completeSlackInstall = action({
     const authed = data.authed_user;
     const keepUserToken = async () => {
       if (!authed?.access_token || !authed?.id || !scope.team_id) return { ok: true as const };
+      const token = await orKeyServiceError(() => sealToken(ctx, authed.access_token, slackUserPlace(data.team.id, authed.id)));
+      if (typeof token === "object") return { ok: false as const, error: "store_failed" };
       return await ctx.runMutation(internal.slack.storeUserToken, {
         workspace_id: data.team.id,
         team_id: scope.team_id,
         user_id: scope.user_id,
         slack_user_id: authed.id,
-        token: authed.access_token,
+        token,
         scopes: authed.scope,
       });
     };
@@ -276,11 +281,13 @@ export const completeSlackInstall = action({
     if (!data.access_token || !data.bot_user_id) {
       return { ok: false, error: data?.error || "exchange_failed", return_to: returnTo };
     }
+    const bot_token = await orKeyServiceError(() => sealToken(ctx, data.access_token, slackBotPlace(data.team.id)));
+    if (typeof bot_token === "object") return { ok: false, error: "store_failed", return_to: returnTo };
     const stored = await ctx.runMutation(internal.slack.storeInstallation, {
       workspace_id: data.team.id,
       workspace_name: data.team.name,
       bot_user_id: data.bot_user_id,
-      bot_token: data.access_token,
+      bot_token,
       scopes: data.scope,
       app_id: data.app_id,
       team_id: scope.team_id,
@@ -472,7 +479,7 @@ export const resolveLinkContext = internalQuery({
     const anchor = await callerAnchor(ctx, userId, args.team ? "team" : "user", args.team_id);
     if (!anchor) return { ok: false, error: "The workspace has no agent to link: seat one first (cast org staff)" };
     const install = await installationForAnchor(ctx, anchor);
-    return { ok: true, bot_token: install?.bot_token, workspace_id: install?.workspace_id };
+    return { ok: true, bot_token: install ? slackBotToken(install) : undefined, workspace_id: install?.workspace_id };
   },
 });
 
@@ -546,7 +553,7 @@ export const linkChannel = action({
 
     const resp = await fetch(
       `https://slack.com/api/conversations.info?channel=${encodeURIComponent(args.channel)}`,
-      { headers: { Authorization: `Bearer ${token}` } },
+      { headers: { Authorization: `Bearer ${await openToken(token, "slack")}` } },
     );
     const data = (await resp.json()) as { ok: boolean; error?: string; channel?: { is_member?: boolean } };
     if (!data.ok) return { ok: false, error: `Slack: ${data.error}`, channel: args.channel };
@@ -741,7 +748,7 @@ export const resolvePostContext = internalQuery({
     if (!anchor || anchor.status === "decommissioned") return { ok: false };
     if (!(await userCanAccessAnchor(ctx, userId, anchor))) return { ok: false };
     const install = await installationForAnchor(ctx, anchor, row.workspace_key);
-    return { ok: true, bot_token: install?.bot_token, team_id: anchor.team_id };
+    return { ok: true, bot_token: install ? slackBotToken(install) : undefined, team_id: anchor.team_id };
   },
 });
 

@@ -97,7 +97,7 @@ command: passes") rather than passing silently, and a deploy sent outside
 codecast (a GitHub workflow run, `cast ship mark`) says its steps were not
 followed here rather than drawing them as passed.
 
-What runs a release (a person's press, a role's grant, a train on green main)
+What runs a release (a person's press, a train on green main)
 stays the deploy path's (DP4); the pipeline shows it and does not add a
 second driver. Union's train (pl-1075) and its culprit routing land as
 stations of this lane when they exist.
@@ -116,6 +116,10 @@ The same five edits, three ways in, one path out:
   panel, opens the same edit as a form, previews the same object, and hands
   it to a session that makes it.
 - **The CLI**, by hand.
+
+A whole graph file kept elsewhere in a repository is edited in place. For the one
+setting `one_brief`, `cast flow edit <path.cast> set <station> one_brief=true` writes it on a station the file
+declares, changes nothing else, and refuses a result that would not run.
 
 An edit is a change like any other: it ships through the pipeline it edits.
 An edit made from a project's pipeline writes that project's flow file, never

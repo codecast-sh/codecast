@@ -15,6 +15,7 @@ import { stopLaunchdJob } from "../launchdJob.js";
 import { attachSdkHost, cleanupDeadHost, hostProcessAlive, launchSdkHost, readHostState, type SdkHostClient } from "./client.js";
 import type { SdkLaunchSpec } from "./options.js";
 import { sdkHostDir, sdkHostPaths, writeFileAtomic } from "./paths.js";
+import { resumePin, type AccountPinBy } from "./resumePin.js";
 import { keepRecordText, keepSecondNames, keptDir, namesOnce } from "../workspace/recordHold.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
@@ -43,9 +44,6 @@ export const START_PAUSE_MAX_MS = 10 * 60_000;
 
 /** Shift+Tab's cycle in Claude Code. */
 const PERMISSION_MODE_CYCLE = ["default", "acceptEdits", "plan", "bypassPermissions", "auto"];
-
-/** Who chose a session's Claude account: a person (`--account`) or the machine. */
-export type AccountPinBy = "person" | "machine";
 
 /**
  * A message a machine sent reached a session whose agent is waiting on the person's answer. It
@@ -141,8 +139,8 @@ interface Live {
   heard: boolean;
 }
 
-/** Image tags the daemon writes into a message for each attachment it downloaded: `[Image /path]`. */
-const IMAGE_TAG = /\[Image (\/[^\]\s]+)\]/g;
+/** Image tags the daemon writes into a message for each attachment it downloaded: `[Image /path]`. The path starts at the home folder, whose name may hold a space. */
+const IMAGE_TAG = /\[Image (\/[^\]\r\n]+)\]/g;
 const MEDIA_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 
 /**
@@ -510,7 +508,7 @@ export class ClaudeSdkBackend {
       // The transcript and its model and effort are found under the folder the session ran in.
       const base = { ...binding.spec, sessionId: binding.sessionId, resume };
       const spec = { ...(resume ? this.withResumeModelEffort(base) : base), cwd: placed.cwd };
-      const { account, pinBy: accountPinBy } = await this.deps.resumeAccount(conversationId, binding.account);
+      const { account, accountPinBy } = resumePin(await this.deps.resumeAccount(conversationId, binding.account), binding);
       const { accountPinBy: _held, ...rest } = binding;
       this.bindings.set(conversationId, { ...rest, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}) });
       this.save();
@@ -656,9 +654,9 @@ export class ClaudeSdkBackend {
     });
   }
 
-  /** When the running host started (ms), before the Claude it runs. */
-  hostStartedAt(conversationId: string): number | undefined {
-    return this.live.get(conversationId)?.client.state?.startedAt;
+  /** What the running host last reported about itself: its pid, session, status and last error. */
+  hostSnapshot(conversationId: string) {
+    return this.live.get(conversationId)?.client.state;
   }
 
   /**

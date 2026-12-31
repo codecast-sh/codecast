@@ -8,13 +8,14 @@
 import { useCallback, useMemo, useState } from "react";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import Link from "next/link";
-import { TriangleAlert, Hash, MessageSquare, X } from "lucide-react";
-import { describeLimitRecovery, fallbackProfiles, nextPressuredReset, switchUsagePercent } from "@codecast/shared/contracts";
+import { ArrowRight, TriangleAlert, Hash, MessageSquare, X } from "lucide-react";
+import { describeLimitRecovery, nextPressuredReset, switchTargets, switchUsagePercent } from "@codecast/shared/contracts";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { Avatar } from "../../tasks/TaskCommentStream";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../../../store/inboxStore";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useSettingsData } from "../../../hooks/useSyncSettings";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useWorkflows } from "../../../hooks/useSyncWorkflows";
 import { lineOptions } from "./lineBoard";
 import { lineSlugOf } from "@codecast/shared/contracts/orgProposal";
@@ -32,6 +33,8 @@ import { GatedScopeEditor, InlineEdit } from "./ScopeEditors";
 import { type OrgParentRef, type OrgRole, type OrgTree } from "../orgTypes";
 import { type RoleCaps, type RoleCounters, type ScopeOverlap } from "./scopeTypes";
 import { AUTONOMY_LABEL, autonomyOn, autonomySentence, trustForSwitch } from "@codecast/shared/contracts/roleAutonomy";
+import { ROLE_STAYS_LABEL, roleMoveWhy, type RoleMove } from "@codecast/shared/contracts/roleFailover";
+import { formatDateSmart } from "@codecast/shared/time";
 import { isHeadOfPeopleRole } from "../orgStaffingTypes";
 import { useRootAgent } from "../../../hooks/useSyncAnchors";
 import { SlackConnect } from "../../anchor/SlackConnect";
@@ -107,13 +110,13 @@ type SeatMachine = { device_id: string; label?: string; platform?: string; is_re
  *  seat on someone else's machine gets the general sentence. */
 function SeatLimitNote({ standingId, deviceId, machineLabel }: { standingId: string; deviceId: string | null; machineLabel: string }) {
   const now = useCoarseNow(30_000);
-  const { data } = useQueryNoThrow(api.accountSwitch.listAccountProfiles, {});
+  const { data } = useSettingsData("accountProfiles");
   const device = deviceId ? (data?.devices ?? []).find((d: any) => d.device_id === deviceId) : undefined;
   const what = device
     ? describeLimitRecovery({
         now,
         next_reset: nextPressuredReset(device.profiles.find((p: any) => p.email && p.email === device.active_email)?.usage, now),
-        fallbacks: fallbackProfiles(device.profiles, device.active_email, now).map((p: any) => ({ name: p.name, worst: switchUsagePercent(p.usage, now) })),
+        fallbacks: switchTargets(device.profiles, device.active_email, now).map((p: any) => ({ name: p.name, worst: switchUsagePercent(p.usage, now) })),
         recovery: { auto_switch: device.auto_switch, auto_continue: device.auto_continue, mode: device.ask_first ? "ask" : undefined },
       })
     : "Codecast switches the machine to a saved account with room when it may, or continues the session when the limit resets.";
@@ -121,6 +124,24 @@ function SeatLimitNote({ standingId, deviceId, machineLabel }: { standingId: str
     <p className="mt-3 rounded-lg border px-3 py-2 text-[12px] leading-relaxed" style={{ borderColor: "color-mix(in srgb, var(--sol-yellow) 40%, transparent)", background: "color-mix(in srgb, var(--sol-yellow) 7%, transparent)", color: "var(--sol-text-secondary)" }} data-seat-limit>
       The account this role runs on has reached a usage limit, so the role waits until it continues. {what} You can also <Link href={`/conversation/${standingId}`} className="underline" style={{ color: "var(--sol-text)" }}>open its session</Link> and move it to another machine from the chip in its header, or add another account on {machineLabel}.
     </p>
+  );
+}
+
+/** Where its standing session has moved, newest first: from, to, why and when. */
+function RoleMoves({ moves, nameOf }: { moves: RoleMove[]; nameOf: (userId: string) => string }) {
+  const now = useCoarseNow(60_000);
+  return (
+    <ul className="mt-3 pt-2.5 border-t space-y-1.5 text-[12px]" style={{ borderColor: "color-mix(in srgb, var(--sol-border) 28%, transparent)" }} data-role-moves={moves.length}>
+      {moves.map((m) => (
+        <li key={m.at} className="flex items-baseline gap-1.5 min-w-0">
+          <span className="truncate" style={{ color: "var(--sol-text-muted)" }}>{m.from.label}</span>
+          <ArrowRight className="w-3 h-3 shrink-0 self-center" style={{ color: "var(--sol-text-dim)" }} />
+          <span className="truncate" style={{ color: "var(--sol-text)" }}>{m.to.label}</span>
+          <span className="truncate" style={{ color: "var(--sol-text-dim)" }}>· {roleMoveWhy(m, nameOf)}</span>
+          <span className="ml-auto shrink-0 text-meta" style={{ color: "var(--sol-text-dim)" }}>{formatDateSmart(m.at, now)}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -212,7 +233,7 @@ export function ScopeSettings({ tree, role, canEdit, overlaps, hostName, model, 
   // tab reads it once per view from orgRoles.line; the store's line intent
   // (setRoleLine) wins until that read echoes the slug, which is when the
   // intent is dropped: the tree cannot settle it on its own.
-  const { data: lineRow } = useQueryNoThrow(api.orgRoles.line, { role_id: role._id });
+  const { data: lineRow } = useStoredQuery(api.orgRoles.line, { role_id: role._id });
   const { workflows } = useWorkflows();
   const lineSlug: string = lineSlugOf({ line_workflow_slug: (role as any).line_workflow_slug ?? lineRow?.line_workflow_slug });
   const lineChoices = useMemo(() => lineOptions(workflows, lineSlug), [workflows, lineSlug]);
@@ -232,7 +253,7 @@ export function ScopeSettings({ tree, role, canEdit, overlaps, hostName, model, 
 
   // Where the seat runs (org-roles-run-work.md R7): the standing session's
   // machine. Enrichment, so the tab still says the host without it.
-  const machine = useQueryNoThrow(api.devices.getConversationMachine, standingId ? { conversation_id: standingId } : "skip").data as SeatMachine | null | undefined;
+  const machine = useStoredQuery(api.devices.getConversationMachine, standingId ? { conversation_id: standingId } : "skip").data as SeatMachine | null | undefined;
   // A boolean out of the selector: the standing session heartbeats every
   // second, and only a change of this answer may re-render the tab.
   const limitParked = useInboxStore((s) => {
@@ -381,6 +402,11 @@ export function ScopeSettings({ tree, role, canEdit, overlaps, hostName, model, 
           <dt style={{ color: "var(--sol-text-dim)" }}>model</dt><dd style={{ color: "var(--sol-text)", fontFamily: "var(--font-mono)" }}>{model ?? (role.anchor_id ? "not reported yet" : "not started yet")}</dd>
           <dt style={{ color: "var(--sol-text-dim)" }}>reviews on</dt><dd style={{ color: "var(--sol-text)", fontFamily: "var(--font-mono)" }}>{role.review_backend ?? "default"}</dd>
         </dl>
+        <div className="mt-3 flex items-center justify-between gap-3">
+          <span className="text-[12.5px]" style={{ color: "var(--sol-text)" }}>{ROLE_STAYS_LABEL}</span>
+          <PillSwitch on={!!role.stays_put} label={ROLE_STAYS_LABEL} press={() => onUpdate({ stays_put: !role.stays_put })} reviewing={false} disabled={!canEdit} plain data={{ "data-stays-put-switch": role.stays_put ? "on" : "off" }} />
+        </div>
+        {!!role.moves?.length && <RoleMoves moves={role.moves} nameOf={(id) => tree.people.find((p) => p.user_id === id)?.name || "a teammate"} />}
         {limitParked && standingId && <SeatLimitNote standingId={standingId} deviceId={machine?.device_id ?? null} machineLabel={machine?.label || "its machine"} />}
       </Section>
 

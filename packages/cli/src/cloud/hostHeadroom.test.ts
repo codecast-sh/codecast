@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { FAKE_BOX, installFakeNamespace } from "../test-helpers/fakeNamespace";
-import { chooseCloudHost, headroomFromProbe, sizeFor, tooSmallFor, type Headroom, type HostChoiceDeps } from "./hostHeadroom";
-import { writeHosts, type CloudHost } from "../browser/cloudHost";
+import { policiesInScope, chooseCloudHost, CloudHostFull, headroomFromProbe, sizeFor, tooSmallFor, type Headroom, type HostChoiceDeps } from "./hostHeadroom";
+import { placementStays } from "./cli";
+import { defaultHostOf, writeHosts, type CloudHost } from "../browser/cloudHost";
 
 const linux = (avail: number, swapTotal: number, swapFree: number, fullAvg60 = 0.5) =>
   `Linux\n---\nMemTotal: 3924688 kB\nMemAvailable: ${avail} kB\nSwapTotal: ${swapTotal} kB\nSwapFree: ${swapFree} kB\n---\nsome avg10=1.68 avg60=1.41 avg300=2.45 total=1\nfull avg10=1.23 avg60=${fullAvg60} avg300=1.82 total=1\n`;
@@ -91,17 +93,33 @@ test("autoscale wakes a sleeping host before it launches one", () => {
   const nap = host("nap", { autoscaled: true });
   const d = deps([host("a"), nap], { a: full }, ["nap"]);
   const said: string[] = [];
-  const r = chooseCloudHost("a", (m) => said.push(m), { fallback: true, autoscale: { template: host("a"), maxExtra: 2, size: "t3.xlarge" } }, d);
+  const r = chooseCloudHost("a", (m) => said.push(m), { fallback: true, autoscale: { template: host("a"), maxExtra: 2, size: "t3.2xlarge" } }, d);
   expect(r).toEqual({ host: nap, moved: true, from: host("a"), why: "swap 1.9 of 2.0 GB used" });
   expect(said[0]).toBe("a has no room for another session (swap 1.9 of 2.0 GB used): waking nap (autoscale)");
   // Without autoscale the sleeping host is left asleep.
   expect(() => chooseCloudHost("a", () => {}, { fallback: true }, d)).toThrow("no other awake cloud host has room");
 });
 
-test("autoscale launches like the template under its cap, and says when the cap is reached", () => {
+test("a host whose setup never finished is neither used, woken nor the default, and still counts against the cap", () => {
+  const half = host("half", { autoscaled: true, setupUnfinished: true });
   const plan = { template: host("a"), maxExtra: 1, size: "t3.xlarge" };
+  const rooms: Record<string, Headroom> = { a: { fit: false, why: "swap full" }, half: { fit: true, memoryAvailable: 30 * 1024 ** 3 } };
+  for (const asleep of [[], ["half"]]) {
+    const d = deps([host("a"), half], rooms, asleep);
+    expect(() => chooseCloudHost("a", () => {}, { fallback: true, autoscale: plan }, d)).toThrow("autoscale already added 1 of 1 hosts");
+    expect(d.probed).not.toContain("half");
+  }
+  expect(defaultHostOf([half, host("b")]).id).toBe("b");
+  expect(() => defaultHostOf([half])).toThrow("half: setup not finished");
+  // Once provisioning finishes, the same host is woken.
+  const done = { ...half, setupUnfinished: undefined };
+  expect(chooseCloudHost("a", () => {}, { fallback: true, autoscale: plan }, deps([host("a"), done], rooms, ["half"])).host.id).toBe("half");
+});
+
+test("autoscale launches like the template under its cap, and says when the cap is reached", () => {
+  const plan = { template: host("a"), maxExtra: 1, size: "t3.2xlarge" };
   const r = chooseCloudHost("a", () => {}, { fallback: true, autoscale: plan }, deps([host("a")], { a: full }));
-  expect(r.launch).toEqual({ like: host("a"), size: "t3.xlarge" });
+  expect(r.launch).toEqual({ like: host("a"), size: "t3.2xlarge" });
   const added = host("auto1", { autoscaled: true });
   const busy = deps([host("a"), added], { a: full, auto1: full });
   expect(() => chooseCloudHost("a", () => {}, { fallback: true, autoscale: plan }, busy)).toThrow("autoscale already added 1 of 1 hosts");
@@ -109,7 +127,7 @@ test("autoscale launches like the template under its cap, and says when the cap 
 
 test("a tight host that still fits keeps the session rather than waiting on a launch", () => {
   const d = deps([host("a")], { a: { fit: true, memoryAvailable: 2 * GB } });
-  expect(chooseCloudHost("a", () => {}, { fallback: true, autoscale: { template: host("a"), maxExtra: 3, size: "t3.xlarge" } }, d)).toEqual({ host: host("a"), moved: false });
+  expect(chooseCloudHost("a", () => {}, { fallback: true, autoscale: { template: host("a"), maxExtra: 3, size: "t3.2xlarge" } }, d)).toEqual({ host: host("a"), moved: false });
 });
 
 const GiB = 1024 ** 3;
@@ -126,11 +144,15 @@ test("a host is measured against the memory the repo declares", () => {
 });
 
 test("new hosts are sized to the need, never below the size asked for", () => {
-  expect(sizeFor(need, "t3.large")).toBe("t3.xlarge");
-  expect(sizeFor({ memoryBytes: 8 * GiB }, "t3.large")).toBe("t3.xlarge");
-  expect(sizeFor(undefined, "t3.large")).toBe("t3.large");
   expect(sizeFor(need, "t3.2xlarge")).toBe("t3.2xlarge");
-  expect(sizeFor({ memoryBytes: 64 * GiB }, "t3.large")).toBe("t3.large");
+  expect(sizeFor({ memoryBytes: 40 * GiB }, "t3.2xlarge")).toBe("r7i.2xlarge");
+  expect(sizeFor(undefined, "r7i.2xlarge")).toBe("r7i.2xlarge");
+  // A policy saved before the memory floor names a size no longer offered: it gets the smallest offered.
+  expect(sizeFor(undefined, "t3.large")).toBe("t3.2xlarge");
+  expect(sizeFor(need, "t3.xlarge")).toBe("t3.2xlarge");
+  // A need past every offered size gets the largest offered, never a size below the floor.
+  expect(sizeFor({ memoryBytes: 128 * GiB }, "t3.2xlarge")).toBe("r7i.2xlarge");
+  expect(sizeFor({ memoryBytes: 128 * GiB }, "t3.large")).toBe("r7i.2xlarge");
 });
 
 test("a host too small for the repo yields to one that fits, even with room of its own", () => {
@@ -153,10 +175,20 @@ test("a host too small for the repo yields to one that fits, even with room of i
   expect(said.at(-1)).toContain("placing there anyway");
 });
 
+test("autoscale requires confirmation before a legacy or repo-driven price increase", () => {
+  const choose = (size: string, memory = 12) => chooseCloudHost("a", () => {}, {
+    fallback: true, need: { memoryBytes: memory * GiB }, autoscale: { template: host("a"), maxExtra: 1, size },
+  }, deps([host("a")], { a: full }));
+  expect(() => choose("t3.large")).toThrow("confirm");
+  expect(() => choose("t3.xlarge")).toThrow("confirm");
+  expect(() => choose("t3.2xlarge", 40)).toThrow("confirm r7i.2xlarge at $0.5292/hour per host");
+  expect(choose("r7i.2xlarge", 40).launch?.size).toBe("r7i.2xlarge");
+});
+
 test("autoscale launches a host big enough for the repo; a shared checkout lands with the reason", () => {
   const rooms = { small: { fit: true, memoryAvailable: 2 * GiB, memoryTotal: 3.7 * GiB } };
-  const r = chooseCloudHost("small", () => {}, { fallback: true, need, autoscale: { template: host("small"), maxExtra: 1, size: "t3.large" } }, deps([host("small")], rooms));
-  expect(r.launch?.size).toBe("t3.xlarge");
+  const r = chooseCloudHost("small", () => {}, { fallback: true, need, autoscale: { template: host("small"), maxExtra: 1, size: "t3.2xlarge" } }, deps([host("small")], rooms));
+  expect(r.launch?.size).toBe("t3.2xlarge");
   const shared = chooseCloudHost("small", () => {}, { fallback: false, need }, deps([host("small")], rooms));
   expect(shared).toMatchObject({ host: host("small"), moved: false });
   expect(shared.small).toContain("needs 12.0 GB");
@@ -215,4 +247,84 @@ test("a placement reads each host's state once, whether it asks for the state or
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+const refusal = (run: () => unknown): CloudHostFull => {
+  try { run(); } catch (e) { if (e instanceof CloudHostFull) return e; throw e; }
+  throw new Error("the host was not refused");
+};
+
+test("a named host that is full refuses, wakes and launches nothing, and lists the awake hosts with room", () => {
+  const d = deps([host("full"), host("nap"), host("held", { reservedFor: "line" }), host("little"), host("mid"), host("big")], {
+    full: { fit: false, why: "2.0 GB of memory free", memoryTotal: 32 * GB },
+    little: { fit: true, memoryAvailable: 3 * GB, memoryTotal: 4 * GB },
+    mid: { fit: true, memoryAvailable: 8 * GB, memoryTotal: 16 * GB },
+    big: { fit: true, memoryAvailable: 20.5 * GB, memoryTotal: 32 * GB },
+  }, ["nap"]);
+  const e = refusal(() => chooseCloudHost("full", () => {}, { fallback: true, stay: "named", need: { memoryBytes: 6 * GB }, autoscale: { template: host("full"), maxExtra: 3, size: "t3.large" } }, d));
+  expect(e.asked.id).toBe("full");
+  expect(e.noRoom).toEqual({
+    why: "2.0 GB of memory free", need: "6 GB",
+    rooms: [{ host_id: "big", host_device_id: "dev-big", free_gb: 20 }, { host_id: "mid", host_device_id: "dev-mid", free_gb: 8 }],
+  });
+  expect(e.message).toBe("full has no room for another session: 2.0 GB of memory free, and this repository needs 6 GB. Room now: big, mid.");
+  expect(d.probed).not.toContain("nap");
+  expect(d.probed).not.toContain("held");
+});
+
+test("a named host keeps the session while it has any room, and is woken when asleep", () => {
+  const d = deps([host("tight"), host("big")], { tight: { fit: true, memoryAvailable: 2 * GB }, big: { fit: true, memoryAvailable: 30 * GB } });
+  expect(chooseCloudHost("tight", () => {}, { fallback: true, stay: "named" }, d)).toMatchObject({ host: { id: "tight" }, moved: false });
+  expect(d.probed).toEqual(["tight"]);
+  expect(chooseCloudHost("tight", () => {}, { fallback: true, stay: "named" }, deps([host("tight"), host("big")], {}, ["tight"]))).toEqual({ host: host("tight"), moved: false });
+});
+
+test("a full default moves with a clean checkout and stops with a changed one; the same start named never moves", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "stay-"));
+  try {
+    const git = (...a: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t.t", ...a], { stdio: "ignore" });
+    git("init", "-q");
+    fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    const place = (isDefault: boolean, from: "checkout" | "origin_main" = "checkout") => chooseCloudHost("full", () => {}, { fallback: true, stay: placementStays(isDefault, from, repo) }, deps([host("full"), host("big")], {
+      full: { fit: false, why: "swap 1.9 of 2.0 GB used" }, big: { fit: true, memoryAvailable: 30 * GB },
+    }));
+    expect(place(true)).toMatchObject({ host: { id: "big" }, moved: true, from: { id: "full" } });
+    expect(refusal(() => place(false)).noRoom.changes).toBeUndefined();
+    fs.writeFileSync(path.join(repo, "a.txt"), "two\n");
+    const e = refusal(() => place(true));
+    expect(e.noRoom).toEqual({ why: "swap 1.9 of 2.0 GB used", changes: true, rooms: [{ host_id: "big", host_device_id: "dev-big", free_gb: 30 }] });
+    expect(e.message).toContain("uncommitted changes, so it was not moved");
+    // A start from origin/main brings none of them.
+    expect(place(true, "origin_main").moved).toBe(true);
+  } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+  // A folder git cannot read is not known to be clean.
+  expect(placementStays(true, "checkout", path.join(os.tmpdir(), "no-such-checkout"))).toBe("changes");
+});
+
+test("fallback never probes or wakes another pool", () => {
+  const d = deps([host("full"), host("outside"), host("sleeping")], {
+    full: { fit: false, why: "busy" }, outside: { fit: true },
+  }, ["sleeping"]);
+  const autoscale = { template: host("full"), maxExtra: 1, size: "t3.2xlarge" };
+  const pick = chooseCloudHost("full", () => {}, { fallback: true, autoscale, eligible: new Set(["dev-full"]) }, d);
+  expect(pick.launch?.like.id).toBe("full");
+  expect(d.probed).toEqual(["full"]);
+});
+
+test("the autoscale cap is per pool: another pool's added hosts leave it free, an unfiled one does not", () => {
+  const roster = [host("full"), { ...host("extra"), autoscaled: true }];
+  const autoscale = { template: roster[0]!, maxExtra: 1, size: "t3.2xlarge" };
+  const pick = (otherPools: string[]) => chooseCloudHost("full", () => {}, { fallback: true, autoscale, eligible: new Set(["dev-full"]), otherPools: new Set(otherPools) }, deps(roster, { full: { fit: false, why: "busy" } }, []));
+  expect(pick(["dev-extra"]).launch?.like.id).toBe("full");
+  expect(() => pick([])).toThrow("already added 1 of 1");
+});
+
+test("a session outside a pool never launches from the pool's template, so the pool's cap holds", () => {
+  const policies = [{ device_id: "dev-pooled" }, { device_id: "dev-free" }];
+  // On a host in no pool, of the pool's team: the pool's hosts are eligible, and in another pool than the session.
+  expect(policiesInScope(policies, { eligible: new Set(["dev-pooled", "dev-free"]), otherPools: new Set(["dev-pooled"]) })).toEqual([{ device_id: "dev-free" }]);
+  expect(policiesInScope(policies, { eligible: new Set(["dev-pooled"]), otherPools: new Set() })).toEqual([{ device_id: "dev-pooled" }]);
+  expect(policiesInScope(policies, {})).toEqual(policies);
 });

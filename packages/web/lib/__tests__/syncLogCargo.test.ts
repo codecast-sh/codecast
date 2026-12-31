@@ -160,7 +160,7 @@ describe("planCargoApply — sessions adapter", () => {
       patch: { title: "t", title_gen_scheduled_at: 9, persistent: true, short_id: "jx7abcd", title_is_custom: true, pending_kill_generation: 1, settle_verdict: "done", settle_verdict_at: 150, inbox_deferred_at: 150 },
       unset: ["last_message_role", "subtitle"],
     }, { updated_at: 100 });
-    expect(p.fields).toEqual({ title: "t", subtitle: null, settle_verdict: "done", settle_ask: null, inbox_deferred_at: 150, is_deferred: true });
+    expect(p.fields).toEqual({ title: "t", subtitle: null, settle_verdict: "done", settle_verdict_at: 150, settle_ask: null, inbox_deferred_at: 150, is_deferred: true });
   });
   test("a status that byIds would omit forces the refetch that prunes it", () => {
     expect(planCargoApply("sessions", { patch: { status: "deleted" } }, {}).refetch).toBe(true);

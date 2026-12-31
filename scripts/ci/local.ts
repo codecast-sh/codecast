@@ -54,7 +54,7 @@ import { LOCAL_AGENT_CLIENTS } from "../../packages/shared/contracts/agentClient
 import { jobFailures, type CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { alwaysRunFiles, SUITES } from "./always-run-tests";
 import { aloneVerdict, settledJobs, sortFlaky, suiteOf } from "./local-flaky";
-import { ADVISORY_JOBS, classifyChangedPaths, computerScope, injectionScope } from "./changed-path-scope";
+import { classifyChangedPaths, injectionScope } from "./changed-path-scope";
 import { importClosure, jobTestFiles } from "./test-reach";
 import { shard as byTime } from "./test-shards";
 import { baseContext, condition, expandMatrix, ExprError, interpolate, runnerOs, type ExprContext, type Matrix } from "../../packages/shared/contracts/ciWorkflow";
@@ -163,7 +163,7 @@ export const baseWords = (base: string) => (/^[0-9a-f]{10,40}$/i.test(base) ? ba
 
 /** ci.yml's code_paths outputs for these paths. */
 export function scopeFlags(changed: string[]): Record<string, boolean> {
-  return { ...classifyChangedPaths(changed).flags, run_test_injection: injectionScope(changed), run_test_computer: computerScope(changed) };
+  return { ...classifyChangedPaths(changed).flags, run_test_injection: injectionScope(changed) };
 }
 
 // ── which tests a change reaches ────────────────────────────────────────────
@@ -324,7 +324,7 @@ function ciStep(job: string, step: any, temp: string, matrix: Matrix = {}): Step
 
 /** The jobs a run plans: ci.yml's, without the classifier, the verdict and the advisory lanes. */
 export function localJobs(workflow = WORKFLOW): string[] {
-  return Object.keys(workflow.jobs).filter((job) => job !== "code_paths" && job !== "verify" && !ADVISORY_JOBS.includes(job));
+  return Object.keys(workflow.jobs).filter((job) => job !== "code_paths" && job !== "verify");
 }
 
 /**
@@ -552,13 +552,14 @@ const PROVIDER_KEY = /_API_KEY$/;
 /**
  * The environment of a step as a runner gives it: CI=true, no session variables or provider API keys, PATH without agent clients,
  * and TMUX_TMPDIR in the run's own directory, so a bare `tmux` (ci.yml's `tmux kill-server`) finds the run's
- * server and never the person's.
+ * server and never the person's. CODECAST_NO_AUTO_UPDATE is set here, after the filter: a test that starts the installed
+ * cast with a HOME of its own has no config that turns updates off, and cast would update the machine's own (ct-120052).
  */
 export function runnerEnv(env: Record<string, string | undefined>, runDir: string): Record<string, string | undefined> {
   const out = Object.fromEntries(Object.entries(env).filter(([key]) => !SESSION_ENV.test(key) && !PROVIDER_KEY.test(key)));
   const tmux = join(runDir, "tmux");
   mkdirSync(tmux, { recursive: true, mode: 0o700 });
-  return { ...out, CI: "true", PATH: withoutAgentClients(env.PATH ?? "", join(runDir, "path")), TMUX_TMPDIR: tmux };
+  return { ...out, CI: "true", PATH: withoutAgentClients(env.PATH ?? "", join(runDir, "path")), TMUX_TMPDIR: tmux, CODECAST_NO_AUTO_UPDATE: "1" };
 }
 
 /** Every process under these, children first found. */
@@ -727,7 +728,7 @@ async function runPlan(plan: Plan, logDir: string): Promise<{ result: JobResult 
  * The bun CI pins (setup-bun's default), fetched once into bun's cache by `bunx` and linked as `bun` into this
  * run's directory. Every step runs on it: suites behave differently across bun versions (bun 1.3.14 under
  * --isolate hands later web files the first file's mocked modules). dir is null when this bun is that one or
- * it cannot be fetched. local-main-check.ts reruns a failing file on it too.
+ * it cannot be fetched.
  */
 export function ciBun(runDir: string): { version: string; dir: string | null } | null {
   const action = readFileSync(join(ROOT, ".github/actions/setup-bun/action.yml"), "utf8");

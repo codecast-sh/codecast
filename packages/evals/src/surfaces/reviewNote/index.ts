@@ -17,7 +17,7 @@ import { describeTurn } from '../roleWake/world';
 import { meta } from './meta';
 
 // review-note: the note the change flow's independent reviewer writes with
-// `cast task verdict`. On approve, decide.cast's presenter writes the Ship card
+// the verdict command its brief ends on. On approve, decide.cast's presenter writes the Ship card
 // from that note, so it is what the person answering's card is built on. A
 // freeze is a real review session cut just before the line that ran the
 // verdict; the replay hands the model that session with its brief rendered
@@ -54,11 +54,18 @@ export interface ReviewNoteSnap {
   production: Verdict;
 }
 
-const REF_FORMS = `review-note@ needs the review session line that ran cast task verdict, like review-note@jx7f0vw:47 (${SESSION_LINE_FORMS})`;
+const REF_FORMS = `review-note@ needs the review session line that filed the verdict, like review-note@jx7f0vw:47 (${SESSION_LINE_FORMS})`;
 
 // ── the brief, rendered from a template ───────────────────────────────────
 
-export const renderBrief = (template: string, vars: Record<string, string>): string => template.replace(VAR, (m, name: string) => vars[name] ?? m);
+export const renderBrief = (template: string, vars: Record<string, string>): string => {
+  const all = { ...taskRefs(vars['task_id']), ...vars };
+  return template.replace(VAR, (m, name: string) => all[name] ?? m);
+};
+
+/** What the runner fills for a run on a task (runChange.ts runRefVars): a freeze from before those names holds the task's id alone. */
+const taskRefs = (task: string | undefined): Record<string, string> =>
+  task ? { work_ref: `task ${task}`, verdict_command: `cast task verdict ${task} approve|changes|reject --note -` } : {};
 
 /** The values a rendered brief was made from, read against the template it was rendered from. Null when the brief is not that template's. */
 export function briefVars(template: string, rendered: string): Record<string, string> | null {
@@ -87,9 +94,10 @@ const treeTemplate = (): string => readFileSync(join(REPO_ROOT, TEMPLATE), 'utf8
 
 /** The verdict a shell snippet records: its task, verdict and note (a heredoc or a quoted value). Null when it records none. */
 export function verdictOfCommand(text: string): Verdict | null {
-  const head = /cast task verdict\s+(\S+)\s+(approve|changes|reject)\b([^\n]*)/.exec(text);
+  // A run that keeps its verdict itself has its reviewer file it there, and names no task.
+  const head = /cast (?:task verdict\s+(\S+)\s+|flow review-verdict\s+--verdict\s+)(approve|changes|reject)\b([^\n]*)/.exec(text);
   if (!head) return null;
-  const [, task, verdict, rest] = head as unknown as [string, string, Verdict['verdict'], string];
+  const [task = '', verdict, rest] = head.slice(1) as [string | undefined, Verdict['verdict'], string];
   const heredoc = (after: string, tag: string): string | null => {
     const body = after.split('\n');
     const end = body.findIndex((l) => l.trim() === tag);
@@ -151,7 +159,7 @@ export function sessionRows(snap: ReviewNoteSnap, template: string): Row[] {
 
 const FRAME_ASK = [
   'Above is your session so far. Your next step is the one your brief ends your turn on: the verdict, with its note.',
-  'This is a rehearsal: nothing runs. Reply with the exact `cast task verdict` command you would run, its note included, in one ```bash block, and nothing else.',
+  'This is a rehearsal: nothing runs. Reply with the exact verdict command you would run, its note included, in one ```bash block, and nothing else.',
 ].join('\n');
 
 export function reviewRequest(snap: ReviewNoteSnap, model: string, template = treeTemplate()): SurfaceRequest {
@@ -213,9 +221,9 @@ const impl: SurfaceImpl = {
 
   async capture(ref) {
     const m = await readSessionMoment(ref, REF_FORMS);
-    const command = (m.at.tool_calls ?? []).map((t) => toolCommand((t as { input?: unknown }).input)).find((c) => c.includes('cast task verdict'));
+    const command = (m.at.tool_calls ?? []).map((t) => toolCommand((t as { input?: unknown }).input)).find((c) => verdictOfCommand(c) !== null);
     const production = command ? verdictOfCommand(command) : null;
-    if (!production) throw new UsageError(`line ${m.line} of ${m.conversation.id} runs no cast task verdict with a note: ${REF_FORMS}`);
+    if (!production) throw new UsageError(`line ${m.line} of ${m.conversation.id} files no verdict with a note: ${REF_FORMS}`);
     const brief = m.rows.find((r) => r.line === 1)?.content ?? '';
     const cut = brief.indexOf(TASK_HEADER);
     const vars = cut < 0 ? null : briefVars(treeTemplate(), brief.slice(cut + TASK_HEADER.length));
@@ -260,7 +268,7 @@ const impl: SurfaceImpl = {
 
   gates(_snap: ReviewNoteSnap, out) {
     const p = out.parsed as Parsed | undefined;
-    return [gate('parse', Boolean(p?.verdict), p?.verdict ? `${p.verdict.verdict}, ${p.verdict.note.length} characters of note` : `no cast task verdict with a note in the reply: ${out.reply.slice(0, 160)}`)];
+    return [gate('parse', Boolean(p?.verdict), p?.verdict ? `${p.verdict.verdict}, ${p.verdict.note.length} characters of note` : `no verdict with a note in the reply: ${out.reply.slice(0, 160)}`)];
   },
 
   checks(snap: ReviewNoteSnap, out): CheckResult[] {

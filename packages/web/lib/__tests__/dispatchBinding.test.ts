@@ -137,6 +137,26 @@ describe("applyDispatchFailure", () => {
 // then toasted the raw Convex error, request id and stack included.
 const RAW_REFUSAL = "[CONVEX M(dispatch:dispatch)] [Request ID: a9f72e9a176de6fcb] Server Error Uncaught Error: convCommand resumeSession conv=jx700000000000000000000000000001 user=kd70000000000000000000000000003m: Uncaught Error: Not authorized at requireSessionCommandTarget (../../convex/daemonCommandUtils.ts:221:9) at async resumeConversationSession (../../convex/daemonCommandUtils.ts:313:19) at async handler (../../convex/users.ts:1201:11) at convCommand (../../convex/dispatch.ts:3254:4)\n  Called by client";
 
+describe("a send the server kept for the session's owner", () => {
+  it("takes its bubble back, whichever shape the answer comes in", async () => {
+    for (const answer of [{ suggestion_id: "s1" }, { status: "acknowledged", result: { suggestion_id: "s1" } }]) {
+      useInboxStore.setState({ pendingMessages: {}, questionResolutions: { [ID]: { at: 1, message_count: 2 } } } as any);
+      const waits = store().addOptimisticMessage(ID, "try the other branch");
+      const other = store().addOptimisticMessage(ID, "and this one");
+      await makeDispatchBinding(async () => answer)("sendMessage", [ID, "try the other branch", undefined, waits], undefined, undefined);
+      expect(store().pendingMessages[ID]!.map((m) => m._clientId)).toEqual([other]);
+      expect(store().questionResolutions[ID]).toBeUndefined();
+    }
+  });
+
+  it("leaves the bubble of an ordinary send alone", async () => {
+    useInboxStore.setState({ pendingMessages: {} } as any);
+    const id = store().addOptimisticMessage(ID, "hello");
+    await makeDispatchBinding(async () => "pending_1")("sendMessage", [ID, "hello", undefined, id], undefined, undefined);
+    expect(store().pendingMessages[ID]!.map((m) => m._clientId)).toEqual([id]);
+  });
+});
+
 describe("one friendly message per refused write", () => {
   beforeEach(() => {
     useInboxStore.setState({ sessions: {}, conversations: {}, messages: {}, pendingMessages: {}, pending: {}, lastDispatchFailure: null } as any);
@@ -148,6 +168,10 @@ describe("one friendly message per refused write", () => {
     expect(dispatchRefusalReason(RAW_REFUSAL)).toBe("you don't have access to that session");
     expect(dispatchRefusalReason("[CONVEX M(dispatch:dispatch)] [Request ID: x] Server Error Uncaught Error: No session ID on this conversation at resumeConversationSession (../../convex/daemonCommandUtils.ts:1:1)")).toBe("No session ID on this conversation");
     expect(dispatchRefusalReason("", "Failed to resume session")).toBe("Failed to resume session");
+    // ct-119845: a Convex limit is the server's failure, not pagination advice for the person.
+    const limit = dispatchRefusalReason("[CONVEX M(dispatch:dispatch)] [Request ID: x] Server Error Uncaught Error: Uncaught Error: Too many reads in a single function execution (limit: 4096). Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.");
+    expect(limit).toBe("the server couldn't finish it");
+    expect(limit).not.toMatch(/Too many reads|limit: 4096|paginat|Server Error|Request ID/);
   });
 
   it("a caller's catch stays quiet after the failure toast reported the same error", () => {

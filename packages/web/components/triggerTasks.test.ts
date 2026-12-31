@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { cleanPromptSliceTitle, foreignTriggerConvIds, groupSessionsByTrigger, groupTriggerRowsByHome, isSpawnTriggerTask, isTriggerFailing, lastRunHeadline, latestLoadedTriggerMessage, mergeTriggerRosters, partitionTriggerInbox, spawnWakesCreatorOnFinish, splitResultSummary, taskDisplayTitle, taskGist, triggerChildArrowLabel, triggerEndVerb, triggerEndWords, type TaskRow, type TriggerRow } from "./triggerTasks";
+import { cleanPromptSliceTitle, foreignTriggerConvIds, groupSessionsByTrigger, groupTriggerRowsByHome, isSpawnTriggerTask, isTriggerFailing, lastRunHeadline, latestLoadedTriggerMessage, mergeTriggerRosters, partitionTriggerInbox, spawnWakesCreatorOnFinish, splitResultSummary, taskDisplayTitle, taskGist, triggerChildArrowLabel, triggerDockView, triggerEndVerb, triggerEndWords, type TaskRow, type TriggerRow } from "./triggerTasks";
 import { isSessionHardBlocked, type InboxSession } from "../store/inboxStore";
 import { orderSections } from "../store/__tests__/placeTestHarness";
 
@@ -175,7 +175,7 @@ describe("partitionTriggerInbox rows", () => {
       {},
     );
     expect(p.rows.map((r) => r.task._id)).toEqual(["soon", "late", "paused"]);
-    expect(p.nextRunAt).toBe(now + 60_000);
+    expect(triggerDockView(p.rows, true).next?.run_at).toBe(now + 60_000);
   });
 
   it("puts a live (running) schedule at the very top, above sooner-scheduled ones", () => {
@@ -202,7 +202,7 @@ describe("partitionTriggerInbox rows", () => {
       {},
       { seenAt: now - 50_000 },
     );
-    expect(p.unreadCount).toBe(1);
+    expect(triggerDockView(p.rows, true).unreadCount).toBe(1);
     expect(p.rows.find((r) => r.task._id === "new")?.unread).toBe(true);
     expect(p.rows.find((r) => r.task._id === "old")?.unread).toBe(false);
   });
@@ -410,7 +410,7 @@ describe("loop pseudo rows", () => {
     expect(p.rows[0].task.run_at).toBe(NOW + 20 * 60_000);
     expect(p.rows[0].task.title).toBe("watching CI run");
     expect(p.absorbedIds.has("home")).toBe(true);
-    expect(p.nextRunAt).toBe(NOW + 20 * 60_000);
+    expect(triggerDockView(p.rows, false).next?.run_at).toBe(NOW + 20 * 60_000);
   });
 
   it("a human-engaged home (working, still armed) keeps its triage card", () => {

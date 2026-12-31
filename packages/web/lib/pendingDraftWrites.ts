@@ -8,11 +8,10 @@ const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; write: (
 
 let exitHooked = false;
 function hookPageExit() {
-  if (exitHooked || typeof window === "undefined") return;
+  if (exitHooked || typeof document === "undefined") return;
   exitHooked = true;
-  const flushAll = () => { for (const id of [...pending.keys()]) flushDraftWrite(id); };
-  window.addEventListener("pagehide", flushAll);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) flushAll(); });
+  window.addEventListener("pagehide", flushAllDraftWrites);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flushAllDraftWrites(); });
 }
 
 export function scheduleDraftWrite(id: string, write: () => void, delayMs = 300): void {
@@ -36,6 +35,10 @@ export function flushDraftWrite(id: string | null | undefined): void {
   clearTimeout(entry.timer);
   pending.delete(id);
   entry.write();
+}
+
+export function flushAllDraftWrites(): void {
+  for (const id of [...pending.keys()]) flushDraftWrite(id);
 }
 
 export function hasPendingDraftWrite(id: string): boolean {

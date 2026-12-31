@@ -17,7 +17,8 @@ import {
   titleRequest,
 } from "./titleGeneration";
 import { maybeScheduleTitleGeneration, shouldGenerateTitle, firstPromptOf } from "./lib/titleSchedule";
-import { extractTitleJson, isLowSignalPrompt } from "./lib/titleText";
+import { extractTitleJson, isLowSignalPrompt, NAME_WORK_NOT_IDS } from "./lib/titleText";
+import { buildTaskSummaryPrompt } from "./lib/triggerSummary";
 import { isRefusalProse } from "./lib/summaryProse";
 
 describe("extractTitleJson", () => {
@@ -138,7 +139,27 @@ describe("buildTitleMessageContext", () => {
   });
 });
 
+// Regression (a worker briefed by task id was titled "ct-4417 build"): the last
+// 20 rows were all held as recent while the request shows 4, so a young
+// session's opening ask reached the model in neither section.
+describe("a young session's opening ask", () => {
+  test("reaches the model once later messages push it out of the recent window", () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({ _id: `m${i}`, role: i % 2 ? "assistant" : "user", content: `message ${i}.`, timestamp: 1000 + i }));
+    const { prompt } = titleRequest(selectTitleInput({ spine: pickSpineRows(rows), latest: [...rows].reverse() }, { message_count: 12 }));
+    for (const i of [0, 2, 4, 6, 8, 9, 10, 11]) expect(prompt.split(`message ${i}.`).length).toBe(2);
+  });
+});
+
 describe("buildTitlePrompt", () => {
+  test("asks for the work in words, never its id, in every prompt that writes a name from agents' words", () => {
+    expect(buildTitlePrompt({ messageText: "User: hi", messageCount: 2 })).toContain(NAME_WORK_NOT_IDS);
+    expect(buildTitlePrompt({ messageText: "User: hi", messageCount: 9, currentTitle: "ct-9 build" })).toContain("If it carries an id");
+    expect(buildTaskSummaryPrompt({ prompt: "check ct-9", scheduleLine: "every day" })).toContain(NAME_WORK_NOT_IDS);
+    for (const prompt of [shortTitleRequest({ kind: "task", title: "Fix ct-9" }).prompt, buildTitlePrompt({ messageText: "User: hi", messageCount: 2 })]) {
+      expect(prompt).toContain("only an id for the work (ct-123), the noun for what that work changes");
+    }
+  });
+
   test("anchors on the current title when one exists", () => {
     const prompt = buildTitlePrompt({
       messageText: "User: hi",
@@ -573,5 +594,92 @@ describe("fillShortTitles while the scheduler is behind", () => {
     expect(fetchStub.bodies).toHaveLength(12);
     const named = await t.run(async (ctx) => [...await ctx.db.query("tasks").collect(), ...await ctx.db.query("plans").collect()]);
     expect(named.map((r) => r.short_title)).toEqual(Array(12).fill("Chokidar"));
+  });
+});
+
+// Regression: a reviewer briefed with only "task ct-N" was titled "Independent
+// review of ct-N", since nothing the title model saw named the work.
+describe("work a session's prompts mention only by id", () => {
+  const brief: TitleFixture = {
+    name: "by-id",
+    conversation: { message_count: 2 },
+    messages: [
+      { role: "user", content: "You are the independent reviewer for task ct-1. pl-1 and ct-999 are background.", timestamp: T0 },
+      { role: "assistant", content: "Reading CT-1 now.", timestamp: T0 + MIN },
+    ],
+  };
+  const shown = async (setup: (ids: { user: any; team: any }) => { conversation: object; task: object; plan: object }) => {
+    const { t, conversation_id, task, plan } = await seedTitleFixture(brief);
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.get(conversation_id))!.user_id;
+      const team = await ctx.db.insert("teams", { name: "Fixture", created_at: T0 } as any);
+      await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: T0 } as any);
+      const patch = setup({ user, team });
+      await ctx.db.patch(conversation_id, patch.conversation as any);
+      await ctx.db.patch(task, patch.task as any);
+      await ctx.db.patch(plan, patch.plan as any);
+    });
+    const input = await t.query(internal.titleGeneration.getConversationForTitle, { conversation_id });
+    return { t, conversation_id, named: input!.named, prompt: titleRequest(input!).prompt };
+  };
+
+  test("reaches the model with its title", async () => {
+    const { named, prompt } = await shown(({ user }) => ({ conversation: {}, task: { workspace: `user:${user}` }, plan: { workspace: `user:${user}` } }));
+    expect(named).toEqual([
+      { id: "ct-1", title: "Replace chokidar with fs.watch" },
+      { id: "pl-1", title: "Unify the AI's context around the broker" },
+    ]);
+    expect(prompt).toContain("ct-1: Replace chokidar with fs.watch");
+  });
+
+  test("a private session takes its owner's team work", async () => {
+    const { named } = await shown(({ team }) => ({ conversation: {}, task: { workspace: `team:${team}` }, plan: { workspace: "user:someone-else" } }));
+    expect(named!.map((w) => w.id)).toEqual(["ct-1"]);
+  });
+
+  test("a session its team sees never takes a private task's title", async () => {
+    const { named, prompt } = await shown(({ user, team }) => ({
+      conversation: { team_id: team, is_private: false, team_visibility: "full" },
+      task: { workspace: `user:${user}` },
+      plan: { workspace: `team:${team}` },
+    }));
+    expect(named!.map((w) => w.id)).toEqual(["pl-1"]);
+    expect(prompt).not.toContain("Replace chokidar with fs.watch");
+  });
+
+  // A regulated team's content may reach no vendor without a BAA, and the
+  // call's gate asks only about the conversation.
+  describe("of a team with regulated data", () => {
+    const fetchStub = captureFetch();
+    beforeEach(() => fetchStub.install());
+    afterEach(() => fetchStub.restore());
+    const regulated = async (setup: Parameters<typeof shown>[0]) => {
+      const s = await shown(setup);
+      await s.t.run(async (ctx) => {
+        for (const team of await ctx.db.query("teams").collect()) await ctx.db.patch(team._id, { policy: { regulated_data: true } } as any);
+      });
+      const input = await s.t.query(internal.titleGeneration.getConversationForTitle, { conversation_id: s.conversation_id });
+      fetchStub.bodies.length = 0;
+      await s.t.action(internal.titleGeneration.generateTitle, { conversation_id: s.conversation_id });
+      return { before: s.named, named: input!.named, bodies: [...fetchStub.bodies] };
+    };
+
+    test("never leaves in the title request of a private session filed under no team", async () => {
+      const { before, named, bodies } = await regulated(({ user, team }) => ({ conversation: {}, task: { workspace: `team:${team}` }, plan: { workspace: `user:${user}` } }));
+      expect(before!.map((w) => w.id)).toEqual(["ct-1", "pl-1"]);
+      expect(named!.map((w) => w.id)).toEqual(["pl-1"]);
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).not.toContain("Replace chokidar with fs.watch");
+    });
+
+    test("stays out when the row is its owner's alone but filed under that team", async () => {
+      const { named } = await regulated(({ user, team }) => ({ conversation: {}, task: { workspace: `user:${user}`, team_id: team }, plan: { workspace: `user:${user}` } }));
+      expect(named!.map((w) => w.id)).toEqual(["pl-1"]);
+    });
+
+    test("a session filed under that team sends no request at all", async () => {
+      const { bodies } = await regulated(({ team }) => ({ conversation: { team_id: team }, task: { workspace: `team:${team}` }, plan: { workspace: `team:${team}` } }));
+      expect(bodies).toHaveLength(0);
+    });
   });
 });

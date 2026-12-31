@@ -7,9 +7,10 @@
 // anything else, so a covered check commits on one small read. Only passes
 // write it, never the message or heartbeat paths, whose writes would contend.
 import type { Doc, Id } from "../_generated/dataModel";
-import { blockedAt, earliestUsageResetAt } from "../ccAccountsShared";
+import { blockedAt, earliestUsageResetAt, THROTTLE_CONTINUE_BATCH, THROTTLE_CONTINUE_SPACING_MS } from "../ccAccountsShared";
 import { DAEMON_COMMAND_TTL_MS, isUsageExhausted, type CcUsage } from "@codecast/shared/contracts";
 import { hasModelRoom } from "./modelRoom";
+import { LATE_MS } from "./optionalWork";
 
 /** How long after a check came due a pass must start to answer for it: long
  *  enough that the write which booked the check has committed. */
@@ -42,6 +43,41 @@ export async function readRecoveryPass(
     .query("recovery_passes")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", args.user_id).eq("device_id", args.device_id))
     .first();
+}
+
+/**
+ * How many stopped sessions to wake together and how long to wait before the next group, from how late scheduled jobs
+ * start (jobLagMs; null when nothing measured it). Every woken session books jobs of its own, so while jobs are late,
+ * by the limit that also leaves optional work out, one wakes at a time. It never stops altogether (ct-120879).
+ */
+export function wakePace(lagMs: number | null): { batch: number; spacing: number } {
+  return lagMs !== null && lagMs > LATE_MS
+    ? { batch: 1, spacing: LATE_MS }
+    : { batch: THROTTLE_CONTINUE_BATCH, spacing: THROTTLE_CONTINUE_SPACING_MS };
+}
+
+/**
+ * The time the next group of a person's stopped sessions may be woken, at `after` or later. All their machines share
+ * one line, so a reset that frees sessions on twenty hosts wakes them at one pace and not at twenty. Three kinds of
+ * session do not wait in it: the first one of each machine, which tests the account; a session a person waits for
+ * (wakeRank 0); and the others in a group that such a session leads. A machine still wakes one group at a time, so a
+ * hundred sessions that people started on twenty hosts go out in up to twenty groups at once.
+ * Times taken while jobs ran late can lie far ahead, so once the gap has halved the line starts again from `after`.
+ */
+export async function reserveWake(ctx: { db: any }, userId: Id<"users">, after: number, spacing: number): Promise<number> {
+  const row = await readRecoveryPass(ctx, { user_id: userId });
+  const at = (row?.wake_spacing ?? 0) >= 2 * spacing ? after : Math.max(after, row?.next_wake_at ?? 0);
+  const next = { next_wake_at: at + spacing, wake_spacing: spacing };
+  if (row) await ctx.db.patch(row._id, next);
+  else await ctx.db.insert("recovery_passes", { user_id: userId, started_at: 0, ...next });
+  return at;
+}
+
+/** The staged limit release a machine has under way, as the clients read it (blockedForPerson). */
+export function releaseInFlight(state: Doc<"devices">["cc_auto_switch_state"]): { ids: Id<"conversations">[]; since: number; next_at: number } | undefined {
+  const probe = state?.limit_probe;
+  if (!probe?.staged?.length || !state?.throttle_check_at) return undefined;
+  return { ids: probe.staged, since: probe.at, next_at: state.throttle_check_at };
 }
 
 export type RecoveryDelivery = {

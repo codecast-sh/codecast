@@ -122,6 +122,7 @@ export type ConversationData = {
     inbox_pinned_at?: number | null;
   } | null;
   is_favorite?: boolean;
+  clean_chat?: boolean;
   profile_pinned_at?: number;
   workflow_run_id?: string | null;
   is_workflow_primary?: boolean;
@@ -179,7 +180,10 @@ export type Commit = {
   deletions: number;
   author_name: string;
   author_email: string;
+  author_login?: string;
+  author_avatar_url?: string;
   repository?: string;
+  branch?: string;
   files?: CommitFile[];
 };
 
@@ -222,6 +226,8 @@ export type ConversationViewProps = {
   hasMoreAbove?: boolean;
   hasMoreBelow?: boolean;
   isLoadingOlder?: boolean;
+  /** Reading the rows above failed; the view offers it again. */
+  olderFailed?: boolean;
   isLoadingNewer?: boolean;
   onLoadOlder?: () => void;
   onLoadNewer?: () => void;

@@ -1,24 +1,27 @@
 import { MIRROR_RECEIVER_CAPABILITIES } from "./receiver.js";
 import { commandOf, entryArgv } from "../../bunIsolation.js";
-import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../../proc.js";
 import { FORCE_PERSISTENCE_VAR, ensureClaudeSettingsPersistence } from "../../agentEnv.js";
-import { isCodecastHookCommand, isCodecastOwnedHomePath } from "../../codecastOwned.js";
+import { isCodecastOwnedHomePath } from "../../codecastOwned.js";
 import { installAllStableHooks } from "../../stableContext.js";
 import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOverrides, type McpSourceServer } from "../hostMcpOverrides.js";
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
 import { CheckoutTracking, cleanTrackedFiles, hashIfRegular, judgeTracked, keptWorkSettled, matchesGitBlob, readIfRegular, restoreCommitted, throughSymlink, wroteTo, type Restore } from "./checkoutFiles.js";
+import { deepMerge, isPlainObject, keepLongerCleanup, mergeClaudeSettings, pinCodecastHooks } from "./claudeSettings.js";
+import { MIRROR_STAMP_REL } from "./lock.js";
 import { isKeyPath } from "../../secretPatterns.js";
 import { keepCopy, keyHere, writeMirroredFile } from "./hostFiles.js";
 import { heldProjects, liftHolds } from "./heldProjects.js";
 import { adoptFeatureSwitches } from "./features.js";
 import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
 import {
-  dropCodecastHooks, filterHookItem, findAllOwnedSections, isAntigravityHookSpec, joinTomlTables, splitTomlTables, stripOwnedSections, tableFirstSegment,
-  type HookGroup, type MirrorKind, type TomlTable,
+  dropCodecastHooks, findAllOwnedSections, isAntigravityHookSpec, joinTomlTables, splitTomlTables, stripOwnedSections, tableFirstSegment,
+  type MirrorKind, type TomlTable,
 } from "./transform.js";
+
+export { MIRROR_LOCK_REL, MIRROR_STAMP_REL, mirrorUntouchedInCheckoutScript, withMirrorLock } from "./lock.js";
 
 // ---------------------------------------------------------------------------
 // Stamp + result shapes
@@ -114,29 +117,6 @@ export interface ApplyResult {
   capabilities?: string[];
 }
 
-export const MIRROR_STAMP_REL = ".codecast/mirror.json";
-
-/**
- * A python3 program, run on a host with a checkout as its one argument, that
- * prints every file the mirror wrote under that checkout which still holds
- * exactly the bytes it wrote, as a path relative to the checkout. Those files
- * are the laptop's (agent instructions, settings), so bringing a session home
- * must not treat them as host edits.
- */
-export function mirrorUntouchedInCheckoutScript(): string {
-  return [
-    "import hashlib,json,os,sys",
-    "home=os.path.expanduser('~');rel=os.path.relpath(sys.argv[1],home)",
-    `try: files=json.load(open(os.path.join(home,${JSON.stringify(MIRROR_STAMP_REL)}))).get('files',{})`,
-    "except Exception: files={}",
-    "for k,v in files.items():",
-    " if not k.startswith(rel+'/') or not isinstance(v,dict) or v.get('removed'): continue",
-    " try: h=hashlib.sha256(open(os.path.join(home,k),'rb').read()).hexdigest()",
-    " except OSError: continue",
-    " if h==v.get('written'): print(k[len(rel)+1:])",
-  ].join("\n");
-}
-export const MIRROR_LOCK_REL = ".codecast/mirror.lock";
 export const MIRRORED_ENV_MANIFEST_REL = ".codecast/mirrored-claude-env.json";
 export const GITCONFIG_BLOCK_START = "# >>> codecast mirror";
 export const GITCONFIG_BLOCK_END = "# <<< codecast mirror";
@@ -154,77 +134,6 @@ export function readStamp(home: string): MirrorStamp | null {
     }
   } catch { /* absent or unreadable: no stamp */ }
   return null;
-}
-
-// ---------------------------------------------------------------------------
-// Lock
-// ---------------------------------------------------------------------------
-
-const LOCK_WAIT_MS = 60_000;
-const LOCK_POLL_MS = 250;
-const LOCK_UNREADABLE_STALE_MS = 5_000;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-function pidAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-/**
- * Exclusive ~/.codecast/mirror.lock: an O_EXCL pid+token file. A holder whose
- * pid is dead is broken immediately; an unreadable file older than 5s too;
- * otherwise wait up to 60s in 250ms polls, then give up with the holder's pid.
- */
-export async function withMirrorLock<T>(home: string, fn: () => Promise<T>, signal?: AbortSignal, waitMs = LOCK_WAIT_MS): Promise<T> {
-  const file = path.join(home, MIRROR_LOCK_REL);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const token = randomUUID();
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    signal?.throwIfAborted();
-    try {
-      const fd = fs.openSync(file, "wx", 0o600);
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, token, at: new Date().toISOString() }));
-      fs.closeSync(fd);
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
-    let holderPid: number | null = null;
-    let stale = false;
-    let seen: string | null = null;
-    try {
-      seen = fs.readFileSync(file, "utf-8");
-      const holder = JSON.parse(seen);
-      holderPid = Number.isInteger(holder?.pid) && holder.pid > 0 ? holder.pid : null;
-      if (holderPid !== null && !pidAlive(holderPid)) stale = true;
-    } catch {
-      try {
-        if (Date.now() - fs.statSync(file).mtimeMs > LOCK_UNREADABLE_STALE_MS) stale = true;
-      } catch { /* vanished between attempts: retry */ }
-    }
-    if (stale) {
-      // Only the lock that was judged stale may go: another waiter may have
-      // broken it and taken it in the meantime, and its fresh lock must stay.
-      try {
-        if (seen === null || fs.readFileSync(file, "utf-8") === seen) fs.unlinkSync(file);
-      } catch { /* raced */ }
-      continue;
-    }
-    if (Date.now() > deadline) throw new Error(`mirror lock ${file} is held${holderPid ? ` by pid ${holderPid}` : ""}`);
-    await sleep(LOCK_POLL_MS);
-  }
-  try {
-    return await fn();
-  } finally {
-    try {
-      if (JSON.parse(fs.readFileSync(file, "utf-8")).token === token) fs.unlinkSync(file);
-    } catch { /* someone broke it: nothing to release */ }
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -246,73 +155,6 @@ export function composeInstructionFile(userPortion: string, currentHostText: str
   const tail = blocks.map((b) => b.replace(/\n+$/, "\n")).join("\n");
   if (!tail) return user ? `${user}\n` : "";
   return user ? `${user}\n\n${tail}` : tail;
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === "object" && !Array.isArray(v);
-}
-
-/** Laptop over host, key by key; arrays and scalars are replaced. */
-export function deepMerge(current: unknown, mirrored: unknown): unknown {
-  if (isPlainObject(current) && isPlainObject(mirrored)) {
-    const out: Record<string, unknown> = { ...current };
-    for (const [k, v] of Object.entries(mirrored)) out[k] = deepMerge(current[k], v);
-    return out;
-  }
-  return mirrored === undefined ? current : mirrored;
-}
-
-/**
- * Re-pin the host's codecast hook entries into a (laptop-stripped) hooks
- * table: per event, the host's own groups first — each kept in its own
- * shape (installHookScript's `matcher: ""` group, orchestration's
- * matcher-less and `implementer|reviewer|critic` groups), reduced to its
- * codecast entries — then the laptop's groups. Keeping the shapes is what
- * lets the host's installers find their entries again and a second apply
- * reproduce the file byte for byte.
- */
-export function pinCodecastHooks(mirroredHooks: unknown, currentHooks: unknown, home: string): Record<string, HookGroup[]> | undefined {
-  const laptop: Record<string, HookGroup[]> = dropCodecastHooks(mirroredHooks, home) ?? {};
-  const out: Record<string, HookGroup[]> = {};
-  if (isPlainObject(currentHooks)) {
-    for (const [event, groups] of Object.entries(currentHooks)) {
-      if (!Array.isArray(groups)) continue;
-      const own: HookGroup[] = [];
-      for (const g of groups as HookGroup[]) {
-        const kept = filterHookItem(g, (h) => isCodecastHookCommand(h?.command, home));
-        if (kept) own.push(kept);
-      }
-      if (own.length) out[event] = own;
-    }
-  }
-  for (const [event, groups] of Object.entries(laptop)) out[event] = [...(out[event] ?? []), ...groups];
-  return Object.keys(out).length ? out : undefined;
-}
-
-/**
- * settings.json for the host: deepMerge(current, mirrored), then the host's
- * pins — its codecast hooks, the persistence env, any env key the agent-auth
- * manifest lists, `model`, `skipDangerousModePermissionPrompt`.
- */
-export function mergeClaudeSettings(
-  mirrored: unknown,
-  current: unknown,
-  home: string,
-  pinnedEnvKeys: readonly string[] = [],
-): Record<string, unknown> {
-  const cur = isPlainObject(current) ? current : {};
-  const mir = isPlainObject(mirrored) ? mirrored : {};
-  const merged = deepMerge(cur, mir) as Record<string, unknown>;
-  const hooks = pinCodecastHooks(mir.hooks, cur.hooks, home);
-  if (hooks) merged.hooks = hooks; else delete merged.hooks;
-  const env: Record<string, unknown> = isPlainObject(merged.env) ? { ...merged.env } : {};
-  const curEnv = isPlainObject(cur.env) ? cur.env : {};
-  env[FORCE_PERSISTENCE_VAR] = "1";
-  for (const key of pinnedEnvKeys) if (curEnv[key] !== undefined) env[key] = curEnv[key];
-  merged.env = env;
-  if (cur.model !== undefined) merged.model = cur.model;
-  if (cur.skipDangerousModePermissionPrompt !== undefined) merged.skipDangerousModePermissionPrompt = cur.skipDangerousModePermissionPrompt;
-  return merged;
 }
 
 function stripCodecastTopLevelHooks(obj: Record<string, unknown>, home: string): void {
@@ -783,6 +625,7 @@ export function finalBytes(file: ParsedFile, current: Buffer | null, home: strin
         if (file.kind === "codex-hooks") stripCodecastTopLevelHooks(obj, home);
         if (file.kind === "claude-settings") {
           delete obj.model;
+          delete obj.cleanupPeriodDays;
           delete obj.skipDangerousModePermissionPrompt;
           if (isPlainObject(obj.env)) {
             for (const key of [FORCE_PERSISTENCE_VAR, ...pinnedEnvKeys]) delete obj.env[key];
@@ -801,6 +644,7 @@ export function finalBytes(file: ParsedFile, current: Buffer | null, home: strin
         for (const key of pinnedEnvKeys) if (original.env?.[key] !== undefined) env[key] = original.env[key];
         merged.env = env;
         for (const key of ["model", "skipDangerousModePermissionPrompt"]) if (original[key] !== undefined) merged[key] = original[key];
+        keepLongerCleanup(merged, original, parse(text));
       }
       return json(merged, file.kind === "claude-settings" ? 4 : 2);
     }

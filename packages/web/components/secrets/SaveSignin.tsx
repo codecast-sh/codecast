@@ -29,7 +29,8 @@ import { ConsequentialSwitch, SwitchReview } from "../consequential/Consequentia
 import { KeyCap } from "../KeyCap";
 import { ScopePicker, type VaultScope } from "./AddSecretDialog";
 import { AccessChip, OnlyPicker } from "./AccessSection";
-import type { OnlyPick } from "../../hooks/useCreateSecret";
+import { grantTo } from "@codecast/shared/contracts/secretAccess";
+import { ADMINS_PICK, accessOfPicks, useKeptAsker, type OnlyPick } from "../../hooks/useCreateSecret";
 import { CommandDisclosure, KindGlyph, Row } from "./parts";
 import { FIELD_MONO, VAULT_DIALOG } from "../../lib/secretLook";
 import { cn } from "../../lib/utils";
@@ -38,8 +39,8 @@ import { shareSigninLedger, signinAutofillLedger } from "../../lib/secretLedgers
 import { vaultFailure } from "./vaultModel";
 import { useSampleVault, type SampleVault } from "./sampleVault";
 import { modernButton } from "../ui/modernLook";
-import { teamMembersOf } from "../../lib/activeTeam";
-import { useVaultGroups } from "../../hooks/useSyncSecrets";
+import { rosterOfTeam } from "../../lib/activeTeam";
+import { useSyncVaultGroups, useVaultAdminsOnly, useVaultGroups } from "../../hooks/useSyncSecrets";
 
 type Team = { id: string; name: string } | null;
 type Saved = { short_id: string; name: string; host: string; cookies: number; action: "created" | "rotated" | "filled"; account_hint?: string };
@@ -125,7 +126,7 @@ function useLaptopCommand<T>(check: boolean) {
       ...(check ? { check: true } : {}),
       ...(args.team ? { team_id: args.team.id as Id<"teams"> } : { personal: true }),
       // A team sign-in restricted to the picked groups and people from the moment it lands.
-      ...(args.team && args.only?.length && !check ? { access: { team: "none" as const, grants: args.only.map((p) => ({ to: p.to as any, role: "use" as const })) } } : {}),
+      ...(args.team && args.only?.length && !check ? { access: accessOfPicks(args.only) as any } : {}),
     }).catch(vaultFailure);
     if (press.current !== mine) return;
     if (res?.error) {
@@ -179,19 +180,32 @@ function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, repl
   // Saving over a sign-in keeps its access (changing that is its Access section's job), so the confirm counts who has it now.
   const only: OnlyPick[] | undefined = replacing
     ? replacing.access && replacing.access.team === "none"
-      ? replacing.access.grants.map((g) => ({ to: g.to.group ? { group: g.to.group } : { user: g.to.user! }, name: g.name }))
+      ? replacing.access.grants.map((g) => ({ to: grantTo(g.to), name: g.name }))
       : undefined
     : chosen;
   const devices = useDevices();
   const laptops = useLaptops(useSampleVault() ? SAMPLE_LAPTOPS : devices.onlineLocals);
   const laptopNames = useMemo(() => listedDeviceNames(laptops), [laptops]);
-  const teamPeople = useInboxStore((s) => peopleOf(teamMembersOf(s)).length);
+  // The team it lands in, which for a request may not be the workspace that is open: its roster is then not held, and the review says it has no count.
+  const roster = useInboxStore((s) => rosterOfTeam(s, team?.id));
+  useSyncVaultGroups(team?.id);
+  const adminsOnly = useVaultAdminsOnly(team?.id);
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
   const groups = useVaultGroups(team?.id);
-  // Restricted with Only: the picked people, the people in the picked groups, and the person saving it.
-  const people = only?.length
-    ? new Set([me, ...only.flatMap((p) => ("user" in p.to ? [p.to.user] : (groups.find((g) => g._id === (p.to as { group: string }).group)?.people ?? []).map((x) => x._id)))]).size
-    : teamPeople;
+  // Restricted with Only: the admins when picked, the picked people, the people in the picked groups, and the person saving it.
+  // Naming nobody in an admins only Vault is the admins: the review says so and the save carries it, whatever the switch says when the laptop gets to it.
+  // A request nobody restricted lands the same way.
+  const toAdmins = !only?.length && adminsOnly && (!replacing || (replacing.status === "requested" && !replacing.access));
+  const shown = toAdmins ? [ADMINS_PICK] : only;
+  // The person who asked keeps use of it, whoever else it goes to.
+  const asker = useKeptAsker(replacing, shown ?? null);
+  const audience = asker ? [...(shown ?? []), asker] : shown;
+  const idsOf = (p: OnlyPick) =>
+    p.to.admins ? roster && peopleOf(roster).filter((m: any) => m.role === "admin").map((m: any) => String(m._id))
+      : p.to.user ? [p.to.user]
+        : groups.find((g) => g._id === p.to.group)?.people.map((x) => x._id) ?? null;
+  const reached = audience?.length ? audience.map(idsOf) : [roster && peopleOf(roster).map((m: any) => String(m._id))];
+  const people = reached.some((ids) => !ids) ? null : new Set([...(audience?.length ? [me] : []), ...reached.flatMap((ids) => ids ?? [])]).size;
   // The laptop the person picked, or the one they pressed on: the check, the review and the save all stay on it.
   const [picked, setPicked] = useState<Device | null>(null);
   const [reviewing, setReviewing] = useState(false);
@@ -214,7 +228,7 @@ function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, repl
     setReviewing(false);
     if (!device) return;
     setSaving(true);
-    void save.start({ site: host, name, device, laptopName, team, only: replacing ? undefined : only });
+    void save.start({ site: host, name, device, laptopName, team, only: toAdmins ? [ADMINS_PICK] : replacing ? undefined : audience });
   };
   const press = () => {
     if (!device || blocked) return;
@@ -272,7 +286,7 @@ function useSigninWays({ host, name, team, onSaving, onSaved, only: chosen, repl
   const review =
     reviewing && team && device && found ? (
       <SwitchReview
-        ledger={shareSigninLedger({ host, team: team.name, people, laptop: laptopName, cookies: found.cookies, account_hint: found.account_hint, only: only?.map((p) => p.name) })}
+        ledger={shareSigninLedger({ host, team: team.name, people, laptop: laptopName, cookies: found.cookies, account_hint: found.account_hint, only: audience?.map((p) => p.name) })}
         onClose={() => (setReviewing(false), check.reset())}
         onConfirm={go}
       />
@@ -536,7 +550,8 @@ export function SigninRequestFill({ row, onSaving, onSaved }: { row: SecretMeta;
  */
 export function SigninAutofill({ team, asked }: { team: Team; asked: number }) {
   const { onlineLocals, devices } = useDevices();
-  const people = useInboxStore((s) => peopleOf(teamMembersOf(s)).length);
+  const roster = useInboxStore((s) => rosterOfTeam(s, team?.id));
+  const people = roster && peopleOf(roster).length;
   const where = team ? { team_id: team.id as Id<"teams"> } : { personal: true };
   const { data: grant } = useQueryNoThrow(api.signinAutofill.mine, where);
   const set = useMutation(api.signinAutofill.set);

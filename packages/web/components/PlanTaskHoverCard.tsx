@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useQuery } from "convex/react";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { AppLoader } from "./AppLoader";
 import { useInboxStore } from "../store/inboxStore";
 import { computePlanProgress } from "../lib/liveEntities";
@@ -14,7 +14,7 @@ import { taskVisual } from "./TaskStatusBadge";
 const api = _api as any;
 
 function PlanHoverContent({ planId }: { planId: Id<"plans"> }) {
-  const queryPlan = useQuery(api.plans.webPlanContext, { plan_id: planId });
+  const queryPlan = useStoredQuery(api.plans.webPlanContext, { plan_id: planId }).data;
 
   // Local-first: the hover card is transient, so a spinner on EVERY hover is
   // pure delay when the store already holds the plan and its tasks. Same

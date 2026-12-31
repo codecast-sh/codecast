@@ -39,6 +39,7 @@ import {
   lastLogLine, startCheckProcess, startWhenSlotFrees, stopWatcher, watchDir, writeWatchState,
   type CheckProject, type CheckResult, type WatchState,
 } from "./check.js";
+import { recordCheckout, sweepIfDue } from "./checkSweep.js";
 
 /** The bun binary `cast check` runs; `bun` on PATH when unset. */
 export const CHECK_BUN_ENV = "CAST_CHECK_BUN";
@@ -335,6 +336,9 @@ type AskOpts = { budgetMs?: number; fresh?: boolean; protect?: ReadonlySet<strin
 
 /** One project's answer from whichever checker the tree's config names. */
 export function askCheck(target: CheckProject, root: string, opts: AskOpts): Promise<CheckResult> {
+  // The cache folder records its checkout, and at most once a day the old folders are logged; none is removed yet (checkSweep.ts).
+  recordCheckout(root);
+  sweepIfDue();
   return readChecker(root) === "bun" ? checkWithBun(target, root, opts) : checkProject(target, root, opts);
 }
 
@@ -406,6 +410,7 @@ export async function checkWithBun(
       started = await startWhenSlotFrees(target, root, {
         start: (r, t) => start(r, t, bin!, id),
         isUp: () => readWatchState(dir)?.runId === id || readBunResult(dir, id) !== null,
+        // flow-check.sh reads this one.
         startNote: `running bun check for ${project} in ${root}`,
         bunRun: threads,
         note, kill, deadline, protect: opts.protect, queueWaitMs: opts.queueWaitMs,
@@ -415,6 +420,7 @@ export async function checkWithBun(
       runId = id;
       fresh = false;
     } else {
+      // flow-check.sh reads this one too.
       note(`sharing the ${project} bun check another ask started on this tree`);
     }
     opts.onUp?.();

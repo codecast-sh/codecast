@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach } from "bun:test";
 import { useInboxStore } from "./inboxStore";
-import { initialMachinePick } from "../lib/machinePicker";
+import { initialMachinePick, pickInForce } from "../lib/machinePicker";
 
 // The new-session machine row stamps the selected machine on the stub row
 // (setSessionTargetDevice); createSessionFromStub is where that stamp becomes the
@@ -175,5 +175,31 @@ describe("picked vs defaulted machine on a stub", () => {
     useInboxStore.getState().setSessionTargetDevice(STUB, null, { picked: true });
     expect(row().target_device_id).toBe("host");
     expect(initialMachinePick(row())).toBeNull();
+  });
+
+  it("a pool pick is dropped with its member by another team's folder; a machine picked by name stays", async () => {
+    const pool = { team: "a", name: "Workers" };
+    const projects = [{ path: "/repo", team_id: "a" }, { path: "/repo-too", team_id: "a" }, { path: "/other", team_id: "b" }];
+    const start = (byPool: boolean) => {
+      seedStub(null);
+      useInboxStore.setState({ recentProjects: projects } as any);
+      useInboxStore.getState().setSessionTargetDevice(STUB, "w1", { picked: true, pool: byPool ? pool : undefined });
+    };
+    let { calls } = installFakeDispatch();
+    start(true);
+    useInboxStore.getState().updateSessionProject(STUB, "/repo-too");
+    expect(pickInForce({ id: "w1", pool: true }, row())).toBe("w1");
+    useInboxStore.getState().updateSessionProject(STUB, "/other");
+    expect(pickInForce({ id: "w1", pool: true }, row())).toBeNull();
+    await useInboxStore.getState().createSessionFromStub(STUB);
+    expect(createOpts(calls).target_pool).toBeUndefined();
+    expect(createOpts(calls).target_device_id).toBeUndefined();
+
+    ({ calls } = installFakeDispatch());
+    start(false);
+    useInboxStore.getState().updateSessionProject(STUB, "/other");
+    expect(pickInForce({ id: "w1", pool: false }, row())).toBe("w1");
+    await useInboxStore.getState().createSessionFromStub(STUB);
+    expect(createOpts(calls)).toMatchObject({ target_device_id: "w1", target_picked: true });
   });
 });

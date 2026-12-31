@@ -84,7 +84,7 @@ test("with automatic updates off, a host below what a start needs refuses it: th
     expect(err).toBeInstanceOf(HostCastBehind);
     expect(err.message).toBe(
       `the host runs cast ${shown}, and starting work there needs ${START_NEEDS_CAST} or newer; its automatic updates are off, so nothing was installed or started. ` +
-        "Whoever looks after that machine can update it: cast hosts update cloud-1",
+        "Whoever looks after that machine can update it: cast hosts update cloud-1 --confirm cloud-1",
     );
     expect(r.order).toEqual([]);
   }

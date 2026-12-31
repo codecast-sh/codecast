@@ -153,8 +153,7 @@ test("a reader started again for a form is handed its fields", async () => {
   const form = { fields: [{ key: "k_scope", label: "Which orders?", type: "select", options: ["All", "Only the first"] }] };
   const w = await world({ reader: DEAD, card: { kind: "form", options: [], form } });
   expect(await w.step()).toBe("start");
-  const fresh = await Promise.all((await w.get(w.card)).readers.map((r: any) => w.get(r.conversation_id)));
-  const prompts = (await w.all("pending_messages")).map((m) => String(m.content)).concat(fresh.map((r: any) => String(r.subagent_queued_start?.prompt ?? ""))).filter((s) => s.includes("cast decide read sd-1"));
+  const prompts = await readerPrompts(w);
   expect(prompts).toHaveLength(2);
   for (const p of prompts) expect(p).toContain(`1. "Which orders?": a menu of "All", "Only the first"; required, starts empty`);
 });
@@ -221,6 +220,24 @@ test("a refused card goes to its live asker, then the session holding its task, 
   await w.later(OWNER_WINDOW_MS.role);
   expect(await w.step()).toBe("show");
   expect(await w.get(w.card)).toMatchObject({ status: "pending", unpassed: { why: "refused" } });
+});
+
+test("an asker the sweep tells hears once which of its pages the server closed; the session holding its task does not", async () => {
+  const closed_pages = [{ slug: "Page01", told: false }];
+  const refused = await world({ reader: DEAD, checks: [["cold", "revise"]], card: { closed_pages, read_rescue: { starts: RESTART_AFTER_MS.length } } });
+  const done = await world({ reader: DEAD, task: { status: "done" }, card: { closed_pages } });
+  for (const w of [refused, done]) {
+    const holder = await w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.ana, agent_type: "claude_code", session_id: "s-hold", short_id: "jx7hold", started_at: 1, updated_at: 1, message_count: 1, status: "active", active_task_id: w.task } as any));
+    expect(await w.step()).toBe("tell");
+    const lines = await w.sentTo(w.asker);
+    expect([lines.length, lines[0].includes("the server closed it"), lines[0].includes("Page01")]).toEqual([1, true, true]);
+    expect((await w.get(w.card)).closed_pages).toEqual([{ slug: "Page01", told: true }]);
+    await w.patch(w.card, { closed_pages });
+    await w.later(OWNER_WINDOW_MS.asker);
+    expect(await w.step()).toBe("tell");
+    expect((await w.sentTo(holder)).map((line) => line.includes("the server closed it"))).toEqual([false]);
+    expect((await w.get(w.card)).closed_pages).toEqual(closed_pages);
+  }
 });
 
 test("an asker a person killed is not told or woken; a presenter whose run still waits on the card is", async () => {
@@ -478,3 +495,85 @@ test("a rescue whose second start is refused keeps the first reader's seat, so t
   await w.report({});
   expect(await ends(w, [born[0]._id])).toEqual([true]);
 });
+
+async function shownCard(w: Awaited<ReturnType<typeof world>>) {
+  const shown: any = await w.t.query(api.sessionDecisions.showForCli, { api_token: TOKEN, decision_id: "sd-1" });
+  return shown.decision;
+}
+
+test("the CLI and the restarted record reader name the same people, cover and role", async () => {
+  const w = await world({ reader: DEAD, role: true });
+  const ben = await w.t.run(async (ctx: any) => {
+    await ctx.db.patch((await ctx.db.query("team_memberships").first())._id, { title: "Founder" });
+    return ctx.db.insert("users", { name: "Ben" });
+  });
+  await w.patch(w.card, { asked_user_ids: undefined });
+  expect((await shownCard(w)).recipients).toBe("Ana (Founder)");
+  await w.patch(w.card, { asked_user_ids: [ben, w.ana], covering_for: w.ana, holder: { kind: "role", id: w.role } });
+  const { recipients } = await shownCard(w);
+  expect(recipients).toBe("Ben, Ana (Founder). Ben covers for Ana (Founder). Held by the role Release Captain");
+  expect(await w.step()).toBe("start");
+  const prompts = await readerPrompts(w);
+  expect(prompts.find(p => p.includes("against the record"))).toContain(`It goes to: ${recipients}\n`);
+  expect(prompts.find(p => p.includes("Reading a card cold"))).not.toContain("It goes to:");
+});
+
+test("a role without a usable name is still identified as a role", async () => {
+  const w = await world({ role: true });
+  await w.patch(w.role, { name: " " });
+  await w.patch(w.card, { holder: { kind: "role", id: w.role } });
+  expect((await shownCard(w)).recipients).toBe("Ana. Held by a role whose name is unavailable");
+});
+
+test("each unavailable name stays on the card without an address or an id", async () => {
+  const w = await world();
+  const ids = await w.t.run(async (ctx: any) => [
+    await ctx.db.insert("users", { email: "hidden@example.org", hide_email: true }),
+    await ctx.db.insert("users", { name: "open@example.org", email: "open@example.org" }),
+    await ctx.db.insert("users", { github_username: "jay" }),
+  ]);
+  await w.patch(w.card, { asked_user_ids: [w.ana, ...ids] });
+  expect((await shownCard(w)).recipients).toBe("Ana, name unavailable, name unavailable, jay");
+});
+
+test("asking the same card of someone else names them on its new version", async () => {
+  const w = await world();
+  await w.t.run(async (ctx: any) => {
+    const user_id = await ctx.db.insert("users", { name: "Ben" });
+    await ctx.db.insert("team_memberships", { team_id: w.team, user_id, role: "member", joined_at: 1 });
+  });
+  const before = await shownCard(w);
+  const asked: any = await w.t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: "s-ask0", question: before.question, options: [{ label: "Ship" }, { label: "No" }], report_slug: "Page01", check: true, to: ["Ben"] });
+  expect(asked.id).toBe(w.card);
+  expect(before.recipients).toBe("Ana");
+  expect(await shownCard(w)).toMatchObject({ recipients: "Ben", read: { version: 3 } });
+});
+
+test.each(["changed", "same", "answered"])("trial adoption preserves answers and keeps the current readers and verdicts (%s)", async (kind) => {
+  const w = await station([["cold", "pass"]]);
+  const project = await w.t.run((ctx: any) => ctx.db.insert("projects", { title: "Trial", user_id: w.ana, team_id: w.team, workspace: `team:${w.team}`, status: "active", line_trial: { since: 1, by: w.ana }, created_at: 1, updated_at: 1 }));
+  await w.patch(w.task, { project_id: project });
+  await w.patch(w.run, { task_id: w.task });
+  if (kind !== "same") {
+    const ben = await w.t.run((ctx: any) => ctx.db.insert("users", { name: "Ben" }));
+    await w.patch(w.card, { asked_user_ids: [ben], covering_for: w.ana });
+  }
+  if (kind === "answered") await w.patch(w.card, { status: "answered", answer_index: 1, answer_text: "Keep it" });
+  const before = await w.get(w.card);
+  expect(await w.pause()).toMatchObject({ ok: true });
+  const after = await w.get(w.card);
+  if (kind === "answered") {
+    expect(after).toEqual(before);
+    expect((await w.get(w.run)).gate_decision_id).not.toBe(w.card);
+    return;
+  }
+  expect((await w.get(w.run)).gate_decision_id).toBe(w.card);
+  expect(after.asked_user_ids).toEqual([w.ana]);
+  expect(after).toMatchObject({ status: "checking", check_version: before.check_version, readers: before.readers, checks: before.checks });
+  expect(await w.stopDue()).toBe(0);
+});
+
+async function readerPrompts(w: Awaited<ReturnType<typeof world>>): Promise<string[]> {
+  const fresh = await Promise.all((await w.get(w.card)).readers.map((r: any) => w.get(r.conversation_id)));
+  return (await w.all("pending_messages")).map((m) => String(m.content)).concat(fresh.map((r: any) => String(r.subagent_queued_start?.prompt ?? ""))).filter((s) => s.includes("cast decide read sd-1"));
+}

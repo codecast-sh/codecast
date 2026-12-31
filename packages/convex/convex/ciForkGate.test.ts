@@ -27,7 +27,7 @@ async function world(people: Record<string, Answer>) {
   const host = await t.run(async (ctx) => {
     const user = await ctx.db.insert("users", { name: "CI host", email: "ci@acme.dev" } as any);
     const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1 } as any);
-    await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: 1 } as any);
+    await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "admin", joined_at: 1 } as any);
     await ctx.db.insert("github_app_installations", { installation_id: 1, account_login: "acme", account_type: "Organization", team_id: team, repository_selection: "all" } as any);
     await ctx.db.insert("github_installation_tokens", { installation_id: 1, token: "ghs_test", expires_at: Date.now() + 3_600_000, permissions: { statuses: "write" } } as any);
     return user;

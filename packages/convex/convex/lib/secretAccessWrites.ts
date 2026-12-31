@@ -12,11 +12,11 @@ import { emitNotification } from "../notificationRouter";
 import { withdrawCore } from "../sessionDecisions";
 import { joinNames } from "@codecast/shared/contracts/keyAccessCard";
 import { bumpRedaction, recordSecretEvent, refreshApprovalDecision } from "./secretApprovals";
-import { peopleWith, teamAdmins, teamOfWorkspace } from "./secretAccess";
+import { accessForWrite, peopleWith, teamAdmins, teamOfWorkspace, vaultAccessFor, type AccessInput } from "./secretAccess";
 import { closeAsks, dropAccessAsks } from "./secretAccessAsks";
 import { eventIn, valueWindows, type ValueWindow } from "./secretFeed";
 import { displayName } from "./displayNames";
-import { accessOf, ROLE_LABEL, type SecretAccess } from "@codecast/shared/contracts/secretAccess";
+import { accessOf, ADMINS_NAME, isRestricted, ROLE_LABEL, type SecretAccess, type VaultRole } from "@codecast/shared/contracts/secretAccess";
 
 type Ctx = { db: any };
 type SecretRow = Doc<"secrets">;
@@ -63,20 +63,23 @@ async function markExposure(ctx: Ctx, row: SecretRow, losers: string[], now: num
   return holders;
 }
 
-/** End the approvals of people who lost use: their sessions read nothing more on them, and an open card covering only this secret is withdrawn. */
-async function endApprovalsOf(ctx: Ctx, row: SecretRow, losers: Set<string>, now: number) {
-  const approvals: Doc<"secret_approvals">[] = await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect();
+/** End the approvals of people who lost use: their sessions read nothing more on them, and an open card covering only this secret is withdrawn.
+ * With `page`, only that many approvals after a session (a secret has at most one per session). Returns how many it looked at, and the session to go on after, null once there are no more. With `leftAt` (they left the team) a Give for one of their sessions ends too, and one made since, after they came back, stays. */
+async function endApprovalsOf(ctx: Ctx, row: SecretRow, losers: Set<string>, now: number, page?: { after?: Id<"conversations">; size: number; leftAt?: number }): Promise<{ looked: number; next: Id<"conversations"> | null }> {
+  const query = ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => (page?.after ? q.eq("secret_id", row._id).gt("conversation_id", page.after) : q.eq("secret_id", row._id)));
+  const approvals: Doc<"secret_approvals">[] = await (page ? query.take(page.size) : query.collect());
   for (const a of approvals) {
     const conversation: Doc<"conversations"> | null = await ctx.db.get(a.conversation_id);
     if (!conversation || !losers.has(String(conversation.user_id))) continue;
     // A give was made for someone without use: losing use they never had changes nothing about it.
-    if (a.via === "give") continue;
+    if (page?.leftAt ? a.at > page.leftAt : a.via === "give") continue;
     await ctx.db.delete(a._id);
     if (a.status !== "pending") continue;
     if (await refreshApprovalDecision(ctx, a.decision_id)) continue;
     const decision = await ctx.db.get(a.decision_id);
     if (decision?.status === "pending") await withdrawCore(ctx as any, decision, now, undefined, `${row.name}'s access changed: you can no longer use it`);
   }
+  return { looked: approvals.length, next: page && approvals.length === page.size ? approvals.at(-1)!.conversation_id : null };
 }
 
 /**
@@ -92,6 +95,8 @@ export async function afterAccessChange(
   managersBefore: Set<string>,
   actor: Id<"users">,
   detail: string,
+  // Their approvals end in pages of their own (settleMemberPage).
+  approvalsLater = false,
 ): Promise<{ lost: string[]; gained: string[]; holders: number } | null> {
   const row: SecretRow | null = await ctx.db.get(rowId);
   if (!row) return null;
@@ -100,7 +105,7 @@ export async function afterAccessChange(
   const lost = [...before].filter((u) => !after.has(u));
   const gained = [...after].filter((u) => !before.has(u));
   const holders = await markExposure(ctx, row, lost, now);
-  if (lost.length) await endApprovalsOf(ctx, row, new Set(lost), now);
+  if (lost.length && !approvalsLater) await endApprovalsOf(ctx, row, new Set(lost), now);
   await bumpRedaction(ctx, row.workspace);
   await recordSecretEvent(ctx, row, "access_changed", { actor, detail });
   // A change by someone who did not manage it (an admin's override, a group edit) is told to the people who do,
@@ -141,7 +146,7 @@ export async function noticeManagers(ctx: Ctx, row: Pick<SecretRow, "workspace" 
 async function namedRoles(ctx: any, access: SecretAccess): Promise<Map<string, string>> {
   const out = new Map<string, string>([["Everyone", ROLE_LABEL[access.team].toLowerCase()]]);
   for (const g of access.grants) {
-    const subject = g.to.group ? (await ctx.db.get(g.to.group))?.name ?? "A deleted group" : displayName(await ctx.db.get(g.to.user));
+    const subject = g.to.admins ? ADMINS_NAME : g.to.group ? (await ctx.db.get(g.to.group))?.name ?? "A deleted group" : displayName(await ctx.db.get(g.to.user));
     out.set(subject, ROLE_LABEL[g.role].toLowerCase());
   }
   return out;
@@ -172,47 +177,185 @@ export async function writeAccess(ctx: any, row: SecretRow, next: NonNullable<Se
   return done;
 }
 
-// ── Leaving a team ───────────────────────────────────────────────────────────
+// ── Admins only, a role change, leaving a team ───────────────────────────────
 
-type LeaveSnapshot = { id: Id<"secrets">; use: Set<string>; manage: Set<string> }[];
+/** Secrets one page narrows, or settles for one person. One transaction may make 4,096 reads and a team can hold a thousand secrets, so no page does work that grows with the team's people: that is settleLost's. */
+export const VAULT_PAGE = 10;
 
-/** Before a membership ends: who could use and manage each of the team's restricted secrets. */
-export async function vaultLeaveSnapshot(ctx: Ctx, teamId: Id<"teams">): Promise<LeaveSnapshot> {
-  const rows: SecretRow[] = await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${String(teamId)}`)).collect();
-  const out: LeaveSnapshot = [];
+const teamPage = (ctx: Ctx, teamId: Id<"teams">, cursor: string | null) =>
+  ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${String(teamId)}`)).paginate({ numItems: VAULT_PAGE, cursor });
+
+type Page = { cursor: string | null; done: boolean };
+
+/** Whether admins only closes this secret: one open to the whole team. One already restricted keeps the people it names. */
+export const closesToAdmins = (row: SecretRow) => !row.managed_by && !isRestricted(row.access as any);
+/** Who keeps use of a secret that closes besides the admins: the person who asked for it, while it is still a request. */
+export const askerKept = (row: SecretRow) => (row.status === "requested" ? row.requested_by : undefined);
+
+/** What one page narrowed, and the people who lost use of it: settleLost follows it through. */
+type Narrowed = { ids: Id<"secrets">[]; lost: Id<"users">[] };
+
+/**
+ * One page of a team's Vault becoming admins only (vaultAccess.setAdminsOnly):
+ * each secret open to the whole team opens to its admins alone. One already
+ * restricted keeps the people it names, and an open request its asker. Only
+ * the access is written here, so the page costs the same in any team; what
+ * follows for the people who lost use is settleLost's.
+ */
+export async function narrowToAdminsPage(ctx: Ctx, teamId: Id<"teams">, access: AccessInput, actor: Id<"users">, cursor: string | null): Promise<Page & Narrowed> {
+  const workspace = `team:${String(teamId)}`;
+  const page = await teamPage(ctx, teamId, cursor);
+  const ids: Id<"secrets">[] = [];
+  for (const row of page.page as SecretRow[]) {
+    if (!closesToAdmins(row)) continue;
+    const set = await accessForWrite(ctx, row.workspace, access, actor, Date.now(), undefined, askerKept(row));
+    if ("error" in set) continue;
+    await ctx.db.patch(row._id, { access: set.access, updated_by: actor, updated_at: Date.now() });
+    await recordSecretEvent(ctx, row, "access_changed", { actor, detail: describe(await namedRoles(ctx, accessOf(row as any)), await namedRoles(ctx, set.access as any)) });
+    ids.push(row._id);
+  }
+  if (ids.length) await bumpRedaction(ctx, workspace);
+  const keeps = new Set((await teamAdmins(ctx, workspace)).map(String));
+  const lost = ids.length ? (await peopleWith(ctx, { workspace } as SecretRow, "use")).filter((u) => !keeps.has(String(u))) : [];
+  return { cursor: page.continueCursor, done: page.isDone, ids, lost };
+}
+
+/**
+ * Where settleLost stopped: a secret in its list, and a person in its. The
+ * secret's approvals come before its people: `approvals` is the session they
+ * were gone through up to, null once all were, absent before any.
+ */
+export type LostAt = { secret: number; person: number; approvals?: Id<"conversations"> | null };
+/** Reads one settleLost transaction aims at, well under the 4,096 it may make. */
+export const LOST_READS = 800;
+/** Approvals one read of them takes: a secret can keep any number, so they are gone through in pages of their own. */
+export const APPROVALS_PAGE = 100;
+
+/**
+ * What follows for the people a page of narrowing took use from, on each of
+ * its secrets: their approvals end, and a value they hold is marked out. It
+ * reads per approval, then per person, per kind of event and per span a value was
+ * current, so it stops at LOST_READS, in the middle of a secret if it must, and returns where
+ * to go on, always further than it started. Someone given use again since is left alone.
+ */
+export async function settleLost(ctx: Ctx, { ids, lost }: Narrowed, at: LostAt): Promise<LostAt | null> {
+  let spent = 0;
+  for (let i = at.secret; i < ids.length; i++) {
+    const row: SecretRow | null = await ctx.db.get(ids[i]!);
+    if (!row) continue;
+    const use = await usersWithUse(ctx, row);
+    const without = (people: Id<"users">[]) => people.map(String).filter((u) => !use.has(u));
+    const from: LostAt = i === at.secret ? at : { secret: i, person: 0 };
+    let { person, approvals } = from;
+    const losers = new Set(without(lost));
+    while (approvals !== null) {
+      if (spent >= LOST_READS) return { secret: i, person, ...(approvals ? { approvals } : {}) };
+      const page = await endApprovalsOf(ctx, row, losers, Date.now(), { after: approvals, size: APPROVALS_PAGE });
+      spent += 1 + 2 * page.looked;
+      approvals = page.next;
+    }
+    spent += 5;
+    if (row.status !== "ready") continue;
+    const versions: Doc<"secret_versions">[] = await ctx.db.query("secret_versions").withIndex("by_secret", (q: any) => q.eq("secret_id", row._id)).collect();
+    const each = HOLD_KINDS.length * [row, ...versions].reduce((n, v) => n + valueWindows(v).length, 0);
+    while (person < lost.length) {
+      if (spent >= LOST_READS) return { secret: i, person, approvals };
+      const next = person + Math.max(1, Math.floor((LOST_READS - spent) / each));
+      const people = lost.slice(person, next);
+      await markExposure(ctx, (await ctx.db.get(row._id))!, without(people), Date.now());
+      spent += each * people.length;
+      person = next;
+    }
+  }
+  return null;
+}
+
+/**
+ * One page of what follows when a person starts or stops being an admin: on each secret with an admins grant, who could use and
+ * manage it before is who can now, with this person as they were. The judge
+ * already answers by their new role. `ids` are the secrets they lost: a secret keeps any number of approvals, so theirs end apart (endMemberApprovals).
+ */
+export async function settleMemberPage(ctx: Ctx, args: { userId: Id<"users">; teamId: Id<"teams">; wasAdmin: boolean; actor: Id<"users">; detail: string }, cursor: string | null): Promise<Page & { ids: Id<"secrets">[] }> {
+  const who = String(args.userId);
+  const ids: Id<"secrets">[] = [];
+  const page = await teamPage(ctx, args.teamId, cursor);
+  for (const row of page.page as SecretRow[]) {
+    const admins = row.managed_by ? undefined : row.access?.grants.find((g) => g.to.admins);
+    if (!admins) continue;
+    const [use, manage] = [await usersWithUse(ctx, row), await usersWithManage(ctx, row)];
+    const [useBefore, manageBefore] = [new Set(use), new Set(manage)];
+    if (args.wasAdmin) {
+      useBefore.add(who);
+      if (admins.role === "manage") manageBefore.add(who);
+    } else {
+      // Newly an admin: what they hold without the admins grant is what they had.
+      const without = { workspace: row.workspace, access: { ...row.access!, grants: row.access!.grants.filter((g) => !g.to.admins) } };
+      if (!(await usersWithUse(ctx, without)).has(who)) useBefore.delete(who);
+      if (!(await usersWithManage(ctx, without)).has(who)) manageBefore.delete(who);
+    }
+    if (useBefore.size === use.size && manageBefore.size === manage.size) continue;
+    const done = await afterAccessChange(ctx, row._id, useBefore, manageBefore, args.actor, args.detail, true);
+    if (done?.lost.length) ids.push(row._id);
+    if (done?.gained.length) await closeAsks(ctx, (await ctx.db.get(row._id))!, new Set(done.gained), args.actor, "given");
+  }
+  return { cursor: page.continueCursor, done: page.isDone, ids };
+}
+
+/** One page of a person's approvals on a secret they lost: returns the session to go on after, null once done. Someone given use again since keeps theirs, unless they left. */
+export async function endMemberApprovals(ctx: Ctx, secretId: Id<"secrets">, userId: Id<"users">, leftAt: number | undefined, after?: Id<"conversations">): Promise<Id<"conversations"> | null> {
+  const row: SecretRow | null = await ctx.db.get(secretId);
+  if (!row || (!leftAt && (await usersWithUse(ctx, row)).has(String(userId)))) return null;
+  return (await endApprovalsOf(ctx, row, new Set([String(userId)]), Date.now(), { after, size: APPROVALS_PAGE, leftAt })).next;
+}
+
+/** A restricted secret of a team someone is leaving, and the role they had on it. */
+export type LeftSecret = { id: Id<"secrets">; was: VaultRole };
+
+/**
+ * Before a membership ends, in its transaction: takes the person's direct
+ * grants off the team's restricted secrets, so rejoining revives none, and
+ * returns those secrets with the role the person had. Its reads do not grow
+ * with the Vault: one for the secrets, a few for the person. The membership
+ * ending is what stops their access; settleLeft follows each secret through.
+ */
+export async function vaultLeave(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">): Promise<LeftSecret[]> {
+  const workspace = `team:${String(teamId)}`;
+  const judge = await vaultAccessFor(ctx, userId);
+  const rows: SecretRow[] = await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).collect();
+  const out: LeftSecret[] = [];
   for (const r of rows) {
     if (r.managed_by || !r.access || r.access.team === "manage") continue;
-    out.push({ id: r._id, use: await usersWithUse(ctx, r), manage: await usersWithManage(ctx, r) });
+    out.push({ id: r._id, was: judge.roleOf(r) });
+    const grants = r.access.grants.filter((g) => String(g.to.user ?? "") !== String(userId));
+    if (grants.length !== r.access.grants.length) await ctx.db.patch(r._id, { access: { ...r.access, grants } });
   }
+  if (out.length) await bumpRedaction(ctx, workspace);
   return out;
 }
 
 /**
- * After a membership ended (its group rows already gone, lib/teamMembershipEnd.ts
- * endMembership): on each restricted secret, the person's direct grants, asks
- * and session gives go, so rejoining revives nothing; every one they could use
- * is settled as a narrowing; the admins hear of any secret left with nobody to
- * manage it. A team being deleted skips all of this.
+ * What follows on the first few of the secrets someone left: their asks go,
+ * each one they could use is settled as a narrowing, and the admins hear of
+ * one left with nobody to manage it. Who has a secret now, and this person as
+ * they were, is who had it before. Their approvals end apart
+ * (endMemberApprovals). Returns how many of `left` it settled, at least one.
  */
-export async function vaultAfterLeave(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">, snapshot: LeaveSnapshot, actor: Id<"users">) {
-  const orphaned: SecretRow[] = [];
-  for (const snap of snapshot) {
-    const row: SecretRow | null = await ctx.db.get(snap.id);
+export async function settleLeft(ctx: Ctx, left: LeftSecret[], userId: Id<"users">, actor: Id<"users">, detail: string): Promise<number> {
+  const who = String(userId);
+  let spent = 0;
+  let done = 0;
+  for (const { id, was } of left.slice(0, VAULT_PAGE)) {
+    if (spent >= LOST_READS) break;
+    done++;
+    const row: SecretRow | null = await ctx.db.get(id);
     if (!row) continue;
-    const grants = (row.access?.grants ?? []).filter((g) => String(g.to.user ?? "") !== String(userId));
-    if (row.access && grants.length !== row.access.grants.length) await ctx.db.patch(row._id, { access: { ...row.access, grants } });
     await dropAccessAsks(ctx, row._id, userId, `${row.name}: the person who asked left the team`);
-    // A Give for one of their sessions goes too: one made for someone without use would outlive their leaving otherwise.
-    for (const a of await ctx.db.query("secret_approvals").withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id)).collect()) {
-      if (a.via === "give" && String((await ctx.db.get(a.conversation_id))?.user_id) === String(userId)) await ctx.db.delete(a._id);
-    }
-    if (!snap.use.has(String(userId))) continue;
-    const who = displayName(await ctx.db.get(userId));
-    await afterAccessChange(ctx, row._id, snap.use, snap.manage, actor, `${who}: left the team`);
-    if (!(await usersWithManage(ctx, (await ctx.db.get(row._id)) ?? row)).size) orphaned.push(row);
+    if (was === "none") continue;
+    const [use, manage] = [await usersWithUse(ctx, row), await usersWithManage(ctx, row)];
+    // A notice reads several rows for each manager it goes to.
+    spent += 40 + 10 * manage.size;
+    await afterAccessChange(ctx, row._id, new Set(use).add(who), was === "manage" ? new Set(manage).add(who) : manage, actor, detail, true);
+    if (!manage.size) await noticeManagers(ctx, row, actor, await teamAdmins(ctx, row.workspace), `${row.name} has nobody left who can manage it: give someone Can manage`);
   }
-  if (orphaned.length) {
-    const admins = await teamAdmins(ctx, `team:${String(teamId)}`);
-    for (const row of orphaned) await noticeManagers(ctx, row, actor, admins, `${row.name} has nobody left who can manage it: give someone Can manage`);
-  }
+  return done;
 }

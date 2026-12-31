@@ -5,11 +5,16 @@
 // sender's and is online, instead of failing it. Ten of Union's sends failed in a day on one busy Mac (dp-5914 to
 // dp-6201), and one waited two hours on a runner that never took it (dp-5862), while another host could have sent each.
 import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import { internalMutation } from "./functions";
 import { enqueueConfigCommand } from "./users";
 import { ownDevice } from "./lib/ownDevice";
+import { runsForWorkspace } from "./lib/accessKeys";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { splitPresentedToken } from "@platform/auth/convex";
+import { onDeployStatus } from "./deploys";
+import { sendResourceFailure } from "@codecast/shared/contracts/lineDeploy";
+import { finalizeParentOpen, expireFinalize, sweepCut } from "./lib/deployFinalize";
 import { kickDispatch } from "./deployDispatch";
 import { mainCommitsAfter } from "./deployTargetsState";
 import { latestLiveDeploy } from "./lib/deployRows";
@@ -29,6 +34,12 @@ export function placeTarget(declared: string | undefined, row: { machine?: strin
   const on = (device: string | undefined) => !!pin && !!device && device.startsWith(pin);
   if (!pin || on(publisher.device_id)) return { machine: declared, device_id: publisher.device_id, root: publisher.root };
   return on(row?.device_id) ? { machine: pin, device_id: row!.device_id, root: row!.root, kept: true } : { machine: pin };
+}
+
+/** What a target holds for placeTarget. The machine of a publisher who left the workspace keeps nothing: the pin stays, and
+ *  the target waits for its machine to publish. */
+export async function heldPlace<R extends Pick<Doc<"deploy_targets">, "machine" | "publisher_user_id">>(ctx: any, workspace: string, row: R | undefined): Promise<R | { machine?: string } | undefined> {
+  return row && !(await runsForWorkspace(ctx, row.publisher_user_id, workspace)) ? { machine: row.machine } : row;
 }
 
 /**
@@ -53,11 +64,11 @@ export function sendersOf(t: Pick<Doc<"deploy_targets">, "device_id" | "root" | 
 }
 
 /** A Send its machine stopped before the command ran (deployAtCommit.ts): no room to make the target's tree, or a
- *  tree that could not be made or set up there. The note is lineDeploy.ts returnDeploy's. */
+ *  tree that could not be made or set up there, or origin did not provide its commit. The note is lineDeploy.ts returnDeploy's. */
 export function machineStoppedSend(note: string | undefined): string | null {
   const m = /^Stopped at Send: (.+)/.exec(note ?? "");
   if (!m) return null;
-  return /^device (?:short of memory|busy):|could not make a worktree|could not be set up/.test(m[1]) ? m[1].split("\n")[0].slice(0, 300) : null;
+  return /^device (?:short of memory|short of disk|cannot fetch commit|busy):|could not make a worktree|could not be set up/.test(m[1]) ? m[1].split("\n")[0].slice(0, 300) : null;
 }
 
 /** A machine whose daemon reported this recently can take a send. */
@@ -75,12 +86,14 @@ const nameOf = (device: any, id: string) => (typeof device?.label === "string" ?
  * picked it up, is closed. The deploy goes back to requested with no run, so the new machine's run is its own.
  * Returns the machine it went to, or null when none can take it, and then the caller goes on as before.
  */
-export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<string | null> {
+async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now: number, failedPreparation = false): Promise<string | null> {
   // The send moves as whoever it went as: the asker, or the target's publisher for a send that went as them (an
   // automatic send, a pause holder's rollback).
   const left: Doc<"daemon_commands"> | null = d.send_command ? await ctx.db.get(d.send_command) : null;
   const userId = left?.user_id ?? d.started_by?.user_id;
-  if (!d.device_id || d.sent_at || !userId || !d.repository) return null;
+  if (d.send_phase === "publishing" || !d.device_id || (d.sent_at && !failedPreparation) || !userId || !d.repository) return null;
+  // Never on to another machine of someone who has left the workspace.
+  if (!(await runsForWorkspace(ctx, userId, d.workspace))) return null;
   const t: Doc<"deploy_targets"> | undefined = (await ctx.db
     .query("deploy_targets")
     .withIndex("by_workspace_repository", (q: any) => q.eq("workspace", d.workspace).eq("repository", d.repository))
@@ -103,6 +116,10 @@ export async function moveSend(ctx: any, d: Doc<"deploys">, why: string, now = D
       finished_at: undefined,
       // The step the machine it leaves said it was entering is not the new machine's (pauseMayCancel).
       entered: undefined,
+      send_phase: undefined,
+      sent_at: undefined,
+      url: undefined,
+      workflow_run: undefined,
       note: `Moved from ${from} to ${to}: ${why}`.slice(0, 2000),
       moves: [...(d.moves ?? []), { from: d.device_id, to: s.device_id, at: now, why: why.slice(0, 300) }],
       updated_at: now,
@@ -141,7 +158,7 @@ export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"depl
  * and the CLI commits behind them waited 74 minutes until a person sent one by hand. Returns whether it went.
  */
 async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<boolean> {
-  if (d.sent_at || (d.action ?? "deploy") !== "deploy" || !d.repository || !d.send_command || sentThroughGithub(d)) return false;
+  if (d.sent_at || d.send_phase === "publishing" || (d.action ?? "deploy") !== "deploy" || !d.repository || !d.send_command || sentThroughGithub(d)) return false;
   const t: Doc<"deploy_targets"> | undefined = (await ctx.db
     .query("deploy_targets")
     .withIndex("by_workspace_repository", (q: any) => q.eq("workspace", d.workspace).eq("repository", d.repository))
@@ -156,9 +173,23 @@ async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now
   return true;
 }
 
-/** A Send its machine stopped for want of room goes to a standby machine (moveSend), else GitHub; where it went, or null. */
-export async function moveStoppedSend(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<string | null> {
-  return (await moveSend(ctx, d, why, now)) ?? ((await stoppedSendToGithub(ctx, d, why, now)) ? "GitHub" : null);
+// A finalize cannot publish without the inputs returned at preparing. Older
+// unguarded sends with no phase have made no such promise.
+function publicationUnclaimed(d: Doc<"deploys">): boolean {
+  return d.send_phase === "checkout" || d.send_phase === "preparing" || (!d.send_phase && !!d.finalize_inputs);
+}
+
+/** Only a failure before the command started can fall back to GitHub. */
+export async function moveStoppedSend(ctx: any, d: Doc<"deploys">, note?: string, now = Date.now()): Promise<string | null> {
+  if (!note || !/^Stopped at Send(?:: |\.\n)/.test(note) || d.send_phase === "publishing") return null;
+  if (!(await finalizeParentOpen(ctx, d, now))) return null;
+  const why = machineStoppedSend(note);
+  if (why) return (await moveSend(ctx, d, why, now)) ?? ((await stoppedSendToGithub(ctx, d, why, now)) ? "GitHub" : null);
+
+  // Keep the attempt (and its commit hold) unless a standby takes it.
+  if (d.status !== "running" || d.entered !== "send" || !publicationUnclaimed(d)) return null;
+  const resource = sendResourceFailure(note);
+  return resource ? moveSend(ctx, d, resource, now, true) : null;
 }
 
 /**
@@ -187,34 +218,45 @@ export function sentThroughGithub(d: Pick<Doc<"deploys">, "dispatch">): boolean 
   return !!d.dispatch?.workflow;
 }
 
-/**
- * Whether a runner's exit report comes from a machine the deploy moved off. The runner there stops once its Send is
- * given away, exits non-zero (an older cast does) and reports it, and that report must not fail a deploy the standby
- * is about to send. The reporting machine is the one the report names, else the one its token is bound to. A report
- * that names neither comes from a machine the deploy left while the deploy's own command is still unclaimed, since no
- * runner of its current machine has started yet.
- */
-export async function exitFromMachineLeft(ctx: any, d: Doc<"deploys">, reporter: { device_id?: string; api_token?: string }): Promise<boolean> {
-  if (!d.moves?.length || d.status !== "requested") return false;
-  // A bound token is presented as `<secret>.<device>`, and authentication has checked that device against its row.
-  const device = reporter.device_id ?? (reporter.api_token ? splitPresentedToken(reporter.api_token).deviceId : undefined);
-  if (device) return device !== d.device_id;
-  const command = d.send_command ? await ctx.db.get(d.send_command) : null;
-  return !pickedUp(command);
+export function reportingDevice(reporter: { device_id?: string; api_token?: string }): string | undefined {
+  return (reporter.api_token ? splitPresentedToken(reporter.api_token).deviceId : undefined) ?? reporter.device_id;
+}
+
+// End a stale runner's exit retries, but reject its commands before it can publish.
+export function staleSender(d: Doc<"deploys">, args: { api_token?: string; device_id?: string; status?: string }): boolean {
+  const why = sentThroughGithub(d) ? "was sent through GitHub; this machine does not run it"
+    : d.moves?.length && (!d.device_id || reportingDevice(args) !== d.device_id) ? "moved to another machine" : null;
+  if (why && args.status !== undefined) throw new Error(`${d.short_id} ${why}`);
+  return !!why;
+}
+
+/** A moved runner cannot report on the new machine's send. The sweep and this
+ * write serialize. Once publication wins, no standby can take it. */
+export async function reportSendPhase(ctx: MutationCtx, d: Doc<"deploys">, args: {
+  device_id?: string; api_token?: string; status?: string; send_phase?: Doc<"deploys">["send_phase"];
+}) {
+  const device = reportingDevice(args);
+  if (!args.send_phase) return null;
+  const next = d.send_phase === "preparing" ? "publishing" : d.send_phase === "publishing" ? null : "preparing";
+  if (d.status !== "running" || d.entered !== "send" || d.sent_at || args.status !== "running" ||
+      (d.device_id && device !== d.device_id) || args.send_phase !== next) {
+    throw new Error(`${d.short_id} cannot enter ${args.send_phase} on this machine`);
+  }
+  if (!(await finalizeParentOpen(ctx, d, Date.now()))) throw new Error("The CLI cut is closed or out of time");
+  await ctx.db.patch(d._id, { send_phase: args.send_phase, updated_at: Date.now() });
+  return { short_id: d.short_id, status: d.status, ...(args.send_phase === "preparing" && d.finalize_inputs ? { inputs: d.finalize_inputs } : {}) };
 }
 
 /**
- * The sweep: a requested deploy whose command no daemon has picked up goes elsewhere. A target with a
- * `fallback_workflow` sends it on GitHub once its machine is offline or FALLBACK_MS have passed, and also when its
- * machine took the send and then went offline before its run began; a target with standby machines moves an untaken
- * one to the next machine after UNCLAIMED_MS. A target with neither waits for its machine as before.
+ * Give a standby the first chance at an offline or unclaimed send. A running send needs proof
+ * that its command must claim publication. A Linux finalize always needs the server's manifest.
  */
 export const sweepUnclaimedSends = internalMutation({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
     const moved: string[] = [];
-    const targets = (await ctx.db.query("deploy_targets").take(2000)).filter((t) => (t.fallback_workflow || t.standby?.some((s) => s.device_id)) && !t.retired_at);
+    const targets = (await ctx.db.query("deploy_targets").take(2000)).filter((t) => (t.fallback_workflow || t.standby?.some((s) => s.device_id) || (t.name === "cli-finalize" && t.deadline)) && !t.retired_at);
     for (const t of targets) {
       const recent = await ctx.db
         .query("deploys")
@@ -222,30 +264,37 @@ export const sweepUnclaimedSends = internalMutation({
         .order("desc")
         .take(5);
       for (const d of recent) {
-        if (d.status !== "requested" || d.repository !== t.repository || !d.send_command || d.dispatch) continue;
+        if (d.repository !== t.repository) continue;
+        if (d.finalize_deploy) {
+          if (await sweepCut(ctx, d, now)) await onDeployStatus(ctx, d._id);
+          continue;
+        }
+        if (await expireFinalize(ctx, d, t, now)) continue;
+        const preparing = d.status === "running" && publicationUnclaimed(d);
+        if ((d.status !== "requested" && !preparing) || !d.send_command || d.dispatch || d.sent_at) continue;
         const command = await ctx.db.get(d.send_command);
         const asked = d.moves?.at(-1)?.at ?? d.created_at;
         if (!command) continue;
         const begun = !!(d.run_id || d.sent_at || d.entered);
-        // Only a deploy goes this way: the fallback cuts main's head, which is no rollback. A deploy its machine has begun
-        // (a daemon whose claim failed open runs it with no claim recorded) is that machine's: a second cut would race it.
-        if (t.fallback_workflow && (d.action ?? "deploy") === "deploy" && !begun) {
-          const device = d.device_id ? await ownDevice(ctx, command.user_id, d.device_id) : null;
-          const name = d.device_id ? nameOf(device, d.device_id) : "its machine";
-          const offline = !device || now - (device.last_seen ?? 0) > ONLINE_MS;
-          const why = pickedUp(command)
-            ? (offline && tookLongAgo(command, now) ? `${name} went offline after it took the send, before its run began` : null)
-            : offline ? `${name} is offline`
-            : now - asked >= FALLBACK_MS ? `${name} did not pick the send up in ${FALLBACK_MS / 60_000} minutes` : null;
-          if (why) {
-            await fallBackToGithub(ctx, d, t, command, why, now);
-            moved.push(`${d.short_id} to GitHub`);
-            continue;
-          }
-        }
-        if (pickedUp(command) || !t.standby?.some((s) => s.device_id) || now - asked < UNCLAIMED_MS) continue;
-        const to = await moveSend(ctx, d, `its machine did not pick the send up in ${UNCLAIMED_MS / 60_000} minutes`, now);
+        if (begun && !preparing) continue;
+        const fallback = t.fallback_workflow && (d.action ?? "deploy") === "deploy" && !begun;
+        const device = d.device_id ? await ownDevice(ctx, command.user_id, d.device_id) : null;
+        const name = d.device_id ? nameOf(device, d.device_id) : "its machine";
+        const offline = !device || now - (device.last_seen ?? 0) > ONLINE_MS;
+        const wait = fallback ? FALLBACK_MS : UNCLAIMED_MS;
+        const why = preparing
+          ? offline && now - d.updated_at > ONLINE_MS ? `${name} went offline before publishing` : null
+          : pickedUp(command)
+          ? offline && tookLongAgo(command, now) ? `${name} went offline after it took the send, before its run began` : null
+          : offline ? `${name} is offline`
+          : now - asked >= wait ? `${fallback ? name : "its machine"} did not pick the send up in ${wait / 60_000} minutes` : null;
+        if (!why) continue;
+        const to = await moveSend(ctx, d, why, now);
         if (to) moved.push(`${d.short_id} to ${to}`);
+        else if (fallback) {
+          await fallBackToGithub(ctx, d, t, command, why, now);
+          moved.push(`${d.short_id} to GitHub`);
+        }
       }
     }
     return { moved };

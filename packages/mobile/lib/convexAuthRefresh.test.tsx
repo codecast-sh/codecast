@@ -7,6 +7,7 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { ConvexAuthProvider, useAuthActions } from '@convex-dev/auth/react';
 import { useConvexAuth } from 'convex/react';
+import { installSignInRenewal } from '../../web/lib/signInRenewal';
 import { withAccessHeaders } from './accessHeaders';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -174,4 +175,36 @@ describe('patched @convex-dev/auth refresh', () => {
     await act(async () => setAuthCalls[1].onChange(true));
     expect(seen!.auth).toEqual({ isLoading: false, isAuthenticated: true });
   });
+
+  // The client lib/convex.ts builds. A call answered "you are not signed in"
+  // asks once for new tokens; only the server's answer to that signs out.
+  const refused = () => Promise.reject(Object.assign(new Error('Server Error'), { data: { code: 'UNAUTHENTICATED' } }));
+  async function refusedOnce(answer: () => Promise<Response>) {
+    const storage = memoryStorage({ [JWT]: 'old-jwt', [REFRESH]: 'refresh-1' });
+    const { client, setAuthCalls } = fakeConvex(() => ({}));
+    client.mutation = refused;
+    fetchImpl = answer;
+    await mount(installSignInRenewal(client), storage);
+    await act(async () => setAuthCalls[0].onChange(true));
+    await act(async () => { await client.mutation('messages:send', {}).catch(() => {}); });
+    expect(setAuthCalls.length).toBe(2);
+    await act(async () => {
+      await setAuthCalls[1].fetchToken({ forceRefreshToken: false });
+      const token = await setAuthCalls[1].fetchToken({ forceRefreshToken: true });
+      setAuthCalls[1].onChange(token != null);
+    });
+    return storage;
+  }
+
+  it('signs out when a call is refused and the server says the sign-in is over', async () => {
+    const storage = await refusedOnce(async () => actionAnswer({ tokens: null }));
+    expect(seen!.auth).toEqual({ isLoading: false, isAuthenticated: false });
+    expect(storage.items).toEqual({});
+  });
+
+  it('stays signed in when that question gets no answer', async () => {
+    const storage = await refusedOnce(async () => { throw new TypeError('Network request failed'); });
+    expect(seen!.auth.isAuthenticated).toBe(true);
+    expect(storage.items[REFRESH]).toBe('refresh-1');
+  }, 10_000);
 });

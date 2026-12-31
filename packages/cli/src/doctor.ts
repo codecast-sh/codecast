@@ -46,6 +46,7 @@ import { deviceId } from "./remote/device.js";
 import { probeAllClients, hasBin } from "./doctorClients.js";
 import { STUB_SOURCE, resolveStubRuntime } from "./doctorStub.js";
 import { defaultCursorPath } from "./cursorWatcher.js";
+import { onDefaultTmuxSocket } from "./processEnv.js";
 import { staleTmuxServerKillPlan, killProcessTree, liveTmuxServerPid, snapshotProcessTable } from "./processTable.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -176,13 +177,13 @@ export function exportHasToken(
 export async function checkDoctorTmuxServers(
   opts: { reapTmux?: boolean },
   cleanup: string[],
-  io = { snapshotProcessTable, liveTmuxServerPid, killProcessTree, uid: () => process.getuid?.(), selfPid: process.pid },
+  io = { snapshotProcessTable, liveTmuxServerPid, killProcessTree, onDefaultTmuxSocket, uid: () => process.getuid?.(), selfPid: process.pid },
 ) {
   const procs = io.snapshotProcessTable();
   // This check kills process trees under --reap-tmux, so it looks at the
   // servers this user owns and nothing else — the same list the daemon's
   // hourly sweep acts on.
-  const plan = staleTmuxServerKillPlan(procs, await io.liveTmuxServerPid(), io.uid(), io.selfPid);
+  const plan = staleTmuxServerKillPlan(procs, await io.liveTmuxServerPid(), io.uid(), io.onDefaultTmuxSocket, io.selfPid);
   if (plan.refused) return { ok: false, warn: true, skip: true, detail: `tmux reap skipped: ${plan.refused}` };
   const stale = plan.kill;
   if (plan.restore.length) {

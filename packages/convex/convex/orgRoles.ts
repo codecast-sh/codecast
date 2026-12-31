@@ -6,7 +6,8 @@ import { internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
-import { handRoleTriggersToRunner } from "./lib/agentTaskRows";
+import { liveTasksOf } from "./dormancy";
+import { handRoleTriggersToRunner, patchTasks } from "./lib/agentTaskRows";
 import { HEAD_OF_PEOPLE_JOB } from "@codecast/shared/contracts/headOfPeoplePrompt";
 import { defaultAvatarFor, isAvatarKey } from "@codecast/shared/contracts/orgAvatars";
 import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
@@ -66,9 +67,10 @@ import { movedFields, type OrgLogFields } from "@codecast/shared/contracts/orgCh
 import { labelsOf, noteOrgChange, noteRoleChange, openBatchId, recordSubject, roleSubject, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
 import { capsFor, countersNow, roleStartsOnItsOwn, trustOf } from "./lib/orgCaps";
 import { cliDocWriter, docRevision, writeDocBody } from "./lib/docBody";
-import { defaultCharter, insertCharterDoc, roleCharterOf, writeRoleCharter } from "./lib/roleCharter";
+import { defaultCharter, insertCharterDoc, noteOnCharter, roleCharterOf, writeRoleCharter } from "./lib/roleCharter";
+import { LIMITED_BRIEF_STATE, NOBODY, readRoleDoc, roleDocLimited, roleDocToWrite } from "./lib/roleDocs";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { COMPANY_REVIEW_EVERY_MS, COMPANY_REVIEW_PROMPT, COMPANY_REVIEW_TITLE, ROLE_CHECK_EVERY_MS, ROLE_CHECK_PROMPT, findRoleNeedsInputTrigger, findRoleRoutine, findRoleRoutineInAnyStatus, isLiveTrigger, liveRoutinesOf, roleRoutineFor } from "./lib/orgRoutine";
+import { COMPANY_REVIEW_EVERY_MS, COMPANY_REVIEW_PROMPT, COMPANY_REVIEW_TITLE, ROLE_CHECK_EVERY_MS, ROLE_CHECK_PROMPT, findRoleNeedsInputTrigger, findRoleRoutine, findRoleRoutineInAnyStatus, isLiveTrigger, liveRoutinesOf, seatTasksOf, roleRoutineFor } from "./lib/orgRoutine";
 import { autonomyChangeWords, defaultTrustFor, switchFromStageWord, trustForSwitch } from "@codecast/shared/contracts/roleAutonomy";
 
 // Org roles: named seats in the reporting structure (docs/architecture/
@@ -515,7 +517,8 @@ async function updateRole(
   if (args.status !== undefined) patch.status = args.status;
   // The charter is its doc's text (lib/roleCharter): the edit writes the doc,
   // and the log reads the text before and after.
-  const charterBefore = args.charter !== undefined ? await roleCharterOf(ctx, role) : undefined;
+  // (Everybody in the workspace reads the log, so it gets no text of a charter limited to its owner.)
+  const charterBefore = args.charter !== undefined ? (await roleCharterOf(ctx, role, NOBODY)) || undefined : undefined;
   if (args.charter !== undefined) {
     const created = await writeRoleCharter(ctx as any, userId, role, args.charter, args.from_session);
     if (created) patch.charter_doc_id = created;
@@ -546,7 +549,7 @@ async function updateRole(
     });
   }
   const updated = await ctx.db.get(role._id);
-  const charterAfter = charterBefore !== undefined ? await roleCharterOf(ctx, updated) : undefined;
+  const charterAfter = args.charter !== undefined ? (await roleCharterOf(ctx, updated, NOBODY)) || undefined : undefined;
   await noteRoleChange(ctx, userId, patch.scope ? "scope" : "role_edit", { ...role, charter: charterBefore }, { ...updated, charter: charterAfter });
   // A live role that GAINS scope takes over the sessions in it that report to
   // its host and to no role (org-roles-run-work.md R1). Here, in the one role
@@ -727,7 +730,7 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
   // What the org log needs to put this back (org-staffing.md S21), read
   // before the writes below change it: the routines that are live on the
   // seat, and the open tasks the role holds.
-  const liveRoutines: any[] = standing ? (await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", standing._id)).collect()).filter((t: any) => !["cancelled", "completed", "failed"].includes(t.status)) : [];
+  const liveRoutines: any[] = standing ? await liveTasksOf(ctx, standing._id) : [];
   const heldTasks: any[] = (await ctx.db.query("tasks").withIndex("by_assignee_updated", (q: any) => q.eq("assignee", String(role._id))).collect()).filter((t: any) => t.status !== "done" && t.status !== "dropped");
   if (standing) {
     cancelledTriggers += await cancelTasksOriginatingFrom(ctx, standing._id, now, keepStanding ? (t) => t.title === roleRoutineFor(role).title || String(t.role_id ?? "") === String(role._id) : undefined);
@@ -1851,7 +1854,6 @@ async function performResumeRoleCore(ctx: any, userId: Id<"users">, args: { role
   for (const t of standing ? await liveRoutinesOf(ctx, standing) : []) {
     if (String(t.paused_by_role_id ?? "") !== String(role._id)) continue;
     await applyResume(ctx, t);
-    await ctx.db.patch(t._id, { paused_by_role_id: undefined });
   }
   // A session that began waiting while the role was paused fired nothing:
   // its check runs again now that the trigger is armed.
@@ -1918,15 +1920,13 @@ async function carrySeat(ctx: any, role: any, fromId: Id<"conversations">, to: a
     ...(String(t.target_conversation_id ?? "") === from ? { target_conversation_id: to._id } : {}),
     ...(String(t.created_by_conversation_id ?? "") === from ? { created_by_conversation_id: to._id } : {}),
   });
-  const inline: any[] = await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", fromId)).collect();
+  const inline = await seatTasksOf(ctx, fromId, role._id);
+  const spawned = await liveTasksOf(ctx, fromId, "created_by_conversation_id");
+  const moving = new Map([...inline.filter((t) => isLiveTrigger(t) || (String(t.role_id ?? "") === String(role._id) && t.status !== "cancelled")), ...spawned].map((t) => [String(t._id), t]));
+  await patchTasks(ctx, [...moving.values()].map((task) => ({ task, patch: repoint(task) })));
   for (const trigger of inline) {
-    const rolesOwn = String(trigger.role_id ?? "") === String(role._id) && trigger.status !== "cancelled";
-    if (!isLiveTrigger(trigger) && !rolesOwn) continue;
-    await patchTask(ctx, trigger, repoint(trigger));
-    if (rolesOwn && faultStopped(trigger)) await applyReactivate(ctx, (await ctx.db.get(trigger._id))!);
+    if (String(trigger.role_id ?? "") === String(role._id) && faultStopped(trigger)) await applyReactivate(ctx, (await ctx.db.get(trigger._id))!);
   }
-  const spawned: any[] = await ctx.db.query("agent_tasks").withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", fromId)).collect();
-  for (const trigger of spawned) if (isLiveTrigger(trigger)) await patchTask(ctx, trigger, repoint(trigger));
 
   const queued = (await queuedTurnsOf(ctx, fromId)).filter((row) => !isBootstrapPrompt(row.content));
   if (!queued.length) return;
@@ -1991,7 +1991,7 @@ export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv:
   // own sequence, so it cannot move to another session.
   const verb = "fresh" in to ? "restart it fresh" : to.via === "handoff" ? "hand it off" : "adopt a session";
   const fenced = (await queuedTurnsOf(ctx, conv._id)).filter(isFencedPendingMessage).length;
-  if (fenced) throw new Error(`@${role.handle}'s seat has ${fenced} queued message${fenced === 1 ? "" : "s"} that cannot move to a new session: let ${fenced === 1 ? "it" : "them"} deliver, or cancel ${fenced === 1 ? "it" : "them"}, then ${verb}`);
+  if (fenced) throw new Error(`@${role.handle}'s seat has ${fenced} undelivered message${fenced === 1 ? "" : "s"} that cannot move to a new session: let ${fenced === 1 ? "it" : "them"} deliver, or cancel ${fenced === 1 ? "it" : "them"}, then ${verb}`);
   return withOrgChange(ctx, userId, { kind: "adopt" }, async () => {
     const now = Date.now();
     const anchor = await ctx.db.get(role.anchor_id);
@@ -2090,14 +2090,7 @@ async function performSetTrustCore(ctx: any, userId: Id<"users">, args: SetTrust
     ...(args.from_session ? await actorConversationFor(ctx, args.from_session) : {}),
     detail: { before: { trust: previous }, after: { trust } },
   });
-  if (role.charter_doc_id && previousOn !== on) {
-    const charter = await ctx.db.get(role.charter_doc_id);
-    if (charter) {
-      const user = await ctx.db.get(userId);
-      const entries = [...(charter.entries ?? []), { type: "note", timestamp: now, content: `${user?.name ?? "A person"} ${autonomyChangeWords(on)}`, author: user?.name ?? "a person" }];
-      await ctx.db.patch(charter._id, { entries, updated_at: now });
-    }
-  }
+  if (previousOn !== on) await noteOnCharter(ctx, userId, role, (name) => `${name ?? "A person"} ${autonomyChangeWords(on)}`);
   const updated = await ctx.db.get(role._id);
   await noteRoleChange(ctx, userId, "trust", role, updated);
   return { ...updated, on, previous_on: previousOn, previous_trust: previous };
@@ -2166,14 +2159,7 @@ async function performSetAuthorityCore(ctx: any, userId: Id<"users">, args: { ro
   const authority = [...byId.values()];
   if (authority.length > 50) throw new Error("A role holds at most fifty grants of authority");
   await ctx.db.patch(role._id, { authority, updated_at: now });
-  if (role.charter_doc_id) {
-    const charter = await ctx.db.get(role.charter_doc_id);
-    if (charter) {
-      const user = await ctx.db.get(userId);
-      const content = authority.length ? `Authority outside codecast: may ${authorityWords(authority as any)}` : "Authority outside codecast: none";
-      await ctx.db.patch(charter._id, { entries: [...(charter.entries ?? []), { type: "note", timestamp: now, content, author: user?.name ?? "a person" }], updated_at: now });
-    }
-  }
+  await noteOnCharter(ctx, userId, role, () => authority.length ? `Authority outside codecast: may ${authorityWords(authority as any)}` : "Authority outside codecast: none");
   const after = await ctx.db.get(role._id);
   await recordAuthorityEvent(ctx, {
     kind: "org_role_authority_changed", actor_user_id: userId, team_id: role.team_id, role_id: role._id,
@@ -2188,12 +2174,12 @@ async function performSetAuthorityCore(ctx: any, userId: Id<"users">, args: { ro
 // standing session (org-staffing.md S25), delivered exactly as `cast send`
 // delivers it, so the role knows who wrote and can answer with `cast send`.
 // From a terminal with no session it carries the person's name.
-export async function performWakeRole(ctx: any, userId: Id<"users">, args: { role_id: string; message: string; from_session?: string }): Promise<any> {
+export async function performWakeRole(ctx: any, userId: Id<"users">, args: { role_id: string; message: string; from_session?: string; automated?: boolean }): Promise<any> {
   const role = await requireRole(ctx, userId, args.role_id, "access");
   const conv = await standingConversationOf(ctx, role);
   if (!conv) throw new Error("This role has no standing session yet");
   const from = args.from_session?.trim() || undefined;
-  const sent = await performSessionSend(ctx, userId, { to: String(conv._id), target: conv, from, body: args.message, direct: !from });
+  const sent = await performSessionSend(ctx, userId, { to: String(conv._id), target: conv, from, body: args.message, direct: !from && !args.automated, automated: args.automated });
   return { role_id: role._id, conversation_id: conv._id, short_id: conv.short_id, pending_message_id: sent.message_id, ...sent };
 }
 
@@ -2230,7 +2216,7 @@ export async function performBriefEdit(ctx: any, userId: Id<"users">, args: { ro
   if (isOwnSession && budget.over) throw new Error(briefOverBudgetMessage(budget));
   const now = Date.now();
   let briefDocId = role.brief_doc_id;
-  const briefDoc = briefDocId ? await ctx.db.get(briefDocId) : null;
+  const briefDoc = await roleDocToWrite(ctx, role, "brief", userId);
   const dropped = isOwnSession ? standingDropRefusal(briefDoc?.content, content) : null;
   if (dropped) throw new Error(dropped);
   let revision = docRevision(content, 0);
@@ -2344,16 +2330,23 @@ export async function applyRoutineTune(
 // writes a brief: cast brief edit, docs.update, the collab editor's snapshot.
 export async function mirrorBriefState(ctx: any, role: any, content: string): Promise<{ state: string; status: string; mirrored: boolean }> {
   const conv = await standingConversationOf(ctx, role);
-  const text = normalizeThreadState(briefStateText(content));
+  const text = (await briefIsHeldBack(ctx, role)) ? LIMITED_BRIEF_STATE : normalizeThreadState(briefStateText(content));
   const statusLine = content.split("\n").find((l) => /^Status:/i.test(l.trim())) ?? "";
   const status = parseThreadStateStatus(statusLine.replace(/^Status:\s*/i, "").trim().split(/\s+/)[0] ?? "") ?? "working";
   if (conv && text) await performSetThreadState(ctx, conv, text, status);
   return { state: text.split("\n")[0], status, mirrored: !!(conv && text) };
 }
 
+// The session's state line is read by everybody who can see the role, so a
+// brief limited to its owner puts a fixed line there: the status word alone.
+async function briefIsHeldBack(ctx: any, role: any): Promise<boolean> {
+  const seen = await readRoleDoc(ctx, role, "brief", NOBODY);
+  return seen.state === "closed" || (await roleDocLimited(ctx, role, "brief"));
+}
+
 // The role a brief or charter doc belongs to: the doc carries no back pointer,
 // so the boundary's roles are scanned for the one naming this doc.
-async function rolesOwningDoc(ctx: Ctx, doc: any, field: "brief_doc_id" | "charter_doc_id"): Promise<any[]> {
+export async function rolesOwningDoc(ctx: Ctx, doc: any, field: "brief_doc_id" | "charter_doc_id"): Promise<any[]> {
   const rows: any[] = doc.team_id
     ? await ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", doc.team_id)).collect()
     : await ctx.db.query("org_roles").withIndex("by_scope_user", (q: any) => q.eq("scope_user_id", doc.user_id)).collect();
@@ -2433,8 +2426,8 @@ export const setTrust = mutation({
 });
 // A role's on/off structure switches: each flip is logged in the
 // role's history like the line's merge step.
-type RoleSwitchArgs = { role_id: string; on: boolean; from_session?: string; api_token?: string; human_decision?: string };
-async function setRoleSwitch(ctx: any, userId: Id<"users">, args: RoleSwitchArgs, field: "hires_freely" | "keeps_reports_inside", what: string): Promise<any> {
+export type RoleSwitchArgs = { role_id: string; on: boolean; from_session?: string; api_token?: string; human_decision?: string };
+export async function setRoleSwitch(ctx: any, userId: Id<"users">, args: RoleSwitchArgs, field: "hires_freely" | "keeps_reports_inside" | "stays_put", what: string): Promise<any> {
   const role = await requireRole(ctx, userId, args.role_id, "admin");
   if (role.status === "retired") throw new Error("That role is retired");
   const was = !!role[field];
@@ -2482,7 +2475,7 @@ export const setCaps = mutation({
   handler: async (ctx, { api_token, ...args }) => performSetCaps(ctx, await requireCaller(ctx, api_token), { ...args, api_token }),
 });
 export const wake = mutation({
-  args: { api_token: v.optional(v.string()), role_id: v.string(), message: v.string(), from_session: v.optional(v.string()) },
+  args: { api_token: v.optional(v.string()), role_id: v.string(), message: v.string(), from_session: v.optional(v.string()), automated: v.optional(v.boolean()) },
   handler: async (ctx, { api_token, ...args }) => performWakeRole(ctx, await requireCaller(ctx, api_token), args),
 });
 // Who reports to a role (org-roles-run-work.md R6). A person may add or

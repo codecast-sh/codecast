@@ -27,6 +27,9 @@
  *      heartbeat so drift is visible in the UI instead of discovered during
  *      an incident.
  *
+ * On a machine kept for its records, or whose reservation was never read, a repository is only measured: its origin is
+ * not repaired and nothing is fetched into it. One on the host's never-touch list is fetched sparing (fetchHold.ts).
+ *
  * Everything is best-effort and async: this runs inside the daemon's flush
  * loop, where a blocking git call once froze the daemon past the watchdog's
  * stale-heartbeat threshold (see wipSnapshot.ts).
@@ -38,7 +41,9 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { githubRepo } from "./cloud/gitOrigin.js";
+import { fetchPlan, fetchStopped } from "./fetchHold.js";
 import { fetchRemote, gitCommonDir, waitAtMost } from "./gitFetch.js";
+import { refreshOwnReservation, RESERVATION_READ_LIMIT_MS } from "./workspace/ownReservation.js";
 import {
   deviceKeyEnv,
   gitEnvFor,
@@ -47,6 +52,7 @@ import {
   isSshRemote,
   recordIdentity,
 } from "./gitIdentity.js";
+import { blockedBranches } from "./remoteNow.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -85,6 +91,8 @@ export interface RepoPlaneState {
    * for this repo (gitIdentity.ts); absent = the user's own credentials. */
   identity?: "device";
   error?: string;
+  /** Whether this machine may push there (pushCheck.ts); absent = not known. */
+  push_ok?: boolean;
 }
 
 export interface GitPlaneRepo {
@@ -107,6 +115,8 @@ export interface GitPlaneDeps {
   fetchWaitMs?: number;
   fetchIdleMs?: number;
   fetchLimitMs?: number;
+  /** Read this machine's reservation from the server, at most every ten minutes (workspace/ownReservation.ts). Set by tests. */
+  refreshReservation?: () => Promise<void>;
   log: (line: string) => void;
 }
 
@@ -233,6 +243,10 @@ interface OriginState {
   /** No fetch before this, after a download that failed; `retryMs` is the wait that set it. */
   retryAt?: number;
   retryMs?: number;
+  /** Why the last fetch never started. */
+  stopped?: string;
+  /** Branches an old bookmark keeps from being stored here, as last said in the log. */
+  blocked?: string;
   /** The fetch under way: the sweep that started it, and that sweep's bounded wait for it. */
   running?: { sweep: number; waited: Promise<unknown> };
 }
@@ -241,11 +255,32 @@ interface OriginState {
 const origins = new Map<string, OriginState>();
 /** root -> whether its last known fetch succeeded (recovery detection). */
 const lastFetchOk = new Map<string, boolean>();
+/** Repositories nothing is fetched into now (git common dir), and the swept checkouts of them. */
+const stoppedDirs = new Set<string>();
+const stoppedRoots = new Set<string>();
+
+/** Whether the last sweep fetched nothing into the repository of `root` (fetchHold.ts fetchStopped): what its origin answers says nothing then. */
+export const heldFromFetching = (root: string) => stoppedRoots.has(root);
+
+/** Remember whether a repository is left unfetched, with one line as it begins and one as it ends. */
+function noteStopped(root: string, dir: string, why: string | null, deps: GitPlaneDeps): void {
+  if (why) {
+    stoppedRoots.add(root);
+    if (stoppedDirs.has(dir)) return;
+    stoppedDirs.add(dir);
+    deps.log(`[GITPLANE] nothing is fetched into ${root}: ${why}`);
+  } else {
+    stoppedRoots.delete(root);
+    if (stoppedDirs.delete(dir)) deps.log(`[GITPLANE] ${root} is fetched again`);
+  }
+}
 
 /** Test hook: forget cadence/recovery/root-cache state. */
 export function resetGitPlaneState(): void {
   origins.clear();
   lastFetchOk.clear();
+  stoppedDirs.clear();
+  stoppedRoots.clear();
   repoRootCache.clear();
   commonDirs.clear();
   originUrls.clear();
@@ -259,18 +294,27 @@ export function resetGitPlaneState(): void {
  * device-key failure means the machine simply hasn't been granted access yet,
  * which is the web card's job, not an error loop's.
  */
-async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, now: number): Promise<void> {
+async function fetchOrigin(root: string, dir: string, st: OriginState, deps: GitPlaneDeps, now: number): Promise<void> {
   const began = Date.now();
-  const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, ["origin", "--quiet", "--prune"], { env, limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs });
+  st.stopped = undefined;
+  // After a hold, the names origin dropped meanwhile are saved before any prune (workspace/goneNames.ts).
+  const { opts, after } = await fetchPlan(root, dir, { log: deps.log, env: st.device ? deviceKeyEnv() : gitEnvFor(root) });
+  const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, ["origin", "--quiet"], { ...opts, env, limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs });
   let res = await fetch(st.device ? deviceKeyEnv() : gitEnvFor(root));
   let denied = false;
+  st.stopped = res.stopped;
+  if (st.stopped) return;
   if (!res.ok && isGitAuthError(res.stderr)) {
     denied = true;
+    st.stopped = (await fetchStopped(root, dir)) ?? undefined;
+    if (st.stopped) return;
     // Mint the key even when it can't help this remote (https): the web
     // card needs a pubkey to offer, and the user may switch the remote.
     const pubkey = await deps.mintDeviceKey?.();
     if (pubkey && isSshRemote(st.origin) && !st.device && identityFor(root) !== "device") {
       res = await fetch(deviceKeyEnv());
+      st.stopped = res.stopped;
+      if (st.stopped) return;
       // Received means let in: a download that then failed says nothing about access.
       if (res.ok || res.received) {
         denied = false;
@@ -279,6 +323,14 @@ async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, no
       }
     }
   }
+  // Whether it succeeded or not: git prunes before it downloads.
+  await after();
+  // Exit 1: origin served the fetch, and git could not store every branch.
+  const blocked = !res.ok && !denied && res.code === 1 && !res.timedOut ? await blockedBranches(root, "origin", st.device ? deviceKeyEnv() : gitEnvFor(root)) : null;
+  if (blocked) res = { ...res, ok: true };
+  const said = blocked?.join(", ");
+  if (said && said !== st.blocked) deps.log(`[GITPLANE] ${root} is fetched, but an old bookmark stands where ${said} would be stored`);
+  if (res.ok) st.blocked = said;
   st.ok = res.ok;
   st.error = res.ok ? undefined : res.stderr.slice(0, 200);
   st.needsAccess = denied;
@@ -301,14 +353,18 @@ async function sweepRepo(repo: GitPlaneRepo, deps: GitPlaneDeps, now: number): P
 
   let origin = await gitTry(repo.root, ["remote", "get-url", "origin"]);
   state.origin = origin || undefined;
+  const dir = (await gitCommonDir(repo.root)) ?? repo.root;
+  let stopped = await fetchStopped(repo.root, dir);
 
   // REPAIR: transport leftovers (and missing origins) get the real URL when any
   // conversation in the repo knows it. First usable answer wins — they all name
   // the same repo or the sessions wouldn't share a checkout.
-  if (!isRendezvousUrl(origin)) {
+  if (!stopped && !isRendezvousUrl(origin)) {
     for (const conversationId of repo.conversationIds) {
       const canonical = await deps.resolveCanonical(conversationId).catch(() => undefined);
       if (!isRendezvousUrl(canonical)) continue;
+      stopped = await fetchStopped(repo.root, dir);
+      if (stopped) break;
       const setOk = origin
         ? await gitTry(repo.root, ["remote", "set-url", "origin", canonical])
         : await gitTry(repo.root, ["remote", "add", "origin", canonical]);
@@ -321,34 +377,40 @@ async function sweepRepo(repo: GitPlaneRepo, deps: GitPlaneDeps, now: number): P
       break;
     }
   }
+  noteStopped(repo.root, dir, stopped, deps);
   state.origin_ok = isRendezvousUrl(origin);
   if (!state.origin_ok) return state;
 
   // FRESHNESS: fetch on the cadence (or at once after the origin changed, by a
   // repair or by hand: what the old one answered says nothing about the new).
-  const dir = (await gitCommonDir(repo.root)) ?? repo.root;
   let st = origins.get(dir);
   if (!st || st.origin !== origin) origins.set(dir, (st = { origin: origin! }));
   const at = st;
-  if (!at.running && now - (at.fetchedAt ?? 0) >= FETCH_INTERVAL_MS && now >= (at.retryAt ?? 0)) {
-    const run = fetchOrigin(repo.root, at, deps, now)
+  if (!stopped && !at.running && now - (at.fetchedAt ?? 0) >= FETCH_INTERVAL_MS && now >= (at.retryAt ?? 0)) {
+    const run = fetchOrigin(repo.root, dir, at, deps, now)
       .catch((e) => { at.ok = false; at.error = String((e as Error)?.message ?? e).slice(0, 200); })
       .finally(() => { at.running = undefined; });
     at.running = { sweep: now, waited: waitAtMost(run, deps.fetchWaitMs ?? FETCH_WAIT_MS) };
   }
   // Only the sweep that started a fetch waits for it, all its worktrees together.
   if (at.running?.sweep === now) await at.running.waited;
+  if (at.stopped && !stopped) noteStopped(repo.root, dir, (stopped = at.stopped), deps);
   state.fetched_at = at.fetchedAt;
-  state.fetch_ok = at.ok;
-  state.error = at.error;
-  state.needs_access = at.needsAccess || undefined;
-  if (at.device) recordIdentity(repo.root, "device");
-  if (identityFor(repo.root) === "device") state.identity = "device";
-  if (at.ok && lastFetchOk.get(repo.root) === false) {
-    deps.log(`[GITPLANE] fetch recovered for ${repo.root}`);
-    deps.onRemoteUsable(repo.root, repo.conversationIds);
+  // Nothing fetched: no error to show, and the last real fetch stands.
+  if (stopped) {
+    if (at.ok) state.fetch_ok = true;
+  } else {
+    state.fetch_ok = at.ok;
+    state.error = at.error;
+    state.needs_access = at.needsAccess || undefined;
+    if (at.device) recordIdentity(repo.root, "device");
+    if (at.ok && lastFetchOk.get(repo.root) === false) {
+      deps.log(`[GITPLANE] fetch recovered for ${repo.root}`);
+      deps.onRemoteUsable(repo.root, repo.conversationIds);
+    }
+    if (at.ok !== undefined) lastFetchOk.set(repo.root, at.ok);
   }
-  if (at.ok !== undefined) lastFetchOk.set(repo.root, at.ok);
+  if (identityFor(repo.root) === "device") state.identity = "device";
 
   // MEASURE: ahead/behind vs the branch's upstream, falling back to the
   // remote's default branch. Absent counts mean "not measurable", not zero.
@@ -379,6 +441,8 @@ export async function sweepGitPlane(
   deps: GitPlaneDeps,
   now: number = Date.now(),
 ): Promise<RepoPlaneState[]> {
+  // Before the first fetch after a start too, and never longer than one try.
+  await waitAtMost((deps.refreshReservation ?? (() => refreshOwnReservation({ log: deps.log })))().catch(() => {}), RESERVATION_READ_LIMIT_MS);
   repos = [...repos].sort((a, b) => b.conversationIds.length - a.conversationIds.length);
   const results: RepoPlaneState[] = new Array(repos.length);
   let i = 0;

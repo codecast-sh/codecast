@@ -1,16 +1,20 @@
 import { DISPATCHABLE_CONVERSATION_FIELDS } from "@codecast/shared/contracts";
 import { CHAT_REPLICATION, CHAT_SYNC_COLLECTIONS } from "./clientSyncRegistry.chat";
+import { CLEAN_THREAD_SYNC_COLLECTIONS } from "./clientSyncRegistry.cleanThreads";
 import { FLOW_SYNC_COLLECTIONS } from "./clientSyncRegistry.flows";
 import { OPS_SYNC_COLLECTIONS } from "./clientSyncRegistry.ops";
 import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
 import { SHIP_SYNC_COLLECTIONS } from "./clientSyncRegistry.ship";
 import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
 import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncRegistry.repoIcons";
+import { TRACKER_REPLICATION, TRACKER_SYNC_COLLECTIONS } from "./clientSyncRegistry.trackers";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
+import { ANSWER_SYNC_COLLECTIONS } from "./clientSyncRegistry.answers";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
 import { MESSAGE_GIST_SYNC_COLLECTIONS } from "./clientSyncRegistry.messageGists";
 import { NARRATIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.narrative";
+import { CODE_CHANGE_REPLICATION, CODE_CHANGE_SYNC_COLLECTIONS } from "./clientSyncRegistry.codeChanges";
 import { SETTINGS_SYNC_SINGLETONS } from "./clientSyncRegistry.settings";
 import { DATA_SCOPE } from "./clientSyncRegistry.scope";
 import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
@@ -196,6 +200,10 @@ export const CLIENT_SYNC_REGISTRY = {
       // (contracts/conversationFields), so the two allowlists cannot disagree.
       fields: [...DISPATCHABLE_CONVERSATION_FIELDS],
     },
+    // A retry clears both hold reasons here, and the server may answer with the same
+    // reason again (another held message, or the screen still up). A lock
+    // would drop that answer and show the stuck session as working.
+    unprotectedFields: ["send_held", "pending_hold_reason"],
   },
   conversations: {
     writtenBy: ["conversations", "peerTransfers"],
@@ -356,8 +364,10 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
   ...RECAP_SYNC_COLLECTIONS,
+  ...ANSWER_SYNC_COLLECTIONS,
   ...MESSAGE_GIST_SYNC_COLLECTIONS,
   ...NARRATIVE_SYNC_COLLECTIONS,
+  ...CODE_CHANGE_SYNC_COLLECTIONS,
   ...SETTINGS_SYNC_SINGLETONS,
   // The decision queue (cast decide). Answering is local-first: the action
   // flips status on the draft and the resolution fields ride the generic
@@ -366,11 +376,12 @@ export const CLIENT_SYNC_REGISTRY = {
   // The one home of every decision row: the viewer's queue (listForUser) and
   // the team's open line decisions the Line page reads (listOpenForLines),
   // and every decision of the workspace the Decisions page's Team view reads
-  // (listForTeam), each feed pruning only its own rows (hooks/useSyncSessionDecisions);
+  // (listForTeam: its last week of answers; older ones a page at a time and by search, hooks/useAnsweredHistory),
+  // each feed pruning only its own rows (hooks/useSyncSessionDecisions);
   // `in_queue` marks the viewer's own, which the queue surfaces read.
   sessionDecisions: {
     writtenBy: ["sessionDecisions"],
-    feeds: ["sessionDecisions.listForUser", "sessionDecisions.listOpenForLines", "decisionTeamList.listForTeam"],
+    feeds: ["sessionDecisions.listForUser", "sessionDecisions.listOpenForLines", "decisionTeamList.listForTeam", "decisionTeamList.listAnsweredPage", "decisionTeamList.searchAnswered"],
     // The Team feed's stamp survives the queue feed's push of the same row, so the row stays in the Team view.
     // `reask_at` is this window's mark that it asked the decision's run again (store reaskDecision): the server never
     // sends it, so a push keeps it and it holds no lock waiting for an echo; a refused re-ask clears it.
@@ -383,7 +394,7 @@ export const CLIENT_SYNC_REGISTRY = {
     dispatchTable: {
       table: "session_decisions",
       kind: "collection",
-      fields: ["status", "answer_index", "answer_text", "answer_json", "resolved_at"],
+      fields: ["status", "answer_index", "answer_text", "answer_json", "resolved_at", "answered_by"],
     },
   },
   // A session's goal (convex sessionGoals.ts, shared/contracts/sessionGoal):
@@ -887,8 +898,8 @@ export const CLIENT_SYNC_REGISTRY = {
   // typed store slot and the feed-leakage guard all derive from it.
 
   // Triggers (agent_tasks). A snapshot sync (absence = deleted) by default; the
-  // feeders pass isDelta when webList's answer is partial (a recent tail, or a
-  // history cut at FINISHED_HISTORY_CAP). localFirst: the pause/resume/run-now/
+  // web feeder (a recent tail) and the triggers page's history read pass
+  // isDelta. localFirst: the pause/resume/run-now/
   // cancel gestures flip status on the draft and ride named dispatch side
   // effects to the real mutations.
   agentTasks: {
@@ -991,14 +1002,6 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, name",
     sync: { altKey: "client_key" },
     feeds: ["agentDefinitions.listChains"],
-  },
-  issueSyncSources: {
-    persistence: { kind: "collection", key: "issueSyncSources" },
-    hydration: { phase: "deferred" },
-    localFirst: true,
-    indexes: "_id, project_id",
-    sync: {},
-    feeds: ["issueSync.listSources"],
   },
   // A trigger's run history: one window per task (webListRuns is capped at
   // 100 rows), so a delta overlay keeps every opened trigger's runs. Rows are
@@ -1211,6 +1214,7 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["runs"] },
     feeds: ["ciVerdicts.show"],
   },
+  ...CLEAN_THREAD_SYNC_COLLECTIONS,
   // The names a push put on its target and took off it (deploys.get `adds`,
   // `drops`, up to 500 each), keyed by the deploy's id: what an opened deploy
   // draws. A teamDeploys row carries only their counts. A row exists only for
@@ -1559,6 +1563,7 @@ export const CLIENT_SYNC_REGISTRY = {
     feeds: ["projectUpdates.webList"],
   },
   ...REPO_ICON_SYNC_COLLECTIONS,
+  ...TRACKER_SYNC_COLLECTIONS,
   // Git activity as first class events (git_events): one row per commit,
   // push, PR change, review, check result or code comment. Every feed is a
   // window (a team page, one conversation, one PR), so the overlay is a
@@ -1673,7 +1678,7 @@ export const CLIENT_SYNC_REGISTRY = {
     feeds: ["machineResources.getMine"],
   },
   // The work queue (convex/workQueue.ts): each queued session's place, by
-  // conversation id. The one home of a place: the inbox card's "Queued · Nth",
+  // conversation id. The one home of a place: the inbox card's "Waiting to start · Nth",
   // the composer's stuck-send heal and the order of /resources all read it.
   // Fed on the sync host while the work_queue feature is on; not persisted,
   // since a stale place would say a started session is still waiting. A drag
@@ -2545,6 +2550,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   bucketAssignments: "shared",
   comments: "shared",
   ...CHAT_REPLICATION,
+  ...CODE_CHANGE_REPLICATION,
   // The viewer's read marks are the same in every window of theirs, and the
   // ack that clears a card must clear it everywhere at once.
   sessionReads: "shared",
@@ -2556,7 +2562,6 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   foreignTriggers: "shared",
   projectTeammateSources: "shared",
   agentTaskRuns: "shared",
-  issueSyncSources: "shared",
   mcpServers: "shared", mcpServerTools: "shared",
   agentDefinitions: "shared",
   agentChains: "shared",
@@ -2582,8 +2587,10 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   repoIcons: "shared",
   checkouts: "shared",
   teamDeploys: "shared",
+  queryAnswers: "local",
   deployReach: "local",
   commitCi: "local",
+  cleanThreads: "local",
   deployDetails: "local",
   deployLines: "local",
   shippingRuns: "shared",
@@ -2645,6 +2652,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   quoteDrafts: "shared",
   projectUpdates: "shared",
   ...REPO_ICON_REPLICATION,
+  ...TRACKER_REPLICATION,
   externalEvents: "shared",
   changeStories: "shared",
   changeEditions: "shared",

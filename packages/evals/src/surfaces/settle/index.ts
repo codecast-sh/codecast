@@ -1,6 +1,7 @@
 import type { ConvoMessage, GateResult } from '@platform/evals';
 
-import { parseSettleReply, SETTLE_TAIL_MESSAGES, settleRequest, settleRequests, shapeSettleTail, type SettleContext, type SettleVerdict } from '../../../../convex/convex/idleSummary';
+import { parseSettleReply, SETTLE_TAIL_MESSAGES, settleRequest, settleRequests, settleTailDone, shapeSettleTail, withAskSource, type SettleContext, type SettleVerdict } from '../../../../convex/convex/idleSummary';
+import type { SettleNeed } from '../../../../shared/contracts/settleAsk';
 import { isNavigableUserMessage } from '../../../../convex/convex/userMessagesFilter';
 import { isMachineDeliveredMessage } from '../../../../shared/contracts/machineMessages';
 import { toConvoMessages, type MessageRow } from '../../adapters/convo';
@@ -16,8 +17,10 @@ import type { Captured, SurfaceImpl } from '../../surface';
 type SettleRow = Pick<MessageRow, 'role' | 'content'> & Partial<Omit<MessageRow, 'role' | 'content'>>;
 
 export interface SettleSnap {
-  /** The rows prod's getMessagesForSummary hands shapeSettleTail: the newest SETTLE_TAIL_MESSAGES, newest first. */
+  /** The rows prod's getMessagesForSummary hands shapeSettleTail: the newest SETTLE_TAIL_MESSAGES, or more past turns the agent passed on, newest first. */
   newestFirst: SettleRow[];
+  /** The rows an earlier check read, newest first, when it found an ask no person has answered and named no wording. */
+  rowsThen?: SettleRow[];
   /** What prod reads beside the tail: the person's requests and the agent's pin. */
   context?: SettleContext;
 }
@@ -25,6 +28,8 @@ export interface SettleSnap {
 export interface SettleLabel {
   /** Several when each places the moment the same way (done with an armed trigger, or machine_wait behind it). */
   verdict: SettleVerdict | SettleVerdict[];
+  /** What the card may ask of the person: a kind of need, or none (the row holds no ask of theirs). */
+  need?: SettleNeed | 'none';
 }
 
 const REF_FORMS = `settle@ takes a fixture or a session line, like settle@fixture:<case> or settle@jx7c6zk:142 (${SESSION_LINE_FORMS})`;
@@ -42,22 +47,25 @@ function pinAt(newestFirst: MessageRow[]): SettleContext['pin'] {
 }
 
 /** The request prod posts for this moment. */
-export const settleRequestFor = (snap: SettleSnap) => settleRequest(shapeSettleTail(snap.newestFirst), snap.context);
+export const settleRequestFor = (snap: SettleSnap) => settleRequest(withAskSource(shapeSettleTail(snap.newestFirst), snap.rowsThen ?? []), snap.context);
 
 /** Fixtures carry no clock; their rows read as a minute apart, ending here. */
 const FIXTURE_CLOCK = Date.parse('2026-09-01T12:00:00.000Z');
 
 /**
  * A session moment as prod's settle query reads it: the newest
- * SETTLE_TAIL_MESSAGES rows up to the moment, newest first. /cli/read numbers
+ * SETTLE_TAIL_MESSAGES rows up to the moment, newest first, and further back
+ * past turns the agent passed on (settleTailDone). /cli/read numbers
  * only non-empty rows, so the window can reach a few stored rows further back
  * than prod's; the shaper drops empty rows either way.
  */
 export function settleCapture(moment: SessionMoment): Captured {
   const id = moment.conversation.id;
   const newestFirst = [...moment.rows].reverse();
+  let read = SETTLE_TAIL_MESSAGES;
+  while (read < newestFirst.length && !settleTailDone(newestFirst.slice(0, read))) read += SETTLE_TAIL_MESSAGES;
   const snapshot: SettleSnap = {
-    newestFirst: newestFirst.slice(0, SETTLE_TAIL_MESSAGES),
+    newestFirst: newestFirst.slice(0, read),
     context: { requests: settleRequests(newestFirst, moment.rows.find((r) => isNavigableUserMessage(r as never))), pin: pinAt(newestFirst) },
   };
   return {
@@ -85,12 +93,14 @@ const settle: SurfaceImpl = {
   },
 
   gates(_snap: SettleSnap, out, label?: SettleLabel) {
-    const verdict = (out.parsed as ReturnType<typeof parseSettleReply> | undefined)?.verdict ?? null;
+    const parsed = out.parsed as ReturnType<typeof parseSettleReply> | undefined;
+    const verdict = parsed?.verdict ?? null;
     const gates = [gate('parse', verdict !== null, verdict ? `VERDICT: ${verdict}` : `no VERDICT line parsed from: ${out.reply.slice(0, 120)}`)];
     if (label?.verdict) {
       const accepted = [label.verdict].flat();
       gates.push(gate('label-match', !!verdict && accepted.includes(verdict), `expected ${accepted.join(' or ')}, got ${verdict ?? 'nothing'}`));
     }
+    if (label?.need) gates.push(gate('need-match', (parsed?.need ?? 'none') === label.need, `expected need ${label.need}, got ${parsed?.need ?? 'none'}`));
     return gates;
   },
 

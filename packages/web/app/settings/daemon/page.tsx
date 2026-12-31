@@ -2,7 +2,7 @@
 
 import { useSearchParams } from "next/navigation";
 import { autoUpdateLock, useDevicePolicy } from "../../../lib/managedPolicy";
-import { Cpu, RefreshCw, History } from "lucide-react";
+import { Cpu, RefreshCw, History, ListOrdered } from "lucide-react";
 import { selfUpdateBlocked } from "@codecast/convex/convex/lib/deviceUpdate";
 import { useInboxStore } from "../../../store/inboxStore";
 import { ConsequentialSwitch } from "../../../components/consequential/ConsequentialSwitch";
@@ -11,7 +11,9 @@ import { Button } from "../../../components/ui/button";
 import { SettingsCallout, SettingsRow, SettingsSection } from "../../../components/settings/ui";
 import { DeviceSettingsFrame } from "../../../components/settings/DeviceSettingsFrame";
 import { useDeviceSettingsPanel } from "../../../components/settings/useDeviceSettingsPanel";
+import { deviceUpdateHeld } from "../../../lib/deviceRow";
 import { relativeSeen, type Device } from "../../../components/DeviceBadge";
+import { useT } from "../../../hooks/useI18n";
 import { useDaemonHealth } from "../../../hooks/useDaemonHealth";
 import { describeDaemonHealth } from "../../../lib/daemonHealthCopy";
 import { behindRelease, newestRelease, useLatestCliRelease } from "../../../lib/latestCliRelease";
@@ -19,8 +21,8 @@ import { behindRelease, newestRelease, useLatestCliRelease } from "../../../lib/
 /**
  * Daemon: the codecast daemon on one machine. What version it runs, whether it
  * is healthy, and whether it may update itself. With automatic update off, a
- * machine takes a new release only when you press Update here or run
- * `cast update` there, so nothing about it changes between those moments.
+ * machine takes a new release when you press Update here or run `cast update`
+ * there; a forced release (below the minimum version) installs either way.
  */
 export default function DaemonPage() {
   const panel = useDeviceSettingsPanel(useSearchParams().get("device"));
@@ -30,6 +32,7 @@ export default function DaemonPage() {
         <>
           <StatusSection d={d} />
           <RewindSection d={d} panel={panel} />
+          <ChangeRunsSection d={d} />
           <UpdatesSection d={d} panel={panel} />
         </>
       )}
@@ -79,10 +82,6 @@ function versionLine(d: Device): string {
   return "Up to date.";
 }
 
-// A request the daemon has not picked up in this long no longer holds the
-// button: an older daemon reports no run, and pressing again is the retry.
-const REQUEST_HOLD_MS = 10 * 60 * 1000;
-
 function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDeviceSettingsPanel> }) {
   const { pending, run, setSnippet } = panel;
   const enabled = d.settings?.wip_snapshots_enabled;
@@ -127,6 +126,23 @@ function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDe
   );
 }
 
+/** How many change runs the machine checks at once. The machine's own setting, shown here only: a machine setting sent from the web is on or off. */
+function ChangeRunsSection({ d }: { d: Device }) {
+  const t = useT();
+  const n = d.settings?.change_checks_per_machine;
+  if (n === undefined) return null;
+  return (
+    <SettingsSection title={t("Change runs")} icon={ListOrdered} description={t("A change run typechecks, tests and reviews its change on one machine.")}>
+      <SettingsRow
+        label={t("Checked at once")}
+        description={n === 0 ? t("A run sent here is refused as it starts, with the machines that take one.") : t("Further runs wait in line, and each run's page shows its place.")}
+      >
+        <StatePill tone={n === 0 ? "muted" : "info"}>{n === 0 ? t("None") : String(n)}</StatePill>
+      </SettingsRow>
+    </SettingsSection>
+  );
+}
+
 function UpdatesSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDeviceSettingsPanel> }) {
   const { pending, run, setSnippet } = panel;
   const requestUpdate = useInboxStore((s) => s.requestDeviceUpdate);
@@ -144,9 +160,7 @@ function UpdatesSection({ d, panel }: { d: Device; panel: ReturnType<typeof useD
   const newest = newestRelease(latest, d.update_available);
   const behind = behindRelease(d.cli_version, newest);
   const target = newest ? `v${newest}` : "the latest release";
-  const held =
-    d.update_state === "installing" ||
-    (d.update_state === "requested" && Date.now() - (d.update_requested_at ?? 0) < REQUEST_HOLD_MS);
+  const held = deviceUpdateHeld(d, Date.now());
 
   return (
     <SettingsSection title="Updates" icon={RefreshCw}>
@@ -159,7 +173,7 @@ function UpdatesSection({ d, panel }: { d: Device; panel: ReturnType<typeof useD
             ? "This machine's CLI always updates itself. Update it once with cast update to get this switch."
             : auto
               ? "On. New releases install on their own, and codecast refreshes its hooks and CLAUDE.md sections to match."
-              : "Off. A new release installs only when you press Update here or run cast update on the machine. Each change it makes still shows in Harness."
+              : "Off. A new release installs when you press Update here or run cast update on the machine, and a required one installs on its own. Each change it makes still shows in Harness."
         }
       >
         <Switch

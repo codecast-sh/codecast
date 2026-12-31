@@ -1,4 +1,4 @@
-import { afterAll, expect, mock, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { act } from "react";
 import { JSDOM } from "jsdom";
 import { ConvexProvider, type ConvexReactClient } from "convex/react";
@@ -25,12 +25,11 @@ const device: any = {
   // The machine moved its Claude sessions a moment after this park.
   auto_switch_state: { last_action: "switch:two", last_action_at: now },
 };
-const realNoThrow = { ...(await import("../../hooks/useQueryNoThrow")) };
-mock.module("../../hooks/useQueryNoThrow", () => ({ ...realNoThrow, useQueryNoThrow: () => ({ data: { devices: [device] } }) }));
 
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { LimitParkCard } = await import("../LimitParkCard");
+const { settingsDataKey } = await import("../../lib/settingsData");
 const client = {
   url: "https://park-card-fixture.invalid",
   connectionState: () => ({ isWebSocketConnected: true }),
@@ -42,7 +41,8 @@ const client = {
 afterAll(() => { closeDomWindow(dom); restore(); });
 
 async function card(agent_type: string, message: string, row: Record<string, unknown> = {}, parkedAt = now - 60_000) {
-  useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [agent_type]: { _id: agent_type, agent_type, owner_device_id: "mac", ...row } } }));
+  const roster = settingsDataKey("accountProfiles", "me")!;
+  useInboxStore.setState((s: any) => ({ currentUser: { _id: "me" }, settingsData: { [roster]: { _id: roster, value: { devices: [device] } } }, sessions: { ...s.sessions, [agent_type]: { _id: agent_type, agent_type, owner_device_id: "mac", ...row } } }));
   const host = document.createElement("div");
   const root = createRoot(host);
   await act(() => root.render(
@@ -66,6 +66,22 @@ test("a Codex park names its own login, window and reset, and no Claude account"
 
 const PRINTED = "Usage limit · You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 30th, 2099 2:12 PM.";
 const gpt = device.codex_accounts.profiles[0];
+
+test("only a machine login offers another Codex account with room", async () => {
+  device.codex_switchable = true;
+  device.codex_accounts.profiles = [gpt, { name: "next", email: "next@chatgpt.test",
+    usage: { fetched_at: now, weekly: { percent: 10, resets_at: now + HOUR } } }];
+  try {
+    const { text } = await card("codex", PRINTED);
+    expect(text).toContain("Continue on next@chatgpt.test");
+    expect(text).toContain("Auto-switch is on");
+    expect(text).not.toContain("claude.test");
+    expect((await card("codex", PRINTED, { codex_profile: "work" })).text).not.toContain("Continue on");
+  } finally {
+    delete device.codex_switchable;
+    device.codex_accounts.profiles = [gpt];
+  }
+});
 
 test("a session still on the login the machine left reads that login's meter", async () => {
   device.codex_accounts.profiles = [gpt, { name: "old", email: "old@chatgpt.test", usage: { fetched_at: now, session: { percent: 100, resets_at: now + 5.5 * HOUR } } }];

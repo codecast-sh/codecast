@@ -25,10 +25,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFleetState, readProfileIndex } from "../ccAccounts.js";
-import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries } from "../workspace/copyFiles.js";
+import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, copyEntriesOrUsual } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
-import { copiesTo, KEYS_STAY, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { agentsFor, claudeFor, copiesTo, hasKeys, homeRefused, KEYS_HELD, KEYS_STAY, keysFor, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { CLEAR_KEYS } from "./keysClear.py.js";
 import { RENEW_RECEIVER } from "./renewOnly.py.js";
 import { deviceId as localDeviceId, deviceLabel } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
@@ -36,14 +37,17 @@ import { claudeProjectDirName } from "../projectPathResolver.js";
 import { FOLDER_EXCLUDED_NAMES, leftBehindInFolder, leftBehindInRepo, reportLeft, SENT_REFS, withoutLeftBehind } from "./leaveBehind.js";
 import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
-import { addHeld, blobHere, heldBackShell, heldElsewhere, heldIndexShell, heldOnTheWay, treeWithHeldOf, type HeldFile } from "../snapshotFiles.js";
+import { addHeld, blobHere, heldBackShell, heldElsewhere, heldOnTheWay, retreeShell, treeWithHeldOf, type HeldFile } from "../snapshotFiles.js";
 import { defaultConfigDir } from "../config/configDir.js";
+import { sshSocketOption, sshSocketPath } from "./sshSocket.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
 import { remapContextPaths } from "../cloud/mirror/transform.js";
-import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/apply.js";
+import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/lock.js";
 export { cwdFromTranscript, resolveLocalSession, slugToCwd, type LocalSession } from "./localSession.js";
 import { GIT_PUSH } from "../gitPush.js";
-import { credentialPushScript, replaceFromStdin, shq } from "./credentialPush.js";
+import { credentialPushScript, replaceFromStdin } from "./credentialPush.js";
+import { keptOnHost, onlyThereReason } from "./onlyHere.js";
+import { shq } from "../shq.js";
 export { shq };
 import { SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "./sharedHostGuard.js";
 import { parseAgentAuthReceiverOutput, type AgentAuthPushOutcome } from "./agentAuthOutcome.js";
@@ -65,6 +69,7 @@ export interface RemoteHost {
   logins?: import("./agentAuth.js").HostLogins; // which of this laptop's logins travel here (the registry's); missing = every login
   /** The machine's reservation and whether it was ever read (the registry's); recordsHost.ts copiesTo reads them. */
   reservedFor?: string;
+  alsoForCi?: string;
   reservationKnown?: boolean;
   /** Set by toRemoteHost alone: this host is in the registry, also when the registry can no longer be read or has another address for it. */
   fromRegistry?: boolean;
@@ -99,23 +104,19 @@ export const sshIdentity = (host: Pick<RemoteHost, "keyPath" | "proxyCommand">):
   ...(host.proxyCommand ? ["-o", `ProxyCommand=${host.proxyCommand}`, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"] : []),
 ];
 export const sshDestination = (host: Pick<RemoteHost, "user" | "address">): string => `${host.user}@${host.address}`;
-export const sshControlPath = (host: Pick<RemoteHost, "user" | "address">): string => path.join(os.tmpdir(), `cast-ssh-${host.user}-${host.address.replace(/[^\w.]/g, "_")}`);
+export const sshControlPath = (host: Pick<RemoteHost, "user" | "address">): string => sshSocketPath("ssh", host);
 export const shellWord = (a: string): string => (/^[\w@%+=:,./-]+$/.test(a) ? a : shq(a));
 export const sshShell = (argv: string[]): string => `ssh ${argv.map(shellWord).join(" ")}`;
 /** The ssh command line a person or a script runs to reach a host, quoted for a shell. */
 export const sshCommandTo = (host: Pick<RemoteHost, "user" | "address" | "keyPath" | "proxyCommand">): string =>
   sshShell([...sshIdentity(host), "-o", "StrictHostKeyChecking=accept-new", sshDestination(host)]);
 const rsyncShell = (host: RemoteHost): string => sshShell(sshBase(host));
-
 export function sshBase(host: RemoteHost): string[] {
-  // Keepalives make a dead connection an ERROR instead of a forever-hang: on a
-  // lossy mobile network a post-push ssh sat for 12 minutes mid-connection
-  // (execFileSync has no timeout here — a transfer's legitimate duration is
-  // unbounded, so the connection's own liveness check is the right guard).
-  // The control socket reuses the authenticated connection ensureUp parked
-  // (same path formula), so each transfer command skips the handshake dice on
-  // networks where one handshake was measured at 36 seconds.
-  const socket = sshControlPath(host);
+  // Keepalives make a dead connection an ERROR instead of a forever-hang: on a lossy mobile network a post-push ssh sat
+  // for 12 minutes mid-connection (execFileSync has no timeout here — a transfer's legitimate duration is unbounded, so
+  // the connection's own liveness check is the right guard). The control socket reuses the authenticated connection
+  // ensureUp parked (same path formula), so each transfer command skips the handshake dice on networks where one
+  // handshake was measured at 36 seconds.
   return [
     ...sshIdentity(host),
     "-o", "StrictHostKeyChecking=accept-new",
@@ -123,11 +124,10 @@ export function sshBase(host: RemoteHost): string[] {
     "-o", "ServerAliveInterval=15",
     "-o", "ServerAliveCountMax=4",
     "-o", "ControlMaster=auto",
-    "-o", `ControlPath=${socket}`,
+    "-o", sshSocketOption(sshControlPath(host)),
     "-o", "ControlPersist=120",
   ];
 }
-
 /**
  * Run `command` on the host and return its stdout. `quiet` keeps the remote stderr rather than print it (a report over
  * several hosts must not interleave their warnings), and a failure throws its last line, which names the cause, instead
@@ -152,9 +152,8 @@ export function ssh(host: RemoteHost, command: string, timeoutMs?: number, opts:
     throw new Error(e.signal === "SIGTERM" && timeoutMs ? `no answer in ${Math.round(timeoutMs / 1000)}s` : last ?? e.message ?? "ssh failed");
   }
 }
-
-const FOLDER_EXCLUDES = FOLDER_EXCLUDED_NAMES.flatMap((p) => ["--exclude", p]);
-
+// `.git` under any case: a Mac opens `.GIT` as `.git`, and git there runs what its config names.
+const FOLDER_EXCLUDES = [...FOLDER_EXCLUDED_NAMES, ".[gG][iI][tT]"].flatMap((p) => ["--exclude", p]);
 /**
  * What git ignores under `dir`, as anchored rsync patterns (empty outside a
  * repository). A folder moved as files that sits in a repository with no
@@ -168,9 +167,7 @@ export function gitIgnoredPatterns(dir: string): string[] {
   if (!r.ok) return [];
   return r.out.split("\0").filter(Boolean).map(anchoredPattern);
 }
-
 const anchoredPattern = (rel: string) => `/${rel.replace(/[[*?\\]/g, "\\$&")}`;
-
 /**
  * Runs rsync over a folder with `FOLDER_EXCLUDES`, what git ignores under
  * `localDir`, and the credential files a move leaves behind. `keep` adds files
@@ -189,17 +186,14 @@ function rsyncFolder(localDir: string, flags: string[], from: string, to: string
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-
 function rsyncUp(host: RemoteHost, localDir: string, remoteDir: string) {
   rsyncFolder(localDir, ["-az", "--update", "-e", rsyncShell(host)],
     `${localDir.replace(/\/?$/, "/")}`, `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`);
 }
-
 function rsyncDown(host: RemoteHost, remoteDir: string, localDir: string, opts: { delete?: boolean; keep?: string[] } = {}) {
   rsyncFolder(localDir, ["-az", ...(opts.delete ? ["--delete"] : []), "-e", rsyncShell(host)],
     `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`, `${localDir.replace(/\/?$/, "/")}`, opts.keep);
 }
-
 /** Copy ONE file into a remote directory (trailing-slash target avoids dir corruption). */
 function rsyncFileInto(host: RemoteHost, localFile: string, remoteDir: string) {
   ssh(host, `mkdir -p ${shq(remoteDir)}`);
@@ -280,19 +274,21 @@ export function ensureRemoteRepo(host: RemoteHost, localCwd: string, remotePath:
     repairRemoteOrigin(host, localCwd, remotePath);
     return;
   }
-  // Bundle every branch and tag; scp; clone on the remote.
-  const bundle = path.join(os.tmpdir(), `codecast-bundle-${Date.now()}.bundle`);
+  // Bundle every branch and tag; scp; clone on the remote. Both ends keep it in a folder only their own user can enter.
+  const localDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-bundle-"));
+  const bundle = path.join(localDir, `codecast-bundle-${Date.now()}.bundle`);
   git(localCwd, ["bundle", "create", bundle, ...SENT_REFS]);
-  const remoteBundle = `/tmp/${path.basename(bundle)}`;
+  const remoteDir = ssh(host, "mktemp -d").trim();
+  const remoteBundle = `${remoteDir}/${path.basename(bundle)}`;
   execFileSync("scp", [...sshBase(host), bundle, `${sshDestination(host)}:${remoteBundle}`], { stdio: "pipe" });
   // No repo-local identity: the host's ~/.gitconfig carries the mirrored
   // laptop identity or the global codecast placeholder (cloud/hostGit.ts,
   // run by pushSession before this), and a repo-local one would shadow it.
   ssh(host,
     `${cloneInto(remoteBundle, remotePath)} && ` +
-    `cd ${shq(remotePath)} && git config receive.denyCurrentBranch updateInstead && rm -f ${shq(remoteBundle)}`,
+    `cd ${shq(remotePath)} && git config receive.denyCurrentBranch updateInstead && rm -rf ${shq(remoteDir)}`,
   );
-  fs.rmSync(bundle, { force: true });
+  fs.rmSync(localDir, { recursive: true, force: true });
   repairRemoteOrigin(host, localCwd, remotePath);
 }
 
@@ -522,6 +518,9 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
   if (merge.status !== 0 || !merged) throw new Error(`could not merge with the host checkout: ${(merge.stderr ?? "").trim().slice(0, 300)}`);
   const commit = merged === tree(sent) && head === local ? sent : commitOf(merged);
 
+  // On another branch the host first checks out `start`, which can hold a file the merged tree does not.
+  const kept = (sameBranch ? [merged] : [tree(start), merged]).map((to) => keptOnHost([...sshBase(host), sshDestination(host)], localRoot, remotePath, tree(hostSnap), to, merged)).find(Boolean);
+  if (kept) throw new Error(onlyThereReason(kept, `the host, in ${remotePath}`));
   const apply = [
     `cd ${q}`,
     `[ "$(git rev-parse HEAD)" = ${shq(hostHead)} ]`,
@@ -531,17 +530,6 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
     `git update-ref ${LANDED_REF} ${shq(sent)}`,
   ].join(" && ");
   return { commit, apply };
-}
-
-/**
- * Shell that takes a checkout's work tree from tree `from` to tree `to`
- * through a throwaway index refreshed against the disk, so read-tree refuses
- * any file that is no longer what `from` says instead of overwriting it, and
- * leaves every file the two trees agree on alone. `held`: files the disk has
- * otherwise than `from`, and how. The real index stays as it is.
- */
-function retreeShell(from: string, to: string, held: readonly HeldFile[] = []): string {
-  return `t=$(mktemp -d) && (export GIT_INDEX_FILE="$t/index"; git read-tree ${shq(from)} && ${heldIndexShell(held, from)} && f=$(git write-tree --missing-ok) && { git update-index -q --refresh >/dev/null; git read-tree -m -u "$f" ${shq(to)}; }); s=$?; rm -rf "$t"; [ $s = 0 ]`;
 }
 
 /** The held files (snapshotFiles.ts) of a host checkout, which no snapshot brings home: those that differ here, and those that do not. */
@@ -576,7 +564,10 @@ export function clearHostLeftovers(host: RemoteHost, localRoot: string, remoteRo
     if ((there.ok ? there.out : null) !== blobHere(localRoot, rel)) return `${rel} on the host differs from this folder`;
   }
   try {
-    ssh(host, `cd ${shq(remoteRoot)} && [ "$(git rev-parse HEAD)" = ${shq(hostHead)} ] && ${retreeShell(git(localRoot, ["rev-parse", `${snap.out}^{tree}`]), git(localRoot, ["rev-parse", `${hostHead}^{tree}`]), held)} && git reset -q`, undefined, { long: true });
+    const [from, to] = [snap.out, hostHead].map((c) => git(localRoot, ["rev-parse", `${c}^{tree}`])) as [string, string];
+    const kept = keptOnHost([...sshBase(host), sshDestination(host)], localRoot, remoteRoot, from, to);
+    if (kept) return `${kept} is only on the host, and clearing its checkout would replace it`;
+    ssh(host, `cd ${shq(remoteRoot)} && [ "$(git rev-parse HEAD)" = ${shq(hostHead)} ] && ${retreeShell(from, to, held)} && git reset -q`, undefined, { long: true });
     return null;
   } catch {
     return "the host checkout changed after its work came home";
@@ -726,7 +717,7 @@ export function remoteClaudeLoginLive(host: RemoteHost): boolean {
 export function copyCredentialToRemote(host: RemoteHost): CredentialPushOutcome {
   const gate = readPushableCredential();
   if (!gate.cred) return { pushed: false, reason: gate.reason };
-  if (copiesTo(host).signIns === "renewals") return renewed(renew(host, "claude", gate.cred), gate.cred);
+  if (renewsAtMost(host)) return renewed(renew(host, "claude", claudeFor(host, gate.cred)), gate.cred);
   try {
     execFileSync("ssh", credentialPushArgs(host), { input: gate.cred });
   } catch (err) {
@@ -745,7 +736,7 @@ export async function copyCredentialToRemoteAsync(host: RemoteHost): Promise<Cre
   const gate = await readPushableCredentialAsync();
   if (!gate.cred) return { pushed: false, reason: gate.reason };
   const cred = gate.cred;
-  if (copiesTo(host).signIns === "renewals") return renewed(await renewAsync(host, "claude", cred), cred);
+  if (renewsAtMost(host)) return renewed(await renewAsync(host, "claude", claudeFor(host, cred)), cred);
   await new Promise<void>((resolve, reject) => {
     const child = spawn("ssh", credentialPushArgs(host), { stdio: ["pipe", "ignore", "pipe"] });
     const timer = setTimeout(() => {
@@ -786,18 +777,18 @@ export interface ProviderKeysPushOutcome {
 
 /**
  * Copy the provider-key store blob to a remote host. `blob` is the exact serialized
- * store (from writeProviderKeyStore); an empty/absent store passes null, which
- * removes the remote file so a cleared key clears everywhere. Async (mirrors the
- * credential push) with a hard 60s kill so a wedged ssh can't leak.
+ * store (from writeProviderKeyStore). One without keys, and null for a store that is
+ * gone here for good, remove the remote file, unless the machine's never-touch list
+ * holds it. Async (mirrors the credential push) with a hard 60s kill so a wedged ssh can't leak.
  */
 export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: string | null): Promise<ProviderKeysPushOutcome> {
-  if (copiesTo(host).signIns === "renewals") return blob === null ? { pushed: true, said: KEYS_STAY } : renewed(await renewAsync(host, "keys", blob));
-  // No local keys → remove the remote store so "cleared here" means "cleared there".
-  const argv = blob === null
-    ? [...sshBase(host), sshDestination(host), "rm -f ~/.codecast/provider-keys.json"]
-    : providerKeysPushArgs(host);
+  if (renewsAtMost(host)) return blob === null ? leftOut(host, KEYS_STAY) : renewed(await renewAsync(host, "keys", keysFor(host, blob)));
+  const clears = !hasKeys(blob);
+  const argv = clears ? [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}${CLEAR_KEYS}`] : providerKeysPushArgs(host);
+  let stdout = "";
   await new Promise<void>((resolve, reject) => {
-    const child = spawn("ssh", argv, { stdio: ["pipe", "ignore", "pipe"] });
+    const child = spawn("ssh", argv, { stdio: ["pipe", "pipe", "pipe"] });
+    child.stdout.on("data", (d) => { stdout += d; });
     const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("provider-key push timed out")); }, 60_000);
     let stderr = "";
     child.stderr?.on("data", (d) => { stderr += d; });
@@ -807,10 +798,10 @@ export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: stri
       if (code === 0) resolve();
       else reject(new Error(code === SHARED_HOST_REFUSED_STATUS ? SHARED_HOST_REFUSAL : `ssh exited ${code}: ${stderr.slice(0, 200)}`));
     });
-    if (blob !== null) { child.stdin.write(blob); }
+    if (!clears) child.stdin.write(blob);
     child.stdin.end();
   });
-  return { pushed: true };
+  return clears && /^held$/m.test(stdout) ? { pushed: true, said: KEYS_HELD } : { pushed: true };
 }
 
 // --------------------------------------------------------------------------
@@ -820,9 +811,9 @@ export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: stri
 // the credential push: ssh stdin only, umask 077, hard 60s kill.
 // --------------------------------------------------------------------------
 
-/** ssh argv that runs a receiver with its JSON on stdin. */
+/** ssh argv that runs a receiver with its JSON on stdin. -B: a Mac's python3 would leave its cache in the home there. */
 function receiverArgs(host: RemoteHost, program: string): string[] {
-  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -c ${shq(program)}`];
+  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -B -c ${shq(program)}`];
 }
 
 /**
@@ -831,7 +822,7 @@ function receiverArgs(host: RemoteHost, program: string): string[] {
  * a host with the Claude login alone is still useful.
  */
 export function copyAgentAuthToRemote(host: RemoteHost, bundle: AgentAuthBundle): AgentAuthPushOutcome {
-  return copiesTo(host).signIns === "renewals" ? renew(host, "agents", bundle) : runReceiver(host, AGENT_AUTH_RECEIVER, bundle);
+  return renewsAtMost(host) ? renew(host, "agents", agentsFor(host, bundle)) : runReceiver(host, AGENT_AUTH_RECEIVER, bundle);
 }
 
 function runReceiver(host: RemoteHost, program: string, input: unknown): AgentAuthPushOutcome {
@@ -844,12 +835,16 @@ function runReceiver(host: RemoteHost, program: string, input: unknown): AgentAu
 
 /** Async twin for the daemon's timers: a sync ssh would block the event loop. Hard 60s SIGKILL. */
 export async function copyAgentAuthToRemoteAsync(host: RemoteHost, bundle: AgentAuthBundle): Promise<AgentAuthPushOutcome> {
-  return copiesTo(host).signIns === "renewals" ? renewAsync(host, "agents", bundle) : runReceiverAsync(host, AGENT_AUTH_RECEIVER, bundle);
+  return renewsAtMost(host) ? renewAsync(host, "agents", agentsFor(host, bundle)) : runReceiverAsync(host, AGENT_AUTH_RECEIVER, bundle);
 }
 
-/** The renew-only push (renewOnly.py.ts), for a machine whose copiesTo says so. */
-const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(kind, runReceiver(host, RENEW_RECEIVER, { kind, body }));
-const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => renewalOutcome(kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body }));
+/** A machine whose home stays as it is (copiesTo) gets its sign-ins renewed at most, never written whole. */
+const renewsAtMost = (host: RemoteHost): boolean => !copiesTo(host).home;
+/** What such a machine gets when it takes no sign-ins either: nothing, and it is not dialed. */
+const nothingSent = (host: RemoteHost): AgentAuthPushOutcome | undefined => (copiesTo(host).signIns === "none" ? { ...leftOut(host, "no sign-ins sent there"), kept: [] } : undefined);
+/** The renew-only push (renewOnly.py.ts), for a machine that renews at most. */
+const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(host, kind, runReceiver(host, RENEW_RECEIVER, { kind, body, from: localDeviceId() }));
+const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(host, kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body, from: localDeviceId() }));
 
 /** A failed renewal throws like any other failed push of a login. */
 function renewed(r: AgentAuthPushOutcome, cred?: string): CredentialPushOutcome {
@@ -889,7 +884,7 @@ export function ensureRemoteCodexTrust(host: RemoteHost, remoteCwd: string, orig
     if (cfg?.user_id) who = { userId: cfg.user_id, deviceId: localDeviceId() };
   }
   if (!who) return { pushed: false, kept: [], reason: "not logged in on this laptop — cast login" };
-  if (copiesTo(host).signIns === "renewals") return { pushed: true, kept: [], said: "no trust entry added" };
+  if (renewsAtMost(host)) return { ...leftOut(host, "no trust entry added"), kept: [] };
   return copyAgentAuthToRemote(host, trustOnlyBundle(who, [remoteCwd]));
 }
 
@@ -1043,6 +1038,7 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   //    (never replicate a logged-out/expired blob); the daemon's push loop
   //    heals the remote within a minute of the local login recovering.
   host = await withReservation(host);
+  const kept = homeRefused(host); if (kept) throw new Error(`nothing was moved to ${host.address}: ${kept}`);
   const credPush = copyCredentialToRemote(host);
   if (!credPush.pushed) {
     console.error(`WARNING: credential not pushed (${credPush.reason}) — the moved session will hit "Login expired" until the local login is healthy`);
@@ -1050,7 +1046,7 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   // 2. host git readiness BEFORE the first commit lands there: known_hosts,
   //    the device key, and the mirrored identity (or the global placeholder)
   //    in the host's ~/.gitconfig. Non-fatal: a move must not be lost to it.
-  if (repo && copiesTo(host).home) {
+  if (repo) {
     try {
       const { ensureHostGitReady } = await import("../cloud/hostGit.js");
       ensureHostGitReady(host, { localGitRoot: root, repoPath: remoteRoot, onProgress: (m) => console.error(`  ${m}`) });
@@ -1224,10 +1220,11 @@ export async function pullSession(
   sessionId: string,
   host: RemoteHost,
   move: MoveResult,
-  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean; leaveFiles?: boolean } = {},
+  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean; leaveFiles?: boolean; say?: (stage: string) => Promise<void> } = {},
 ): Promise<{ ff: boolean; reason?: string; appliedWork?: boolean; conflicts?: string[]; hostKept?: string; hostCleared?: boolean }> {
   // A refusal to touch the folder comes before anything is copied back.
   if (!opts.leaveFiles && !isWorktree(move.localCwd) && !homeFolderKept(move, { remote: remoteHome(host), local: laptopHome() })) leftBehindInFolder(move.localCwd);
+  await opts.say?.("copying the conversation");
   // transcript back (rsync into the project dir)
   const remoteJsonl = path.posix.join(move.remoteProjectDir, `${sessionId}.jsonl`);
   const localProjectDir = path.join(CLAUDE_PROJECTS, claudeProjectDirName(move.localCwd));
@@ -1246,15 +1243,14 @@ export async function pullSession(
   }
   // working tree back, unless the move asked to leave it there
   if (opts.leaveFiles) return { ff: true, hostKept: "the files stayed on the host, as the move asked" };
-  // A home folder is the whole machine's files, not the session's: copying the
-  // host's home over this one (with --delete) would wipe it. Only the
-  // transcript moves.
+  // A home folder is the whole machine's files: copying the host's over this
+  // one (with --delete) would wipe it. Only the transcript moves.
   const homeKept = homeFolderKept(move, { remote: remoteHome(host), local: laptopHome() });
   if (homeKept) return { ff: true, hostKept: homeKept };
-  // A host folder in no repository holds no git work to replay, and copying it
-  // over a checkout here would replace that checkout's files with the host's
-  // loose copies: its files stay on the host.
+  // A host folder in no repository has no git work to replay, and its loose
+  // copies would replace the files of a checkout here: they stay on the host.
   if (opts.hostFolderInRepo === false && isWorktree(move.localCwd)) return { ff: true, hostKept: "the host folder is not a git repository" };
+  await opts.say?.("copying the files");
   if (isWorktree(move.localCwd)) {
     // Where the host's work began: the commit this move pushed, else the one the host was at when the session landed.
     // Whole checkout to whole checkout: the session's own folder in it is only where it runs.
@@ -1262,6 +1258,8 @@ export async function pullSession(
     const remoteRoot = move.remoteRoot ?? move.remoteCwd;
     const pulled = await gitPullWorktree(host, localRoot, remoteRoot, move.pushedHead ?? move.verification?.remoteHead ?? undefined);
     if (!pulled.ff || pulled.conflicts?.length || !opts.aloneInCheckout) return pulled;
+    const there = copiesTo(await withReservation(host)); // one kept for its records keeps its checkout, whoever else works in it
+    if (!there.home) return { ...pulled, hostKept: there.why };
     if (!(await opts.aloneInCheckout(remoteRoot).catch(() => false))) return { ...pulled, hostKept: "another session works in the host checkout" };
     const kept = clearHostLeftovers(host, localRoot, remoteRoot);
     return kept ? { ...pulled, hostKept: kept } : { ...pulled, hostCleared: true };
@@ -1311,20 +1309,14 @@ export function copyGitignoredFiles(
     return [];
   }
 
-  let candidates: string[] = [];
+  let candidates: string[];
   try {
-    candidates = manifestCopyEntries(root);
+    candidates = copyEntriesOrUsual(root);
   } catch (err) {
-    // A manifest that exists and does not parse is a declaration this transfer
-    // must not guess around. A resolver that could not run at all (no git, no
-    // detectable project) is the ordinary case the fallback list is for.
-    if (err instanceof InvalidWorkspaceManifest) {
-      warn(`setup-file copy skipped: ${err.message}`);
-      return [];
-    }
-  }
-  if (candidates.length === 0) {
-    candidates = [".env", ".env.local", ".env.development", ".env.production"];
+    // A manifest that exists and cannot be read is a declaration this transfer must not guess around.
+    if (!(err instanceof InvalidWorkspaceManifest)) throw err;
+    warn(`setup-file copy skipped: ${err.message}`);
+    return [];
   }
 
   let files: string[];

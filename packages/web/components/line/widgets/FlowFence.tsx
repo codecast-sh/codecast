@@ -20,6 +20,7 @@ import { useFlowPages, useListedFlows } from "../../../hooks/useFlowLibrary";
 import { flowBaseName, libraryFlowNamed, type AppFlow, type FlowPages } from "../../../lib/line/flowPool";
 import { takesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { journeyOf, runIsLive } from "../../../lib/ship/journey";
+import { runShips } from "../../../lib/ship/runRecord";
 import { JourneyView } from "../../ship/Journey";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useJourneyViewer } from "../../../hooks/useJourneyViewer";
@@ -32,6 +33,7 @@ import { FlowReader } from "./FlowOutline";
 import { loneStage } from "../../../lib/line/flowOutline";
 import { FlowEditCard } from "./FlowEditCard";
 import { FlowPipelineCard } from "./FlowPipelineCard";
+import { RunSubjectId } from "../../ship/RunSubject";
 import { ShipAgainButton } from "./RunThroughFlow";
 import "../workspace/workspace.css";
 
@@ -114,7 +116,7 @@ export const FlowRunCard = memo(function FlowRunCard({ runId, title }: { runId: 
     <div className="lw-widget lw-flow" data-flow-run={runId} data-flow-state={state.tone}>
       <FlowHead flow={flow} pages={pages} title={title} library={library}>
         <span className="lw-flow-state" data-tone={state.tone}>{state.words}</span>
-        {run.task_short_id ? <Link className="lw-flow-task" href={`/tasks/${run.task_short_id}`}>{run.task_short_id}</Link> : null}
+        <RunSubjectId run={run} className="lw-flow-task" />
         {state.tone === "running" || state.tone === "waiting" ? (
           <button type="button" className="lw-flow-stop" onClick={() => void useInboxStore.getState().stopLineRun(runId)} data-flow-stop={runId}>Stop</button>
         ) : null}
@@ -134,14 +136,14 @@ function ShipRunCard({ run, flow, pages, title, library }: { run: any; flow: App
   const live = runIsLive(run);
   return (
     <div className="lw-widget lw-flow" data-flow-run={run._id} data-ship-run-card={journey.now.kind}>
-      <FlowHead flow={flow} pages={pages} title={title ?? run.task_title ?? null} library={library}>
-        {run.task_short_id ? <Link className="lw-flow-task" href={`/tasks/${run.task_short_id}`}>{run.task_short_id}</Link> : null}
+      <FlowHead flow={flow} pages={pages} title={title ?? run.change_title ?? run.task_title ?? null} library={library}>
+        <RunSubjectId run={run} className="lw-flow-task" />
         <button type="button" className="lw-flow-save" onClick={() => setGraph((g) => !g)} aria-pressed={graph} data-flow-graph-toggle>{graph ? "Stages" : "Graph"}</button>
       </FlowHead>
       {graph ? <FlowExplorer flow={flow} run={run} /> : null}
       <JourneyView journey={journey} run={run} now_ms={now} compact={graph} actions={
         live ? <button type="button" className="sj-btn" data-quiet onClick={() => void useInboxStore.getState().stopLineRun(run._id)} data-flow-stop={run._id}>Stop</button> : null
-      } again={run.spawner_conversation_id ? (primary) => <ShipAgainButton flow={flow} conversationId={String(run.spawner_conversation_id)} sessionTitle={run.task_title ?? "This session"} primary={primary} /> : undefined} />
+      } again={run.spawner_conversation_id ? (primary) => <ShipAgainButton flow={flow} conversationId={String(run.spawner_conversation_id)} sessionTitle={run.change_title ?? run.task_title ?? "This session"} change={runShips(run)} primary={primary} /> : undefined} />
     </div>
   );
 }

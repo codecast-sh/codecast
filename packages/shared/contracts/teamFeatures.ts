@@ -85,7 +85,7 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   },
   {
     key: "changes",
-    name: "Changes",
+    name: "Daily edition",
     desc: "A daily edition of what the team shipped and why, written from commits and team-visible sessions. In development.",
     short: "A daily edition of what the team shipped",
     snippets: [],
@@ -143,8 +143,8 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   {
     key: "close_advice",
     name: "Close advice",
-    desc: "After a Close or Kill, the undo bar says when a session you had not seen under Needs You asked you something; also cast advise-close. In development.",
-    short: "Whether closing a session loses anything",
+    desc: "After Done, the undo bar says when a session you had not seen under Needs You asked you something; also cast advise-close. In development.",
+    short: "Whether finishing a session loses anything",
     inDevelopment: true,
     personal: true,
     snippets: [],
@@ -210,7 +210,7 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   {
     key: "run_incidents",
     name: "Shared run incidents",
-    desc: "Runs that stop at the same exit open one incident for @release, which blocks their tasks until it is fixed. In development.",
+    desc: "Runs that stop at the same exit open one incident for the responsible change's owner, which blocks their tasks until it is fixed. In development.",
     short: "Runs stopped by one cause share an incident",
     inDevelopment: true,
     snippets: [],

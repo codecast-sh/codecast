@@ -46,10 +46,11 @@ import {
   assertNoLaptopPaths,
   collectAgentAuthBundle,
   describeBundle,
-  keptLoginNote,
   laptopHome,
   type AgentAuthBundle,
 } from "../remote/agentAuth.js";
+import { keptLoginNote, skippedLoginAdvice } from "../remote/agentAuthOutcome.js";
+import { defaultConfigDir } from "../config/configDir.js";
 import { deviceId as localDeviceId } from "../remote/device.js";
 import {
   copyAgentAuthToRemote,
@@ -64,7 +65,8 @@ import {
   type CredentialPushOutcome,
   type RemoteHost,
 } from "../remote/session-move.js";
-import { copiesTo, withReservation } from "../remote/recordsHost.js";
+import { bundleToSend, homeRefused, withReservation } from "../remote/recordsHost.js";
+import { loginsGoneForGood } from "../remote/loginsGone.js";
 import { ensureHostGitReady, repoOrigin, grantAccountKey, noPushReason, parseOrigin, type HostGitState } from "./hostGit.js";
 import { isGitHubHost, originHost } from "./gitOrigin.js";
 
@@ -191,6 +193,21 @@ export async function learnHostDeviceId(cloud: CloudHost, host: RemoteHost): Pro
   return deviceId;
 }
 
+/**
+ * The device id a reached host gives for itself, for a caller that must know which machine it is before it writes there.
+ * The registry can keep an id the host has since left, so only its own answer counts, and it is remembered. Undefined
+ * when it cannot say: such a host may be any machine, a held one included.
+ */
+export async function confirmHostDeviceId(cloud: CloudHost, host: RemoteHost): Promise<string | undefined> {
+  const said = readHostDeviceId(host);
+  if (said && said !== cloud.deviceId) patchHost(cloud.id, { deviceId: said });
+  return said;
+}
+
+/** What a caller of confirmHostDeviceId says when the host did not answer. */
+export const unconfirmedHost = (hostId: string): string =>
+  `${hostId} did not say which codecast machine it is, so nothing was written there. Check that \`cast remote hosts\` works on it, then try again.`;
+
 export interface MirrorForPrepareOptions {
   /** Push even when the local stamp says the host is in step (provisioning). */
   force?: boolean;
@@ -279,6 +296,8 @@ export interface AgentLoginsSources {
   userId: string;
   deviceId: string;
   env?: NodeJS.ProcessEnv;
+  /** What is gone on the laptop for good (remote/loginsGone.ts). */
+  gone?: ReadonlySet<string>;
 }
 
 /**
@@ -298,6 +317,7 @@ export function agentLoginsBundleFor(host: RemoteHost, localGitRoot: string | un
     codexTrustPaths: localGitRoot ? [remoteRepoPath(host, localGitRoot)] : [],
     hostHome: remoteHome(host),
     logins: host.logins,
+    gone: sources.gone,
   });
 }
 
@@ -314,6 +334,8 @@ export interface AgentLoginsReport {
   kept: string[];
   /** The Claude credential push that runs first. */
   claude: CredentialPushOutcome;
+  /** Path → the name of the user's other laptop on record for a file the host kept, where it is known. */
+  macs?: Record<string, string>;
   /** The receiver's outcome, when the bundle was sent. */
   receiver?: AgentAuthPushOutcome;
   /** Which harnesses shipped, for a log line. */
@@ -321,9 +343,13 @@ export interface AgentLoginsReport {
 }
 
 export interface PushAgentLoginsOptions {
+  /** Injection for tests: the server's device rows (default: hostReservations asks it). */
+  reservations?: Parameters<typeof withReservation>[1];
   localGitRoot?: string;
   onProgress?: Progress;
   config?: Config | null;
+  /** Device id → its shown name, to name the laptop a refused login belongs to. */
+  deviceNames?: ReadonlyMap<string, string>;
   /** Injection for tests. */
   deps?: Partial<{
     pushClaude: (host: RemoteHost) => CredentialPushOutcome;
@@ -333,12 +359,11 @@ export interface PushAgentLoginsOptions {
 }
 
 /**
- * Push the Claude credential and the agent auth bundle to a host, now and
- * synchronously (the prepare path, the wake commands, provisioning,
+ * Push the Claude credential and the agent auth bundle to a host now (the prepare path, the wake commands, provisioning,
  * `cast hosts sync-auth`). Never throws: a host with the Claude login alone
  * is still useful. Every skip, kept file and refusal is logged.
  */
-export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOptions = {}): AgentLoginsReport {
+export async function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOptions = {}): Promise<AgentLoginsReport> {
   const log = opts.onProgress ?? (() => {});
   const config = opts.config === undefined ? readLocalConfig() : opts.config;
   const pushClaude = opts.deps?.pushClaude ?? copyCredentialToRemote;
@@ -355,9 +380,9 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
     log("agent logins not pushed: not logged in on this laptop — cast login");
     return { ...base, pushed: false, reason: "not logged in on this laptop — cast login", shipped: "" };
   }
-  const src = opts.deps?.sources?.() ?? { home: laptopHome(), now: Date.now(), deviceId: localDeviceId() };
+  const src = opts.deps?.sources?.() ?? { home: laptopHome(), now: Date.now(), deviceId: localDeviceId(), gone: loginsGoneForGood(defaultConfigDir()) };
   const { bundle, skipped, envSkipped } = agentLoginsBundleFor(host, opts.localGitRoot, { ...src, userId: config.user_id });
-  for (const s of skipped) log(`${s.id} login not pushed: ${s.reason}${s.reason === "access token expired" || s.reason === "logged-out stub" ? ` — run ${s.id} login on this machine` : ""}`);
+  for (const s of skipped) log([`${s.id} login not pushed: ${s.reason}`, skippedLoginAdvice(s)].filter(Boolean).join(" — "));
   if (envSkipped.length) log(`settings.json env keys left behind: ${envSkipped.map((e) => `${e.key} (${e.reason})`).join(", ")}`);
   try {
     assertNoLaptopPaths(bundle, src.home);
@@ -366,10 +391,12 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
     log(`agent logins not pushed: ${reason}`);
     return { ...base, skipped, envSkipped, pushed: false, reason, shipped: describeBundle(bundle) };
   }
-  const shipped = describeBundle(bundle);
+  let shipped = describeBundle(bundle);
   let receiver: AgentAuthPushOutcome;
   try {
-    receiver = (opts.deps?.push ?? copyAgentAuthToRemote)(host, bundle);
+    const sent = await bundleToSend(host, bundle, opts.reservations);
+    shipped = describeBundle(sent);
+    receiver = (opts.deps?.push ?? copyAgentAuthToRemote)(host, sent);
   } catch (err) {
     receiver = { pushed: false, kept: [], reason: err instanceof Error ? err.message : String(err) };
   }
@@ -377,12 +404,15 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
     log(`agent logins not pushed: ${receiver.reason}`);
     return { ...base, skipped, envSkipped, pushed: false, reason: receiver.reason, receiver, shipped };
   }
-  for (const k of receiver.kept) log(keptLoginNote(k));
+  const { onRecord = {}, ...outcome } = receiver;
+  receiver = outcome;
+  const macs = Object.fromEntries(Object.entries(onRecord).flatMap(([p, id]) => { const name = opts.deviceNames?.get(id); return name ? [[p, name]] : []; }));
+  for (const k of receiver.kept) log(keptLoginNote(k, macs));
   for (const e of receiver.errors ?? []) log(`agent login not written on the host: ${e}`);
   if (receiver.unparseableSettings) log("the host's ~/.claude/settings.json is not valid JSON — provider keys not merged");
   if (receiver.said) log(receiver.said);
   else log(`agent logins pushed: ${shipped}${receiver.env?.length ? ` (env: ${receiver.env.join(", ")})` : ""}`);
-  return { ...base, skipped, envSkipped, kept: receiver.kept, pushed: true, receiver, shipped };
+  return { ...base, skipped, envSkipped, kept: receiver.kept, ...(Object.keys(macs).length ? { macs } : {}), pushed: true, receiver, shipped };
 }
 
 export interface ToolsForPrepareOptions {
@@ -560,7 +590,7 @@ export async function readyHostCast(
 ): Promise<string | undefined> {
   // `cast remote move` knows a host by its address, not its id.
   const entry = readHosts().find((h) => h.id === cloudId || h.address === cloudId);
-  if (!entry || !copiesTo(host).home) return undefined;
+  if (!entry || homeRefused(host)) return undefined;
   // Lazy: hosts/updateHost reaches browser/provisionLinux, which imports this module.
   const { castForPrepare, hostCastPlatform } = await import("../hosts/updateHost.js");
   return (opts.step ?? castForPrepare)(host, hostCastPlatform(entry), log, { hostId: entry.id, deviceId: entry.deviceId, session: opts.session });
@@ -588,17 +618,17 @@ export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions
     throw new Error(`the host's disk is full (${(free / 1024 ** 2).toFixed(0)} MiB free): remove old worktrees there with cast ws ls and cast ws destroy`);
   }
   let logins: AgentLoginsReport | undefined;
-  const pushLogins = () => {
+  const pushLogins = async () => {
     try {
-      logins = pushAgentLoginsNow(host, { localGitRoot: opts.localGitRoot, onProgress: log, deps: opts.loginsDeps });
+      logins = await pushAgentLoginsNow(host, { localGitRoot: opts.localGitRoot, onProgress: log, deps: opts.loginsDeps, reservations: opts.reservations });
     } catch (err) {
       log(`agent logins step failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
-  const { home, why } = copiesTo(host);
-  if (!home) {
+  const why = homeRefused(host);
+  if (why) {
     log(`no codecast update, setup, tools, git or config files: ${why}`);
-    if (!opts.skipLogins && opts.pushLogins !== false) pushLogins();
+    if (!opts.skipLogins && opts.pushLogins !== false) await pushLogins();
     return { mirror: "not mirrored", signInsOnly: why, ...(logins ? { logins } : {}) };
   }
   let tools: HostToolsReport | undefined;
@@ -625,7 +655,7 @@ export async function readyHostHome(host: RemoteHost, opts: ReadyHostHomeOptions
     }
   }
   if (!opts.skipLogins && opts.pushLogins !== false) {
-    pushLogins();
+    await pushLogins();
     tools = toolsForPrepare(host, log, { localGitRoot: opts.localGitRoot, extraTools: opts.extraTools, install: opts.toolsInstall, deps: opts.toolsDeps });
   }
   const git = opts.skipGit ? undefined : gitForPrepare(host, cloudId, log, { localGitRoot: opts.localGitRoot, repoPath: opts.repoPath, gitIdentity: opts.gitIdentity });
@@ -644,6 +674,8 @@ export interface PrepareCloudHostOptions {
   onProgress?: Progress;
   /** Each placement step as it begins (contracts/cloudPlacementProgress). */
   onStep?: (step: CloudPlacementStep) => void;
+  /** Called with the host's own device id once it is reached and before anything is written there; a throw leaves it as it was. */
+  onReached?: (deviceId: string) => Promise<void>;
   /** Injection for tests: the host cast step (readyHostHome's castStep). */
   castStep?: ReadyHostHomeOptions["castStep"];
   session?: ReadyHostHomeOptions["session"];
@@ -667,10 +699,12 @@ export async function wakeCloudHost(opts: PrepareCloudHostOptions): Promise<Prep
   opts.onStep?.("wake");
   const up = await ensureUp(cloud, log);
   const host = toRemoteHost(up);
-  const deviceId = await learnHostDeviceId(up, host);
+  const deviceId = await (opts.onReached ? confirmHostDeviceId : learnHostDeviceId)(up, host);
+  if (!deviceId && up.deviceId) throw new Error(unconfirmedHost(up.id));
   if (!deviceId) {
     throw new Error(`${up.id} runs no codecast daemon — provision it first: cast hosts provision ${up.id}`);
   }
+  await opts.onReached?.(deviceId);
   const repoPath = remoteRepoPath(host, opts.repoRoot);
   // Host-home steps BEFORE the checkout: the known_hosts pin and the device
   // key are what let the host's own clone/fetch succeed.
@@ -712,6 +746,8 @@ export function refreshCloudCheckout(
 export async function prepareCloudHost(opts: PrepareCloudHostOptions): Promise<PreparedHost> {
   const log = opts.onProgress ?? (() => {});
   const prepared = await wakeCloudHost(opts);
+  // Bringing its home up to date can take minutes, so ask again before the checkout is touched.
+  await opts.onReached?.(prepared.deviceId);
   opts.onStep?.("checkout");
   refreshCloudCheckout(prepared, { moveHead: false }, log);
   await mirrorProjectContext(prepared.host, opts.repoRoot, prepared.repoPath, log, { cloudId: prepared.cloud.id, previousAddress: prepared.previousAddress, mirroredAlready: true });

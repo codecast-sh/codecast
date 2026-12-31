@@ -55,6 +55,16 @@ test("long messages are summarized in one call and kept; a short one is left alo
   expect(calls).toBe(1);
 });
 
+test("a summary kept under an older version is written afresh in its own row", async () => {
+  const s = await seed();
+  await s.t.run((ctx) => ctx.db.insert("message_gists", { conversation_id: s.conv, message_id: s.a, gist: "A long line from before.", created_at: 1 }));
+  expect(await s.ask(s.owner, [s.a])).toEqual([{ message_id: s.a, gist: "Line 1." }]);
+  const rows = await s.t.run((ctx) => ctx.db.query("message_gists").collect());
+  expect(rows.map((r) => r.gist)).toEqual(["Line 1."]);
+  expect(await s.ask(s.owner, [s.a])).toEqual([{ message_id: s.a, gist: "Line 1." }]);
+  expect(calls).toBe(1);
+});
+
 test("someone who may not read the conversation gets nothing, written or not", async () => {
   const s = await seed();
   expect(await s.ask(s.stranger, [s.a])).toEqual([]);

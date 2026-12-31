@@ -57,7 +57,8 @@ async function settle(t: T, forMs = 20_000) {
  *  confirmed, as a Google, Apple or GitHub sign-in or an entered code does. */
 async function person(t: T, email: string, proven: boolean) {
   const user = await t.run((ctx) => ctx.db.insert("users", { email, ...(proven ? { emailVerificationTime: 1 } : {}) } as any));
-  const authed = t.withIdentity({ subject: user });
+  const session = await t.run((ctx) => ctx.db.insert("authSessions", { userId: user, expirationTime: Date.now() + 60_000 }));
+  const authed = t.withIdentity({ subject: `${user}|${session}` });
   const { conversation_id } = await authed.mutation(api.assistant.entry.startConversation, {});
   return { user, authed, conversationId: conversation_id as Id<"conversations"> };
 }
@@ -138,7 +139,8 @@ describe("the Free gate", () => {
 
     s = await view(t, conversationId);
     expect(s.conversation?.hosted_stop).toBeUndefined();
-    expect(s.messages.at(-1)?.content).toBe("Lisbon it is. Here's a plan.");
+    const resumed = await authed.query(api.conversations.getConversationMessages, { conversation_id: conversationId });
+    expect(resumed?.messages.at(-1)?.content).toBe("Lisbon it is. Here's a plan.");
     expect((await t.run((ctx) => ctx.db.get(user)))?.emailVerificationTime).toBeGreaterThan(0);
     const mailbox = await t.run((ctx) => ctx.db.query("assistant_free_mailboxes").collect());
     expect(mailbox.map((row) => [row.mailbox, row.user_id])).toEqual([["dana@example.com", user]]);

@@ -108,6 +108,8 @@ export function principalOf(s: any): string | null {
 // Keyed by principal and epoch (review): account A's floor must not stand in
 // for account B's, and a resync or rejoin must recut every mounted floor.
 const floorPrefix = (principal: string | null, epoch: number) => `${principal}:${epoch}:`;
+/** The account this window's store holds now, and its epoch: a read made under one never lands under another. */
+export const accountEpochOf = (s: any): string => floorPrefix(principalOf(s), s.syncLogFloorEpoch);
 export function bootstrapFloorKey(principal: string | null, epoch: number, key: string, args: unknown): string {
   return `${floorPrefix(principal, epoch)}${bootstrapKey(key, args)}`;
 }

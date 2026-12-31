@@ -1,8 +1,8 @@
 // `cast force-update`, a command group (commandGroups.ts) registered at the
 // end: which floor a call moves, decided here so it is tested without a
-// backend. Platform staff raise the global floor; a team's admins and its
-// Release Captain raise the team's, named with --team; a team's admins alone
-// lower or clear it. Every raise is checked against latest.json: a floor above
+// backend. Platform staff raise the global floor; a team's admins raise,
+// lower or clear the team's, named with --team.
+// Every raise is checked against latest.json: a floor above
 // every published release is one no machine reaches, and each one below it
 // would try again on every check.
 

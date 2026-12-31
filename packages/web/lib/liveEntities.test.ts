@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from "bun:test";
-import { isForeignSession, findEntityInStore, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
+import { isForeignSession, entityTypeInStore, findEntityInStore, heldSessionTitle, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
 
 // Regression for "dismiss doesn't stick on a session assigned to me": the
 // resolver ignored the owner signals, so hideSessionInDraft treated an
@@ -172,6 +172,32 @@ describe("derivePeople", () => {
   });
 });
 
+describe("heldSessionTitle", () => {
+  const ID = "jx7c6zkfhz63vxwbaarvcmrg9h8ca720";
+  const TWIN = "jx7c6zk" + "0".repeat(25);
+
+  // Synced session rows carry no short_id field: all 3,652 in one real store.
+  it("names a session by the start of its id when the row has no short_id", () => {
+    const sessions = { [ID]: { _id: ID, title: "Fork flicker" } };
+    expect(heldSessionTitle({ sessions }, "JX7C6ZK")).toBe("Fork flicker");
+    // A deep link seeds a titleless conversation row beside the session row.
+    expect(heldSessionTitle({ sessions, conversations: { [ID]: { _id: ID, is_own: true } } }, "jx7c6zk")).toBe("Fork flicker");
+  });
+
+  it("says nothing when two held sessions share the short id, and a longer one tells them apart", () => {
+    const shared = { sessions: { [ID]: { title: "Fork flicker" } }, conversations: { [TWIN]: { title: "Twin" } } };
+    expect(heldSessionTitle(shared, "jx7c6zk")).toBeUndefined();
+    expect(heldSessionTitle(shared, "jx7c6zkf")).toBe("Fork flicker");
+    expect(heldSessionTitle(shared, "jx7c6zk0")).toBe("Twin");
+  });
+
+  it("says nothing for a session the store does not hold, or a reference of another kind", () => {
+    expect(heldSessionTitle({ sessions: {} }, "jx7c6zk")).toBeUndefined();
+    expect(heldSessionTitle(null, "jx7c6zk")).toBeUndefined();
+    expect(heldSessionTitle({ sessions: { [ID]: { title: "x" } } }, "ct-1")).toBeUndefined();
+  });
+});
+
 describe("a task's one owning session", () => {
   const linked = [{ _id: "a", is_owner: true }, { _id: "b" }];
 
@@ -184,5 +210,22 @@ describe("a task's one owning session", () => {
   test("the snapshot flag stands in only for a session the store does not hold", () => {
     expect(taskOwnerOf(linked, {}, "t1")?._id).toBe("a");
     expect(taskOwnerOf([{ _id: "b" }], {}, "t1")).toBeNull();
+  });
+});
+
+describe("a code change in the store", () => {
+  const row = (updated_at: number, title: string) => ({ _id: "c1", short_id: "chg-7", title, updated_at });
+  const state = (list: any, detail: any) => ({ codeChanges: list ? { c1: list } : {}, codeChangeDetails: detail ? { c1: detail } : {} });
+
+  test("resolves by chg-N and by Convex id", () => {
+    expect(findEntityInStore(state(row(1, "Fix it"), null), "change", "CHG-7")?.title).toBe("Fix it");
+    expect(findEntityInStore(state(row(1, "Fix it"), null), "change", "c1")?.title).toBe("Fix it");
+    expect(entityTypeInStore(state(row(1, "Fix it"), null), "c1")).toBe("change");
+    expect(findEntityInStore({}, "change", "chg-7")).toBeUndefined();
+  });
+
+  test("its own read lays on what only that read returns, and the record keeps its words", () => {
+    const found: any = findEntityInStore(state(row(2, "Renamed"), { _id: "c1", short_id: "chg-7", owner: "Dana" }), "change", "chg-7");
+    expect([found.title, found.owner]).toEqual(["Renamed", "Dana"]);
   });
 });

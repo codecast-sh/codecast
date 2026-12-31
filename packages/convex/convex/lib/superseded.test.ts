@@ -31,6 +31,11 @@ function fakeCtx(docs: Row[], tables: Record<string, Row[]>) {
             rows = [...rows].sort((a, b) => (dir === "desc" ? b.created_at - a.created_at : a.created_at - b.created_at));
             return builder;
           },
+          filter: (f: (q: any) => (r: Row) => boolean) => {
+            const keep = f({ field: (k: string) => (r: Row) => r[k], eq: (a: (r: Row) => unknown, b: unknown) => (r: Row) => a(r) === b });
+            rows = rows.filter(keep);
+            return builder;
+          },
           take: async (n: number) => { reads.push(`${table}.${index}`); return rows.slice(0, n); },
           first: async () => { reads.push(`${table}.${index}`); return rows[0] ?? null; },
           collect: async () => { reads.push(`${table}.${index}`); return rows; },

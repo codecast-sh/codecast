@@ -72,7 +72,7 @@ const BINARIES: Record<string, string> = {
 // constant bumped by the release lagged every release by a commit and a
 // Railway build (1.1.119 downloaded as 1.1.118, 2026-09-24). The constant is
 // only the fallback when the feed cannot be read.
-const MAC_DMG_VERSION = "1.1.155";
+const MAC_DMG_VERSION = "1.1.159";
 /** The latest version a desktop feed under desktop/ names, read at most once a
  * minute; `fallback` until the feed is read. latest-mac.yml is the Mac feed,
  * latest.yml the Windows one (electron-updater's names). */
@@ -113,7 +113,7 @@ app.get("/api/health", async (c) =>
 // Whether a site lets the browser pane frame it (server/frameCheck.ts).
 app.get("/api/frame-check", async (c) => {
   c.header("Cache-Control", "private, max-age=600");
-  return c.json(await frameCheckResponse(new URL(c.req.url).searchParams));
+  return c.json(await frameCheckResponse(new URL(c.req.url).searchParams, c.req.header("cf-connecting-ip")?.trim()));
 });
 
 app.get("/download/mac", async (c) => {

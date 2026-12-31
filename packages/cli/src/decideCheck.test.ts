@@ -50,10 +50,45 @@ describe("each reader's brief", () => {
   test("the command says who a page just published opens for", () => {
     const url = "https://codecast.sh/a/abc123";
     expect(pageAccessLine([{ url, card_only: true }], false)).toContain("you, this card's team");
-    expect(pageAccessLine([{ url, card_only: false }], true)).toContain("anyone with the link (--public)");
-    expect(pageAccessLine([{ url, card_only: false }], false)).toContain("keeps the access it had");
+    expect(pageAccessLine([{ slug: "abc123", url, card_only: false }], true, ["abc123"])).toContain("anyone with the link (--public)");
     // A page attached by its link was not published here: nothing to say.
     expect(pageAccessLine([{ url }], false)).toBeNull();
+  });
+
+  test("a page published from its file before is spoken of as it stands once the decision is posted", () => {
+    const published = [{ slug: "file01", url: "https://codecast.sh/a/file01", card_only: false }];
+    const line = (result: { open_pages?: string[] }) => {
+      const { open, shut } = attachedPages(result, ["file01"], published);
+      expect(shut).toEqual([]);
+      return pageAccessLine(published, false, open, shut)!;
+    };
+    // The server names no open page; its gate and expiry are not established by that absence.
+    const closed = line({});
+    expect(closed).toContain("/a/file01");
+    expect(closed).toContain("The link alone did not open it when the decision was posted");
+    expect(closed).not.toContain("open to anyone");
+    expect(closed).not.toContain("it opens for you");
+    expect(closed).not.toContain("--public");
+    // Opened on purpose, or it could not be closed.
+    const open = line({ open_pages: ["file01"] });
+    expect(open).toContain("stays open to anyone with the link");
+    expect(open).toContain("/a/file01");
+    expect(open).not.toContain("The link alone");
+    expect(open).not.toContain("\n");
+  });
+
+  test("--public reports a confirmed public file independently of an unavailable report", () => {
+    const published = [
+      { slug: "expired1", url: "https://codecast.sh/a/expired1", card_only: false },
+      { slug: "public12", url: "https://codecast.sh/a/public12", card_only: false },
+    ];
+    const { open, shut } = attachedPages({ open_pages: ["public12"] }, published.map((page) => page.slug), published);
+    expect([open, shut]).toEqual([["public12"], []]);
+    const lines = pageAccessLine(published, true, open, shut)!.split("\n");
+    expect(lines.find((line) => line.includes("anyone with the link (--public)"))).toContain(published[1].url);
+    expect(lines.find((line) => line.includes("anyone with the link (--public)"))).not.toContain(published[0].url);
+    expect(lines.find((line) => line.includes("The link alone did not open it"))).toContain(published[0].url);
+    expect(lines.find((line) => line.includes("The link alone did not open it"))).not.toContain(published[1].url);
   });
 
   test("a page attached by link or slug that is open is named, with what to do for a closed one", () => {
@@ -61,7 +96,7 @@ describe("each reader's brief", () => {
     const given = ["abc123", "def456", "file01", undefined];
     const { open, shut } = attachedPages({ open_pages: ["abc123", "def456", "file01", "older1"] }, given, published);
     expect(shut).toEqual([]);
-    expect(open).toEqual(["abc123", "def456"]);
+    expect(open).toEqual(["abc123", "def456", "file01"]);
     const line = pageAccessLine([{ slug: "abc123" } as any], false, open)!;
     expect(line).toContain("stays open to anyone with the link");
     expect(line).toContain("/a/abc123");
@@ -97,6 +132,18 @@ describe("each reader's brief", () => {
     expect(record).toContain("does a person need to be asked");
     expect(record).toContain("wording a named person owns");
     expect(record).toContain("stand_down");
+  });
+
+  test("only the record reader, who runs the page's commands, is told to work in one private folder, keep it and name it", () => {
+    expect(readerBrief("record", card, null)).toContain("Run them in a private folder");
+    expect(readerBrief("record", card, null)).toContain("Leave the folder in place when you finish");
+    expect(readerBrief("record", card, null)).toContain("The last line of your findings, on a pass too, gives its full path and\nmachine, and says that it shows only the last check");
+    expect(readerBrief("cold", card, null)).not.toContain("private folder");
+  });
+
+  test("the record reader asks for a file's path instead of searching the disk, and leaves nothing running", () => {
+    expect(readerBrief("record", card, null)).toContain("ask the asking session for the path and the machine");
+    expect(readerBrief("record", card, null)).toContain("stop any command of yours\nthat is still running");
   });
 
   test("words a rule requires are noted by the cold reader and their rule is tested by the record reader", () => {
@@ -210,4 +257,12 @@ describe("how the CLI shows a read card", () => {
   test("edit and cancel with no id find a card still with its readers", () => {
     expect(pickDecisionTarget([row({})])).toEqual({ id: "sd-42" });
   });
+});
+
+test("only the record reader gets the recipients, even when an older server cannot supply them", () => {
+  for (const recipients of ["Ana (Founder), Ben", undefined]) {
+    const shown = cardToRead({ decision: { question: card.question, recipients } }, card.handle);
+    expect(readerBrief("record", shown, null)).toContain(`It goes to: ${recipients ?? "could not be read"}\n`);
+    expect(readerBrief("cold", shown, null)).not.toContain("It goes to:");
+  }
 });

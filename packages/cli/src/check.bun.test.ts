@@ -12,8 +12,9 @@ import { CheckFailure, summarize } from "./checkOutcome.js";
 import { bunRunCap, bunRunFits, readCheckConfig, readChecker, readWatchState, removeOwnState, watchDir, watcherIdentity, writeWatchState } from "./check.js";
 import { bunBinary, bunCachePath, bunCheckArgs, BUN_CACHE_MIN_VERSION, bunCheckUnavailable, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, runCheckProcess, treeSignature, versionAtLeast } from "./checkBun.js";
 import { programFiles } from "./checkAffected.js";
-import { bunPeakKey, repoOf } from "./check.js";
-import { readPeaks } from "./watcherMemory.js";
+import { bunPeakKey, listQueue, queueDir, repoOf, STAY_FIRST_ENV } from "./check.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
+import { machineMemoryProbe, readPeaks } from "./watcherMemory.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 
 // bun's fixed 5s per test, stretched for the machine's load.
@@ -303,6 +304,78 @@ mkdir -p "${dir}"; touch "${bunCachePath(dir)}"; sleep 0.6\necho "✓ No type er
     expect(bunRunFits(1, 4, 3 * GB, free(40), total)).toBe(true);
     expect(bunRunFits(4, 4, 0, free(40), total)).toBe(false);
   });
+
+  test("a run behind another in line leaves that one its slot and its memory, and one behind a tsc ask alone starts", async () => {
+    const GB = 2 ** 30;
+    const realMemory = { ...machineMemoryProbe };
+    const realRuns = process.env.CAST_CHECK_BUN_RUNS;
+    // The one first in line: it stands there, and has not looked since the slot came free.
+    fs.mkdirSync(queueDir(), { recursive: true });
+    const first = (ticket: object) => fs.writeFileSync(path.join(queueDir(), "first.json"), JSON.stringify({ pid: process.pid, root: tree, project: "first", at: 1, ...ticket }));
+    const notes: string[] = [];
+    const later = async (name: string) => {
+      const start = (_r: string, _t: unknown, _b: string, id: string) => putResult(watchDir(tree, name), { runId: id, startedAt: Date.now(), finishedAt: Date.now(), errors: 0, diagnostics: "" });
+      return checkWithBun({ name, tsconfig: "x" }, tree, { bin: "/bin/bun", start, signature: () => null, queueWaitMs: 1_000, note: (l) => notes.push(l) }).then(() => "answered", (e) => e.kind as string);
+    };
+    try {
+      machineMemoryProbe.read = () => null;
+      process.env.CAST_CHECK_BUN_RUNS = "1";
+      first({ bunRun: 4 });
+      expect(await later("a")).toBe("busy");
+      first({});
+      expect(await later("b")).toBe("answered");
+      process.env.CAST_CHECK_BUN_RUNS = "2";
+      first({ bunRun: 4 });
+      expect(await later("c")).toBe("answered");
+      // Two slots, and memory for the first in line alone.
+      machineMemoryProbe.totalBytes = () => 64 * GB;
+      machineMemoryProbe.read = () => ({ availableBytes: 5 * GB, swapUsedBytes: 0, swapTotalBytes: 8 * GB }) as never;
+      notes.length = 0;
+      expect(await later("d")).toBe("busy");
+      expect(notes.at(-1)).toMatch(/^queued: 1 ask ahead, the machine has less memory free/);
+    } finally {
+      Object.assign(machineMemoryProbe, realMemory);
+      if (realRuns === undefined) delete process.env.CAST_CHECK_BUN_RUNS;
+      else process.env.CAST_CHECK_BUN_RUNS = realRuns;
+    }
+  }, 60_000);
+
+  test("the first in line stays while a run in flight holds the memory it needs, and takes its place when that ends", async () => {
+    const GB = 2 ** 30;
+    const realMemory = { ...machineMemoryProbe };
+    const was = { CAST_CHECK_BUN_RUNS: process.env.CAST_CHECK_BUN_RUNS, [STAY_FIRST_ENV]: process.env[STAY_FIRST_ENV] };
+    const inFlight = watchDir(tree, "in-flight");
+    try {
+      process.env.CAST_CHECK_BUN_RUNS = "2";
+      process.env[STAY_FIRST_ENV] = "1";
+      machineMemoryProbe.totalBytes = () => 64 * GB;
+      machineMemoryProbe.read = () => ({ availableBytes: GB, swapUsedBytes: 0, swapTotalBytes: 8 * GB }) as never;
+      writeWatchState(inFlight, { pid: process.pid, project: "in-flight", tsconfig: "x", root: tree, startedAt: Date.now(), inProgress: true, checker: "bun", runId: "r" });
+      const notes: string[] = [];
+      let started = 0;
+      const start = (_r: string, _t: unknown, _b: string, id: string) => {
+        started++;
+        putResult(watchDir(tree, "web"), { runId: id, startedAt: Date.now(), finishedAt: Date.now(), errors: 0, diagnostics: "" });
+      };
+      const answer = checkWithBun({ name: "web", tsconfig: "x" }, tree, { bin: "/bin/bun", start, signature: () => null, queueWaitMs: 1_000, budgetMs: 60_000, note: (l) => notes.push(l) }).then(() => "answered", (e) => e.kind as string);
+      await pollUntil(() => listQueue().length === 1, "the ask joining the queue");
+      // Each turn of its wait takes the program's start.lock: one past the queue's wait, and the one after it.
+      const turnAt = () => fs.statSync(watchDir(tree, "web")).mtimeMs;
+      const past = Date.now() + 1_000;
+      await pollUntil(() => turnAt() > past, "a turn past the queue's wait");
+      const turn = turnAt();
+      await pollUntil(() => turnAt() > turn + 500, "the turn after it");
+      expect([listQueue().length, started]).toEqual([1, 0]);
+      // No ask ahead is named: scripts/flow-check.sh puts it on the run's page as first in line.
+      expect(notes.filter((l) => l.startsWith("queued"))).toEqual([expect.stringMatching(/^queued: the machine has less memory free/)]);
+      removeOwnState(inFlight, process.pid);
+      expect(await answer).toBe("answered");
+      expect(started).toBe(1);
+    } finally {
+      Object.assign(machineMemoryProbe, realMemory);
+      for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }, 60_000);
 
   test("a later run's result never takes the place of the one an ask waits for", async () => {
     const dir = watchDir(tree, "web");

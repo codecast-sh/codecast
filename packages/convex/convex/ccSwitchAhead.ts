@@ -12,7 +12,7 @@ import {
   resolveDeviceProfile,
   type AutoSwitchProfile,
 } from "./ccAccountsShared";
-import { DAEMON_COMMAND_TTL_MS, headroomScore, limitWindows, type CcUsage } from "@codecast/shared/contracts";
+import { rankForMachine, type AccountChoice, DAEMON_COMMAND_TTL_MS, headroomScore, limitWindows, type CcUsage } from "@codecast/shared/contracts";
 
 // Switch-ahead thresholds: the fleet moves off an account while its windows
 // still have room, before Claude Code's grace window (at 100%) and its
@@ -103,7 +103,7 @@ export function isNearUsageLimit(
  * session that later parks is restarted onto it. Reads the fleet account's
  * meter (live statusLine readings keep it within seconds) and ignores a reading taken before the fleet last
  * moved, which describes the previous account's burn. The target is the
- * account with the most room that is not itself near a limit, not tried in
+ * first account in this machine's order (rankForMachine) that is not itself near a limit, not tried in
  * this window without fresh evidence (the same blackout decideAutoSwitch
  * uses), and clearly better than staying. `models` are the models the fleet's
  * running sessions use; a scoped week of any other model is ignored on both
@@ -118,6 +118,7 @@ export function decideSwitchAhead(input: {
   attempts: Array<{ profile: string; at: number }>;
   lastActionAt?: number;
   models?: readonly string[];
+  choice?: AccountChoice;
 }): { profile: string } | null {
   const { now, fleetEmail, profiles, models } = input;
   const fleet = profiles.find((p) => p.email && p.email === fleetEmail);
@@ -130,7 +131,7 @@ export function decideSwitchAhead(input: {
     session: SWITCH_AHEAD_LAST_CALL_PERCENT,
     weekly: SWITCH_AHEAD_LAST_CALL_PERCENT,
   });
-  const target = fallbackProfiles(profiles, fleetEmail, now, models).find((p) => {
+  const target = rankForMachine(fallbackProfiles(profiles, fleetEmail, now, models), input.choice, now).find((p) => {
     if (isNearUsageLimit(p.usage, now, models)) return false;
     const tried = input.attempts.reduce((max, a) => (a.profile === p.name && a.at > max ? a.at : max), 0);
     if (tried && now - tried < AUTO_SWITCH_SESSION_WINDOW_MS && (p.usage?.fetched_at ?? 0) < tried + AUTO_SWITCH_ATTEMPT_EVIDENCE_MS) return false;

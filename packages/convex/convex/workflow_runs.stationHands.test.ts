@@ -48,7 +48,7 @@ const cliKill = (ctx: any, session: any, extra: Record<string, any> = {}) =>
   (cliSetSessionVisibility as any)._handler({ db: ctx.db, auth: { getUserIdentity: async () => null } }, { api_token: TOKEN, session: String(session), action: "kill", ...extra });
 
 const report = (t: any, run: any, extra: Record<string, any>) =>
-  t.run((ctx: any) => (updateProgress as any)._handler({ db: ctx.db }, { api_token: TOKEN, run_id: run, current_node_id: extra.node_id, ...extra }));
+  t.run((ctx: any) => (updateProgress as any)._handler({ db: ctx.db, scheduler: ctx.scheduler ?? { runAfter: async () => {} } }, { api_token: TOKEN, run_id: run, current_node_id: extra.node_id, ...extra }));
 
 const state = (t: any, id: any) => t.run(async (ctx: any) => {
   const conv = await ctx.db.get(id);

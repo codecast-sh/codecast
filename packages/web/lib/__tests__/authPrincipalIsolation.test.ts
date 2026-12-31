@@ -76,6 +76,7 @@ function fakeClient() {
     address: CONVEX_URL,
     options: {},
     verbose: false,
+    mutation: async () => null,
     action: async (name: string) => {
       if (String(name).includes("signOut")) return null;
       const token = issue(nextSignIn.principalId, nextSignIn.sessionId);

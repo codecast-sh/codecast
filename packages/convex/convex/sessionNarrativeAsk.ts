@@ -4,8 +4,8 @@
 import { v } from "convex/values";
 import { mutation } from "./functions";
 import { bumpWindow } from "./ipRateLimit";
-import { readNarrativeRow } from "./lib/sessionNarrativeTrigger";
-import { narrativeReader, writeWhenDue } from "./sessionNarratives";
+import { keepsReady, readNarrativeRow } from "./lib/sessionNarrativeTrigger";
+import { MANY, narrativeReader, newRow, writeAhead, writeWhenDue } from "./sessionNarratives";
 
 /** Writes one person's looking may start in an hour; turns ending in sessions they read are not counted. */
 export const NARRATIVE_RATE = { max: 60, window_ms: 60 * 60_000 };
@@ -21,9 +21,22 @@ export const touch = mutation({
     const now = Date.now();
     const found = await readNarrativeRow(ctx, args.conversation_id);
     if (found && now - found.viewed_at > VIEW_STAMP_MS) await ctx.db.patch(found._id, { viewed_at: now });
-    // A new row starts settled with nothing written, which is what makes it due.
-    const row = found ?? (await ctx.db.get(await ctx.db.insert("session_narratives", { conversation_id: args.conversation_id, status: "ready", asked_at: 0, viewed_at: now })))!;
+    const row = found ?? (await newRow(ctx, args.conversation_id, now));
     await writeWhenDue(ctx, reader.conversation, row, async () => (await bumpWindow(ctx.db, `overview:${reader.userId}`, NARRATIVE_RATE.max, NARRATIVE_RATE.window_ms)).ok);
     return { ok: true };
+  },
+});
+
+/** These sessions are at hand in someone's inbox and have no overview yet: the ones a person is following get one (keepsReady). */
+export const prepare = mutation({
+  args: { conversation_ids: v.array(v.id("conversations")) },
+  handler: async (ctx, args): Promise<null> => {
+    for (const id of args.conversation_ids.slice(0, MANY)) {
+      const reader = await narrativeReader(ctx, id);
+      if (!reader) continue;
+      const row = await readNarrativeRow(ctx, id);
+      if (keepsReady(reader.conversation, row, Date.now())) await writeAhead(ctx, reader.conversation, row);
+    }
+    return null;
   },
 });

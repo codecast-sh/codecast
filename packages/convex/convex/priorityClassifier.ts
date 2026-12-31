@@ -21,6 +21,7 @@ import { linkSession } from "./lib/priorityLinkWrite";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { classifierOn, classifierReads, rerunUnassigned } from "./lib/priorityClassifierHook";
 import { notMaterial } from "./lib/priorityFixSessions";
+import { pinsAsRead } from "./lib/roleDocs";
 import { personTyped } from "./lib/priorityPassSchedule";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import {
@@ -121,7 +122,7 @@ export async function sessionFor(ctx: { db: any }, conv: Doc<"conversations">, w
     const pin: Doc<"thread_state_events"> | null = asOf.pin
       ? await ctx.db.query("thread_state_events").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id).lte("at", asOf.at)).order("desc").first()
       : null;
-    return { title: conv.earlier_titles?.[0] ?? conv.title ?? "", first_prompt: conv.first_prompt ?? "", pin: pin?.text ? { text: pin.text, status: pin.status } : null, typed, tasks };
+    return { title: conv.earlier_titles?.[0] ?? conv.title ?? "", first_prompt: conv.first_prompt ?? "", pin: pin?.text ? { text: (await pinsAsRead(ctx)(pin)).text, status: pin.status } : null, typed, tasks };
   }
   const pin: Doc<"thread_state_events"> | null = await ctx.db.query("thread_state_events").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id)).order("desc").first();
   return {

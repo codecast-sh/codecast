@@ -2,7 +2,7 @@
 // bookmark, a link that names no filter) opens the filters the viewer last chose on that page, and is rewritten in
 // place to name them, so a copy of it opens them too. Each change is saved per viewer in the ui prefs bag
 // (page_filters, stamped, so it follows them to every device), in the address's own encoding.
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useInboxStore, type ClientUI } from "../store/inboxStore";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { usePathname, useRouter } from "next/navigation";
@@ -49,7 +49,8 @@ export function rememberFilters(page: string, values: Record<string, string | nu
 }
 
 /** The filters `page` opens with: the address's when it names any of `keys`, else the viewer's last ones (saved with
- *  rememberFilters). A bare address is rewritten to name the remembered filters once they are known. */
+ *  rememberFilters). A bare address is rewritten to name the remembered filters once they are known, and only then: a
+ *  pick made later is written by its own page, which may have moved the address on without the router. */
 export function useRememberedFilters(page: string, keys: readonly string[], params: Params | null | undefined): URLSearchParams {
   const saved = useInboxStore((s) => (s.clientState.ui as PageFilterPrefs | undefined)?.page_filters?.[page]);
   const last = useMemo(() => (saved === undefined ? null : new URLSearchParams(saved)), [saved]);
@@ -58,9 +59,14 @@ export function useRememberedFilters(page: string, keys: readonly string[], para
   // Through the router, never window.location: a hidden or prewarmed pane rewrites only its own tab's address.
   const router = useRouter();
   const pathname = usePathname();
+  const known = useInboxStore((s) => s.clientStateInitialized);
+  const settled = useRef<string | null>(null);
   useWatchEffect(() => {
-    const next = addressNaming(pathname + (address ? `?${address}` : ""), keys, last);
+    const here = pathname + (address ? `?${address}` : "");
+    if (settled.current === here) return;
+    if (known || last) settled.current = here;
+    const next = addressNaming(here, keys, last);
     if (next) router.replace(next, { scroll: false });
-  }, [pathname, address, keys, last, router]);
+  }, [pathname, address, keys, last, known, router]);
   return opened;
 }

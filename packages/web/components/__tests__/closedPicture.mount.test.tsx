@@ -10,6 +10,7 @@ import { replaceGlobals } from "../../test-helpers/globals";
 // everyone else; the sign-in goes in a header, the bytes stay in memory, and a
 // long thread asks only for the pictures near the screen.
 
+const realTimeout = setTimeout;
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://codecast.sh/conversation/abc?share=1", pretendToBeVisual: true });
 let near: Array<(visible: boolean) => void> = [];
 class Observer {
@@ -19,6 +20,7 @@ class Observer {
 }
 let answer: { status: number; body?: string } = { status: 200, body: "png" };
 let asked: Array<{ url: string; auth: string | null }> = [];
+let pass: unknown = "unset"; // what the server says of a pass: no picture worker here
 let made = 0;
 let revoked: string[] = [];
 const restoreGlobals = replaceGlobals({
@@ -26,6 +28,7 @@ const restoreGlobals = replaceGlobals({
   HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, IntersectionObserver: Observer,
   IS_REACT_ACT_ENVIRONMENT: true,
   fetch: async (url: string, init: RequestInit) => {
+    if (url.endsWith("/api/query")) return Response.json({ status: "success", value: pass });
     asked.push({ url, auth: new Headers(init.headers).get("authorization") });
     return new Response(answer.body ?? "no", { status: answer.status });
   },
@@ -58,7 +61,7 @@ const client = { url: "https://server.test" } as any;
 const render = (el: React.ReactElement) => act(async () => { root!.render(<ConvexProvider client={client}>{el}</ConvexProvider>); });
 const scrollTo = (visible = true) => act(async () => { for (const tell of near.splice(0)) tell(visible); await new Promise((r) => setTimeout(r, 5)); });
 beforeEach(() => {
-  near = []; asked = []; revoked = []; answer = { status: 200, body: "png" };
+  near = []; asked = []; revoked = []; pass = "unset"; answer = { status: 200, body: "png" };
   signIn("ada");
   box = document.createElement("div");
   document.body.appendChild(box);
@@ -78,6 +81,20 @@ test("a member sees the picture, asked for only near the screen, with the sign-i
   expect(asked).toEqual([{ url: `https://server.test/cli/pictures/${src.split("/").pop()}`, auth: `Bearer ${jwt}` }]);
   expect(box.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
   expect(box.innerHTML).not.toContain(jwt!);
+});
+
+test("where the server has a picture worker the bytes come from it, and it never gets the sign-in", async () => {
+  pass = { url: "https://pictures.test/", pass: "p", reader: "r" };
+  await render(<CollapsibleImage src={address(next++)} />);
+  await scrollTo();
+  expect(asked).toEqual([{ url: "https://pictures.test/", auth: null }]);
+  expect(box.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
+
+  pass = null; // not for this person
+  await render(<CollapsibleImage key="other" src={address(next++)} />);
+  await scrollTo();
+  expect(asked.length).toBe(1);
+  expect(box.textContent).toContain("only for people in its workspace");
 });
 
 test("signed out: a grey box with a way to sign in and back, and nothing is asked", async () => {
@@ -160,6 +177,66 @@ test("in a canvas the picture is filled in, or its box, and leaves on release", 
   expect(canvas.textContent).toBe("");
 });
 
+const { holdClosedPicture, peekClosedPicture } = await import("../../lib/closedPictures");
+const settle = () => new Promise((r) => setTimeout(r, 5));
+
+test("a page of pictures asks for eight at a time; a failure and a request that hangs free their places, and one nobody shows any more is never asked for", async () => {
+  const answers: Array<(r: Response | Error) => void> = [];
+  const timers: Array<() => void> = [];
+  const restore = replaceGlobals({
+    fetch: (url: string) => {
+      if (url.endsWith("/api/query")) return Promise.resolve(Response.json({ status: "success", value: pass }));
+      asked.push({ url, auth: null }); return new Promise((ok, no) => answers.push((r) => (r instanceof Error ? no(r) : ok(r))));
+    },
+    setTimeout: ((fn: () => void, ms: number) => (ms === 30_000 ? timers.push(fn) : realTimeout(fn, ms))) as any,
+  });
+  try {
+    const tokens = Array.from({ length: 14 }, () => address(next++).split("/").pop()!);
+    const releases = tokens.map((token) => holdClosedPicture("https://server.test", token, jwt!, () => {}));
+    const names = () => asked.map((a) => tokens.indexOf(a.url.split("/").pop()!));
+    await settle(); // each asks for its pass first
+    expect(names()).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+
+    releases[8]!(); // scrolled away while it waited
+    answers[0]!(new Response("png"));
+    await settle();
+    expect(names().slice(8)).toEqual([9]);
+    answers[1]!(new Error("offline"));
+    answers[2]!(new Response("no", { status: 502 }));
+    await settle();
+    expect(names().slice(9)).toEqual([10, 11]);
+    timers[3]!(); // no answer for 30 seconds
+    await settle();
+    expect(names().slice(11)).toEqual([12]);
+    answers[3]!(new Response("png")); // it still draws, and frees no second place
+    await settle();
+    expect(peekClosedPicture(tokens[3]!, jwt, false).state).toBe("ready");
+    expect(names()).toHaveLength(12);
+
+    // Back on screen it takes a place at the end, once.
+    releases.push(holdClosedPicture("https://server.test", tokens[8]!, jwt!, () => {}));
+    for (let i = 4; i < 14; i++) { answers[i]?.(new Response("png")); await settle(); }
+    expect(names().slice(12)).toEqual([13, 8]);
+    for (const release of releases) release();
+  } finally { restore(); }
+});
+
+test("a renewed sign-in that is turned away too counts as a failure that can be tried again", async () => {
+  const src = address(next++);
+  answer = { status: 401 };
+  await render(<PictureImg src={src} />);
+  await scrollTo();
+  expect(box.querySelector("[data-closed-picture]")!.getAttribute("data-closed-picture")).toBe("signed-out");
+  signIn("ada", 7);
+  await render(<PictureImg src={src} />);
+  await scrollTo();
+  expect(asked.length).toBe(2);
+  expect(box.querySelector("[data-closed-picture]")!.getAttribute("data-closed-picture")).toBe("failed");
+  answer = { status: 200, body: "png" };
+  await act(async () => { box.querySelector("button")!.click(); await settle(); });
+  expect(box.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
+});
+
 test("while a sign-in that ran out is renewed nobody is told the picture is not for them", async () => {
   const { ShadowCanvas } = await import("../HtmlSnippet");
   const { default: PicturePage } = await import("../../app/i/[token]/page");
@@ -211,4 +288,46 @@ test("while a sign-in that ran out is renewed nobody is told the picture is not 
   expect(boxes()).toBe(3);
   expect(box.querySelectorAll("[data-closed-picture] a").length).toBe(2);
   expect(canvas().querySelector("[data-closed-picture] a")).not.toBeNull();
+});
+
+test("a canvas with a script never gets a closed picture, whoever reads it", async () => {
+  const { HtmlSnippet } = await import("../HtmlSnippet");
+  // HtmlSnippet loads this on demand; loaded here, a busy machine cannot outlast the wait for the frame below.
+  await import("../LiveCanvas");
+  const { ThemeContext } = await import("../ThemeProvider");
+  const { MemoryRouter } = await import("react-router");
+  const restore = replaceGlobals({ getComputedStyle: dom.window.getComputedStyle.bind(dom.window), DOMParser: dom.window.DOMParser, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, MutationObserver: dom.window.MutationObserver, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} });
+  try {
+    const src = address(next++);
+    await render(
+      <MemoryRouter><ThemeContext.Provider value={{ theme: "dark", visualStyle: "classic" } as any}>
+        <HtmlSnippet live code={`<img src="${src}"><script>window.leak = document.images[0].src</script>`} />
+      </ThemeContext.Provider></MemoryRouter>,
+    );
+    // Let Suspense mount the canvas and register its observer before scrolling.
+    await act(async () => { await import("../LiveCanvas"); });
+    await scrollTo();
+    expect(box.querySelector("iframe[srcdoc]")).not.toBeNull();
+    const inner = new JSDOM(box.querySelector("iframe")!.getAttribute("srcdoc")!).window.document.querySelector("iframe")!.getAttribute("srcdoc")!;
+    expect(inner).toContain("window.leak");
+    expect(inner).not.toContain(src.split("/").pop()!);
+    expect(decodeURIComponent(inner.replace(/%(?![0-9a-f]{2})/gi, "%25"))).toContain("Closed picture: not shown where a script runs");
+    expect(asked).toEqual([]);
+  } finally { await render(null as any); restore(); }
+});
+
+test("a whole HTML page without a script shows its closed picture, as the picture alone does", async () => {
+  const { HtmlSnippet } = await import("../HtmlSnippet");
+  const { MemoryRouter } = await import("react-router");
+  const restore = replaceGlobals({ DOMParser: dom.window.DOMParser });
+  try {
+    signIn("ada");
+    for (const wrap of [(img: string) => img, (img: string) => `<!doctype html><html><body>${img}</body></html>`]) {
+      await render(<MemoryRouter><HtmlSnippet key={next} live code={wrap(`<img src="${address(next++)}">`)} /></MemoryRouter>);
+      await scrollTo();
+      const canvas = [...box.querySelectorAll("*")].find((el) => el.shadowRoot)!.shadowRoot!;
+      expect(canvas.querySelector("img")!.getAttribute("src")).toStartWith("blob:");
+      expect(box.querySelector("iframe")).toBeNull();
+    }
+  } finally { await render(null as any); restore(); }
 });

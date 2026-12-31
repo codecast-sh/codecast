@@ -119,6 +119,9 @@ function senderMayCarry(details, origins, { pagesOnly = false } = {}) {
   } catch {
     return false;
   }
+  // A page's first requests can arrive before this process hears that its frame loaded it: the frame is there with an
+  // empty url. Chromium still names the origin that sent the request, so that decides, and nothing goes when it is absent.
+  if (url === "" && details.resourceType !== "subFrame") url = details.initiatorOrigin;
   const origin = originOf(url);
   return origin !== null && origins.has(origin);
 }

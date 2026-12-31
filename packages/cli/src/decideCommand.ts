@@ -41,6 +41,7 @@ import { Option, type Command } from "commander";
 import { apiPost, parseApiAnswer, type PublishDeps } from "./castApi.js";
 import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
+import { listenOwn } from "./portBlock.js";
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
 import { READER_VERDICTS, repoAddendum, startReaders } from "./decideCheck.js";
 import { formFieldLines, withAddendum } from "@codecast/shared/contracts/cardReaderBrief";
@@ -632,10 +633,7 @@ function runDecisionKit(args: string[], serve = false): void {
       const page = previewDecisionPage(fs.readFileSync(absPath, "utf-8"));
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(page);
     });
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      console.log(`http://127.0.0.1:${port}/`);
-    });
+    void listenOwn(server).then((port) => console.log(`http://127.0.0.1:${port}/`), (err: Error) => fail(err.message));
     return;
   }
   const target = path.resolve(out ?? absPath.replace(/\.html?$/i, "") + ".preview.html");
@@ -650,7 +648,7 @@ export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   show: { usage: "cast decide show <sd-N> [--json]", summary: "One decision with its document, ladder and answer", flags: ["--json"] },
   edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--option-route", "--report", "--public", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
   cancel: { usage: "cast decide cancel [sd-N] [--note -]", summary: "Withdraw this session's open decision when it no longer applies (default: the open one); another session's, with --note saying why, and that session is told", flags: ["--note", "--session", "--json"] },
-  answer: { usage: 'cast decide answer <sd-N> <n | "1,3" | "2>1>3"> [--note -] [--form k=v]', summary: "Answer a decision: as a person at a plain shell, as the holder role under a grant, or for your human at their explicit word", flags: ["--note", "--form", "--for-human", "--json"] },
+  answer: { usage: 'cast decide answer <sd-N> <n | "1,3" | "2>1>3"> [--note -] [--form k=v]', summary: "Answer a decision: as a person at a plain shell, as the holder role under a grant, or for your human at their explicit word; a Ship that merges a change is pressed on the web or the phone", flags: ["--note", "--form", "--for-human", "--json"] },
   recommend: { usage: "cast decide recommend <sd-N> <n> [--note -]", summary: "As a role on the decision's ladder, recommend an option to the people who decide", flags: ["--note", "--session", "--json"] },
   pass: { usage: "cast decide pass <sd-N> [--to <person>] [--note -]", summary: "Pass a decision up the ladder, or to a named teammate", flags: ["--to", "--note", "--session", "--json"] },
   escalate: { usage: "cast decide escalate <sd-N> --note -", summary: "Hand a decision up to the owner's manager, saying why", flags: ["--note", "--json"] },

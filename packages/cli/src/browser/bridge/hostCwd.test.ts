@@ -67,6 +67,7 @@ case "$*" in
   *" -N "*) kind=tunnel ;;
   *" -n "*) kind=launch ;;
   *"uname -s"*) echo Linux; exit ;;
+  *"codecast-port-blocks"*) echo single; exit ;;
   *) echo "Google Chrome 1"; exit ;;
 esac
 { pwd -P; echo "$*"; } > "${seen}/$kind.part" && mv "${seen}/$kind.part" "${seen}/$kind"

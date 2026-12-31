@@ -1,6 +1,7 @@
 // A person's own Slack token, held for one team's Slack workspace. It serves
 // that team only while the person is on it: every reader asks here, and leaving
 // the team ends it (lib/teamMembershipEnd.ts).
+import { slackPersonToken } from "./sealedPlaces";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
@@ -25,7 +26,7 @@ export async function userTokenFor(ctx: ReadCtx, installationId: Id<"slack_insta
     .query("slack_user_tokens")
     .withIndex("by_installation_user", (q: any) => q.eq("installation_id", installationId).eq("user_id", userId))
     .first();
-  return token && (await tokenStands(ctx, token)) ? token : null;
+  return token && (await tokenStands(ctx, token)) ? { ...token, token: slackPersonToken(token) } : null;
 }
 
 /** Among the users a user event was delivered for, one whose DMs are on. */
@@ -123,7 +124,7 @@ export async function endSlackAccess(ctx: { db: any; scheduler: any }, userId: I
       .collect();
     for (const token of tokens) {
       await ctx.db.delete(token._id);
-      await ctx.scheduler.runAfter(0, internal.slack.revokeUserToken, { token: token.token });
+      await ctx.scheduler.runAfter(0, internal.slack.revokeUserToken, { token: slackPersonToken(token) });
     }
   }
   // One transaction ends every membership of a deleted team: its links are not read once per person.

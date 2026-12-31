@@ -281,6 +281,13 @@ describe("mentionSearch: workspace-scoped and membership-enforced", () => {
     expect(results.find((r: any) => r.id === "c_team")).toMatchObject({ type: "session", updatedAt: 2 });
   });
 
+  test("a task that only carries a change's run is not offered", async () => {
+    const tables = mentionTables();
+    tables.tasks.push({ _id: "t_carrier", short_id: "ct-carrier", title: "Run of chg-1", user_id: MEMBER, team_id: TEAM, carrier_of: "chg_row", ...taskDefaults });
+    const results = await (mentionSearch as any)._handler(ctx(OWNER, tables), { query: "", teamId: TEAM, workspace: "team", types: ["task"] });
+    expect(results.map((r: any) => r.id)).toEqual(["t_team"]);
+  });
+
   test("a foreign team id is rejected, not searched", async () => {
     await expect((mentionSearch as any)._handler(ctx(STRANGER, mentionTables()), {
       query: "",

@@ -71,6 +71,25 @@ async function discoverClaudeConfigDirsAsync(home: string, envConfigDir?: string
   return selectConfigDirs(home, marked, envConfigDir);
 }
 
+/** A read that failed for a reason other than "nothing there" (permission, I/O): the answer is unknown, not none. */
+function absent(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/** The same dirs as claudeConfigDirs, read fresh, and saying whether any part of the search could not be read. Discovery above drops what it cannot
+ *  read in silence, which suits a caller that only wants the dirs it can see. A caller that acts on a file because no dir names it (the cleanup of a
+ *  deleted temporary session) must treat `unreadable` as "a dir may be there", so it waits and does not decide on a partial list. */
+export function claudeConfigDirsChecked(home: string = homeDir()): { dirs: string[]; unreadable: boolean } {
+  let unreadable = false;
+  let entries: fs.Dirent[] = [];
+  try { entries = fs.readdirSync(home, { withFileTypes: true }); } catch (err) { if (!absent(err)) unreadable = true; }
+  const marked = configDirCandidates(home, entries).filter((dir) => {
+    try { return fs.statSync(path.join(dir, ".claude.json")).isFile(); } catch (err) { if (!absent(err)) unreadable = true; return false; }
+  });
+  return { dirs: [defaultClaudeConfigDir(home), ...selectConfigDirs(home, marked, process.env.CLAUDE_CONFIG_DIR || undefined)], unreadable };
+}
+
 function cacheKey(home: string): string {
   return `${home}\0${process.env.CLAUDE_CONFIG_DIR || ""}`;
 }
@@ -92,6 +111,24 @@ export function claudeConfigDirs(home: string = homeDir()): string[] {
 /** The projects dir (transcripts) of every config dir, default first. */
 export function claudeProjectsDirs(home: string = homeDir()): string[] {
   return claudeConfigDirs(home).map((d) => path.join(d, "projects"));
+}
+
+/**
+ * Whether `file` is `sessionId`'s own transcript: named for it, and really
+ * inside the projects dir of one of this machine's config dirs or provider
+ * profiles, with symlinks followed on both sides.
+ */
+export function isClaudeTranscriptOf(file: string, sessionId: string, home: string = homeDir()): boolean {
+  if (!path.isAbsolute(file) || path.basename(file) !== `${sessionId}.jsonl`) return false;
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return null; } };
+  // A transcript not written yet is judged by the folder it will be in.
+  const at = real(file) ?? real(path.dirname(file));
+  if (!at) return false;
+  const profiles = [...Object.keys(persistedDirs().dirs), ...profileDirs.keys()].filter((d) => path.isAbsolute(d)).map((d) => path.join(d, "projects"));
+  return [...claudeProjectsDirs(home), ...profiles].some((root) => {
+    const base = real(root);
+    return !!base && at.startsWith(base + path.sep);
+  });
 }
 
 /** The projects dir a Claude started from this process reads and writes: CLAUDE_CONFIG_DIR's, which it inherits, else the default's. */

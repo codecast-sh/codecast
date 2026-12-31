@@ -397,11 +397,11 @@ describe("a cloud start leaves files named like a credential", () => {
 
   test("in every folder, ignored or not, and names them; the rest of the folder travels", async () => {
     const d = repo();
-    for (const f of [".env", ".envrc", "app/.env.local", "app/.env-prod", "app/.env_staging", "certs/Server.PEM", "ops/id_ed25519", "app/.npmrc", ".aws/config"]) write(d, f, "V\n");
+    for (const f of [".env", ".envrc", "app/.env.local", "app/.env-prod", "app/.env_staging", "certs/Server.PEM", "ops/id_ed25519", "app/.npmrc", ".aws/config", "app/prod.env", ".dev.vars"]) write(d, f, "V\n");
     for (const f of ["app/config.json", "debug.log", "app/keyboard.ts"]) write(d, f, "V\n");
     const s = await start(d);
     expect(files(d, s.tree)).toEqual([".gitignore", "a.txt", "app/config.json", "app/keyboard.ts", "debug.log", "dist/keep.js"]);
-    expect(left(s)).toEqual([".aws/", ".env", ".envrc", "app/.env-prod", "app/.env.local", "app/.env_staging", "app/.npmrc", "certs/Server.PEM", "ops/id_ed25519"]);
+    expect(left(s)).toEqual([".aws/", ".dev.vars", ".env", ".envrc", "app/.env-prod", "app/.env.local", "app/.env_staging", "app/.npmrc", "app/prod.env", "certs/Server.PEM", "ops/id_ed25519"]);
   });
 
   test("a sync, which does not ask for it, carries them as before", async () => {

@@ -1,3 +1,4 @@
+import { linkReaderFor } from "./lib/access";
 import { describe, expect, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { projectDeployViews, recordDeployMarker } from "./deploys";
@@ -239,12 +240,12 @@ describe("a deploy.sh push", () => {
 
 describe("what readers see", () => {
   test("a targets-view row counts the names; the deploy's own view lists them", async () => {
-    const { t, ship, deploys } = await setup();
+    const { t, ids, ship, deploys } = await setup();
     await ship("ana", { adds: ["fn:a:one", "fn:a:two"], drops: ["table:t"] });
     const [row] = await deploys();
     const { line, view } = await t.run(async (ctx) => ({
       line: await deployLine(ctx, row, { conv: new Map(), task: new Map() }),
-      view: await shapeView(ctx, row),
+      view: await shapeView(ctx, row, linkReaderFor(ctx, ids.ana)),
     }));
     expect(line).toMatchObject({ machine: "ana-mac", pushed_via: "deploy.sh", dirty: null, adds_count: 2, drops_count: 1 });
     expect("adds" in line).toBe(false);
@@ -254,7 +255,7 @@ describe("what readers see", () => {
   test("the line's deploy rows count the names; the deploy's own read lists them", async () => {
     const { t, ids, ws, tokens, ship } = await setup();
     const pushed = await ship("ana", { adds: ["fn:a:one", "fn:a:two"], drops: ["table:t"] });
-    const rows = await t.run(async (ctx) => projectDeployViews(ctx, { _id: "p", workspace: ws } as any, [REPO], 0));
+    const rows = await t.run(async (ctx) => projectDeployViews(ctx, { _id: "p", workspace: ws } as any, [REPO], 0, linkReaderFor(ctx, ids.ana)));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ short_id: pushed.deploy, adds_count: 2, drops_count: 1, machine: "ana-mac", pushed_via: "deploy.sh" });
     expect("adds" in rows[0]).toBe(false);

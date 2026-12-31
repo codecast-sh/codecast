@@ -2,11 +2,11 @@ import { CallsNavRow } from "./sidebar/CallsNav";
 import { workspaceNameOf, workspaceColorOf } from "../lib/projectColors";
 import { useAnyWorkspaceFeature, useCallsAvailable, useTeamFeature, useWorkspaceFeature, useWorkspaceFeatureState } from "../lib/teamFeatures";
 import { usePathname, useRouter } from "next/navigation";
+import { useRailPath } from "../hooks/usePlace";
 import { Suspense, useState, useMemo, useCallback, useRef, memo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { railFocused, railFocusOffered } from "../lib/railFocus";
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { AvatarImg } from "../lib/avatarCache";
 import { useConvex } from "convex/react";
 import { useAuthToken } from "@convex-dev/auth/react";
@@ -24,7 +24,7 @@ import { useDecisionQueue } from "../hooks/useDecisionQueue";
 import { useThreadUnread } from "../hooks/useThreadsSync";
 import { sidebarFolders } from "../lib/sidebarFolders";
 import { readPins, togglePin } from "../lib/sidebarPins";
-import { useConvexSync } from "../hooks/useConvexSync";
+import { useSyncFavorites } from "../hooks/useSyncFavorites";
 import { useSyncProjects } from "../hooks/useSyncProjects";
 import { useSyncSavedViews } from "../hooks/useSyncSavedViews";
 import { ModSidebarSections } from "./mods/ModSidebarSections";
@@ -179,7 +179,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const orgOffer = useWorkspaceFeatureState("org") === "offer";
   const flowsOn = useWorkspaceFeature("line");
   const flowsOffer = useWorkspaceFeatureState("line") === "offer";
-  const changesOn = useTeamFeature("changes");
+  const editionOn = useTeamFeature("changes");
   const prioritiesOn = useAnyWorkspaceFeature("priorities");
   const chatOn = useTeamFeature("chat");
   const callsOn = useCallsAvailable();
@@ -190,7 +190,8 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const isPages = pathname === "/pages" || pathname?.startsWith("/pages/") ||
     pathname === "/artifacts" || pathname?.startsWith("/artifacts/"); // /artifacts = pre-rename alias
   // One Workflows entry, at /routines (the-line.md L10); /workflows is the older address of the same page.
-  const isWorkflows = pathname === "/workflows" || pathname?.startsWith("/workflows/") ||
+  const railPath = useRailPath(pathname);
+  const isWorkflows = railPath === "/workflows" || railPath?.startsWith("/workflows/") ||
     pathname === "/routines" || pathname?.startsWith("/routines/");
   const isTriggers = pathname === "/triggers" || pathname?.startsWith("/triggers/") ||
     pathname === "/schedules" || pathname?.startsWith("/schedules/"); // /schedules = pre-rename alias
@@ -206,7 +207,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const nativeApp = nativeAppOffer();
   const offerNativeApp = nativeApp !== null && !(nativeApp === "mac" && hasUsedDesktop);
 
-  const favoritesQuery = useQueryNoThrow(api.conversations.listFavorites, {}).data;
+  useSyncFavorites();
   // Read bookmarks straight from the store (synced globally in useSyncInboxSessions)
   // so an optimistic add/remove shows here instantly, with no round-trip.
   const bookmarks = useInboxStore((s) => s.bookmarks);
@@ -388,7 +389,6 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   // Pinned projects read their title from the store (PinnedRail).
   useSyncProjects();
 
-  useConvexSync(favoritesQuery, useCallback((d: any) => useInboxStore.getState().syncTable("favorites", d), []));
   // Local-first: the workspace/directory rail derives from the viewer's own
   // sessions already in the store (the inbox sync + persisted cache), not a
   // second listConversations subscription — which painted the rail silently
@@ -661,7 +661,8 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
             triggers: isTriggers,
             ...orgRows,
             priorities: pathname === "/priorities",
-            changes: pathname === "/changes",
+            changes: railPath === "/changes" || !!railPath?.startsWith("/changes/"),
+            edition: pathname === "/edition",
             deploys: pathname === "/deploys",
             windows: !!isWindows,
           }}
@@ -669,7 +670,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
           docs={{ items: docViewItems, expanded: viewSectionOverride.docs ?? (isDocs || isPlans), onToggle: () => setViewSectionOverride((o) => ({ ...o, docs: !(o.docs ?? (isDocs || isPlans)) })) }}
           orgOn={orgOn}
           offers={{ org: orgOffer, line: flowsOffer }}
-          changesOn={changesOn}
+          editionOn={editionOn}
           prioritiesOn={prioritiesOn}
           // A person in no team has one workspace and nothing to switch: no block.
           workspaceHeader={teams && teams.length > 0 ? (

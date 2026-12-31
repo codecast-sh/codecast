@@ -25,6 +25,7 @@ import { PRDeployBand, PRReachChip } from "./PRDeploy";
 import { PRShipStrip } from "./PRShipStrip";
 import { ShepherdWakeLimit, type ShepherdWakeLimits } from "./ShepherdWakeLimit";
 import { usePrDeploy } from "../../hooks/usePrDeploy";
+import { usePullChange } from "../../hooks/useChangeOfCode";
 import { usePullRequestRun } from "../../hooks/useSyncWorkflows";
 import { reviewEarlier, reviewOnHead, type ChangeLink } from "../../lib/ship/changePage";
 
@@ -383,6 +384,8 @@ export function PRHeader({
   const verbs = typeof actions === "function" ? actions({ editTitle }) : actions;
   const deploy = usePrDeploy(pr, repository, authed);
   const run = usePullRequestRun(authed ? repository : null, authed ? number : null);
+  // The change it carries: its own page holds the run, the review and the deploys.
+  const change = usePullChange(authed ? repository : null, authed ? number : null, run);
   const runReview = reviewOnHead(run, pr.head_sha);
   // Its reviewer judged a head the PR has moved past: say so, with the reviewer's session, rather than "nobody".
   const earlierReview = runReview ? null : reviewEarlier(run, pr.head_sha);
@@ -436,7 +439,7 @@ export function PRHeader({
         <MetaChips pr={pr} />
         {/* An open PR's shepherd sits in its Shipping strip; a merged or closed one keeps the session that shepherded it here. */}
         {pr.state !== "open" && <ShepherdControl pr={pr} sessionChoices={sessionChoices} onSetShepherd={onSetShepherd} />}
-        <PRLinked pr={pr} sessionIds={linkedSessionIds} />
+        <PRLinked pr={pr} sessionIds={linkedSessionIds} change={deploy.open ? null : change} />
       </div>
 
       <div
@@ -487,6 +490,7 @@ export function PRHeader({
         pr={pr}
         model={deploy}
         authed={authed}
+        change={change}
         runVerdict={runReview ? run?.review_verdict?.verdict ?? null : null}
         shepherd={<ShepherdControl pr={pr} sessionChoices={sessionChoices} wakeLimits={wakeLimits} onSetShepherd={onSetShepherd} />}
       />

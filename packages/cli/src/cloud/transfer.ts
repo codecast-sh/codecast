@@ -10,8 +10,9 @@ import { parseManifest } from "../workspace/manifest.js";
 import { collectCopyFiles, manifestCopyEntries, sourceStat, validateRelativePath } from "../workspace/copyFiles.js";
 import { buildMirrorBundle } from "./mirror/bundle.js";
 import { kindForPath, transformForHost } from "./mirror/transform.js";
-import { collectProjectContext, CREDENTIAL_FILE_NAMES, matchesContextPattern } from "./mirror/discovery.js";
+import { collectProjectContext } from "./mirror/discovery.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
+import { isHeldPath } from "../snapshotFiles.js";
 import { isLeftBehind, leaveBehindNames, leftBehindInRepo, reportLeft, withoutLeftBehind } from "../remote/leaveBehind.js";
 import { HOST_PATH_EXPORT, runSide, type Skipped, type SnapshotResult } from "./syncSide.js";
 import { GIT_PUSH } from "../gitPush.js";
@@ -389,13 +390,13 @@ export const DANGLING_SEED_REFS_SCRIPT =
 
 /** The copy entries the project wrote down itself: `[setup] copy` in its workspace manifest, else its .wt-setup-files. None when both are absent and copyFiles only guessed. */
 export function namedCopyEntries(root: string): string[] {
-  const named = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup.copy ?? [];
+  const setup = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup;
+  // A written list is the whole answer, `copy = []` (copy none) included; only a missing key falls to .wt-setup-files.
+  if (setup?.copyWritten) return setup.copy;
+  const named = setup?.copy ?? [];
   if (named.length) return named;
   return fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
 }
-
-/** Whether a repo-relative path, or a folder around it, is named like a credential. */
-const isCredentialName = (rel: string) => rel.split("/").some((seg) => CREDENTIAL_FILE_NAMES.some((p) => matchesContextPattern(p, seg.toLowerCase())));
 
 /** The setup files a cloud start copies. The credential files that stay here are added to `left`: the ones this machine keeps, and with `namedOnly` the ones the project never named, only guessed from its folder. */
 export function cloudCopyFiles(localGitRoot: string, left: string[] = [], opts: { namedOnly?: boolean } = {}): string[] {
@@ -412,7 +413,7 @@ export function cloudCopyFiles(localGitRoot: string, left: string[] = [], opts: 
   const files = withoutLeftBehind(root, collectCopyFiles(root, [...candidates, MANIFEST_REL_PATH, ".wt-setup-files"], { known }), left);
   if (!opts.namedOnly || namedCopyEntries(root).length) return files;
   return files.filter((rel) => {
-    if (!isCredentialName(rel)) return true;
+    if (!isHeldPath(rel)) return true;
     const file = path.join(root, rel);
     if (!left.includes(file)) left.push(file);
     return false;

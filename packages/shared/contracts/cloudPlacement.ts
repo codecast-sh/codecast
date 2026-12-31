@@ -113,20 +113,57 @@ export function machineOutOfService<T extends RetiredProbe & { last_seen: number
 }
 
 /**
- * The machines a picker, a move menu or a machine list shows: every one still
+ * The machines a machine list or a bulk move shows: every one still
  * in service, plus the ones named in `keep` (the machine a session runs on,
  * has picked or is moving to), so their rows still say where it is. A dead VM,
  * a laptop's old install that has not reported in a day, or a cloud host whose
  * instance is gone stays out; Settings → Devices shows it as inactive and
- * removes it.
+ * removes it. Everyday pickers show fewer: everydayMachines.
  */
 export function listedMachines<T extends RetiredProbe & { device_id: string; last_seen: number }>(
   machines: readonly T[],
-  keep?: string | null | ReadonlyArray<string | null | undefined>,
+  keep?: MachinesToKeep,
   now = Date.now(),
 ): T[] {
-  const kept = new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
+  const kept = keptIds(keep);
   return machines.filter((d) => kept.has(d.device_id) || !machineOutOfService(d, machines as T[], now));
+}
+
+/**
+ * The machines offered when a person chooses where a session runs: the listed
+ * ones without dedicated workers and held machines (isInfrastructureMachine), plus the
+ * ones named in `keep`. Pass the machine the session resolves to, whether or
+ * not it was picked by hand, so the person always sees where it runs.
+ */
+export function everydayMachines<T extends RetiredProbe & InfrastructureProbe & MachineRow & { last_seen: number }>(
+  machines: readonly T[],
+  keep?: MachinesToKeep,
+  now = Date.now(),
+): T[] {
+  const kept = keptIds(keep);
+  return listedMachines(machines, keep, now).filter((d) => kept.has(d.device_id) || !(isInfrastructureMachine(d) || isInfrastructureMachine(machineHoldRow(d, machines))));
+}
+
+type MachinesToKeep = string | null | ReadonlyArray<string | null | undefined>;
+
+function keptIds(keep: MachinesToKeep | undefined): Set<string> {
+  return new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
+}
+
+type InfrastructureProbe = { infrastructure?: boolean; is_remote?: boolean; line_host?: boolean; reserved_for?: string | null };
+
+/** Dedicated workers and held machines stay in administration, outside everyday machine choices: CI machines, line hosts,
+ * and remote machines kept for their records or switched off, where no session may move (convex lib/machineChange.ts).
+ * A CI machine is one reserved as "ci: ...", or a remote one whose reservation names CI as its job ("Union CI (own runner)").
+ * The second kind may still carry logins, so isCiReservation does not count it.
+ * A machine reserved for any other job stays a choice: naming it is how it takes work (isReservedDevice).
+ * This hides a choice and refuses nothing: a new session that names a machine kept for its records still starts there.
+ * A machine's own name never decides. Existing sessions can always keep their host.
+ */
+export function isInfrastructureMachine(d: InfrastructureProbe): boolean {
+  if (d.infrastructure === true || isCiReservation(d)) return true;
+  if (d.is_remote !== true) return false;
+  return d.line_host === true || isRecordsReservation(d) || isOffReservation(d) || /\bci\b/i.test(d.reserved_for?.split(/[(;,:]/)[0] ?? "");
 }
 
 /** True if `p` is at or below a known project root (`root` or a child of it). */
@@ -182,6 +219,37 @@ export function isCiReservation(d: { reserved_for?: string | null } | null | und
  */
 export function isRecordsReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
   return /^records/i.test(d?.reserved_for?.trim() ?? "");
+}
+
+/** A machine a person switched off: its reservation is exactly "off" or starts with "off:". Nothing wakes it by itself while that stands; its wake stamp, messages and sessions stay for when it is lifted. */
+export function isOffReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^off(:|$)/i.test(d?.reserved_for?.trim() ?? "");
+}
+
+type MachineRow = { device_id: string; reserved_for?: string | null; cloud_host?: { instance_id?: string } | null };
+
+/**
+ * The row that says whether this machine is held (kept for its records, or switched off). A cloud machine set up again
+ * gets a new device id and can leave its old row behind, so one instance can have several rows, and a hold on any of
+ * them holds the machine. The row itself when it is held, or when none of its machine is.
+ */
+export function machineHoldRow<T extends MachineRow>(d: T, devices: ReadonlyArray<T>): T {
+  const held = (r: T) => isRecordsReservation(r) || isOffReservation(r);
+  const instance = d.cloud_host?.instance_id;
+  if (held(d) || !instance) return d;
+  return devices.find((r) => r.cloud_host?.instance_id === instance && held(r)) ?? d;
+}
+
+/** Whether automatic placement skips this machine: reserved itself, or held under another of its ids. */
+export function isReservedMachine<T extends MachineRow>(d: T, devices: ReadonlyArray<T>): boolean {
+  return isReservedDevice(machineHoldRow(d, devices));
+}
+
+/** What a continue or an account switch left out, named by machine: "3 left stopped: Worker 1 is kept for its records". Empty when nothing was. */
+export function keptStoppedText(count: number | undefined, machines: readonly string[] = []): string {
+  if (!count) return "";
+  const why = machines.length === 1 ? `${machines[0]} is kept for its records` : `${machines.join(", ")} are kept for their records`;
+  return `${count} left stopped: ${why}`;
 }
 
 /** The cleaned purpose a person typed for a reservation, or null to clear it. */

@@ -8,7 +8,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { LEASE_TTL_MS } from "./ciLeases";
-import { recordLook } from "./ciPool";
+import { poolSettings, recordLook } from "./ciPool";
 import { HANDOFF_MS, UNCLAIMED_ALERT_MS } from "./ciUnclaimed";
 
 setDefaultTimeout(120_000);
@@ -16,6 +16,8 @@ setDefaultTimeout(120_000);
 const REPO = "codecast-sh/codecast";
 const T0 = Date.parse("2026-12-23T22:32:00Z");
 const MIN = 60_000;
+/** What December may use, as the pool reads it (ciPool.ts). */
+const DEC_HOURS = poolSettings({}, 0, "2026-12").onDemandHours;
 const sha = (c: string) => c.repeat(40);
 const ENV = ["CI_POOL_ENABLED", "CI_POOL_ON_DEMAND_HOURS", "CAST_MACHINES_AWS_ACCESS_KEY_ID", "CAST_MACHINES_AWS_SECRET_ACCESS_KEY"] as const;
 const was = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
@@ -78,7 +80,7 @@ describe("a landing no host picks up", () => {
     for (const [, text] of first) {
       expect(text).toContain(`${"a".repeat(10)} (land/a), asked for 5 minutes ago. 2 landings waiting`);
       expect(text).toContain("last pass, 1 minute ago: codecast-ci-4 refused to start (InsufficientInstanceCapacity)");
-      expect(text).toContain("40.24 used of 40 approved");
+      expect(text).toContain(`40.24 used of ${DEC_HOURS} approved`);
     }
 
     // The outage goes on, and another landing joins it: nobody is told again.
@@ -153,7 +155,7 @@ describe("a landing no host picks up", () => {
     expect(await w.check(T0 + 5 * MIN)).toBe("raised");
     expect((await w.told()).map(([to]) => to)).toEqual(["release"]);
     expect((await w.told())[0]![1]).toContain("has recorded none yet: it is off, or stops before it can record");
-    expect((await w.told())[0]![1]).toContain("0 used of 40 approved");
+    expect((await w.told())[0]![1]).toContain(`0 used of ${DEC_HOURS} approved`);
 
     const nobody = await world([]);
     await nobody.lease("a", T0);
@@ -180,6 +182,8 @@ describe("no look at main works (ct-119290)", () => {
     await w.t.run(async (ctx: any) => {
       await ctx.db.patch((await ctx.db.query("github_app_installations").first())._id, { repository_selection: "all" });
       await ctx.db.insert("github_installation_tokens", { installation_id: 1, token: "test-token", expires_at: T0 + 24 * 60 * MIN });
+      // The pool has seen main's tip already. A first look would queue it, and that schedules a second pass beside the test's own.
+      await ctx.db.patch((await ctx.db.query("ci_pools").first())._id, { seen_head: sha("1") });
     });
     const gh = { down: false };
     const calls = { started: 0 };

@@ -26,7 +26,7 @@ describe("dormantWakeOf: a session waiting in the work queue", () => {
   test("its rail line sleeps as queued and says its place", () => {
     const a = sessionActivity({ row: queued, triggers: [], queuePlace: 1, now: NOW });
     expect(a).toMatchObject({ state: "sleeping", flavor: "queued", wake: { kind: "queued", place: 1 } });
-    expect(sessionActivityWords(a, NOW)).toBe("Queued · 1st");
+    expect(sessionActivityWords(a, NOW)).toBe("Waiting to start · 1st");
   });
 });
 

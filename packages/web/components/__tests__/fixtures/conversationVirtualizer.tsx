@@ -63,6 +63,8 @@ const restore = replaceGlobals({ window: dom.window, Event: dom.window.Event, Cu
 afterAll(() => { repairTimer.mockRestore(); dom.window.close(); restore(); });
 const { ConversationView } = await import("../../ConversationView");
 const { useInboxStore } = await import("../../../store/inboxStore");
+const { ShortcutProvider, isMac } = await import("../../../shortcuts");
+const { getPaletteSessionCommands } = await import("../../../lib/paletteSessionCommands");
 const useAuth = () => ({ isLoading: false, isAuthenticated: false, fetchAccessToken: async () => null });
 const client = { clearAuth() {}, setAuth() {}, watchQuery() { return { onUpdate() { return () => {}; }, localQueryResult() { return undefined; }, journal() { return undefined; } }; }, connectionState() { return { isWebSocketConnected: true }; }, subscribeToConnectionState() { return () => {}; }, mutation() { throw Error("Unexpected mutation"); }, query() { return Promise.resolve(undefined); } } as any;
 const empty: never[] = [];
@@ -297,7 +299,9 @@ test("a decision review opens without moving the reader, and is still open after
     expect(at).toBeGreaterThan(start());
     await press();
     await grow(700);
-    expect(host.querySelectorAll("[data-decision-card]").length).toBe(2);
+    // One card at a time, a tab for each decision.
+    expect(host.querySelectorAll("[data-decision-tab]").length).toBe(2);
+    expect(host.querySelectorAll("[data-decision-card]").length).toBe(1);
     expect(feed.scrollTop).toBe(at);
     // A report that loads long after the press grows the row the same way.
     await wait(900); // Past the 800 ms hold on the clicked row.
@@ -307,7 +311,8 @@ test("a decision review opens without moving the reader, and is still open after
     await scrollTo(0);
     expect(bar()).toBeNull();
     await scrollTo(at);
-    expect(host.querySelectorAll("[data-decision-card]").length).toBe(2);
+    expect(host.querySelectorAll("[data-decision-tab]").length).toBe(2);
+    expect(host.querySelectorAll("[data-decision-card]").length).toBe(1);
     // Once the reader is past the bar, growth above them still keeps their place.
     const box = dom.window.HTMLElement.prototype.getBoundingClientRect;
     bar()!.getBoundingClientRect = function () { return { ...box.call(this), top: -80, bottom: -40 } as DOMRect; };
@@ -363,3 +368,78 @@ test("outgoing handoff notice sits inside a positioned tail wrapper above the vi
     host.remove();
   }
 }, 30_000);
+
+// A session's clean chat (conversations.clean_chat): its owner sees their
+// message and what the agent said; the working notes around it draw nothing.
+// The switch is the owner's, so anyone else reads the whole transcript.
+for (const isOwner of [true, false]) test(`a session with clean chat on reads ${isOwner ? "clean for its owner" : "whole for anyone else"}`, async () => {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const session = {
+    ...conversation, _id: `clean-${isOwner}` as any, session_id: "a1b2c3d4-0000-0000-0000-000000000000", agent_type: "claude_code", clean_chat: true, message_count: 4,
+    messages: [
+      { _id: `clean-${isOwner}-1`, role: "user", timestamp: 1_000_000, content: "How is the badge fix going?" },
+      { _id: `clean-${isOwner}-2`, role: "assistant", timestamp: 1_001_000, content: "Reading the inbox counter first." },
+      { _id: `clean-${isOwner}-3`, role: "assistant", timestamp: 1_002_000, content: "", tool_calls: [{ id: "say-1", name: "Bash", input: JSON.stringify({ command: `cast say "The badge counts stashed rows."` }) }] },
+      { _id: `clean-${isOwner}-4`, role: "assistant", timestamp: 1_003_000, content: "Told them the cause." },
+    ],
+  } as ConversationData;
+  try {
+    await act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ConversationView conversation={session} commits={empty} pullRequests={empty} backHref="/" hideHeader showMessageInput={false} isOwner={isOwner} /></MemoryRouter></ConvexProviderWithAuth>); });
+    await opened();
+    const text = host.textContent ?? "";
+    expect(text).toContain("How is the badge fix going?");
+    expect(text).toContain("The badge counts stashed rows.");
+    expect(text.includes("Reading the inbox counter first.")).toBe(!isOwner);
+    expect(text.includes("Told them the cause.")).toBe(!isOwner);
+  } finally { await act(() => root.unmount()); host.remove(); }
+});
+
+// Clean chat is a view of its own: whatever density is picked, it draws the
+// chat and folds nothing. The density shortcut rests meanwhile, so the pick is
+// what comes back once clean chat is off, and the shortcut works again.
+for (const density of ["full", "condensed", "compact", "story", "summary"] as const) test(`clean chat over ${density} shows every answer, and turning it off restores ${density}`, async () => {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const say = (id: string, words: string) => [{ id, name: "Bash", input: JSON.stringify({ command: `cast say "${words}"` }) }];
+  const session = {
+    ...conversation, _id: `clean-${density}` as any, session_id: "a1b2c3d4-0000-0000-0000-000000000001", agent_type: "claude_code", message_count: 6,
+    messages: [
+      { _id: `${density}-1`, role: "user", timestamp: 1_000_000, content: "How is the badge fix going?" },
+      { _id: `${density}-2`, role: "assistant", timestamp: 1_001_000, content: "", tool_calls: say("say-1", "The badge counts stashed rows.") },
+      { _id: `${density}-3`, role: "assistant", timestamp: 1_002_000, content: "Told them the cause." },
+      { _id: `${density}-4`, role: "user", timestamp: 1_003_000, content: "Is it tested?" },
+      { _id: `${density}-5`, role: "assistant", timestamp: 1_004_000, content: "Noting the test.", tool_calls: say("say-2", "The test passes.") },
+    ],
+  } as ConversationData;
+  const show = (clean_chat: boolean) => act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ShortcutProvider><ConversationView conversation={{ ...session, clean_chat } as ConversationData} commits={empty} pullRequests={empty} backHref="/" hideHeader showMessageInput={false} isOwner initialDensity={density} /></ShortcutProvider></MemoryRouter></ConvexProviderWithAuth>); });
+  const cycleDensity = () => act(async () => { dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "C", code: "KeyC", shiftKey: true, [isMac ? "metaKey" : "ctrlKey"]: true, bubbles: true, cancelable: true })); });
+  const drawn = () => host.querySelector("[data-sv-feed]")!.getAttribute("data-cc-density");
+  const palette = () => getPaletteSessionCommands(session._id).map((command) => command.key);
+  const expectClean = () => {
+    const text = host.textContent ?? "";
+    for (const words of ["How is the badge fix going?", "The badge counts stashed rows.", "Is it tested?", "The test passes."]) expect(text).toContain(words);
+    for (const note of ["Told them the cause.", "Noting the test."]) expect(text).not.toContain(note);
+    expect(palette()).not.toContain("view_density");
+  };
+  try {
+    await show(true);
+    await opened();
+    expectClean();
+    for (let press = 0; press < 4; press++) await cycleDensity();
+    expectClean();
+    await show(false);
+    await opened();
+    const text = host.textContent ?? "";
+    if (density === "story" || density === "summary") {
+      expect(text).toMatch(density === "story" ? /story of this session|retell/ : /Distilling the session|summarize/);
+      expect(text).not.toContain("The badge counts stashed rows.");
+    } else {
+      for (const note of ["Told them the cause.", "Noting the test."]) expect(text).toContain(note);
+      expect(drawn()).toBe(density);
+    }
+    expect(palette()).toContain("view_density");
+    await cycleDensity();
+    expect(drawn()).toBe(({ full: "condensed", condensed: "compact", compact: "full", story: "condensed", summary: "condensed" } as const)[density]);
+  } finally { await act(() => root.unmount()); host.remove(); }
+});

@@ -110,6 +110,16 @@ export function forkHeadRefusal(o: { action: string; headOwner: string | null; a
 export const LEASE_TTL_MS = 2 * 60_000;
 /** A sha whose run died this many times is not taken over again: it ends as infra, for a person to look at. */
 export const MAX_ATTEMPTS = 3;
+/** How many runs one host of a pool holds at once, by repository: its .codecast/ci.toml's runs_per_host, which a test
+ *  holds this to. The server refuses more whatever the host counts, and takes back a job its host shows no run for
+ *  (NO_RUN_MS). Only a pool named here is held to either: another's hosts may not record their runs as `cast ci run` does. */
+export const POOL_RUNS_PER_HOST: Record<string, number> = { "codecast-sh/codecast": 1 };
+/** How long a host may hold a job with no run to show for it: a healthy one shows its run 5 to 8 seconds after it
+ *  claims, and codecast-ci-od-1 held three landings for up to 14 minutes on 2026-12-29, alive all along. */
+export const NO_RUN_MS = 90_000;
+/** How long a host that lost a job that way gets no other, unless a run of it shows before: long enough for the pool to
+ *  stop it (ciPool.ts) and for a restart to have mended it. */
+export const BENCH_MS = 10 * 60_000;
 
 export type RequestStatus = { status: "requested" | "in_progress" | "completed"; conclusion: string | null };
 

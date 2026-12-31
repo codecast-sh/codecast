@@ -42,14 +42,14 @@ describe("codex panes record the account they launched on", () => {
 });
 
 describe("naming the stale panes", () => {
-  const body = functionBlock(src, "maintainCodexUsageSnapshot").text;
+  const meters = functionBlock(src, "refreshCodexMeters").text;
 
   // Naming stale panes from a registry that has not been reconciled would
   // report panes that died while the daemon was down, and miss ones a previous
   // build started.
   it("reconciles against tmux before it judges anything", () => {
-    const reconcileAt = body.indexOf("await reconcileCodexPaneRegistry()");
-    const noteAt = body.indexOf("noteStaleCodexPanes()");
+    const reconcileAt = meters.indexOf("await reconcileCodexPaneRegistry()");
+    const noteAt = meters.indexOf("noteStaleCodexPanes()");
     expect(reconcileAt).toBeGreaterThanOrEqual(0);
     expect(noteAt).toBeGreaterThan(reconcileAt);
   });

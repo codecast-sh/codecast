@@ -210,16 +210,16 @@ describe("the shipped change flow", () => {
     expect(JSON.parse(fs.readFileSync(path.join(w.runDir, "pr.json"), "utf-8")).head_sha).toMatch(/^rebased/);
   }, 120_000);
 
-  test("a merge still in line after its wait runs again in its place, with nothing else asked again; past three it stops still in line, resumable at PR", async () => {
+  test("a merge still in line after its wait runs again in its place, with nothing else asked again; past a day it stops still in line, resumable at PR", async () => {
     const w = world({ ci: [GREEN], review: [SHIP], merge: ["inline", "inline", "merged"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
     expect(w.calls()).toEqual(["flow pr", "flow ci", "flow verdicts", "flow merge", "flow merge", "flow merge", "flow await-deploy"]);
     expect(s.briefs()).toEqual([]);
-    const long = world({ ci: [GREEN], review: [SHIP], merge: ["inline", "inline", "inline", "inline"] });
+    const long = world({ ci: [GREEN], review: [SHIP], merge: Array(37).fill("inline") });
     const s2 = server(long);
     expect(await run(long)).toBe("failed");
-    expect(count(long.calls(), "flow merge")).toBe(4);
+    expect(count(long.calls(), "flow merge")).toBe(37);
     expect(s2.sent().at(-1).body).toContain("stopped at Still in line");
     expect(s2.failReason()).toContain("The change is not at fault: resume this run at PR (`cast workflow resume ct-9 --at pr`)");
     expect(s2.sent().at(-1).body).toContain("still waiting for the lease after 40m");
@@ -403,8 +403,8 @@ describe("a change that edits CI", () => {
     const w = world({ ci: [CI_CHANGED], review: [SHIP], gate: "S", merge: ["merged"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
-    expect(w.calls()).toContain("task comment");
-    expect(w.calls().indexOf("flow merge")).toBeGreaterThan(w.calls().indexOf("task comment"));
+    expect(w.calls()).toContain("flow note");
+    expect(w.calls().indexOf("flow merge")).toBeGreaterThan(w.calls().indexOf("flow note"));
     expect(s.briefs()).toEqual([]);
   }, 120_000);
 
@@ -457,7 +457,7 @@ describe("a change that edits CI", () => {
     expect(await run(w)).toBe("completed");
     expect(s.briefs()).toHaveLength(1);
     expect(s.briefs()[0]).toContain("CI is red: 1 failure this change causes");
-    expect(w.calls()).not.toContain("task comment");
+    expect(w.calls()).not.toContain("flow note");
   }, 120_000);
 });
 

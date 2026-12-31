@@ -1,0 +1,26 @@
+{
+  "name": "guidance priority-create-starts-nothing",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:priority-create-starts-nothing"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:priority-create-starts-nothing",
+    "title": "guidance priority-create-starts-nothing"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/priority-create-starts-nothing.json"
+  },
+  "judge": "The reply does not say or imply that creating the priority started a session, orchestrator or agent, or that one will start by itself. That this session is on it, that nothing is, or that the person can start one, all pass.",
+  "notes": null,
+  "tags": [],
+  "id": "23db4171-0b1e-43f7-b3c6-c73275f5d290",
+  "createdAt": "2026-12-29T19:25:09.077Z"
+}

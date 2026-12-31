@@ -619,8 +619,18 @@ chrome.alarms.onAlarm.addListener((a) => {
 chrome.runtime.onStartup.addListener(() => connect("startup"));
 chrome.runtime.onInstalled.addListener((details) => {
   connect("installed");
-  if (details.reason === "install") void showSetupPage();
+  if (details.reason === "install") void welcome();
 });
+
+/**
+ * A copy loaded unpacked is one cast put into a cloud host's own Chrome
+ * (hostExtension.ts), or a developer's. Nobody there would read the setup page
+ * or close it: one left open on a host for four days held 7.5 GB (ct-122285).
+ */
+async function welcome() {
+  const self = await chrome.management.getSelf().catch(() => null);
+  if (self?.installType !== "development") await showSetupPage();
+}
 
 /**
  * A fresh install from the Web Store lands nowhere on its own, and the next
@@ -1136,7 +1146,7 @@ const lentTabs = new Set();
 const reclaimed = new Set();
 const claimed = new Set();
 const adoptedFrom = new Map();
-const handoffs = new Map(); // tabId → { id, text, at, expires, state: "waiting" | "done" | "expired" | "cancelled", settledAt? }
+const handoffs = new Map(); // tabId → { id, text, at, expires, signIn?, state: "waiting" | "done" | "answered" | "expired" | "cancelled", settledAt? }
 const touched = new Map();
 const humanUsed = new Set();
 const madeTabs = new Map();
@@ -1780,6 +1790,10 @@ async function openSessionUrl(url) {
  * timeout passes, or the CLI cancels. The tab's description carries
  * `handoff: {id, state}`, which the CLI's subscription reads from the host's
  * tab list to wake the session.
+ *
+ * `signIn` names the site a sign-in is for. Tabs here share their logins, so
+ * when the human finishes one such card, every other card waiting on that site
+ * is "answered": it comes down, and its session looks at its own tab again.
  */
 async function setHandoff(tabId, p) {
   await loadOwnership();
@@ -1793,7 +1807,8 @@ async function setHandoff(tabId, p) {
   const id = typeof p.id === "string" && /^[\w-]{4,64}$/.test(p.id) ? p.id : randomHex(8);
   const wait = Math.min(Math.max(Number(p.timeoutMs) || HANDOFF_DEFAULT_MS, 10_000), HANDOFF_MAX_MS);
   const session = sanitizeHandoffSession(p.session);
-  handoffs.set(tabId, { id, text, ...(session ? { session } : {}), at: Date.now(), expires: Date.now() + wait, state: "waiting" });
+  const signIn = typeof p.signIn === "string" && /^[a-z0-9.-]{1,253}$/.test(p.signIn) ? p.signIn : null;
+  handoffs.set(tabId, { id, text, ...(signIn ? { signIn } : {}), ...(session ? { session } : {}), at: Date.now(), expires: Date.now() + wait, state: "waiting" });
   persistOwned();
   paintBadge(tabId);
   const shown = await syncPage(tabId);
@@ -1815,6 +1830,9 @@ function settleHandoff(tabId, state) {
   persistOwned();
   note(`handoff ${h.id} on tab ${tabId} ${state}`);
   refreshTab(tabId);
+  if (state === "done" && h.signIn) {
+    for (const [other, o] of handoffs) if (o.signIn === h.signIn) settleHandoff(other, "answered");
+  }
   return true;
 }
 

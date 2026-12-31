@@ -22,8 +22,9 @@
  * applySnapshotFastForward, `cast ws acquire --start-point`) keeps working,
  * and the previous snapshot as its second parent, so pushing the chain tip to
  * the hidden ref publishes the whole history of the checkout for free. The
- * chain restarts every CHAIN_DEPTH_CAP snapshots so an abandoned tail becomes
- * unreachable and git's own gc reclaims it.
+ * chain restarts every CHAIN_DEPTH_CAP snapshots, so a push stays short. The
+ * chain's head, and the tip a new chain replaces, stay in this repository under
+ * refs of their own (snapshotRefs.ts).
  *
  * One snapshot describes one checkout, not one session: sessions that share a
  * working tree share its snapshots, and the server row for each session says
@@ -42,7 +43,9 @@ import {
   snapshotAdd,
   snapshotSlots,
 } from "./wipSnapshot.js";
+import { holdHead, keepReplacedTip, readHead, writeHead, type ChainHead } from "./snapshotRefs.js";
 import { heldInCommits, indexChanges, isHeldPath, putBackHeld } from "./snapshotFiles.js";
+import { mainIsHere, remotesNowFetched } from "./remoteNow.js";
 import { keyedSerial } from "./invalidateSync.js";
 
 export const CHAIN_DEPTH_CAP = 400;
@@ -72,12 +75,8 @@ export interface TurnSnapshot {
   takenAt: number;
   /** This checkout's own work: the time it queued behind other checkouts' is left out. */
   tookMs: number;
-}
-
-interface ChainHead {
-  sha: string;
-  tree: string;
-  depth: number;
+  /** What a reader of the log should know about the chain itself. */
+  notes: string[];
 }
 
 /** The per checkout state dir: inside the git dir, so a worktree gets its own and nothing is tracked. */
@@ -85,25 +84,6 @@ export async function snapshotStateDir(cwd: string): Promise<string | null> {
   const gitDir = await gitTry(cwd, ["rev-parse", "--absolute-git-dir"]);
   if (!gitDir) return null;
   return path.join(gitDir, "codecast");
-}
-
-function readHead(stateDir: string): ChainHead | null {
-  try {
-    const raw = fs.readFileSync(path.join(stateDir, "wip.head"), "utf8").trim().split(/\s+/);
-    if (raw.length < 3) return null;
-    const depth = Number(raw[2]);
-    if (!/^[0-9a-f]{40}$/.test(raw[0]) || !/^[0-9a-f]{40}$/.test(raw[1]) || !Number.isFinite(depth)) return null;
-    return { sha: raw[0], tree: raw[1], depth };
-  } catch {
-    return null;
-  }
-}
-
-function writeHead(stateDir: string, head: ChainHead): void {
-  const file = path.join(stateDir, "wip.head");
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${head.sha} ${head.tree} ${head.depth}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, file);
 }
 
 /** Read the chain head without taking a snapshot (what `cast diff --turns` starts from). */
@@ -256,7 +236,7 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  * before the agent writes, a person waits on a rewind's, and the sweep has its
  * own limit; those wait only for their own checkout.
  * `opts.envFiles`: take the held files as they are on disk (the ship, which commits what the person chose).
- * `opts.restart`: begin a new chain, so nothing taken before is behind this one.
+ * `opts.restart`: begin a new chain, so nothing taken before is behind this one. Throws when the old tip cannot be kept.
  */
 export async function createTurnSnapshot(
   cwd: string,
@@ -300,18 +280,34 @@ export async function createTurnSnapshot(
     const headTree = await git(cwd, ["rev-parse", `${head}^{tree}`]);
     const dirty = tree !== headTree;
 
-    let prev = opts.restart ? null : readHead(stateDir);
-    if (prev && (await gitTry(cwd, ["cat-file", "-e", `${prev.sha}^{commit}`])) === null) prev = null;
+    let prev = readHead(stateDir);
+    const gitDir = path.dirname(stateDir);
+    const notes: string[] = [];
+    const note = (line: string | null) => { if (line) notes.push(line); };
+    if (prev && (await gitTry(cwd, ["cat-file", "-e", `${prev.sha}^{commit}`])) === null) {
+      note("its last snapshot is gone from git; a new chain begins");
+      prev = null;
+    }
     const takenAt = Date.now();
 
-    if (prev && prev.tree === tree) {
+    if (prev && prev.tree === tree && !opts.restart) {
+      note(await holdHead(gitDir, prev.sha));
       return {
         sha: prev.sha, tree, base: head, branch, depth: prev.depth,
-        changedPaths: [], changedCount: 0, dirty, unchanged: true, takenAt, tookMs: Date.now() - started,
+        changedPaths: [], changedCount: 0, dirty, unchanged: true, takenAt, tookMs: Date.now() - started, notes,
       };
     }
 
-    const chain = prev && prev.depth < CHAIN_DEPTH_CAP ? prev : null;
+    let chain = prev;
+    if (prev && (opts.restart || prev.depth >= CHAIN_DEPTH_CAP)) {
+      try {
+        note(await keepReplacedTip(gitDir, prev.sha));
+        chain = null;
+      } catch (e) {
+        // A full chain grows on until its tip can be kept; one a push must not send is not replaced without it.
+        if (opts.restart) throw e;
+      }
+    }
     const depth = chain ? chain.depth + 1 : 1;
     const message = [
       WIP_SNAPSHOT_SUBJECT,
@@ -333,10 +329,11 @@ export async function createTurnSnapshot(
     const changed = names ? names.split("\n").filter(Boolean) : [];
 
     writeHead(stateDir, { sha, tree, depth });
+    note(await holdHead(gitDir, sha, chain?.sha));
     return {
       sha, tree, base: head, branch, prev: chain?.sha, depth,
       changedPaths: changed.slice(0, CHANGED_PATHS_CAP), changedCount: changed.length,
-      dirty, unchanged: false, takenAt, tookMs: Date.now() - started,
+      dirty, unchanged: false, takenAt, tookMs: Date.now() - started, notes,
     };
   };
   return serialized(stateDir, () => queued ? snapshotSlots.run(capture, { hurry: queued }) : capture());
@@ -352,10 +349,20 @@ export async function createTurnSnapshot(
  *
  * Null, with the reason to `refused`, when a commit the push would bring along
  * and `remote` lacks (any remote, when none is named) adds or changes a held
- * file: no new chain leaves that commit behind. So too when git cannot tell.
+ * file: no new chain leaves that commit behind. So too when git cannot tell,
+ * or when the remote does not say what it has now, with `unanswered` set: a
+ * bookmark here can name a branch it deleted (remoteNow.ts). `env` is what the
+ * push will run with, so a remote only the device's own key reaches answers.
  */
-export async function snapshotToPush(cwd: string, snap: TurnSnapshot, opts: { remote?: string; refused?: (why: string) => void } = {}): Promise<TurnSnapshot | null> {
-  const held = await heldInCommits(cwd, snap.base, [opts.remote ? `--remotes=${opts.remote}` : "--remotes"]);
+export async function snapshotToPush(cwd: string, snap: TurnSnapshot, opts: { remote?: string; env?: NodeJS.ProcessEnv; refused?: (why: string, unanswered?: boolean) => void } = {}): Promise<TurnSnapshot | null> {
+  const heldBeyond = (tips: readonly string[]) => heldInCommits(cwd, snap.base, tips);
+  // Origin's default branch not fetched yet would make its own history read as commits it lacks.
+  const now = await remotesNowFetched(cwd, async (n) => mainIsHere(n) || !(await heldBeyond(n.tips))?.length, { remotes: opts.remote ? [opts.remote] : undefined, env: opts.env });
+  if ("failed" in now) {
+    opts.refused?.(now.failed, true);
+    return null;
+  }
+  const held = await heldBeyond(now.tips);
   if (!held || held.length) {
     opts.refused?.(held ? `commits the remote lacks hold ${held.slice(0, 5).join(", ")}${held.length > 5 ? ` and ${held.length - 5} more` : ""}` : "git could not say what the commits the remote lacks hold");
     return null;

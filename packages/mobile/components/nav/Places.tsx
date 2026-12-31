@@ -4,6 +4,8 @@ import { goToTab, isTabAddress } from '@/lib/tabNavigation';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
 import { useTheme } from '@/constants/Theme';
+import type { EntityType } from '@codecast/shared/entities';
+import { EntityKindIcon } from '@/components/marks';
 import { DrawerHeading, DrawerRow } from '@/components/nav/DrawerRow';
 import { LivePulse, useCallsOn, useLiveRooms } from '@/components/calls/LiveRooms';
 import { useAnyWorkspaceFeatureState, useWorkspaceFeatureState } from '@/lib/teamFeatures';
@@ -20,7 +22,8 @@ export function useMenuSignals(): { waiting: number; live: boolean } {
 }
 
 /** Where a drawer row goes and when it is the page on screen. */
-type Place = { page: string; name: string; icon: keyof typeof Feather.glyphMap; route: string; count?: number; live?: boolean };
+/** `kind`: the page lists one kind of thing, and wears that kind's own glyph. */
+type Place = { page: string; name: string; icon?: keyof typeof Feather.glyphMap; kind?: EntityType; route: string; count?: number; live?: boolean };
 
 /** The app's pages as the desktop's left rail groups them (web
  *  lib/navRegistry), holding the ones the phone has a screen for, the page on
@@ -65,6 +68,7 @@ export function Places({ onLeave }: { onLeave: () => void }) {
       { page: '/triggers', name: 'Triggers', icon: 'zap', route: '/(tabs)/tasks?segment=routines' },
     ]],
     ['Code & Ops', [
+      { page: '/changes', name: 'Changes', kind: 'change', route: '/changes' },
       { page: '/deploys', name: 'Deploys', icon: 'upload-cloud', route: '/deploys' },
     ]],
   ];
@@ -77,7 +81,7 @@ export function Places({ onLeave }: { onLeave: () => void }) {
           {rows.map((r) => (
             <DrawerRow
               key={r.page}
-              icon={<Feather name={r.icon} size={17} color={here === r.page ? Theme.text : Theme.textMuted} />}
+              icon={r.kind ? <EntityKindIcon type={r.kind} size={17} color={here === r.page ? Theme.text : Theme.textMuted} /> : r.icon ? <Feather name={r.icon} size={17} color={here === r.page ? Theme.text : Theme.textMuted} /> : null}
               name={r.name}
               count={r.count}
               selected={here === r.page}

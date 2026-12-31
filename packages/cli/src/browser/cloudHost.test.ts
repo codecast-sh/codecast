@@ -4,7 +4,8 @@ import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { credentialPushHosts, defaultCloudHost, hostReservations, hostsOpenToRuns, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
+import { bundleToSend, copiesTo, copiesToEntry, withReservation } from "../remote/recordsHost";
+import { credentialPushHosts, defaultCloudHost, hostReservations, hostsOpenToRuns, instanceNameTag, NEW_HOST_LOGINS, reachableRemoteHosts, patchHost, readHosts, registryLockPath, resolveCloudHost, sshLeashMs, toRemoteHost, upsertHost, writeHosts, type CloudHost } from "./cloudHost";
 
 let dir: string, prev: string | undefined;
 const base: CloudHost = { id: "i-1", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1", forwardAgent: true, idleStopMinutes: 20 };
@@ -144,7 +145,7 @@ describe("resolveCloudHost — the default skips a host reserved for one job", (
     expect(resolveCloudHost().id).toBe("i-2");
     expect(resolveCloudHost("i-1").id).toBe("i-1");
     patchHost("i-2", { reservedFor: "evals" });
-    expect(() => resolveCloudHost()).toThrow("every registered cloud host is reserved for one job (i-1: Acme line, i-2: evals)");
+    expect(() => resolveCloudHost()).toThrow("every registered cloud host is reserved for one job or not set up yet (i-1: Acme line, i-2: evals)");
   });
 });
 
@@ -178,6 +179,182 @@ describe("hostsOpenToRuns: a run cast places by itself", () => {
     await open(async () => [row("d1", "i-1"), row("d2", "i-2", "evals")]);
     expect(await open(offline)).toEqual(["i-1"]);
     expect((await hostReservations(offline, Date.now() + 11 * 60_000)).map((r) => r.told)).toEqual([false, true]);
+  });
+});
+
+describe("an opt-in login and a machine other people can use", () => {
+  test("it rides only onto a host the server says is open to no team", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    patchHost("i-1", { address: "1.1.1.1", deviceId: "d1", logins: on });
+    const row = (shared_team_ids?: string[]) => async () => [{ device_id: "d1", cloud_host: { instance_id: "i-1" }, ...(shared_team_ids ? { shared_team_ids } : {}) }];
+    const sent = async (rows: Parameters<typeof hostReservations>[0]) => toRemoteHost((await hostReservations(rows)).find((r) => r.host.id === "i-1")!.host).logins;
+    expect(await sent(row())).toEqual({ off: ["aws"] });
+    expect(await sent(row([]))).toEqual(on);
+    expect(await sent(row(["team"]))).toEqual({ off: ["aws"] });
+    patchHost("i-1", { shared: true });
+    expect(await sent(row([]))).toEqual({ off: ["aws"] });
+  });
+
+  test("only an answer in the same read counts: none after a failed or empty one, however fresh the last", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    patchHost("i-1", { address: "1.1.1.1", deviceId: "d1", logins: on });
+    const row = async () => [{ device_id: "d1", cloud_host: { instance_id: "i-1" }, shared_team_ids: [] }];
+    const offline = async () => { throw new Error("offline"); };
+    const noAnswer = [offline, async () => [], async () => [{ device_id: "someone-else", shared_team_ids: [] }]];
+    for (const rows of noAnswer) {
+      const [answered] = await hostReservations(row, Date.now(), readHosts().filter((h) => h.id === "i-1"));
+      expect(toRemoteHost(answered!.host).logins).toEqual(on);
+      // From the registry, and from the entry the good answer returned.
+      for (const from of [readHosts().filter((h) => h.id === "i-1"), [answered!.host]]) {
+        const [after] = await hostReservations(rows, Date.now(), from);
+        expect(toRemoteHost(after!.host).logins).toEqual({ off: ["aws"] });
+      }
+      expect((await withReservation(toRemoteHost(answered!.host), rows)).logins).toEqual({ off: ["aws"] });
+      // The reservation keeps its own fallback.
+      expect(toRemoteHost(answered!.host).reservationKnown).toBe(true);
+    }
+    expect((await hostReservations(offline)).find((r) => r.host.id === "i-1")!.told).toBe(true);
+  });
+
+  test("the confirmation is never stored, and an entry straight from the registry sends none", async () => {
+    patchHost("i-1", { address: "1.1.1.1", deviceId: "d1", logins: { off: ["aws"], also: ["antigravity"] } });
+    const [read] = await hostReservations(async () => [{ device_id: "d1", cloud_host: { instance_id: "i-1" }, shared_team_ids: [] }], Date.now(), readHosts().filter((h) => h.id === "i-1"));
+    expect(read!.host.ownerOnly).toBe(true);
+    upsertHost(read!.host);
+    const stored = readHosts().find((h) => h.id === "i-1")!;
+    expect("ownerOnly" in stored).toBe(false);
+    expect(toRemoteHost(stored).logins).toEqual({ off: ["aws"] });
+  });
+
+  test("a round of pushes asks again before each host that was given one", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    patchHost("i-1", { address: "1.1.1.1", deviceId: "d1", logins: on });
+    const row = (teams: string[]) => async () => [{ device_id: "d1", cloud_host: { instance_id: "i-1" }, shared_team_ids: teams }];
+    const [read] = await hostReservations(row([]), Date.now(), readHosts().filter((h) => h.id === "i-1"));
+    const inHand = toRemoteHost(read!.host);
+    const file = (path: string) => ({ path, content: "x", mode: 0o600 });
+    const whole = { origin: { user_id: "U", device_id: "D", pushed_at: "t" }, files: [file("~/.grok/auth.json"), file("~/.gemini/antigravity-cli/antigravity-oauth-token-unified"), file("~/.gemini/antigravity-unified-session")], absent: [], codexTrustPaths: [] };
+    expect(await bundleToSend(inHand, whole, row([]))).toEqual(whole);
+    // The host still gets the rest.
+    const rest = { ...whole, files: [whole.files[0]!] };
+    for (const rows of [row(["team"]), async () => { throw new Error("offline"); }, async () => []]) expect(await bundleToSend(inHand, whole, rows)).toEqual(rest);
+    expect(await bundleToSend({ ...inHand, address: "9.9.9.9" }, whole, row([]))).toEqual(rest);
+    // Signed out here: the copy there is taken away only while the server confirms the host.
+    const gone = { ...rest, absent: ["~/.codex/auth.json", "~/.gemini/antigravity-cli/antigravity-oauth-token-unified", "~/.gemini/antigravity-unified-session"] };
+    expect(await bundleToSend(inHand, gone, row([]))).toEqual(gone);
+    for (const rows of [row(["team"]), async () => { throw new Error("offline"); }, async () => []]) expect(await bundleToSend(inHand, gone, rows)).toEqual({ ...gone, absent: ["~/.codex/auth.json"] });
+    // One with no opt-in login in it is not asked about.
+    let asked = 0;
+    expect(await bundleToSend(inHand, rest, async () => { asked++; return []; })).toEqual(rest);
+    expect(asked).toBe(0);
+  });
+
+  test("the setting as it stands now decides, and at two entries for one address each must have it on", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    const at = (id: string, logins?: CloudHost["logins"]) => ({ id, provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1", deviceId: `d-${id}`, ...(logins ? { logins } : {}) }) as CloudHost;
+    const rows = async () => ["i-1", "i-2"].map((id) => ({ device_id: `d-${id}`, cloud_host: { instance_id: id }, shared_team_ids: [] }));
+    const inHand = { ...toRemoteHost(at("i-1")), logins: on };
+    writeHosts([at("i-1", on)]);
+    expect((await withReservation(inHand, rows)).logins).toEqual(on);
+    writeHosts([at("i-1")]);
+    expect(await withReservation(inHand, rows)).not.toHaveProperty("logins");
+    writeHosts([at("i-1", { off: ["aws"] })]);
+    expect((await withReservation(inHand, rows)).logins).toEqual({ off: ["aws"] });
+    writeHosts([at("i-1", on), at("i-2", on)]);
+    expect((await withReservation(inHand, rows)).logins).toEqual(on);
+    for (const other of [undefined, { off: [] }]) {
+      writeHosts([at("i-1", on), at("i-2", other)]);
+      expect((await withReservation(inHand, rows)).logins).toEqual({ off: ["aws"] });
+    }
+  });
+
+  test("a CI or records label on any of a machine's device rows holds the login back, in either order", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    writeHosts([{ ...base, deviceId: "d0", logins: on }]);
+    const rows = (labels: Array<string | undefined>) => async () => labels.map((reserved_for, i) => ({ device_id: `d${i}`, reserved_for, cloud_host: { instance_id: "i-1" }, shared_team_ids: [] }));
+    const file = (path: string) => ({ path, content: "x", mode: 0o600 });
+    const rest = { origin: { user_id: "U", device_id: "D", pushed_at: "t" }, files: [file("~/.grok/auth.json")], absent: [], codexTrustPaths: [] };
+    const whole = { ...rest, files: [...rest.files, file("~/.gemini/antigravity-cli/antigravity-oauth-token-unified"), file("~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session"), file("~/.gemini/antigravity-unified-session")] };
+    const inHand = { ...toRemoteHost(base), logins: on };
+    expect(await bundleToSend(inHand, whole, rows(["evals", undefined]))).toEqual(whole);
+    for (const strict of ["ci: pool", "records, until lifted"]) {
+      for (const labels of [["evals", strict], [strict, "evals"], [undefined, strict]]) {
+        expect(await bundleToSend(inHand, whole, rows(labels))).toEqual(rest);
+        const [read] = await hostReservations(rows(labels));
+        expect(read!.host.reservedFor).toBe(strict);
+        // No push loop picks a CI machine at all.
+        expect(credentialPushHosts([read!.host])).toHaveLength(strict.startsWith("ci") ? 0 : 1);
+      }
+    }
+    // Kept for both: neither a sign-in, a renewal included, nor a home update.
+    for (const labels of [["ci: pool", "records"], ["records", "ci: pool"]]) {
+      writeHosts([{ ...base, deviceId: "d0", logins: on }]);
+      expect(await bundleToSend(inHand, whole, rows(labels))).toEqual(rest);
+      const [read] = await hostReservations(rows(labels));
+      // Also from the registry, with the server out of reach.
+      const [later] = await hostReservations(async () => { throw new Error("offline"); });
+      for (const { host } of [read!, later!]) {
+        expect([host.reservedFor, host.alsoForCi]).toEqual(["records", "ci: pool"]);
+        expect(credentialPushHosts([host])).toEqual([]);
+        expect(copiesToEntry(host)).toMatchObject({ signIns: "none", home: false });
+      }
+      expect(copiesTo(await withReservation(inHand, rows(labels)))).toMatchObject({ signIns: "none", home: false });
+      // The CI label lifted: renewals again.
+      const [lifted] = await hostReservations(rows(["records"]));
+      expect(credentialPushHosts([lifted!.host])).toHaveLength(1);
+      expect(copiesToEntry(readHosts()[0]!)).toMatchObject({ signIns: "renewals", home: false });
+    }
+  });
+
+  test("a login turned off, or a host shared, moved, removed, doubled or found to be another device, while the server is asked: neither copied nor removed there", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    const entry: CloudHost = { ...base, deviceId: "d-i-1", logins: on };
+    const paths = ["~/.gemini/antigravity-cli/antigravity-oauth-token-unified", "~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session", "~/.gemini/antigravity-unified-session"];
+    const rest = { origin: { user_id: "U", device_id: "D", pushed_at: "t" }, files: [{ path: "~/.grok/auth.json", content: "x", mode: 0o600 }], absent: ["~/.codex/auth.json"], codexTrustPaths: [] };
+    const copy = { ...rest, files: [...rest.files, ...paths.map((path) => ({ path, content: "x", mode: 0o600 }))] };
+    const removal = { ...rest, absent: [...rest.absent, ...paths] };
+    const inHand = { ...toRemoteHost(entry), logins: on };
+    const during = (change: () => void) => async () => { change(); return ["i-1", "i-9"].map((id) => ({ device_id: `d-${id}`, cloud_host: { instance_id: id }, shared_team_ids: [] })); };
+    const changes: Array<() => void> = [
+      () => patchHost("i-1", { logins: { off: ["aws"], also: [] } }),
+      () => patchHost("i-1", { logins: undefined }),
+      () => patchHost("i-1", { shared: true }),
+      () => patchHost("i-1", { address: "9.9.9.9" }),
+      () => writeHosts([]),
+      () => writeHosts([entry, { ...entry, id: "i-9" }]),
+      () => writeHosts([{ ...entry, id: "i-9" }]),
+      () => patchHost("i-1", { deviceId: "d-i-9" }),
+      () => patchHost("i-1", { deviceId: undefined }),
+    ];
+    for (const bundle of [copy, removal]) {
+      writeHosts([entry]);
+      expect(await bundleToSend(inHand, bundle, during(() => {}))).toEqual(bundle);
+      for (const change of changes) {
+        writeHosts([entry]);
+        expect(await bundleToSend(inHand, bundle, during(change))).toEqual(rest);
+      }
+      // The device the host had before is private and still reports the instance; the one there now is open to a team and
+      // reports none. Its id is learned while the server is asked, by an entry that had the old one or none.
+      for (const deviceId of ["d-i-1", undefined]) {
+        writeHosts([{ ...entry, deviceId }]);
+        const rows = (teams: string[], learn = () => {}) => async () => { learn(); return [{ device_id: "d-i-1", cloud_host: { instance_id: "i-1" }, shared_team_ids: [] }, { device_id: "d-now", shared_team_ids: teams }]; };
+        if (!deviceId) expect(await bundleToSend(inHand, bundle, rows(["team"]))).toEqual(rest);
+        expect(await bundleToSend(inHand, bundle, rows(["team"], () => patchHost("i-1", { deviceId: "d-now" })))).toEqual(rest);
+        expect(await bundleToSend(inHand, bundle, rows(["team"]))).toEqual(rest);
+        expect(await bundleToSend(inHand, bundle, rows([]))).toEqual(bundle);
+      }
+    }
+  });
+
+  test("a push that reads the reservation again decides the login again", async () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    patchHost("i-1", { address: "1.1.1.1", deviceId: "d1", logins: on });
+    const row = (teams: string[]) => async () => [{ device_id: "d1", cloud_host: { instance_id: "i-1" }, shared_team_ids: teams }];
+    const before = await withReservation(toRemoteHost(readHosts().find((h) => h.id === "i-1")!), row([]));
+    expect(before.logins).toEqual(on);
+    const opened = await withReservation(before, row(["team"]));
+    expect(opened.logins).toEqual({ off: ["aws"] });
+    expect((await withReservation(opened, row([]))).logins).toEqual(on);
   });
 });
 
@@ -275,4 +452,11 @@ describe("credential pushes skip CI machines", () => {
     expect(out.map((r) => r.address).sort()).toEqual(["10.0.0.1", "10.0.0.3"]);
     expect(probed).not.toContain("10.0.0.2");
   });
+});
+
+test("a running host gets a short wait for SSH, but one still being set up gets a whole first boot", () => {
+  expect(sshLeashMs({ platform: "linux" }, true)).toBe(90_000);
+  expect(sshLeashMs({ platform: "linux" }, false)).toBe(360_000);
+  expect(sshLeashMs({ platform: "linux", setupUnfinished: true }, true)).toBe(360_000);
+  expect(sshLeashMs({ platform: "darwin", setupUnfinished: true }, true)).toBe(25 * 60_000);
 });

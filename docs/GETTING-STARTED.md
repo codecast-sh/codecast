@@ -52,7 +52,7 @@ CONVEX_SITE_URL=https://convex.codecast.sh
 EOF
 ```
 
-> **Deploys read the admin key from the vault.** `packages/convex/deploy.sh`, which `cast flow run` runs when your change touches the backend (step 9), takes the production admin key from the Codecast team vault (`convex-admin-key`) when the shell does not carry it, so being signed in to `cast` as a Codecast team member is enough to land backend changes. Only the gated dev pusher in `./dev.sh` (step 5) reads `CONVEX_SELF_HOSTED_ADMIN_KEY` from this file, and with it there every Convex change you save goes straight to production. Leave it out until you mean that; without it the web app still runs against production data and the pusher just can't push. To experiment without touching prod, point these values at your own deployment (see [Self-Hosting](SELF-HOSTING.md)) and set `CONVEX_FRESHNESS_REMOTE` to the remote that deployment ships from.
+> **Deploys read the admin key from the vault.** `packages/convex/deploy.sh`, which `cast flow run` runs when your change touches the backend (step 9), takes the production admin key from the Codecast team vault (`convex-admin-key`) when the shell does not carry it, so landing a backend change takes being signed in to `cast` as someone who can use that secret. That is everyone in the team while the secret is open to it, and only the people its Access names once it is restricted; anyone else can still land web and CLI changes, and asks for access on the secret in the Vault. Only the gated dev pusher in `./dev.sh` (step 5) reads `CONVEX_SELF_HOSTED_ADMIN_KEY` from this file, and with it there every Convex change you save goes straight to production. Leave it out until you mean that; without it the web app still runs against production data and the pusher just can't push. To experiment without touching prod, point these values at your own deployment (see [Self-Hosting](SELF-HOSTING.md)) and set `CONVEX_FRESHNESS_REMOTE` to the remote that deployment ships from.
 >
 > The pusher and `deploy.sh` refuse a tree behind the `codecast-sh/codecast` remote's `main`, whatever that remote is called; with no such remote they fall back to `origin`. If you cloned a fork, add it so they check the real source of truth: `git remote add upstream git@github.com:codecast-sh/codecast.git`. A fork's own `main` can sit hundreds of commits behind, and a push from that tree deletes every newer function from production.
 
@@ -229,9 +229,11 @@ Install [Codecast for Chrome](https://chromewebstore.google.com/detail/codecast/
 
 `goto` and `sweep` navigate in-app (pushState, the way a click routes) so surfaces switch in milliseconds and the store stays warm. The tab shell re-asserts its own URL when the destination is outside it (the settings pages, for one), so a bounced navigation falls back to a full document load; `--reload` forces that for every step. On local dev a full load is a vite transform pass and can take 30 seconds or more.
 
-`as-user` mints a real token pair through `packages/convex/run.sh verification:mintSession` (admin key, so only from the codecast checkout), parks every app window on a blank page, swaps the pair into localStorage and reloads. Parking matters: any live document on the origin holds an auth client that rotates a fresh refresh token the moment it sees it, and the reloaded page then boots signed out. The identity that was there is saved on the page; `as-user --restore` puts it back. It never changes the signed-in account in your own Chrome; use `--desktop` for an authorized account change in the desktop app. The user must own this machine's daemon for daemon-backed surfaces (terminal, vault, device commands) to read as online; doctor says when they do not.
+`as-user` mints a real token pair through `packages/convex/run.sh verification:mintSession` (admin key, so only from the codecast checkout), parks every app window on a blank page, swaps the pair into localStorage and reloads. Parking matters: any live document on the origin holds an auth client that rotates a fresh refresh token the moment it sees it, and the reloaded page then boots signed out. The identity that was there is saved on the page; `as-user --restore` puts it back and ends the session it made, which lasts 2 hours at most. It never changes the signed-in account in your own Chrome; use `--desktop` for an authorized account change in the desktop app. The user must own this machine's daemon for daemon-backed surfaces (terminal, vault, device commands) to read as online; doctor says when they do not.
 
-A dev server signs itself in. Every `cast dev` port is a fresh origin with nothing in its localStorage, so a dev build that boots signed out first POSTs to `/__cast/dev-session` on its own server (`packages/web/plugins/devSignIn.ts`, serve only, never in a production build). That mints a session for the user this machine's `cast` is signed in as, through the same `run.sh verification:mintSession`, from this checkout or the main checkout behind a worktree. The app installs it before it boots (`lib/devSignIn.ts`). Only a same-origin page on this machine gets an answer. A machine without the admin key, or a dev server pointed at another deployment, stays signed out and logs why in the console. Sign-in pages (`/login`, `/signup`, …) never sign themselves in, so the signed-out flows stay testable. The root is the marketing page either way, so open `/inbox`.
+A dev server signs itself in. Every `cast dev` port is a fresh origin with nothing in its localStorage, so `cast browser open` on a dev URL that boots signed out has the page POST to `/__cast/dev-session` on its own server (`packages/web/plugins/devSignIn.ts`, serve only, never in a production build). The request carries a secret the server makes anew each run and leaves in `~/.codecast/dev-session/<port>.json`, readable by your user alone. That mints a session for the user this machine's `cast` is signed in as, through the same `run.sh verification:mintSession`, from this checkout or the main checkout behind a worktree. The app stores it (`lib/devSignIn.ts`) and the page reloads signed in. The session is marked with the machine and port, lasts at most 12 hours, and is ended when the server stops. A page left open across a restart gets a new session at the next `cast browser open`, which never replaces a sign-in the page got any other way. Only a same-origin page on this machine that carries the secret gets an answer, so a dev URL opened by hand stays signed out until `cast browser open` has opened that origin once in the same browser. A machine without the admin key, or a dev server pointed at another deployment, stays signed out and logs why in the console. Sign-in pages (`/login`, `/signup`, …) never sign themselves in, so the signed-out flows stay testable. The root is the marketing page either way, so open `/inbox`.
+
+To look at a screen without anyone's account, run `cast dev --fixture`. It serves the web app over an invented workspace (`packages/web/lib/acmeWorld`), with no backend and no sign-in address, and refuses to start when it could reach a real backend or finds a signed-in `cast` (`packages/web/plugins/fixtureMode.ts`).
 
 The surface list lives in `@codecast/shared/contracts/appSurfaces.ts`. A test in `routes.manifest.test.ts` fails when a param-free signed-in route is missing from it, or when it names a route the router no longer serves.
 
@@ -265,13 +267,12 @@ It commits only the files and lines that session wrote (other sessions' edits in
 
 | Station | What it does |
 |---------|-------------|
-| Check | Typechecks the change (`cast check` on the programs it reaches) |
-| Local CI | Runs CI's own checks (`scripts/ci/local.ts`) on exactly that change, on your machine |
+| CI | Runs all of CI on that change merged onto `main`, on codecast's own CI hosts, while the review reads it |
 | Review | An independent agent reads the diff and approves, asks for changes or rejects |
 | Land | Rebases onto the newest `main`, runs the before-push steps the change touches (`.codecast/workspace.toml` `[[ship.deploy]]`), then pushes to `main` |
 | Deploy | Waits until every deploy target the change touches is live |
 
-A failure at Check or Local CI, changes asked for at Review, a conflict at Land, or red CI on `main` after landing comes back to the session as its next turn. Fix it and end the turn; the run goes on by itself, and no person is asked. `cast flow run --dry-run` shows what would run without starting anything. Outside an agent session, `cast flow run --checkout` takes everything uncommitted in the checkout instead, a commit per session that wrote it.
+A failure at CI, changes asked for at Review, a conflict at Land, or red CI on `main` after landing comes back to the session as its next turn. Fix it and end the turn; the run goes on by itself, and no person is asked. `cast flow run --dry-run` shows what would run without starting anything. Outside an agent session, `cast flow run --checkout` takes everything uncommitted in the checkout instead, a commit per session that wrote it.
 
 Land's before-push steps are the composer typing guard (`packages/web/scripts/typing-guard.sh`, for `packages/web`, `packages/shared` and `platform`) and the Convex deploy (`packages/convex/deploy.sh`, for `packages/convex`, `packages/shared` and `platform`). Convex goes out before the push because web rebuilds the moment `main` moves, and a client calling a function prod lacks breaks the page that asked for it. A commit pushed by hand gets no such step, so if you ever push one that adds a Convex function, run `packages/convex/deploy.sh` from a tree holding it first.
 
@@ -373,7 +374,7 @@ release whose commit the source holds). Its version is one past the highest v* t
 A new release reaches machines as their daemons update on their own schedule. To make every machine in a team move to it now, raise the team's minimum version:
 
 ```bash
-cast force-update <version> --team <team>              # team admins and the Release Captain
+cast force-update <version> --team <team>              # team admins only
 cast force-update <version> --deploy dp-N               # the release's deploy: raises its team's floor only when the daemon changed, waits, records who took it
 ```
 
@@ -415,7 +416,6 @@ CONVEX_CLOUD_URL       # alias for CONVEX_CLOUD_ORIGIN
 | `./dev.sh N` | Multi-instance (port 3200+N) |
 | `sudo ./setup-hosts.sh` | Add local domains to `/etc/hosts` and run nginx (already installed) as a launchd service |
 | `packages/convex/deploy.sh` | The only way to deploy Convex: refuses a tree behind `codecast-sh/codecast`'s main |
-| `./scripts/deploy-all.sh` | Full release in order: Convex, push (Railway builds web), CLI cut in CI, mobile OTA, desktop when `packages/electron` changed, then waits for Railway |
 | `scripts/vendor-platform.sh` | Refresh the `platform/packages/` mirror of `~/src/platform` (`--check` reports drift) |
 
 ## Troubleshooting

@@ -30,6 +30,8 @@ export const settingsZhCN: Record<string, string> = {
   "Dictation into any box, hearing replies read aloud, and recognizing your voice in recordings": "任意输入框语音听写、朗读回复与录音中的声纹识别",
   "Read aloud": "朗读",
   "Press the speaker at the top right of a reply to hear it.": "点击回复右上角的喇叭即可朗读。",
+  "Read new replies": "朗读新回复",
+  "Reads a finished reply in the open conversation.": "在当前打开的对话中朗读已完成的回复。",
   "Stop reading": "停止朗读",
   "Reading aloud": "正在朗读",
   "Loading voice": "正在加载语音",
@@ -159,6 +161,8 @@ export const settingsZhCN: Record<string, string> = {
   "Model badge": "模型徽章",
   "Show each session's model in the inbox session list": "在收件箱会话列表中显示每个会话使用的模型",
   "Machine icon": "设备图标",
+  "Pool": "设备池",
+  "Add {count}": "添加 {count} 台",
   "Mark inbox sessions that run somewhere else: a cloud icon for a cloud machine, a small device icon for another of your machines": "标注运行在其他机器上的收件箱会话：云端主机显示云图标，其他自有设备显示小设备图标",
   "Branch pill": "分支标签",
   "Show a pill on inbox cards when a session sits off the default branch: its branch, or the short commit when its checkout is detached": "会话不在默认分支时在收件箱卡片上显示分支名，分离 HEAD 时显示短提交哈希",
@@ -197,8 +201,19 @@ export const settingsZhCN: Record<string, string> = {
   "Claim": "认领",
   "Could not claim username": "无法认领该用户名",
 
+  // Change runs (Settings > Daemon)
+  "Change runs": "变更运行",
+  "A change run typechecks, tests and reviews its change on one machine.": "每次变更运行都会在一台设备上对变更进行类型检查、测试和审查。",
+  "Checked at once": "同时检查数",
+  "A run sent here is refused as it starts, with the machines that take one.": "发到此设备的运行会在启动时被拒绝，并列出可接收的设备。",
+  "Further runs wait in line, and each run's page shows its place.": "其余运行会排队等候，每次运行的页面会显示其排队位置。",
+
   // Telemetry opt-out (Settings > Profile > Privacy)
   "Privacy": "隐私",
   "Turn off telemetry": "关闭遥测",
   "Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on.": "会删除你已存储的回放、错误报告和守护进程日志。同步、心跳以及产品正常运行所需的一切仍会保持开启。",
+
+  // A machine whose OpenCode store this codecast cannot read (Settings > Devices)
+  "Can't read this OpenCode version, update codecast": "无法读取此 OpenCode 版本，请更新 codecast",
+  "Can't read this OpenCode version yet": "暂时无法读取此 OpenCode 版本",
 };

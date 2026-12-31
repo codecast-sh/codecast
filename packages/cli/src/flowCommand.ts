@@ -7,19 +7,19 @@
 // Claude Code workflow script into a flow (lineCommand.ts adds the flows'
 // working commands).
 import { registerIntentCommands } from "./workflow/intentCommands.js";
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { commandGroup } from "./commandGroupLookup.js";
 import { spawnSync } from "./proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { holdUntil, libraryTree, liveFlowLines, namesLiveFlow, variantChangeLines, variantChanges, variantSummary, type LibraryNode, type LiveFlow, type VariantChanges } from "./flowLibrary.js";
+import { holdUntil, libraryTree, liveFlowLines, namesLiveFlow, variantChangeLines, variantChanges, slotLines, variantSummary, type LibraryNode, type LiveFlow, type VariantChanges } from "./flowLibrary.js";
 import type { WorkflowGraph } from "./workflow/types.js";
 import { graphExtends, parseWorkflowSource } from "./workflow/parser.js";
 import { describeFlow, flowLine } from "./workflow/flowPool.js";
 import type { Workspace } from "./resolveWorkspace.js";
 import { choiceOption } from "./argChecks.js";
 import { staleShipFlow } from "./workflow/staleRepoFlow.js";
-import { PERSONAL_FLOW_SLUG, subagentName } from "@codecast/shared/contracts/flowPool";
+import { PERSONAL_FLOW_SLUG, sourceTakesSessionChange, subagentName } from "@codecast/shared/contracts/flowPool";
 import { registerFlowStations } from "./flowStations.js";
 import { registerFlowEditCommand } from "./flowEditCommand.js";
 import { registerFlowAwaitDeployCommand } from "./flowAwaitDeployCommand.js";
@@ -27,10 +27,12 @@ import { registerFlowRunsCommand } from "./flowRunsCommand.js";
 import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, libraryForWrite, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
-import { boundOpenTask, branchSessions, callingSubject, changeTaskDescription, changeTitleOf, pendingStart, spawnerArgs, taskChange, writersOf } from "./flowRunSubject.js";
-import { checkFlowStart, workspaceTree } from "./flowStartChecks.js";
+import { boundOpenTask, callingSubject, changeTaskDescription, changeTitleOf, pendingStart, sessionsOfChange, spawnerArgs, taskChange } from "./flowRunSubject.js";
+import { askAnywhere, checkFlowStart, workspaceTree } from "./flowStartChecks.js";
 import { runLiveVia } from "./workflow/liveRuns.js";
 import { acquireFailureLine, acquireStoppedLine, acquireWithin, castResult } from "./flowAcquire.js";
+import { ChangeRefused, flowRunBranch, flowRunName, namedChange, resolveFlowChange, runsWithoutTask, sayDim, startBegan, taskChangeBranch, type FlowChange } from "./flowChangeRecord.js";
+import { printFlowStarted } from "./flowStarted.js";
 
 export interface FlowDeps {
   cliPost: (urlPath: string, body: Record<string, any>, opts?: { timeoutMs?: number; throwOnError?: boolean }) => Promise<any>;
@@ -226,7 +228,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         for (const a of subagentsOf.get(s.id) ?? []) console.log(`       ◇ ${a.name}  ${dim(`subagent · ${a.label}`)}`);
         for (const n of s.next) console.log(dim(`       → ${n.to}${n.when ? `  when ${n.when}` : ""}`));
       }
-      printSlots(found);
+      for (const l of slotLines(found, { bold, dim })) console.log(l);
       if (found.ends.length) console.log(dim(`\nends: ${found.ends.join(", ")}`));
       if (found.errors.length) console.log(`\n✗ ${found.errors.join("\n✗ ")}`);
       else if (slug === "-") await keepSessionFlow(found, deps);
@@ -278,7 +280,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       if (f.errors.length) { for (const e of f.errors) console.error(`✗ ${e}`); process.exit(1); }
       const { flowPathWords } = await import("@codecast/shared/contracts/flowPool");
       console.log(`✓ ${f.label} (${f.kind}${f.draft ? `, draft of ${f.draft}` : ""}): ${flowPathWords(f).path}`);
-      printSlots(f);
+      for (const l of slotLines(f, { bold, dim })) console.log(l);
       if (ref === "-") await keepSessionFlow(f, deps);
     });
 
@@ -315,27 +317,30 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
   flow
     .command("run [flow]")
     .description("Run a change through a flow (a library name, a file, or - for a graph on stdin; none runs the workspace's default flow, the one cast flow ls marks): this session's own edits by default, or a task, branch, pull request or the whole shared checkout")
-    .option("--task <id>", "The change is this task's (its branch, or the session's edits bound to it)")
+    .option("--task <id>", "The change is this task's (its branch, or the session's edits bound to it); none leaves out the task this session is bound to")
     .option("--session [id]", "The change is a session's own uncommitted edits (default: this session)")
+    .option("--change <chg-N>", "The change is this one: its branch, its pull request, or its session's edits")
     .option("--branch <name>", "The change is this branch")
     .option("--pr <number>", "The change is this pull request's head branch")
     .option("--checkout", "The change is everything uncommitted in this shared checkout, a commit per session that wrote it (as cast ship checkout plans a pass); each finding goes to the sessions that wrote the files it names")
-    .option("--title <text>", "Title for the task the run binds to, when one is made")
+    .option("--title <text>", "What the change does for people, in one line: its title everywhere it is read")
+    .option("--summary <text>", "What the change does and why, in a sentence or two: a person reads this first")
     .option("--only <paths>", "With a session's edits: only these files belong to the change (comma-separated paths or globs)")
     .option("--hold <groups>", "With --checkout: these groups of the pass stay uncommitted in the checkout (comma-separated, as cast ship checkout --dry-run names them: s:jx7abc1, unattributed)")
     .option("--foreground", "Run here and wait, rather than handing the run to this machine's daemon")
-    .option("--device <name>", "Run the whole flow on this machine of yours (id, label or hostname), in its checkout of this repository; \"here\" keeps it on this one. Default: cast config flow.device")
+    .addOption(new Option("--device <name>", "Run on this machine of yours; \"here\" is this one. Codecast picks the machine when none is named").hideHelp())
     .option("--dry-run", "Say what would run on what, start nothing, and refuse (exit 1) whatever the real start would refuse")
     .option("--carry-unpushed", "With a session's edits: start even though the change carries the checkout's unpushed commits another session (or none) wrote")
     .option("--team <name>", "Read this team's pool (default: the workspace this directory reads)")
     .option("--library", "Run the library's flow of that name even though the repo's default branch has its own")
-    .option("--json", "Print {run_id, task, branch, worktree, files} as JSON")
+    .option("--json", "Print {run_id, change, task, branch, worktree, files} as JSON; change or task is null when the run has none")
     .option("--no-subject", "With --task, --branch, --pr or --checkout: no session is the run's subject, so none hears its stages or is asked at its gates")
-    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; hold?: string; title?: string; only?: string; foreground?: boolean; device?: string; dryRun?: boolean; carryUnpushed?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
+    .action(async (named: string | undefined, opts: { task?: string; session?: string | boolean; branch?: string; pr?: string; checkout?: boolean; hold?: string; change?: string; title?: string; summary?: string; only?: string; foreground?: boolean; device?: string; dryRun?: boolean; carryUnpushed?: boolean; json?: boolean; team?: string; library?: boolean; subject: boolean }) => {
       // Who asked, read before anything else: this session's own agent, false when a subagent runs this or
       // --no-subject says nobody did (ct-101911).
       const asker = opts.subject ? await deps.subjectSession() : false;
       const nobody = opts.subject ? "a subagent's run" : "a --no-subject run";
+      const noTask = opts.task?.toLowerCase() === "none"; if (noTask) opts.task = undefined;
       // Flows must be on in the workspace the run reads its pool from, not merely the active one (flows.md FL2).
       const at = poolWorkspace(deps, opts.team, flowRunSubjects(deps, opts));
       const where = await at.catch((err: unknown) => {
@@ -378,9 +383,18 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       }
       const top = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
       if (!top) { console.error("cast flow run works inside a git checkout"); process.exit(1); }
-      // The machine the whole run goes to (ct-98920, workflow/placedChange.ts); null is here.
-      const placed = await (await import("./workflow/placedChange.js")).runDeviceFor(opts.device, deps.flowDeviceConfig?.(), top, opts.foreground);
-      if (placed && opts.checkout) { console.error(`--checkout runs this checkout's own pass, which only this machine can freeze again: pass --device here to run it here`); process.exit(1); }
+
+      const ownEdits = async (session: string) => {
+        const { previewSessionChange } = await import("./workflow/flowChange.js");
+        return previewSessionChange(top, session, only, { fetch: false }).then((p) => p.paths.length > 0, () => false);
+      };
+      const refused = (err: unknown): never => { if (!(err instanceof ChangeRefused)) throw err; console.error(`✗ ${err.message}`); process.exit(1); };
+      if (opts.change) {
+        // A named change says where its code is; a branch, pull request, session or checkout named beside it says so instead.
+        const at = await namedChange(deps, opts.change, { top, session: asker || undefined, told: !!(opts.branch || opts.pr || opts.checkout || opts.session !== undefined), hasOwnEdits: ownEdits }).catch(refused);
+        opts.change = at.short_id;
+        Object.assign(opts, at.subject);
+      }
 
       // Which change: a branch or PR names its own; else a session's edits, unless only a task was named.
       let sessionRef = opts.checkout ? undefined : typeof opts.session === "string" ? opts.session : opts.session === true || (!opts.task && !opts.branch && !opts.pr) ? asker || undefined : undefined;
@@ -390,8 +404,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
           : "Name the change: run this from inside a session (its own edits), or pass --task, --branch, --pr or --session <id>");
         process.exit(1);
       }
-      let branch = opts.branch;
-      let title = opts.title;
+      let { branch, title } = opts;
       if (opts.pr) {
         const pr = spawnSync("gh", ["pr", "view", String(opts.pr), "--json", "headRefName,title"], { cwd, encoding: "utf-8" });
         if (pr.status !== 0) { console.error(`Could not read pull request ${opts.pr}: ${pr.stderr.trim()}`); process.exit(1); }
@@ -402,17 +415,18 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       }
 
       // The task the run binds to: the one named, else a new one for this change.
-      const { runSlug, lineRunDir } = await import("./workflow/runner.js");
+      const { runSlug, lineRunDir, earlierRunName } = await import("./workflow/runNames.js");
       const graph = parseWorkflowSource(found.source, found.file ? path.dirname(found.file) : cwd);
+      // The machine the whole run goes to (ct-98920, workflow/placedChange.ts); null is here.
+      const placed = await (await import("./workflow/placedChange.js")).runDeviceFor(opts.device, deps.flowDeviceConfig?.(), top, opts.foreground,
+        async () => (await deps.cliPost("/cli/workflow-runs/list", { limit: 200, slim: true }))?.runs ?? [], opts.checkout ? undefined : (origin) => askAnywhere(graph, top, origin, deps));
+      if (opts.change && placed?.knows_changes === false) { console.error(`✗ The codecast on ${placed.name} does not know changes: run cast update there, or pass --device here`); process.exit(1); }
+      if (placed && opts.checkout) { console.error(`${opts.change ? `${opts.change} is` : "--checkout runs"} this checkout's own pass, which only this machine can freeze again: pass --device here to run it here`); process.exit(1); }
       let task = opts.task;
       // A task named alone, when the flow works on a change: the branch an earlier run of it left, else the calling
       // session's own edits, bound to that task rather than a new one, so its description and requester stay the run's.
       if (task && !branch && !sessionRef && !opts.checkout && found.takes.includes("branch")) {
-        const ownEdits = async (session: string) => {
-          const { previewSessionChange } = await import("./workflow/flowChange.js");
-          return previewSessionChange(top, session, only, { fetch: false }).then((p) => p.paths.length > 0, () => false);
-        };
-        const taken = await taskChange(top, runSlug(graph, { task_id: task }, "run"), task, asker || undefined, ownEdits);
+        const taken = await taskChange(top, runSlug(graph, { task_id: task }, "run"), task, asker || undefined, ownEdits, await taskChangeBranch(deps, task));
         if (!taken || "several" in taken) {
           console.error(taken ? `${found.label} works on a change, and ${taken.several.length} branches here tie to ${task} (${taken.several.join(", ")}); name the one to run with --branch` : asker === false
             ? `${found.label} works on a change, and ${task} has no branch here yet; ${nobody} takes no session's edits, so name the change with --branch or --pr, or a session's edits with --session <id>`
@@ -441,11 +455,14 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // A session's change runs on the session's own task (flows.md FL4): the one it is bound to, else one made and
       // bound to it below, so the run's messages and a second run find the same task, branch and worktree.
       const subjectRun = !task && !branch && !!preview;
-      if (subjectRun) task = await boundOpenTask(preview!.agentSession, deps);
+      // Which starts have a change (changes.md rule 3): a flow that ships, on a machine whose cast knows them.
+      const ships = found.takes.includes("branch") && (found.kind === "line" || sourceTakesSessionChange(found.source));
+      const recorded = ships && placed?.knows_changes !== false && !!(branch || preview || opts.checkout);
+      if (subjectRun && !noTask) task = await boundOpenTask(preview!.agentSession, deps);
       // The change's subject on this machine: a retry after a failed start runs on the task that start made.
       const startSubject = opts.checkout ? "checkout" : branch ? `branch:${branch}` : preview ? `session:${preview.agentSession ?? sessionRef}` : null;
-      const startFile = !task && startSubject ? pendingStart.file(top, found.slug, startSubject) : null;
-      if (startFile) task = await pendingStart.open(startFile, deps, opts.dryRun);
+      const startFile = !opts.task && startSubject ? pendingStart.file(top, found.slug, startSubject) : null;
+      if (startFile) task ??= await pendingStart.open(startFile, deps, opts.dryRun);
       // The personal Ship never runs on a team's task: a binding the pulse read above missed stops here.
       const taskRefused = where.personal && task ? await personalTaskRefusal(deps, task) : null;
       if (taskRefused) { console.error(`✗ ${taskRefused}`); process.exit(1); }
@@ -456,12 +473,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         : pass ? `Ship the shared checkout: ${passFiles} file${passFiles === 1 ? "" : "s"} in ${pass.groups.length} commit${pass.groups.length === 1 ? "" : "s"}`
         : sessionTitle ?? `Change from session ${preview?.session ?? "here"}`);
       const checkoutGitDir = opts.checkout ? spawnSync("git", ["-C", top, "rev-parse", "--absolute-git-dir"], { encoding: "utf-8" }).stdout.trim() : "";
-      // Every refusal reading can find, asked before anything is made; a dry run prints the plan first, then the same words.
-      const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed }, deps)
+      // Every refusal reading can find, asked before anything is made; a dry run prints the plan first.
+      const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, recorded, runName: recorded && (branch || opts.checkout) ? earlierRunName(top, { branch, checkout: !!opts.checkout }) : null, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed }, deps)
         .catch((err: unknown) => ({ refused: err instanceof Error ? err.message : String(err) }));
       if (opts.dryRun) {
         const on = branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`;
-        await (await import("./flowDryRun.js")).printDryRun({ found, cwd: deps.realCwd(), on, task: task ?? `a new task "${changeTitle}"`, placed, preview, pass, start });
+        await (await import("./flowDryRun.js")).printDryRun({ found, cwd: deps.realCwd(), on, task: opts.change ?? task ?? (recorded ? `a new change "${changeTitle}", or a task where the server records no changes` : `a new task "${changeTitle}"`), placed, preview, pass, start });
         if (slug === "-") await keepSessionFlow(found, deps);
         if (!("refused" in start)) return;
       }
@@ -471,27 +488,32 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         const { claimCheckoutRun } = await import("./workflow/checkoutRunHold.js");
         await claimCheckoutRun(checkoutGitDir, runLiveVia(deps.cliPost)).catch((err) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); });
       }
-      // The branch is this run's alone before anything moves or checks it out, and before a task is made for a run
-      // that would be refused (workflow/runBranch.ts, ct-98893). A task not made yet has no branch or tree of its own.
-      // Said at once, under --json too: a detach of the caller's own worktree stands even if a later step fails.
-      let freed: string | null = null;
-      if (branch || task) {
+      // The change's own record, found or reserved (changes.md CH7), before anything is named for it.
+      const asked = typeof opts.session === "string" ? opts.session : asker || undefined;
+      const record: FlowChange | null = recorded ? await resolveFlowChange(deps, {
+        top, graph, change: opts.change, source: opts.checkout ? "checkout" : opts.pr ? "pr" : branch ? "branch" : "session", branch, pr: opts.pr ? Number(opts.pr) : undefined, task, taskNamed: !!opts.task, preview, pass,
+        conversation: preview ? preview.conversation ?? undefined : asked, askedBy: asker || undefined, title: opts.title, summary: opts.summary,
+      }, sayDim).catch(refused) : null;
+      if (record && where.personal && record.workspace.startsWith("team:")) { console.error(`✗ ${record.short_id} is a team's change, but no team shares this checkout: name the team with --team`); process.exit(1); }
+      // Whatever task the session has, only the one the change is for is its run's: the server links no other (CH14).
+      if (record && !opts.task) task = record.task;
+      const runName = record || task ? flowRunName(graph, { top, change: record, task }) : null;
+      // The branch is this run's alone before anything moves or checks it out, and before a task is made for a run that would
+      // be refused (runBranch.ts, ct-98893). Said at once, under --json too: a detach stands even if a later step fails.
+      let freed = null as string | null;
+      if (branch || runName) {
         const { claimRunBranchVia } = await import("./workflow/runBranch.js");
-        const own = task ? runSlug(graph, { task_id: task }, "run") : null;
-        freed = await claimRunBranchVia(top, own, branch ?? `codecast/${own}`, { task, rewrites: !branch }, deps.cliPost)
+        freed = await claimRunBranchVia(top, runName, branch ?? flowRunBranch(record, runName!), { task, ref: record?.short_id, byChange: !!record, rewrites: !branch }, deps.cliPost)
           .catch((err: Error) => { console.error(err.message); process.exit(1); });
         if (freed) console.error(dim(`  ${freed}`));
       }
-      if (!task) {
-        // Commits the change carries from the checkout ship under this task too, so their writers are named with it.
-        const carried = writersOf(preview?.unpushed ?? pass?.unpushed ?? []);
-        const writers = branch ? await branchSessions(top, branch).catch(() => [])
-          : [...new Set([...(preview ? [preview.session] : pass?.groups.flatMap((g) => g.session?.id ?? []) ?? []), ...carried])];
-        const made = await cast(["task", "create", changeTitle, "-d", changeTaskDescription(found, writers, !!branch), "--found-during", "none"], top);
+      const begun = startBegan(cast, { top, startFile, task, summary: record ? undefined : opts.summary });
+      // A record names its run, and the server makes the task its run needs, if any.
+      if (!record && !task) {
+        const made = await cast(["task", "create", changeTitle, "-d", changeTaskDescription(found, await sessionsOfChange(top, { branch, preview, pass }), !!branch, opts.summary), "--found-during", "none"], top);
         task = (made.out + made.err).match(/\bct-\d+\b/)?.[0];
         if (!task) { console.error(`Could not make the task for this change: ${(made.err || made.out).trim()}`); process.exit(1); }
-        // Kept until a run starts on it: whatever stops this start from here on leaves it for the retry.
-        if (startFile) pendingStart.remember(startFile, task);
+        if (startFile) pendingStart.remember(startFile, task); // for the retry, whatever stops this start from here on
         // Bound only from the session itself: `task start` binds the session it runs in.
         if (subjectRun && sessionRef === asker) {
           const bound = await cast(["task", "start", task], top);
@@ -500,14 +522,15 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       }
 
       // The change on its own branch and worktree, named as the run's isolated stations name theirs.
-      const worktree = runSlug(graph, { task_id: task }, "run");
+      const worktree = runName ?? runSlug(graph, { task_id: task! }, "run");
       const runDir = lineRunDir(top, worktree);
+      const onto = branch ?? flowRunBranch(record, worktree);
       const { freezeSessionChange } = await import("./workflow/flowChange.js");
       const { branchHead, landsBranch } = await import("./workflow/originBranch.js");
       let change: import("./workflow/flowChange.js").FrozenChange | null = null;
       // A worktree an earlier run of this change made, read before its branch moves (workflow/runBranch.ts earlierRunTree).
       const { earlierRunTree } = await import("./workflow/runBranch.js");
-      const resets = !placed && (branch || sessionRef || opts.checkout) ? branch ?? `codecast/${worktree}` : null;
+      const resets = !placed && (branch || sessionRef || opts.checkout) ? onto : null;
       let earlier: string | null = null;
       try { earlier = earlierRunTree((await workspaceTree(top, worktree))?.path ?? "", resets); } catch (err) { console.error((err as Error).message); process.exit(1); }
       if (branch) {
@@ -520,17 +543,18 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         const { freezeCheckoutChange } = await import("./workflow/flowChange.js");
         try {
           // The session that ran this hears the findings that name none of the change's files.
-          change = { ...(await freezeCheckoutChange(top, { branch: `codecast/${worktree}`, worktree, title: changeTitle, roster, fetched: true, hold: opts.hold })), ...(await callingSubject(deps, typeof opts.session === "string" ? opts.session : asker, task)) };
+          change = { ...(await freezeCheckoutChange(top, { branch: onto, worktree, title: title ?? record?.title ?? changeTitle, roster, fetched: true, hold: opts.hold })), ...(await callingSubject(deps, typeof opts.session === "string" ? opts.session : asker, task)) };
         } catch (err) {
           console.error(err instanceof Error ? err.message : String(err));
           process.exit(1);
         }
       } else if (sessionRef) {
-        change = await freezeSessionChange(top, sessionRef, { branch: `codecast/${worktree}`, worktree, title: changeTitle, only, fetched: true }).catch((err: unknown) => {
+        change = await freezeSessionChange(top, sessionRef, { branch: onto, worktree, title: title ?? record?.title ?? changeTitle, only, fetched: true }).catch((err: unknown) => {
           console.error(err instanceof Error ? err.message : String(err));
           process.exit(1);
         });
       }
+      if (change && record) Object.assign(change, { change: record.short_id });
       if (change) {
         const { behindWords } = await import("./workflow/flowChangeFile.js");
         const behind = behindWords(change);
@@ -539,37 +563,40 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // A placed run's machine makes the worktree in its own checkout: the change goes there by origin.
       if (change && placed && landsBranch(graph)) change.lands = true;
       const changeFile = change && placed ? (await import("./workflow/placedChange.js")).handOffPlacedChange(top, runDir, change) : null;
+      // The worktree this start made, if it made one: the run's own once the run has an id (workflow/runOwnCopy.ts).
+      let made: import("./workflow/runOwnCopy.js").MadeCopy | null = null;
+      const { madeCopy, markRunCopy } = await import("./workflow/runOwnCopy.js");
       if (change && !placed) {
         // The workspace's setup (its install) runs here, before the run starts: it can take minutes.
         if (!opts.json) console.error(dim(`  making worktree ${worktree} on ${change.branch} (its setup can take a few minutes)`));
         // A rerun moved the branch under the worktree an earlier run made, or brought another branch (putChangeInWorktree).
         const { runHandsVia } = await import("./lineTrialBranch.js");
         const { makeChangeWorktree } = await import("./workflow/runBranch.js");
-        await makeChangeWorktree(top, runDir, worktree, earlier, change, task!, async () => {
+        await makeChangeWorktree(top, runDir, worktree, earlier, change, record?.short_id ?? task!, async () => {
           // No port: no station of a change runs a dev server of its own, and `cast dev` takes a free one if asked (ct-101923).
           // Bounded: an acquire that never returns would hold the run's start with nothing said (ct-112040).
           const ws = await acquireWithin(["ws", "acquire", worktree, "--branch", change!.branch, "--skip-pool", "--no-ports", "--json"], top);
           if (ws.stopped) { console.error(acquireStoppedLine(worktree, ws.stopped)); process.exit(1); }
           if (ws.code !== 0) { console.error(acquireFailureLine(worktree, ws.out, ws.err)); process.exit(1); }
+          made = madeCopy(ws.out);
         }, runHandsVia((route, body) => deps.cliPost(route, body))).catch((err: Error) => { console.error(err.message); process.exit(1); });
       }
 
-      const runArgs = workflowRunArgs(found, task!, shipsPersonal ? personalHandoff(top, task!) : null);
+      const runArgs = workflowRunArgs(found, { task, change: record, branch: change?.branch, needsTask: !!record && !task && !(await runsWithoutTask(graph, top)) }, shipsPersonal ? personalHandoff(top, record?.short_id ?? task) : null);
       if (!opts.foreground) runArgs.push("--detach", "--json");
       runArgs.push(...spawnerArgs(asker, opts.session));
       if (placed) runArgs.push("--device", placed.device_id, ...(changeFile ? ["--change", changeFile] : []));
       if (opts.foreground) {
         const { resolveCastInvocation } = await import("./castInvocation.js");
         const { cmd, prefixArgs } = resolveCastInvocation();
-        // This process's pid holds the checkout while the run goes here. A run it leaves live (at a person's gate)
-        // then holds it by its id.
-        if (startFile) pendingStart.forget(startFile);
+        // This process's pid holds the checkout while the run goes here; a run it leaves live (at a gate) holds it by its id.
+        await begun();
         const r = spawnSync(cmd, [...prefixArgs, ...runArgs], { cwd: top, stdio: "inherit", env: process.env });
         if (opts.checkout) {
-          const read = await deps.cliPost("/cli/workflow-runs/list", { task_id: task, limit: 1, slim: true }).catch(() => null);
+          const read = await deps.cliPost("/cli/workflow-runs/list", { ...(record ? { change_id: record.short_id } : { task_id: task }), limit: 1, slim: true }).catch(() => null);
           const run = Array.isArray(read?.runs) ? read.runs[0] : null;
           if (run?._id && ["pending", "running", "paused"].includes(String(run.status))) {
-            try { (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, String(run._id), task); } catch (err) { console.error(err instanceof Error ? err.message : String(err)); }
+            try { (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, String(run._id), record?.short_id ?? task); } catch (err) { console.error(err instanceof Error ? err.message : String(err)); }
           }
         }
         process.exit(r.status ?? 1);
@@ -577,36 +604,20 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const started = await cast(runArgs, top);
       const runId = started.out.match(/"run_id"\s*:\s*"([^"]+)"/)?.[1];
       if (started.code !== 0 || !runId) { console.error((started.err || started.out).trim()); process.exit(1); }
-      if (startFile) pendingStart.forget(startFile);
+      markRunCopy(top, runId, made);
+      await begun();
       // Another run of this session's asks by it whether this one still holds its files (claimedByOtherRuns).
       if (change && changeFile) (await import("./workflow/flowChangeFile.js")).writePlacedChange(runDir, { ...change, run: runId });
       if (opts.checkout) {
         try {
-          (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, runId, task);
+          (await import("./workflow/checkoutRunHold.js")).recordCheckoutRun(checkoutGitDir, runId, record?.short_id ?? task);
         } catch (err) {
           // The run is going; the checkout's hold says another pass has it, so a second pass is not kept out.
           console.error(`${err instanceof Error ? err.message : String(err)} Run ${runId} is going; cancel it (cast workflow cancel ${runId} --reason "another pass holds the same files") if the other pass holds the same files.`);
           process.exitCode = 1;
         }
       }
-      const result = { run_id: runId, task, flow: found.slug, branch: change?.branch ?? null, worktree: change ? worktree : null, files: change?.paths ?? [], shared: change?.shared ?? [], held: change?.held ?? [], ...(change?.left_out?.length ? { left_out: change.left_out } : {}), ...(change?.unpushed?.length ? { unpushed: change.unpushed.map(({ files, ...c }) => ({ ...c, files: files.length })) } : {}), ...(freed ? { freed } : {}), ...(placed ? { device: placed.device_id } : {}) };
-      if (opts.json) { console.log(JSON.stringify(result)); return; }
-      const stages = (await import("./flowStagePath.js")).flowStagePath(found, top);
-      console.log(`${bold(found.label)} started on ${task}${placed ? ` on ${placed.name}` : ""}${stages ? `: ${stages}` : ""}`);
-      if (change?.source === "session") {
-        console.log(`  ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} from session ${change.session} on ${change.branch}`);
-        for (const s of change.shared) console.log(`  ${s.path} also holds edits from ${s.also.join(", ")}`);
-        for (const h of change.held) console.log(`  held out: ${h.path} (${h.why})`);
-        for (const l of change.left_out ?? []) console.log(`  left out: ${l.path} (${l.why})`);
-      } else if (change?.source === "checkout") {
-        console.log(`  ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} from the shared checkout on ${change.branch}`);
-        const bySession = new Map<string, number>();
-        for (const p of change.paths) { const w = change.writers?.[p]?.session ?? "no session"; bySession.set(w, (bySession.get(w) ?? 0) + 1); }
-        for (const [w, n] of bySession) console.log(`  ${w}: ${n} file${n === 1 ? "" : "s"}`);
-        for (const h of change.held) console.log(`  held out: ${h.path} (${h.why})`);
-      } else if (change) console.log(`  on ${change.branch}`);
-      for (const l of (await import("./workflow/unpushedCommits.js")).unpushedLines(change?.unpushed)) console.log(`  ${l}`);
-      console.log(dim(`  run ${runId} · cast workflow runs --task ${task}`));
+      await printFlowStarted({ found, top, json: !!opts.json, runId, record, task: task ?? null, change, worktree, freed, placed });
     });
 
   flow.command("refreeze <run>").description("For a run placed on another machine (cast flow run --device): freeze this session's edits again onto the run's branch, without touching this tree, and push it for that machine to fetch")
@@ -781,14 +792,4 @@ async function keepSessionFlow(f: Pick<FoundFlow, "file" | "slug">, deps: FlowDe
   if (!f.file) return;
   console.log(dim(`kept at ${path.relative(deps.realCwd(), f.file)}`));
   await cast(["workflow", "push", f.file], deps.realCwd());
-}
-
-/** A flow's slots: each one's id, what it must do, and how it is filled. An empty one makes the flow a backbone to extend. */
-function printSlots(f: Pick<FoundFlow, "stations" | "slug">): void {
-  const slots = f.stations.filter((s) => s.slot);
-  if (!slots.length) return;
-  console.log(bold("\nslots"));
-  const how = { empty: "empty", default: "default steps", generated: "filled here" } as const;
-  for (const s of slots) console.log(`  ${s.id.padEnd(16)} ${how[s.slot!.filled].padEnd(14)} ${dim(s.slot!.does)}`);
-  if (slots.some((s) => s.slot!.filled === "empty")) console.log(dim(`  fill them from a flow with graph [extends="${f.slug}"] and subgraph <slot> { ... }`));
 }

@@ -17,6 +17,7 @@ import { ModernFlowChip, ModernProjectChip } from "../inbox/ModernCardParts";
 import { workProjectSig } from "../../lib/workProjectSig";
 import { useSyncWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { gateRunLabel } from "../../lib/decisionLinks";
+import { decisionQueueHref } from "../../lib/decisions/decisionSet";
 import { PriorityRankChip } from "../inbox/PriorityRankChip";
 import { rankLabelOf, type PriorityRankLabel, type PriorityStanding } from "../../store/priorityOrder";
 import { projectRootOf } from "../../lib/recentProjectPaths";
@@ -175,7 +176,7 @@ export function InboxDecisionQueue({
             <div key={g.key} data-mc="card" data-active={lit ? "true" : undefined} data-decision-queue-priority-card
               className={`relative overflow-hidden py-2 pl-3 pr-3 transition-colors ${lit ? ACTIVE_CARD_CLASS : "hover:bg-sol-bg-alt/80"}`}>
               <Link
-                href={decisionRef(item) ? `/decisions/${decisionRef(item)}` : "/decisions"}
+                href={decisionRef(item) ? decisionQueueHref(decisionRef(item)!) : "/decisions"}
                 data-decision-queue-row={n}
                 data-here={lit ? "true" : undefined}
                 className={`flex items-baseline gap-2 min-w-0 py-0.5 text-ui no-underline ${lit ? "text-sol-text font-medium" : "text-sol-text-muted hover:text-sol-text"}`}
@@ -217,7 +218,7 @@ export function InboxDecisionQueue({
               );
               const data = { "data-decision-queue-row": n, "data-here": here ? "true" : undefined };
               return ref || !item.session
-                ? <Link key={item.key} href={ref ? `/decisions/${ref}` : "/decisions"} {...data} className={rowClass}>{content}</Link>
+                ? <Link key={item.key} href={ref ? decisionQueueHref(ref) : "/decisions"} {...data} className={rowClass}>{content}</Link>
                 : <button key={item.key} type="button" onClick={(e) => onSelectSession(item.session!, e)} {...data} className={rowClass}>{content}</button>;
             })}
           </QueueCard>

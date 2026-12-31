@@ -169,12 +169,19 @@ export const reportOpencodeProfiles = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
-    const report = normalizeOpencodeProfileInventory(args.report);
+    let report = normalizeOpencodeProfileInventory(args.report);
     const device = report && await ctx.db
       .query("devices")
       .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
     if (!report || !device) return { recorded: false };
+    // A held machine does not ask OpenCode for its models after a restart: what it knew of these profiles stays.
+    const short: unknown = args.report.models_short;
+    if (Array.isArray(short) && short.length) {
+      const known = new Map((device.opencode_profiles?.profiles ?? []).map((p) => [p.id, p.models]));
+      const profiles = report.profiles.map((p) => short.includes(p.id) ? { ...p, models: [...(known.get(p.id) ?? []), ...p.models] } : p);
+      report = normalizeOpencodeProfileInventory({ ...report, profiles }) ?? report;
+    }
     const hash = (await hashToken(JSON.stringify([report.can_launch, report.live_profile, report.profiles]))).slice(0, 16);
     if (device.opencode_profiles?.hash === hash) return { recorded: false };
     await ctx.db.patch(device._id, { opencode_profiles: { hash, ...report } });

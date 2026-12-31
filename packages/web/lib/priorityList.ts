@@ -150,7 +150,7 @@ export type PriorityModel = {
   done: ItemLine[];
   /** Messages typed into it per shown day. */
   counts: number[];
-  /** Its own session, on its owner's row of a priority a session runs (row.session_id): what its title opens. */
+  /** Its own session, a closed one too, on its owner's row (row.session_id): what its title opens. */
   session?: PrioritySessionLine;
 };
 

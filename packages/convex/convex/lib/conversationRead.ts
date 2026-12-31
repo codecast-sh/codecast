@@ -6,7 +6,7 @@
 import { countMatches } from "@codecast/shared/search";
 import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
 import { v } from "convex/values";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 
 /**
  * A row a compaction writes: its boundary, its summary, and Claude Code's
@@ -308,5 +308,40 @@ export async function readConversationRange(steps: ReadSteps, args: ReadRangeArg
     target_line: targetLine,
     target_message_id: targetLine !== undefined ? args.around_message_id : undefined,
     target_missing: (args.around_message_id !== undefined && targetLine === undefined) || undefined,
+  };
+}
+
+type EarlySummary = { message_id: Id<"messages">; timestamp: number };
+
+/** What storing `row` adds to its conversation: a pointer to the newest summary written ahead of its compaction. */
+export function earlySummaryPatch(
+  current: EarlySummary | undefined,
+  row: { _id: Id<"messages">; timestamp: number; covers_until?: number },
+): { early_summary?: EarlySummary } {
+  const ahead = row.covers_until !== undefined && row.covers_until < row.timestamp;
+  return ahead && row.timestamp >= (current?.timestamp ?? 0) ? { early_summary: { message_id: row._id, timestamp: row.timestamp } } : {};
+}
+
+/**
+ * Where an export hands out the newest summary written ahead of its compaction.
+ * It is stored at the compaction, with the time it was written in
+ * `covers_until`. A CLI before 1.1.735 does not know that field and drops the
+ * rows between the two from a rebuilt session, so it goes out where it was
+ * written: every CLI rebuilds right from that order, and a rebuild reads only
+ * the newest one. One that arrives after the first page is left out, because
+ * its place may have gone out already; the rows it covers all go out.
+ */
+export function earlySummaryPlacer(early: Doc<"messages"> | null, resumedAt: number | undefined) {
+  const writtenAt = early?.covers_until ?? Infinity;
+  let placed = (resumedAt ?? 0) > writtenAt;
+  return (row: Doc<"messages">): Array<{ row: Doc<"messages">; timestamp: number; covers_until?: number }> => {
+    const out: Array<{ row: Doc<"messages">; timestamp: number; covers_until?: number }> = [];
+    if (early && !placed && row.timestamp > writtenAt) {
+      placed = true;
+      out.push({ row: early, timestamp: writtenAt });
+    }
+    const arrivedLater = row.covers_until !== undefined && row.timestamp >= (early?.timestamp ?? 0);
+    if (row._id !== early?._id && !arrivedLater) out.push({ row, timestamp: row.timestamp, covers_until: row.covers_until });
+    return out;
   };
 }

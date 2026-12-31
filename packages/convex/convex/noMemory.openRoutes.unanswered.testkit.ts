@@ -22,10 +22,11 @@ export const UNPROVEN = {
 /cli/org/apply-decision /cli/pr/auto-merge /cli/pr/close /cli/pr/comment /cli/pr/draft /cli/pr/edit /cli/pr/merge
 /cli/pr/reopen /cli/pr/reviewers /cli/pr/threads/resolve /cli/pr/threads/unresolve /cli/pr/update-branch
 /cli/priorities/correction-delete /cli/priorities/link /cli/priorities/milestone /cli/priorities/notes-seen
-/cli/priorities/run /cli/priorities/step /cli/priorities/tell /cli/stack/add /cli/stack/policy /cli/stack/remove
+/cli/priorities/step /cli/priorities/tell /cli/stack/add /cli/stack/policy /cli/stack/remove
 /cli/stack/reorder /cli/stack/show /cli/text/me /cli/text/send /cli/vault/ask-first /cli/vault/fulfill
 /cli/vault/refresh /cli/vault/request /cli/vault/restore /cli/vault/rm /cli/vault/rotate /cli/vault/show
 /cli/vault/touch-id /cli/vault/update /cli/vault/versions
+/cli/vault/admins-only
 `.trim().split(/\s+/)),
   empty: new Set(`
 /cli/accounts/recovery-status /cli/agents/get /cli/agents/list /cli/agents/resolve /cli/anchor/channels
@@ -40,8 +41,10 @@ export const UNPROVEN = {
 /cli/projects/updates /cli/repo-lease/place /cli/review/list /cli/sessions/command-results /cli/sharing/impact
 /cli/sharing/session /cli/signal/judge-defects /cli/sources/list /cli/tasks/due /cli/tasks/resolve
 /cli/team-cli-floor/forced /cli/work/list /cli/workflow-runs/by-external
+/cli/code-changes/list
 `.trim().split(/\s+/)),
   silent: new Set(`
+/cli/priorities/run
 /cli/accounts/continue-blocked /cli/accounts/restamp-park /cli/accounts/switch /cli/agents/upsert /cli/alert
 /cli/anchor/create /cli/anchor/say-chat /cli/anchor/unlink-channel /cli/artifacts/attach /cli/artifacts/data
 /cli/artifacts/delete /cli/artifacts/list /cli/artifacts/view /cli/brief/edit /cli/browser/frame /cli/cap/kit/applied
@@ -73,6 +76,8 @@ export const UNPROVEN = {
 /cli/work/undep /cli/work/update /cli/workflow-runs/list /cli/workflow-runs/live-on-device
 /cli/workflows/line-version /cli/workflows/list /cli/workflows/pool /cli/workflows/upsert
 /cli/workflows/workspace-facts
+/cli/artifacts/shown /cli/deploys/release-token /cli/role/failover /cli/ship-to-live/ciLeases /cli/ship-to-live/deploys
+/cli/ship-to-live/grants /cli/ship-to-live/runs /cli/vault/admins-only-preview /cli/vault/redaction-digests
 `.trim().split(/\s+/)),
   rejected: new Set(`
 /cli/accounts/publish /cli/accounts/save /cli/agents/remove /cli/anchor/brief /cli/anchor/decommission
@@ -142,5 +147,8 @@ export const UNPROVEN = {
 /cli/workflow-runs/merge-proof /cli/workflow-runs/placement /cli/workflow-runs/poll-gate /cli/workflow-runs/pr
 /cli/workflow-runs/progress /cli/workflow-runs/reask /cli/workflow-runs/rebase /cli/workflow-runs/respond-gate
 /cli/workflow-runs/resume /cli/workflow-runs/review-verdict /cli/workflow-runs/set-primary
+/cli/ci/post /cli/ci/runners /cli/ci/runners/set /cli/code-changes/drop /cli/code-changes/link /cli/code-changes/note
+/cli/code-changes/replaced /cli/code-changes/resolve /cli/code-changes/update /cli/deploys/queue-finalize
+/cli/vault/restrict /cli/workflow-runs/ask-landing
 `.trim().split(/\s+/)),
 };

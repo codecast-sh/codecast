@@ -7,6 +7,7 @@
 // owner-or-team shape but routes through privacy.ts because conversation access
 // is materially more nuanced than tasks/docs/plans (see below).
 
+import { asOpened, workspacePatch } from "./docLimit";
 import type { Scheduler } from "convex/server";
 import { internal } from "../_generated/api";
 import { Doc, Id } from "../_generated/dataModel";
@@ -20,12 +21,13 @@ import {
   accessStampFor,
   accessStampFromDoc,
   authorizedFor,
-  computeWorkspaceKey,
   computeWorkspaceKeyDb,
+  currentWorkspaceKey,
   heldKeysFor,
   linkedConversationId,
   parseWorkspaceKey,
   resolveWorkspaceKey,
+  strayWorkspaceKey,
   workspaceGrantsAccess,
   workspaceKey,
   type AccessStamp,
@@ -270,6 +272,14 @@ export async function requireTeamAdmin(
   return membership;
 }
 
+/** Store a row's new key. A stray one it replaces, or the one the caller names, is kept first, for the owner alone (workspaceKeySchema). */
+export async function rewriteWorkspaceKey(ctx: AccessCtx, table: string, row: any, key: string, kept: string | null = strayWorkspaceKey(asOpened(row))): Promise<void> {
+  if (kept && kept !== key) {
+    await ctx.db.insert("replaced_workspace_keys", { user_id: row.user_id, row_table: table, row_id: String(row._id), workspace: kept, replaced_at: Date.now() });
+  }
+  await ctx.db.patch(row._id, workspacePatch(row, key) ?? {});
+}
+
 /**
  * THE propagation hook: rewrite the stored workspace key of every work item
  * linked to this conversation, after its visibility changed (share, unshare,
@@ -279,7 +289,8 @@ export async function requireTeamAdmin(
  * Coverage: every link comes off a reverse index. Array links
  * (conversation_ids / related_conversation_ids) are found through
  * first_linked_conversation, the indexed copy of the array's first id
- * (lib/accessKeys.ts firstLinkedConversationStamp), whoever owns the row.
+ * (lib/accessKeys.ts firstLinkedConversationStamp), whoever owns the row. A
+ * doc that only lists the session keeps its key (currentWorkspaceKey).
  */
 export async function recomputeWorkspaceForConversation(
   ctx: AccessCtx,
@@ -322,10 +333,12 @@ export async function recomputeWorkspaceForConversation(
   const movedTasks: Id<"tasks">[] = [];
   const pageLinks = { conversation: conv._id, tasks: [] as Id<"tasks">[], plans: [] as Id<"plans">[] };
   for (const { table, row } of rows) {
-    if (linkedConversationId(row) !== convId) continue;
-    const key = computeWorkspaceKey(row, conv);
-    if (row.workspace !== key) {
-      await ctx.db.patch(row._id, { workspace: key });
+    // A task that only carries a change's run stays in the change's workspace (changes.md CH8).
+    if (linkedConversationId(row) !== convId || row.carrier_of) continue;
+    // For a doc limited to its owner the rules read and move the key it opens with.
+    const key = currentWorkspaceKey(asOpened(row), conv);
+    if (workspacePatch(row, key)) {
+      await rewriteWorkspaceKey(ctx, table, row, key);
       updated++;
       if (/^ct-\d+$/.test(row.short_id ?? "")) movedTasks.push(row._id);
       if (table === "tasks") pageLinks.tasks.push(row._id);
@@ -649,6 +662,39 @@ export function conversationAccessMemo(ctx: AccessCtx, viewerId: Id<"users">, te
   };
 }
 
+/** One reader's view of the rows other rows link to. A row someone may read can name a task, plan, project or session
+ *  they may not: each link is judged on its own access, and what does not pass is null, as if it were not there. */
+export type LinkReader = {
+  may: (table: LinkTable, doc: any) => Promise<boolean>;
+  /** The linked row, or null when it is gone or not this reader's to read. Read once per reader. */
+  row: (table: LinkTable, id: unknown) => Promise<any | null>;
+  /** The rows among `docs` this reader may read, in their order. */
+  only: <T>(table: LinkTable, docs: T[]) => Promise<T[]>;
+};
+type LinkTable = "tasks" | "plans" | "projects" | "conversations";
+
+/** `viewer`'s LinkReader: their memberships are read once, on the first link, so one reader serves a whole list. */
+export function linkReaderFor(ctx: { db: any }, viewer: Id<"users">): LinkReader {
+  let judge: ReturnType<typeof accessJudgeFor> | undefined;
+  const reads = conversationAccessMemo(ctx, viewer);
+  const rows = new Map<string, Promise<any | null>>();
+  const may: LinkReader["may"] = async (table, doc) =>
+    !!doc && (table === "conversations" ? await reads(doc) : await (await (judge ??= accessJudgeFor(ctx, viewer)))(table, doc));
+  return {
+    may,
+    row: (table, id) => {
+      if (!id) return Promise.resolve(null);
+      const key = `${table}:${String(id)}`;
+      if (!rows.has(key)) rows.set(key, ctx.db.get(id).then(async (doc: any) => ((await may(table, doc)) ? doc : null)));
+      return rows.get(key)!;
+    },
+    only: async (table, docs) => {
+      const ok = await Promise.all(docs.map((d) => may(table, d)));
+      return docs.filter((_, i) => ok[i]);
+    },
+  };
+}
+
 // A CLI call names "this session" by its agent session uuid. The row's stored
 // session_id can lag the live uuid — the daemon's rebind at link/resume time
 // can lose (stranded task-run stub, cross-machine handover) — while the
@@ -674,4 +720,10 @@ export async function resolveSessionConversation(
   if (row && (await canAccessConversation(ctx, userId, row))) return row;
   // Owner-scoped resolution, including the managed_sessions fallback.
   return await findConversationBySessionReference(ctx, sessionRef, userId);
+}
+
+/** Who may read a workflow run: whoever ran it, and anyone its workspace grants. */
+export async function canReadRun(ctx: { db: any }, userId: Id<"users">, run: any): Promise<boolean> {
+  if (String(run.user_id) === String(userId)) return true;
+  return workspaceGrantsAccess(ctx, userId, await resolveWorkspaceKey(ctx, run));
 }

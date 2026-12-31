@@ -130,6 +130,10 @@ export type WorkbenchSnapshot = {
   /** The surface this arrangement belongs on ("/inbox", "/tasks"…). Applying a
    *  workbench navigates there — the activity includes where you are. */
   path?: string;
+  /** The workspace this layout opens in: a team's id, or null for the person's
+   *  own. Absent = a save from before layouts recorded one, whose row's team_id
+   *  says instead. Read it through workbenchWorkspace (lib/workbenchList). */
+  workspace?: string | null;
   /** Zen hides the whole chrome; it is part of the arrangement like any rail. */
   zen?: boolean;
   /** Absent = no filter was live. A workbench is the WHOLE view, so applying
@@ -179,7 +183,7 @@ function occupantOf(pane: Pane | null): WorkbenchOccupant {
 /** The current chrome, in full — every slot, zen, the surface and the chip. */
 export function captureWorkbench(
   ws: WorkspaceState,
-  opts?: { zen?: boolean; path?: string; filter?: WorkbenchFilter; navSections?: Record<string, boolean>; views?: Record<string, unknown>; stage?: StageNode | null },
+  opts?: { zen?: boolean; path?: string; workspace?: string | null; filter?: WorkbenchFilter; navSections?: Record<string, boolean>; views?: Record<string, unknown>; stage?: StageNode | null },
 ): WorkbenchSnapshot {
   const slots: Partial<Record<SlotId, WorkbenchSlot>> = {};
   for (const id of SLOT_IDS) {
@@ -189,6 +193,7 @@ export function captureWorkbench(
   const navSections = opts?.navSections;
   return {
     path: opts?.path,
+    ...(opts?.workspace !== undefined ? { workspace: opts.workspace } : {}),
     zen: opts?.zen ?? false,
     filter: opts?.filter,
     // An empty pin bag is the same as none — don't grow every snapshot a {}.
@@ -202,8 +207,8 @@ export function captureWorkbench(
 /** Pages that read their view from the address while it names one:
  *  usePriorityFiltersState on /priorities, useTaskUrlState on /tasks,
  *  useDecisionView on /decisions, useActivityView on its two tabs,
- *  useRememberedFilters on /deploys and /prompts. */
-export const ADDRESS_VIEW_PAGES: ReadonlySet<string> = new Set(["/priorities", "/tasks", "/decisions", "/team/activity", "/feed", "/deploys", "/prompts"]);
+ *  useRememberedFilters on /deploys, /prompts and /changes. */
+export const ADDRESS_VIEW_PAGES: ReadonlySet<string> = new Set(["/priorities", "/tasks", "/decisions", "/team/activity", "/feed", "/deploys", "/prompts", "/changes"]);
 export const pathOnly = (path: string) => path.split(/[?#]/)[0];
 
 /** A split stage as a layout keeps it, or null for one pane. A view page and
@@ -310,26 +315,39 @@ export function applyWorkbench(
   return next;
 }
 
-/**
- * Is the live chrome still arranged the way this snapshot says? Compares what
- * occupies each slot, how it presents, and the filter; sizes, sidebar
- * section pins, page views and subjects are ignored — a pixel of drag, a
- * chevron, a folded heading or a different conversation doesn't deselect the
- * activity.
- */
-export function matchesWorkbench(
-  ws: WorkspaceState,
+/** Is the live filter the one this snapshot says? All of a layout the phone
+ *  can drift from, and the filter half of matchesWorkbench. */
+export function matchesWorkbenchFilter(
   snap: WorkbenchSnapshot,
-  opts?: { zen?: boolean; filter?: WorkbenchFilter; buckets?: BucketNames },
+  opts?: { filter?: WorkbenchFilter; buckets?: BucketNames; inboxScope?: "mine" | "team" },
 ): boolean {
-  if ((snap.zen ?? false) !== (opts?.zen ?? false)) return false;
+  // Team's sessions is part of the filter too. Older layouts that never
+  // recorded scope leave it alone on apply, so it cannot make them drift.
+  if (snap.views && "inbox_scope" in snap.views
+    && (snap.views.inbox_scope ?? "mine") !== (opts?.inboxScope ?? "mine")) return false;
   // Both sides go through the same resolution, so a shared layout whose label
   // resolves by name still counts as the one you are in — and a chip you change
   // by hand is drift, exactly what the update affordance exists to surface.
   const buckets = opts?.buckets ?? {};
   const wantFilter = resolveWorkbenchFilter(snap.filter, buckets);
   const haveFilter = resolveWorkbenchFilter(opts?.filter, buckets);
-  if (!sameFilterTerms(wantFilter.labels, haveFilter.labels) || !sameFilterTerms(wantFilter.projects, haveFilter.projects)) return false;
+  return sameFilterTerms(wantFilter.labels, haveFilter.labels) && sameFilterTerms(wantFilter.projects, haveFilter.projects);
+}
+
+/**
+ * Is the live chrome still arranged the way this snapshot says? Compares what
+ * occupies each slot, how it presents, and the filter; sizes, sidebar
+ * section pins, other page views and subjects are ignored — a pixel of drag, a
+ * chevron, a folded heading or a different conversation doesn't deselect the
+ * activity.
+ */
+export function matchesWorkbench(
+  ws: WorkspaceState,
+  snap: WorkbenchSnapshot,
+  opts?: { zen?: boolean; filter?: WorkbenchFilter; buckets?: BucketNames; inboxScope?: "mine" | "team" },
+): boolean {
+  if ((snap.zen ?? false) !== (opts?.zen ?? false)) return false;
+  if (!matchesWorkbenchFilter(snap, opts)) return false;
   for (const id of SLOT_IDS) {
     // Ignored on apply (see applyWorkbench), so ignored here too — an old
     // save's pinned companion must not keep a workbench from ever matching.

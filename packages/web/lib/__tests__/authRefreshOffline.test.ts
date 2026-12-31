@@ -89,6 +89,7 @@ function fakeClient() {
     options: {},
     verbose: false,
     action: async () => null,
+    mutation: async () => null,
     setAuth: (fetchToken: any, onChange: (ok: boolean) => void) => {
       manager = new AuthenticationManager(syncState, {
         authenticate: (t: string) => { currentAuth = t; events.push(`authenticate:${t === fresh ? "fresh" : t === fresh2 ? "fresh2" : "old"}`); return 1; },

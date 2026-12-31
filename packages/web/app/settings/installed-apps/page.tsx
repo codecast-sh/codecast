@@ -77,6 +77,7 @@ export default function InstalledAppsPage() {
 }
 
 function AppRow({ app: a, bridge, lit }: { app: InstalledApp; bridge: DesktopAppsBridge; lit: boolean }) {
+  // Live only: the answer and its arguments hold the page's keys, and its permissions drive the grants below.
   const q = useQueryNoThrow(api.artifacts.appInfo, factsArgs(a.slug, a.gate));
   const res = q.data;
   const info = res && !("error" in res) ? (res as AppInfo) : null;

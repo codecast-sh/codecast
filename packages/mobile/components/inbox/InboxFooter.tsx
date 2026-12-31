@@ -7,6 +7,7 @@ import { HiddenSessionRow } from '@/components/inbox/HiddenSessionRow';
 import { TriggerRows, stampTriggersSeen } from '@/components/TriggerDock';
 import { isTriggerFailing, type TriggerRow } from '@codecast/web/components/triggerTasks';
 import type { InboxSession } from '@codecast/web/store/inboxStore';
+import { offersDone } from '@/lib/sessionVerbs';
 
 /** What is out of the way, under the inbox list: the schedules, the stashed
  *  and the closed. One quiet line of counts, each opening its rows below. A
@@ -53,8 +54,8 @@ export function InboxFooter({ triggers, unreadTriggers, stashed, closed, heldKil
     <View>
       <View style={styles.row}>
         {cell('triggers', 'Triggers', triggers.length, unreadTriggers > 0 ? <Text style={styles.cellNew}>{`  ${unreadTriggers} new`}</Text> : null)}
-        {cell('stashed', 'Stashed', stashed.length)}
-        {cell('closed', 'Closed', closed.length)}
+        {cell('stashed', 'Hidden', stashed.length)}
+        {cell('closed', 'Archive', closed.length)}
       </View>
       {shown && open === 'triggers' && <TriggerRows rows={triggers} />}
       {shown && open === 'stashed' && (
@@ -66,12 +67,12 @@ export function InboxFooter({ triggers, unreadTriggers, stashed, closed, heldKil
               variant="stashed"
               onPress={() => onOpen(s._id)}
               onRestore={() => onRestore(s._id)}
-              onKill={() => onKill(s)}
+              onKill={offersDone(s) ? () => onKill(s) : undefined}
               held={heldKillId === s._id}
             />
           ))}
           <TouchableOpacity onPress={onKillAllStashed} style={styles.killAll} activeOpacity={0.7} accessibilityRole="button">
-            <Text style={styles.killAllText}>Kill all stashed</Text>
+            <Text style={styles.killAllText}>Finish all hidden sessions</Text>
           </TouchableOpacity>
         </View>
       )}

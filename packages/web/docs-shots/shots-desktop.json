@@ -82,11 +82,11 @@
  {
   "file": "/docs/app/changes.webp",
   "device": "desktop",
-  "surface": "/changes",
-  "state": "The Acme team with the Changes feature on. A week summary sits above a day's sentence and its stories (webhook retry backoff shipped, dead-letter queue added, idempotency keys), each with its size and the release that shipped it. The header shows filters, in progress and live.",
+  "surface": "/edition",
+  "state": "The Acme team with the Daily edition feature on. A week summary sits above a day's sentence and its stories (webhook retry backoff shipped, dead-letter queue added, idempotency keys), each with its size and the release that shipped it. The header shows filters, in progress and live.",
   "crop": "window",
-  "alt": "The Changes page: a week's summary above a day's stories, each with its size and the release that shipped it",
-  "caption": "Changes: every day's work as a list of stories.",
+  "alt": "The daily edition: a week's summary above a day's stories, each with its size and the release that shipped it",
+  "caption": "Daily edition: every day's work as a list of stories.",
   "batch": "main-page"
  },
  {
@@ -542,11 +542,11 @@
  {
   "file": "/documentation/thread-state/pinned-panel.webp",
   "device": "desktop",
-  "surface": "/inbox with a session open, pinned state panel above the composer",
-  "state": "Pinned state with Needs you chip and headline on webhook retry backoff, a You line on amber asking for a staging API key, a Done checklist and a Next line, age '4m' at right",
-  "crop": "element: thread state panel and composer",
-  "alt": "The pinned state above the composer: a Needs you chip and the headline on one line, then a You line on amber, a Done checklist and a Next line",
-  "caption": "A pinned state in a conversation. The chip says who acts next, the headline says where the work stands, and the You line is what the agent needs from you.",
+  "surface": "/inbox with a session open, pinned state open on the composer",
+  "state": "The open note: headline on webhook retry backoff with its age, the ask for a staging API key, a Done checklist and a Next line; under it the composer with the same ask as one line",
+  "crop": "element: thread state card and composer",
+  "alt": "The pinned state open on the composer: the headline, then the agent's ask, a Done checklist and a Next line; under it the same state as one line above the message box",
+  "caption": "A pinned state in a conversation. At rest it is one line above the message box. Click it and the whole note stands on top.",
   "batch": "working-together-b"
  },
  {

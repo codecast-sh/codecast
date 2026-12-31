@@ -1,77 +1,58 @@
-// How this backend gets a token from its GitHub App: sign the App's JWT, exchange it for an installation token, and
+// How this backend gets a token from its GitHub App: sign the App's JWT (with GITHUB_APP_KEY_SOURCE=kms in the key
+// service, docs/architecture/vault.md "The GitHub App's key"), exchange it for an installation token, and
 // keep that in github_installation_tokens (githubApp.getCachedToken and cacheToken).
 import { internal } from "../_generated/api";
 import { parseOwnerRepo } from "@codecast/shared/contracts";
 import { GITHUB_API_BASE } from "./githubInstallCallback";
+import { decodeBase64, encodeBase64 } from "@platform/crypto/base64";
+import { jwtInput, KeyServiceError, signRs256 } from "./keyService";
+import { openToken, sealToken } from "./sealed";
+import { githubInstallationPlace } from "./sealedPlaces";
 
 export type InstallationToken = { token: string; expires_at: number; permissions?: Record<string, string> };
 
-function base64UrlEncode(str: string): string {
-  const base64 = btoa(str);
-  return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+/** Which key signs the App's JWT: `kms` for the one in the key service, nothing for GITHUB_APP_PRIVATE_KEY. */
+export const APP_KEY_SOURCE_ENV = "GITHUB_APP_KEY_SOURCE";
+export const APP_KEY_ENV = "GITHUB_APP_KMS_KEY_ARN";
+
+const AWAY = "GitHub cannot be reached as the codecast App right now: the key service that signs for it did not answer. Try again in a minute.";
+
+/** An RS256 signature under the deployment's own copy of the key. */
+async function signHere(input: string, encodedPem: string): Promise<Uint8Array> {
+  const der = decodeBase64(atob(encodedPem).replace(/-----[A-Z ]+-----/g, "").replace(/\s/g, "")) as Uint8Array<ArrayBuffer>;
+  const key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(input)));
 }
 
-async function signJWT(header: object, payload: object, privateKeyPem: string): Promise<string> {
-  const headerEncoded = base64UrlEncode(JSON.stringify(header));
-  const payloadEncoded = base64UrlEncode(JSON.stringify(payload));
-  const signingInput = `${headerEncoded}.${payloadEncoded}`;
-
-  const pemContents = privateKeyPem
-    .replace(/-----BEGIN RSA PRIVATE KEY-----/, "")
-    .replace(/-----END RSA PRIVATE KEY-----/, "")
-    .replace(/-----BEGIN PRIVATE KEY-----/, "")
-    .replace(/-----END PRIVATE KEY-----/, "")
-    .replace(/\s/g, "");
-
-  const binaryDer = Uint8Array.from(atob(pemContents), (c) => c.charCodeAt(0));
-
-  const key = await crypto.subtle.importKey(
-    "pkcs8",
-    binaryDer,
-    {
-      name: "RSASSA-PKCS1-v1_5",
-      hash: "SHA-256",
-    },
-    false,
-    ["sign"]
-  );
-
-  const signature = await crypto.subtle.sign(
-    "RSASSA-PKCS1-v1_5",
-    key,
-    new TextEncoder().encode(signingInput)
-  );
-
-  const signatureBase64 = base64UrlEncode(
-    String.fromCharCode(...new Uint8Array(signature))
-  );
-
-  return `${signingInput}.${signatureBase64}`;
-}
-
-/** The JWT the App signs its own calls with. */
-export async function generateAppJWT(): Promise<string> {
+/** The JWT the App signs its own calls with. `source` is the switch's value; the check before the switch passes `kms`. */
+export async function generateAppJWT(source = process.env[APP_KEY_SOURCE_ENV]?.trim()): Promise<string> {
   const appId = process.env.GITHUB_APP_ID;
+  // A typo must not quietly go on with the old key.
+  if (source && source !== "kms") throw new KeyServiceError("NotConfigured", `${APP_KEY_SOURCE_ENV} is "${source}": it takes kms or nothing`);
   const privateKey = process.env.GITHUB_APP_PRIVATE_KEY;
-
-  if (!appId || !privateKey) {
-    throw new Error("GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY must be set");
-  }
-
-  const decodedPrivateKey = atob(privateKey);
+  if (source && !appId) throw new KeyServiceError("NotConfigured", "The GitHub App is not configured on this deployment: set GITHUB_APP_ID");
+  if (!appId || (!source && !privateKey)) throw new Error("GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY must be set");
 
   const now = Math.floor(Date.now() / 1000);
-  const header = {
-    alg: "RS256",
-    typ: "JWT",
-  };
-  const payload = {
-    iat: now - 60,
-    exp: now + 600,
-    iss: appId,
-  };
+  const input = jwtInput({ iat: now - 60, exp: now + 540, iss: appId });
+  const signature = source
+    ? await signRs256(APP_KEY_ENV, new TextEncoder().encode(input)).catch((error) => {
+        throw error instanceof KeyServiceError && error.code !== "NotConfigured" ? new KeyServiceError(error.code, AWAY) : error;
+      })
+    : await signHere(input, privateKey!);
+  return `${input}.${encodeBase64(signature, "base64url")}`;
+}
 
-  return signJWT(header, payload, decodedPrivateKey);
+/** Ask GitHub who the key service's key signs for. Nothing, or why it is not this App. */
+export async function tryAppKey(): Promise<string | null> {
+  const jwt = await generateAppJWT("kms");
+  const res = await fetch(`${GITHUB_API_BASE}/app`, {
+    headers: { Authorization: `Bearer ${jwt}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => null);
+  if (!res) return "GitHub did not answer";
+  if (!res.ok) return `GitHub answered ${res.status} to the App's key in the key service`;
+  return String((await res.json()).id) === process.env.GITHUB_APP_ID ? null : "the App's key in the key service is another App's";
 }
 
 /**
@@ -130,9 +111,12 @@ export async function getInstallationToken(
     ...(repository ? { repository } : {}),
   });
 
-  if (cachedToken && cachedToken.expires_at > Date.now() + 5 * 60 * 1000) {
+  // One that does not open is minted again: the cache only saves a request.
+  const place = githubInstallationPlace(args.installation_id, repository);
+  const held = cachedToken && cachedToken.expires_at > Date.now() + 5 * 60 * 1000 ? await openToken(cachedToken.token, place).catch(() => null) : null;
+  if (held) {
     return {
-      token: cachedToken.token,
+      token: held,
       expires_at: cachedToken.expires_at,
       ...(cachedToken.permissions ? { permissions: cachedToken.permissions } : {}),
     };
@@ -170,10 +154,11 @@ export async function getInstallationToken(
   const expiresAt = new Date(data.expires_at).getTime();
   const permissions = stringPermissions(data.permissions);
 
-  await ctx.runMutation(internal.githubApp.cacheToken, {
+  const sealed = await sealToken(ctx, data.token, place).catch(() => null); // never cached as it is
+  if (sealed) await ctx.runMutation(internal.githubApp.cacheToken, {
     installation_id: args.installation_id,
     ...(repository ? { repository } : {}),
-    token: data.token,
+    token: sealed,
     expires_at: expiresAt,
     ...(permissions ? { permissions } : {}),
   });

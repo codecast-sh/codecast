@@ -50,8 +50,8 @@ function hex8(s: string): string {
 export const FLOW_STOP_SOURCE = "flow";
 
 /**
- * A cause holding a stop of the shared pipeline: an incident the workspace's
- * @release owns, never fix work for Ground or a line (convex flowStops.ts).
+ * A cause holding a stop of the shared pipeline: an incident the change's
+ * owner handles, never fix work for Ground or a line (convex flowStops.ts).
  */
 export const holdsFlowStop = (fingerprints: ReadonlyArray<string> | undefined): boolean => !!fingerprints?.some((f) => f.startsWith("flowstop:"));
 

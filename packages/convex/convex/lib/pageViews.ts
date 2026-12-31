@@ -25,7 +25,7 @@ export const PAGE_VIEWS_JS = `
   // encoding (a lone surrogate comes back as U+FFFD), so a stored view and
   // the address bar compare equal after a round trip.
   var normView=function(v){try{var q=new URLSearchParams();q.set("view",String(v).slice(0,200));return new URLSearchParams(q.toString()).get("view")||"";}catch(e){return "";}};
-  var viewNow=function(){try{return normView(new URLSearchParams(location.search).get("view")||"");}catch(e){return "";}};
+  var viewNow=function(){try{return normView(new URLSearchParams(here.search).get("view")||"");}catch(e){return "";}};
   var curView=viewNow();
   var viewOf=function(c){var an=parseAnchor(c);return an&&typeof an.view==="string"?normView(an.view):"";};
   var threadViews=function(){var m={};saved.forEach(function(c){if(!c.parent_id)m[c.id]=viewOf(c);});return m;};
@@ -36,12 +36,12 @@ export const PAGE_VIEWS_JS = `
   // The same page at another view, every other param (gate tokens, live,
   // theme) and the signed-in identity kept. c names the thread to open there;
   // without it any c goes.
-  var viewUrl=function(v,c){var q=new URLSearchParams(location.search);keepGates(q);
+  var viewUrl=function(v,c){var q=new URLSearchParams(here.search);keepGates(q);
     if(v)q.set("view",v);else q.delete("view");if(c)q.set("c",c);else q.delete("c");
-    var s=q.toString();return location.pathname+(s?"?"+s:"")+navHash();};
+    var s=q.toString();return here.pathname+(s?"?"+s:"")+navHash();};
   // The deep link is handled: take c off the address, the page's view as it wrote it.
-  var dropC=function(){var q=new URLSearchParams(location.search);if(!q.has("c"))return;q.delete("c");
-    var s=q.toString();history.replaceState(history.state,"",location.pathname+(s?"?"+s:"")+location.hash);};
+  var dropC=function(){var q=new URLSearchParams(here.search);if(!q.has("c"))return;q.delete("c");
+    var s=q.toString();history.replaceState(history.state,"",here.pathname+(s?"?"+s:"")+location.hash);};
   // The page changing view under the bar: wrap the history writes it makes
   // and listen for back/forward; onChange runs once curView has moved, in a
   // later task, so pins are measured on the view the page has drawn (the

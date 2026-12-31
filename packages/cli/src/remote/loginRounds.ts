@@ -1,7 +1,7 @@
 /**
  * The daemon's rounds of the Claude login and the provider keys to this
  * laptop's hosts. The laptop is canonical: a login or key travels one way, and
- * no local key store at all clears the one on each host.
+ * a local key store that is gone for good (loginsGone.ts) clears the one on each host.
  *
  * A push that fails on an ordinary host ends its round and is tried again on
  * the next tick. One that fails on a machine that only gets renewals
@@ -12,8 +12,9 @@
 
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { agentAuthHostKey } from "./agentAuth.js";
-import { copiesTo, registeredId } from "./recordsHost.js";
+import { agentAuthHostKey, isMissing } from "./agentAuth.js";
+import { credentialPushHosts, readHosts } from "../browser/cloudHost.js";
+import { copiesTo, hasKeys, registeredId } from "./recordsHost.js";
 import { copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, readPushableCredentialAsync, type RemoteHost } from "./session-move.js";
 
 export const RENEWAL_RETRY_MS = 30 * 60_000;
@@ -23,20 +24,23 @@ export interface LoginRoundsDeps {
   hosts: () => Promise<RemoteHost[]>;
   /** The provider key store's text, null when there is none (readKeyStore). Throws when it is there and cannot be read. */
   readKeys: () => string | null;
+  /** Whether a store that is not there is gone for good. Until then the hosts keep theirs. */
+  keysGone: () => boolean;
   /** Continues the remote sessions parked on an expired login; how many. */
   revive: () => Promise<number>;
   log: (line: string) => void;
   now?: () => number;
 }
 
-/** The key store's text; null only when there is no such file, since null clears the store on the hosts. */
+/** The key store's text; null only when there is no such file, since null clears the store on the hosts. Throws for one that is damaged: it says nothing about the keys. */
 export function readKeyStore(file: string): string | null {
-  try {
-    return fs.readFileSync(file, "utf-8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
+  if (isMissing(file)) return null;
+  const text = fs.readFileSync(file, "utf-8");
+  let store: unknown;
+  // Without the parser's own message, which can quote the text.
+  try { store = JSON.parse(text); } catch { /* not a store, said below */ }
+  if (!store || typeof store !== "object" || Array.isArray(store)) throw new Error("it is damaged");
+  return text;
 }
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -53,20 +57,22 @@ export class LoginRounds {
   private keysRunning = false;
   private keysHash: string | null = null;
   private keysUnread: string | null = null;
-  /** Machines whose last round of keys was a renewal: of which store, and when to try again if it failed. */
-  private keysOwed = new Map<string, { hash: string; retryAt?: number }>();
+  /** Machines whose keys were only renewed, or stayed by their never-touch list (`held`): of which store, and when to try again. */
+  private keysOwed = new Map<string, { hash: string; retryAt?: number; held?: true }>();
+  /** Machines cleared since this laptop has no keys. One that was asleep is not in it, and is cleared once it wakes. */
+  private keysCleared = new Set<string>();
   private whys = new Map<string, string>();
   private failures = new Map<string, string>();
 
   constructor(private readonly deps: LoginRoundsDeps) {}
 
-  /** Whether the host only gets renewals. Says why once per machine and reason, whichever of its logins comes first. */
+  /** Whether the host gets renewals at most. Says why once per machine and reason, whichever of its logins comes first. */
   renewalsOnly(host: RemoteHost): boolean {
-    const { signIns, why } = copiesTo(host), id = machine(host);
-    if (signIns !== "renewals") { this.whys.delete(id); return false; }
+    const { signIns, home, why } = copiesTo(host), id = machine(host);
+    if (home) { this.whys.delete(id); return false; }
     if (why && this.whys.get(id) !== why) {
       this.whys.set(id, why);
-      this.deps.log(`[REMOTE-AUTH] ${agentAuthHostKey(host)} only gets renewals: ${why}`);
+      this.deps.log(`[REMOTE-AUTH] ${agentAuthHostKey(host)} ${signIns === "none" ? "gets no sign-ins" : "only gets renewals"}: ${why}`);
     }
     return true;
   }
@@ -138,7 +144,8 @@ export class LoginRounds {
 
   /**
    * With `onlyIfChanged` and an unchanged store, only a machine the last round merely renewed is looked at: it gets
-   * the whole store once it takes everything, and a failed renewal is tried again when its wait is over. A store that
+   * the whole store once it takes everything, and a failed renewal is tried again when its wait is over. While there
+   * are no keys here, each machine not cleared yet is too. A store that
    * cannot be read says nothing about the keys, so its round asks no host and changes nothing.
    */
   async keys(reason: string, opts: { onlyIfChanged?: boolean } = {}): Promise<void> {
@@ -154,25 +161,29 @@ export class LoginRounds {
         this.keysUnread = reasonOf(err);
         return;
       }
-      const hash = blob === null ? "∅" : sha(blob), changed = hash !== this.keysHash;
-      if (opts.onlyIfChanged && !changed && !this.keysOwed.size) return; // in step, the common case
+      if (blob === null && !this.deps.keysGone()) return;
+      const hash = blob === null ? "∅" : sha(blob), changed = hash !== this.keysHash, clears = !hasKeys(blob);
+      if (!clears) this.keysCleared.clear();
+      const uncleared = () => clears && credentialPushHosts(readHosts()).some((h) => !this.keysCleared.has(h.id));
+      if (opts.onlyIfChanged && !changed && !this.keysOwed.size && !uncleared()) return; // in step, the common case
       const hosts = await this.deps.hosts();
       if (!hosts.length) return;
       const now = (this.deps.now ?? Date.now)();
       const pushed: string[] = [];
       for (const host of hosts) {
         const renewal = this.renewalsOnly(host), id = machine(host), owed = this.keysOwed.get(id);
-        const due = !owed ? changed : !renewal || owed.hash !== hash || now >= (owed.retryAt ?? Infinity);
+        const due = !owed ? (clears ? !this.keysCleared.has(id) : changed) : (!renewal && !owed.held) || owed.hash !== hash || now >= (owed.retryAt ?? Infinity);
         if (opts.onlyIfChanged && !due) continue;
         try {
           const res = await copyProviderKeysToRemoteAsync(host, blob);
           if (res.said) {
-            this.keysOwed.set(id, { hash });
+            this.keysOwed.set(id, renewal ? { hash } : { hash, held: true, retryAt: now + RENEWAL_RETRY_MS });
             this.failures.delete(`provider keys ${id}`);
-            if (changed || owed?.retryAt) this.deps.log(`[REMOTE-KEYS] ${agentAuthHostKey(host)}: ${res.said} (${reason})`);
+            if (changed || !owed || (renewal && owed.retryAt)) this.deps.log(`[REMOTE-KEYS] ${agentAuthHostKey(host)}: ${res.said} (${reason})`);
           } else {
             this.keysOwed.delete(id);
-            if (changed || owed) pushed.push(agentAuthHostKey(host));
+            if (changed || owed || (clears && !this.keysCleared.has(id))) pushed.push(agentAuthHostKey(host));
+            if (clears) this.keysCleared.add(id);
           }
         } catch (err) {
           if (!renewal) throw err;
@@ -181,7 +192,7 @@ export class LoginRounds {
         }
       }
       this.keysHash = hash;
-      if (pushed.length) this.deps.log(`[REMOTE-KEYS] pushed provider keys to ${pushed.join(", ")} (${reason}${blob === null ? ", cleared" : ""})`);
+      if (pushed.length) this.deps.log(`[REMOTE-KEYS] pushed provider keys to ${pushed.join(", ")} (${reason}${clears ? ", cleared" : ""})`);
     } catch (err) {
       this.deps.log(`[REMOTE-KEYS] provider-key push failed (${reason}): ${reasonOf(err)}`);
     } finally {

@@ -16,6 +16,8 @@ import * as path from "node:path";
 import { execFileAsync, type ChildProcess } from "./proc.js";
 import type { Wait } from "./lineMerge.js";
 import { gitTry } from "./wipSnapshot.js";
+import { fetchRemote, waitAtMost, FETCH_LIMIT_MS } from "./gitFetch.js";
+import { gitRead } from "./gitRead.js";
 import { acquireFileLock } from "./lockFile.js";
 import type { ScratchTree } from "./workflow/mergeScratch.js";
 import type { PersistedWorkspaceState } from "./workspace/contract.js";
@@ -26,11 +28,12 @@ export async function headHolds(root: string, sha: string): Promise<boolean> {
   return (await gitTry(root, ["merge-base", "--is-ancestor", sha, "HEAD"])) !== null;
 }
 
-/** Whether this checkout has the commit, fetching origin once when it does not yet (a push it has not fetched). */
+/** Whether this checkout has the commit, fetching origin once when it does not yet (a push it has not fetched).
+ * Keep the wait timer alive for the fetch's full budget; fetchRemote itself ends silent transfers. */
 export async function hasCommit(root: string, sha: string): Promise<boolean> {
   const here = async () => (await gitTry(root, ["cat-file", "-e", `${sha}^{commit}`])) !== null;
   if (await here()) return true;
-  await gitTry(root, ["fetch", "-q", "origin"]);
+  await waitAtMost(fetchRemote(root, ["-q", "origin"]), FETCH_LIMIT_MS);
   return here();
 }
 
@@ -45,7 +48,7 @@ async function headMerged(root: string): Promise<boolean> {
   if ((await gitTry(root, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])) === null) return true;
   const on = async () => (await gitTry(root, ["merge-base", "--is-ancestor", "HEAD", ref])) !== null;
   if (await on()) return true;
-  await gitTry(root, ["fetch", "-q", "origin", ref.replace(/^origin\//, "")]);
+  await waitAtMost(fetchRemote(root, ["-q", "origin", ref.replace(/^origin\//, "")]), FETCH_LIMIT_MS);
   return on();
 }
 
@@ -80,13 +83,13 @@ const FOLLOWS_THE_DEPLOY = /^\s*cast\s+line\s+deploy\s+(?:ci|follow|await-live)(
  * Where a deploy step of `target` runs `command`: the checkout itself when its HEAD holds `sha` on the default branch,
  * else the target's kept tree, moved to `sha`. A tree that cannot be made or set up fails the step, since the
  * checkout's files are not the commit's. A commit the checkout lacks even after a fetch leaves the checkout's own files,
- * and `said` says so.
+ * and `said` says so. Send sets requireCommit to refuse that fallback before publication.
  */
 export async function stepCheckout(
   root: string,
   sha: string,
   command: string,
-  opts: { target: string; log?: (line: string) => void; tree?: (repo: string, at: string) => Promise<ScratchTree>; wait?: Wait; makeWaitMs?: number },
+  opts: { target: string; requireCommit?: boolean; log?: (line: string) => void; tree?: (repo: string, at: string) => Promise<ScratchTree>; wait?: Wait; makeWaitMs?: number },
 ): Promise<StepCheckout | { error: string }> {
   const here: StepCheckout = { cwd: root, said: null, release: async () => {} };
   if (FOLLOWS_THE_DEPLOY.test(command)) return here;
@@ -94,13 +97,12 @@ export async function stepCheckout(
   if (at === "here") return here;
   const short = sha.slice(0, 7);
   const head = (await gitTry(root, ["rev-parse", "--short=7", "HEAD"]))?.trim() || "HEAD";
+  if (at === "missing" && opts.requireCommit) return { error: `device cannot fetch commit: this checkout does not hold ${short} and origin did not provide it; nothing was sent` };
   if (at === "missing") return { ...here, said: `This checkout (at ${head}) does not hold ${short} and cannot fetch it from origin, so it runs its own copy of the command's files, which may be older.` };
   const why = at === "behind" ? `This checkout (at ${head}) is behind ${short}` : `This checkout (at ${head}) holds commits the default branch does not have`;
-  const { mainCheckout, sweepScratchTrees, trackStep, treeWithRetries } = await import("./workflow/mergeScratch.js");
+  const { mainCheckout, trackStep, treeWithRetries } = await import("./workflow/mergeScratch.js");
   const { makingWithin, NoRoomToMake } = await import("./workspace/materializeSlot.js");
   const repo = mainCheckout(root);
-  // Trees the fresh-tree-per-step path left behind.
-  await sweepScratchTrees(repo).catch(() => {});
   // Making the tree and its setup wait for room on this machine together, for minutes at most: the deploy fails with
   // the machine's lack as its cause (NoRoomToMake) instead of sitting out its Send's timeout. A kept tree that only
   // moves needs no room.
@@ -162,7 +164,10 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
   }
   if (!there) return "its folder is gone";
   if (!ownCheckout(tree)) return "it is no checkout of its own";
-  if (JSON.stringify(state.manifest.setup) !== JSON.stringify(setup)) return "it was made with another workspace manifest";
+  // Its links into the checkout were made from the old list, and a setup makes no links.
+  if (JSON.stringify(state.manifest.setup.share) !== JSON.stringify(setup.share)) return "it was made with another list of shared folders";
+  // The step writes what the list names over what is there, and git shows no ignored file: a name new on the list may be somebody's file here.
+  if (JSON.stringify(state.manifest.setup.copy) !== JSON.stringify(setup.copy)) return "it was made with another list of files to copy";
   const left = fs.existsSync(at.headFile) ? fs.readFileSync(at.headFile, "utf8").trim() : "";
   if (!left) return "the deploy step has no record of it";
   if ((await gitClear(tree, ["status", "--porcelain", "--untracked-files=all"])) === null) return "git gives no clear answer about it";
@@ -187,7 +192,9 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
  * Where the never-touch list covers the tree (treePolicy.ts), the step removes nothing: a tree it did not leave itself,
  * clean and at the commit it recorded, stays as it is and is named, and the step takes the next name
  * (`deploy-<target>-2`, -3, …) by the same test. One it did leave moves to `at` by a checkout that gives up rather than
- * write over a file.
+ * write over a file; made with other setup commands, it takes today's and runs them, since a new tree for each change of
+ * the manifest would stay for as long as the hold does. Another list of files to copy or folders to share takes the
+ * next name.
  */
 export function keptTree(target: string, log: (line: string) => void = () => {}): (repo: string, at: string) => Promise<ScratchTree> {
   return async (repo, at) => {
@@ -211,7 +218,7 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
   // The commit a step left the tree at, which setupMark is not: that one names the commit of the last setup.
   const headFile = path.join(dir, `${name}.head`);
   const unlock = await acquireFileLock(path.join(dir, `${name}.lock`), { waitMs: 60_000, staleMs: KEPT_TREE_STALE_MS, signals: false, describe: `the ${name} tree`, what: `deploy step at ${at.slice(0, 7)}` });
-  const { readState } = await import("./workspace/contract.js");
+  const { readState, writeState } = await import("./workspace/contract.js");
   const { acquireWorkspace, healWorkspace, releaseWorkspace } = await import("./workspace/lifecycle.js");
   const { WORKTREES_DIR } = await import("./workspace/trash.js");
   const { heldReason } = await import("./workspace/treePolicy.js");
@@ -225,10 +232,14 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
   const release = async () => {
     for (const sig of ["SIGTERM", "SIGINT"] as const) process.off(sig, onSignal);
     try {
-      // The step's command may have moved the tree. Only a commit origin has becomes the record: one that is nowhere
-      // else must not read as left by the step, or a held machine's next step would move the branch off it.
+      // The step's command may have moved the tree. Only a commit origin has now becomes the record (remoteNow.ts): one
+      // that is nowhere else must not read as left by the step, or a held machine's next step would move the branch off it.
       const head = await gitClear(treePath, ["rev-parse", "HEAD"]);
-      if (head && head !== at && (await gitClear(treePath, ["rev-list", "--max-count=1", head, "--not", "--remotes"])) === "") fs.writeFileSync(headFile, `${head}\n`);
+      if (head && head !== at) {
+        const { reachedBy, remotesNow } = await import("./remoteNow.js");
+        const now = await remotesNow(treePath, { remotes: ["origin"] });
+        if (!("failed" in now) && (await reachedBy(treePath, head, now.tips))) fs.writeFileSync(headFile, `${head}\n`);
+      }
     } catch { /* the older record stands, so a held machine's next step leaves the tree alone */ }
     unlock();
   };
@@ -249,6 +260,11 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
       // No --force and no clean: git looks at each file it writes once more and gives up where one was changed since, or
       // where an untracked or ignored one is in the way. No hook of the repository runs, as none does on a reset.
       if (state && (await gitTry(state.path, ["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--no-overwrite-ignore", "-B", branch, at])) === null) return leave("git could not move it");
+      if (state && !sameSetup) {
+        // The mark goes first: a step that ends here leaves a tree whose setup is still to run.
+        fs.rmSync(setupMark, { force: true });
+        writeState(repo, { ...state, manifest: { ...state.manifest, setup: manifest.setup }, updatedAt: new Date().toISOString() });
+      }
     } else {
       // One that lost its .git link is made again: the reset would land on the checkout around it.
       moved = sameSetup && ownCheckout(state.path) && (await gitTry(state.path, ["reset", "-q", "--hard", at])) !== null && (await gitTry(state.path, ["clean", "-fdq"])) !== null;

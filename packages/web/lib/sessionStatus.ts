@@ -31,13 +31,14 @@
 //   - Process liveness (/sessions' "active / idle 2h+ / dead / hibernated") is
 //     a different axis; it stays on that page as process facts, not a status.
 
-import { DEAD_AGENT_STATUSES, deriveLiveAt, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
-import { rowPinStale, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { DEAD_AGENT_STATUSES, deriveLiveAt, describeHold, isExitAfterDone, personStateOf, type DialogStamps, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
+import { rowPinStale, rowRecoveryWaits, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { producingByOutput } from "@codecast/shared/contracts/subagentProducing";
 import type { PlanState } from "@codecast/shared/tasks";
 import { agentStatusAt, liveFactsOf, rowUnresponsive } from "./liveness";
 import { apiErrorBadge } from "./apiErrorBadge";
 import { keepsPinAt, undeliveredLine } from "./machineWait";
+import { sendIsHeld } from "../store/inboxOverlays";
 import { sessionStartupState } from "./sessionLifecycle";
 
 export const SESSION_STATUSES = ["needs_you", "error", "working", "starting", "done", "shipping", "dormant", "idle", "stashed", "killed"] as const;
@@ -71,8 +72,8 @@ export const SESSION_STATUS: Record<SessionStatus, SessionStatusMeta> = {
   shipping: { word: "Shipping", text: "text-sol-text-muted", color: "var(--sol-text-muted)", mark: "rocket", meaning: "Its change is on its way from CI to live" },
   dormant: { word: "Sleeping", text: "text-[color:color-mix(in_srgb,var(--sol-class-blue)_55%,var(--sol-text-dim))]", color: DORMANT_COLOR, mark: "moon", meaning: "Asleep until something wakes it" },
   idle: { word: "Idle", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "ring", meaning: "Nothing running, nothing asked" },
-  stashed: { word: "Stashed", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "aside", meaning: "Set aside; the agent may still run" },
-  killed: { word: "Closed", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "cross", meaning: "Stopped and filed away" },
+  stashed: { word: "Hidden", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "aside", meaning: "Out of your inbox; the agent keeps working" },
+  killed: { word: "Archived", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "cross", meaning: "Work stopped; the transcript is kept" },
 };
 
 /** A plan's derived state (shared derivePlanState) in the session vocabulary:
@@ -92,6 +93,14 @@ export const PLAN_STATE_STATUS: Record<PlanState, { status: SessionStatus; word:
 export type StatusSection =
   | "questions" | "pinned" | "new" | "needs_input" | "hosted_stopped" | "done" | "working" | "shipping" | "dormant"
   | "snoozed" | "stashed" | "dismissed";
+
+/** The status view's sections, top to bottom, on every device: the web rail
+ *  draws them so, the keyboard walks them so (visualOrderSessions) and the
+ *  phone's list is built from this. */
+export const STATUS_VIEW_ORDER = [
+  "questions", "pinned", "new", "needs_input", "hosted_stopped", "done", "working", "shipping", "dormant",
+] as const satisfies readonly StatusSection[];
+export type StatusViewSection = (typeof STATUS_VIEW_ORDER)[number];
 
 /** The states a row may wear in each section. The mapping never leaves these. */
 export const SECTION_STATUSES: Record<StatusSection, readonly SessionStatus[]> = {
@@ -134,7 +143,7 @@ export function bandOfStatus(status: SessionStatus): StatusBand | null {
 }
 
 /** The row fields the mapping reads. Every inbox row carries them. */
-export type StatusRow = {
+export type StatusRow = DialogStamps & {
   message_count?: number | null;
   /** A subagent child row's open tool call (shared openToolCallAt). */
   tool_call_open_at?: number | null;
@@ -157,6 +166,8 @@ export type StatusRow = {
   has_pending?: boolean | null;
   pending_since?: number | null;
   person_waiting_since?: number | null;
+  send_held?: string | null;
+  pending_hold_reason?: string | null;
   // What the server holds a queued message back for (shared queueWaitSince).
   start_queue_key?: number | null;
   cloud_placement?: string | null;
@@ -165,6 +176,7 @@ export type StatusRow = {
   session_error?: string | null;
   pending_api_error?: boolean | null;
   pending_api_error_kind?: string | null;
+  recovery_until?: number | null;
   thread_state_status?: string | null;
   thread_state_at?: number | null;
   /** When the latest turn opened: a pin older than it answered an earlier turn (rowPinPredatesTurn). */
@@ -261,12 +273,17 @@ const capitalize = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) : t);
  *  nothing failed: the hard blocks the placement files under needs_input that
  *  are failures, not asks (isHardBlocked minus the asks). */
 export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}): { label: string; title?: string } | null {
+  // Codecast continues this one by itself: a wait, not a failure to clear.
+  if (rowRecoveryWaits(row, now)) return null;
   const blocked = live.blocked ?? !!row.pending_api_error;
   if (blocked && row.pending_api_error) {
     const badge = apiErrorBadge(row.pending_api_error_kind, row.agent_type);
     return badge ? { label: capitalize(badge.label), title: badge.title } : { label: "API error" };
   }
   if (row.session_error && row.pending_api_error_kind !== "safety") return { label: firstLine(row.session_error), title: row.session_error };
+  if (row.pending_hold_reason && !row.awaiting_input && row.agent_status !== "permission_blocked") {
+    return { label: describeHold(row.pending_hold_reason).label, title: row.pending_hold_reason };
+  }
   // The rail re-derives unresponsiveness from the row's facts (deriveLiveAt);
   // the shipped flag says the same once the server has settled it. A row only
   // machines wait on did not fail: its machine has the one line for all of them.
@@ -338,7 +355,9 @@ function overlaidBucket(bucket: string, row: StatusRow, now: number, live: Statu
 }
 
 /** The one state a session shows. */
-export function sessionStatusOf({ row, section, placement, now, live = {}, hosted = false, nested = false, activity = null }: SessionStatusInput): SessionStatus {
+export function sessionStatusOf({ row, section, placement, now, live: given = {}, hosted = false, nested = false, activity = null }: SessionStatusInput): SessionStatus {
+  const held = sendIsHeld(row, now);
+  const live = held ? { ...given, pendingSend: false } : given;
   const where = section ?? (placement ? sectionOfBucket(overlaidBucket(placement.bucket, row, now, live)) : null);
   // A Claude Code subagent drawn under its parent (the server's rule: the
   // flag, or a parent pointer with no parent message; an agent-switch
@@ -385,6 +404,7 @@ export function sessionStatusOf({ row, section, placement, now, live = {}, hoste
   if (live.stopped) return "error";
   if (live.pendingSend) return "working";
   if (live.asking) return "needs_you";
+  if (held) return "needs_you";
   if ((row.message_count ?? 0) === 0) return statusStarting(row, now, live, hosted) ? "starting" : "idle";
   // As a person reads it, the same rule the sections file by (shared
   // personStateOf): a wait its agent owner answers is dormant, except in

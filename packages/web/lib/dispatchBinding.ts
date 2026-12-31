@@ -12,6 +12,7 @@ import { isChatRoomRefusal, releaseHeldAnswer, useInboxStore } from "../store/in
 import { isPermanentDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { isAckSettledLockKey } from "../store/ackSettledLocks";
+import { CODE_CHANGE_ACTIONS } from "../store/codeChangesSlice";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
 import { offerRollbackToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
@@ -21,6 +22,20 @@ import { getWriteLog, recordWrite } from "../store/writeLog";
 import { captureError } from "./analytics";
 import { featureOffMessage } from "@platform/flags";
 import { TEAM_FEATURE_CATALOG } from "./teamFeatureRule";
+
+/**
+ * The server kept a teammate's words for the session's owner, who is in it
+ * (convex teamSuggestions.parkForAttendingOwner): no turn will echo this send,
+ * so its bubble leaves, and the suggestion shows where the words are. The
+ * answer comes bare, or inside the send's command receipt.
+ */
+function noteSendWaitsForOwner(args: any, res: any): void {
+  if (!(res?.suggestion_id ?? res?.result?.suggestion_id) || !Array.isArray(args)) return;
+  const [convId, , , clientId] = args;
+  if (typeof convId !== "string" || typeof clientId !== "string") return;
+  useInboxStore.getState().retireSuggestedSend(convId, clientId);
+  toast("The owner is in this session, so your message waits for them", { id: `suggested:${convId}` });
+}
 
 /** The args of one `dispatch:dispatch` mutation call. */
 export type DispatchCallArgs = {
@@ -44,13 +59,15 @@ export function newDispatchAckState(): DispatchAckState {
 
 /**
  * The locks this write's acknowledgement settles. An owners change, a priority
- * control and a model preference operation settle all of theirs. A decision's answer, which the server
+ * control, a code change edit and a model preference operation settle all of theirs. A decision's answer, which the server
  * drops when it comes late, is known by its locks, whichever action gave it:
  * the decision's own page, Ship on a change card, Apply or Keep on a proposal.
  */
 function locksSettledByAck(action: string, locks: ReadonlyArray<{ key: string; lock: string }> = []): string[] {
-  const all = action === "applySessionOwners" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action);
-  return locks.filter((l) => all || (l.key.startsWith("sessionDecisions:") && isAckSettledLockKey(l.key))).map((l) => l.lock);
+  const all = action === "applySessionOwners" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action) || CODE_CHANGE_ACTIONS.has(action);
+  // createSession paints a priority's orchestrator (its other locks are its own): the server may have seated none.
+  const settles = (key: string) => key.startsWith("sessionDecisions:") || (action === "createSession" && key.startsWith("priorities:"));
+  return locks.filter((l) => all || (settles(l.key) && isAckSettledLockKey(l.key))).map((l) => l.lock);
 }
 
 /**
@@ -76,6 +93,7 @@ export function makeDispatchBinding(
       (res) => {
         settle({ ok: true });
         if (action === "answerDecision") releaseHeldAnswer(args?.[0], true);
+        if (action === "sendMessage") noteSendWaitsForOwner(args, res);
         // The server has the write: the locks it planted settle on whatever
         // the server answers since (store settleAckedLocks).
         const settled = locksSettledByAck(action, meta?.locks);
@@ -151,6 +169,8 @@ const CALLER_REPORTED_ACTIONS = new Set([
   "removeCallGuest",
   // The meeting link field takes its stub back, puts the link back and says the server's words (calls MeetingBotField).
   "sendMeetingBot",
+  // The trigger form stays open with the server's reason in it (app/triggers/page).
+  "editTriggerChecked",
   // Re-ask: the button reads "Re-ask refused" with the server's words on hover (components/line/widgets/ReaskRun).
   "reaskDecision",
   "trialReask",
@@ -272,13 +292,6 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
       const before = useInboxStore.getState().tasks;
       useInboxStore.getState().rollbackWait(args[0], args[1].id);
       offerRollbackToHost(action, "tasks", "waits", before);
-    }
-    // A refused "Send now" has no lock to roll back either: the rows it let
-    // go return to the line, here and on the host.
-    if (action === "releaseQueued" && Array.isArray(args) && typeof args[0] === "string") {
-      const before = useInboxStore.getState().pendingMessageStatus;
-      useInboxStore.getState().rollbackRelease(args[0]);
-      offerRollbackToHost(action, "pendingMessageStatus", "inflight", before);
     }
     // A refused daemon command has no echo coming: its painted row ends failed.
     if (SESSION_COMMAND_ACTIONS.has(action) && Array.isArray(args) && typeof args[0] === "string") {

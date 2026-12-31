@@ -52,7 +52,7 @@ describe("A: which runs are the change's", () => {
     expect(shipsChange(pushedFlow({ _id: "wf_b", ...BRANCHING_FLOW } as any) as any)).toBe(true);
     // Codecast's own Change only extends the library's: the run it pinned is a change run, its takes the library's.
     const variant = pushedFlow({ _id: "wf_cc", slug: "change", name: "change", nodes: change.nodes, edges: change.edges, source: 'digraph change {\n  graph [extends="change"]\n  local_ci [before="pr", label="Local CI", shape=parallelogram, script="bun run ci"]\n}' } as any) as any;
-    expect(variant.takes).toEqual(["task", "branch"]);
+    expect(variant.takes).toEqual(["change", "branch"]);
     expect(shipsChange(variant)).toBe(true);
   });
 });

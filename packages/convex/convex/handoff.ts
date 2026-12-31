@@ -31,8 +31,9 @@ import { queuedTurnsOf, reseatRole, standingConversationOf } from "./orgRoles";
 import { isFencedPendingMessage } from "./executionBindings";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { enqueueStartSession, launchModelKeyOf } from "./lib/startQueue";
-import { claudeProfileRestartRefusal } from "./sessionLaunch";
+import { claudeProfileRestartRefusal, shownProfileRefusal } from "./sessionLaunch";
 import { isBannerTurn } from "./inboxFilters";
+import { withoutKeptNote } from "./lib/blockedWorkers";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
 import {
@@ -596,7 +597,7 @@ export const applyContextRecovery = internalMutation({
     // A profile this machine cannot start would leave the park lifted and a prompt queued for nothing.
     const profileRefusal = await claudeProfileRestartRefusal(ctx, conv);
     if (profileRefusal) {
-      await ctx.db.patch(conv._id, { session_error: profileRefusal, updated_at: now });
+      await ctx.db.patch(conv._id, { session_error: shownProfileRefusal(conv, profileRefusal), updated_at: now });
       console.log(`[context recovery] ${args.conversation_id}: not applied, ${profileRefusal}`);
       return { recovered: false };
     }
@@ -607,6 +608,8 @@ export const applyContextRecovery = internalMutation({
       pending_api_error_kind: undefined,
       pending_api_error_at: undefined,
       limit_resets: undefined,
+      session_limit: undefined,
+      ...withoutKeptNote(conv),
       updated_at: now,
     });
     await enqueuePendingMessage(ctx, conv, conv.user_id, {
@@ -656,7 +659,7 @@ export async function moveSeatToContinuation(ctx: any, userId: Id<"users">, sour
   if (!role) return;
   const child = await ctx.db.get(childId);
   const held = role.status === "paused" ? `@${role.handle} is paused (resume it first)`
-    : (await queuedTurnsOf(ctx, source._id)).some(isFencedPendingMessage) ? `@${role.handle}'s old seat has a queued message that cannot move (let it deliver or cancel it first)` : null;
+    : (await queuedTurnsOf(ctx, source._id)).some(isFencedPendingMessage) ? `@${role.handle}'s old seat has an undelivered message that cannot move (let it deliver or cancel it first)` : null;
   if (held) {
     await enqueuePendingMessage(ctx, child, userId, {
       content: `${held}, so the role stays on ${source.short_id ?? source._id} for now. Then run \`cast role adopt @${role.handle} ${child.short_id}\` to move it here.`,

@@ -435,7 +435,7 @@ function renderBlock(node: Nodes, ctx: MdCtx, k: string, first: boolean): React.
       // ("cast-canvas") — importing the web module would drag DOM-only code
       // into the Hermes bundle. Binaries without the WebView native module
       // fall through to the plain code block.
-      if (language === 'cast-canvas' && canvasAvailable) return <CastCanvas key={k} code={node.value} />;
+      if (language === 'cast-canvas' && canvasAvailable) return <CastCanvas key={k} code={node.value} live />;
       if (language === FLOW_FENCE_LANG) {
         const read = readFlowFence(node.value);
         if (read.ok) {
@@ -695,8 +695,7 @@ export function MarkdownContent({ text, baseStyle, isUser = false, knownMentionH
 export const mdStyles = themedStyles((Theme) => StyleSheet.create({
   dateChip: {
     color: Theme.text,
-    backgroundColor: Theme.orange + '1a',
-    fontWeight: '600',
+    fontWeight: '500',
   },
   dateChipResolved: {
     color: Theme.textDim,
@@ -757,15 +756,10 @@ export const mdStyles = themedStyles((Theme) => StyleSheet.create({
     borderRadius: 3,
     color: Theme.text,
   },
+  // A name in a sentence is set as its text, as a reference is (EntityPill).
   mentionPill: {
-    backgroundColor: Theme.accent + '20',
     color: Theme.accent,
-    fontWeight: '600',
-    fontSize: 13,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 4,
-    overflow: 'hidden',
+    fontWeight: '500',
   },
   listContainer: {
     paddingLeft: 2,

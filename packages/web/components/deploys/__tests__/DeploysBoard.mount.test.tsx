@@ -3,6 +3,7 @@
 // narrowing both columns, the line saying where the viewer's sessions are, and a backend without the Ship runs query.
 // The pills run for real; only Convex is faked.
 import { afterAll, expect, mock, test, describe } from "bun:test";
+import { readFileSync } from "node:fs";
 import { act, useState } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
@@ -151,6 +152,16 @@ test("a Shipping card shows its stepper and where the run stands, stopped runs f
   unmount();
 });
 
+test("one column puts Deploys first, and its head leads down to Shipping", () => {
+  const { host, unmount } = mount();
+  const jump = host.querySelector("[data-deploy-deploys] .dpp-jump")!;
+  expect(jump.getAttribute("href")).toBe("#dpp-shipping");
+  expect(host.querySelector(jump.getAttribute("href")!)!.closest("[data-deploy-col]")!.getAttribute("data-deploy-col")).toBe("before");
+  const css = readFileSync(new URL("../deploys.css", import.meta.url), "utf8");
+  expect(css).toMatch(/@container dpp \(max-width: 1199px\) \{[^@]*\.dpp-col\[data-deploy-col="after"\] \{ order: -1; \}/);
+  unmount();
+});
+
 test("a run with no pull request draws Check · Review · Land", () => {
   // The personal Ship stopped where its reviewer never finished (its stations as the runner reports them).
   const personal = run("r-personal", {
@@ -164,7 +175,7 @@ test("a run with no pull request draws Check · Review · Land", () => {
   unmount();
 });
 
-test("a deploy card lists its sessions, own first with a dot, with the lines read for it, unrecorded as —", () => {
+test("a deploy card lists its sessions, own first with a dot, with the lines read for it, and nothing where none are recorded", () => {
   wanted = [];
   const { host, unmount } = mount();
   // The card on screen asked for its lines, by the deploy it lists.
@@ -176,7 +187,7 @@ test("a deploy card lists its sessions, own first with a dot, with the lines rea
   expect(mineRow!.querySelector(".dpp-you")).not.toBeNull();
   expect(mineRow!.querySelector(".dpp-lines")!.textContent).toBe("+100−20");
   expect(theirs!.querySelector(".dpp-you")).toBeNull();
-  expect(theirs!.querySelector(".dpp-lines")!.textContent).toBe("—");
+  expect(theirs!.querySelector(".dpp-lines")!.textContent).toBe("");
   // Next deploy lists what waits, mine first, with the press.
   const next = card(host, "next");
   expect(rowKeys(next)).toEqual(["jx7mineaaaaaaa", "jx7theirsaaaaa"]);
@@ -194,7 +205,7 @@ test("the switch changes what every card lists", () => {
   const prRow = card(host, "dp-7").querySelector('[data-deploy-row="#30"]')!;
   expect(prRow.querySelectorAll(".entity-ref")).toHaveLength(1);
   expect(prRow.querySelector(".entity-ref")!.textContent).toContain("#30 Live change");
-  expect(card(host, "dp-7").querySelector('[data-deploy-row="c4cccccccc"]')!.textContent).toBe("No PR · Ana's change—");
+  expect(card(host, "dp-7").querySelector('[data-deploy-row="c4cccccccc"]')!.textContent).toBe("No PR · Ana's change");
   click(host.querySelector('[data-deploy-view="shas"]'));
   expect(card(host, "dp-7").querySelector('[data-deploy-row="c3cccccccc"] .entity-ref')!.textContent).toContain("c3ccccc Live change");
   click(host.querySelector('[data-deploy-view="tasks"]'));

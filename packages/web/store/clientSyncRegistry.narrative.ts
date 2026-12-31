@@ -9,6 +9,6 @@ export const NARRATIVE_SYNC_COLLECTIONS = {
     persistence: { kind: "collection", key: "sessionNarratives" },
     hydration: { phase: "deferred" },
     sync: { isDelta: true },
-    feeds: ["sessionNarratives.forConversation"],
+    feeds: ["sessionNarratives.forConversation", "sessionNarratives.forMany"],
   },
 } as const satisfies Record<string, ClientSyncRegistryEntry>;

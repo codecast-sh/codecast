@@ -8,7 +8,7 @@ export function isRetiredSettingsKey(id: string): boolean {
   return RETIRED_SETTINGS.has(id.slice(id.lastIndexOf(":") + 1));
 }
 
-export const TEAM_SCOPED_SETTINGS = new Set(["githubInstallations", "team", "teamBudget", "managedDevices", "teamReadKeys"]);
+export const TEAM_SCOPED_SETTINGS = new Set(["githubInstallations", "team", "teamBudget", "managedDevices", "teamReadKeys", "vaultAdminsOnly"]);
 
 export function settingsDataKey(name: string, userId?: string | null, teamId?: string | null): string | null {
   if (!userId) return null;

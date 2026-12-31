@@ -3,7 +3,8 @@
 // so it never restarts, switches or announces anything about one.
 
 import { describe, expect, test } from "bun:test";
-import { autoSwitchCheck, blockedNotifyCheck, runningClaudeModels } from "./accountSwitch";
+import { autoSwitchCheck, blockedNotifyCheck } from "./accountSwitch";
+import { runningClaudeModels } from "./lib/runningModels";
 import { authRestartAttemptKey } from "./ccAccountsShared";
 import { makeFakeDb } from "./testDb";
 

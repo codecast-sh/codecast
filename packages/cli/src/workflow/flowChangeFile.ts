@@ -58,6 +58,8 @@ export type FrozenChange = {
   pushed?: boolean;
   /** Set on a placed change whose flow lands it (originBranch.ts landsBranch): the run's machine reads the graph from a stored copy that no longer says so. */
   lands?: boolean;
+  /** The change's own record, `chg-N` (docs/architecture/changes.md CH11), when the server keeps one. */
+  change?: string;
   /** The run a placed change belongs to, on both machines, which `cast flow refreeze <run>` names. */
   run?: string;
 };

@@ -12,6 +12,11 @@ import {
   stripSwitchPrefix,
 } from "../machineAccountSwitch";
 
+test("a Codex switch takes effect between turns", () => {
+  expect(machineSwitchSuccessCopy("next", "codex").description).toBe("The current Codex turn finishes on the old account. The next turn uses the new account.");
+  expect(machineSwitchSuccessCopy("next").description).toBe("New and resumed sessions use it");
+});
+
 describe("machineSwitchBlock", () => {
   const base = { isActive: false, thisProfile: "petrosianasho" };
 

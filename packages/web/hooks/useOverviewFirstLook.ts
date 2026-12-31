@@ -1,14 +1,14 @@
 import { useMemo } from "react";
 import type { WorkState } from "@codecast/shared/contracts";
-import { firstLook, userRowsSig, type FirstLook } from "../lib/overviewFirstLook";
+import { firstLook, userRowsSig, type FirstLookAsk } from "../lib/overviewFirstLook";
 import { declaredOfWorkState, threadStateView } from "../lib/threadState";
 import { useInboxStore } from "../store/inboxStore";
 import { useCoarseNow } from "./useCoarseNow";
 
-const NONE: FirstLook = { asks: [], between: 0 };
+const NONE: FirstLookAsk[] = [];
 
 /** What the store already knows of a session with no overview yet: its pinned line and what people asked. Costs nothing once `on` is false. */
-export function useOverviewFirstLook(conversationId: string, on: boolean, workState: WorkState | null): FirstLook & { line: string } {
+export function useOverviewFirstLook(conversationId: string, on: boolean, workState: WorkState | null): { asks: FirstLookAsk[]; line: string } {
   const now = useCoarseNow(60_000);
   const line = useInboxStore((s) => {
     const row = on ? ((s.sessions[conversationId] ?? s.conversations[conversationId]) as any) : null;
@@ -20,6 +20,6 @@ export function useOverviewFirstLook(conversationId: string, on: boolean, workSt
   });
   const cached = useInboxStore((s) => (on ? s.userMessages[conversationId] : undefined));
   const loaded = useInboxStore((s) => (on ? userRowsSig(s.messages[conversationId] as any) : ""));
-  const look = useMemo(() => (on ? firstLook(cached, (useInboxStore.getState().messages[conversationId] ?? []) as any, launched) : NONE), [on, conversationId, cached, loaded, launched]);
-  return { ...look, line };
+  const asks = useMemo(() => (on ? firstLook(cached, (useInboxStore.getState().messages[conversationId] ?? []) as any, launched) : NONE), [on, conversationId, cached, loaded, launched]);
+  return { asks, line };
 }

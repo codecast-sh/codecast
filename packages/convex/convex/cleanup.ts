@@ -1,3 +1,4 @@
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { noteWriteCause } from "./lifecycleEvents";
 import { internalMutation, mutation } from "./functions";
@@ -7,13 +8,14 @@ import { internal } from "./_generated/api";
 import { hasRecentPendingDaemonCommand } from "./daemonCommandUtils";
 import { cancelTasksBoundToConversation } from "./lib/agentTaskRows";
 import { cancelQueuedMessagesOnKill } from "./pendingMessages";
+import { cancelQueuedMachineMessages } from "./lib/cancelMessages";
 import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue } from "./lib/startQueue";
 import { classifyHideTransition, cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
 import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
-import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
+import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
-import { killRetires } from "./lib/prioritySessionRow";
+import { killRetires, priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { refuseSeatKill, recordStop, stoppedByValidator, type StoppedBy } from "./lib/seatKill";
 export { classifyHideTransition };
 import { rideLeadStash } from "./lib/stashRide";
@@ -221,7 +223,7 @@ export async function enqueueKillSessionCommand(
 
 export async function reapEmptyConversation(
   ctx: { db: any },
-  conv: { _id: any; user_id: any },
+  conv: { _id: any; user_id: any; author_user_id?: any; session_id?: string },
   managed?: any[],
 ): Promise<"kill_enqueued" | "deleted"> {
   const now = Date.now();
@@ -242,7 +244,7 @@ export async function reapEmptyConversation(
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
     .collect();
   for (const d of diffs) await ctx.db.delete(d._id);
-  await ctx.db.delete(conv._id);
+  await keepIdOffTemporaryList(ctx, conv); await ctx.db.delete(conv._id);
   return "deleted";
 }
 
@@ -338,6 +340,14 @@ export async function applyHideTransition(
   let canceledSchedules = 0;
   let canceledMessages = 0;
   let teardownEnqueued = false;
+  // A closed orchestrator stays closed: a next look, or a note still queued for it, would bring back what its
+  // owner closed, mid-turn or not. What a person wrote stays queued, and does bring it back.
+  if (opts?.close && doc && (await priorityOfOwnSession(ctx, doc))) {
+    canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
+    canceledMessages = await cancelQueuedMachineMessages(ctx, doc);
+    // Mid-turn it is only set aside, so no kill below records the stop its owner's next words undo.
+    if (canceledSchedules && action !== "kill") await ctx.db.patch(doc._id, { stop_record: recordStop(doc, { at: patch.inbox_stashed_at ?? Date.now(), cause: opts.cause ?? "hide", by: opts.by }) });
+  }
   if (action === "reap") {
     // Tear the agent down, but leave the row for gcEmptyConversations' grace
     // window. "No work" here reads only the server: a first message can still
@@ -376,7 +386,14 @@ export async function applyHideTransition(
       killPatch.inbox_closed_at = patch.inbox_dismissed_at;
     } else {
       if (!doc?.inbox_killed_at) killPatch.inbox_killed_at = Date.now();
-      if (!doc?.persistent) killPatch.status = "completed";
+      if (!doc?.persistent) {
+        killPatch.status = "completed";
+        // App Done also covers the workers stopped by this gesture.
+        const cause = opts?.cause?.replace(/^cascade<-/, "");
+        if (cause === "web:killSession" || cause === "web:killSessions") {
+          killPatch.inbox_done_at = doc.inbox_killed_at ?? killPatch.inbox_killed_at;
+        }
+      }
     }
     if (doc) killPatch.stop_record = recordStop(doc, { at: killPatch.inbox_closed_at ?? killPatch.inbox_killed_at ?? doc.inbox_killed_at, cause: opts?.cause ?? "hide", by: opts?.by, already: !opts?.close && !!doc.inbox_killed_at });
     if (Object.keys(killPatch).length > 0) await ctx.db.patch(doc._id, killPatch);
@@ -413,7 +430,8 @@ export async function applyHideTransition(
     // ones is a no-op — and a schedule re-armed since the first kill SHOULD die
     // again with it.)
     //
-    // A close is not a retirement either: it keeps both, for every session.
+    // A close is not a retirement either: it keeps both, for every session but
+    // a priority's orchestrator, whose schedules and machine messages went above.
     if (!opts?.close && doc && (await killRetires(ctx, doc))) {
       canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
       canceledMessages = await cancelQueuedMessagesOnKill(ctx, doc._id);
@@ -720,6 +738,7 @@ export async function deleteConversationBySessionIdCore(
   const done = msgs.length < 500;
   if (done) {
     await releaseDeadParentChildrenLater(ctx as any, conv);
+    await keepIdOffTemporaryList(ctx, conv);
     await ctx.db.delete(conv._id);
   }
   return { found: true, deleted: msgs.length, done };
@@ -741,23 +760,17 @@ export const deleteConversationBySessionId = internalMutation({
 export const deleteCursorConversationsWithMessages = mutation({
   args: {},
   handler: async (ctx) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
-    const user = await ctx.db
-      .query("users")
-      .withIndex("email", (q) => q.eq("email", identity.email))
-      .first();
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const user = await ctx.db.get(userId);
     if (!user) throw new Error("User not found");
     // A leftover bulk delete with no caller in the repo: operators only.
     if (!isStaff(user)) throw new Error("Not authorized");
-
     const convos = await ctx.db
       .query("conversations")
       .withIndex("by_user_id", (q) => q.eq("user_id", user._id))
       .filter((q) => q.eq(q.field("agent_type"), "cursor"))
       .take(100);
-
     let messagesDeleted = 0;
     for (const conv of convos) {
       const msgs = await ctx.db
@@ -769,7 +782,7 @@ export const deleteCursorConversationsWithMessages = mutation({
         await ctx.db.delete(msg._id);
         messagesDeleted++;
       }
-      await forgetNarrative(ctx, conv._id);
+      await keepIdOffTemporaryList(ctx, conv); await forgetNarrative(ctx, conv._id);
       await ctx.db.delete(conv._id);
     }
 

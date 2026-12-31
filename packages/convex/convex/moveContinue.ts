@@ -1,6 +1,7 @@
 import { MID_TURN_AGENT_STATUSES, MOVE_INTERRUPT_MESSAGE, moveContinueClientId } from "@codecast/shared/contracts";
 import type { Id } from "./_generated/dataModel";
 import { enqueuePendingMessage } from "./pendingMessages";
+import { keepsToBrief } from "./lib/recordsHold";
 
 /**
  * A move stops the agent's process on the machine it leaves, so a turn in
@@ -26,7 +27,7 @@ export async function queueMoveContinueIfMidTurn(ctx: any, conversationId: Id<"c
     if (waiting.some((row: any) => row.content === MOVE_INTERRUPT_MESSAGE)) return;
   }
   const conv = await ctx.db.get(conversationId);
-  if (!conv) return;
+  if (!conv || keepsToBrief(conv)) return;
   await enqueuePendingMessage(ctx, conv, fromUserId, {
     content: MOVE_INTERRUPT_MESSAGE,
     client_id: moveContinueClientId(String(conversationId), Date.now()),

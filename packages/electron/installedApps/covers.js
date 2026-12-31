@@ -19,18 +19,26 @@ a{display:inline-block;padding:6px 14px;border-radius:6px;background:AccentColor
 /** The link the refusal covers carry. */
 const ACCESS_HEADERS_LINK = "codecast://access-headers/";
 
-/** The cover for a server's refusal, by its state: proxy, headers-gone or own-origin-now. Null for any other state. */
-function noticeCover({ state, name, host }) {
-  if (state === "proxy") {
-    return coverUrl({ name, title: "Access refused", body: `${host} did not let ${name} in.`, action: { label: "Open Access Headers", href: ACCESS_HEADERS_LINK } });
-  }
-  if (state === "headers-gone") {
-    return coverUrl({ name, title: "Access headers removed", body: `${name} needs the access headers for ${host}.`, action: { label: "Open Access Headers", href: ACCESS_HEADERS_LINK } });
-  }
-  if (state === "own-origin") {
-    return coverUrl({ name, title: "Needs its own page host", body: `${host} needs access headers now. Set ARTIFACT_EDGE_URL to a host of its own, then install ${name} again.` });
-  }
+/**
+ * What a refusal says, for a cover (below) or for a Mac shim's own cover (macHost.js
+ * sends these words over the socket): {title, body, headers}, `headers` meaning the
+ * control that opens Access Headers goes with it. Null for a state it has no words for.
+ * `words` maps a serverPages PageError code to its sentence (the Mac states that have no
+ * cover of their own: no cookie, a cookie for the parent domain, the strict setting).
+ */
+function noticeWords({ state, name, host, words = {} }) {
+  if (state === "proxy") return { title: "Access refused", body: `${host} did not let ${name} in.`, headers: true };
+  if (state === "headers-gone") return { title: "Access headers removed", body: `${name} needs the access headers for ${host}.`, headers: true };
+  if (state === "own-origin") return { title: "Needs its own page host", body: `${host} needs access headers now. Set ARTIFACT_EDGE_URL to a host of its own, then install ${name} again.`, headers: false };
+  if (words[state]) return { title: `${name} cannot open`, body: words[state], headers: state === "cookie-gone" };
   return null;
 }
 
-module.exports = { coverUrl, noticeCover, ACCESS_HEADERS_LINK, htmlEscape };
+/** The cover for a server's refusal, by its state: proxy, headers-gone or own-origin-now. Null for any other state. */
+function noticeCover({ state, name, host }) {
+  const w = noticeWords({ state, name, host });
+  if (!w) return null;
+  return coverUrl({ name, title: w.title, body: w.body, ...(w.headers ? { action: { label: "Open Access Headers", href: ACCESS_HEADERS_LINK } } : {}) });
+}
+
+module.exports = { coverUrl, noticeCover, noticeWords, ACCESS_HEADERS_LINK, htmlEscape };

@@ -117,12 +117,13 @@ describe("a transcript row is one line", () => {
 // never sets a line height of its own.
 describe("a reference on the phone sits in the text line", () => {
   const src = read("../mobile/components/EntityPill.tsx");
-  const pill = src.match(/\n {2}pill: \{([^}]*)\}/)?.[1] ?? "";
+  const style = (name: string) => src.match(new RegExp(`\\n {2}${name}: \\{([^}]*)\\}`))?.[1] ?? "";
   test("the pill is Text, never a box", () => {
     expect(src).toMatch(/return \(\n {4}<RNText\n {6}style=\{\[styles\.pill/);
   });
-  test("its style sets no line height or height", () => {
-    expect(pill).toContain("fontSize: 11");
-    expect(pill).not.toMatch(/\b(lineHeight|height|minHeight|marginVertical)\b/);
+  test("in a sentence it takes the text's size, and no style of it sets a line height or height", () => {
+    expect(style("pill")).toContain("fontWeight");
+    expect(style("pill")).not.toContain("fontSize");
+    for (const name of ["pill", "alone"]) expect(style(name)).not.toMatch(/\b(lineHeight|height|minHeight|marginVertical)\b/);
   });
 });

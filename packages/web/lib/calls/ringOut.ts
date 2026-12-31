@@ -32,7 +32,12 @@ export function ringStubs(roomKey: string, toUserIds: string[], on: boolean): vo
     const members = teamMembersOf(st);
     const listed = (id: string) =>
       outgoing.some((r) => !isRingStub(r) && String(r.to_user) === id && r.room_key === roomKey && (r.status ?? "ringing") === "ringing");
-    const stubs: RingStub[] = toUserIds.filter((id) => !listed(id)).map((id) => ({
+    // Already in the room, or calling me into it (a caller sits there first):
+    // the server rings neither, so there is no ring to stand in for.
+    const there = (id: string) =>
+      (st.callOccupancy?.[roomKey] ?? []).some((m: any) => String(m.user_id) === id) ||
+      (cur.incoming ?? []).some((r: any) => r.room_key === roomKey && String(r.from_user) === id);
+    const stubs: RingStub[] = toUserIds.filter((id) => !listed(id) && !there(id)).map((id) => ({
       _id: ringStubId(roomKey, id),
       room_key: roomKey,
       to_user: id,

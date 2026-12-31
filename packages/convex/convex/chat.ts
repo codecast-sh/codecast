@@ -28,10 +28,11 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, tellRole } from "./pendingMessages";
+import { endedByDone } from "./pendingMessageWrites";
 import { canOwnerOrTeamAccess, isConversationOwner, isTeamAdmin, isTeamMember } from "./privacy";
 import { activeTeamMembershipFor, makePermanentFromChat } from "./lib/access";
 import { requireTeamFeature, teamHasFeature } from "./lib/teamFeatureGuard";
-import { canAccessChannel, canReadChannelAnonymously, channelAgentRows, channelMemberIds, chatReadOriginArgs, isChannelMember, isCommunity, isRestricted, sessionChatScope, sessionDmRefusal, sessionMayReadChannel, primeSessionListing, grantSessionRoom, grantTargetOf, teamRooms, teamRoomsAndDms, type ChatReadOrigin, type SessionChatScope } from "./chatAccess";
+import { canAccessChannel, removeSessionsOf, sessionMayHear, canReadChannelAnonymously, channelAgentRows, channelMemberIds, chatReadOriginArgs, isChannelMember, isCommunity, isRestricted, sessionChatScope, sessionDmRefusal, sessionMayReadChannel, primeSessionListing, grantSessionRoom, grantTargetOf, teamRooms, teamRoomsAndDms, type ChatReadOrigin, type SessionChatScope } from "./chatAccess";
 import { dmAnchorFor, dmExchange, dmSessionLineAnswered } from "./chatDm";
 import {
   dmKeyFor,
@@ -51,7 +52,8 @@ import {
   withThreadMuted,
   MAX_VOICE_WATCH_ROOMS,
 } from "@codecast/shared/chat";
-import { HUDDLE_DIGEST_CLIENT_ID_PREFIX, isHostedAgentType, parseRoomKey } from "@codecast/shared/contracts";
+import { HUDDLE_DIGEST_CLIENT_ID_PREFIX, channelRoomKey, formatChatMention, isHostedAgentType, parseRoomKey } from "@codecast/shared/contracts";
+import { endCallSeats } from "./lib/callSeatEnd";
 import { RateLimitError, checkRateLimit } from "./rateLimit";
 import { matchHandle, resolveChatMentions, teamRoster } from "./lib/mentionResolve";
 import { agentPosterKey, hourBucket, mentionWakeQuotas, reserveQuotas, takeAgentPostQuota, takeQuotas } from "./lib/chatQuota";
@@ -290,6 +292,12 @@ export async function mayManageChannel(
   if (await isTeamAdmin(ctx, userId, channel.team_id)) return true;
   if (isCommunity(channel)) return false;
   return channel.created_by.toString() === userId.toString();
+}
+
+/** Whether the Slack app's own token may change who is in the Slack side of this room for `userId`. A private Slack channel
+ *  takes people on the app's word only from whoever manages its room here; anyone else asks Slack with their own token. */
+export async function appMayChangePeople(ctx: ReadCtx, userId: Id<"users">, channel: Doc<"chat_channels">, link: Pick<Doc<"slack_channel_links">, "slack_channel_private">): Promise<boolean> {
+  return !link.slack_channel_private || (await mayManageChannel(ctx, userId, channel));
 }
 
 // Operator only (run from the Convex dashboard or `convex run`): name the one
@@ -775,6 +783,9 @@ export const listMessages = query({
     const threads = await threadSummariesFor(ctx, messages);
     const authors = await authorsFor(ctx, messages, userId);
     return {
+      // The room itself, as getMessage answers it: a link can open a room of a
+      // team whose rail this client has never loaded.
+      channel,
       messages,
       reactions,
       threads,
@@ -1221,6 +1232,8 @@ export const createChannel = mutation({
     // Best effort only: two concurrent creates can both read no row. That is why
     // routing is by _id and a name is never resolved to a channel.
     if (existingName) {
+      // One the caller cannot open is not theirs to be handed, or named as private.
+      if (!(await canAccessChannel(ctx, userId, existingName))) chatFail("INVALID", "That channel name is not available");
       return { channel_id: existingName._id, client_id: args.client_id, created: false, team_id: teamId, team_name: teamName, workspace_guessed: workspaceGuessed };
     }
 
@@ -1653,6 +1666,8 @@ export const removeChannelMember = mutation({
       .first();
     if (!row) return { channel_id: channel._id, removed: false };
     await ctx.db.delete(row._id);
+    await removeSessionsOf(ctx, channel._id, args.user_id);
+    await endCallSeats(ctx, args.user_id, (seat) => seat.room_key === channelRoomKey(String(channel._id)));
     // Their read state goes with them: a lingering row would keep the dead
     // room in their rail and its notify level armed.
     const read = await ctx.db
@@ -3793,7 +3808,7 @@ async function maybeRelayToOriginSession(
     conversation = (await findConversationByAnyRefWhere(ctx, root.origin_session_id, () => true)) ?? conversation;
   }
   if (!conversation) return no("session_not_found");
-  if (conversation.inbox_killed_at && (participant || root.bound_session_id === String(conversation._id))) return no("session_ended");
+  if (conversation.inbox_killed_at && (participant || root.bound_session_id === String(conversation._id) || endedByDone(conversation))) return no("session_ended");
   // A member of a room that takes turns hears this thread through its round.
   const roomRows = await channelAgentRows(ctx, opts.channel._id);
   if (roomTakesTurns(opts.channel, roomRows) && roomRows.some((row) => String(row.conversation_id) === String(conversation._id))) {
@@ -3810,6 +3825,7 @@ async function maybeRelayToOriginSession(
   // post lost) by enqueuePendingMessage.
   const needsSendGrant = !mentionReply || isHostedAgentType(conversation.agent_type);
   if (needsSendGrant && !(await canSendProductMessage(ctx, opts.senderId, conversation))) return no("no_access");
+  if (!(await sessionMayHear(ctx, opts.channel, conversation))) return no("no_access");
 
   const key = chatRelayClientId(opts.message._id);
   const shortId = (conversation as any).short_id ?? conversation._id.toString().slice(0, 7);
@@ -4250,6 +4266,9 @@ export async function wakeMentionedParties(
   },
 ): Promise<MentionWakeResult> {
   const out: MentionWakeResult = { roles: 0, sessions: 0, folded: 0, skipped: [] };
+  // Anyone signed in may post in a community room; the roles there are the
+  // team's, and a line becomes a turn in one, so only the team wakes them.
+  if (isCommunity(opts.channel) && !(await isTeamMember(ctx as any, opts.senderId, opts.channel.team_id))) opts = { ...opts, roles: opts.roles.filter((r) => !r.team_id) };
   const delivered = (conversationId: unknown) =>
     !!opts.alreadyDelivered && String(conversationId) === opts.alreadyDelivered;
   const hour = hourBucket();
@@ -4315,7 +4334,7 @@ export async function wakeMentionedParties(
     // shape a mentioned session gets.
     const where = opts.channel.kind === "dm" ? "dm" : `#${opts.channel.name}`;
     const rowId = await tellRole(ctx, role._id, {
-      content: `<chat-mention channel="${where.replace(/"/g, "'")}" thread="${threadRootId}" from="${opts.senderName.replace(/"/g, "'")}">\n${text}\n</chat-mention>`,
+      content: formatChatMention({ channel: where, thread: threadRootId, from: opts.senderName, body: text }),
       client_id: chatMentionClientId(opts.message._id, role._id),
       from_user_id: opts.senderId,
       from_conversation_id: selfConversation?._id ?? undefined,
@@ -4344,7 +4363,7 @@ export async function wakeMentionedParties(
     const body = quoted(`${opts.senderName} mentioned @${shortId} in #${opts.channel.name}.`, replyTail);
     const where = opts.channel.kind === "dm" ? "dm" : `#${opts.channel.name}`;
     const wakeId = await enqueuePendingMessage(ctx, conversation, opts.senderId, {
-      content: `<chat-mention channel="${where.replace(/"/g, "'")}" thread="${threadRootId}" from="${opts.senderName.replace(/"/g, "'")}">\n${body}\n</chat-mention>`,
+      content: formatChatMention({ channel: where, thread: threadRootId, from: opts.senderName, body }),
       client_id: chatMentionClientId(opts.message._id, conversation._id),
     });
     out.sessions++;
@@ -4407,7 +4426,7 @@ async function deliverToChannelAgents(
         : "Every member hears every line people post here. Answer only when the line wants something from you, and once.",
     ],
   });
-  const content = `<chat-mention channel="${where.replace(/"/g, "'")}" thread="${threadRootId ?? opts.message._id}" from="${opts.senderName.replace(/"/g, "'")}">\n${body}\n</chat-mention>`;
+  const content = formatChatMention({ channel: where, thread: threadRootId ?? opts.message._id, from: opts.senderName, body });
   for (const row of opts.rows) {
     // One member refusing the line (a hosted session takes input from its
     // owner only) never costs the others theirs.
@@ -4427,7 +4446,7 @@ async function deliverToChannelAgents(
         continue;
       }
       const conversation = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
-      if (!conversation) continue;
+      if (!conversation || !(await sessionMayHear(ctx, opts.channel, conversation))) continue;
       if (opts.alreadyDelivered && String(conversation._id) === opts.alreadyDelivered) continue;
       const wakeId = await enqueuePendingMessage(ctx, conversation, opts.senderId, {
         content,

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import {
   useInboxStore,
@@ -482,7 +482,7 @@ export function useForkTree(conversation: ForkConversationLike, open: boolean) {
       : (typeof conversation?.forked_from === "string" && isConvexId(conversation.forked_from)
           ? conversation.forked_from
           : conversation?.forked_from?.toString());
-  const serverRes = useQueryNoThrow(
+  const serverRes = useStoredQuery(
     api.conversations.getConversationTree,
     open && queryId && isConvexId(queryId) ? { conversation_id: queryId as any } : "skip",
   ).data;

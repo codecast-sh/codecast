@@ -8,7 +8,7 @@ import path from "node:path";
 import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
 import { ownTempFolder } from "../test-helpers/ownTempFolder.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
-import { runCi } from "./command.js";
+import { configFile, runCi } from "./command.js";
 import { heldOpen, LocalExecutor, sh, sweepStaleHomes } from "./executor.js";
 import { Masker, maskForms, mask } from "./mask.js";
 import { CHECKOUT_OTHER_SCRIPT, runCommit } from "./run.js";
@@ -67,6 +67,8 @@ jobs:
           BASE: \${{ github.event.pull_request.base.sha }}
       # bun's package cache outlives the run's HOME, so a cut does not install into an empty one.
       - run: 'test -n "$BUN_INSTALL_CACHE_DIR" && case "$BUN_INSTALL_CACHE_DIR" in "$HOME"/*) exit 1;; esac'
+      # A step that starts the installed cast in the run's HOME must not update the machine's own.
+      - run: test "$CODECAST_NO_AUTO_UPDATE" = 1
   mac:
     runs-on: macos-15
     steps:
@@ -328,6 +330,109 @@ describe("cast ci run into a verdict directory a run already used", () => {
   }, 120_000);
 });
 
+describe("a GitHub token the run was started with", () => {
+  const f = fixture("repo-given");
+  const yml = path.join(".github", "workflows", "given.yml");
+  writeFileSync(path.join(f.dir, yml), `
+on: workflow_dispatch
+jobs:
+  use:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          test "$T" = ghs_given
+          git config --get http.https://github.com/.extraheader | grep -q "$(printf 'x-access-token:ghs_given' | base64)"
+          echo "began with $T"
+          echo "NEXT=gh""s_later" >> "$GITHUB_ENV"
+        env:
+          T: \${{ github.token }}
+      - run: echo "goes on with $N"; test "$N" = ghs_later
+        env:
+          N: \${{ env.NEXT || github.token }}
+`);
+  sh("git", ["-C", f.dir, "add", "."]);
+  sh("git", ["-C", f.dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "given"]);
+  const toml = path.join(tmp, "given.toml");
+  writeFileSync(toml, `repository = "o/fixture"
+[secrets.KEY]
+vault = "app-key"
+jobs = []
+[secrets.OTHER]
+vault = "other"
+jobs = []
+[secrets.GITHUB_TOKEN]
+github_app = { id = 1, installation = 2, key_secret = "KEY", given = "FIXTURE_TOKEN" }
+jobs = ["use"]
+`);
+  const run = async (token?: string, config = toml) => {
+    const out = path.join(tmp, `out-given-${token ? "yes" : "no"}`);
+    let read: string[] = [];
+    const said: string[] = [];
+    const deps = { readVault: async (names: string[]) => { read = names; return {}; }, record: async () => ({ written: false }), repositoryOf: () => "o/fixture", log: (l: string) => void said.push(l) };
+    const prev = process.env.FIXTURE_TOKEN;
+    if (token) process.env.FIXTURE_TOKEN = token; else delete process.env.FIXTURE_TOKEN;
+    try {
+      const code = await runCi("HEAD", { repo: f.dir, unsandboxed: true, out, config, os: "linux", workflow: yml, event: "workflow_dispatch" } as any, deps);
+      return { code, read, out, said: said.join("\n") };
+    } finally {
+      if (prev === undefined) delete process.env.FIXTURE_TOKEN; else process.env.FIXTURE_TOKEN = prev;
+    }
+  };
+
+  test("without one the App's key is read from the vault, and a run without the key stops", async () => {
+    const r = await run();
+    expect(r.read.sort()).toEqual(["app-key", "other"]);
+    expect(r.said).not.toContain("was given its GitHub token");
+    expect(r.code).not.toBe(0);
+  }, 60_000);
+
+  test("with one the job uses it, the key is not read, and no log shows it or the one a step put in its place", async () => {
+    const r = await run("ghs_given");
+    const log = readFileSync(path.join(r.out, "jobs", "use.log"), "utf-8");
+    expect({ code: r.code, log: r.code ? log : "" }).toEqual({ code: 0, log: "" });
+    expect(r.read).toEqual(["other"]);
+    expect(r.said).toContain("FIXTURE_TOKEN: this run was given its GitHub token; KEY is not read");
+    expect(r.said).not.toContain("ghs_");
+    expect(log).toMatch(/began with \*+\n[^]*goes on with \*+/);
+    expect(log).not.toContain("ghs_");
+  }, 60_000);
+
+  test("a given variable cannot name the App key in the host environment", async () => {
+    const collision = path.join(tmp, "given-key.toml");
+    writeFileSync(collision, readFileSync(toml, "utf8").replaceAll("KEY", "FIXTURE_TOKEN"));
+    const r = await run("ghs_given", collision);
+    expect(r.read.sort()).toEqual(["app-key", "other"]);
+    expect(r.said).not.toContain("was given its GitHub token");
+    expect(r.code).not.toBe(0);
+  });
+
+  test("a secret excluded from the job cannot supply github.token, even with a matching name", async () => {
+    const sha = sh("git", ["-C", f.dir, "rev-parse", "HEAD"]).out;
+    for (const sandboxed of [false, true]) {
+      const cfg = configFile(toml);
+      cfg.secrets.GITHUB_TOKEN!.github_app!.given = "OTHER";
+      const executor = new LocalExecutor(cfg);
+      // Exercise the sandbox's credential policy with a local fixture checkout.
+      Object.defineProperty(executor, "sandboxed", { value: sandboxed });
+      const result = await runCommit({
+        repository: "o/fixture", sha, event: "workflow_dispatch", workflow: yml,
+        source: path.join(f.dir, ".git"), out: path.join(tmp, `collision-${sandboxed}`),
+        id: `${sha.slice(0, 12)}-collision`, host: "test-host", lane: "linux",
+        config: cfg, secrets: { OTHER: "ghs_given" }, executor, masker: new Masker(),
+        given: sandboxed ? new Map([["OTHER", "ghs_given"]]) : undefined,
+      }).finally(() => executor.dispose());
+      if (!result.triggered) throw new Error(result.why);
+      expect(result.verdict.jobs[0]?.note).toContain("GitHub App key KEY is not on this host");
+    }
+  });
+
+  test("given names a variable", () => {
+    const p = parseCiConfig({ secrets: { K: { vault: "k" }, T: { github_app: { id: 1, installation: 2, key_secret: "K", given: "not a name" } } } });
+    expect("problems" in p && p.problems).toContain("secrets.T.github_app.given must be a variable name");
+  });
+});
+
 describe("a landing run's runner config", () => {
   test("its verdict says whether ci.toml at its base, which it ran under, is its sha's own", async () => {
     const f = fixture("repo-config");
@@ -444,7 +549,7 @@ describe("an infra run under a lease goes again once on another host", () => {
   // A green job whose verdict the store then refuses: the runner throws after the run, as a host's broken upload does.
   const GREEN_YML = "name: CI\non:\n  push: { branches: [main] }\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n";
 
-  async function leaseRun(attempt: number, o: { tag?: string; yml?: string; storeFails?: boolean; posts?: string[] } = {}) {
+  async function leaseRun(attempt: number, o: { tag?: string; yml?: string; storeFails?: boolean; posts?: string[]; byHand?: boolean } = {}) {
     const name = `requeue${o.tag ?? ""}-${attempt}`;
     const dir = path.join(tmp, name);
     mkdirSync(path.join(dir, ".github", "workflows"), { recursive: true });
@@ -463,7 +568,7 @@ describe("an infra run under a lease goes again once on another host", () => {
     const prev = process.env.HOME;
     process.env.HOME = home;
     try {
-      const code = await runCi(sha, { repo: dir, unsandboxed: true, out, config: toml, os: "linux", lease: `${sha.slice(0, 12)}-abc`, attempt }, {
+      const code = await runCi(sha, { repo: dir, unsandboxed: true, out, config: toml, os: "linux", ...(o.byHand ? {} : { lease: `${sha.slice(0, 12)}-abc`, attempt }) }, {
         readVault: async () => ({}), repositoryOf: () => "o/fixture", log: () => {},
         // A heartbeat records the in-progress verdict (logs: false); only the finished one carries its logs.
         record: async (file, r) => {
@@ -510,6 +615,13 @@ describe("an infra run under a lease goes again once on another host", () => {
     const posts: string[] = [];
     await expect(leaseRun(2, { tag: "-throw", yml: GREEN_YML, storeFails: true, posts })).rejects.toThrow("log upload returned no id");
     expect(posts.filter((p) => p !== "heartbeat")).toEqual(["finish infra"]);
+  }, 60_000);
+
+  test("a run by hand the store refuses still says how the commit did", async () => {
+    const { code, recorded, out } = await leaseRun(1, { tag: "-hand", yml: GREEN_YML, storeFails: true, byHand: true });
+    expect(code).toBe(0);
+    expect(recorded).toEqual([]);
+    expect(JSON.parse(readFileSync(path.join(out, "verdict.json"), "utf-8")).conclusion).toBe("success");
   }, 60_000);
 });
 

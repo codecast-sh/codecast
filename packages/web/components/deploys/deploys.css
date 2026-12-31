@@ -19,6 +19,13 @@
 .dpp-team { font: inherit; font-size: 12px; color: var(--sol-text-muted); background: var(--dp-card); border: 1px solid var(--dp-rule); border-radius: 7px; padding: 3px 6px; max-width: 140px; }
 .dpp-targets ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .dpp-target { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 12px 4px 10px; border-radius: 999px; border: 1px solid var(--dp-rule); background: none; cursor: pointer; color: var(--sol-text); white-space: nowrap; }
+/* The two ways to see every change, one control before the targets. */
+.dpp-views { display: inline-flex; align-items: center; gap: 2px; padding: 2px; margin-right: 6px; border-radius: 999px; background: color-mix(in srgb, var(--sol-text) 6%, transparent); }
+.dpp-views button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 12px 0 9px; border: 0; border-radius: 999px; background: none; font: inherit; font-weight: 600; color: var(--sol-text-muted); cursor: pointer; }
+.dpp-views button:hover { color: var(--sol-text); }
+.dpp-views button[aria-pressed="true"] { background: var(--dp-card); color: var(--sol-text); box-shadow: 0 0 0 1px var(--dp-rule); }
+.dpp-views svg { width: 14px; height: 14px; }
+@media (pointer: coarse) { .dpp-views button { min-height: 40px; } }
 .dpp-target:hover { background: color-mix(in srgb, var(--sol-bg-alt) 50%, transparent); }
 .dpp-target[aria-current="true"] { background: var(--dp-card); border-color: color-mix(in srgb, var(--sol-text) 40%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sol-text) 40%, transparent); }
 .dpp-target-name { font-weight: 600; font-size: 13px; display: flex; gap: 6px; align-items: baseline; }
@@ -114,7 +121,7 @@
 .dpp-focus > span a[data-spot-held="failed"], .dpp-focus > span a[data-spot-held="ci-failed"] { color: var(--sol-red); }
 .dpp-focus > button { margin-left: auto; display: inline-flex; padding: 3px; color: var(--sol-text-dim); background: none; border: 0; border-radius: 4px; cursor: pointer; }
 .dpp-focus > button:hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-text) 9%, transparent); }
-.dpp-mine { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; font-weight: 500; color: var(--sol-text-muted); background: none; border: 1px solid var(--dp-rule); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+.dpp-mine { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; font-weight: 500; color: var(--sol-text-muted); background: none; border: 1px solid var(--dp-rule); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
 .dpp-mine[aria-pressed="true"] { color: var(--sol-blue); border-color: var(--sol-blue); background: color-mix(in srgb, var(--sol-blue) 12%, transparent); }
 
 .dpp-row-act { justify-self: end; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-meta); padding: 2px 8px; border-radius: 6px; border: 1px solid var(--dp-rule); background: none; color: var(--sol-text-muted); cursor: pointer; }
@@ -300,12 +307,13 @@ a.dpp-run-title:hover { text-decoration: underline; }
 .dpp-card[data-kind="failed"] { box-shadow: inset 3px 0 0 var(--sol-red); }
 .dpp-card[data-live] { box-shadow: inset 3px 0 0 var(--sol-green); }
 .dpp-card[data-quiet] { padding-bottom: 10px; }
-.dpp-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; min-width: 0; font-size: 13px; }
+.dpp-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; min-width: 0; font-size: 13px; }
 .dpp-card-title { all: unset; font-family: var(--font-mono); font-weight: 600; cursor: pointer; }
 button.dpp-card-title:hover { text-decoration: underline; }
 .dpp-card-title:focus-visible { outline: 2px solid var(--sol-blue); outline-offset: 2px; }
 .dpp-card[data-kind="next"] .dpp-card-title { font-family: inherit; cursor: default; }
-.dpp-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; min-width: 0; }
+/* The facts wrap among themselves, so the time stays at the end of the first line. */
+.dpp-meta { flex: 1 1 11rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; min-width: 0; }
 .dpp-sha { font-size: 12px; color: var(--sol-text-muted); white-space: nowrap; }
 .dpp-by { font-size: 12.5px; color: var(--sol-text-secondary); }
 .dpp-fact { font-size: 12px; color: var(--sol-text-dim); }
@@ -315,7 +323,7 @@ button.dpp-card-title:hover { text-decoration: underline; }
 .dpp-card-end { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
 .dpp-card-end > .dpp-age { min-width: 34px; text-align: right; }
 .dpp-card-end .dpp-go { padding: 4px 12px; font-size: 12.5px; }
-.dpp-card-note { margin: 0; font-size: 12.5px; color: var(--sol-red); overflow-wrap: anywhere; }
+.dpp-card-note { margin: 0; text-wrap: pretty; font-size: 12.5px; color: var(--sol-red); overflow-wrap: anywhere; }
 .dpp-card .dpp-detail { margin: 0 -14px; padding-left: 14px; }
 .dpp-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .dpp-pill svg { width: 11px; height: 11px; }
@@ -340,14 +348,13 @@ button.dpp-card-title:hover { text-decoration: underline; }
 .dpp-newer { margin-left: 8px; font-size: 11.5px; font-style: italic; color: var(--sol-text-dim); }
 .dpp-row-main > .entity-ref { display: inline !important; line-height: 1.55; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .dpp-row-main > .entity-ref > span { display: inline !important; white-space: normal !important; overflow: visible !important; text-overflow: clip !important; }
-.dpp-row-main > .entity-ref .entity-ref__icon { display: inline-flex !important; vertical-align: -2px; margin-right: 3px; }
+.dpp-row-main > .entity-ref .entity-ref__icon { display: inline-flex !important; height: 1em; vertical-align: middle; margin-right: 0.4em; }
 .dpp-refs .entity-ref { max-width: 100%; }
 .dpp-refs .entity-ref .truncate { white-space: normal; overflow: visible; text-overflow: clip; }
 .dpp-lines { display: inline-grid; grid-template-columns: 58px 58px; gap: 4px; font-family: var(--font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dpp-lines b { font-weight: 600; text-align: right; }
 .dpp-add { color: var(--sol-green); }
 .dpp-del { color: var(--sol-red); }
-.dpp-lines .dpp-unk { font-weight: 400; color: var(--sol-text-dim); }
 .dpp-more-rows { align-self: stretch; min-height: 28px; margin: 0; padding: 5px 0 0; font: inherit; font-size: 12px; text-align: left; color: var(--sol-blue); background: none; border: 0; border-top: 1px solid color-mix(in srgb, var(--dp-rule-2) 60%, transparent); cursor: pointer; }
 
 /* What a link points at: highlighted, and flashed once as it lands (lib/deploys/landFocus). */
@@ -375,7 +382,7 @@ button.dpp-card-title:hover { text-decoration: underline; }
 @container dpp (max-width: 720px) {
   .dpp-targets { padding: 8px 16px; overflow-x: auto; scrollbar-width: none; }
   .dpp-targets ul { flex-wrap: nowrap; }
-  .dpp-target, .dpp-mine { min-height: 44px; }
+  .dpp-target, .dpp-mine, .dpp-actions .dpp-back { min-height: 44px; }
   /* The switch keeps its compact look; each button's touch target reaches 44px past its edges. */
   .dpp-switch { overflow: visible; }
   .dpp-switch button { position: relative; }
@@ -384,6 +391,8 @@ button.dpp-card-title:hover { text-decoration: underline; }
   .dpp-switch button:last-child { border-radius: 0 999px 999px 0; }
   .dpp-main { padding: 14px 16px 32px; }
 }
+/* Two columns side by side are as narrow as a phone's one: the facts stand under the name, the time at its end. */
+@container dpp (min-width: 1200px) and (max-width: 1399.98px) { .dpp-meta { order: 3; flex-basis: 100%; } }
 /* Under 560px a card's facts take their own line and every row is a 44px target. */
 @container dpp (max-width: 560px) {
   .dpp-card-head { row-gap: 3px; }

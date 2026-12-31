@@ -69,6 +69,7 @@ export function cardToRead(shown: any, decisionId: string): CardToRead {
     pages: d.reader_pages,
     task: shown.task?.short_id,
     asked_in: d.asked_in,
+    recipients: d.recipients,
     prior_checks: d.prior_checks,
     check_reply: d.check_reply,
   };

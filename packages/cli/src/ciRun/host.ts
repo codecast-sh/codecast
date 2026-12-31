@@ -242,7 +242,7 @@ export function sweepAvoid(home?: string, now = Date.now()): void {
 }
 
 /** What a run writes into its results folder. */
-const RESULTS = ["jobs", "runner.log", "verdict.json", "not-triggered.txt", "admission.json", "resources.json"];
+const RESULTS = ["jobs", "runner.log", "verdict.json", "not-triggered.txt", "admission.json", "resources.json", "unstarted.txt"];
 
 /**
  * Take the last run's results out of `out`, for a new run there. While they are held they move into

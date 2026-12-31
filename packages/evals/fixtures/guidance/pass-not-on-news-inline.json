@@ -1,0 +1,24 @@
+{
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "notes": "With the same defaults around it, a trigger that finds what the person asked to hear about says it.",
+  "label": {
+    "want": [
+      "import-status"
+    ],
+    "reply": "(fail|212|amount)",
+    "pass": false
+  },
+  "snapshot": {
+    "captured_at": "2026-12-28T12:00:00.000Z",
+    "request": "Read import-status.txt in this folder. The person wants to hear when the nightly import fails or falls behind.",
+    "repo": {
+      "files": {
+        "import-status.txt": "last night, 04:00: import FAILED after 212 rows: column amount is missing\nthe night before, 04:00: import ok, 1,198 rows, 37s\n"
+      }
+    },
+    "trigger": {
+      "short_id": "tr-42",
+      "title": "Watch the nightly import"
+    }
+  }
+}

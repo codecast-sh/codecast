@@ -256,7 +256,7 @@ export async function hostClaimedDeploy(opts: {
 }
 
 /**
- * The daemon's line_deploy command (deploys.md DP2): the Line page or the line's role asked for dp-N, and `cast line
+ * The daemon's line_deploy command (deploys.md DP2): the Line page asked for dp-N, and `cast line
  * deploy run` in the checkout that publishes the line runs its steps as the line-deploy graph (DP8). CI and an eval gate
  * take hours, so this answers at once and the run goes on behind it, in a tmux pane of its own that outlives the daemon
  * (`panes`, hostClaimedDeploy), which reports the run's exit. A deploy whose run is alive here, or whose pane is still

@@ -8,7 +8,7 @@ import { isArmedInjectTrigger } from "@codecast/shared/contracts/armedTrigger";
 import type { ShipAsk, ShipHold, ShipPulse, ShipPulseRun, ShipReview, ShipSession, ShipWake } from "@codecast/shared/contracts/shipStatus";
 import { isDeviceOnline } from "../ccAccountsShared";
 import { openBlockersOf, taskByRef } from "./taskGraph";
-import { canAccessConversation } from "./access";
+import { canAccessConversation, type LinkReader } from "./access";
 import { userMayRead } from "./decisionAccess";
 import { sessionSettledWhy } from "./sessionSettle";
 import { decisionByShortId } from "./waitWrite";
@@ -20,27 +20,28 @@ type Run = Doc<"workflow_runs">;
 const WAIT_NOTE_MAX = 400;
 
 /** What a run waits on, as its Shipping row carries it: the session a fix station waits on and whether that waits on a
- *  person (the card says so, and links the ask), its place in line, its task's holds, its open card and its review. */
-export async function waitFactsOf(ctx: Ctx, userId: Id<"users">, run: Run, task: Doc<"tasks"> | null) {
+ *  person (the card says so, and links the ask), its place in line, its task's holds, its open card and its review.
+ *  `links` is the viewer's: what a task they may not read waits for is part of that task, so its run shows no holds. */
+export async function waitFactsOf(ctx: Ctx, userId: Id<"users">, run: Run, task: Doc<"tasks"> | null, links: LinkReader) {
   const w = run.waiting_on_session;
   return {
     waiting_on_session: w ? { node_id: w.node_id, conversation_id: w.conversation_id, since: w.since, ...(w.blocked ? { blocked: true } : {}), note: w.note.slice(0, WAIT_NOTE_MAX) } : null,
     lease_place: run.lease_place ?? null,
-    holds: await holdsOf(ctx, userId, task),
+    holds: (await links.may("tasks", task)) ? await holdsOf(ctx, userId, task, links) : [],
     ask: await askOf(ctx, userId, run),
     review: reviewOf(run, task),
   };
 }
 
-/** What the run's task was made to wait for, still open. A blocker of another workspace, and a decision this viewer may
- *  not read, are named by their id alone. */
-export async function holdsOf(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks"> | null): Promise<ShipHold[]> {
+/** What the run's task was made to wait for, still open, for a viewer who may read that task. A blocker of another
+ *  workspace, and a blocker or decision this viewer may not read, are named by their id alone. */
+async function holdsOf(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks"> | null, links: LinkReader): Promise<ShipHold[]> {
   if (!task || (!task.blocked_by?.length && !task.waits?.length)) return [];
   const out: ShipHold[] = [];
   for (const b of await openBlockersOf(ctx as any, task)) {
     if (b.kind === "task") {
       const on = await taskByRef(ctx as any, b.ref);
-      out.push({ kind: "task", ref: b.ref, title: on && on.workspace === task.workspace ? on.title : null });
+      out.push({ kind: "task", ref: b.ref, title: on && on.workspace === task.workspace && (await links.may("tasks", on)) ? on.title : null });
     } else if (b.kind === "decision") {
       const card = await decisionByShortId(ctx as any, b.decision);
       out.push({ kind: "decision", decision: b.decision, since: b.created_at, note: b.note ?? null, card: await cardOf(ctx, userId, card) });

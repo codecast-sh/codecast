@@ -80,6 +80,16 @@ describe("workflow_runs.shippingRuns", () => {
     expect(rows.find((r: any) => r._id === newest)).toMatchObject({ task_short_id: "ct-1", task_title: "Task 1", workflow_slug: "change", workflow_label: "Change", current_node_label: "Review" });
   });
 
+  test("a stopped run says who has it while it is looked after, and nothing once that is settled", async () => {
+    const { run, read, ids } = await setup();
+    const owed = { since: NOW - 9000, stopped_at: NOW - 9000, step: "session" as const, why: "Its session was told to ship it again", restarts: 0, asked_at: NOW - 8000, asked: ids.open };
+    const told = await run({ status: "failed", extra: { owed, owed_look_at: NOW + 1000 } });
+    const settled = await run({ status: "failed", extra: { owed } });
+    const rows = await read(ids.ana);
+    expect(rows.find((r: any) => r._id === told).owed).toEqual({ why: owed.why, since: owed.since, by: "session" });
+    expect(rows.find((r: any) => r._id === settled).owed).toBeNull();
+  });
+
   test("another flow's later run on the task (a build, an eval) keeps the Ship card", async () => {
     const { run, task, read, ids } = await setup();
     const a = await task(5);
@@ -107,7 +117,7 @@ describe("workflow_runs.shippingRuns", () => {
     expect(secret.spawner_conversation_id).toBe(ids.secret);
     expect(Object.keys(open).sort()).toEqual([
       "_id", "ask", "check_verdict", "ci_verdict", "created_at", "current_node_id", "current_node_label", "fail_reason", "gate_decision_short_id", "gate_decision_status", "gate_node_id", "gate_prompt", "holds", "lease_place",
-      "merge", "node_statuses", "pr", "primary_conversation_id", "project_path", "review", "review_verdict", "spawner_conversation_id", "stand_in", "status", "task_id",
+      "merge", "node_statuses", "origin_conversation_id", "owed", "pr", "primary_conversation_id", "project_path", "review", "review_verdict", "spawner_conversation_id", "stand_in", "status", "task_id",
       "task_short_id", "task_title", "track", "updated_at", "user_id", "waiting_on_session", "workflow_label", "workflow_slug",
     ]);
   });
@@ -234,7 +244,10 @@ describe("workflow_runs.shippingRuns shippers", () => {
   test("the change runs of the window, unmerged and merged (completed included), with who pressed Ship", async () => {
     const { run, task, readAll, ids } = await setup();
     const a = await task(1);
-    const merged = await run({ task: a, status: "completed", spawner: ids.open, extra: { merge: { sha: "e".repeat(40), branch: "x", into: "main", at: NOW } } });
+    const merged = await run({ task: a, status: "completed", spawner: ids.open, extra: {
+      merge: { sha: "e".repeat(40), branch: "x", into: "main", at: NOW },
+      node_statuses: [{ node_id: "direct_review", status: "completed", started_at: NOW - 900 }, { node_id: "land__rebase", status: "completed", started_at: NOW - 500 }, { node_id: "land__ship", status: "completed", started_at: NOW - 300 }],
+    } });
     const live = await run({ spawner: ids.secret, extra: { spawner_stand_in: true } });
     await run({ flow: ids.build, status: "completed" });
     await run({ status: "completed", updated: NOW - 31 * DAY });
@@ -242,7 +255,7 @@ describe("workflow_runs.shippingRuns shippers", () => {
     expect(shippers.map((s: any) => s.run_id).sort()).toEqual([merged, live].sort());
     expect(shippers.find((s: any) => s.run_id === merged)).toEqual({
       run_id: merged, task_short_id: "ct-1", merged_sha: "e".repeat(40), spawner_conversation_id: ids.open,
-      user_id: ids.ben, stand_in: false, created_at: NOW - 1000,
+      user_id: ids.ben, stand_in: false, created_at: NOW - 1000, merged_at: NOW, landing_at: NOW - 500,
     });
     // The owner is the pressing session's, not the account the run ran as (Ana's machine ran Ben's Ship).
     // A stand-in is its runner's.
@@ -287,6 +300,20 @@ describe("why a run waits", () => {
     expect(row.holds.find((h: any) => h.kind === "time")).toMatchObject({ at: NOW + DAY, note: "After the freeze" });
     await t.run((ctx) => ctx.db.patch(decision, { status: "answered" } as any));
     expect((await read(ids.ana))[0].ask).toBeNull();
+  });
+
+  test("a task that went to its owner's own workspace tells the team's readers nothing, its blockers and its verdict included", async () => {
+    const { t, ids, run, task, readAll } = await setup();
+    const held = await task(1);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("tasks", { short_id: "ct-11", title: "Fire Ben", status: "open", workspace: `user:${ids.ana}`, user_id: ids.ana, created_at: NOW, updated_at: NOW } as any);
+      await ctx.db.patch(held, { workspace: `user:${ids.ana}`, team_id: undefined, blocked_by: ["ct-11"], waits: [{ kind: "time", at: NOW + DAY, created_at: NOW, note: "After Ben is told" }], review_verdict: { verdict: "approve", at: NOW } } as any);
+    });
+    await run({ task: held, spawner: ids.open });
+    const all = await readAll(ids.ben);
+    expect(all.runs[0]).toMatchObject({ task_short_id: null, task_title: null, holds: [], review: null });
+    expect(all.shippers[0].task_short_id).toBeNull();
+    for (const hidden of ["Fire Ben", "After Ben", "ct-11", "ct-1", "Task 1"]) expect(JSON.stringify(all)).not.toContain(hidden);
   });
 
   test("a decision its task is held for shows who can answer it, and only its id to a viewer who may not read it", async () => {

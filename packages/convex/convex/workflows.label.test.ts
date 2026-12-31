@@ -2,6 +2,7 @@
 // a push, kept by a write that does not mention it, cleared by a push that says
 // it has none, and read by every run feed from that one row (enrichRun). The
 // flow's name stays its key.
+import { linkReaderFor } from "./lib/access";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
@@ -59,7 +60,7 @@ describe("a flow's display label", () => {
     const enriched = await s.t.run(async (ctx) => {
       const wf = (await ctx.db.query("workflows").collect())[0];
       const run = await ctx.db.insert("workflow_runs", { user_id: s.user, workflow_id: wf._id, workflow_name: "agentwatch", status: "paused", node_statuses: [], created_at: 1, updated_at: 1 } as any);
-      return enrichRun(ctx as any, await ctx.db.get(run));
+      return enrichRun(ctx as any, await ctx.db.get(run), linkReaderFor(ctx, s.user));
     });
     expect(enriched).toMatchObject({ workflow_name: "agentwatch", workflow_slug: "agentwatch", workflow_label: "Union fix flow" });
   });

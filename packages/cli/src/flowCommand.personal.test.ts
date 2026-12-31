@@ -454,9 +454,9 @@ describe("a team's pool keeps what it had before the personal Ship", () => {
   });
 
   test("the run `cast flow run` starts for the shipped personal Ship is never refused in its own world", () => {
-    expect(workflowRunArgs({ slug: "personal", file: null }, "ct-9", "t0k3n")).toEqual(["workflow", "run", "personal", "--task", "ct-9", "--personal-established", "t0k3n"]);
-    expect(workflowRunArgs({ slug: "mine", file: "/r/.codecast/flows/mine.cast" }, "ct-9", "t0k3n")).toEqual(["workflow", "run", "/r/.codecast/flows/mine.cast", "--task", "ct-9", "--personal-established", "t0k3n"]);
-    expect(workflowRunArgs({ slug: "change", file: null }, "ct-9", null)).toEqual(["workflow", "run", "change", "--task", "ct-9"]);
+    expect(workflowRunArgs({ slug: "personal", file: null }, { task: "ct-9" }, "t0k3n")).toEqual(["workflow", "run", "personal", "--task", "ct-9", "--personal-established", "t0k3n"]);
+    expect(workflowRunArgs({ slug: "mine", file: "/r/.codecast/flows/mine.cast" }, { task: "ct-9" }, "t0k3n")).toEqual(["workflow", "run", "/r/.codecast/flows/mine.cast", "--task", "ct-9", "--personal-established", "t0k3n"]);
+    expect(workflowRunArgs({ slug: "change", file: null }, { task: "ct-9" }, null)).toEqual(["workflow", "run", "change", "--task", "ct-9"]);
     // The real CLI, as that run starts it: an agent's env with no session id, a server it cannot reach, so nothing
     // could be told there. The run handed its token goes ahead; the same command typed without one is refused. (No
     // task here: a dry run with one asks the unreachable server for it first.)
@@ -523,6 +523,11 @@ describe("a team's pool keeps what it had before the personal Ship", () => {
       await expect(runSubjects({ post, task: "ct-team", pulseIds: [] })()).rejects.toThrow("team's task");
       await expect(runSubjects({ post, task: "ct-gone", pulseIds: [] })()).rejects.toThrow();
       expect(await runSubjects({ post, task: "ct-mine", session: "jx7other", pulseIds: [] })()).toEqual(["jx7other"]);
+      // A named change is judged the same way: by its workspace, and by the session that wrote it.
+      const changes = (row: object | null) => ({ post: async () => row, change: "chg-7", pulseIds: [] });
+      await expect(runSubjects(changes({ workspace: "team:T" }))()).rejects.toThrow("chg-7 is a team's change");
+      await expect(runSubjects(changes(null))()).rejects.toThrow("unreadable");
+      expect(await runSubjects({ ...changes({ workspace: "user:me", writer: { conversation_id: "jx7wrote" } }), session: "jx7other" })()).toEqual(["jx7other", "jx7wrote"]);
       // The calling id is bound to a personal task, the agent id to a team's: both are read, not the first alone.
       writeTaskPulse("codecast-id", "ct-mine");
       writeTaskPulse("agent-uuid", "ct-team");

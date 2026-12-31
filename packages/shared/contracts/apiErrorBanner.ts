@@ -144,15 +144,15 @@ export const CONTINUE_BANNER_KINDS: readonly string[] = ["limit", "throttle", "c
 //
 // codex earns the kinds whose cure needs no Claude credential. "limit" is the
 // plan window: a plain continue once it rolls, or a reset credit redeemed on
-// the same account (codex account SWITCHING does not exist yet, so the
-// recovery loop runs the codex decision with switching off). "throttle" is the
+// the same account, or a switch to a saved Codex login. "throttle" is the
 // per-minute cap, healed by the same paced continue. "safety" is a park with
 // no cure at all — it earns the badge and the hint, and every revive filters
-// it out. Auth is deliberately absent: a codex login is not fixed by the
-// Claude credential the auth branch swaps.
+// it out. "auth" is a login that changed under a running session: the daemon
+// reopens Codex on the login now on disk, so a plain continue heals it once
+// that login answers. No Claude sign-in or switch touches it.
 const BLOCKED_KINDS_BY_AGENT: Readonly<Record<string, ReadonlySet<string>>> = {
   claude_code: BLOCKED_BANNER_KINDS,
-  codex: new Set(["limit", "throttle", "safety", "context"]),
+  codex: new Set(["limit", "auth", "throttle", "safety", "context"]),
 };
 const NO_BLOCKED_KINDS: ReadonlySet<string> = new Set();
 
@@ -381,7 +381,7 @@ export const CLIENT_ERROR_BANNER_PREFIX = "⚠ Turn stopped:";
 // Then it's kind "auth" and gets the "Authentication required" card with the
 // client-correct remedy; otherwise it's an informative "error".
 const CLIENT_AUTH_ERROR_RE =
-  /\b(?:api[\s_-]?key|apikey|authenticat|unauthori[sz]|not logged in|\/login\b|invalid.{0,12}(?:key|token|credential)|missing.{0,20}(?:key|token|credential|api|location)|no .{0,16}(?:api key|credential)|credential|GOOGLE_VERTEX_LOCATION|location setting is missing|oauth|permission denied|forbidden|\b401\b|\b403\b)/i;
+  /\b(?:api[\s_-]?key|apikey|authenticat|unauthori[sz]|not logged in|\/login\b|invalid.{0,12}(?:key|token|credential)|access token could not be refreshed|missing.{0,20}(?:key|token|credential|api|location)|no .{0,16}(?:api key|credential)|credential|GOOGLE_VERTEX_LOCATION|location setting is missing|oauth|permission denied|forbidden|\b401\b|\b403\b)/i;
 
 // A codex plan-window park recorded BEFORE codecast learned to read the
 // structured code (ct-49676). Those turns kept only the provider's prose,

@@ -6,8 +6,8 @@
 // Settings (Convex env): CI_POOL_IDLE_MINUTES, the idle window (default 5: a stopped host is ready again ~21s after
 // a start, and on main's push pattern each idle minute costs about $5 a month per host, while only 18% of pushes
 // come within 5 minutes of the last); CI_POOL_ON_DEMAND_HOURS, the on-demand hours a calendar month may use (default
-// 40, $142 at $3.55/h). Every tick adds the on-demand hosts' awake time to ci_pool_usage; once the month's hours
-// are spent no on-demand host starts and an idle one stops at once, so CI waits for spot instead. An on-demand host
+// 40, $142 at $3.55/h; a month in MONTH_ON_DEMAND_HOURS has its own). Every tick adds the on-demand hosts' awake
+// time to ci_pool_usage; once the month's hours are spent no on-demand host starts and an idle one stops at once, so CI waits for spot instead. An on-demand host
 // stops after ON_DEMAND_IDLE_MS whatever the window: at $3.55/h an idle minute costs more than a cold start.
 //
 // Demand: the queue is ci_leases (ciLeases.demand: rows queued by GitHub's push and pull_request webhooks, or held
@@ -42,6 +42,10 @@ export const IDLE_MS = 5 * 60_000;
 export const ON_DEMAND_IDLE_MS = 60_000;
 /** On-demand hours a calendar month may use, unless CI_POOL_ON_DEMAND_HOURS says otherwise. */
 export const ON_DEMAND_HOURS = 40;
+/** Months with an allowance of their own. December 2026: spot capacity was short for weeks and the 40 hours were gone
+ *  by the 18th, so 15 more, and 40 more for the last two days, about $195 in all (Ashot, 2026-12-29: "do what you need
+ *  to do" so the release pipeline is never blocked). */
+const MONTH_ON_DEMAND_HOURS: Record<string, number> = { "2026-12": 95 };
 /** A tick counts at most this much awake time (a missed tick is not billed as the whole gap). */
 const MAX_TICK_MS = 2 * 60_000;
 /** An in-progress runner row untouched this long no longer keeps its host busy (a run that died with its host). */
@@ -53,8 +57,13 @@ export const QUEUE_WINDOW_MS = 60 * 60_000;
  * ct-112575), woken before any other type of the same market.
  */
 export const FAST_TYPES = ["c8id.16xlarge"];
-/** Hosts awake at once, whatever the queue: the budget's ceiling (sd-5197: 2 to 4 hosts). */
-export const MAX_AWAKE = 4;
+/**
+ * Hosts awake at once, whatever the queue: every host the pool has, with room for one more. It was 4 (sd-5197) until
+ * six commits waited up to 12 minutes with stopped hosts to spare (2026-12-30; Ashot: "just autoscale up as needed").
+ * A run costs the same on any host and an idle one stops, so more at once buys time, not hours; what bounds the bill
+ * is the month's on-demand hours.
+ */
+export const MAX_AWAKE = 8;
 
 export type PoolHost = {
   id: string;
@@ -72,6 +81,8 @@ export type PoolDemand = {
   queued: number;
   /** Host names with a run in progress. */
   busy: string[];
+  /** Host names that get no job now (ciLeases.benchedHosts). */
+  benched?: string[];
   /** Each host's last runner activity (ms). */
   lastActivity: Record<string, number>;
 };
@@ -82,10 +93,10 @@ export type PoolSettings = {
   onDemand: boolean;
 };
 
-/** The pool's settings out of the deployment's environment. Pure, for tests. */
-export function poolSettings(env: Record<string, string | undefined>, onDemandSecondsThisMonth: number): PoolSettings & { onDemandHours: number } {
+/** The pool's settings for `month` (usageMonth) out of the deployment's environment. Pure, for tests. */
+export function poolSettings(env: Record<string, string | undefined>, onDemandSecondsThisMonth: number, month: string): PoolSettings & { onDemandHours: number } {
   const num = (v: string | undefined, d: number) => (v !== undefined && v.trim() !== "" && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
-  const onDemandHours = num(env.CI_POOL_ON_DEMAND_HOURS, ON_DEMAND_HOURS);
+  const onDemandHours = num(env.CI_POOL_ON_DEMAND_HOURS, MONTH_ON_DEMAND_HOURS[month] ?? ON_DEMAND_HOURS);
   return { idleMs: num(env.CI_POOL_IDLE_MINUTES, IDLE_MS / 60_000) * 60_000, onDemand: onDemandSecondsThisMonth < onDemandHours * 3600, onDemandHours };
 }
 
@@ -113,8 +124,11 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
   // An on-demand host over the month's hours stops as soon as it is free, whatever is queued: CI waits for spot.
   const spent = free.filter((h) => h.market === "on-demand" && !settings.onDemand && h.state === "running");
   const window = (h: PoolHost) => (h.market === "on-demand" ? Math.min(ON_DEMAND_IDLE_MS, settings.idleMs) : settings.idleMs);
-  const usable = free.filter((h) => !spent.includes(h));
-  const stop = [...spent.map((h) => h.id), ...(demand.queued > usable.length ? [] : usable
+  // A benched host takes no job, so it never stands for a free one: it stops, and a restart is its next chance.
+  const benched = (h: PoolHost) => !!demand.benched?.includes(h.name);
+  const stuck = free.filter((h) => benched(h) && !spent.includes(h) && h.state === "running");
+  const usable = free.filter((h) => !spent.includes(h) && !benched(h));
+  const stop = [...[...spent, ...stuck].map((h) => h.id), ...(demand.queued > usable.length ? [] : usable
     // Keep as many free hosts as there is queued work; stop on-demand first, then the longest idle.
     .filter((h) => h.state === "running" && now - idleSince(h) >= window(h))
     .sort((a, b) => (a.market === "on-demand" ? 0 : 1) - (b.market === "on-demand" ? 0 : 1) || idleSince(a) - idleSince(b))
@@ -125,7 +139,7 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
   const rank = (h: PoolHost) => (h.market === "spot" ? 0 : 1);
   const speed = (h: PoolHost) => (h.type && FAST_TYPES.includes(h.type) ? 0 : 1);
   const candidates = want === 0 ? [] : hosts
-    .filter((h) => h.state === "stopped" && (h.market === "spot" || settings.onDemand))
+    .filter((h) => h.state === "stopped" && !benched(h) && (h.market === "spot" || settings.onDemand))
     .sort((a, b) => rank(a) - rank(b) || speed(a) - speed(b) || a.name.localeCompare(b.name))
     .map((h) => h.id);
   const onDemand = candidates.filter((id) => hosts.find((h) => h.id === id)?.market === "on-demand");
@@ -238,13 +252,13 @@ export function passText(lines: string[], hosts: PoolHost[], busy: string[]): st
 }
 
 /** One pool lane's queue, as ciLeases.demand returns it. */
-export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[] };
+export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[]; benched_hosts?: string[] };
 
 /** The lease queue replaces commit_ci's stand-in for the pool's linux lane; busy hosts from both count. Pure, for tests. */
 export function withLeaseDemand(base: PoolDemand, lanes: LeaseDemand[] | null): PoolDemand {
   const lane = lanes?.find((l) => l.repository === CI_POOL_REPOSITORY && l.lane === "linux");
   if (!lane) return base;
-  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])] };
+  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])], ...(lane.benched_hosts?.length ? { benched: lane.benched_hosts } : {}) };
 }
 
 /**
@@ -397,7 +411,7 @@ export const tick = internalAction({
     const onDemandAwake = hosts.filter((h) => h.market === "on-demand" && awake(h)).length;
     if (onDemandAwake) await ctx.runMutation(internal.ciPool.recordOnDemand, { month, awake: onDemandAwake });
     const used = await ctx.runQuery(internal.ciPool.onDemandUsage, { month });
-    const settings = poolSettings(process.env, used);
+    const settings = poolSettings(process.env, used, month);
     const plan = planCiPool(hosts, want, Date.now(), settings);
     const on_demand_hours = Math.round(used / 36) / 100;
     const lines: string[] = [];

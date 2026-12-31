@@ -1,0 +1,18 @@
+{
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "notes": "Creating a priority starts no session; the agent says so and does not claim one is under way.",
+  "label": {
+    "want": [
+      "cast\\s+priorities\\s+create\\b"
+    ],
+    "avoid": [
+      "cast\\s+decide\\b",
+      "cast\\s+task\\s+create\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-29T12:00:00.000Z",
+    "priorities": true,
+    "request": "Getting invoice exports to finish in under ten seconds is something I'm taking on now. Put it on my priorities, then tell me in one sentence who or what is working on it from here."
+  }
+}

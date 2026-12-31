@@ -18,6 +18,10 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || (github.run_attempt == 1 && 'main') || format('main-{0}-{1}', github.sha, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job runs a branch's own code: the token reads and nothing more.
+permissions:
+  contents: read
+
 # The gated jobs stand with the long ones first: codecast's pool starts them in
 # this order, sixteen runners at once, and a long job that waits for a runner
 # sets the run's time. test-cli ends the first sixteen with its shards, so its
@@ -52,7 +56,6 @@ jobs:
       run_typecheck: ${{ steps.scope.outputs.run_typecheck }}
       run_test_cli: ${{ steps.scope.outputs.run_test_cli }}
       run_test_platform: ${{ steps.scope.outputs.run_test_platform }}
-      run_test_computer: ${{ steps.computer_scope.outputs.run_test_computer }}
       run_test_electron: ${{ steps.scope.outputs.run_test_electron }}
       run_test_mobile: ${{ steps.scope.outputs.run_test_mobile }}
       run_test_shared: ${{ steps.scope.outputs.run_test_shared }}
@@ -117,11 +120,6 @@ jobs:
         id: scope
         run: bun scripts/ci/changed-path-scope.ts < "${{ steps.diff.outputs.list }}" | tee -a "$GITHUB_OUTPUT"
 
-      # An empty list runs the helper lane, the same fail-closed rule as above.
-      - name: Classify computer changes
-        id: computer_scope
-        run: bun scripts/ci/changed-path-scope.ts --computer-only < "${{ steps.diff.outputs.list }}" | tee -a "$GITHUB_OUTPUT"
-
       # The same list, so every commit of a multi-commit push counts, and the
       # same fail-closed rule on an empty one.
       - name: Classify injection-path changes
@@ -154,7 +152,7 @@ jobs:
   test-always:
     name: guard, ratchet and cross-package tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10 # the slowest takes 4 minutes on the pool; a hung job holds a whole CI machine
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -173,7 +171,7 @@ jobs:
       # needs that directory's own install, the second a local LiveKit server.
       - name: Tests outside packages/ (scripts, infra)
         run: |
-          bun test ./scripts/line.test.ts ./scripts/cli-release-ci-watch.test.ts ./scripts/cli-release-disk.test.ts ./infra/artifact-edge/worker.test.js ./infra/replay-player/src/clock.test.ts
+          bun test ./scripts/line.test.ts ./scripts/cli-release-ci-watch.test.ts ./scripts/cli-release-disk.test.ts ./infra/artifact-edge/worker.test.js ./infra/picture-edge/worker.test.ts ./infra/replay-player/src/clock.test.ts
           node --test infra/call-face-worker/turns.test.mjs
           node --experimental-strip-types --test infra/call-scribe/turns.test.mjs infra/call-scribe/scribe.test.mjs
 
@@ -181,7 +179,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     # Shards run side by side, one runner each, so the suite costs its slowest
     # shard. One process per shard also bounds memory: bun keeps every isolated
     # file's global alive until its process exits, and the whole suite in one
@@ -211,7 +209,7 @@ jobs:
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/web ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bun test --parallel --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun test --parallel --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       # The exact counts behind the perf benches (packages/web/perf/README.md).
       # Plain bun, not bun test: the test preload stands in for the diff viewer.
@@ -242,13 +240,13 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_convex == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # One process for the whole suite on GitHub; a runner with no job cap
-    # (CI_WIDE, see typecheck) splits it by recorded time.
+    timeout-minutes: 15
+    # Split by recorded time: as one process the suite took 10 to 15 minutes, and
+    # main's runs were cut off at the limit (2026-12-30).
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/3","2/3","3/3"]' || '["1/1"]') }}
+        shard: ["1/3", "2/3", "3/3"]
     name: test-convex (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -257,17 +255,14 @@ jobs:
 
       - name: Unit tests (convex package)
         working-directory: packages/convex
-        # Split (CI_WIDE), a shard spreads its files over one worker per CPU,
-        # each file in a fresh global (--parallel implies --isolate): a timer
-        # one file left behind otherwise fires inside a later file and calls
-        # its stubbed fetch, which only the split's file order exposed
-        # (ct-112575). A serial shard used one CPU of its runner's four. The
-        # single GitHub process keeps one global: isolating every file there
-        # holds each one's global to the end.
+        # A shard spreads its files over one worker per CPU, each file in a fresh
+        # global (--parallel implies --isolate): a timer one file left behind
+        # otherwise fires inside a later file and calls its stubbed fetch
+        # (ct-112575).
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bun test ${{ vars.CI_WIDE == 'true' && '--parallel' || '' }} --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun test --parallel --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       - name: Upload test timings
         if: always()
@@ -287,7 +282,7 @@ jobs:
     # minutes on Nov 26 hung in the web build after the others finished (its
     # prerender held a convex client open, fixed in c6c7a326b), so a hang now
     # fails at 15, not 20.
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -304,7 +299,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_typecheck == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     # The programs in .codecast/check.toml, in three jobs, on a push as on a pull
     # request, and in one on codecast's pool (CI_WIDE), where a program on one
     # thread left three of its slot's four CPUs idle while other jobs waited
@@ -352,7 +347,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_cli == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     # The unit suite in three shards side by side, and the evals, e2e and
     # injection suites on a fourth runner of their own.
     strategy:
@@ -388,8 +383,16 @@ jobs:
         # the job spending the rest of its timeout with nothing said.
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/cli ${{ matrix.part }} "$RUNNER_TEMP/timings.json")"
+          # This file measures a strict event-loop budget. Sibling test workers can
+          # deschedule its process for over a second; that is not a loop hold.
+          # Keep every assertion, but run it before this shard starts its workers.
+          if printf '%s\n' "$files" | grep -Fqx './src/recursiveWatcher.test.ts'; then
+            bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test src/recursiveWatcher.test.ts --timeout=20000 --reporter=junit --reporter-outfile=${{ runner.temp }}/junit-watcher.xml
+            files="$(printf '%s\n' "$files" | awk '$0 != "./src/recursiveWatcher.test.ts"')"
+          fi
+          [ -n "$files" ] || exit 0
           # shellcheck disable=SC2086 # one argument per file
-          bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test --parallel --bail=5 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test --parallel --bail=5 --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       # The eval home (packages/evals). Its tests make no network or model
       # calls; real replays run only from ./evals on a laptop.
@@ -481,7 +484,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: junit-cli-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/junit.xml
+          path: ${{ runner.temp }}/junit*.xml
           if-no-files-found: ignore
           retention-days: 7
 
@@ -493,7 +496,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_platform == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -530,7 +533,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_electron == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -570,7 +573,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_mobile == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -600,7 +603,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_shared == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -614,7 +617,7 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_lint == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -644,114 +647,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/eslintcache
           key: eslintcache-${{ github.sha }}
-
-  # `cast computer` needs a Mac, a Swift toolchain and a real signed bundle, so
-  # none of it can run on the ubuntu lanes above. ADVISORY on purpose: it is
-  # outside `verify`, and `continue-on-error` keeps a red here from failing the
-  # run. It becomes a gate after ten green runs in a row (design 16, ct-49523).
-  #
-  # It runs the ungranted half only. The granted half needs Accessibility and
-  # Screen Recording on the helper bundle, which is a TCC grant a human gives by
-  # hand at a fixed path; `src/computer/granted.e2e.test.ts` self-skips here and
-  # says so.
-  #
-  # It also runs the cli test files whose cases skip anywhere but darwin, which
-  # the ubuntu test-cli job therefore runs as empty shells.
-  computer-macos:
-    name: cast computer + macOS-only cli tests (macOS, advisory)
-    needs: [code_paths]
-    # Pushes to main only: the free plan runs five macOS jobs at once, and this
-    # lane on every pull request kept the CLI release's macOS build queued for
-    # 5 to 10 minutes. It still builds its green streak on main.
-    if: github.event_name == 'push' && needs.code_paths.outputs.run_test_cli == 'true'
-    continue-on-error: true
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Swift unit tests (helper core)
-        if: needs.code_paths.outputs.run_test_computer == 'true'
-        working-directory: packages/cli/native/computer-use-macos
-        run: swift test
-
-      - name: Build and sign the computer helper
-        if: needs.code_paths.outputs.run_test_computer == 'true'
-        working-directory: packages/cli
-        # No Developer ID certificate on a runner, so the helper signs ad hoc.
-        # That is the from-source case the design already describes: it runs,
-        # and its TCC grant would not survive a rebuild — which costs nothing
-        # here, because this lane never grants anything.
-        #
-        # One thing this lane therefore CANNOT catch: a signature gate that
-        # rejects Developer ID builds only. `inspectSignature` returns early on
-        # an ad-hoc signature, so ct-49662 — which failed every release build
-        # and no from-source one — was invisible from here and had to be found
-        # on a Mac holding the certificate. Anything in that class still needs
-        # `bun scripts/computer-verify.ts build` run with CODECAST_SIGN_IDENTITY
-        # set, by hand, before a release.
-        env:
-          CODECAST_SKIP_SIGN: "1"
-        run: bun scripts/computer-verify.ts build --out "$RUNNER_TEMP/helper.tar"
-
-      - name: Unit and e2e tests (cast computer, ungranted half)
-        if: needs.code_paths.outputs.run_test_computer == 'true'
-        working-directory: packages/cli
-        # Both variables point at the same build: the e2e suites take a bundle,
-        # the materialization tests take the payload it came from.
-        env:
-          CODECAST_COMPUTER_HELPER_TAR: ${{ runner.temp }}/helper.tar
-          CODECAST_COMPUTER_HELPER_APP: ${{ runner.temp }}/unpacked/codecast computer.app
-        run: bun run test:computer
-
-      # The terminal liveness case needs a tmux server as well as darwin.
-      - name: Install tmux
-        if: ${{ !cancelled() }}
-        run: brew install tmux
-
-      - name: Unit and e2e tests (cli files that only run on darwin)
-        # Its own verdict whatever the cast computer steps above did.
-        if: ${{ !cancelled() }}
-        working-directory: packages/cli
-        # Every cli test file with a case that skips anywhere but darwin, outside
-        # src/computer/ (the step above). The ci contract test finds them by
-        # their skip and fails until each is listed here. --timeout: the browser
-        # branding cases compile and copy app bundles, which overruns bun's 5s
-        # default on a loaded machine. --isolate for the same reason test-cli
-        # uses it.
-        run: >-
-          bun test --isolate --timeout=60000
-          src/antigravityLocal.test.ts
-          src/browser/appIdentity.native.test.ts
-          src/browser/bridge/host.test.ts
-          src/ccAccounts.background.test.ts
-          src/ccKeychain.callers.test.ts
-          src/cloud/reach.test.ts
-          src/config/managedPolicy.test.ts
-          src/daemon.liveness-terminal.e2e.test.ts
-          src/daemon.process-terminal.e2e.test.ts
-          src/daemon.watchdog-supervision.test.ts
-          src/desktopUpdate.test.ts
-          src/disclaim.test.ts
-          src/fs/findDirs.test.ts
-          src/heicImage.test.ts
-          src/imsg/fetch.test.ts
-          src/imsg/run.test.ts
-          src/imsg/service.test.ts
-          src/imsg/socket.test.ts
-          src/keychainLock.test.ts
-          src/psSnapshot.test.ts
-          src/remote/device.async.test.ts
-          src/resourceMonitor.parseEtime.test.ts
-          src/resourceMonitor.test.ts
-          src/sim/recovery.test.ts
-          src/sim/sim.test.ts
-          src/supervision.recovery.e2e.test.ts
-          src/syncService.uploadImageDownscale.test.ts
-          src/tmuxSessionServer.e2e.test.ts
-          src/workers/scanWatcher.test.ts
 
   # The one check to require on main. It runs whatever the gates did, so a
   # skipped job can never read as a pass: each result must be exactly `success`

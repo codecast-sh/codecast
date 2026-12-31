@@ -5,7 +5,7 @@ import { ChevronRight } from "lucide-react";
 import { useTitlebarHead } from "../../hooks/useTitlebarHead";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { cn } from "../../lib/utils";
-import { crumbsForTitle } from "../../lib/navPlace";
+import { crumbsForTitle, type PlaceCrumb } from "../../lib/navPlace";
 import { usePlaceCrumbs } from "../../hooks/usePlace";
 import { useIsListBesideItem } from "../../lib/detailSplitContext";
 import { BackControl } from "../nav/BackControl";
@@ -57,6 +57,8 @@ export interface PageHeaderProps extends Omit<HTMLAttributes<HTMLElement>, "titl
    *  Left out, the header draws the page's place from its address
    *  (lib/navPlace): Section › Parent, each a link. */
   crumbs?: ReactNode;
+  /** Its place, where the page knows it better than its address does. */
+  place?: PlaceCrumb[];
   /** The page's views, normally a SegmentedToggle, after the title and count. */
   tabs?: ReactNode;
   /** Right-aligned controls: ui/button at size sm, icon buttons with aria-labels. */
@@ -98,7 +100,7 @@ function AutoCrumbs({ title, backLabel }: { title: string; backLabel?: string | 
   return <PlaceCrumbs crumbs={crumbsForTitle(usePlaceCrumbs(), title, backLabel)} />;
 }
 
-function PageHeaderBar({ title, icon: Icon, count, crumbs, tabs, actions, share, children, className, back, backFallback, glyph, status, onRename, renameLabel, titleNode, titleLine, ownRow, ...rest }: Omit<PageHeaderProps, "legacy">) {
+function PageHeaderBar({ title, icon: Icon, count, crumbs, place, tabs, actions, share, children, className, back, backFallback, glyph, status, onRename, renameLabel, titleNode, titleLine, ownRow, ...rest }: Omit<PageHeaderProps, "legacy">) {
   // The first row is the titlebar, not the whole header: it holds the side
   // padding the zen inset replaces, and it sits on the header's own surface.
   const titlebarRef = useTitlebarHead<HTMLDivElement>();
@@ -146,7 +148,7 @@ function PageHeaderBar({ title, icon: Icon, count, crumbs, tabs, actions, share,
     ) : head;
   }
   const backNode = back === undefined ? (besideItem ? null : <BackControl fallback={backFallback} divider className={titleLine ? "shrink" : undefined} />) : back || null;
-  const crumbsNode = crumbs === undefined ? (
+  const crumbsNode = place ? <PlaceCrumbs crumbs={place} /> : crumbs === undefined ? (
     <AutoCrumbs title={title} backLabel={backShown ? backTarget?.label : null} />
   ) : crumbs ? (
     <>

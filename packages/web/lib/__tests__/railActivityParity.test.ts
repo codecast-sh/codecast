@@ -10,7 +10,7 @@ import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { sessionActivityWords } from "@codecast/shared/contracts/sessionActivityWords";
 import { makeFakeDb } from "@codecast/convex/convex/testDb";
 import { dormantRailActivities } from "@codecast/convex/convex/lib/sessionsTally";
-import { rowActivity } from "../railActivity";
+import { liveRunOf, rowActivity } from "../railActivity";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -39,7 +39,7 @@ type Facts = {
 };
 
 const run = (id: string, workflow: string, name: string, over: Record<string, unknown> = {}) => ({
-  _id: id, workflow_id: workflow, workflow_name: name, spawner_conversation_id: ROW, status: "running",
+  _id: id, user_id: VIEWER, workflow_id: workflow, workflow_name: name, spawner_conversation_id: ROW, status: "running",
   created_at: NOW - 30 * MIN, updated_at: NOW - MIN, node_statuses: [], ...over,
 });
 const trigger = (id: string, pr: number, repository: string, event_type = "pr_merged") => ({
@@ -90,14 +90,14 @@ const CASES: Array<[string, Facts, { state: string; words: string }]> = [
   }, { state: "shipping", words: "CI running · #263" }],
   ["a live ship run beats a newer run that ships nothing", {
     runs: [run("r_change", "wf_change", "change", { created_at: NOW - 60 * MIN, current_node_id: "merge" }), run("r_eval", "wf_eval", "eval")],
-  }, { state: "shipping", words: "Merging" }],
+  }, { state: "shipping", words: "Landing" }],
   ["a paused change run at a gate the viewer answers", {
     runs: [run("r_gate", "wf_change", "change", { status: "paused", current_node_id: "decide", gate_decision_id: "dec_1", gate_decision_status: "pending" })],
     decisions: [{ _id: "dec_1", user_id: VIEWER, status: "pending" }],
   }, { state: "shipping", words: "Your call" }],
   ["a flow that takes the change though it is not named change", {
     runs: [run("r_own", "wf_own", "land_built_change", { current_node_id: "land" })],
-  }, { state: "shipping", words: "Merging" }],
+  }, { state: "shipping", words: "Landing" }],
   ["a project flow that only extends change, on another machine, not parked on it", {
     runs: [run("r_ext", "wf_ext", "change", { current_node_id: "verdicts", runner_device: "other-mac" })],
   }, { state: "shipping", words: "In review" }],
@@ -137,9 +137,25 @@ const CASES: Array<[string, Facts, { state: string; words: string }]> = [
       status: "scheduled", schedule_type: "recurring", run_at: NOW + 22 * MIN, created_at: NOW - 60 * MIN,
     }],
   }, { state: "sleeping", words: "nothing scheduled · back to you in 115m" }],
+  ["a change whose run stopped, with nothing after it", {
+    runs: [run("r_stop", "wf_change", "change", { status: "failed", current_node_id: "direct_rejected", fail_reason: "Stopped: the reviewer rejected it. Start over.", updated_at: NOW - MIN })],
+  }, { state: "shipping", words: "Stopped at Review · the reviewer rejected it" }],
+  ["a stopped flow of the project's own that takes the change, behind a newer build that failed", {
+    runs: [run("r_own_stop", "wf_own", "land_built_change", { status: "failed", current_node_id: "land", fail_reason: null }), run("r_build", "wf_build", "build", { status: "failed", created_at: NOW })],
+  }, { state: "shipping", words: "Stopped at Land" }],
+  ["a change someone else started a run for", {
+    runs: [run("r_subject", "wf_change", "change", { spawner_conversation_id: undefined, subject_conversation_id: ROW, current_node_id: "direct_ci" })],
+  }, { state: "shipping", words: "CI running" }],
 ];
 
 describe("cast sessions and the web rail split a row the same way", () => {
+  test("a run the viewer may not read says nothing in cast sessions, live or stopped", async () => {
+    const theirs = { user_id: "someone_else", spawner_conversation_id: undefined, subject_conversation_id: ROW };
+    for (const over of [{ current_node_id: "ci" }, { status: "failed", current_node_id: "ci", fail_reason: "secret" }]) {
+      expect((await serverSays({ runs: [run("r_theirs", "wf_change", "change", { ...theirs, ...over })] }))?.state).toBe("sleeping");
+    }
+  });
+
   for (const [name, facts, want] of CASES) {
     test(name, async () => {
       const server = await serverSays(facts);
@@ -156,4 +172,17 @@ describe("cast sessions and the web rail split a row the same way", () => {
       expect(webSays(facts).flavor).toBe("scheduled");
     }
   });
+});
+
+
+test("repeated activity reads select a live run once per run-table snapshot", () => {
+  let reads = 0;
+  const old = { ...run("old", "wf_change", "change"), get status() { reads++; return "completed"; } };
+  const latest = run("latest", "wf_change", "change", { created_at: NOW, takes_change: true });
+  const state = { sessions: {}, workflowRuns: { old, latest }, clientState: { ui: {} } } as any;
+  expect(liveRunOf(state, ROW)?._id).toBe("latest");
+  reads = 0;
+  for (let i = 0; i < 20; i++) expect(liveRunOf(state, ROW)?._id).toBe("latest");
+  expect(reads).toBe(0);
+  expect(liveRunOf({ ...state, workflowRuns: { old, latest: { ...latest, status: "completed" } } }, ROW)).toBeNull();
 });

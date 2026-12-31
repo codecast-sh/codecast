@@ -7,12 +7,12 @@ import { ArrowUpRight, Layers, LayoutTemplate, ShieldCheck, Workflow } from "luc
 import { useInboxStore, useTrackedStore, getProjectName, type SessionDecisionItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { DecisionAnswerControls, DecisionRecordedAnswer } from "./DecisionAnswerControls";
 import { DecisionDiscussion } from "./DecisionDiscussion";
+import { decisionQueueHref } from "../../lib/decisions/decisionSet";
 import { askingSessionName, decisionHref, gateRunLabel, ladderRecommendation, runHref } from "../../lib/decisionLinks";
 import { optionPageSlugs } from "../../lib/decisionQueue";
 import { useSyncWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
-import { useOpenSessionAfterTalk } from "../../hooks/useOpenSessionAfterTalk";
-import { isOwnWordsTalk } from "../../lib/decisionAnswer";
+import { useAnswerDecision } from "../../hooks/useAnswerDecision";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { isHumanOnlyCategory } from "@codecast/convex/convex/lib/decisionCategory";
@@ -22,7 +22,7 @@ import { AskingSessionView, HandoffNote, type AskingSessionRow } from "./Decisio
 import { DecisionSourceLines } from "./DecisionSource";
 import { askingSessionDeps } from "./askingSessionDeps";
 import { OptionPages } from "./OptionPages";
-import { PublishedPageEmbed } from "../PublishedPageEmbed";
+import { DecisionHtml, DecisionHtmlLayout, DecisionHtmlAnswers } from "./DecisionHtml";
 import { RunFallbackLine } from "./RunFallbackLine";
 import { ChangeCardHeadline, ChangeCardView, SepRow, cardAnswerIndexes } from "./ChangeCardView";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
@@ -52,12 +52,15 @@ export function DecisionCompactCard({
   folded = false,
   askedOf,
   embedded = false,
+  inQueue = false,
 }: {
   decision: SessionDecisionItem;
   /** The people it was asked of, when the viewer is not one of them. */
   askedOf?: string;
   /** Drawn inside a surface that already frames it (a run's "Your call" band): no box of its own. */
   embedded?: boolean;
+  /** Drawn as a row of the viewer's queue (the Decisions page's cards): its page opens with the list beside it. Anywhere else it opens alone. */
+  inQueue?: boolean;
   keys?: boolean;
   selected?: boolean;
   onToggleSelect?: () => void;
@@ -77,21 +80,12 @@ export function DecisionCompactCard({
     // The attached document: the host keeps it for every open decision (useSyncOpenDecisionDetails).
     (st) => (st as any).decisionDetails?.[decision._id]?.doc?.content as string | undefined,
   ]);
-  const answerDecision = useInboxStore((st) => st.answerDecision);
-  const adoptDecision = useInboxStore((st) => st.adoptDecision);
   const jumpToAsk = useJumpToDecisionAsk(decision.conversation_id, decision._id, decision.question);
-  const openAfterTalk = useOpenSessionAfterTalk();
   const session = s.sessions[decision.conversation_id];
   const task = decision.task_id ? s.tasks[decision.task_id] : undefined;
   const stack = decision.stack_id ? s.decisionStacks[decision.stack_id] : undefined;
   const now = useCoarseNow(30_000);
-  // A row outside the viewer's queue (asked of somebody else, read by id)
-  // becomes a store row first: the answer is a patch on a row that exists.
-  const onAnswer = useCallback((input: DecisionAnswerInput) => {
-    adoptDecision(decision._id);
-    answerDecision(decision._id, input);
-    if (isOwnWordsTalk(decision, input)) openAfterTalk(decision.conversation_id);
-  }, [adoptDecision, answerDecision, decision, openAfterTalk]);
+  const onAnswer = useAnswerDecision(decision);
   const onDismiss = useCallback(() => onAnswer({ dismiss: true }), [onAnswer]);
 
   return (
@@ -114,6 +108,7 @@ export function DecisionCompactCard({
       askedOf={askedOf}
       docContent={(s as any).decisionDetails?.[decision._id]?.doc?.content}
       embedded={embedded}
+      inQueue={inQueue}
     />
   );
 }
@@ -153,7 +148,9 @@ export function DecisionCompactCardView({
   docContent,
   embedded = false,
   talk = true,
+  inQueue = false,
 }: {
+  inQueue?: boolean;
   decision: SessionDecisionItem;
   askedOf?: string;
   /** False leaves out the box to talk to the session: a card drawn from fixtures (the marketing film) has no session to reach. */
@@ -183,6 +180,7 @@ export function DecisionCompactCardView({
 }) {
   // Modern adds its pill looks; Classic's class strings stay as they were.
   const m = useIsModernStyle();
+  const pageHref = inQueue ? decisionQueueHref(decision.short_id ?? decision._id) : decisionHref(decision);
   const taskHref = useTaskHref();
   const kind = decision.kind ?? "single";
   const meId = useInboxStore((st) => String(st.currentUser?._id ?? ""));
@@ -217,7 +215,7 @@ export function DecisionCompactCardView({
   ] : [];
 
   const openLink = (
-    <Link href={decisionHref(decision)} className="group/open flex items-center gap-1 font-mono text-meta text-sol-text-dim hover:text-sol-text focus-visible:text-sol-text" title={decision.card ? `Open ${decision.short_id ?? "the decision"}` : undefined} aria-label={decision.card ? "Open the decision" : undefined}>
+    <Link href={pageHref} className="group/open flex items-center gap-1 font-mono text-meta text-sol-text-dim hover:text-sol-text focus-visible:text-sol-text" title={decision.card ? `Open ${decision.short_id ?? "the decision"}` : undefined} aria-label={decision.card ? "Open the decision" : undefined}>
       {/* A card's change is its link and its task chip names it, so its own
           id stays on hover. */}
       {!decision.card && (decision.short_id ?? "open")}
@@ -226,6 +224,7 @@ export function DecisionCompactCardView({
   );
 
   return (
+    <DecisionHtmlLayout>
     <div
       data-decision-card={decision.short_id ?? decision._id}
       data-cta={cta ? "true" : undefined}
@@ -289,7 +288,7 @@ export function DecisionCompactCardView({
                 )}
                 {!line && decision.workflow_run_id && <GateRunChip runId={decision.workflow_run_id} nodeId={decision.gate_node_id} />}
                 {pageCount > 0 && (
-                  <Link href={decisionHref(decision)} className={`flex items-center gap-1 px-1.5 py-0.5 rounded border border-sol-border text-sol-text-dim hover:text-sol-text${m ? ` ${modernPill({ tone: "neutral" })}` : ""}`} title="The options carry pages to compare">
+                  <Link href={pageHref} className={`flex items-center gap-1 px-1.5 py-0.5 rounded border border-sol-border text-sol-text-dim hover:text-sol-text${m ? ` ${modernPill({ tone: "neutral" })}` : ""}`} title="The options carry pages to compare">
                     <LayoutTemplate className="w-3 h-3" />{pageCount} page{pageCount === 1 ? "" : "s"}
                   </Link>
                 )}
@@ -313,7 +312,7 @@ export function DecisionCompactCardView({
           <>
             <div className="flex items-start gap-2">
               {onToggleSelect && <input type="checkbox" checked={!!selected} onChange={onToggleSelect} className="mt-1 accent-[var(--sol-violet)]" aria-label="Select for a stack" />}
-              <ChangeCardHeadline card={decision.card} size="row" href={decisionHref(decision)} question={decision.question} facts={cardFacts} folded={folded} className="flex-1 min-w-0" />
+              <ChangeCardHeadline card={decision.card} size="row" href={pageHref} question={decision.question} facts={cardFacts} folded={folded} className="flex-1 min-w-0" />
               {!line && <span className="shrink-0 pt-px">{openLink}</span>}
             </div>
             <div className="cc-card-row mt-2" data-card-row>
@@ -325,13 +324,13 @@ export function DecisionCompactCardView({
           <>
             {embedded ? (
               <div className="flex items-start gap-3">
-                <Link href={decisionHref(decision)} className="decision-question block flex-1 min-w-0 text-sol-text hover:text-sol-blue transition-colors">
+                <Link href={pageHref} className="decision-question block flex-1 min-w-0 text-sol-text hover:text-sol-blue transition-colors">
                   {decision.question}
                 </Link>
                 <span className="shrink-0 pt-1.5">{openLink}</span>
               </div>
             ) : (
-              <Link href={decisionHref(decision)} className="decision-question block mt-2 text-sol-text hover:text-sol-blue transition-colors">
+              <Link href={pageHref} className="decision-question block mt-2 text-sol-text hover:text-sol-blue transition-colors">
                 {decision.priority_card ? priorityCardAsk(decision.priority_card) : decision.question}
               </Link>
             )}
@@ -348,13 +347,13 @@ export function DecisionCompactCardView({
             otherwise parse ten bodies nobody has opened. A body holding a
             canvas is the exception, since the visual is what the reader came
             for. A change card's own line says what the context would. */}
-        {words && !decision.card && <DecisionWordsPreview words={words} />}
+        {words && !decision.card && !decision.report_slug && <DecisionWordsPreview words={words} />}
         {/* An attached report is the evidence the question rests on, so it
             renders here rather than living one click away on the document
             page. Clipped like the context: a page is taller than a card. */}
         {decision.report_slug && !decision.card && (
           <div className="mt-1" data-decision-report={decision.report_slug}>
-            <PublishedPageEmbed slug={decision.report_slug} decision={decision._id} height={240} />
+            <DecisionHtml slug={decision.report_slug} decision={decision._id} words={words ? <DecisionWordsPreview words={words} /> : null} />
           </div>
         )}
         {pageCount > 0 && (
@@ -373,9 +372,9 @@ export function DecisionCompactCardView({
       {pending && !chipsInRow && !folded && (
         <div className={embedded ? "pb-3" : "px-4 pb-3"}>
           {kind === "single" ? (
-            <DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={onDismiss} keys={keys} size="compact" recommendation={rec} />
+            <DecisionHtmlAnswers><DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={onDismiss} keys={keys} size="compact" recommendation={rec} /></DecisionHtmlAnswers>
           ) : (
-            <Link href={decisionHref(decision)} className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-sol-yellow/40 text-[12px] text-sol-text hover:bg-sol-yellow hover:text-sol-bg transition-colors${m ? ` ${modernButton({ variant: "outline", size: "sm" })}` : ""}${decision.priority_card ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-open-card={decision.priority_card ? "" : undefined}>
+            <Link href={pageHref} className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-sol-yellow/40 text-[12px] text-sol-text hover:bg-sol-yellow hover:text-sol-bg transition-colors${m ? ` ${modernButton({ variant: "outline", size: "sm" })}` : ""}${decision.priority_card ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-open-card={decision.priority_card ? "" : undefined}>
               {decision.priority_card ? "Review the changes" : kind === "multi" ? "Pick several" : kind === "rank" ? "Rank the options" : "Fill in the form"}<ArrowUpRight className="w-3 h-3" />
             </Link>
           )}
@@ -388,6 +387,7 @@ export function DecisionCompactCardView({
         <div className={embedded ? "pb-3" : "px-4 pb-3"}><DecisionDiscussion decisionId={decision._id} /></div>
       )}
     </div>
+    </DecisionHtmlLayout>
   );
 }
 

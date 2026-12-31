@@ -7,7 +7,7 @@ import { api, internal } from "./_generated/api";
 import { ownersModelOnMemo } from "./lib/inboxOwners";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isTeamAdmin, shareATeam } from "./privacy";
-import { dropOwnerRow, endMembership, ownerGrantHolds, teamGrants } from "./lib/teamMembershipEnd";
+import { dropOwnerRow, endMembership, ownerGrantHolds, settleVaultRole, teamGrants } from "./lib/teamMembershipEnd";
 import { pauseTeamDms } from "./lib/slackPersonalAccess";
 import { INVITE_CODE_TTL_MS, inviteIsPending, inviteRowFor, recordAdminRemoval, removedSinceCodeIssued } from "./lib/teamInvites";
 import { GITHUB, githubHeaders, githubOrgOwnership, isGithubLogin } from "./lib/githubRest";
@@ -33,7 +33,7 @@ import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
 import { emailFor, emailHidden, personNameFor, publicPersonName, rosterViewer } from "./lib/personNaming";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
-import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
+import { checkSeat, humanMembers, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
 import {
   TEAM_MEMBERS_VIEW_CONTRACT_ID,
   TEAMS_GRANT_KEY,
@@ -134,10 +134,6 @@ export const getUserTeams = query({
       memberships.map(async (m) => {
         const team = await ctx.db.get(m.team_id);
         if (!team) return null;
-        const roster = await ctx.db
-          .query("team_memberships")
-          .withIndex("by_team_id", (q) => q.eq("team_id", m.team_id))
-          .collect();
         return {
           _id: team._id,
           name: team.name,
@@ -152,6 +148,7 @@ export const getUserTeams = query({
           apps_full_access: team.apps_full_access,
           // Huddles record by default (setRecordHuddles).
           record_huddles: team.record_huddles,
+          vault_admins_only: team.vault_admins_only,
           // Managed policy (Team settings > Managed devices).
           policy: team.policy,
           role: m.role,
@@ -160,7 +157,7 @@ export const getUserTeams = query({
           visibility_history: m.visibility_history,
           // Sharing settings and the share-in-full nudge: a level only matters
           // when someone else is on the team and a project flows to it.
-          member_count: roster.length,
+          member_count: (await humanMembers(ctx, m.team_id)).length,
           shared_project_count: mappings.filter((dm) => dm.team_id?.toString() === m.team_id.toString()).length,
           // The client's own create key, echoed back. A create whose dispatch
           // was parked (no binding at click time) resolves its stub against
@@ -225,15 +222,10 @@ export const getActiveTeamContext = query({
       return null;
     }
 
-    const memberCount = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_team_id", (q) => q.eq("team_id", args.team_id))
-      .collect();
-
     return {
       ...team,
       role: membership.role,
-      memberCount: memberCount.length,
+      memberCount: (await humanMembers(ctx, args.team_id)).length,
     };
   },
 });
@@ -418,7 +410,7 @@ export const joinTeam = mutation({
       throw new Error("Invite code expired");
     }
     const joiner = await ctx.db.get(authUserId);
-    if (await removedSinceCodeIssued(ctx, team, joiner?.email)) {
+    if (await removedSinceCodeIssued(ctx, team, joiner)) {
       throw new Error("Invite code expired");
     }
     await addTeamMember(ctx, authUserId, team, "Joined via invite code");
@@ -457,11 +449,6 @@ export const getTeamByInviteCode = query({
       return null;
     }
 
-    const memberships = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_team_id", (q) => q.eq("team_id", team._id))
-      .collect();
-
     const isExpired = !!(team.invite_code_expires_at && Date.now() > team.invite_code_expires_at);
 
     return {
@@ -469,7 +456,7 @@ export const getTeamByInviteCode = query({
       name: team.name,
       icon: team.icon,
       icon_color: team.icon_color,
-      memberCount: memberships.length,
+      memberCount: (await humanMembers(ctx, team._id)).length,
       isExpired,
     };
   },
@@ -874,6 +861,36 @@ export const restoreTeam = internalMutation({
   },
 });
 
+/** End someone's membership at an admin's word, or their own. Both public names below come here. */
+async function removeFromTeamBy(ctx: MutationCtx, memberId: Id<"users">, teamIdArg: Id<"teams"> | undefined): Promise<void> {
+  const authUserId = await getAuthUserId(ctx);
+  if (!authUserId) throw new Error("Not authenticated");
+  const requestingUser = await ctx.db.get(authUserId);
+  if (!requestingUser) throw new Error("Requesting user not found");
+  const teamId = teamIdArg || requestingUser.team_id;
+  if (!teamId) throw new Error("No team specified");
+  const seat = (userId: Id<"users">) =>
+    ctx.db.query("team_memberships").withIndex("by_user_team", (q) => q.eq("user_id", userId).eq("team_id", teamId)).unique();
+  if ((await seat(authUserId))?.role !== "admin") throw new Error("Only admins can remove members");
+  if (!(await seat(memberId))) throw new Error("User is not a member of this team");
+  const self = authUserId === memberId;
+  if (self) {
+    const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", teamId)).collect();
+    if (members.filter((m) => m.role === "admin").length <= 1) throw new Error("Cannot remove yourself as the last admin");
+  }
+  const member = await ctx.db.get(memberId);
+  const team = await ctx.db.get(teamId);
+  await endMembership(ctx, memberId, teamId, authUserId);
+  if (team && !self) await recordAdminRemoval(ctx, team, { _id: memberId, email: member?.email }, authUserId);
+  await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
+    team_id: teamId,
+    actor_user_id: memberId,
+    event_type: "member_left" as const,
+    title: `${personNameFor(member, null)} left ${team?.name || "the team"}`,
+    description: self ? "Left team" : "Removed by admin",
+  });
+}
+
 export const removeMember = mutation({
   args: {
     // Deprecated/ignored: the requester is the authenticated caller.
@@ -881,58 +898,7 @@ export const removeMember = mutation({
     member_user_id: v.id("users"),
     team_id: v.optional(v.id("teams")),
   },
-  handler: async (ctx, args) => {
-    const authUserId = await getAuthUserId(ctx);
-    if (!authUserId) {
-      throw new Error("Not authenticated");
-    }
-    const requestingUser = await ctx.db.get(authUserId);
-    if (!requestingUser) {
-      throw new Error("Requesting user not found");
-    }
-    const teamId = args.team_id || requestingUser.team_id;
-    if (!teamId) {
-      throw new Error("No team specified");
-    }
-    const requesterMembership = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_user_team", (q) => q.eq("user_id", authUserId).eq("team_id", teamId))
-      .unique();
-    if (!requesterMembership || requesterMembership.role !== "admin") {
-      throw new Error("Only admins can remove members");
-    }
-    const memberMembership = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_user_team", (q) => q.eq("user_id", args.member_user_id).eq("team_id", teamId))
-      .unique();
-    if (!memberMembership) {
-      throw new Error("User is not a member of this team");
-    }
-    if (authUserId === args.member_user_id) {
-      const teamMemberships = await ctx.db
-        .query("team_memberships")
-        .withIndex("by_team_id", (q) => q.eq("team_id", teamId))
-        .collect();
-      const adminCount = teamMemberships.filter(m => m.role === "admin").length;
-      if (adminCount <= 1) {
-        throw new Error("Cannot remove yourself as the last admin");
-      }
-    }
-    const memberUser = await ctx.db.get(args.member_user_id);
-    const team = await ctx.db.get(teamId);
-    await endMembership(ctx, args.member_user_id, teamId, authUserId);
-    if (team && authUserId !== args.member_user_id) {
-      await recordAdminRemoval(ctx, team, memberUser?.email, authUserId);
-    }
-    const memberName = personNameFor(memberUser, null);
-    await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
-      team_id: teamId,
-      actor_user_id: args.member_user_id,
-      event_type: "member_left" as const,
-      title: `${memberName} left ${team?.name || "the team"}`,
-      description: authUserId === args.member_user_id ? "Left team" : "Removed by admin",
-    });
-  },
+  handler: (ctx, args): Promise<void> => removeFromTeamBy(ctx, args.member_user_id, args.team_id),
 });
 
 export const renameTeam = mutation({
@@ -1013,7 +979,8 @@ async function sendInvite(
   const limit = await bumpWindow(ctx.db, `invite-email:${inviterId}`, 30, 60 * 60 * 1000);
   if (!limit.ok) return { kind: "rate_limited" };
   const inviteRow = { invite_code: team.invite_code, invited_by: inviterId, created_at: Date.now(), accepted_at: undefined };
-  if (invite) await ctx.db.patch(invite._id, inviteRow);
+  // Reached for a removed person only when an admin invites them: that takes the removal back.
+  if (invite) await ctx.db.patch(invite._id, { ...inviteRow, removed_at: undefined, removed_user_id: undefined });
   else await ctx.db.insert("team_invites", { team_id: team._id, email, ...inviteRow });
   const inviter = await ctx.db.get(inviterId);
   await ctx.scheduler.runAfter(0, internal.emails.send.sendTeamInvite, {
@@ -1050,6 +1017,9 @@ export const sendInviteEmail = mutation({
     const email = args.email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       throw new Error("Invalid email address");
+    }
+    if (membership.role !== "admin" && (await removedSinceCodeIssued(ctx, team, { email }))) {
+      throw new Error("An admin removed this person from the team. Ask an admin to invite them again.");
     }
     const outcome = await sendInvite(ctx, team, authUserId, email, "invite_email");
     if (outcome.kind === "blocked") return { sent: false as const, upgrade_required: outcome.limit };
@@ -1135,6 +1105,7 @@ export const setMemberRole = mutation({
       kind: "team_member_role_changed", actor_user_id: authUserId, team_id: teamId, target_user_id: args.member_user_id,
       detail: { before: { role: memberMembership.role }, after: { role: args.role } },
     });
+    if (memberMembership.role !== args.role) await settleVaultRole(ctx, args.member_user_id, teamId, authUserId, memberMembership.role === "admin");
     const memberUser = await ctx.db.get(args.member_user_id);
     if (memberUser?.team_id?.toString() === teamId.toString()) {
       await ctx.db.patch(args.member_user_id, { role: args.role });
@@ -1142,6 +1113,7 @@ export const setMemberRole = mutation({
   },
 });
 
+/** An older name for removeMember. */
 export const removeFromTeam = mutation({
   args: {
     team_id: v.id("teams"),
@@ -1149,47 +1121,7 @@ export const removeFromTeam = mutation({
     // Deprecated/ignored: the requester is the authenticated caller.
     requesting_user_id: v.optional(v.id("users")),
   },
-  handler: async (ctx, args) => {
-    const authUserId = await getAuthUserId(ctx);
-    if (!authUserId) {
-      throw new Error("Not authenticated");
-    }
-    const requesterMembership = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_user_team", (q) => q.eq("user_id", authUserId).eq("team_id", args.team_id))
-      .unique();
-    if (!requesterMembership || requesterMembership.role !== "admin") {
-      throw new Error("Only admins can remove members");
-    }
-    const memberMembership = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_user_team", (q) => q.eq("user_id", args.user_id).eq("team_id", args.team_id))
-      .unique();
-    if (!memberMembership) {
-      throw new Error("User not in this team");
-    }
-    if (authUserId === args.user_id) {
-      const teamMemberships = await ctx.db
-        .query("team_memberships")
-        .withIndex("by_team_id", (q) => q.eq("team_id", args.team_id))
-        .collect();
-      const adminCount = teamMemberships.filter(m => m.role === "admin").length;
-      if (adminCount <= 1) {
-        throw new Error("Cannot remove yourself as the last admin");
-      }
-    }
-    const userToRemove = await ctx.db.get(args.user_id);
-    const team = await ctx.db.get(args.team_id);
-    await endMembership(ctx, args.user_id, args.team_id, authUserId);
-    const memberName = personNameFor(userToRemove, null);
-    await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
-      team_id: args.team_id,
-      actor_user_id: args.user_id,
-      event_type: "member_left" as const,
-      title: `${memberName} left ${team?.name || "the team"}`,
-      description: authUserId === args.user_id ? "Left team" : "Removed by admin",
-    });
-  },
+  handler: (ctx, args): Promise<void> => removeFromTeamBy(ctx, args.user_id, args.team_id),
 });
 
 // Admin check by real team membership, callable from actions (which have no
@@ -1219,6 +1151,8 @@ export const syncGithubOrg = action({
   args: {
     requesting_user_id: v.id("users"),
     org_name: v.string(),
+    /** The team the caller was looking at. A tab opened before it was sent names none. */
+    team_id: v.optional(v.id("teams")),
   },
   handler: async (ctx, args): Promise<{
     invited: Array<{ github_username: string }>;
@@ -1231,14 +1165,15 @@ export const syncGithubOrg = action({
     if (!requestingUser || requestingUser._id !== args.requesting_user_id) {
       throw new Error("Not authenticated");
     }
-    if (!requestingUser.team_id) {
+    const teamId = args.team_id ?? requestingUser.team_id;
+    if (!teamId) {
       throw new Error("You must be part of a team to sync");
     }
     // Authorize against the ACTUAL team membership, not the denormalized
     // users.role (which reflects whichever team was last activated and drifts).
     const isAdmin = await ctx.runQuery(internal.teams.isTeamAdminInternal, {
       user_id: requestingUser._id,
-      team_id: requestingUser.team_id,
+      team_id: teamId,
     });
     if (!isAdmin) {
       throw new Error("Only admins can sync GitHub organizations");
@@ -1266,7 +1201,7 @@ export const syncGithubOrg = action({
     for (let page = 1; page <= GITHUB_ORG_MEMBER_PAGES_MAX; page++) {
       const membersResponse = await fetch(
         `${GITHUB}/orgs/${encodeURIComponent(org)}/members?per_page=100&page=${page}`,
-        { headers: githubHeaders(githubToken) },
+        { headers: await githubHeaders(githubToken) },
       );
       if (!membersResponse.ok) throw new Error(`Failed to fetch GitHub org members (GitHub answered ${membersResponse.status})`);
 
@@ -1277,7 +1212,7 @@ export const syncGithubOrg = action({
         const outcome: { invited: Array<{ github_username: string }>; skipped: OrgSyncSkip[] } = await ctx.runMutation(
           internal.teams.inviteGithubOrgMembers,
           {
-            team_id: requestingUser.team_id,
+            team_id: teamId,
             inviter_id: requestingUser._id,
             members: pageRows.slice(i, i + ORG_INVITES_PER_RUN).map((m: any) => ({ github_id: String(m.id), github_username: String(m.login) })),
           },
@@ -1323,7 +1258,7 @@ export const inviteGithubOrgMembers = internalMutation({
       const invite = await inviteRowFor(ctx, args.team_id, email);
       if (inviteIsPending(invite, team)) { skip("Already invited"); continue; }
       // A sync over a whole organization never undoes an admin's removal of one person.
-      if (await removedSinceCodeIssued(ctx, team, email)) { skip("Removed from this team: invite them by email"); continue; }
+      if (await removedSinceCodeIssued(ctx, team, user)) { skip("Removed from this team: invite them by email"); continue; }
       const outcome = await sendInvite(ctx, team, args.inviter_id, email, "github_org_sync");
       if (outcome.kind === "blocked") skip(outcome.limit.message);
       else if (outcome.kind === "rate_limited") skip("Too many invites sent this hour: sync again later");
@@ -1333,18 +1268,20 @@ export const inviteGithubOrgMembers = internalMutation({
   },
 });
 
+/** A teammate by their GitHub account. Anyone else gets the same answer as for an account that is not here. */
 export const getUserByGithubId = query({
   args: {
     github_id: v.string(),
   },
   handler: async (ctx, args) => {
+    const authUserId = await getAuthUserId(ctx);
+    if (!authUserId) return null;
     const user = await ctx.db
       .query("users")
       .withIndex("by_github_id", (q) => q.eq("github_id", args.github_id))
       .unique();
-    if (!user) return null;
-    // Public function, and a github_id is public information — so project to
-    // profile fields only. The raw row carries github_access_token,
+    if (!user || !(await shareATeam(ctx, authUserId, user._id))) return null;
+    // Profile fields only. The raw row carries github_access_token,
     // encryption_master_key and push_token.
     return {
       _id: user._id,

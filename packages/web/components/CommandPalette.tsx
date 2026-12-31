@@ -15,6 +15,7 @@ import { useAnyWorkspaceFeature, useTeamFeature, useCallsAvailable, useWorkspace
 import { viewedHasOverview } from "../store/overviewRailStore";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
 import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
+import { lacksAgent } from "../lib/installedAgents";
 import { openTaskCompose } from "../lib/taskCompose";
 import { meetingBotReviewHref } from "../lib/meetingBots";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
@@ -28,7 +29,7 @@ import { useShortcuts, isMac, formatAcceleratorParts, type ShortcutAction } from
 import { useTheme } from "./ThemeProvider";
 import { KeyCap, MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { useRouter, usePathname } from "next/navigation";
-import { useQuery, useConvex } from "convex/react";
+import { useConvex } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { Command as CommandPrimitive } from "cmdk";
 import { ModPaletteGroup } from "./mods/ModPaletteGroup";
@@ -45,6 +46,7 @@ import { deviceDisplayName, deviceWakesOnUse, rosterDeviceOf, type Device } from
 import { useBulkMoveSessions, useMoveTargets } from "../hooks/useBulkMoveSessions";
 import { useInboxSelection } from "../lib/inboxSelection";
 import { useVaultStore } from "../store/vaultStore";
+import { PaletteChanges } from "./changes/PaletteChanges";
 import { PaletteSecrets } from "./secrets/PaletteSecrets";
 import { filesHref, isFilesPath } from "../lib/vault/vaultHref";
 import { openFiles } from "../lib/filesPane";
@@ -79,7 +81,8 @@ const NO_MEMBERS: any[] = [];
 import { compactDuration, teammateWhereabouts, type TeammateWhereabouts } from "./presence/memberPresence";
 import { MemberFace } from "./presence/MemberFace";
 import { useMissingSessionRow } from "../hooks/useMissingSessionRow";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { usePaletteRecents } from "../hooks/usePaletteRecents";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useSessionQuerySuggestions } from "../hooks/useSessionQuerySuggestions";
 import { SessionQuerySuggestionRow } from "./SessionQuerySuggestList";
 import { applySessionQueryCompletion, parseSessionQuery, sessionQuerySearches } from "@codecast/shared/search";
@@ -102,7 +105,6 @@ import { startHostedConversation } from "../lib/startHostedConversation";
 import { openForwardToChat } from "../lib/forwardToChat";
 import { settleComposerAttachments } from "../lib/draftImages";
 import { previewQuery, withFavorites } from "../lib/paletteQuery";
-import { paletteSessionPool } from "../lib/paletteRecents";
 import { selectChatRail, type ChatAttachment } from "../store/chatSlice";
 import { chatFrecency } from "../store/chatFrecency";
 import { ComposerAttachButton } from "./chat/ComposerAttachButton";
@@ -128,12 +130,16 @@ import { useMemberHuddle } from "./presence/useMemberHuddle";
 import { useWorkspaceCollection } from "../hooks/useWorkspaceCollection";
 import { captureException } from "@sentry/react";
 import { isInboxRoute } from "../lib/inboxRouting";
-import { sortedWorkbenches, switchToWorkbench } from "../lib/workbenchSwitch";
+import { sortedWorkbenches } from "../lib/workbenchList";
+import { saveCurrentWorkbench, switchToWorkbench, updateCurrentWorkbench } from "../lib/workbenchSwitch";
 import type { WorkbenchSnapshot } from "../store/workbench";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { getLabelColor, DEFAULT_LABELS } from "../lib/labelColors";
 import { toast } from "sonner";
-import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../store/undoActions";
+import { isSessionPinned } from "../lib/sessionPins";
+import { isSessionPick, sessionPicks, sessionPickTitle, type SessionPickMode } from "../lib/paletteSessionPicks";
+import { handOffSessionToPhone } from "../lib/handOffToPhone";
+import { animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../store/undoActions";
 import { gestureToast } from "../store/undoStack";
 import { counted } from "../store/undo/labels";
 
@@ -242,8 +248,8 @@ import { SNOOZE_CHOICES, snoozeAtLabel, snoozeUntil, type SnoozeKey } from "@cod
 import { SnoozeDateForm } from "./SnoozeDateForm";
 import { hoverFocus } from "../shortcuts/focusSource";
 import { SwitchReview, type SwitchLedger } from "./consequential/ConsequentialSwitch";
-import { killReviewOf } from "./consequential/killReview";
-import type { TaskRow } from "./triggerTasks";
+import { killReviewIn } from "./consequential/killReview";
+import { useReviewedPick } from "../hooks/useReviewedPick";
 import { permanentDeleteLedger, regulatedTeam, SESSION_REACHES } from "./consequential/deletionLedgers";
 import { teamMembersOf } from "../lib/activeTeam";
 import { DictationPaletteItem } from "./dictation/DictationPaletteItem";
@@ -256,7 +262,7 @@ function withRelationIcon<T extends { task?: RelationTask }>(item: T): T & { ico
   return { ...item, icon: v.icon, color: v.color };
 }
 
-type ActionMode = "device" | "snooze" | "rename" | "character" | "project" | "project_status" | "deadline" | "trigger_cancel" | "trigger_delete" | "session_delete" | "status" | "priority" | "labels" | "assign" | "type" | "plan_status" | "agent_run" | "agent_switch" | "agent_fork" | "agent_handoff" | "bucket" | "model" | "view" | "parent" | "blocker" | "related" | "layout_save" | "layout_update" | "layout_rename" | "layout_delete";
+type ActionMode = SessionPickMode | "device" | "snooze" | "rename" | "character" | "project" | "project_status" | "deadline" | "trigger_cancel" | "trigger_delete" | "session_delete" | "status" | "priority" | "labels" | "assign" | "type" | "plan_status" | "agent_run" | "agent_switch" | "agent_fork" | "agent_handoff" | "bucket" | "model" | "view" | "parent" | "blocker" | "related" | "layout_save" | "layout_update" | "layout_rename" | "layout_delete";
 
 // Modes that act on the WORKSPACE rather than on selected rows: they open with
 // no target and show no entity header. Everything else needs something picked.
@@ -290,9 +296,11 @@ const AGENT_OPTIONS = AGENT_LAUNCH_OPTIONS.map((agent) => ({
 }));
 
 /** The agent rows a pick offers: the viewer's pinned agents plus the one the
- *  target session already runs. Labels elsewhere still read AGENT_OPTIONS. */
-function pinnedAgentRows(pinned: readonly string[], currentAgentType: string | undefined) {
-  return AGENT_OPTIONS.filter((o) => pinned.includes(o.id) || o.agentType === currentAgentType);
+ *  target session already runs, less those its machine lacks. Labels elsewhere still read AGENT_OPTIONS. */
+function pinnedAgentRows(pinned: readonly string[], target: { agent_type?: string; owner_device_id?: string | null } | undefined) {
+  // A session's moves start the agent on its machine; a task's machine is the server's to pick, and it checks there.
+  const device = rosterDeviceOf(useInboxStore.getState().machineRoster as Device[], target?.owner_device_id);
+  return AGENT_OPTIONS.filter((o) => (pinned.includes(o.id) || o.agentType === target?.agent_type) && !lacksAgent(device, o.agentType));
 }
 
 // One accent per agent (lib/agentColors), keyed the way the rows are.
@@ -380,7 +388,7 @@ function palettePerson(row: TeammateWhereabouts, following: boolean, session?: {
 // The undo label of a per-session palette verb run over a selection.
 const PALETTE_SESSION_VERB: Record<string, string> = {
   session_restore: "Restored",
-  session_stash: "Stashed",
+  session_stash: "Hidden",
   session_dim: "Dimmed",
   session_unsnooze: "Woke",
   session_defer: "Deferred",
@@ -388,7 +396,6 @@ const PALETTE_SESSION_VERB: Record<string, string> = {
 
 const PALETTE_REST_VERDICT: Partial<Record<string, UserRest>> = {
   session_dormant: "dormant",
-  session_done: "done",
   session_needs_input: "needs_input",
 };
 
@@ -648,6 +655,7 @@ export function ActionSubmenu({
 
   const items = useMemo(() => {
     const q = search.toLowerCase();
+    if (isSessionPick(mode)) return target ? sessionPicks(mode, target).filter((item) => item.label.toLowerCase().includes(q)) : [];
     if (mode === "snooze") return [...SNOOZE_CHOICES.map((item) => ({ ...item, icon: Clock })), { key: "d", label: "Pick date…", icon: CalendarDays }].filter((item) => item.label.toLowerCase().includes(q));
     // A character is picked by typing what sets the face apart (or a name to give them), so
     // the whole set is one keystroke away without a grid to arrow around.
@@ -770,7 +778,7 @@ export function ActionSubmenu({
     if (mode === "agent_run" || mode === "agent_switch" || mode === "agent_fork" || mode === "agent_handoff") {
       const currentAgentType = (target as InboxSession | undefined)?.agent_type;
       const messageCount = (target as InboxSession | undefined)?.message_count;
-      return pinnedAgentRows(pinnedAgents, currentAgentType)
+      return pinnedAgentRows(pinnedAgents, target as InboxSession | undefined)
         .filter((o) => mode !== "agent_switch" || o.agentType !== (currentAgentType || "claude_code"))
         // A session with history can only become an agent that can rebuild it.
         // A hand-off starts fresh, so every agent (the current one included)
@@ -907,9 +915,11 @@ export function ActionSubmenu({
     onClose();
   };
 
+  const { pick: pickReviewed, dialog: pickReview } = useReviewedPick(onClose);
   const selectItem = useCallback((index: number) => {
     const item = items[index] as any;
     if (!item) return;
+    if (isSessionPick(mode)) { pickReviewed(item); return; }
     if (mode === "character") {
       const store = useInboxStore.getState();
       const ids = targets.map((t) => t._id);
@@ -938,11 +948,9 @@ export function ActionSubmenu({
       const trimmed = search.trim();
       if (mode === "layout_save") {
         if (!trimmed) return;
-        store.saveWorkbench(trimmed, pathname ?? undefined);
-        toast.success(`Saved the current layout as "${trimmed}"`);
+        saveCurrentWorkbench(trimmed, pathname ?? undefined);
       } else if (mode === "layout_update") {
-        store.updateWorkbench(item.key, pathname ?? undefined);
-        toast.success(`"${item.label}" now matches the current layout`);
+        updateCurrentWorkbench({ _id: item.key, name: item.label }, pathname ?? undefined);
       } else if (mode === "layout_rename") {
         // First press picks the layout and hands the input over to the new name.
         if (!renameId) {
@@ -1180,7 +1188,7 @@ export function ActionSubmenu({
       }
     }
     onClose();
-  }, [items, target, targets, targetType, mode, onClose, updateTask, updatePlan, updateDoc, teamMembers, search, taskStatuses, pathname, renameId, moveTargets, bulkMove]);
+  }, [items, target, targets, targetType, mode, onClose, pickReviewed, updateTask, updatePlan, updateDoc, teamMembers, search, taskStatuses, pathname, renameId, moveTargets, bulkMove]);
 
   // Launch a session per selected task with the chosen agent + initial message.
   const launchAgentRun = useCallback(() => {
@@ -1284,6 +1292,7 @@ export function ActionSubmenu({
   }, [highlightIndex]);
 
   const modeLabel =
+    isSessionPick(mode) ? sessionPickTitle(mode) :
     mode === "character" ? "Pick a face, or type a name…" :
     mode === "snooze" ? "Snooze session for…" :
     mode === "rename" ? "Enter a new name…" :
@@ -1400,6 +1409,7 @@ export function ActionSubmenu({
 
   return (
     <>
+      {pickReview}
       {deleteReview && deleteTeam && (
         <SwitchReview
           ledger={permanentDeleteLedger({
@@ -1695,7 +1705,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // only the standalone palette window, which has no panel, feeds its own.
   const { killManyWithNotice } = useTriggerKillNotice({ feed: standalone });
   // A kill that would cut a turn off or cancel what the session waits on asks
-  // first, the same review the card menu shows (killReviewOf).
+  // first, the same review the card menu shows (killReviewIn).
   const [killReview, setKillReview] = useState<{ ids: string[]; ledger: SwitchLedger } | null>(null);
   const { user: currentUser } = useCurrentUser();
   const teamMembers = useInboxStore((s) => teamMembersOf(s).length > 0 ? teamMembersOf(s) : undefined);
@@ -1706,21 +1716,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const allFavorites = useInboxStore((s) => s.favorites);
   const bookmarks = useInboxStore((s) => s.bookmarks);
 
-  // The palette is a TRANSIENT overlay, so it SNAPSHOTS session-derived data once
-  // per open rather than subscribing to it live. Every agent heartbeat bumps
-  // updated_at on its conversation, which both mints a fresh `s.sessions` ref AND
-  // pushes a new `listRecentSessions` result ~1-2×/sec — and the old live
-  // subscriptions re-ran a merge+sort over the WHOLE session cache (thousands of
-  // rows) on each one, janking the open palette. Recents going a few seconds stale
-  // while it's up is fine; the search groups below cover anything the snapshot misses.
-
-  // Server recents: gate on open AND "not yet frozen" so the query unsubscribes
-  // after its first result — heartbeat pushes then stop re-rendering the palette.
-  const recentFrozenRef = useRef(false);
-  const recentConversations = useQuery(
-    api.conversations.listRecentSessions,
-    open && !recentFrozenRef.current ? {} : "skip",
-  );
+  // A snapshot per open, never a live subscription (usePaletteRecents).
+  const recentSessions = usePaletteRecents(open);
 
   // Globally-synced lightweight index of tasks/docs/plans (title + short_id +
   // status), populated by DashboardLayout's useSyncMention* hooks, with the
@@ -1757,31 +1754,14 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   const chatOn = useTeamFeature("chat");
   const callsOn = useCallsAvailable();
   const orgOn = useWorkspaceFeature("org");
-  const changesOn = useTeamFeature("changes");
+  const editionOn = useTeamFeature("changes");
   // Modern lists the rail's pages under the rail's names (lib/navPagesModern),
   // Flows among them where the workspace has it, as the Modern rail does.
   const modernStyle = useIsModernStyle();
   const flowsOn = useWorkspaceFeature("line");
   const prioritiesOn = useAnyWorkspaceFeature("priorities");
-  const featuresOn: Partial<Record<TeamFeatureKey, boolean>> = { chat: chatOn, calls: callsOn, org: orgOn, changes: changesOn, line: modernStyle && flowsOn, priorities: prioritiesOn };
+  const featuresOn: Partial<Record<TeamFeatureKey, boolean>> = { chat: chatOn, calls: callsOn, org: orgOn, changes: editionOn, line: modernStyle && flowsOn, priorities: prioritiesOn };
   const featureOn = (f: TeamFeatureKey | undefined) => !f || featuresOn[f];
-
-  // Merge locally-loaded inbox sessions (own, instant) with the server list (own +
-  // team-visible). Shows local sessions immediately, re-merges once when the server
-  // result lands, then FREEZES — so heartbeat churn can't re-run this whole-cache
-  // sort while the palette is open, and the query above flips to "skip".
-  // The first render already holds the local pool, so the open paints its
-  // recents in one commit; the server rows re-merge when they land.
-  const [recentSessions, setRecentSessions] = useState<any[]>(() => (open ? paletteSessionPool(useInboxStore.getState() as any, undefined) : []));
-  useWatchEffect(() => {
-    if (!open) { recentFrozenRef.current = false; setRecentSessions([]); return; }
-    if (recentFrozenRef.current) return;
-    // Workers stay in: the ranking sinks them below the sessions they serve
-    // rather than hiding a session someone may be reaching for by name.
-    setRecentSessions(paletteSessionPool(useInboxStore.getState() as any, recentConversations));
-    // Server query has landed (undefined = still loading) → freeze.
-    if (recentConversations !== undefined) recentFrozenRef.current = true;
-  }, [open, recentConversations]);
 
   // "Recently Visited" — the unified recents rail (sessions, chip views,
   // pages), same source as the header's RecentlyViewedMenu. Empty-query only:
@@ -2345,7 +2325,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     if (!targets.length) return;
     const target = targets[0] as any;
 
-    if (["device", "snooze", "status", "priority", "labels", "assign", "type", "plan_status", "agent_run", "agent_switch", "agent_fork", "agent_handoff", "rename", "project", "project_status", "deadline", "trigger_cancel", "trigger_delete", "session_delete", "bucket", "model", "parent", "blocker", "related", "character"].includes(actionKey)) {
+    if (isSessionPick(actionKey) || ["device", "snooze", "status", "priority", "labels", "assign", "type", "plan_status", "agent_run", "agent_switch", "agent_fork", "agent_handoff", "rename", "project", "project_status", "deadline", "trigger_cancel", "trigger_delete", "session_delete", "bucket", "model", "parent", "blocker", "related", "character"].includes(actionKey)) {
       setActionSearch("");
       setEnteredViaRoot(true);
       setActionMode(actionKey as ActionMode);
@@ -2436,6 +2416,14 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       if (actionKey === "session_parent") { navigate(`/conversation/${session.parent_conversation_id}`); return; }
       if (actionKey === "session_branch") { void copyToClipboard(session.git_branch || "").then(() => toast.success("Branch copied")); closePalette(); return; }
       if (actionKey === "session_files") { navigate(filesHref({ localPath: session.project_path || session.git_root, device: session.owner_device_id })); return; }
+      if (actionKey === "session_phone") { handOffSessionToPhone(session._id); closePalette(); return; }
+      if (actionKey === "session_unread") {
+        for (const t of targets) state.markSessionUnread(t._id);
+        toast.success("Marked unread");
+        if (targets.length > 1) useInboxSelection.getState().clear();
+        closePalette();
+        return;
+      }
       const each: Record<string, (id: string) => void> = {
         session_restore: (id) => state.restoreSession(id),
         // The teardown rides the hide transition server side (dispatch.applyPatches);
@@ -2452,9 +2440,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       // A kill waits on the cards' collapse and records its own entry then
       // (one undo, one sound, one notice), so it is never wrapped in a group
       // that closes before it lands.
-      else if (actionKey === "session_close") void animatedCloseSessions(ids);
       else if (actionKey === "session_kill") {
-        const ledger = killReviewOf(targets as InboxSession[], Object.values(state.agentTasks ?? {}) as TaskRow[]);
+        const ledger = killReviewIn(state, targets as InboxSession[]);
         if (ledger) { setKillReview({ ids, ledger }); return; }
         killManyWithNotice(ids);
       }
@@ -2490,12 +2477,19 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     return `${targets.length} ${targetType}s selected`;
   }, [targets, target, targetType, hasTargets]);
 
-  const actions = [...paletteActions(targetType, targets, currentUser?._id, chatOn, identityPrefs), ...(targetType === "session" && target && targets.length === 1 ? getPaletteSessionCommands(target._id) : [])];
+  // The pick lists with something to pick: a session in the only workspace
+  // its person has offers no move.
+  const offeredPicks = useMemo(() => new Set<string>(
+    open && targetType === "session" && target && targets.length === 1
+      ? (["session_workspace", "session_priority", "session_notify", "session_recap"] as const).filter((m) => sessionPicks(m, target).length > 0)
+      : [],
+  ), [open, target, targets, targetType]);
+  const actions = [...paletteActions(targetType, targets, currentUser?._id, chatOn, identityPrefs, (id) => isSessionPinned(useInboxStore.getState(), id)).filter((a) => !isSessionPick(a.key) || offeredPicks.has(a.key)), ...(targetType === "session" && target && targets.length === 1 ? getPaletteSessionCommands(target._id) : [])];
 
   const rootTaskStatuses = useTeamTaskStatusList(target?.team_id);
   const pinnedAgents = usePinnedAgentIds();
   const nestedMatches = query.trim().length < 2 ? [] : actions.flatMap(action => {
-    const options = action.key === "agent_switch" || action.key === "agent_fork" || action.key === "agent_run" || action.key === "agent_handoff" ? pinnedAgentRows(pinnedAgents, target?.agent_type)
+    const options = action.key === "agent_switch" || action.key === "agent_fork" || action.key === "agent_run" || action.key === "agent_handoff" ? pinnedAgentRows(pinnedAgents, target)
       : action.key === "status" ? statusEntityOptions(rootTaskStatuses)
       : action.key === "priority" ? PRIORITY_OPTIONS
       : action.key === "type" ? DOC_RETYPE_OPTIONS
@@ -3149,7 +3143,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 e.preventDefault();
                 const store = useInboxStore.getState();
                 // A role has no collection of its own: its row is the stub below, by its short id.
-                const collection = ({ session: store.sessions, task: store.tasks, doc: store.docs, plan: store.plans, project: store.projects, trigger: store.agentTasks, initiative: store.initiatives } as Partial<Record<PaletteTargetType, Record<string, any>>>)[type];
+                const collection = ({ session: store.sessions, task: store.tasks, doc: store.docs, plan: store.plans, project: store.projects, trigger: store.agentTasks, initiative: store.initiatives, change: store.codeChanges } as Partial<Record<PaletteTargetType, Record<string, any>>>)[type];
                 const row = collection?.[id] || (type === "session" ? recentSessions.find(row => row._id === id) : undefined) || { _id: id, title: selected?.dataset.paletteTitle, short_id: selected?.dataset.paletteShortId };
                 setDrilled({ type, row, query: typed }); setQuery(""); return;
               }
@@ -3329,8 +3323,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 value={`update current layout ${currentLayout.name} workbench arrangement`}
                 onSelect={() => {
                   closePalette();
-                  useInboxStore.getState().updateWorkbench(currentLayout._id, pathname ?? undefined);
-                  toast.success(`"${currentLayout.name}" now matches the current layout`);
+                  updateCurrentWorkbench(currentLayout, pathname ?? undefined);
                 }}
                 className={itemClass}
               >
@@ -3433,6 +3426,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
             ))}
           </CommandPrimitive.Group>
         )}
+
+        {!picking && <PaletteChanges query={rankQuery} groupClass={groupClass} itemClass={itemClass} onOpen={navigate} />}
 
         {!picking && <PaletteSecrets query={rankQuery} groupClass={groupClass} itemClass={itemClass} onOpen={navigate} onClose={closePalette} />}
 

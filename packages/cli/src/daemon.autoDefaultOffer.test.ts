@@ -4,6 +4,7 @@ import { classifyWorkState } from "@codecast/shared/contracts";
 import { addOwnMessages } from "./ownMessages.js";
 import { closeSyntheticPrompt, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES, selectHighlightedOption, selectRowHasLabel } from "./daemon.js";
 import * as interactivePrompt from "./interactivePrompt.js";
+import { stopWatch } from "./resumeClaim.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { CLAUDE_KEEP_BYPASS_OPTION, isClaudeAutoDefaultOffer, isClaudeOnboardingScreen } from "./tmuxPaneState.js";
 
@@ -147,7 +148,7 @@ test.each(["theme-picker.txt", "theme-picker-80.txt"])("the first-run theme pick
 test.each([["idle", ["permission_blocked"]], ["permission_blocked", []]])("a dialog still up on a later pass leaves the session blocked (last sent: %s)", async (last, want) => {
   const sent: string[] = [];
   const deps: Record<string, unknown> = {
-    ...interactivePrompt, swapHeld: () => false, isSupersededInPass: () => false, resumeSessionCache: new Map([["sid", "t"]]), resumeInFlight: new Set(),
+    ...interactivePrompt, stopWatch, swapHeld: () => false, isSupersededInPass: () => false, resumeSessionCache: new Map([["sid", "t"]]), resumeInFlight: new Set(),
     expectedHibernationExits: new Set(), restartingSessionIds: new Map(), RESTART_GUARD_TTL_MS: 0, log: () => {}, isTmuxSessionMissingError: () => false,
     tmuxExec: async () => ({ stdout: pane("external-imports.txt"), stderr: "" }), syncServiceRef: {}, readConversationCache: () => ({ sid: "conv" }),
     pendingInteractivePrompts: new Map([["sid", { timestamp: 0, options: [], terminalDialog: true }]]), lastSentAgentStatus: new Map([["sid", last]]),

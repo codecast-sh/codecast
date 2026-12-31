@@ -144,3 +144,13 @@ describe("pickSetupNudge", () => {
     expect(pickSetupNudge(steps, at(9, NUDGE_SNOOZES[2] + 1), now)).toBeNull();
   });
 });
+
+test("texting follows notifications only with a live line and never gets a nudge", () => {
+  expect(setupSteps(facts()).some((s) => s.key === "phone")).toBe(false);
+  for (const phonePaired of [false, true]) {
+    const steps = setupSteps(facts({ phonePaired, teams: [team()] }));
+    const phone = steps[steps.findIndex((s) => s.key === "notifications") + 1];
+    expect(phone).toMatchObject({ key: "phone", label: "Text with codecast", done: phonePaired });
+    expect(pickSetupNudge(steps.map((s) => ({ ...s, done: s.key !== "phone" })), {})).toBeNull();
+  }
+});

@@ -1,4 +1,5 @@
-import { useRef, useState, useMemo, type ReactNode } from "react";
+import { Suspense, useRef, useState, useMemo, type ReactNode } from "react";
+import { lazy } from "../lib/lazyNamed";
 import { sanitizeCanvasHtml } from "../lib/canvasSanitize";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { CodeBlock } from "./CodeBlock";
@@ -6,46 +7,33 @@ import { BlockFrame } from "./BlockFrame";
 import { hasCharts, hydrateCharts } from "../lib/castChart";
 import { closedPictureAddresses } from "@codecast/shared/contracts/closedPictures";
 import { usePictureSignIn } from "../hooks/useClosedPicture";
+import { closedPicturesDrawn } from "../lib/canvasClosedPictures";
 import { hydrateClosedPictures } from "../lib/closedPictureDom";
 import { webOrigin } from "../lib/closedPictures";
-import { hydrateWidgets, WIDGET_BASE_CSS } from "../lib/castWidgets";
+import { hydrateWidgets } from "../lib/castWidgets";
+import { canvasBaseCss } from "../../shared/render/canvasBase";
+import { isLiveCanvas } from "../../shared/render/isLiveCanvas";
 import { canvasHrefToRoute } from "../lib/canvasLinks";
 import { useRouter } from "next/navigation";
 import { CANVAS_HOST_CLASS } from "../lib/quoteUnits";
 
-// Inline visual canvas. The agent emits a ```cast-canvas fenced block holding
-// static HTML/CSS/SVG; we sanitize it (DOMPurify strips scripts, event handlers,
-// and risky embeds) and render it into a Shadow DOM.
+// Inline visual canvas: what an agent draws in a ```cast-canvas block. It is
+// drawn one of two ways, by what the markup holds:
 //
-// Why Shadow DOM + sanitize rather than a sandboxed iframe:
-//  - Inheritance: fonts, text color, and --sol-* custom properties pierce the
-//    shadow boundary, so the canvas matches codecast (incl. light/dark) for free.
-//  - Encapsulation: the agent's <style> is scoped to the shadow root (can't leak
-//    out and break the app); codecast's global .prose can't leak in and distort it.
-//  - Performance: plain DOM nodes, not a browsing context — cheap to mount in the
-//    virtualized message list, where an iframe per message would be ruinous.
-// Security: conversations sync across a team, so canvases are untrusted. All
-// script execution is stripped — there is no agent JS. (Charts are rendered by
-// codecast from declarative data, never by agent code.) The sanitization policy
-// lives in lib/canvasSanitize.ts so it stays testable without this component's
-// UI dependencies.
+//  - Static HTML/CSS/SVG is sanitized (lib/canvasSanitize.ts: no scripts, no
+//    third-party loads) and put in a Shadow DOM here. Plain DOM nodes are cheap
+//    in the virtualized message list, inherit the app's fonts and --sol-* tokens,
+//    and keep the agent's <style> from leaking out.
+//  - Markup with a script, or a whole HTML page with no closed picture, runs in a sandboxed frame (LiveCanvas), whose document
+//    and the limits on it are built by shared/render/liveCanvas.ts.
+//
+// Security: conversations sync across a team, so both treat a canvas as untrusted.
+const LiveCanvas = lazy(() => import("./LiveCanvas"));
 
 // Injected into every shadow root: a scoped reset plus themed defaults. Inherited
-// properties (font-family, line-height) cross the boundary automatically; color
-// and accents are pinned to the live sol tokens so unstyled content looks native
-// and follows light/dark.
-const SHADOW_BASE =
-  ":host{display:block;color:var(--sol-text);font-family:var(--font-mono),ui-monospace,monospace;line-height:1.5}" +
-  "*{box-sizing:border-box}" +
-  "a{color:var(--sol-blue)}" +
-  "::selection{background:color-mix(in srgb, var(--sol-blue) 30%, transparent)}" +
-  // Charts: force JetBrains Mono everywhere (Plot's HTML swatch legend ships its
-  // own inline font; a stylesheet !important overrides it). Scoped to .cast-chart
-  // so freeform canvases keep their own typography.
-  ".cast-chart,.cast-chart *{font-family:var(--font-mono),ui-monospace,monospace!important}" +
-  ".cast-chart figure{margin:0}" +
-  ".cast-chart figure>div{margin-bottom:14px!important;color:var(--sol-text-secondary)}" +
-  WIDGET_BASE_CSS;
+// properties cross the boundary by themselves; color and accents are pinned to the
+// live sol tokens, so unstyled content looks native and follows light and dark.
+const SHADOW_BASE = canvasBaseCss(":host");
 
 // Canvas metadata parsed from the sanitized markup: the header title (explicit
 // data-canvas-title, else the first heading) and the wide hint
@@ -88,8 +76,8 @@ function useDebounced(value: string, ms: number): string {
 /** What a canvas element marked `data-press` or `data-change` hands its owner: the name, the element's other data-* values, and an input's value. */
 export type CanvasEvent = { kind: "press" | "change"; name: string; data: Record<string, string>; value?: string };
 
-/** Renders sanitized HTML into a Shadow DOM so its styles are encapsulated. `onEvent` makes it interactive: the markup carries no handlers, only names. */
-export function ShadowCanvas({ html, className = "", onEvent }: { html: string; className?: string; onEvent?: (e: CanvasEvent) => void }) {
+/** Renders sanitized HTML into a Shadow DOM so its styles are encapsulated. `onEvent` makes it interactive: the markup carries no handlers, only names. `onDraw` runs our own code over the tree each time it is filled. */
+export function ShadowCanvas({ html, className = "", onEvent, onDraw }: { html: string; className?: string; onEvent?: (e: CanvasEvent) => void; onDraw?: (root: ShadowRoot) => void }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<ShadowRoot | null>(null);
   const router = useRouter();
@@ -103,6 +91,8 @@ export function ShadowCanvas({ html, className = "", onEvent }: { html: string; 
   const pending = hasClosed && signIn.pending;
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
+  const onDrawRef = useRef(onDraw);
+  onDrawRef.current = onDraw;
 
   useWatchEffect(() => {
     const host = hostRef.current;
@@ -118,7 +108,14 @@ export function ShadowCanvas({ html, className = "", onEvent }: { html: string; 
         const me = e as MouseEvent;
         if (me.defaultPrevented || me.button !== 0 || me.metaKey || me.ctrlKey || me.shiftKey || me.altKey) return;
         const anchor = (me.target as Element | null)?.closest?.("a[href]");
-        const route = canvasHrefToRoute(anchor?.getAttribute("href"));
+        const href = anchor?.getAttribute("href");
+        // A link to a part of this same content: the address bar's fragment never reaches into a shadow tree.
+        if (href?.startsWith("#")) {
+          me.preventDefault();
+          rootRef.current?.getElementById(href.slice(1))?.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
+        const route = canvasHrefToRoute(href);
         if (route) {
           me.preventDefault();
           routerRef.current.push(route);
@@ -141,6 +138,7 @@ export function ShadowCanvas({ html, className = "", onEvent }: { html: string; 
     }
     const root = rootRef.current;
     root.innerHTML = `<style>${SHADOW_BASE}</style>${html}`;
+    onDrawRef.current?.(root);
     // Widgets (tabs, sortable tables) get their behavior from OUR code — the
     // sanitized markup carries no handlers. Synchronous and cheap (querySelector
     // misses when the canvas has none).
@@ -173,8 +171,8 @@ export function hasCanvasFence(markdown: string): boolean {
 }
 
 /** Returns a rendered canvas for a cast-canvas fence, else null (caller falls back to CodeBlock). */
-export function tryRenderCanvas(language: string | undefined, code: string): ReactNode {
-  if (language === CANVAS_FENCE && code) return <HtmlSnippet code={code} />;
+export function tryRenderCanvas(language: string | undefined, code: string, at?: number): ReactNode {
+  if (language === CANVAS_FENCE && code) return <HtmlSnippet code={code} at={at} live />;
   return null;
 }
 
@@ -209,10 +207,13 @@ export function tryRenderHtmlMessage(content: string): ReactNode {
   return looksLikeHtml(content) ? <HtmlSnippet code={content} /> : null;
 }
 
-export function HtmlSnippet({ code }: { code: string }) {
+/** `live` lets the code run its scripts: a canvas an agent wrote as one, never a message that merely is HTML. `at` is
+ *  where the block starts in its message, which tells apart two canvases with the same code. */
+export function HtmlSnippet({ code, live = false, at }: { code: string; live?: boolean; at?: number }) {
   const debounced = useDebounced(code, 150);
   const clean = useMemo(() => sanitizeCanvasHtml(debounced), [debounced]);
   const { title, wide } = useMemo(() => extractMeta(clean), [clean]);
+  const runs = useMemo(() => live && isLiveCanvas(debounced, closedPicturesDrawn), [live, debounced]);
   if (!code.trim()) return null;
   return (
     <BlockFrame
@@ -221,10 +222,13 @@ export function HtmlSnippet({ code }: { code: string }) {
       copyText={code}
       copyLabel="Copy HTML"
       wide={wide}
-      measureKey={clean}
+      bare
+      measureKey={debounced}
       fullscreen={() => <ShadowCanvas html={clean} className="w-full" />}
     >
-      <ShadowCanvas html={clean} className="px-5 py-4" />
+      {runs
+        ? (closeFullscreen) => <div><Suspense fallback={<div className="h-[320px]" />}><LiveCanvas key={debounced} code={debounced} title={title} at={at} wide={wide} closeFullscreen={closeFullscreen} /></Suspense></div>
+        : <ShadowCanvas html={clean} className="w-full" />}
     </BlockFrame>
   );
 }

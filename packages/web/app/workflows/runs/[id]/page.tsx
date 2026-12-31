@@ -2,9 +2,12 @@
 
 import { flowName } from "@codecast/shared/contracts/flowPool";
 import { useMemo, useState } from "react";
+import { entityRoute } from "@codecast/shared/entities";
+import { attemptWords, useOtherAttempts, useRunAttempt } from "../../../../hooks/useRunAttempt";
+import { AttemptMenu } from "../../../../components/ship/AttemptMenu";
+import { useT } from "../../../../hooks/useI18n";
 import { ShareControl } from "../../../../components/ShareControl";
 import { PageHeader } from "../../../../components/ui/page-header";
-import { PlaceCrumbs } from "../../../../components/nav/PlaceCrumbs";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -37,7 +40,7 @@ import { AppLoader } from "../../../../components/AppLoader";
 import { DashboardLayout } from "../../../../components/DashboardLayout";
 import {
   Clock, CheckCircle, XCircle, Loader2, Pause, ExternalLink,
-  ChevronLeft, ChevronRight, User,
+  ChevronLeft, ChevronRight, User, Workflow,
 } from "lucide-react";
 import { useTitlebarHead } from "../../../../hooks/useTitlebarHead";
 import { KeyCap } from "../../../../components/KeyCap";
@@ -68,6 +71,8 @@ interface WorkflowRun {
   task_id?: string;
   task_short_id?: string;
   task_title?: string;
+  change_short_id?: string | null;
+  change_title?: string | null;
   fail_reason?: string;
   merge?: { sha: string; branch: string; into: string; at: number; pr_url?: string };
   card_billed_usd?: number;
@@ -99,6 +104,10 @@ function RunDetailContent({ runId }: { runId: string }) {
   // the cache; the feeders keep them fresh.
   const run = useWorkflowRun(runId) as WorkflowRun | null | undefined;
   const titlebarRef = useTitlebarHead<HTMLDivElement>();
+  const t = useT();
+  // One attempt at its change, when the change has a record (docs/architecture/changes.md CH12).
+  const attempt = useRunAttempt(run);
+  const attempts = useOtherAttempts(run);
   const workflow = useRunWorkflow(run) as Workflow | null | undefined;
 
   const respondToGate = useInboxStore((s) => s.respondToGate);
@@ -179,8 +188,9 @@ function RunDetailContent({ runId }: { runId: string }) {
   const cost = card ? costParts(card.cost) : run.card_billed_usd != null ? { billed_usd: run.card_billed_usd, list_usd: run.card_list_usd ?? 0 } : null;
   // The card by what it decided; its key stays behind the link.
   const cardChip = run.gate_decision_short_id ? cardName(answer, card, run.status === "paused") : null;
-  const earlier = causeRuns.filter((r) => r._id !== run._id);
-  // The newest later run on the same task: where a stopped run's change went on.
+  // The change's other attempts once it is read; a task may hold several changes, so its runs only stand in.
+  const earlier = (attempts ?? causeRuns.filter((r) => r._id !== run._id)) as typeof causeRuns;
+  // The newest later one: where a stopped run's change went on.
   const newer = earlier.filter((r) => r.created_at > run.created_at).sort((a, b) => b.created_at - a.created_at)[0]?._id ?? null;
 
   // The graph behind the toggle: the run's stored workflow, else the shipped
@@ -200,9 +210,10 @@ function RunDetailContent({ runId }: { runId: string }) {
   const hostHref = run.primary_conversation_id ? `/conversation/${run.primary_conversation_id}` : run.primary_session_id ? `/conversation/${run.primary_session_id}` : null;
 
   // The run's name, state, facts and share, drawn by whichever header is up.
-  const runTitle = run.task_title ?? task?.title ?? flowName({ label: workflow?.label ?? run.workflow_label, name: workflow?.name ?? run.workflow_name });
+  // An attempt is named by which one it is, and its change by the link under it.
+  const runTitle = attempt ? attemptWords(attempt, t) : run.task_title ?? task?.title ?? flowName({ label: workflow?.label ?? run.workflow_label, name: workflow?.name ?? run.workflow_name });
   // A line run and a personal Ship say their state in their outcome sentence, a change run in its head, never the engine's "Failed".
-  const statusChip = (
+  const engineChip = (
     changeFlow || readsAsPath(run as ReportRun, workflow as any) ? null : (
       <span className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium ${st.color} ${st.bg}`}>
         <StatusIcon className={`w-3 h-3 ${run.status === "running" ? "animate-spin" : ""}`} />
@@ -210,10 +221,12 @@ function RunDetailContent({ runId }: { runId: string }) {
       </span>
     )
   );
+  const statusChip = attempt ? <>{engineChip}<AttemptMenu attempt={attempt} run={run._id} /></> : engineChip;
   const subtitle = (
-    <p className="text-xs text-sol-text-dim mt-0.5 truncate" data-run-subtitle>
-      {line ? `Flow run${projectTitle ? ` on ${projectTitle}` : ""}` : run.task_title || task?.title ? `Run of ${flowName({ label: workflow?.label ?? run.workflow_label, name: workflow?.name ?? run.workflow_name }, "a workflow")}` : "Workflow run"}
-      {run.goal_override && !run.task_title ? `: ${run.goal_override}` : ""}
+    <p className={`text-xs text-sol-text-dim mt-0.5 ${attempt ? "flex min-w-0 whitespace-pre [&>*]:shrink-0" : "truncate"}`} data-run-subtitle>
+      {/* A long title gives way before the id and the time after it. */}
+      {attempt ? <span className="!shrink min-w-0" data-run-change={attempt.change}><Link href={entityRoute("change", attempt.change)!} title={attempt.title} className="flex min-w-0 gap-1.5 text-sol-text-muted hover:text-sol-text">{attempt.title === attempt.change ? null : <span className="truncate">{attempt.title} </span>}<span className="shrink-0 font-mono">{attempt.change}</span></Link></span> : line ? `Flow run${projectTitle ? ` on ${projectTitle}` : ""}` : run.task_title || task?.title ? `Run of ${flowName({ label: workflow?.label ?? run.workflow_label, name: workflow?.name ?? run.workflow_name }, "a workflow")}` : "Workflow run"}
+      {run.goal_override && !run.task_title && !attempt ? `: ${run.goal_override}` : ""}
       {counts && counts.sessions > 0 && <span> · {counts.sessions} {counts.sessions === 1 ? "session" : "sessions"}</span>}
       {!line && run.total_tokens ? <span title="Tokens across the run's sessions"> · {wfFmtTokens(run.total_tokens)} tok</span> : null}
       {!card && (agentMin != null && !isActive
@@ -223,20 +236,21 @@ function RunDetailContent({ runId }: { runId: string }) {
     </p>
   );
   const share = <ShareControl label="workflow run" path={`/workflows/runs/${run._id}`} publicShare={{ kind: "run", id: run._id, token: (run as any).share_token, team: policyTeamOf("workflow_runs", run) }} />;
-  const backHref = line ? (lineHere ? lineHere({ run: run._id, case: run.task_id ?? null }) : "/flows") : "/workflows";
+  const backHref = attempt ? entityRoute("change", attempt.change)! : line ? (lineHere ? lineHere({ run: run._id, case: run.task_id ?? null }) : "/flows") : "/workflows";
   // Where each fact about the run lives: the session that ran it, its task, its card, its replay.
   const pageChips = (
     <>
       {!line && hostHref && <ReportChip href={hostHref} title="The session that ran this workflow">Ran in {hostTitle ?? "its session"}</ReportChip>}
-      {taskRef && <ReportChip href={`/tasks/${taskRef}`} title={run.task_title ?? task?.title}>{taskRef}{(run.task_title ?? task?.title) ? ` · ${run.task_title ?? task?.title}` : ""}</ReportChip>}
+      {/* A task that only carried this run says nothing the change does not. */}
+      {taskRef && !(attempt && (task as { carrier_of?: string } | null)?.carrier_of) && <ReportChip href={`/tasks/${taskRef}`} title={run.task_title ?? task?.title}>{taskRef}{(run.task_title ?? task?.title) ? ` · ${run.task_title ?? task?.title}` : ""}</ReportChip>}
       {/* One chip for the card: it scrolls to the card below, which links its decision. A change run waiting on it says so in its head. */}
       {cardChip && !(changeFlow && run.status === "paused") && (
-        <ReportChip href={card ? "#run-card" : `/decisions/${run.gate_decision_short_id}`} tone={answer ? answerTone(routedAnswer ? choiceWords(routedAnswer.label) : answer) : "default"} title={card ? "The change and its proof, below" : "The decision this run asked"}>
+        <ReportChip href={card && !attempt ? "#run-card" : `/decisions/${run.gate_decision_short_id}`} tone={answer ? answerTone(routedAnswer ? choiceWords(routedAnswer.label) : answer) : "default"} title={card && !attempt ? "The change and its proof, below" : "The decision this run asked"}>
           {cardChip}
         </ReportChip>
       )}
-      {/* What changed: the pull request when there is one, else the card's diff below. */}
-      {card && (prUrl
+      {/* What changed: the pull request when there is one, else the card's diff below. Its change's page has the code. */}
+      {card && !attempt && (prUrl
         ? <ReportChip href={prUrl} external title="The change on GitHub">+{card.diff.added} −{card.diff.removed} in {card.diff.files} {card.diff.files === 1 ? "file" : "files"}</ReportChip>
         : <ReportChip href="#run-card-diff" title="The change's diff, on the card below">+{card.diff.added} −{card.diff.removed} in {card.diff.files} {card.diff.files === 1 ? "file" : "files"}</ReportChip>)}
       {/* This run played step by step, and its problem's whole life, in the project's line workspace (line-workspace.md LW1). */}
@@ -258,11 +272,12 @@ function RunDetailContent({ runId }: { runId: string }) {
       <PageHeader
         legacy={
           <div ref={titlebarRef} className="flex items-center gap-3 px-5 py-3 border-b border-sol-border/20 bg-sol-bg-alt flex-shrink-0">
-            <Link href={line ? (lineHere ? lineHere({ run: run._id, case: run.task_id ?? null }) : "/flows") : "/workflows"} className="text-sol-text-dim hover:text-sol-text transition-colors" title={line ? "Back to flows" : "Back to workflows"}>
+            <Link href={backHref} className="text-sol-text-dim hover:text-sol-text transition-colors" title={attempt ? t("Back to {id}", { id: attempt.change }) : line ? "Back to flows" : "Back to workflows"}>
               <ChevronLeft className="w-4 h-4" />
             </Link>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
+                {attempt ? <Workflow className="w-3.5 h-3.5 shrink-0 text-sol-text-dim" aria-hidden /> : null}
                 <span className="text-sm font-semibold text-sol-text truncate">
                   {runTitle}
                 </span>
@@ -276,10 +291,11 @@ function RunDetailContent({ runId }: { runId: string }) {
           </div>
         }
         title={runTitle}
+        icon={attempt ? Workflow : undefined}
         status={statusChip}
         // A flow's run sits under Flows; any other under Workflows (lib/navPlace).
-        crumbs={line ? <PlaceCrumbs crumbs={[{ label: "Flows", href: "/flows" }]} trailing={false} /> : undefined}
-        backFallback={{ label: line ? "Flows" : "Workflows", href: backHref }}
+        place={attempt ? [{ label: t("Changes"), href: "/changes" }] : line ? [{ label: "Flows", href: "/flows" }] : undefined}
+        backFallback={{ label: attempt ? attempt.change : line ? "Flows" : "Workflows", href: backHref }}
         share={share}
       >
         <div className="min-w-0 text-meta text-sol-text-dim">{subtitle}</div>
@@ -288,7 +304,7 @@ function RunDetailContent({ runId }: { runId: string }) {
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-[60rem] mx-auto px-5 py-5 space-y-7">
           {/* What the run did and what is true now, then where each fact lives. */}
-          {changeFlow ? <ChangeRunHead run={run} flow={changeFlow} now_ms={nowMs} chips={pageChips} newer={newer} newerMerged={newerMergedRun(run as any, earlier as any)} /> : (
+          {changeFlow ? <ChangeRunHead run={run} flow={changeFlow} attempt={!!attempt} now_ms={nowMs} chips={pageChips} newer={newer} newerMerged={newerMergedRun(run as any, earlier as any)} /> : (
           <section data-run-report-head>
             <p className="text-[17px] leading-snug font-medium">
               <RunOutcomeText run={run as ReportRun} task={task} graph={workflow as any} ask={ask} />
@@ -357,10 +373,11 @@ function RunDetailContent({ runId }: { runId: string }) {
               <RunPathView phases={phases} ended={ended} />
             </ReportSection>
           ) : (
-            <WorkflowRunNodes run={run} workflow={workflow} headings="page" className="-mx-2 space-y-7" />
+            <WorkflowRunNodes run={run} workflow={workflow} headings="page" reachedOnly={!!changeFlow} className="-mx-2 space-y-7" />
           )}
 
-          {card && (
+          {/* An attempt's card is on its change's page, and its chip above opens the decision. */}
+          {card && !attempt && (
             <ReportSection
               title="The card"
               id="run-card"
@@ -373,7 +390,7 @@ function RunDetailContent({ runId }: { runId: string }) {
             </ReportSection>
           )}
 
-          {earlier.length > 0 && (
+          {earlier.length > 0 && !attempt && (
             <ReportSection title={`${earlier.some((r) => r.created_at > run.created_at) ? "Other" : "Earlier"} runs on ${taskRef ?? "this problem"}`}>
               <CauseRunList runs={earlier} current={run._id} newest={Math.max(run.created_at, ...earlier.map((r) => r.created_at))} graphOf={(r) => (r.workflow_id && r.workflow_id === run.workflow_id ? (workflow as any) : null)} />
             </ReportSection>

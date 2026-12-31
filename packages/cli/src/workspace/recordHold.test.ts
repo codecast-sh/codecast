@@ -99,9 +99,14 @@ describe.each(HELD)("%s", (_name, list) => {
 
     const shot = path.join(agentTempDir("shots"), "old.png");
     fs.writeFileSync(shot, "x");
-    old(shot, 2 * TEMP_TTL_MS);
-    expect(sweepTempDir(path.dirname(shot))).toBe(0);
+    expect(sweepTempDir(path.dirname(shot), { now: Date.now() + 2 * TEMP_TTL_MS })).toBe(0);
     expect(fs.existsSync(shot)).toBe(true);
+    for (const kind of ["codecast/images", "codecast/files", "agents"]) {
+      const kept = path.join(agentTempDir(kind), "old");
+      fs.writeFileSync(kept, "x");
+      expect(sweepTempDir(path.dirname(kept), { now: Date.now() + 90 * TEMP_TTL_MS })).toBe(0);
+      expect(fs.existsSync(kept)).toBe(true);
+    }
   });
 
   test("a status spool past its time or its size is kept whole", async () => {
@@ -252,6 +257,18 @@ test("a held log that cannot be set aside is added to", () => {
   fs.writeSync(fd, "two\n");
   fs.closeSync(fd);
   expect(fs.readFileSync(f, "utf-8")).toBe("one\ntwo\n");
+});
+
+test("a log started over with a mode is a new file of that mode, on a held machine and a free one", () => {
+  const mode = (f: string) => fs.statSync(f).mode & 0o777;
+  const free = path.join(dir, "free.log");
+  fs.closeSync(startLogOver(free, 0o600));
+  expect(mode(free)).toBe(0o600);
+  setList(HELD[0]![1]);
+  const held = put("held.log", "one\n");
+  fs.closeSync(startLogOver(held, 0o600));
+  expect([mode(held), fs.readFileSync(held, "utf-8")]).toEqual([0o600, ""]);
+  expect(aside("logs")).toHaveLength(1);
 });
 
 test("a held path covers its own records and leaves the rest of the machine as it was", () => {

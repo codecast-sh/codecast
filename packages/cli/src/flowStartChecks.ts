@@ -18,6 +18,10 @@ export type FlowStart = {
   pr?: boolean;
   /** The task the run binds to; undefined for one the start makes. */
   task?: string;
+  /** The name an earlier run here gave this change's branch and worktree (runNames.ts earlierRunName). */
+  runName?: string | null;
+  /** The flow takes a change, which the start asks the server for next: whose live run holds it is that answer's. */
+  recorded?: boolean;
   /** `task` was named by the caller, so nothing has read it yet. */
   taskNamed?: boolean;
   /** A session's change, as read. */
@@ -44,6 +48,32 @@ const holds = (tree: string, dir: string) => {
   const rel = path.relative(fs.realpathSync(tree), fs.realpathSync(dir));
   return rel !== ".." && !rel.startsWith(`..${path.sep}`);
 };
+
+/** The server's own answer to a placement, by the rule it places the run with (convex runPlacement.ts), for the agents this graph starts. */
+async function askPlacement(starts: WorkflowGraph, reviewId: string | undefined, role: { review_backend?: string | null } | null | undefined, on: { place_device: string; place_origin?: string; here?: true }, cliPost: FlowDeps["cliPost"]) {
+  const { graphToPushPayload } = await import("./workflow/runner.js");
+  const { landsBranch } = await import("./workflow/originBranch.js");
+  const { nodes, serves } = graphToPushPayload(starts);
+  return cliPost("/cli/workflow-runs/placement", {
+    ...on,
+    asker: (await import("./remote/device.js")).deviceId(),
+    workflow_name: starts.name,
+    // A role's own review backend takes its review station, as `cast workflow run` gives it.
+    nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent, ...(n.machine_slot ? { machine_slot: n.machine_slot } : {}) })),
+    ...(serves ? { serves: true } : {}),
+    // A flow that lands a branch starts on no machine that said it cannot push there.
+    ...(landsBranch(starts) ? { lands: true } : {}),
+  }, { throwOnError: true });
+}
+
+/** Whether any machine codecast may pick can carry this graph (runDeviceFor's `anywhere`); null for a flow that lands nothing, which stays here. */
+export async function askAnywhere(graph: WorkflowGraph, top: string, origin: string, deps: Pick<FlowDeps, "cliPost" | "ownRole">) {
+  if (!(await import("./workflow/originBranch.js")).landsBranch(graph)) return null;
+  const { factsFor, reviewNodeOf, runGraph } = await import("./workflow/startFacts.js");
+  const starts = runGraph(graph, factsFor(graph, top));
+  const reviewId = reviewNodeOf(starts);
+  return askPlacement(starts, reviewId, reviewId ? await deps.ownRole?.().catch(() => null) : null, { place_device: "any", place_origin: origin }, deps.cliPost);
+}
 
 /** Throw why this run would not start, having changed nothing; else what a start would do and what is left unchecked. */
 export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost" | "ownRole">): Promise<StartOutlook> {
@@ -74,20 +104,19 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   if (refusedRole) throw new Error(refusedRole);
   if (s.task && s.taskNamed && !(await deps.cliPost("/cli/work/get", { short_id: s.task }))) throw new Error(`Task not found: ${s.task}`);
 
-  if (s.placedOn) {
-    // The server's own answer, by the rule it places the run with (convex runPlacement.ts).
-    const { graphToPushPayload } = await import("./workflow/runner.js");
+  // Codecast's own choice (ANY_MACHINE) was this same question, asked with this graph a moment ago.
+  if (s.placedOn && s.placedOn.device_id !== "any") {
     const { originOf } = await import("./workflow/placedChange.js");
-    const { nodes, serves } = graphToPushPayload(starts);
-    const place = await deps.cliPost("/cli/workflow-runs/placement", {
-      place_device: s.placedOn.device_id,
-      place_origin: originOf(s.top) ?? undefined,
-      workflow_name: starts.name,
-      // A role's own review backend takes its review station, as `cast workflow run` gives it.
-      nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent })),
-      ...(serves ? { serves: true } : {}),
-    });
+    const place = await askPlacement(starts, reviewId, role, { place_device: s.placedOn.device_id, place_origin: originOf(s.top) ?? undefined }, deps.cliPost);
     if (place?.refusal) throw new Error(`✗ The run cannot start on ${s.placedOn.name}: ${place.refusal}`);
+    if (place?.push_unknown) unchecked.push(`whether ${s.placedOn.name} can push to this repository: not known, since it has not said yet`);
+  } else if (!s.placedOn && (await import("./workflow/originBranch.js")).landsBranch(starts)) {
+    const { originOf } = await import("./workflow/placedChange.js");
+    const origin = originOf(s.top);
+    // The server asks itself again as it makes the run, so a question it did not answer stops nothing here.
+    const here = origin ? await askPlacement(starts, reviewId, role, { place_device: (await import("./remote/device.js")).deviceId(), place_origin: origin, here: true }, deps.cliPost).catch(() => ({ push_unknown: true })) : null;
+    if (here?.refusal) throw new Error(`✗ The run cannot start here: ${here.refusal}`);
+    if (here?.push_unknown) unchecked.push("whether this machine can push to this repository: not known");
   }
 
   if (s.checkoutGitDir) {
@@ -96,16 +125,16 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
     if (held) throw new Error(held);
   }
 
-  const { runSlug } = await import("./workflow/runner.js");
+  const { runSlug } = await import("./workflow/runNames.js");
   const { checkRunBranchVia, earlierRunTree, uncommitted } = await import("./workflow/runBranch.js");
-  // A task not made yet has no branch or tree of its own.
-  const worktree = s.task ? runSlug(s.graph, { task_id: s.task }, "run") : null;
+  // A change or task not made yet has no branch or tree of its own.
+  const worktree = s.runName ?? (s.task ? runSlug(s.graph, { task_id: s.task }, "run") : null);
   const onto = s.branch ?? (worktree ? `codecast/${worktree}` : null);
   const hasChange = !!(s.branch || s.preview || s.checkoutGitDir);
   // The worktree an earlier run of this change made, which this run takes over (a placed run's is on its own machine).
   const tree = worktree ? await workspaceTree(s.top, worktree) : null;
   const takesOver = tree && hasChange && !s.placedOn ? tree : null;
-  const holder = onto ? await checkRunBranchVia(s.top, worktree, onto, { task: s.task, rewrites: !s.branch, runsOwn: takesOver?.path }, deps.cliPost) : null;
+  const holder = onto ? await checkRunBranchVia(s.top, worktree, onto, { task: s.task, byChange: s.recorded, rewrites: !s.branch, runsOwn: takesOver?.path }, deps.cliPost) : null;
   // The start takes that worktree over only from the checkout it was made from (`cast ws acquire` looks in no other), and
   // from inside it would detach it, or find this very command at work there: either way it would refuse, partway.
   if (takesOver) {
@@ -150,14 +179,14 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
     unchecked.push(`${s.placedOn.name}'s own checkout: whether a worktree there holds the branch`);
   } else if (earlier && worktree && hasChange) {
     const { runHandsVia } = await import("./lineTrialBranch.js");
-    const aside = await checkEarlierTree(worktree, earlier, onto!, tip ? [tip] : [], runHandsVia((route, body) => deps.cliPost(route, body)));
+    const aside = await checkEarlierTree(worktree, earlier, onto!, tip ? [tip] : [], s.task ?? worktree, tree!.root, runHandsVia((route, body) => deps.cliPost(route, body)));
     if (aside) {
       const left = uncommitted(earlier);
       will.push(`release the earlier run's worktree ${earlier}${aside.on ? ` from ${aside.on}` : ", which is on no branch and holds nothing of its own"}${left ? `, committing there what it left uncommitted (${left})` : ""}`);
       if (aside.busy.length) unchecked.push(`whether what runs in the earlier run's worktree ${earlier} stops: ${aside.busy.slice(0, 5).join(", ")}`);
     }
   }
-  if (!s.task) unchecked.push("whether a task can be made for the change");
+  if (!s.task) unchecked.push(s.recorded ? "whether the server records the change, and a task where the run needs one" : "whether a task can be made for the change");
   if (!s.branch && hasChange) unchecked.push("whether the change can be committed onto its branch");
   if (hasChange) unchecked.push("whether the run's worktree can be made and its setup passes");
   unchecked.push("whether the server takes the run (its machine's room, the team's live flow)");

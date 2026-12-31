@@ -67,7 +67,8 @@ export function pendingRetryClientId(messageId: string): string | undefined {
 }
 
 // hold_screen: the terminal rows the daemon read when it held the message for a dialog.
-export type ServerPendingRow = { message_id: string; client_id?: string; created_at: number; delivered_at?: number; status: string; content: string; hold_reason?: string; hold_screen?: string; queued?: boolean; from_user_id?: string };
+// deliverable_at: when a row that was held became deliverable; absent when it always was.
+export type ServerPendingRow = { message_id: string; client_id?: string; created_at: number; delivered_at?: number; deliverable_at?: number; status: string; content: string; hold_reason?: string; hold_screen?: string; queued?: boolean; from_user_id?: string };
 // getConversationPendingMessage: the primary row (oldest in flight, else the
 // newest settled) plus `inflight`, every undelivered row, and `delivered`, the
 // recently delivered rows. Older servers send neither list.
@@ -97,7 +98,7 @@ export function heldSendsOf(s: { pendingMessageStatus?: Record<string, unknown> 
   return conversationId ? heldSends(s.pendingMessageStatus?.[conversationId] as ServerPendingStatus | undefined) : [];
 }
 
-type PendingRowRef = { message_id: string; client_id?: string; status?: string; hold_reason?: string; hold_screen?: string };
+type PendingRowRef = { message_id: string; client_id?: string; status?: string; deliverable_at?: number; queued?: boolean; hold_reason?: string; hold_screen?: string };
 type PendingLookup = PendingRowRef & { inflight?: PendingRowRef[] };
 
 // The server row behind a bubble: `serverpending_<id>` or the sender's client id.
@@ -145,7 +146,12 @@ export function serverPendingBubbleVisible(
   return window.atLiveTail && window.newestServerTs < (pending.delivered_at ?? pending.created_at) + ECHO_SKEW_MS;
 }
 
-// The bubbles the timeline adds for server pending rows: every queued message,
+/** Whether a user message on screen can stand for a send by its words alone. One that carries a client id is the echo of the send that id names, and never of another. */
+export function echoesByWords(message: { role?: string; content?: string; client_id?: string }): boolean {
+  return message.role === "user" && !!message.content && !message.client_id;
+}
+
+// The bubbles the timeline adds for server pending rows: every waiting message,
 // whichever device or CLI sent it, for every viewer. A row already on screen
 // (a synced message or a local optimistic copy, by client id or by content)
 // adds nothing, but two queued rows with the same text are two sends and both
@@ -156,7 +162,7 @@ export function serverPendingBubbles(
   pending: ServerPendingStatus | null | undefined,
   timeline: {
     seen: Set<string>;
-    /** Each user text on screen, normalized, with the newest time it was said. */
+    /** Each user text on screen that names no send of its own (echoesByWords), normalized, with the newest time it was said. */
     seenContent: Map<string, number>;
     local: Array<{ _id: string; _clientId?: string }>;
     newestServerTs: number;
@@ -166,9 +172,6 @@ export function serverPendingBubbles(
 ) {
   const bubbles = [];
   for (const row of serverBubbleRows(pending)) {
-    // Queued for the end of the turn: it shows in the shared queue above the
-    // composer, and becomes a bubble when the turn ends and it goes in.
-    if (row.status === "held") continue;
     // Another session's message enters the transcript when the session takes
     // it, like any turn; until then it is nothing for the reader to act on.
     if (row.status !== "delivered" && isSessionMessage(row.content)) continue;
@@ -177,9 +180,12 @@ export function serverPendingBubbles(
     if (id && (timeline.seen.has(id) || timeline.local.some((m) => m._id === id || m._clientId === id))) continue;
     const norm = timeline.normalize(row.content);
     if (!norm) continue;
-    // The same words said earlier are another message, not this one's echo.
-    const saidAt = timeline.seenContent.get(norm);
-    if (saidAt !== undefined && saidAt >= row.created_at - ECHO_SKEW_MS) continue;
+    // The same words said earlier are another message, not this one's echo. A
+    // held row has no echo at all, and a released one none from before its
+    // release. Other rows count from the send: a retry restarts deliverable_at,
+    // and the first try's echo may already be on screen.
+    const saidAt = row.status === "held" ? undefined : timeline.seenContent.get(norm);
+    if (saidAt !== undefined && saidAt >= (row.queued ? deliverableAt(row) : row.created_at) - ECHO_SKEW_MS) continue;
     bubbles.push({
       _id: `serverpending_${row.message_id}`,
       role: "user" as const,
@@ -202,7 +208,7 @@ export function serverPendingBubbles(
 // "Disconnected · Cancel" (and an auto-resume) after every delivered message.
 export function inFlightPending<T extends { status?: string; hold_reason?: string }>(pending: T | null | undefined): T | null {
   // No status: a viewer with only others' queued rows (no primary of their
-  // own). Held: waiting on purpose (the end of a turn), nothing to deliver yet.
+  // own). Held: waiting on purpose (Stop and send, until the turn has stopped), nothing to deliver yet.
   // Unconfirmed: typed in and never seen to arrive, so it waits for a person's
   // resend on its bubble; nothing is in flight to recover by resuming.
   if (!pending || !pending.status || pending.status === "delivered" || pending.status === "cancelled" || pending.status === "held") return null;
@@ -231,6 +237,22 @@ export function pendingMessageReachedSession(messageId: string, pending?: Pendin
   return !!row && (row.status === "injected" || row.status === "delivered");
 }
 
+/** Stop and send: the server holds this message until the turn it stops has ended. No machine has it to deliver before then. */
+export function pendingMessageHeldForStop(messageId: string, pending?: PendingLookup | null): boolean {
+  const row = serverPendingRowFor(messageId, pending);
+  return row?.status === "held" && !!row.queued;
+}
+
+/** When a message could first be delivered: its send, or its release for one that was held. Every "late" clock, the bubble's and the composer's, starts here. */
+export function deliverableAt(row: { created_at: number; deliverable_at?: number }): number {
+  return Math.max(row.created_at, row.deliverable_at ?? row.created_at);
+}
+
+/** The same for a bubble, which knows its message's id and send time. */
+export function pendingMessageDeliverableAt(messageId: string, sentAt: number, pending?: PendingLookup | null): number {
+  return deliverableAt({ created_at: sentAt, deliverable_at: serverPendingRowFor(messageId, pending)?.deliverable_at });
+}
+
 /** Whether the server marked this submitted message unconfirmed (no echo arrived, or a later send bypassed it). */
 export function pendingMessageUnconfirmed(messageId: string, pending?: PendingLookup | null): boolean {
   const row = serverPendingRowFor(messageId, pending);
@@ -239,7 +261,7 @@ export function pendingMessageUnconfirmed(messageId: string, pending?: PendingLo
 
 // - "queued":  the session is booting/resuming/connecting, parked, or idle and simply
 //              hasn't taken the message yet → calm reassurance.
-// - "in_turn": the agent is mid-turn, so the message waits for its next step (Claude
+// - "in_turn": the agent is mid-turn (or a Stop and send is still stopping it), so the message waits for its next step (Claude
 //              Code takes a typed-ahead message with the next tool result, or when the
 //              turn ends). The bubble draws no line for it; the state exists so an
 //              offline or struggling daemon can still say so (withDaemonHealth).
@@ -250,7 +272,7 @@ export function pendingMessageUnconfirmed(messageId: string, pending?: PendingLo
 //              delivery proof), or is still within a grace window → show nothing.
 export function pendingBannerState(
   agentStatus: LiveAgentStatus | undefined,
-  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; unconfirmed?: boolean; cloudPlacing?: boolean; queuedToStart?: boolean },
+  opts: { retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean; unconfirmed?: boolean; cloudPlacing?: boolean; queuedToStart?: boolean; heldForStop?: boolean },
 ): PendingBannerState {
   // Durable, server-persisted proof the message physically landed in the session's pane
   // (pending_messages → "injected"/"delivered"; the daemon resets it to "pending" if the
@@ -266,6 +288,9 @@ export function pendingBannerState(
   // waits, the message goes in when the queue starts the session.
   if (opts.queuedToStart) return "waiting_to_start";
   if (opts.restartInFlight) return "stuck";
+  // Stop and send, before the stop has landed: held on purpose, so never late
+  // and never a restart, whatever the agent's status reads.
+  if (opts.heldForStop) return "in_turn";
   // The server already confirmed this submitted send never echoed (or was
   // bypassed by a later send): surface it loudly with Resend right away, even
   // while another turn is running, instead of mislabeling it as queued.

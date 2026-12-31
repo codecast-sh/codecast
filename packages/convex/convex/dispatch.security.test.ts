@@ -25,7 +25,8 @@ describe("dispatch table authority", () => {
         await run(db, { [policy]: { [id]: fields } });
         // A comment goes by an id of either table it can live in (commentStore).
         const tables = policy === "comments" ? ["review_comments", "comments"] : [policy];
-        expect(normalizations).toEqual(tables.map((name) => [name, id]));
+        // The sign-in's own session id is looked up too (lib/auth.withLiveSignIn).
+        expect(normalizations.filter(([table]) => table !== "authSessions")).toEqual(tables.map((name) => [name, id]));
         expect(reads).toEqual([]);
         expect(db._patched).toEqual([]);
         expect(db._deleted).toEqual([]);

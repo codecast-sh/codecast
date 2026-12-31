@@ -415,7 +415,9 @@ export async function getProfileVisibilityPredicate(
   ctx: DbCtx,
   viewerId: Id<"users"> | null,
   targetUserId: Id<"users">,
-  teamId: Id<"teams"> | undefined
+  teamId: Id<"teams"> | undefined,
+  /** "content" for a list that carries what was said; "summary" for titles and counts. */
+  level: "summary" | "content" = "summary",
 ): Promise<(conversation: ConversationForFeed) => boolean> {
   if (viewerId && viewerId.toString() === targetUserId.toString()) return () => true;
   if (!viewerId || !teamId) return () => false;
@@ -425,7 +427,7 @@ export async function getProfileVisibilityPredicate(
   );
   // The feed filter's own rule, so a profile read under this team shows only
   // what the owner shares with THIS team.
-  return (conversation) => isMember && filter.isVisible(conversation);
+  return (conversation) => isMember && (level === "content" ? filter.contentVisible(conversation) : filter.isVisible(conversation));
 }
 
 // ── Public profile visibility (the third, anonymous tier) ──

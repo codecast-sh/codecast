@@ -1,3 +1,5 @@
+import { selectedGithubToken } from "./lib/sealedPlaces";
+import { openToken } from "./lib/sealed";
 import { v } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { action, internalAction } from "./_generated/server";
@@ -8,6 +10,8 @@ import { isRevokedGithubToken } from "./lib/githubRest";
 import { internalMutation } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { githubConnectUrl } from "./lib/githubConnect";
+import { autoMergeFrom } from "./githubPrPayload";
+import { normalizeRepository } from "@codecast/shared/contracts";
 
 const GITHUB_API_BASE = "https://api.github.com";
 
@@ -52,7 +56,7 @@ async function githubFetch(
   const response = await fetch(url, {
     method: init.method,
     headers: {
-      "Authorization": `Bearer ${token}`,
+      "Authorization": `Bearer ${await openToken(token, "github")}`,
       "Accept": "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "Content-Type": "application/json",
@@ -97,7 +101,7 @@ export const postPRComment = internalAction({
     const response = await fetch(url, {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${args.github_access_token}`,
+        "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "Content-Type": "application/json",
@@ -526,7 +530,7 @@ export const postCommentToGitHub = internalAction({
         const response = await fetch(url, {
           method: "POST",
           headers: {
-            "Authorization": `Bearer ${args.github_access_token}`,
+            "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "Content-Type": "application/json",
@@ -612,7 +616,7 @@ export const syncRepositoryCommits = internalAction({
 
       const response = await fetch(url, {
         headers: {
-          "Authorization": `Bearer ${args.github_access_token}`,
+          "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
           "Accept": "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
         },
@@ -634,7 +638,7 @@ export const syncRepositoryCommits = internalAction({
         const commitUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/commits/${commit.sha}`;
         const detailResponse = await fetch(commitUrl, {
           headers: {
-            "Authorization": `Bearer ${args.github_access_token}`,
+            "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
           },
@@ -705,7 +709,7 @@ export const getUserRepositories = internalAction({
 
     const response = await fetch(url, {
       headers: {
-        "Authorization": `Bearer ${args.github_access_token}`,
+        "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
       },
@@ -745,7 +749,7 @@ export type PRPath = { filename: string; status: string; sha?: string; previous_
  */
 export async function fetchPRFiles(repository: string, prNumber: number, token: string) {
   const [owner, repo] = splitRepository(repository);
-  const headers = { "Authorization": `Bearer ${token}`, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+  const headers = { "Authorization": `Bearer ${await openToken(token, "github")}`, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
   const prResponse = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${prNumber}`, { headers });
   if (!prResponse.ok) throw new Error(`GitHub API error fetching PR: ${prResponse.status} ${await prResponse.text()}`);
   const prData = await prResponse.json();
@@ -830,9 +834,9 @@ function repoParts(repository: string): [string, string] {
   return [owner, repo];
 }
 
-function ghHeaders(token: string) {
+async function ghHeaders(token: string) {
   return {
-    Authorization: `Bearer ${token}`,
+    Authorization: `Bearer ${await openToken(token, "github")}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
   };
@@ -844,7 +848,7 @@ function ghHeaders(token: string) {
  * repository, which reads nothing like "not found" to whoever asked.
  */
 async function ghFetch(url: string, token: string, accept?: string): Promise<any> {
-  const headers = ghHeaders(token);
+  const headers = await ghHeaders(token);
   const response = await fetch(url, { headers: accept ? { ...headers, Accept: accept } : headers });
   if (response.status === 404) {
     throw new Error(`GitHub returned 404 for ${url} — the ref or path does not exist, or the installation does not cover this repository`);
@@ -877,7 +881,7 @@ async function ghGraphQL(
 ): Promise<{ data: any; errors?: { message: string }[] }> {
   const response = await fetch(`${GITHUB_API_BASE}/graphql`, {
     method: "POST",
-    headers: { ...ghHeaders(token), "Content-Type": "application/json" },
+    headers: { ...(await ghHeaders(token)), "Content-Type": "application/json" },
     body: JSON.stringify({ query, variables }),
   });
   if (!response.ok) {
@@ -1340,7 +1344,7 @@ export const getReadme = internalAction({
   handler: async (_ctx, args) => {
     const [owner, repo] = repoParts(args.repository);
     const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/readme?ref=${encodeURIComponent(args.ref)}`;
-    const response = await fetch(url, { headers: ghHeaders(args.github_access_token) });
+    const response = await fetch(url, { headers: await ghHeaders(args.github_access_token) });
     if (response.status === 404) return null;
     if (!response.ok) {
       throw new Error(`GitHub API error: ${response.status} ${await response.text()}`);
@@ -1615,12 +1619,16 @@ export function mapPull(pull: any) {
     author_github_id: pull.user?.id != null ? String(pull.user.id) : undefined,
     author_avatar_url: pull.user?.avatar_url as string | undefined,
     head_ref: pull.head?.ref as string | undefined,
+    // Whose branch the head is: a fork's has another repository, and a deleted fork none.
+    head_repository: pull.head?.repo?.full_name ? normalizeRepository(pull.head.repo.full_name) : undefined,
+    default_branch: pull.base?.repo?.default_branch as string | undefined,
     base_ref: pull.base?.ref as string | undefined,
     labels: (pull.labels ?? []).map((label: any) => ({
       name: label.name as string,
       color: label.color as string,
     })),
     assignees: (pull.assignees ?? []).map((a: any) => a.login as string),
+    auto_merge: autoMergeFrom(pull),
     html_url: pull.html_url as string,
   };
 }
@@ -1737,7 +1745,8 @@ export const forgetRevokedGithubToken = internalMutation({
   args: { user_id: v.id("users"), token: v.string() },
   handler: async (ctx, args): Promise<boolean> => {
     const user = await ctx.db.get(args.user_id);
-    if (!user || user.github_access_token !== args.token) return false;
+    const stored = user?.github_access_token;
+    if (!user || !stored || selectedGithubToken(user, stored) !== args.token) return false;
     await ctx.db.patch(args.user_id, { github_access_token: undefined, github_scopes: undefined });
     return true;
   },

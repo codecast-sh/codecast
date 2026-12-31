@@ -46,6 +46,16 @@ export async function tallyUses(t: any) {
   for (const id of ids) await t.mutation(api.secrets.tallyUse, { id, through: Date.now() });
 }
 
+/** Runs what is scheduled for now, each next page included: a job due now starts on a real timer, so a wait for running ones alone returns before it. */
+export const settle = async (s: any) => {
+  const due = () => s.t.run(async (ctx: any) =>
+    (await ctx.db.system.query("_scheduled_functions").collect()).some((j: any) => ["pending", "inProgress"].includes(j.state.kind) && j.scheduledTime <= Date.now()));
+  while (await due()) {
+    await new Promise((r) => setTimeout(r, 1));
+    await s.t.finishInProgressScheduledFunctions();
+  }
+};
+
 export async function seed() {
   const t = convexTest(schema, allModules);
   backends.push(t);

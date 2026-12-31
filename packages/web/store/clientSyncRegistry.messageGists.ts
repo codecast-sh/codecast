@@ -1,7 +1,7 @@
 // The one-line summary a long message from another session, or a trigger's
 // prompt, reads as before it is opened (convex/messageGists.ts), registered in
 // CLIENT_SYNC_REGISTRY by spread: one row per message, keyed by the message's
-// id. A line never changes once written, so nothing subscribes to it: the rows
+// id. A line changes only when GIST_VERSION does, so nothing subscribes to it: the rows
 // on screen ask once (hooks/useMessageGist) and the answer is kept here. Delta:
 // each answer holds only the messages it was asked about.
 import type { ClientSyncRegistryEntry } from "./clientSyncRegistry";

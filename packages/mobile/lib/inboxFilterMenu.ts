@@ -1,4 +1,4 @@
-// The phone inbox's Filter menu: the desktop's sections (store/RailFilterMenu)
+// The phone inbox's Filter menu: the desktop's sections (LabelChipsRow / LabelChipsPopover)
 // as rows, each with the count of cards the list would hold after picking it.
 // The phone picks one term at a time and a pick replaces the whole filter, so
 // a row's count is the shared predicate run over that one term
@@ -10,9 +10,10 @@ import {
   useInboxStore, computeChipCounts, chipBucketFilters, chipProjectFilters, priorityChipRows, projectOfFromState,
   type BucketItem, type InboxSession,
 } from '@codecast/web/store/inboxStore';
+import type { InboxViewMode } from '@codecast/web/store/clientPrefsTypes';
 import { pickFilterCount, type FilterTermRef, type NestedRows } from '@codecast/web/store/filterPreview';
 import { priorityMenuRows, type PriorityRankOf } from '@codecast/web/store/priorityChips';
-import { machineIdOfChipKey, projectAxisNoun, workProjectIdOfChipKey, workspaceMenuKeys } from '@codecast/web/store/workProjects';
+import { axisKeyShowsCount, machineIdOfChipKey, projectAxisNoun, workProjectIdOfChipKey, workspaceMenuKeys } from '@codecast/web/store/workProjects';
 import { folderShortList } from '@codecast/web/lib/railFolderFilter';
 
 type FilterState = Parameters<typeof pickFilterCount>[1];
@@ -21,6 +22,27 @@ export type FilterMenuRow = { term: FilterTermRef; count: number; selected: bool
 export type FilterMenuHeading = 'Workspaces' | 'Projects' | 'Folders' | 'Machines' | 'Priorities' | 'Labels';
 /** `more`: folders past the short list; `empty`: labels with nothing in them, both one tap away. */
 export type FilterMenuSection = { heading: FilterMenuHeading; rows: FilterMenuRow[]; more?: number; empty?: number };
+
+export type FilterPill = {
+  term: FilterTermRef;
+  count: number;
+  showCount: boolean;
+  selected: boolean;
+  excluded: boolean;
+};
+
+/** Whether a view mode is one of the two flat sorts (recent / time), matching web's InboxViewPicker. */
+export function isSortViewMode(mode: InboxViewMode): boolean {
+  return mode === 'recent' || mode === 'time';
+}
+
+/** Partition available InboxViewModes into Sort by and Group by lists, in web's exact order. */
+export function inboxPickerOptions(modes: readonly InboxViewMode[]): { sorts: InboxViewMode[]; groups: InboxViewMode[] } {
+  return {
+    sorts: modes.filter(isSortViewMode),
+    groups: modes.filter((m) => !isSortViewMode(m)),
+  };
+}
 
 type ShowState = { showFavorites?: boolean; clientState?: { ui?: { inbox_scope?: string } } };
 
@@ -112,4 +134,85 @@ export function filterMenuSections(input: {
     { heading: 'Labels', rows: input.showEmptyLabels ? labelRows : full, ...(empty > 0 ? { empty } : {}) },
   ];
   return sections.filter((s) => s.rows.length > 0 || s.more || s.empty);
+}
+
+/**
+ * The horizontal pill strip for the phone inbox, mirroring web's LabelChipsRow:
+ * 1. Non-empty (or currently active) manual labels in sortLabels order.
+ * 2. Auto-derived projects and folders (`projectCounts`).
+ * 3. Any active workspace, machine, or Top N term pinned into the row while active.
+ * `popoverOnlyCount` counts items that live in the "+N" menu instead of the row
+ * (empty labels + inactive workspaces/machines/Top N), matching web's "+N" pill.
+ */
+export function filterRowPills(input: {
+  state: FilterState & { buckets?: Record<string, BucketItem>; teams?: ReadonlyArray<{ _id?: unknown }> | null; currentUser?: { _id?: unknown } | null };
+  countRows: readonly InboxSession[];
+  bucketByConv: Record<string, string | undefined>;
+  labels: readonly BucketItem[];
+  namedMachine: (deviceId: string) => boolean;
+  priorityRankOf?: PriorityRankOf;
+}): { pills: FilterPill[]; popoverOnlyCount: number } {
+  const { state, countRows, bucketByConv } = input;
+  const counts = computeChipCounts([...countRows], bucketByConv, projectOfFromState(state as never));
+  const labelTerms = chipBucketFilters(state);
+  const projectTerms = chipProjectFilters(state);
+  const labelTermMap = new Map(labelTerms.map((t) => [t.id, t]));
+  const projectTermMap = new Map(projectTerms.map((t) => [t.id, t]));
+
+  const pills: FilterPill[] = [];
+  let emptyLabels = 0;
+  for (const b of input.labels) {
+    const count = counts.bucketCounts[b._id] || 0;
+    const term = labelTermMap.get(b._id);
+    if (count > 0 || term) {
+      pills.push({
+        term: { axis: 'label', id: b._id },
+        count,
+        showCount: true,
+        selected: !!term,
+        excluded: !!term?.exclude,
+      });
+    } else {
+      emptyLabels++;
+    }
+  }
+
+  const wsCountMap = new Map(counts.workspaceCounts);
+  const workspaces: Array<[string, number]> = workspaceMenuKeys(
+    counts.workspaceCounts,
+    state.teams,
+    state.currentUser?._id ? String(state.currentUser._id) : null,
+    projectTerms,
+  ).map((k) => [k, wsCountMap.get(k) ?? 0]);
+  const namedMachines = counts.machineCounts.filter(([k]) => input.namedMachine(machineIdOfChipKey(k)!));
+  const machines = namedMachines.length > 1 ? namedMachines : [];
+  const priorities = priorityMenuRows(input.priorityRankOf ? priorityChipRows(countRows, input.priorityRankOf) : [], projectTerms);
+  const extraAxis = [...machines, ...priorities, ...workspaces];
+
+  const seenAxis = new Set<string>();
+  const pushAxis = (id: string, count: number) => {
+    if (seenAxis.has(id)) return;
+    seenAxis.add(id);
+    const term = projectTermMap.get(id);
+    pills.push({
+      term: { axis: 'project', id, path: projectAxisNoun(id) === 'folder' ? counts.projectPathByName[id] || null : null },
+      count,
+      showCount: axisKeyShowsCount(id),
+      selected: !!term,
+      excluded: !!term?.exclude,
+    });
+  };
+
+  for (const [id, count] of counts.projectCounts) pushAxis(id, count);
+  let inactivePopoverOnly = 0;
+  for (const [id, count] of extraAxis) {
+    if (projectTermMap.has(id)) pushAxis(id, count);
+    else inactivePopoverOnly++;
+  }
+  // Keep any active project-axis term visible even if countRows has 0 matches right now.
+  for (const t of projectTerms) {
+    if (!seenAxis.has(t.id)) pushAxis(t.id, 0);
+  }
+
+  return { pills, popoverOnlyCount: emptyLabels + inactivePopoverOnly };
 }

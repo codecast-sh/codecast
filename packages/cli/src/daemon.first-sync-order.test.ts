@@ -18,6 +18,7 @@ import { vaultRedactionSource } from "./secrets/redactionSource.js";
 import { SyncService } from "./syncService.js";
 import { redactFrame } from "./terminal/paneStream.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { digestFeed } from "./test-helpers/vaultFeed.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const daemonDir = process.env.CODECAST_DIR!; // the run's own scratch folder, which daemon.ts read when it loaded
@@ -33,7 +34,7 @@ const SID = "7d0c3f2e-1111-4222-8333-94fb0c1d2e3f";
 function start(vault: { up: boolean }) {
   const fetch = (async (url: string) => {
     if (!vault.up) throw new TypeError("offline");
-    return Response.json(url.endsWith("version") ? { version: "1" } : { version: "1", values: [{ name: "demo", value: VALUE }] });
+    return Response.json(url.endsWith("version") ? { version: "1" } : digestFeed("1", [{ name: "demo", value: VALUE }]));
   }) as unknown as typeof globalThis.fetch;
   startKnownValueRedaction({
     home: path.join(base, "home"), configDir: path.join(base, "config"), env: () => ({}), settle: { retryMs: 5 },
@@ -74,7 +75,7 @@ function transcript(name: string) {
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1} [redacted:known:demo]`);
 const queueIn = (name: string) => new RetryQueue({ persistPath: path.join(base, `${name}-queue.json`), droppedPath: path.join(base, `${name}-dropped.json`), initialDelayMs: 1, maxDelayMs: 5, maxAttempts: 3, persistDebounceMs: 0 });
 const pass = (t: ReturnType<typeof transcript>, service: SyncService, queue: RetryQueue, cache = {}) =>
-  processSessionFile(t.file, SID, t.cwd, service, "u", undefined, cache, queue, {}, {}, () => {});
+  processSessionFile(t.file, SID, "/nowhere/demo", service, "u", undefined, cache, queue, {}, {}, () => {});
 
 describe("until the first Vault poll answers", () => {
   test("a transcript stays unread through a long wait and a restart, then arrives once and in order", async () => {

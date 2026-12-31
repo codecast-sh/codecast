@@ -40,11 +40,10 @@ import { addressMarkupPictures, addressPagePictures, canNamePictures, isPagePict
 import { appIconProblem, appIconSize, parsePageApp, type PageApp } from "@codecast/shared/contracts/pageApp";
 import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
-import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
+import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageKeeps, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
 import { injectPageTheme } from "@codecast/shared/render";
-import { sha256Hex, passwordHash, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
+import { sha256Hex, passwordMatches, storedPassword, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
 import { ownFileBlob, ownFileUrl } from "./lib/storageUrl";
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -179,10 +178,12 @@ async function buildAccessSet(
   access: AccessInput,
   slug: string,
   existingEditUrl: string | null,
+  /** What the page stores for its password now. */
+  currentPassword: string | null | undefined,
 ): Promise<Record<string, unknown>> {
   const set: Record<string, unknown> = {};
   if (access.password !== undefined) {
-    set.password_hash = access.password === null || access.password === "" ? null : await passwordHash(access.password, slug);
+    set.password_hash = access.password === null || access.password === "" ? null : await storedPassword(access.password, slug, currentPassword);
   }
   if (access.email_gate !== undefined) set.email_gate = !!access.email_gate;
   if (access.expires_in_ms !== undefined) {
@@ -214,7 +215,8 @@ async function buildAccessSet(
 export const MEDIA_POINTER_TYPE = "application/vnd.cast.media+json";
 const MEDIA_EXT = /^(mp4|webm|mov|m4v|mp3|m4a|ogg|wav)$/;
 const MEDIA_MAX_BYTES = 2 * 1024 * 1024 * 1024;
-
+/** How long an upload address may be used. An upload that began inside it runs to its end. */
+const MEDIA_UPLOAD_SECONDS = 300;
 /** A media URL this deployment minted (so a pointer can never redirect elsewhere). */
 function isOwnMediaUrl(url: unknown): url is string {
   const cfg = mediaBucketFromEnv();
@@ -235,7 +237,7 @@ export function mediaDownloadName(asked: string | null, assetPath: string): stri
 
 export const mediaSign = httpAction(async (ctx, request) => {
   try {
-    const { api_token, sha256, size, ext } = await request.json();
+    const { api_token, sha256, size, ext, create_only } = await request.json();
     const who = api_token ? await ctx.runQuery(internal.artifacts.verify, { api_token }) : null;
     if (!who) return json({ error: "Unauthorized" }, 401);
     if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) return json({ error: "Bad sha256" }, 400);
@@ -244,12 +246,23 @@ export const mediaSign = httpAction(async (ctx, request) => {
     const cfg = mediaBucketFromEnv();
     if (!cfg) return json({ error: "Media hosting is not configured on this server" }, 501);
     const key = `media/${sha256}.${ext}`;
-    const sign = (method: "HEAD" | "PUT", expiresSeconds: number) => r2Presign(cfg, method, key, expiresSeconds);
     const url = `${cfg.publicBase}/${key}`;
     // Same bytes already stored: nothing to upload.
-    const head = await fetch(await sign("HEAD", 60), { method: "HEAD" });
+    const head = await fetch(await r2Presign(cfg, "HEAD", key, 60), { method: "HEAD", redirect: "manual" });
     if (head.ok && Number(head.headers.get("content-length")) === size) return json({ url, exists: true });
-    return json({ url, exists: false, upload_url: await sign("PUT", 3600), content_type: contentTypeFor(`x.${ext}`) });
+    // Pages already show what is stored here, so it is never signed for writing again: these are not the bytes the hash names.
+    if (head.ok) return json({ error: "A different file is already stored under this file's address" }, 409);
+    // A store in trouble may be hiding a file that is there.
+    if (head.status !== 404) return json({ error: "Media hosting did not answer, try again" }, 503);
+    const content_type = contentTypeFor(`x.${ext}`);
+    // Several publishers can observe the same 404, so a write to the hash's address is signed create-only. A CLI from
+    // before `create_only` does not send that header: its file gets an address nobody else can name, so it overwrites nothing.
+    if (create_only !== true) {
+      const own = `media/${Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("")}.${ext}`;
+      return json({ url: `${cfg.publicBase}/${own}`, exists: false, upload_url: await r2Presign(cfg, "PUT", own, MEDIA_UPLOAD_SECONDS), content_type });
+    }
+    const upload_url = await r2Presign(cfg, "PUT", key, MEDIA_UPLOAD_SECONDS, undefined, undefined, { "if-none-match": "*" });
+    return json({ url, exists: false, upload_url, content_type });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Internal error" }, 500);
   }
@@ -445,7 +458,6 @@ export const publish = httpAction(async (ctx, request) => {
     const kind = rawKind === "markdown" || rawKind === "bundle" ? rawKind : "html";
     if (kind !== "bundle" && typeof content !== "string") return json({ error: "Missing content" }, 400);
     if (kind === "bundle" && (!Array.isArray(files) || !files.length)) return json({ error: "Bundle publish needs files[]" }, 400);
-
     const who = await ctx.runQuery(internal.artifacts.verify, { api_token });
     if (!who) return json({ error: "Unauthorized" }, 401);
     const refusal = await ctx.runQuery(internal.managedDevices.publishRefusal, { api_token });
@@ -488,7 +500,6 @@ export const publish = httpAction(async (ctx, request) => {
     if (total > MAX_ARTIFACT_BYTES) {
       return json({ error: `${kind === "bundle" ? "Bundle" : "The page with its pictures"} is ${(total / 1024 / 1024).toFixed(1)}MB — the limit is ${MAX_ARTIFACT_MB}MB total.` }, 413);
     }
-
     if (kind === "markdown") {
       sourceText = movePagePictures(content, read.moved);
       contentHash = await pageHash(sourceText, assetInputs);
@@ -522,7 +533,6 @@ export const publish = httpAction(async (ctx, request) => {
       docHtml = movePagePictures(content, read.moved);
       contentHash = await pageHash(docHtml, assetInputs);
     }
-
     const size = new TextEncoder().encode(docHtml).byteLength;
     if (size > MAX_DOCUMENT_BYTES) {
       return json({ error: `The page is ${(size / 1024 / 1024).toFixed(1)}MB — the limit is ${MAX_DOCUMENT_MB}MB for the html itself. Move inlined images and data into files beside it and publish the folder (up to ${MAX_ARTIFACT_MB}MB).` }, 413);
@@ -533,7 +543,7 @@ export const publish = httpAction(async (ctx, request) => {
     if (access && typeof access === "object") {
       const existingEditUrl = existing?.edit_mode === "link" && existing?.edit_key ? "set" : null;
       try {
-        accessSet = await buildAccessSet(access as AccessInput, slug, existingEditUrl);
+        accessSet = await buildAccessSet(access as AccessInput, slug, existingEditUrl, existing?.password_hash);
       } catch (e) {
         return json({ error: e instanceof Error ? e.message : "Invalid access flags" }, 400);
       }
@@ -595,11 +605,19 @@ export const publish = httpAction(async (ctx, request) => {
       plan_id: binding.plan_id,
       data_workspace: dataSet?.workspace,
     });
+    // Live data goes on a closed page or an open one: how a page there is stands after this publish, or how a new one starts.
+    const newPageClosed: boolean = !!dataSet && !gate && !existing && (await ctx.runQuery(internal.pageData.newPageClosed, {
+      user_id: who.user_id,
+      source_path: source_path || undefined,
+      session: sessionConversationId as never,
+      force_new: !!force_new,
+      card_only: accessSet?.card_only as boolean | undefined,
+    }));
     if (gate) {
       const refusal = teamGateRefusal(gate.team_name, (accessSet ?? {}) as { edit_mode?: string });
       if (refusal) return json({ error: refusal }, 403);
       accessSet = { ...(accessSet ?? {}), team_gate: gate.team_id };
-    } else if (dataSet && !(existing ? existing.card_gate && access?.card_only !== false : access?.card_only)) {
+    } else if (dataSet && !(existing ? existing.card_gate && access?.card_only !== false : newPageClosed)) {
       // Live data from a team that turned public sharing off never goes on an
       // open page, whatever device publishes it (a member-gated page is not open).
       const refusal = await ctx.runQuery(internal.managedDevices.publishRefusal, { api_token, workspace: dataSet.workspace });
@@ -648,7 +666,6 @@ export const publish = httpAction(async (ctx, request) => {
         /* bad thumb never blocks a publish */
       }
     }
-
     const result = await ctx.runMutation(internal.artifacts.upsertFromPublish, {
       user_id: who.user_id,
       storage_id: storageId,
@@ -664,6 +681,7 @@ export const publish = httpAction(async (ctx, request) => {
       slug,
       owner_key: ownerKey,
       access: accessSet as never,
+      closed: newPageClosed || undefined,
       assets: assets as never,
       thumb_storage_id: thumbStorageId,
       task_id: binding.task_id,
@@ -708,8 +726,7 @@ export const unlock = httpAction(async (ctx, request) => {
     if (limited) return limited;
     const artifact = await ctx.runQuery(internal.artifacts.bySlug, { slug });
     if (!artifact?.password_hash) return json({ error: "Not found" }, 404);
-    const hash = await passwordHash(password, slug);
-    if (hash !== artifact.password_hash) return json({ error: "Wrong password" }, 403);
+    if (!(await passwordMatches(artifact.password_hash, password, slug))) return json({ error: "Wrong password" }, 403);
     return json({ k: await kTokenFor(artifact.password_hash, slug) });
   } catch {
     return json({ error: "Bad request" }, 400);
@@ -744,9 +761,8 @@ export const manage = httpAction(async (ctx, request) => {
     if (!slug || !owner_key) return json({ error: "Missing slug or owner_key" }, 400);
     const panel = await ctx.runQuery(internal.artifacts.ownerPanel, { slug, owner_key });
     if (!panel) return json({ error: "Not found" }, 403);
-
     if (set && typeof set === "object") {
-      const accessSet = await buildAccessSet(set as AccessInput, slug, panel.edit_url ? "set" : null);
+      const accessSet = await buildAccessSet(set as AccessInput, slug, panel.edit_url ? "set" : null, (await ctx.runQuery(internal.artifacts.bySlug, { slug }))?.password_hash);
       if (typeof set.title === "string" && set.title.trim()) accessSet.title = set.title.trim();
       await ctx.runMutation(internal.artifacts.applyManage, { artifact_id: panel.artifact_id, set: accessSet as never });
     }
@@ -771,14 +787,15 @@ export const manage = httpAction(async (ctx, request) => {
 /** `cast publish set <page> --team`, and --public for a list: close one of the caller's own pages to its decision's team, or
  *  open it again. Says how the page stood and what was done; `dry_run` stops before the change. */
 export const setAudience = action({
-  args: { api_token: v.string(), slug: v.string(), audience: v.union(v.literal("team"), v.literal("public")), dry_run: v.optional(v.boolean()) },
+  args: { api_token: v.string(), slug: v.string(), audience: v.union(v.literal("team"), v.literal("public")), dry_run: v.optional(v.boolean()), from_list: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<any> => {
     const who = await ctx.runQuery(internal.artifacts.verify, { api_token: args.api_token });
     if (!who) throw new Error("Unauthorized");
     const artifact_id = await ctx.runQuery(internal.artifacts.ownPage, { user_id: who.user_id, slug: args.slug });
     if (!artifact_id) return { slug: args.slug, result: "not_found" };
-    const { page } = await ctx.runMutation(internal.artifacts.applyManage, { artifact_id, audience: args.audience, dry_run: args.dry_run });
+    const { page } = await ctx.runMutation(internal.artifacts.applyManage, { artifact_id, audience: args.audience, dry_run: args.dry_run, from_list: args.from_list });
     const { skip, done, ...row } = page!;
+    if (skip === "not_known") return { slug: args.slug, result: "not_known", note: "This page was not closed. Close pages one by one by name." };
     const word = args.audience === "team" ? (done ? "closed" : "would_close") : done ? "opened" : "would_open";
     return { ...row, result: skip ?? word };
   },
@@ -796,12 +813,10 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   if (targetVersion === art.version) return `v${targetVersion} is already current`;
   const past = art.versions.find((x: { version: number }) => x.version === targetVersion);
   if (!past) return `Version ${targetVersion} is no longer available (history keeps the last 20)`;
-
   const mainBlob = await ownFileBlob(ctx, past.storage_id);
   if (!mainBlob) return "Version content missing";
   const mainText = await mainBlob.text();
   const newMain = await ctx.storage.store(new Blob([mainText], { type: "text/html; charset=utf-8" }));
-
   let newSource;
   let sourceText: string | undefined;
   if (past.source_storage_id) {
@@ -811,7 +826,6 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
       newSource = await ctx.storage.store(new Blob([sourceText], { type: "text/markdown; charset=utf-8" }));
     }
   }
-
   const pastAssets = await ctx.runQuery(internal.artifacts.assetsForVersion, {
     artifact_id: art._id,
     version: targetVersion,
@@ -844,7 +858,6 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   contentHash = await withAppHash(contentHash, past.app);
   const setJson: string | null = await ctx.runQuery(internal.pageData.setAt, { artifact_id: art._id, version: targetVersion });
   if (setJson) contentHash = await withDataHash(contentHash, setJson);
-
   const appended = await ctx.runMutation(internal.artifacts.appendVersion, {
     artifact_id: art._id,
     storage_id: newMain,
@@ -897,7 +910,6 @@ export async function applyEditVersion(
 ): Promise<{ version: number; unchanged?: boolean } | { error: string }> {
   const kind = artifact.kind ?? "html";
   const current = await ctx.runQuery(internal.artifacts.assetsForVersion, { artifact_id: artifact._id, version: artifact.version });
-
   let docHtml: string;
   let contentHash: string;
   let sourceStorageId;
@@ -915,7 +927,6 @@ export async function applyEditVersion(
     if (sourceStorageId) await ctx.storage.delete(sourceStorageId).catch(() => {});
     return { version: artifact.version, unchanged: true };
   }
-
   const storageId = await ctx.storage.store(new Blob([docHtml], { type: "text/html; charset=utf-8" }));
 
   // The editor edits the page's text; its files (a bundle's assets, a single
@@ -928,7 +939,6 @@ export async function applyEditVersion(
     const id = await ctx.storage.store(new Blob([buf], { type: a.content_type }));
     assets.push({ path: a.path, storage_id: id, content_type: a.content_type, size: a.size });
   }
-
   const result: { version: number } = await ctx.runMutation(internal.artifacts.appendVersion, {
     artifact_id: artifact._id,
     storage_id: storageId,
@@ -1216,7 +1226,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
   const presentedM = q.get("m");
   const memberGated = isMemberGated(artifact);
   const mToken = memberGated && presentedM
-    && (await ctx.runQuery(internal.artifacts.teamGateAdmits, { artifact_id: artifact._id, m: presentedM }))
+    && (await ctx.runQuery(internal.artifacts.teamGateAdmits, { artifact_id: artifact._id, m: presentedM, ...(isReaderKey(presentedM) ? { at: Date.now() } : {}) }))
     ? presentedM
     : null;
   // The keys this request opened the page with, for the URLs ?app=1 hands back.
@@ -1228,6 +1238,9 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
   }
   // A card's readers were sent by the page's author: their key passes the walls below too.
   const readerKey = isReaderKey(mToken);
+  // It opens the page as it is now, whose pictures name its version: an earlier one may have been another decision's.
+  const asked = [q.get("v"), tail.match(/^_v\/([^/]+)/)?.[1]].filter((v) => v != null);
+  if (readerKey && (q.has("diff") || asked.some((v) => v !== String(artifact.version)))) return json({ error: "Locked" }, 403);
   let kToken = "";
   if (artifact.password_hash && !readerKey) {
     kToken = await kTokenFor(artifact.password_hash, slug);
@@ -1282,7 +1295,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
         // has not been answered by a newer version yet.
         agent: extras.agent,
         gated: { team: memberGated, password: !!artifact.password_hash, email: !!artifact.email_gate },
-        versions: extras.versions,
+        versions: readerKey ? [] : extras.versions,
       }),
       {
         status: 200,
@@ -1568,6 +1581,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
     hasAgent: !!artifact.session_conversation_id,
     card,
     installable,
+    keeps: kind !== "bundle" && !artifact.expires_at && cachePolicy(artifact) === CACHE_PUBLIC && doc.version === artifact.version && (kind === "markdown" || pageKeeps(raw)),
   });
   return pageDocResponse(branded, cachePolicy(artifact), doc.version, false);
 }));

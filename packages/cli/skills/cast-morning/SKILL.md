@@ -14,7 +14,7 @@ cast sessions --state needs-input          # sessions a human must unblock
 cast sessions --state done                 # delivered overnight, waiting to be read
 cast pr ls                                 # reviews landed, checks red, branches behind
 cast task ready                            # unclaimed work; cast task ls --assignee me -s in_progress
-cast trigger ls                            # what ran overnight; cast trigger log <id> for a failure
+cast trigger ls                            # what ran overnight; cast trigger log <id> --report for a failure
 cast feed -s <since> -n 20                 # teammates' sessions since you left
 cast chat channels                         # unread counts; read the busy ones with --since
 cast decisions --project .                 # decisions taken while you were away

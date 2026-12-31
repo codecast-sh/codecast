@@ -10,6 +10,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { useSetupProgress, dismissSetupMeter } from "../../hooks/useSetupProgress";
 import { meterHidden, nextStep, stepReady, type SetupStep } from "../../lib/setupProgress";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { PhoneDialog } from "../settings/PhoneSettings";
 import { SetupStepAction } from "./SetupStepAction";
 import { useT } from "../../hooks/useI18n";
 import { cn } from "../../lib/utils";
@@ -31,11 +32,12 @@ export function SetupMeter() {
   const dismissed = useInboxStore((s) => meterHidden(s.clientState.dismissed));
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
   const next = nextStep(steps);
 
   // A press that finishes the last step leaves the open list up, every row
   // checked, so the person sees it land; the meter goes once they close it.
-  if (!ready || dismissed || (done >= total && !open)) return null;
+  if (!ready || dismissed || (done >= total && !open && !phoneOpen)) return null;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -81,18 +83,24 @@ export function SetupMeter() {
           if ((e.target as Element | null)?.closest?.('[role="dialog"],[role="alertdialog"]')) e.preventDefault();
         }}
       >
-        <SetupChecklist steps={steps} team={team} done={done} total={total} />
+        <SetupChecklist steps={steps} team={team} done={done} total={total} onPhone={() => {
+          setOpen(false);
+          setPhoneOpen(true);
+        }} />
       </PopoverContent>
+      <PhoneDialog source="setup" open={phoneOpen} onOpenChange={setPhoneOpen} />
     </Popover>
   );
 }
 
-export function SetupChecklist({ steps, team, done, total }: {
+export function SetupChecklist({ steps, team, done, total, onPhone }: {
+  onPhone?: () => void;
   steps: SetupStep[];
   team: any | null;
   done: number;
   total: number;
 }) {
+  const t = useT();
   const next = nextStep(steps)?.key;
   return (
     <div data-setup-checklist>
@@ -123,17 +131,17 @@ export function SetupChecklist({ steps, team, done, total }: {
             </span>
             {s.done ? (
               <span className="flex min-w-0 flex-1 items-baseline justify-between gap-3">
-                <span className="truncate text-xs text-sol-text-dim">{s.label}</span>
-                <span className="flex-shrink-0 truncate font-mono text-meta text-sol-text-dim/70">{s.state}</span>
+                <span className="truncate text-xs text-sol-text-dim">{t(s.label)}</span>
+                <span className="flex-shrink-0 truncate font-mono text-meta text-sol-text-dim/70">{s.key === "phone" ? t(s.state) : s.state}</span>
               </span>
             ) : (
               <>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] text-sol-text">{s.label}</span>
-                  <span className="block font-mono text-meta text-sol-text-dim">{s.state}</span>
+                  <span className="block truncate text-[13px] text-sol-text">{t(s.label)}</span>
+                  <span className="block font-mono text-meta text-sol-text-dim">{s.key === "phone" ? t(s.state) : s.state}</span>
                 </span>
                 <span className="flex-shrink-0">
-                  {stepReady(steps, s) && <SetupStepAction step={s} team={team} look={s.key === next ? "strip" : "row"} />}
+                  {stepReady(steps, s) && <SetupStepAction step={s} team={team} onAct={s.key === "phone" ? onPhone : undefined} look={s.key === next ? "strip" : "row"} />}
                 </span>
               </>
             )}

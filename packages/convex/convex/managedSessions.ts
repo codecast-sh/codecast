@@ -1,3 +1,4 @@
+import { settlePinReopened } from "./lib/pinReopened";
 import { mutation, query, internalMutation, type MutationCtx } from "./functions";
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
 import { reapableRows } from "./lib/temporaryHold";
@@ -14,6 +15,7 @@ import { openTaskValidator } from "./lib/openTasksValidator";
 import { internal } from "./_generated/api";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS, NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS } from "./inboxFilters";
 import { statusForStatuslessWake } from "./lib/statuslessWake";
+import { arriveRefusal, holdRowOf, leaveRefusal } from "./lib/machineChange";
 import { isDaemonManagedRow } from "./lib/liveSessions";
 import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
@@ -33,13 +35,14 @@ import { releaseDecisionPushes } from "./lib/decisionPush";
 // own push) lands asynchronously right after this write — the short delay lets
 // the check see it and stand down. Any newer status change makes a scheduled
 // check a no-op: it re-validates agent_status_updated_at at fire time.
-async function scheduleNeedsInputCheck(
+export async function scheduleNeedsInputCheck(
   ctx: any,
   conversationId: Id<"conversations">,
   agentStatus: string,
   statusTs: number,
   sessionBoundary?: boolean,
 ): Promise<void> {
+  await settlePinReopened(ctx, conversationId, agentStatus, statusTs);
   // A SESSION BOUNDARY settles the row without a turn having ended (a resume, a
   // clear, a manual /compact). Nobody was working, so nobody is waiting: the
   // push must not chime and the settle classifier must not invent a verdict for
@@ -60,18 +63,19 @@ async function scheduleNeedsInputCheck(
         : agentStatus === "stopped"
           ? NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS
           : null;
-  if (delay === null) return;
-  if (agentStatus !== "done") await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, { // a done claim's refuting verdict pushes itself (idleSummary)
-    conversation_id: conversationId,
-    status_ts: statusTs,
-  });
-  // The settle classifier rides the same idle or done transition (it checks a
-  // done claim) under its OWN gate (idleSummary.classifySettle): the push check
-  // stands down for pinned, agent-spawned and schedule-run rows, which still need a verdict.
-  if (agentStatus === "idle" || agentStatus === "done") {
-    await ctx.scheduler.runAfter(delay, internal.idleSummary.classifySettle, {
-      conversation_id: conversationId,
-      status_ts: statusTs,
+  // Parked and done turns can still ask a question in prose. Classify
+  // them with idle turns, without sending the ordinary idle push.
+  // A subagent whose parent ended is checked at done as well: with a card still
+  // open, the check is what lists it for its person (notifications askingCard).
+  const alone = agentStatus === "done" ? await ctx.db.get(conversationId) : null;
+  if (delay !== null && (agentStatus !== "done" || (alone?.is_subagent && alone.parent_released_at != null))) {
+    await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, {
+      conversation_id: conversationId, status_ts: statusTs,
+    });
+  }
+  if (agentStatus === "idle" || agentStatus === "done" || agentStatus === "waiting" || agentStatus === "dormant") {
+    await ctx.scheduler.runAfter(NEEDS_INPUT_IDLE_CHECK_DELAY_MS, internal.idleSummary.classifySettle, {
+      conversation_id: conversationId, status_ts: statusTs,
     });
   }
 }
@@ -171,7 +175,8 @@ export async function performRegisterManagedSession(
           ownerDevice &&
           !ownerDevice.is_remote &&
           Date.now() - ownerDevice.last_seen < 2 * 60 * 1000;
-        if (ownerOnline) {
+        // A machine kept for its records or switched off on purpose keeps its sessions, online or not, and takes none from another machine.
+        if (ownerOnline || leaveRefusal(await holdRowOf(ctx, ownerDevice)) || arriveRefusal(await holdRowOf(ctx, ownedDevice))) {
           return { notOwner: true as const, owner } as any;
         }
         // Owner offline, or owner is a remote box → fall through and reclaim (stamp below).

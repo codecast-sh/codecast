@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from "react";
 import { SessionWorkProject } from "../projects/SessionWorkProject";
 import { SessionTaskChip } from "../work/SessionTaskChip";
-import { Pin, Star, Square, Workflow, X } from "lucide-react";
+import { Pin, Star, Workflow, X } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import Link from "next/link";
-import { withSafetyBlock, isClosedSession, isClosedHidden, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
+import { withSafetyBlock, isClosedSession, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
 import { NOTICE_DOT, NOTICE_ROW_WORD } from "../../lib/hostedNotice";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatIdleDuration, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
@@ -15,7 +15,7 @@ import { sessionCardSummary } from "../../lib/sessionSummary";
 import { isHandoffFrom } from "../../lib/sessionHandoff";
 import { sessionNeedWord, threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATUS_META } from "../../lib/threadState";
 import { rowUnresponsive } from "../../lib/liveness";
-import { keepsPinAt, undeliveredLine } from "../../lib/machineWait";
+import { keepsPinAt, machineLine } from "../../lib/machineWait";
 import { getProjectName, isFork, isAgentActive, showsBlockedBadge } from "../../store/inboxStore";
 import { msgCountColor } from "../../lib/conversationProcessor";
 import { ViewerFaces } from "../presence/ViewerFaces";
@@ -55,7 +55,7 @@ import {
   SelectTick,
   UnreadDot,
 } from "./SessionCardParts";
-import { SessionCloseTip } from "./SessionCloseTip";
+import { SessionActions } from "./SessionActions";
 import { CardAuthor } from "./CardAuthor";
 
 const NO_PRS: readonly LinkedPr[] = [];
@@ -194,7 +194,7 @@ export function SessionCardView({
   const stateView = threadStateView(session, session.message_count, now, sectionStatus ?? placedStatus);
   // A message the machine has not taken is what this row needs the person for,
   // so it takes the line. One whose pin stands over the wait has no fault to mark.
-  const undelivered = isPendingWorking ? null : undeliveredLine(session, now);
+  const undelivered = isPendingWorking ? null : machineLine(session, now);
   // What kind of help it needs, said before the line while the card sits under Needs You.
   const needWord = !isPendingSend && (sectionStatus ?? placedStatus) === "blocked" ? sessionNeedWord(session) : null;
   const unresponsive = rowUnresponsive(session) && !keepsPinAt(session, now);
@@ -377,17 +377,7 @@ export function SessionCardView({
         {!isForeignSession && (onClose || onDefer || onPin) && (
           <div data-sv-fade className={`absolute top-0 bottom-0 right-0 flex items-center gap-1 py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity pl-8 pr-2 bg-gradient-to-r from-transparent to-sol-bg-alt`}>
             {onClose && (
-              <ShortcutTooltip label={<SessionCloseTip session={session} />} action="session.close" side="left">
-              <button
-                aria-label="Close"
-                onClick={(e) => { e.stopPropagation(); onClose(session._id); }}
-                className="p-0.5 rounded text-sol-text-dim hover:text-sol-text transition-colors"
-              >
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-              </ShortcutTooltip>
+              <SessionActions id={session._id} onDone={() => onClose(session._id)} />
             )}
           </div>
         )}
@@ -395,16 +385,12 @@ export function SessionCardView({
           <div className="absolute top-1 right-1.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             {onKill && (
               <button
-                aria-label={isStashed || isClosedSession(session) ? "Kill" : "Remove from list"}
-                title={isStashed || isClosedSession(session) ? "Kill" : "Remove from list"}
+                aria-label={isStashed || isClosedSession(session) ? "Done" : "Remove from list"}
+                title={isStashed || isClosedSession(session) ? "Done" : "Remove from list"}
                 onClick={(e) => { e.stopPropagation(); onKill(session._id); }}
                 className="p-0.5 rounded text-sol-text-dim hover:text-sol-red transition-colors"
               >
-                {isStashed || isClosedSession(session) ? <Square aria-hidden data-kill-glyph className="w-3 h-3" /> : (
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                )}
+                <X aria-hidden className="w-3 h-3" />
               </button>
             )}
             {onRestore && (
@@ -517,11 +503,6 @@ export function SessionCardView({
                 <SessionAgentIcon row={session} profile={profile} className="w-3.5 h-3.5" />
               </span>
             ) : null}
-            </span>
-          )}
-          {isStashed && isClosedHidden(session) && (
-            <span className="flex-shrink-0 flex items-center text-sol-text-dim" title="Closed">
-              <X className="w-3 h-3" aria-label="Closed" />
             </span>
           )}
           {/* Unread sits in the card's left margin, beside the title, so it

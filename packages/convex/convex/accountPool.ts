@@ -33,11 +33,14 @@ import { isTeamMember } from "./privacy";
 import { profileCanRun, profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
 import { lineHostsRefuse } from "./ccSwitchAhead";
+import { applyLimitMarks, noteMark, withLimitMark, type LimitMark, type LimitMarks } from "./lib/limitMarks";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
-import { isCiReservation, POOL_PROFILE_PREFIX } from "@codecast/shared/contracts";
+import { isCiReservation, POOL_PROFILE_PREFIX, UNSAVED_LOGIN_NAME } from "@codecast/shared/contracts";
 import { Share } from "./lib/personalShares";
+import { deviceMayHold, POOL_LABELS, servingRow } from "./lib/poolPlacement";
 import { poolMasks } from "./lib/poolLogins";
+import { placerFor } from "./lib/accountSpread";
 
 type Ctx = { db: any };
 
@@ -53,47 +56,6 @@ export const SEALER_STALE_MS = 3 * 24 * 60 * 60 * 1000;
 export function poolProfileName(email: string): string {
   const local = normalizeEmail(email).split("@")[0].replace(/[^a-z0-9._-]/g, "") || "account";
   return `${POOL_PROFILE_PREFIX}${local}`.slice(0, 41);
-}
-
-/** The pool label that opens a share to the team's line hosts. */
-export const LINE_POOL = "line";
-/** Every label a share may carry. */
-export const POOL_LABELS: readonly string[] = [LINE_POOL];
-
-type HoldingDevice = Pick<Doc<"devices">, "device_id" | "is_remote" | "line_slots" | "user_id">;
-
-const runsLineWork = (device: Pick<Doc<"devices">, "is_remote" | "line_slots">) => !!device.is_remote && !!device.line_slots?.length;
-const oldest = (rows: Share[]) => [...rows].sort((a, b) => a._creationTime - b._creationTime)[0];
-
-/**
- * The one row of an account that puts it on one of its owner's machines: the
- * personal row when it reaches the machine (no device list, or the machine on
- * it); else, on a host running line work, the oldest line-labelled team row.
- * An account with no personal row yet (shared before the personal pool
- * existed) reaches the owner's machines through its oldest team row until
- * ensurePersonalShares writes one. `rows` is every row of the account's.
- */
-export function servingRow(rows: Share[], device: HoldingDevice): Share | undefined {
-  const personal = rows.find((r) => !r.team_id);
-  if (personal) {
-    if (!personal.device_ids || personal.device_ids.includes(device.device_id)) return personal;
-  } else if (!runsLineWork(device)) {
-    return oldest(rows);
-  }
-  if (!runsLineWork(device)) return undefined;
-  return oldest(rows.filter((r) => r.team_id && r.pools?.includes(LINE_POOL)));
-}
-
-/** May this machine hold a copy of the share? One of the owner's through
- *  servingRow (`ownerRows`: every row of the account's). A teammate's: every
- *  personal machine of a team share, and a cloud host only when the share is
- *  in the line pool and the host runs line work. A personal row reaches no
- *  one else. */
-export function deviceMayHold(share: Share, device: HoldingDevice, ownerRows: Share[] = [share]): boolean {
-  if (String(device.user_id) === String(share.user_id)) return servingRow(ownerRows, device)?._id === share._id;
-  if (!share.team_id) return false;
-  if (!device.is_remote) return true;
-  return !!share.pools?.includes(LINE_POOL) && runsLineWork(device);
 }
 
 /** One account in one pool, as the web keys it before the server row exists. */
@@ -187,7 +149,8 @@ async function holderDevice(ctx: Ctx, share: Share, now = Date.now()): Promise<D
  */
 export class PoolReads {
   private memo = new Map<string, Promise<any>>();
-  constructor(readonly ctx: Ctx) {}
+  /** `marked` false: meters as the machines read them, without the limits kept for their accounts. */
+  constructor(readonly ctx: Ctx, private readonly marked = true) {}
 
   private once<T>(key: string, read: () => Promise<T>): Promise<T> {
     let hit = this.memo.get(key);
@@ -217,6 +180,12 @@ export class PoolReads {
 
   share(id: string): Promise<Share | null> {
     return this.once(`share|${id}`, () => shareById(this.ctx, id));
+  }
+
+  /** The newest 5 hour limit on a login its owner holds (lib/limitMarks.ts). */
+  limit(owner: Id<"users">, email: string): Promise<LimitMark | null> {
+    if (!this.marked) return Promise.resolve(null);
+    return this.once(`limit|${owner}|${email}`, () => this.ctx.db.query("account_limits").withIndex("by_user_email", (q: any) => q.eq("user_id", owner).eq("email", email)).first());
   }
 
   /** The user and everyone on a team with them. */
@@ -483,6 +452,11 @@ export const poolForDevice = query({
     for (const copy of mine) {
       const share: Share | null = await ctx.db.get(copy.share_id);
       if (!share || !(await mayDraw(ctx, share, userId))) continue;
+      // The machine has a live setup-token of its own for the account again: the
+      // copy would only list the account twice. The row stays, so the copy is
+      // back at once if that token dies. A host keeps its copy: its fleet
+      // carries nothing else (the CLI's fleetStoreEnabled).
+      if (self && !self.is_remote && profileHasSetupToken(holderProfile(self, share.email), now)) continue;
       // A host that stopped running line work, a share taken out of the line
       // pool, a machine taken off the account's device list, or a row of
       // one's own account that no longer serves this machine: drop the copy.
@@ -578,6 +552,7 @@ async function bestSharedUsage(reads: PoolReads, userId: Id<"users">, emails: re
   const want = normalizeEmail(emails[0] ?? "");
   if (!want) return undefined;
   let best: { at: number; usage: any } | undefined;
+  const marks: LimitMarks = new Map();
   for (const uid of await reads.teammates(userId)) {
     const seen = new Set<string>();
     for (const raw of emails) {
@@ -586,6 +561,7 @@ async function bestSharedUsage(reads: PoolReads, userId: Id<"users">, emails: re
         seen.add(String(share._id));
         if (!(await reads.mayDraw(share, userId))) continue;
         const holder = holderProfile(await reads.holder(share), share.email);
+        noteMark(marks, want, await reads.limit(share.user_id, share.email));
         const usage = holder?.usage;
         const at = usage?.fetched_at;
         if (!usage || typeof at !== "number" || at <= 0) continue;
@@ -593,7 +569,7 @@ async function bestSharedUsage(reads: PoolReads, userId: Id<"users">, emails: re
       }
     }
   }
-  return best?.usage;
+  return withLimitMark(best?.usage, marks.get(want), Date.now());
 }
 
 /** A profile of `email` that still has no reading takes the best holder meter
@@ -652,39 +628,43 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
   // Shared reads when the caller overlays several machines in one query.
   reads: PoolReads = new PoolReads(ctx),
 ): Promise<P[]> {
+  const now = Date.now();
   const out: P[] = [];
-  if (profiles.some((p) => p.pool_share_id)) {
-    for (const p of profiles) {
-      if (!p.pool_share_id) { out.push(p); continue; }
-      const share = await reads.share(p.pool_share_id);
-      if (!share || !(await reads.mayDraw(share, userId))) continue;
-      const holder = holderProfile(await reads.holder(share), share.email);
-      // The holder's verdict on the account travels with its meter. A drawer
-      // never probes a copy it is not running, so without this a copy whose
-      // account lapsed kept its last reading (19% of the week, 74 hours old)
-      // and ranked as the roomiest target: the fleet moved onto it and every
-      // turn failed on "can't use your Claude subscription" (2026-12-18).
-      // The copy's own setup-token is the holder's sealed one, so it cannot
-      // vouch for the account: the copy reads as refused, which no live token
-      // overrides (canCarrySessions).
-      // The holder keeps the account's token, so a holder whose own login is
-      // dead with no live setup-token (a refused refresh, or an organization
-      // that refuses subscription access, which the heartbeat reports the same
-      // way) means every copy it sealed is dead with it.
-      const dead = p.access_refused_at ?? (profileNeedsSignIn(holder, Date.now()) ? holder?.login_expired_at : undefined);
-      out.push({ ...p, usage: accountUsage(holder?.usage, p.usage), ...(dead ? { access_refused_at: dead } : {}) });
+  // A limit message counts for every copy of the login on this machine: its
+  // own sign-in, and copies drawn through anyone's share.
+  const marks: LimitMarks = new Map();
+  for (const p of profiles) {
+    if (!p.pool_share_id) {
+      if (p.email) noteMark(marks, p.email, await reads.limit(userId, normalizeEmail(p.email)));
+      out.push(p);
+      continue;
     }
-  } else {
-    out.push(...profiles);
+    const share = await reads.share(p.pool_share_id);
+    if (!share || !(await reads.mayDraw(share, userId))) continue;
+    noteMark(marks, share.email, await reads.limit(share.user_id, share.email));
+    const holder = holderProfile(await reads.holder(share), share.email);
+    // The holder's verdict on the account travels with its meter. A drawer
+    // never probes a copy it is not running, so without this a copy whose
+    // account lapsed kept its last reading (19% of the week, 74 hours old)
+    // and ranked as the roomiest target: the fleet moved onto it and every
+    // turn failed on "can't use your Claude subscription" (2026-12-18).
+    // The copy's own setup-token is the holder's sealed one, so it cannot
+    // vouch for the account: the copy reads as refused, which no live token
+    // overrides (canCarrySessions).
+    // The holder keeps the account's token, so a holder whose own login is
+    // dead with no live setup-token (a refused refresh, or an organization
+    // that refuses subscription access, which the heartbeat reports the same
+    // way) means every copy it sealed is dead with it.
+    const dead = p.access_refused_at ?? (profileNeedsSignIn(holder, Date.now()) ? holder?.login_expired_at : undefined);
+    out.push({ ...p, usage: accountUsage(holder?.usage, p.usage), ...(dead ? { access_refused_at: dead } : {}) });
   }
-  const filled = await fillUnmeasuredSharedUsage(reads, userId, out);
+  const filled = applyLimitMarks(await fillUnmeasuredSharedUsage(reads, userId, out), marks, now);
   return withSpendCap(filled, caps ?? await spendCapsOf(ctx, userId, Date.now()));
 }
 
 /**
- * The pool copies one of the caller's machines holds, each with the meter
- * auto-switch ranks it on (poolUsageOverlay), for `cast usage`. A copy the
- * caller may no longer draw is left out, as the overlay leaves it out.
+ * One machine's accounts for `cast usage`, each with what auto-switch ranks it on.
+ * A copy the caller may no longer draw is left out, and none tells its address.
  */
 export const poolMetersForDevice = query({
   args: { api_token: v.optional(v.string()), device_id: v.string() },
@@ -692,9 +672,10 @@ export const poolMetersForDevice = query({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const device = (await ownerDevices(ctx, userId)).find((d) => d.device_id === args.device_id);
-    const copies = (device?.cc_accounts?.profiles ?? []).filter((p) => p.pool_share_id);
-    const overlaid = await poolUsageOverlay(ctx, userId, copies);
-    return overlaid.map((p) => ({ name: p.name, pool_share_id: p.pool_share_id, usage: p.usage ?? null }));
+    const { profiles = [], active_email } = device?.cc_accounts ?? {};
+    const unsaved = active_email && !profiles.some((p) => p.email === active_email) ? [{ name: UNSAVED_LOGIN_NAME, email: active_email }] : [];
+    const [place, overlaid] = [await placerFor(ctx, device, Date.now()), await poolUsageOverlay(ctx, userId, [...profiles, ...unsaved] as typeof profiles)];
+    return overlaid.map((p) => ({ name: p.name, pool_share_id: p.pool_share_id, ...(p.pool_share_id ? {} : { email: p.email }), usage: p.usage ?? null, ...place(p) }));
   },
 });
 
@@ -712,7 +693,7 @@ export const listPool = query({
     if (!userId) return [];
     const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
     const cutoff = dayStartUtc(Date.now() - (POOL_SPLIT_DAYS - 1) * 24 * 3600_000);
-    const [namer, masks] = [personNamer(ctx, userId), await poolMasks(ctx, userId)];
+    const [namer, masks, reads] = [personNamer(ctx, userId), await poolMasks(ctx, userId), new PoolReads(ctx)];
     const names = new Map<string, string>();
     const nameOf = async (id: Id<"users">) => {
       const key = String(id);
@@ -756,7 +737,7 @@ export const listPool = query({
         profile_name: holder?.name ? masks.profileLabel(String(share._id)) ?? holder.name : null, // a profile is named for a login the reader may not read, so it reads as its label
         tier: holder?.tier ?? null,
         subscription: holder?.subscription ?? null,
-        usage: holder?.usage ?? null,
+        usage: withLimitMark(holder?.usage, await reads.limit(share.user_id, share.email), Date.now()) ?? null,
         machines: copies.filter((c: any) => memberIds.has(String(c.user_id))).length,
         shared_at: share.shared_at,
         split,

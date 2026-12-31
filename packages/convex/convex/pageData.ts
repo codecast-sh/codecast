@@ -6,7 +6,7 @@
 // gates), and the runtime the page loads is lib/castData.ts.
 
 import { v } from "convex/values";
-import { pageToUpdate } from "./lib/cardPages";
+import { pageToUpdate, startsClosed } from "./lib/cardPages";
 import { action, internalAction, internalMutation, internalQuery } from "./functions";
 import type { ActionCtx } from "./functions";
 import { internal } from "./_generated/api";
@@ -20,6 +20,7 @@ import {
 } from "@codecast/shared/contracts/pageData";
 import { PAGE_READERS, queryText, type ReaderScope, type FetchDeps, type Table } from "./lib/pageReaders";
 import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
+import { holdsItsCells, withoutClosedCells } from "./lib/limitedDoc";
 import { createWorkContext } from "./data";
 import { verifyApiToken } from "./apiTokens";
 import { runHogql } from "./sources/posthog";
@@ -108,6 +109,12 @@ export const validateDeclaration = internalQuery({
     }
     return { ok: true, workspace, queries, ...(parsed.state ? { state: parsed.state } : {}) };
   },
+});
+
+/** What artifacts.upsertFromPublish will say of a new page (startsClosed), for the publish action's own checks before it. */
+export const newPageClosed = internalQuery({
+  args: { user_id: v.id("users"), source_path: v.optional(v.string()), session: v.optional(v.id("conversations")), force_new: v.boolean(), card_only: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<boolean> => await startsClosed(ctx, args),
 });
 
 /**
@@ -218,6 +225,7 @@ async function claimStale(ctx: any, artifactId: Id<"artifacts">, queryId: string
   for (const row of rows) {
     if (dueAt(row) > now) continue;
     if (row.lease_until && row.lease_until > now) continue;
+    if (await holdsItsCells(ctx, row)) continue;
     await ctx.db.patch(row._id, { lease_until: now + PAGE_DATA_LIMITS.lease_ms });
     await ctx.scheduler.runAfter(0, internal.pageData.refresh, { id: row._id });
     claimed.push(row.query_id);
@@ -232,7 +240,7 @@ export const claimRefresh = internalMutation({
     if (args.force) {
       // The owner asked (cast publish data --refresh): due now, but a running refresh still holds.
       const rows = await ctx.db.query("page_queries").withIndex("by_artifact", (q) => (args.query_id ? q.eq("artifact_id", args.artifact_id).eq("query_id", args.query_id) : q.eq("artifact_id", args.artifact_id))).collect();
-      for (const row of rows) if (!(row.lease_until && row.lease_until > now)) await ctx.db.patch(row._id, { refreshed_at: undefined, attempted_at: undefined });
+      for (const row of rows) if (!(row.lease_until && row.lease_until > now) && !(await holdsItsCells(ctx, row))) await ctx.db.patch(row._id, { refreshed_at: undefined, attempted_at: undefined });
     }
     return await claimStale(ctx, args.artifact_id, args.query_id ?? null, now);
   },
@@ -364,6 +372,8 @@ export const storeResult = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.id);
     if (!row || row.args_json !== args.args_json) return;
+    // A read under way when the sheet was limited, or one its owner asked for by hand.
+    if (await holdsItsCells(ctx, row)) return void (await ctx.db.patch(args.id, { lease_until: undefined }));
     if (args.result_json !== undefined) {
       await ctx.db.patch(args.id, { result_json: args.result_json, truncated: args.truncated, refreshed_at: args.at, attempted_at: args.at, error: undefined, lease_until: undefined, updated_at: args.at });
     } else {
@@ -390,7 +400,9 @@ export const forServe = internalQuery({
       .query("page_queries")
       .withIndex("by_artifact", (q) => (args.query_id ? q.eq("artifact_id", args.artifact_id).eq("query_id", args.query_id) : q.eq("artifact_id", args.artifact_id)))
       .collect();
-    return rows.sort((a, b) => a.position - b.position);
+    // The gates say who may open the page, not who is reading it, so nobody in particular is.
+    const shown = await Promise.all(rows.map((r) => withoutClosedCells(ctx, r, r.reader, null, args.artifact_id)));
+    return shown.sort((a, b) => a.position - b.position);
   },
 });
 
@@ -484,7 +496,8 @@ export const ownerQueries = internalQuery({
         : await pageToUpdate(ctx, { user_id: args.owner, source_path: args.target, card: false });
     if (!artifact) return null;
     const rows = await ctx.db.query("page_queries").withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id)).collect();
-    return { artifact_id: artifact._id, slug: artifact.slug, title: artifact.title, rows: rows.sort((a, b) => a.position - b.position) };
+    const shown = await Promise.all(rows.map((r) => withoutClosedCells(ctx, r, r.reader, args.owner, artifact._id)));
+    return { artifact_id: artifact._id, slug: artifact.slug, title: artifact.title, rows: shown.sort((a, b) => a.position - b.position) };
   },
 });
 

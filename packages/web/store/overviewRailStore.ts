@@ -13,7 +13,7 @@ import { selectCommentRailOpen, useInboxStore } from "./inboxStore";
 
 export const OVERVIEW_MIN_W = 280;
 export const OVERVIEW_MAX_W = 560;
-export const OVERVIEW_DEFAULT_W = 340;
+export const OVERVIEW_DEFAULT_W = 380;
 /** Docking on its own, the overview leaves the conversation a width that reads comfortably and still shows its title. */
 export const TRANSCRIPT_COMFORT_W = 600;
 /** Docked because the person asked for it in a tight pane, it leaves the conversation at least this. */

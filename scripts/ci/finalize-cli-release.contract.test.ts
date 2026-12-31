@@ -34,6 +34,7 @@ const DRAFT_ASSERTION = "Verify the release is still a draft";
 const ASSET_CHECK = "Verify every required release asset is present";
 const PUBLISH = "Publish the GitHub release";
 const LATEST_JSON = "Publish latest.json last";
+const NEW_TOKEN = "Get a new GitHub token";
 
 describe("the job as a whole", () => {
   test("serializes against every other release run", () => {
@@ -174,7 +175,7 @@ describe("nothing publishes the release before the checks", () => {
     expect(step(ASSET_CHECK).run.trim()).toBe(
       'bun scripts/ci/verify-release-required-assets.ts "v$RELEASE_VERSION"',
     );
-    expect(step(ASSET_CHECK).env.GH_TOKEN).toBe("${{ github.token }}");
+    expect(step(ASSET_CHECK).env.GH_TOKEN).toBe("${{ env.RELEASE_TOKEN || github.token }}");
   });
 
   test("the publish step converges and is not a prerelease", () => {
@@ -529,6 +530,46 @@ describe("the darwin pair from the builder, the rest built here", () => {
     const unknown = validate({ "codecast-darwin-arm64": darwin, "codecast-darwin-x64": darwin, "codecast-freebsd-x64": darwin });
     expect(unknown.code).not.toBe(0);
     expect(unknown.out).toContain("artifact manifest contains an unexpected filename");
+  });
+
+  /** The build step up to its manifest, with a git, a bun and a jq that write down what they were given. */
+  function build(bunInstall: string) {
+    const run = step("Build the non-macOS binaries").run as string;
+    const root = mkdtempSync(join(tmpdir(), "cli-build-packages-"));
+    const bin = join(root, "bin");
+    const shared = join(root, "machine-cache");
+    try {
+      for (const d of [bin, shared]) mkdirSync(d);
+      writeFileSync(join(shared, "kept"), "kept");
+      const fake = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+      fake("git", `case "$2" in add) mkdir -p "$4/packages/cli/scripts"; echo : > "$4/packages/cli/scripts/guard-no-src-shadow.sh"; echo '{}' > "$4/packages/cli/package.json"; echo 'const finalizeTargets = 1' > "$4/packages/cli/scripts/build-with-native.ts" ;; remove) rm -rf "$4" ;; esac`);
+      fake("bun", `echo "$1 $BUN_INSTALL_CACHE_DIR" >> "${join(root, "bun.log")}"\n[[ "$1" == install ]] || exit 0\n${bunInstall}`);
+      fake("timeout", 'while [[ "$1" == --* ]]; do shift; done\necho "limit $1"; shift; exec "$@"');
+      writeFileSync(join(root, "release-expected.json"), "{}");
+      const r = Bun.spawnSync(["bash", "-c", run.slice(0, run.lastIndexOf("for artifact in \\"))], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, GITHUB_WORKSPACE: root, SOURCE_COMMIT: "abc", RELEASE_VERSION: "1.2.4", BUN_INSTALL_CACHE_DIR: shared },
+      });
+      return { code: r.exitCode, out: r.stdout.toString(), root, calls: readFileSync(join(root, "bun.log"), "utf8").trim().split("\n"), left: readdirSync(root), shared: readdirSync(shared) };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("the build installs into a folder of its own, uses only that one, and takes it away", () => {
+    const r = build('mkdir -p "$BUN_INSTALL_CACHE_DIR"; echo x > "$BUN_INSTALL_CACHE_DIR/a-package"');
+    expect(r.code).toBe(0);
+    expect(r.calls.map((c) => c.split(" ")[0])).toEqual(["install", "scripts/build-with-native.ts", `${r.root}/packages/cli/scripts/verify-no-autoload.ts`]);
+    expect(new Set(r.calls.map((c) => c.split(" ")[1]))).toEqual(new Set([join(r.root, "cli-build-packages")]));
+    expect(r.out).toContain("limit 600");
+    expect(r.left).not.toContain("cli-build-packages");
+    expect(r.left).not.toContain("cli-build");
+    expect(r.shared).toEqual(["kept"]);
+  });
+
+  test("an install that fails or runs out of time stops the release, with nothing built", () => {
+    const r = build("exit 124");
+    expect(r.code).toBe(124);
+    expect(r.calls).toHaveLength(1);
   });
 
   test("the build step adds each linux and windows binary it built to the manifest", () => {
@@ -931,9 +972,27 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
   test("a dry run writes nothing: every step that stages, tags or publishes is skipped", () => {
     const writes = ["Wait for the two darwin staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Tag the source commit", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
     for (const name of writes) expect(step(name).if, name).toBe("${{ !inputs.dry_run }}");
+    // The one step that asks for a token is skipped too, and it runs only for a release codecast itself sends.
+    expect(step(NEW_TOKEN).if).toBe("${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER == 'codecast' && inputs.deploy != '' }}");
     // Every step after the validation is either one of those, the build, or a gate.
     const free = new Set(["Use the host's own tools", "Validate immutable release identity and source", "Build the non-macOS binaries", "Wait for CI on the source commit", CODECAST_GATE]);
-    for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect(writes, s.name).toContain(s.name);
+    for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect([...writes, NEW_TOKEN], s.name).toContain(s.name);
+  });
+
+  test("no step goes on after the token is refused, and nothing before the tag uses the new one", () => {
+    const from = at(NEW_TOKEN);
+    expect(names[from + 1]).toBe("Tag the source commit");
+    expect(steps[from]["continue-on-error"]).toBeUndefined();
+    for (const s of steps.slice(from)) expect(String(s.if ?? ""), s.name).not.toMatch(/always\(\)|failure\(\)|cancelled\(\)/);
+    for (const s of steps.slice(0, from)) expect(JSON.stringify(s), s.name).not.toContain("RELEASE_TOKEN");
+  });
+
+  test("the new GitHub token is asked for after the publication claim, and every later GitHub call uses it", () => {
+    const claim = runs.find(({ run }) => run.includes("http://localhost/publish"))!;
+    expect(at(claim.name)).toBeLessThan(at(NEW_TOKEN));
+    const later = steps.slice(at(NEW_TOKEN)).flatMap((s) => s.env?.GH_TOKEN ? [{ name: s.name, token: String(s.env.GH_TOKEN) }] : []);
+    expect(later.length).toBeGreaterThan(0);
+    for (const s of later) expect(s.token, s.name).toBe("${{ env.RELEASE_TOKEN || github.token }}");
   });
 
   test("a dry run builds the non-macOS binaries too", () => {

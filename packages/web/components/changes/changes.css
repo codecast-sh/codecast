@@ -48,6 +48,10 @@ a.chg:hover, .chg:focus-visible, [data-state="open"] > .chg {
   --chg-bg: color-mix(in srgb, var(--sol-red) 13%, transparent);
   --chg-ring: color-mix(in srgb, var(--sol-red) 42%, transparent);
 }
+/* In a row or a card that names the change: no box of its own, and a long detail gives way before the word does. */
+.chg[data-bare] { padding: 0; background: none; box-shadow: none; }
+.chg[data-bare] .chg-word { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chg[data-bare] .chg-detail { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chg[data-tone="dim"] .chg-name { text-decoration: line-through; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
 
 .chg-glyph { width: 1.02em; height: 1.02em; flex: none; color: var(--sol-text-muted); }
@@ -56,7 +60,7 @@ a.chg:hover, .chg:focus-visible, [data-state="open"] > .chg {
 .chg-name[data-mono] { font-family: var(--font-mono); font-size: 0.94em; letter-spacing: -0.015em; }
 /* The now's glyph after the track: the state a reference shows instead of a word. */
 .chg-now { width: 0.95em; height: 0.95em; flex: none; color: var(--chg-ink); }
-:is(.chg, .chg-seg)[data-tone="muted"] .chg-now { color: var(--sol-text-muted); }
+:is(.chg, .chg-seg):is([data-tone="muted"], [data-tone="dim"]) .chg-now { color: var(--sol-text-muted); }
 .chg-word { flex: none; font-weight: 600; color: var(--chg-ink); font-variant-numeric: tabular-nums; }
 :is(.chg, .chg-seg)[data-tone="muted"] .chg-word { color: var(--sol-text-muted); }
 .chg-time { margin-left: 0.3em; font-weight: 500; opacity: 0.85; }
@@ -71,7 +75,12 @@ a.chg:hover, .chg:focus-visible, [data-state="open"] > .chg {
   --chg-ink: color-mix(in srgb, var(--chg) 76%, var(--sol-text));
   display: inline-flex; align-items: center; gap: 0.35em; flex: none; margin-left: 0.25em;
 }
-.chg-seg[data-tone="red"] .chg-now { padding: 0.08em; border-radius: 0.2em; background: color-mix(in srgb, var(--sol-red) 16%, transparent); }
+/* What a person must see first is a box in its color, as a failed deploy's pill is. */
+.chg-seg:is([data-tone="red"], [data-tone="blue"]) { padding: 0.16em 0.28em; border-radius: 0.25em; background: var(--chg-bg); box-shadow: inset 0 0 0 1px var(--chg-ring); }
+/* In running text it sits on the middle of the words it follows. */
+.entity-ref--flow .chg-seg { vertical-align: middle; }
+/* Room held for a state still being read. */
+.chg-room { visibility: hidden; }
 
 /* The track: five segments of one bar. Passed solid, the now in its tone, the rest faint. */
 .chg-track { display: inline-flex; align-items: center; gap: 1.5px; flex: none; }
@@ -86,11 +95,12 @@ a.chg:hover, .chg:focus-visible, [data-state="open"] > .chg {
 :is(.chg, .chg-seg)[data-tone="green"] .chg-pip { background: var(--sol-green); }
 :is(.chg, .chg-seg)[data-tone="green"] .chg-pip[data-state="skipped"] { background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--sol-green) 45%, transparent) 0 1.5px, transparent 1.5px 3px); }
 
-.chg-pip[data-now][data-state="waiting"] { background: transparent; box-shadow: inset 0 0 0 1.25px var(--sol-text-muted); }
+.chg-pip[data-state="unknown"] { background: transparent; box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--sol-text-dim) 60%, transparent); }
+.chg-pip[data-now]:is([data-state="waiting"], [data-state="idle"]) { background: transparent; box-shadow: inset 0 0 0 1.25px var(--sol-text-muted); }
 /* Nothing here animates: a chip sits in transcripts and list rows, which run no infinite animation (typing budget). */
 
 /* The journey: the hover card's five stages, top to bottom. */
-.chj { --chg: var(--sol-text-muted); display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 12px; font-size: var(--fs-meta); color: var(--sol-text-muted); }
+.chj { --chg: var(--sol-text-muted); display: flex; flex-direction: column; gap: 10px; padding: 12px; font-size: var(--fs-meta); color: var(--sol-text-muted); }
 .chj-head { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--sol-text); }
 .chj-head .chg-glyph { width: 14px; height: 14px; }
 .chj-name { font-family: var(--font-mono); font-weight: 600; font-size: var(--fs-meta); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -146,6 +156,11 @@ a.chg:hover, .chg:focus-visible, [data-state="open"] > .chg {
 .chj-stage[data-now] .chj-line { color: var(--sol-text-secondary); }
 
 
+/* Reached none of them yet: one row, names only. */
+.chj-ahead { grid-template-columns: 18px 1fr; }
+.chj-ahead-names { display: flex; flex-wrap: wrap; column-gap: 10px; }
+.chj-note { margin: 0; color: var(--sol-text); font-size: var(--fs-ui); line-height: 1.45; overflow-wrap: anywhere; }
+
 .chj-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--sol-border) 35%, transparent); font-size: var(--fs-meta); color: var(--sol-text-dim); }
 .chj-foot a { color: var(--sol-blue); text-decoration: none; }
 .chj-foot a:hover { text-decoration: underline; }
@@ -155,19 +170,8 @@ a.chg:hover, .chg:focus-visible, [data-state="open"] > .chg {
 .chj-writer[data-state="working"] i { background: var(--sol-yellow); }
 .chj-writer[data-state="idle"] i { background: var(--sol-text-muted); }
 
-.chj-action {
-  align-self: flex-start;
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 26px; padding: 0 11px; border-radius: 6px;
-  font-size: var(--fs-meta); font-weight: 600; text-decoration: none; cursor: pointer;
-  color: var(--sol-bg, #fff); background: var(--chg);
-  border: 0;
-  transition: filter 120ms ease;
-}
-.chj-action:hover { filter: brightness(1.08); text-decoration: none; }
-.chj-action[data-tone="muted"], .chj-action[data-tone="green"], .chj-action[data-tone="yellow"], .chj-action[data-tone="dim"] {
-  color: var(--sol-text); background: color-mix(in srgb, var(--sol-text-dim) 14%, transparent);
-}
+/* The app's own primary button (ChangeAction in ChangeChip.tsx), placed. */
+.chj-action { align-self: flex-start; text-decoration: none; }
 
 /* The lifecycle grid (changes.md CH4): every change a row, the five stages its
    columns, one continuous track across them, grouped by who acts next. */
@@ -205,6 +209,7 @@ a.chb-row:hover { background: color-mix(in srgb, var(--sol-text-dim) 6%, transpa
 .chb-cell[data-state="done"] .chb-bar { background: color-mix(in srgb, var(--sol-text-muted) 60%, transparent); }
 .chb-cell[data-state="skipped"] .chb-bar { background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--sol-text-dim) 35%, transparent) 0 3px, transparent 3px 6px); }
 .chb-row[data-tone="green"] .chb-cell .chb-bar { background: var(--sol-green); }
+.chb-cell[data-state="unknown"] .chb-bar { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sol-text-dim) 60%, transparent); }
 .chb-row[data-tone="green"] .chb-cell[data-state="skipped"] .chb-bar { background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--sol-green) 50%, transparent) 0 3px, transparent 3px 6px); }
 .chb-cell[data-now] .chb-bar { background: var(--chg); height: 6px; margin-top: -1px; margin-bottom: -1px; border-radius: 3px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--chg) 14%, transparent); }
 /* In motion: its slice wears static stripes in its tone, read at a glance and never repainted. */

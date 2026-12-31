@@ -17,6 +17,7 @@ import { namerFor } from "./lib/personNaming"; import { lineFeedHoldsTask } from
 import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
+import { QUEUE_RESOLVED_WINDOW_MS } from "@codecast/shared/contracts/answeredWindow";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanent } from "./lib/access";
@@ -29,20 +30,22 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
-import { enqueuePendingMessage, reachableRole, tellRole } from "./pendingMessages";
+import { enqueuePendingMessage, reachableRole, refusedAsDone, tellRole } from "./pendingMessages";
 import { wakeHostedConversation } from "./pendingMessageWrites";
 import { sayIntoSession } from "./lib/sessionTell";
 import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSessionLookup";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, markedHops, markedPass, ownedDecision, passGivesAnswer, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { actingDelegate, activeGrantFor, answeringGrant, grantScopes, heldToAnswer, leadAnswersChangeCard, onlyHears } from "./lib/stackAuthority";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
-import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
+import { gateAnswerOf, gateMirror, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
 import { clearReexplains, viewerReexplain } from "./decisionReexplain";
+import { readDecisionDoc, shownDecisionDoc } from "./lib/limitedDoc";
 import { withParks } from "./lib/decisionParkView";
 import { cliRowShape } from "./lib/decisionCliRow";
 import { answerBubbleShape } from "./lib/decisionAnswerBubble";
@@ -60,7 +63,10 @@ export { buildLadder, workspaceAdmins };
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { learnFromCardGate } from "./lineLearn";
 import { settleCardWaiting } from "./lineNotices";
-import { bindCardPages, readerPages } from "./lib/cardPages";
+import { cardRecipients } from "./lib/cardRecipients";
+import { readerView } from "./lib/cardPages";
+import { takeCardPages } from "./lib/cardPageClose";
+import { answerNotes } from "./sendAttribution";
 import { gateTrialPages, runOfStation, settleTrialCard, trialDeciderOf, trialProjectOf, trialStackOf, trialStationOf } from "./lib/trialDecision";
 import { linkProposalDecision, proposalToAsk, settleExpectationCard } from "./lib/expectationsApply";
 import { settlePriorityCard } from "./lib/priorityCardApply";
@@ -82,9 +88,10 @@ import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
-import { CARD_GATE_NODE_ID, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
-
+import { optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { AGENT_TAB_REFUSED, answeredByStamp, carriedByAgent, HOSTED_ANSWER_IN_PERSON, newAnswerDetail, refusalOnRoute } from "./lib/answerRoute";
+import { approvalCardRefusal, approvalStampFor, landingShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
+import { GATE_PRESENT_AGAIN } from "./lib/runLive";
 export const optionValidator = v.object({
   label: v.string(),
   description: v.optional(v.string()),
@@ -118,7 +125,7 @@ type Ctx = { db: any; scheduler?: any };
 
 // Resolved rows stay in the subscription window briefly so an answer made on
 // one device reconciles on others instead of the row just vanishing.
-const RESOLVED_WINDOW_MS = 24 * 60 * 60 * 1000;
+const RESOLVED_WINDOW_MS = QUEUE_RESOLVED_WINDOW_MS;
 // A role's recommendation is expected within this; a later one still lands.
 export const HOP_DEADLINE_MS = 5 * 60 * 1000;
 // A lead told about a card that writes nothing on it within this window may
@@ -543,23 +550,6 @@ export function scopeKeysFor(role: Doc<"org_roles"> | null, task: any | null, st
   return Array.from(new Set(keys));
 }
 
-export function grantIsLive(g: Doc<"decision_grants">, now: number): boolean {
-  return !g.revoked_at && g.expires_at > now;
-}
-
-// The first live grant among these roles for (category, one of the scopes).
-export async function activeGrantFor(ctx: Ctx, roleIds: Id<"org_roles">[], category: string, scopeKeys: string[], now: number): Promise<Doc<"decision_grants"> | null> {
-  for (const roleId of roleIds) {
-    const rows: Doc<"decision_grants">[] = await ctx.db
-      .query("decision_grants")
-      .withIndex("by_role", (q: any) => q.eq("role_id", roleId).eq("category", category))
-      .collect();
-    const hit = rows.find((g) => grantIsLive(g, now) && scopeKeys.includes(g.scope_key));
-    if (hit) return hit;
-  }
-  return null;
-}
-
 // Who may answer (D2): the people, unless a ladder role (or the stack's
 // delegate) holds a live grant for the category in one of the scopes. A human
 // only category never resolves to a role.
@@ -584,12 +574,6 @@ export async function resolveHolder(
   return { holder: person, holder_key: `user:${person.id}`, grant: null };
 }
 
-async function stackDelegateRoleId(ctx: Ctx, stackId: Id<"decision_stacks"> | undefined): Promise<Id<"org_roles"> | undefined> {
-  if (!stackId) return undefined;
-  const stack = await ctx.db.get(stackId);
-  return stack?.policy?.delegate_role_id;
-}
-
 // Recompute and store the holder of a pending row (after a grant, a stack
 // delegate, or a reopen changed who may answer).
 export async function refreshHolder(
@@ -607,16 +591,16 @@ export async function refreshHolder(
   const roleIds = (row.hops ?? [])
     // A role that passed the question up gave up its hold ("escalated" is
     // the same fact on rows from before S28).
-    .filter((h) => !h.note?.startsWith("skipped") && !h.note?.startsWith("escalated") && !h.passed_at)
+    .filter((h) => !h.note?.startsWith("skipped") && !h.note?.startsWith("escalated") && !h.passed_at && !h.by_reader)
     .map((h) => h.role_id)
     .filter((id) => !excluded.has(String(id)));
-  const delegate = await stackDelegateRoleId(ctx, row.stack_id);
+  const delegate = await actingDelegate(ctx, row);
   if (delegate && !excluded.has(String(delegate))) roleIds.push(delegate);
   const resolved = await resolveHolder(ctx, {
     people: row.asked_user_ids ?? [row.user_id],
     roleIds,
     category: row.category ?? "unknown",
-    scopeKeys: (row as any).scope_keys ?? [],
+    scopeKeys: await grantScopes(ctx, row),
     now,
   });
   await ctx.db.patch(row._id, { holder: resolved.holder, holder_key: resolved.holder_key });
@@ -677,11 +661,11 @@ async function coveredNow(ctx: Ctx, row: DecisionRow, now: number): Promise<Id<"
   return people;
 }
 
-// The hearing role's window closed. A role holding a live grant still owns
+// The hearing role's window closed. A role that may answer the card still owns
 // the answer, so the card stays with it.
 export async function handUpLapsedCore(ctx: Ctx, decisionId: Id<"session_decisions">, now: number): Promise<void> {
   const row: DecisionRow | null = await ctx.db.get(decisionId);
-  if (!row || row.holder?.kind === "role") return;
+  if (!row || (await heldToAnswer(ctx, row))) return;
   await handUp(ctx, row, now);
 }
 
@@ -702,7 +686,7 @@ const wroteOnHop = (h: Hop) => h.recommendation !== undefined || !!h.note || !!h
 export async function rehearSilentCore(ctx: Ctx, decisionId: Id<"session_decisions">, roleId: Id<"org_roles">, now: number): Promise<Id<"org_roles"> | null> {
   const row: DecisionRow | null = await ctx.db.get(decisionId);
   if (!row || row.status !== "pending") return null;
-  const hops: Hop[] = row.hops ?? [];
+  const hops: Hop[] = markedHops(row);
   const at = hops.findIndex((h) => String(h.role_id) === String(roleId));
   if (at === -1 || hops.some(wroteOnHop)) return null;
   const candidates: Doc<"org_roles">[] = [];
@@ -719,7 +703,7 @@ export async function rehearSilentCore(ctx: Ctx, decisionId: Id<"session_decisio
     if (String(next._id) === String(roleId) || !(await reachableRole(ctx, next._id))) continue;
     if (!(await tellHearingRole(ctx, next, row, now, lead?.handle)).length) continue;
     if (!hops.some((h) => String(h.role_id) === String(next._id))) {
-      await ctx.db.patch(row._id, { hops: [...hops, { role_id: next._id, at: now }] });
+      await ctx.db.patch(row._id, { hops: [...hops, { role_id: next._id, at: now, ...(hops[at].by_reader ? { by_reader: true } : {}) }] }); // told in the silent role's place, so with no more say
     }
     return next._id;
   }
@@ -737,41 +721,49 @@ export const rehearSilent = internalMutation({
   handler: (ctx, args) => rehearSilentCore(ctx, args.decision_id, args.role_id, Date.now()),
 });
 
-// Repair for decisions asked before a lapse was scheduled: an open one a role
-// heard, past its window, that no person's queue holds yet.
+const STRANDED_PAGE = 100;
+
+// The same hand-up for a card whose lapse has come and gone: one a role heard before the lapse was scheduled, or one the
+// role could answer then and cannot now. Hourly (crons.ts), a page of open cards at a time, past their window and in no
+// person's queue; a card with a role that may answer it stays there, as handUpLapsedCore reads it.
+export async function handUpStrandedCore(ctx: Ctx, now: number, cursor: string | null = null): Promise<{ stranded: string[]; next?: string }> {
+  const { page, isDone, continueCursor }: { page: DecisionRow[]; isDone: boolean; continueCursor: string } = await ctx.db
+    .query("session_decisions")
+    .withIndex("by_status_created", (q: any) => q.eq("status", "pending").lt("created_at", now - HOP_DEADLINE_MS))
+    .paginate({ cursor, numItems: STRANDED_PAGE });
+  const stranded: string[] = [];
+  for (const row of page) {
+    if (!row.hops?.length || (row.passed_to?.at ?? 0) >= now - HOP_DEADLINE_MS) continue;
+    const queued = await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first();
+    if (queued || (await heldToAnswer(ctx, row))) continue;
+    stranded.push(row.short_id ?? String(row._id));
+    await handUp(ctx, row, now);
+  }
+  return { stranded, ...(isDone ? {} : { next: continueCursor }) };
+}
+
 export const handUpStranded = internalMutation({
-  args: { dry_run: v.optional(v.boolean()) },
+  // `now` stays the first page's: a cursor belongs to one range of the index.
+  args: { cursor: v.optional(v.string()), now: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const now = Date.now();
-    const open: DecisionRow[] = await ctx.db
-      .query("session_decisions")
-      .withIndex("by_status_created", (q: any) => q.eq("status", "pending").lt("created_at", now - HOP_DEADLINE_MS))
-      .collect();
-    const stranded: string[] = [];
-    for (const row of open) {
-      if (!row.hops?.length || row.holder?.kind === "role") continue;
-      const queued = await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first();
-      if (queued) continue;
-      stranded.push(row.short_id ?? String(row._id));
-      if (!args.dry_run) await handUp(ctx, row, now);
-    }
-    return { stranded, dry_run: !!args.dry_run };
+    const now = args.now ?? Date.now();
+    const done = await handUpStrandedCore(ctx, now, args.cursor ?? null);
+    if (done.next !== undefined) await ctx.scheduler.runAfter(0, internal.sessionDecisions.handUpStranded, { cursor: done.next, now });
+    return done;
   },
 });
-
 // ── Answers ───────────────────────────────────────────────────────────────────
-
 // Verdict shape, the asker's answer label and per-kind validation live in
 // lib/decisionVerdict.ts (pure, no ctx).
 export { answerLabel, normalizeVerdict, verdictOfRow, type Verdict };
-
 // signed_in: a person answering from the app with their own sign-in (the
 // web's resolve and dispatch rail), never through an api token, which the
 // session that asked holds too. presence: the grant string a passkey
 // confirmation handed that person's client (passkeys.ts presenceBegin). Only
-// Vault's Ask first reads them (secretApprovalRefusal).
-export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; signed_in?: boolean; presence?: string };
-
+// Vault's Ask first reads that (secretApprovalRefusal). texted: a text from
+// the person's own number (channels/linqInbound.ts), which counts for a Ship
+// (lib/decisionAccess answeredInPerson) and for nothing that asks a sign-in.
+export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean; presence?: string };
 export const HOSTED_ANSWER_REFUSED = "Only the owner can answer a hosted assistant's question";
 
 // A hosted conversation's question is its consent gate
@@ -784,8 +776,8 @@ export const HOSTED_ANSWER_REFUSED = "Only the owner can answer a hosted assista
 export async function hostedAnswerRefusal(ctx: Ctx, row: { conversation_id?: Id<"conversations"> }, by: AnsweredBy): Promise<string | null> {
   const conversation: any = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
   if (!conversation || !isHostedAgentType(conversation.agent_type)) return null;
-  if (by.kind === "user" && String(by.user_id) === String(conversation.user_id)) return null;
-  return HOSTED_ANSWER_REFUSED;
+  if (by.kind !== "user" || String(by.user_id) !== String(conversation.user_id)) return HOSTED_ANSWER_REFUSED;
+  return carriedByAgent(by) ? HOSTED_ANSWER_IN_PERSON : null;
 }
 
 export const FOLDER_MOVE_ANSWER_REFUSED = "Only the session's owner answers a folder move card, on the web or the phone";
@@ -797,18 +789,16 @@ export const FOLDER_MOVE_ANSWER_REFUSED = "Only the session's owner answers a fo
 async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy): Promise<string | null> {
   const conversation: any = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
   if (!conversation?.folder_move || String(conversation.folder_move.card_id) !== String(row._id)) return null;
-  if (by.kind === "user" && by.signed_in && String(by.user_id ?? "") === String(conversation.user_id) && !by.via) return null;
+  if (by.kind === "user" && by.signed_in && String(by.user_id ?? "") === String(conversation.user_id) && !carriedByAgent(by)) return null;
   return FOLDER_MOVE_ANSWER_REFUSED;
 }
-
 // Every refusal a resolve path checks before it writes: a hosted
 // conversation's question is its owner's, and a Vault Ask first decision is a
 // signed-in person's, whose Approve takes a passkey (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
-export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
-  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict));
+export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index" | "answer_text">): Promise<string | null> {
+  return refusalOnRoute(by, async (by) => (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, carriedByAgent(by) ? AGENT_TAB_REFUSED : null, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await landingShipRefusal(ctx, row, by, verdict)));
 }
-
 // The one place a decision is resolved, for every path (web resolve, CLI
 // answer, a role under a grant, a stack auto default, a dismissal). First
 // writer wins: a row that is no longer open is left alone. A card still with
@@ -836,7 +826,7 @@ export async function finalizeAnswer(
     answer_json: verdict.answer_json,
     resolved_at: now,
     resolved_by: by.user_id,
-    answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) },
+    answered_by: answeredByStamp(by),
     grant_id: by.grant_id,
   });
   if (by.via) await makePermanent(ctx, by.via, "decision"); // the answer names the session that carried it
@@ -846,8 +836,8 @@ export async function finalizeAnswer(
   // open gate (the runner's poll reads gate_response instead). A failure
   // gate on a run that is already failed is still delivered to its asker.
   // A silent card (a pointer) is cleared by the answer and delivers nothing.
-  const delivered = (opts.deliver || !!row.workflow_run_id) && !consumed && !row.silent;
-  if (delivered) await deliverAnswer(ctx, row, verdict, by);
+  const delivered = (opts.deliver || !!row.workflow_run_id) && !consumed && !row.silent
+    && await deliverAnswer(ctx, row, verdict, by);
   // `resumed_run` tells a caller the run took the answer (the-line.md L4), so
   // the CLI can say "the run resumes" instead of promising a message.
   return { already_resolved: false, answer_label: label, delivered, resumed_run: consumed };
@@ -855,14 +845,16 @@ export async function finalizeAnswer(
 
 // The "Decision: …" user message into the asking session, the one delivery
 // for every server path (finalizeAnswer, settleClientResolution).
-async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: Pick<AnsweredBy, "kind" | "user_id">, detail?: string) {
+async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict & { answer_unconfirmed?: string[] }, by: Pick<AnsweredBy, "kind" | "user_id">, detail?: string, clientId = decisionAnswerClientId(String(row._id), row.reopened_from?.at)): Promise<boolean> {
   const label = answerLabel(row, verdict);
-  if (verdict.status !== "answered" || !label) return;
+  if (verdict.status !== "answered" || !label) return false;
   const conversation = await ctx.db.get(row.conversation_id);
-  if (!conversation) return;
+  // The answer stands on the card; a session someone finished is not reopened by a teammate's.
+  if (!conversation || (by.user_id && await refusedAsDone(ctx, by.user_id, conversation))) return false;
+  const answer = formatDecisionAnswer({ id: String(row._id), question: row.question, answer: label, detail });
   await enqueuePendingMessage(ctx, conversation, by.user_id ?? conversation.user_id, {
-    content: formatDecisionAnswer({ id: String(row._id), question: row.question, answer: label, detail }),
-    client_id: decisionAnswerClientId(String(row._id)),
+    content: [answer, ...(await answerNotes(ctx, { ...row, answer_json: verdict.answer_json, answer_unconfirmed: verdict.answer_unconfirmed }))].join("\n\n"),
+    client_id: clientId,
     human: by.kind === "user",
     // Only the owner answers a hosted conversation's question
     // (hostedAnswerRefusal), so this always wakes it as an approval; every
@@ -871,6 +863,7 @@ async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: P
     // session_decisions row.
     wake_cause: "approval",
   });
+  return true;
 }
 
 // A gate decision resumes its run (the-line.md L4): gate_response is the
@@ -894,7 +887,8 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
   }
   // A merge yes from outside the card's owner set answers nothing: the run goes back to its presenter, who asks the
   // right people again, as for a card taken back (runner.ts pollGate).
-  if (approvalOutsideOwners(row, verdict, by)) {
+  const gate = gateAnswerOf(verdict, answerLabel(row, verdict), run.gate_choices ?? [], (await pinnedGateChoices(ctx, run)) ?? []);
+  if (approvalOutsideOwners(row, verdict, by, gate)) {
     await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: GATE_PRESENT_AGAIN, updated_at: now });
     await ctx.db.patch(row._id, { gate_routed_at: now }); // spent: no later pass of the gate takes it up (standingCard)
     return true;
@@ -903,9 +897,7 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
   // approves (lib/ciApproval.ts); an outside yes, bounced above, records none.
   const ciEdit = ciEditStamp(run);
   if (ciEdit) await ctx.db.patch(row._id, { ci_edit: ciEdit });
-  const key: string | undefined = verdict.answer_index !== undefined ? run.gate_choices?.[verdict.answer_index]?.key : undefined;
-  const response = gateResponseOf(key, verdict.answer_text, answerLabel(row, verdict), verdict.answer_index !== undefined);
-  await ctx.db.patch(run._id, { gate_response: response, status: "running", updated_at: now });
+  await ctx.db.patch(run._id, { gate_response: gate.response, status: "running", updated_at: now });
   return true;
 }
 
@@ -944,6 +936,8 @@ async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by
   await settleCardApproval(ctx as any, row as any, verdict, by, now);
   // Tasks waiting on this decision settle (task-graph.md TG2).
   await scheduleDecisionSettle(ctx as any, row, by);
+  // A task its changes had finished but for this question closes now (changes.md CH8).
+  if (row.change_id || (row.task_id && (await ctx.db.query("code_changes").withIndex("by_task", (q: any) => q.eq("task_id", row.task_id)).first()))) await ctx.scheduler.runAfter(0, internal.codeChangesSweep.settle, { ...(row.change_id ? { change_id: row.change_id } : {}), ...(row.task_id ? { task_id: row.task_id } : {}) });
   // A dormant pin waiting on a person ends with its card, or acts on the card that asked its own person about it (lib/personWait.ts).
   await settlePersonWaitCard(ctx as any, row, verdict, by, now);
   // A dismissal delivers no message, so a hosted turn parked on this
@@ -954,7 +948,7 @@ async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by
     if (conversation) await wakeHostedConversation(ctx, conversation, "approval");
   }
   // A Run (`cast decide --run`) goes to the session's machine; its answer is delivered with the result (lib/commandRuns.ts).
-  const ran = await settleCommandRun(ctx, row as any, verdict, by, now, (detail) => deliverAnswer(ctx, row, verdict, by, detail));
+  const ran = await settleCommandRun(ctx, row as any, verdict, by, now, async (detail) => { await deliverAnswer(ctx, row, verdict, by, detail); });
   return (await settleGateRun(ctx, row, verdict, by, now)) || ran;
 }
 
@@ -1018,33 +1012,37 @@ async function noticeAnsweredForPeople(ctx: Ctx, row: DecisionRow, verdict: Verd
   });
 }
 
-// A web client resolved the row through the dispatch collection patch (the
-// store's answerDecision). The client already sent the answer message into
-// the session, so nothing is delivered here; the row gets its answered_by
-// stamp and the shared side effects. `row` is the PRE-patch row. The one
-// exception is a decision bound to a run (the-line.md L4): the client never
-// delivers those, so the server delivers when the run did not consume it.
+// A web client resolved the row through the dispatch collection patch (the store's answerDecision) and already sent the
+// answer into the session, so nothing is delivered here; the row gets its answered_by stamp and the shared side effects.
+// `row` is the PRE-patch row. The client never sends the answer of a decision bound to a run (the-line.md L4) or one with
+// a recorded route (lib/answerRoute.ts), which may be refused: the server delivers those unless the run consumed them.
 export async function settleClientResolution(
   ctx: Ctx,
   row: DecisionRow,
   patch: { status?: string; answer_index?: number; answer_text?: string; answer_json?: any; answer_unconfirmed?: string[] },
   userId: Id<"users">,
   now: number,
-  presence?: string,
+  opts: { presence?: string; agentTab?: boolean } = {},
 ) {
   if (patch.status !== "answered" && patch.status !== "dismissed") return;
+  const open = takesAnswerFrom(row, userId);
+  const detail = opts.agentTab && !open ? newAnswerDetail(row, patch, answerLabel(row, patch as Verdict), answerLabel(row, { ...row, status: "answered" } as Verdict)) : null;
   // The app sends the answer itself: one that got here before this row could mark it gets its note as a message of its own.
-  const late = patch.answer_unconfirmed ? await lateUnconfirmedNote(ctx, { ...row, ...patch } as DecisionRow) : null;
+  // An answer the server sends carries the note (answerNotes), and one that came before had it already.
+  const noted = opts.agentTab && (open || !!detail || !!row.answer_unconfirmed?.length);
+  const late = patch.answer_unconfirmed && !noted ? await lateUnconfirmedNote(ctx, { ...row, ...patch } as DecisionRow) : null;
   const asker = late ? await ctx.db.get(row.conversation_id) : null;
   if (late && asker) await enqueuePendingMessage(ctx, asker, userId, { content: late, client_id: `decision-note:${row._id}:${now}` });
-  // A person changing an answer on record (answerOpenToChange): the client sent
-  // the new answer into the session, and the side effects already ran when
-  // the row first settled, so the row only learns who answered last, and the
-  // waits it met carry the new answer (taskWaits.restateAnswer).
-  if (!takesAnswerFrom(row, userId)) {
+  const by: AnsweredBy = { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: opts.presence, ...(opts.agentTab ? { agent_tab: true } : {}) };
+  // A person changing an answer on record (answerOpenToChange): the client sent the new answer into the session, and the
+  // side effects already ran when the row first settled, so the row only learns who answered last, and the waits it met
+  // carry the new answer (taskWaits.restateAnswer).
+  if (!open) {
     if (patch.status === "answered" && answerOpenToChange(row)) {
-      await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
+      await ctx.db.patch(row._id, { answered_by: answeredByStamp(by), resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
+      // newAnswerDetail told a change from a repeat, so its id only has to be its own.
+      if (detail) await deliverAnswer(ctx, row, patch as Verdict, by, detail, `decision-change:${row._id}:${crypto.randomUUID()}`);
       await putInAnswerersInbox(ctx, row, patch, userId);
     }
     return;
@@ -1055,10 +1053,9 @@ export async function settleClientResolution(
     answer_text: patch.answer_text,
     answer_json: patch.answer_json,
   };
-  const by: AnsweredBy = { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence };
-  await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
+  await ctx.db.patch(row._id, { answered_by: answeredByStamp(by), resolved_by: userId, resolved_at: now });
   const consumed = await settleResolution(ctx, row, verdict, by, now);
-  if (row.workflow_run_id && !consumed) await deliverAnswer(ctx, row, verdict, by);
+  if ((row.workflow_run_id || (opts.agentTab && !row.silent)) && !consumed) await deliverAnswer(ctx, row, { ...verdict, answer_unconfirmed: patch.answer_unconfirmed }, by);
   await putInAnswerersInbox(ctx, row, patch, userId);
 }
 
@@ -1184,21 +1181,21 @@ export type AskArgs = {
 
 // The ask, as a plain function so tests drive it against the fake db.
 // The decision's long body as a docs row. A re-ask of an open question
-// updates the row it already has instead of orphaning a new one.
+// updates the row it already has instead of orphaning a new one, unless that
+// one is limited and not open to whoever writes: they get one of their own.
 async function upsertDecisionDoc(
   ctx: Ctx,
+  writer: Id<"users">,
   conversation: any,
   question: string,
   doc_md: string,
   now: number,
   existingDocId?: Id<"docs">,
 ): Promise<Id<"docs">> {
-  if (existingDocId) {
-    const doc = await ctx.db.get(existingDocId);
-    if (doc) {
-      await ctx.db.patch(existingDocId, { title: question, content: doc_md, updated_at: now });
-      return existingDocId;
-    }
+  const existing = await readDecisionDoc(ctx, { doc_id: existingDocId }, writer);
+  if (existing.state === "open") {
+    await ctx.db.patch(existing.doc._id, { title: question, content: doc_md, updated_at: now });
+    return existing.doc._id;
   }
   return ctx.db.insert("docs", {
     user_id: conversation.user_id,
@@ -1293,7 +1290,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   });
   // Running a command in the person's name is always the person's (never a role's under a grant).
   const category = parsedRun && !isProtectedCategory(assigned) ? "access" : assigned;
-  const docId = args.doc_md ? await upsertDecisionDoc(ctx, conversation, args.question, args.doc_md, now, existing?.doc_id) : undefined;
+  const docId = args.doc_md ? await upsertDecisionDoc(ctx, auth.userId, conversation, args.question, args.doc_md, now, existing?.doc_id) : undefined;
   const routed = await routeFor(ctx, conversation, now, task, args.as_station);
   // A hosted conversation asks its owner only, so an address (--to) is ignored.
   const named = args.to?.length && !isHostedAgentType(conversation.agent_type)
@@ -1347,7 +1344,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       category,
       category_proposed: args.category,
       form: args.form,
-      asked_user_ids: given ?? people,
+      ...askedAgain({ ...existing, ...followed }, given ?? people),
       covering_for: given ? existing.covering_for : covering_for,
       ...(docId ? { doc_id: docId } : {}),
       ...(task ? { task_id: task._id, station: args.station ?? task.status_id ?? task.status } : {}),
@@ -1361,7 +1358,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       project_path: conversation.project_path,
     });
     if (checked && await runOfStation(ctx, conversation)) await stopReplacedReaders(ctx, existing);
-    const open_pages = await bindCardPages(ctx, existing._id);
+    const open_pages = await takeCardPages(ctx, existing._id, existing);
     if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
     if (!checked && queue && area.newOwner && updated) await noticeAreaOwner(ctx, area.newOwner, updated, conversation.user_id);
@@ -1383,8 +1380,10 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
 
   const scopeKeys = scopeKeysFor(role, task, stack?._id);
   const roleIds = ladder.activeRoles.map((r) => r._id);
-  if (stack?.policy?.delegate_role_id) roleIds.push(stack.policy.delegate_role_id);
-  const { holder, holder_key, grant } = await resolveHolder(ctx, { people, roleIds, category, scopeKeys, now });
+  const cardToBe = { user_id: conversation.user_id, asked_user_ids: people, options: args.options, workflow_run_id: args.workflow_run_id, card: args.card, team_id, stack_id: stack?._id, scope_keys: scopeKeys };
+  const delegate = await actingDelegate(ctx, cardToBe);
+  if (delegate) roleIds.push(delegate);
+  const { holder, holder_key, grant } = await resolveHolder(ctx, { people, roleIds, category, scopeKeys: await grantScopes(ctx, cardToBe), now });
 
   const hops = await carriedHops(ctx, conversation._id, task?._id, args.options, ladder.hops);
   const short_id = await nextShortId(ctx.db as any, "sd");
@@ -1433,7 +1432,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     session_title: conversation.title,
     project_path: conversation.project_path,
   });
-  const open_pages = await bindCardPages(ctx, id);
+  const open_pages = await takeCardPages(ctx, id);
   // The role hears first; when it cannot, the decision is the people's.
   // A role whose recommendation carried over from the card this one replaces has said its piece: the people see it now.
   const carried = !!hears && hops.some((h) => String(h.role_id) === String(hears._id) && h.recommendation !== undefined);
@@ -1500,6 +1499,9 @@ export const ask = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
+    // A run's card approves or takes back its change (settleCardApproval), so only the account driving the run ties one to it.
+    const forRun = args.workflow_run_id ? await ctx.db.get(args.workflow_run_id) : null;
+    if (args.workflow_run_id && String(forRun?.user_id ?? "") !== String(auth.userId)) return { error: "Unauthorized: not your run" };
     const pageless = pagelessCardRefusal(args); if (pageless) return { error: pageless };
     const closed = args.workflow_run_id ? null : await closedTaskRefusal(ctx, args.task); if (closed) return { error: closed };
     const { api_token: _t, proposal: proposalRef, ...rest } = args;
@@ -1589,7 +1591,7 @@ export const edit = mutation({
     if ("error" in bound) return bound;
     const { task, stack } = bound;
     const conversation = args.doc_md ? await ctx.db.get(row.conversation_id) : null;
-    const docId = args.doc_md && conversation ? await upsertDecisionDoc(ctx, conversation, question, args.doc_md, now, row.doc_id) : undefined;
+    const docId = args.doc_md && conversation ? await upsertDecisionDoc(ctx, auth.userId, conversation, question, args.doc_md, now, row.doc_id) : undefined;
 
     // Without a proposal the row keeps its category; a run's card is only tightened (categoryFor).
     const proposed = args.category ?? row.category_proposed;
@@ -1626,7 +1628,7 @@ export const edit = mutation({
       updated_at: now,
     });
     if (reread && await runOfStation(ctx, await ctx.db.get(row.conversation_id))) await stopReplacedReaders(ctx, row);
-    const open_pages = await bindCardPages(ctx, row._id);
+    const open_pages = await takeCardPages(ctx, row._id, row);
     // The holder follows the category and the stack's delegate.
     if (category !== row.category || joinsStack) {
       const updated = await ctx.db.get(row._id);
@@ -1689,8 +1691,7 @@ export const withdraw = mutation({
   },
 });
 
-/** A gate card taken back with `cast decide cancel`: its run's runner sends the run back to the station that presents the card (runner.ts pollGate). */
-export const GATE_PRESENT_AGAIN = "gate withdrawn: back to the presenter";
+export { GATE_PRESENT_AGAIN };
 
 // The one withdraw for every path (`cast decide cancel`, workflow_runs.cancel
 // taking back its open gate). A gate decision (the-line.md L4) fails its run
@@ -2006,15 +2007,14 @@ export async function recommendCore(
   }
   const found = await callerHop(ctx, auth, row, args.session_id);
   if ("error" in found) return found;
-  if (passes && row.holder?.kind === "role" && row.holder.id === String(found.role._id)) {
+  if (passes && row.holder?.id === String(found.role._id) && (await heldToAnswer(ctx, row))) {
     return { error: `${found.role.name} holds this decision under a grant: answer it (cast decide answer), or recommend an option` };
   }
   const now = Date.now();
-  const hops = [...(row.hops ?? [])];
-  hops[found.hopIndex] = passes
-    ? { role_id: found.role._id, note: args.note, at: now, passed_at: now }
-    : { role_id: found.role._id, recommendation: args.recommendation, note: args.note, at: now };
-  await ctx.db.patch(row._id, { hops, updated_at: now });
+  const hops = markedHops(row);
+  const { by_reader } = hops[found.hopIndex]; // recommending never turns a hearing role into an answering one (roleOnlyHears)
+  hops[found.hopIndex] = { role_id: found.role._id, note: args.note, at: now, ...(passes ? { passed_at: now } : { recommendation: args.recommendation }), ...(by_reader ? { by_reader } : {}) };
+  await ctx.db.patch(row._id, { hops, ...markedPass(row), updated_at: now });
   await handUp(ctx, row, now);
   return {
     id: row._id,
@@ -2053,12 +2053,9 @@ export const recommend = mutation({
 // a session answers AS the session's human, because they told their agent to
 // in that conversation. It is recorded as their answer with the session as
 // its route (answered_by.via). An agent account speaks for nobody, and a
-// session never answers a question it asked or Ships a landing (relayedShipRefusal).
-const isChangeCard = (row: DecisionRow): boolean => !!row.card || (!!row.workflow_run_id && row.gate_node_id === CARD_GATE_NODE_ID);
-
+// session never answers a question it asked or Ships a landing (landingShipRefusal).
 export const SESSION_CANNOT_ANSWER_AS_PERSON =
   "A session cannot answer as a person on its own judgment. If your human explicitly told you in this conversation to answer this decision (or agreed to this choice), pass --for-human. Otherwise they answer it from the web or a plain shell; only the holder role under a grant answers on its own.";
-
 async function answererFor(
   ctx: Ctx,
   auth: { userId: Id<"users"> },
@@ -2080,10 +2077,11 @@ async function answererFor(
     }
     const role = await roleOfConversation(ctx, conversation);
     if (!role) return { error: SESSION_CANNOT_ANSWER_AS_PERSON };
+    if (await onlyHears(ctx, row, role._id)) return { error: `${role.name} was passed this by someone who does not hold it, so it recommends rather than answers: cast decide recommend` };
     // A line run's change card: the lead on its ladder answers it when the
     // lead starts work on its own, whatever its category; the session that
     // asked it never does.
-    if (isChangeCard(row) && (row.hops ?? []).some((h) => String(h.role_id) === String(role._id)) && roleStartsOnItsOwn(role)) {
+    if (leadAnswersChangeCard(row, role)) {
       if (String(row.conversation_id) === String(conversation._id)) return { error: "A session cannot answer its own question" };
       return { kind: "role", id: String(role._id) };
     }
@@ -2092,32 +2090,35 @@ async function answererFor(
     }
     // A person handed it to this role: their word is the authority, so no
     // grant or switch is needed.
-    if (row.passed_to?.kind === "role" && row.passed_to.id === String(role._id)) return { kind: "role", id: String(role._id) };
+    if (passGivesAnswer(row, role._id)) return { kind: "role", id: String(role._id) };
     // The switch (org-staffing.md S23.1): a role that does not start work on
     // its own reads and recommends; it may not answer, grant or no grant, and
     // it never asks a person to change its own settings.
     if (!roleStartsOnItsOwn(role)) {
       return { error: `${role.name} does not start work on its own, so it recommends rather than answers: cast decide recommend` };
     }
-    const grant = await activeGrantFor(ctx, [role._id], row.category ?? "unknown", (row as any).scope_keys ?? [], now);
+    const grant = await answeringGrant(ctx, row, role, now);
     if (!grant) return { error: `${role.name} no longer holds a grant for this decision; a person answers it` };
     return { kind: "role", id: String(role._id), grant_id: grant._id };
   }
   if (await userMayRead(ctx, auth.userId, row)) return { kind: "user", id: String(auth.userId), user_id: auth.userId };
   return { error: "Unauthorized: not your decision" };
 }
-
 export async function answerCore(
   ctx: Ctx,
-  auth: { userId: Id<"users"> },
-  args: { decision_id: string; session_id?: string; for_human?: boolean; answer_index?: number; answer_json?: any; answer_text?: string },
+  // `signed_in`, `texted`: how the person reached us, said by a caller that knows (AnsweredBy), never by a client.
+  auth: { userId: Id<"users">; signed_in?: boolean; texted?: boolean },
+  args: { decision_id: string; session_id?: string; for_human?: boolean; answer_index?: number; answer_json?: any; answer_text?: string; agent_tab?: boolean },
 ): Promise<any> {
   const row = await findDecision(ctx, args.decision_id);
   if (!row) return { error: "Decision not found" };
   if (row.status !== "pending" && row.status !== "checking") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
   const now = Date.now();
-  const by = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
-  if ("error" in by) return by;
+  const who = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
+  if ("error" in who) return who;
+  const by: AnsweredBy = { ...who, ...(args.agent_tab ? { agent_tab: true } : {}),
+    ...(who.kind === "user" && !who.via && auth.signed_in ? { signed_in: true } : {}),
+    ...(who.kind === "user" && !who.via && auth.texted ? { texted: true } : {}) };
   // With its readers, only its own people answer (a person at their own word through --for-human among them).
   if (!takesAnswerFrom(row, by.kind === "user" ? by.user_id : null)) return { error: `Decision is ${row.status}`, ...resolvedSummary(row) };
   const refusal = await answerRefusal(ctx, row, by);
@@ -2125,10 +2126,10 @@ export async function answerCore(
   const verdict = normalizeVerdict(row, { status: "answered", answer_index: args.answer_index, answer_json: args.answer_json, answer_text: args.answer_text });
   if ("error" in verdict) return verdict;
   // An approval or landing card's refusal turns on the answer (an author's Approve, a relayed Ship): refused before anything closes it.
-  const cardRefusal = (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict));
-  if (cardRefusal) return { error: cardRefusal };
+  const refused = await answerRefusal(ctx, row, by, verdict);
+  if (refused) return { error: refused };
   const result = await finalizeAnswer(ctx, row, verdict, by, { deliver: true, now });
-  return { id: row._id, short_id: row.short_id, ...result, answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) } };
+  return { id: row._id, short_id: row.short_id, ...result, answered_by: answeredByStamp(by) };
 }
 
 export const answer = mutation({
@@ -2144,16 +2145,15 @@ export const answer = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
-    return answerCore(ctx, auth, args);
+    return answerCore(ctx, { userId: auth.userId }, args);
   },
 });
-
 // `cast decide show`: one decision with its document, for a role reading its
 // ladder or an agent re-reading its own ask. A pure read, so a query: as a
 // mutation it queued behind writes and re-ran on every write to the rows it
 // read (a category's agreement history), and `cast decide show` hung for minutes.
 export const showForCli = query({
-  args: { api_token: v.string(), decision_id: v.string() },
+  args: { api_token: v.string(), decision_id: v.string(), at: v.optional(v.number()) }, // at: the time, for the readers' key
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
@@ -2169,7 +2169,8 @@ export const showForCli = query({
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
     const [shaped] = await withParks(ctx, auth.userId, [row], (r) => cliRowShape(r));
-    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours && row.status === "checking" ? { reader_pages: await readerPages(ctx, row) } : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
+    const recipients = yours && row.status === "checking" ? await cardRecipients(ctx, row) : undefined;
+    return { decision: { ...shaped, context_md: row.context_md, asked_in, recipients, yours, ...readDetail(row, yours), ...(yours ? await readerView(ctx, row, shaped, args.at) : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 
@@ -2190,7 +2191,6 @@ export const resolve = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-
     const row = await ctx.db.get(args.decision_id);
     if (!row) throw new Error("Decision not found");
     if (!(await userMayRead(ctx, userId, row))) throw new Error("Unauthorized: not your decision");
@@ -2343,9 +2343,8 @@ export async function grantCore(
   }
   return { id, already_granted: false, expires_at: now + GRANT_TTL_MS, forced: !history.eligible };
 }
-
 // Web only: grants come from the card's "Let this role answer questions like
-// this here" or from `cast stack delegate` (decisionStacks.delegateStack).
+// this here" or from a stack's page (decisionStacks.delegateStack).
 // No api token path: every agent session holds its host's token, and a
 // role's host is by definition its admin, so a token path would let a role
 // session grant itself any open category.
@@ -2429,7 +2428,7 @@ async function userSummary(ctx: Ctx, viewerId: Id<"users">, userId: Id<"users">)
 // task, the stack, the ladder with role names, the people, the holder role,
 // and (on an answered row) whether the card may offer a grant.
 async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, agreementMemo = new Map<string, Promise<AgreementMap>>()) {
-  const doc = row.doc_id ? await ctx.db.get(row.doc_id) : null;
+  const doc = await shownDecisionDoc(ctx, row, viewerId);
   // A Vault card's attached words are what its secrets' records say they open, for a viewer who may use them.
   const keyRecord = !doc && row.category === "access" ? await keyRecordFor(ctx, row._id, viewerId) : null;
   const task = row.task_id ? await ctx.db.get(row.task_id) : null;
@@ -2476,7 +2475,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
     }
   }
   return {
-    doc: doc ? { _id: doc._id, title: doc.title, content: doc.content, updated_at: doc.updated_at } : keyRecord ? { _id: String(row._id), title: row.question, content: keyRecord, updated_at: row.created_at } : null,
+    doc: doc ? doc : keyRecord ? { _id: String(row._id), title: row.question, content: keyRecord, updated_at: row.created_at } : null,
     task: task ? { _id: task._id, short_id: task.short_id, title: task.title, status: task.status, status_id: task.status_id, project_id: task.project_id } : null,
     stack: stack ? { _id: stack._id, short_id: stack.short_id, title: stack.title, decision_ids: stack.decision_ids, policy: stack.policy, status: stack.status } : null,
     ladder,

@@ -18,7 +18,8 @@ import { newestSignificantMessage, isBannerTurn } from "../inboxFilters";
 import { blockedAt, profileHasToken, runsPushedLogin, fleetAccount } from "../ccAccountsShared";
 import { poolUsageOverlay } from "../accountPool";
 import { fallbackProfiles, fleetRunsFamily, modelLimitFamily, type CcUsage } from "@codecast/shared/contracts";
-import { hasModelRoom, modelRoomPercent, type ModelPin } from "./modelRoom";
+import { hasModelRoom, modelRoomPercent, repin, type ModelPin } from "./modelRoom";
+import { insertSwitchCommand } from "./switchCommands";
 
 /** An account a session was pinned to and parked on again is not tried again for that model this week. */
 const TRIED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -100,7 +101,7 @@ export async function pinModelLimitParks(
   for (const { conv, family } of opts.parks) {
     const held = conv.cc_account_model_pin as ModelPin | undefined;
     if (held && held.profile === conv.cc_account && held.at >= blockedAt(conv)) continue;
-    if (conv.cc_account && conv.cc_account_auto !== true) continue;
+    if (conv.cc_pin_fixed === true || (conv.cc_account && conv.cc_account_auto !== true)) continue;
     const ownerId = conv.owner_device_id ?? opts.primary.device_id;
     const device = opts.online.find((d) => d.device_id === ownerId) ?? (ownerId === opts.primary.device_id ? opts.primary : undefined);
     if (!device?.cc_accounts || runsPushedLogin(device)) continue;
@@ -116,22 +117,16 @@ export async function pinModelLimitParks(
     const target = modelPinTarget(profiles, family, parkedOn, tried.map((t) => t.profile), now);
     if (!target) continue;
     const pin: ModelPin = { family, profile: target.name, at: now, tried: [...tried, { profile: target.name, at: now }] };
-    await ctx.db.patch(conv._id, { cc_account: target.name, cc_account_auto: true, cc_account_model_pin: pin });
+    await ctx.db.patch(conv._id, { ...repin(conv, target.name), cc_account_model_pin: pin });
     byDevice.set(device.device_id, [...(byDevice.get(device.device_id) ?? []), conv]);
     moved.push({ conversation_id: conv._id, profile: target.name, family });
   }
   for (const [deviceId, convs] of byDevice) {
-    await ctx.db.insert("daemon_commands", {
-      user_id: userId,
-      command: "switch_account" as const,
-      args: JSON.stringify({
-        conversation_ids: convs.map((c) => c._id),
-        session_ids: Object.fromEntries(convs.map((c) => [c._id, c.session_id])),
-        continue_blocked: true,
-      }),
-      created_at: now,
-      target_device_id: deviceId,
-    });
+    await insertSwitchCommand(ctx, userId, "automatic: model limit check", deviceId, {
+      conversation_ids: convs.map((c) => c._id),
+      session_ids: Object.fromEntries(convs.map((c) => [c._id, c.session_id])),
+      continue_blocked: true,
+    }, now);
   }
   return moved;
 }

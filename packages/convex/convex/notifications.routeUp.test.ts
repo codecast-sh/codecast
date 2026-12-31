@@ -23,6 +23,7 @@ describe("the route up", () => {
   const now = Date.now();
   const org = () => ({
     teams: [{ _id: "team1", features: { org: true } }],
+    team_memberships: [{ _id: "tm_u1", team_id: "team1", user_id: "u1", role: "member", joined_at: 1, visibility: "full" }],
     org_roles: [
       { _id: "role_top", handle: "growth", name: "Growth lead", status: "active", team_id: "team1", anchor_id: "anchor_top", reports_to: { kind: "user", user_id: "u1" } },
       { _id: "role_sub", handle: "calling", name: "Calling lead", status: "active", team_id: "team1", anchor_id: "anchor_sub", reports_to: { kind: "role", role_id: "role_top" } },
@@ -198,6 +199,7 @@ describe("the route up", () => {
     const unheard: Array<[string, (t: Record<string, Rec[]>, ctx: any) => Promise<void> | void]> = [
       ["trigger cancelled", async (t, ctx) => { (await ctx.db.get((await ensureRoleNeedsInputTrigger(ctx, t.org_roles[1] as any, t.conversations[2] as any)).id)).status = "completed"; }],
       ["no standing session", (t) => { t.org_roles[1].anchor_id = undefined; }],
+      ["standing session runner left the team", (t) => { t.team_memberships.length = 0; }],
       ["org off", (t) => { t.teams[0].features = {}; }],
     ];
     for (const [name, arrange] of unheard) {

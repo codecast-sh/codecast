@@ -9,10 +9,17 @@ import { parsePageTarget } from "./publishApps.js";
 export const SET_AUDIENCE_NOTE =
   "--team closes a decision's page to you, its decision's team and whoever may read the decision; every version closes with it, and --public opens it again. " +
   "With - as the page it reads a list from stdin: one page per line, or the --json of an earlier run, which is a line per page, written as each is done. " +
+  "A list leaves open a page another readable decision shows too. While its page checks are being prepared, nothing closes; retry the list later. If the list cannot be checked safely, nothing closes; close pages one by one by name. A decision filed during closing can leave later pages unchanged; each row says what closed. " +
   "Run --dry-run first. A page with a password or email gate, and one no decision was asked with, stays as it is. " +
   "To undo a run: cast publish set - --public < run.json opens the pages it closed. If the run was cut off, give it the --json of the dry run before it: that opens every page the run would have closed, also one somebody closed by hand in between.";
 
+const LIST_NOT_CLOSED = "This page was not closed. Close pages one by one by name.";
+const INDEX_PREPARING = "Page checks are being prepared. Nothing was closed. Retry this list later.";
 const AT_ONCE = 4;
+/** Pages one call to the look takes (SHOWN_PAGES in convex lib/pagesShown). */
+const LOOK_PAGES = 1000;
+/** Calls one look may make, a hundred decisions each: far past any account's, so a server that never ends the look can't hold the run. */
+const LOOK_CALLS = 5000;
 
 export type AudienceRow = {
   slug: string;
@@ -29,6 +36,7 @@ export type AudienceRow = {
   views?: number;
   last_viewed_at?: number | null;
   error?: string;
+  note?: string;
 };
 
 const SAYS: Record<string, string> = {
@@ -42,6 +50,9 @@ const SAYS: Record<string, string> = {
   regulated_later: "stays: its team's data is regulated now, so any change here shuts it to that team for good",
   own_lock: "stays: has a lock of its own",
   no_decision: "stays: found no decision asked with it",
+  shown_elsewhere: "stays: another decision shows it too, and its readers would lose it",
+  not_known: "not closed; close pages one by one by name",
+  index_preparing: "not closed; retry this list later",
   not_found: "no page of yours",
   failed: "FAILED",
 };
@@ -74,9 +85,33 @@ function line(r: AudienceRow): string {
     r.older_decisions ? `left out: ${r.older_decisions} decision${r.older_decisions === 1 ? "" : "s"} before the newest ${r.decisions?.length}` : "",
     r.sessions_not_found ? `not looked at: ${r.sessions_not_found} earlier session${r.sessions_not_found === 1 ? "" : "s"} that published it` : "",
     r.last_viewed_at ? `last opened ${day(r.last_viewed_at)}` : "",
-    r.error ?? "",
+    r.error ?? r.note ?? "",
   ].filter(Boolean);
   return `  ${r.slug}  ${SAYS[r.result] ?? r.result}  ${fmt.muted(bits.join(" · "))}`;
+}
+
+/** Which of the pages another decision shows as well. `failed` says why the look did not get to its end: then a page not
+ *  in `shown` is one nothing is known about, never one that is clear. */
+async function lookElsewhere(deps: PublishDeps, slugs: string[]): Promise<{ shown: Set<string>; failed?: string; preparing?: boolean }> {
+  const shown = new Set<string>();
+  try {
+    for (let i = 0; i < slugs.length; i += LOOK_PAGES) {
+      let next: string | undefined;
+      for (let calls = 1; ; calls++) {
+        const got = await apiPost(deps, "/cli/artifacts/shown", { slugs: slugs.slice(i, i + LOOK_PAGES), ...(next ? { next } : {}) }, { read: true, exitOnError: false });
+        if (!Array.isArray(got?.shown) || (got.next !== null && typeof got.next !== "string")) throw new Error("The server's answer does not say whether it was the last.");
+        if (got.preparing) return { shown: new Set(), failed: INDEX_PREPARING, preparing: true };
+        if (got.not_known) throw new Error(LIST_NOT_CLOSED);
+        for (const slug of got.shown) shown.add(slug);
+        if (got.next === null) break;
+        if (got.next === next || calls >= LOOK_CALLS) throw new Error("The look through the decisions did not come to an end.");
+        next = got.next;
+      }
+    }
+    return { shown };
+  } catch (err) {
+    return { shown, failed: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 function stop(message: string): never {
@@ -122,9 +157,35 @@ export async function runSetAudience(
   }
   if (!slugs.length) stop("No pages to change.");
 
+  // Closing a list: looked up at the start of this very run, so a decision asked since its dry run counts.
+  const look = audience === "team" && target === "-" ? await lookElsewhere(deps, slugs) : null;
+  const heldBy = (slug: string) => (!look ? null : look.failed ? "not_known" : look.shown.has(slug) ? "shown_elsewhere" : null);
+
+  // Already-held shared pages use a read-only description; no write will be attempted for them.
+  // Preflight every page before any write. A late filing is checked again inside the closing mutation.
+  const preflight = new Map<string, AudienceRow>();
+  if (look && !look.failed) {
+    let next = 0;
+    const check = async () => {
+      for (let i = next++; i < slugs.length; i = next++) {
+        try {
+          const row = await apiPost(deps, "/cli/artifacts/audience", { slug: slugs[i], audience, dry_run: true, ...(look.shown.has(slugs[i]) ? {} : { from_list: true }) }, { exitOnError: false });
+          if (!row?.result || ["not_known", "failed"].includes(row.result)) look.failed = LIST_NOT_CLOSED;
+          else preflight.set(slugs[i], row);
+        } catch { look.failed = LIST_NOT_CLOSED; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(AT_ONCE, slugs.length) }, check));
+  }
+
   // Each row is written as its page is done: a run that is cut off has said what it changed.
   const counts = new Map<string, number>();
-  const say = (row: AudienceRow) => {
+  const shut: string[] = [];
+  const uncertain = new Set<string>();
+  const say = (row: AudienceRow, uncertainWrite = false) => {
+    // Only this run's confirmed or uncertain writes need recovery advice. Existing gates stay as they were.
+    if (row.result === "closed" || (row.result === "failed" && uncertainWrite)) shut.push(row.slug);
+    if (row.result === "failed" && uncertainWrite) uncertain.add(row.slug);
     counts.set(row.result, (counts.get(row.result) ?? 0) + 1);
     console.log(options.json ? JSON.stringify(row) : line(row));
   };
@@ -132,24 +193,45 @@ export async function runSetAudience(
   const work = async () => {
     for (let i = next++; i < slugs.length; i = next++) {
       const slug = slugs[i];
+      const held = heldBy(slug);
       let row: AudienceRow | null = null;
       let why = "The server's answer was empty.";
+      let uncertainWrite = false;
       try {
-        row = await apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(options.dryRun ? { dry_run: true } : {}) }, { exitOnError: false });
+        const ask = (dry: boolean) => apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(look ? { from_list: true } : {}), ...(dry ? { dry_run: true } : {}) }, { exitOnError: false });
+        if (held === "not_known") row = look?.preparing ? { slug, result: "index_preparing", note: INDEX_PREPARING } : { slug, result: "not_known", note: LIST_NOT_CLOSED };
+        else {
+          if (look) row = preflight.get(slug) ?? null;
+          else { uncertainWrite = !options.dryRun; row = await ask(!!options.dryRun); }
+          if (look && row?.result === "would_close") {
+            if (held) row.result = held;
+            else if (!options.dryRun) { row = null; uncertainWrite = true; row = await ask(false); }
+          }
+        }
       } catch (err) {
         why = err instanceof Error ? err.message : String(err);
       }
       // No row back, however that came about: the page was asked for, so it is never left out of the record.
-      say(row?.result ? row : { slug, result: "failed", error: options.dryRun ? why : `${why} It may or may not have been changed; look with --dry-run.` });
+      say(row?.result ? row : { slug, result: "failed", error: !uncertainWrite ? why : `${why} It may or may not have been changed; look with --dry-run.` }, uncertainWrite);
     }
   };
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, slugs.length) }, work));
 
+  // A decision asked while the pages closed was too late for the first look.
+  const since = look && !options.dryRun && shut.length ? await lookElsewhere(deps, shut) : null;
+
   // Beside the rows, never among them: --json on stdout stays one row a line.
   const aside = (text: string) => console.error(fmt.muted(`  ${text}`));
-  if (slugs.length > 1) aside([...counts].map(([k, n]) => `${n} ${SAYS[k] ?? k}`).join(" · "));
+  if (slugs.length > 1 && !look?.failed && !counts.get("not_known")) aside([...counts].map(([k, n]) => `${n} ${SAYS[k] ?? k}`).join(" · "));
   if (options.dryRun) aside("Dry run: nothing was changed.");
-  if (audience === "team") aside("Not looked for: a decision of another session that shows the page beside one of its answers. A page closed here doesn't open for that decision's team or the people it asks, and a page that has no other decision stays open.");
+  if (look?.failed) console.error(fmt.error(look.preparing ? INDEX_PREPARING : "Nothing was closed. Close pages one by one by name."));
+  if (look && !look.failed) aside("Looked through decisions you may read, including those addressed to you. Other references cannot be established from here.");
+  else if (!look && audience === "team") aside("Not looked for: a decision of another session that shows the page beside one of its answers. A page closed here doesn't open for that decision's team or the people it asks, and a page that has no other decision stays open.");
+  if (since?.shown.size) {
+    console.error(fmt.error(`${[...since.shown].some((slug) => uncertain.has(slug)) ? "Closed or possibly closed" : "Closed"}, but another decision shows ${since.shown.size === 1 ? "this page" : `these ${since.shown.size} pages`} too, and its readers may no longer get in. To open one again, for anyone with its link:`));
+    for (const slug of [...since.shown].sort()) console.error(`  cast publish set ${slug} --public`);
+  }
+  if (since?.failed) console.error(fmt.error(since.preparing ? "Page checks are being prepared. Each row says what was closed. Retry this list later." : "Could not finish checking the list. Each row says what was closed. Close remaining pages one by one by name."));
   if (counts.get("closed")) aside("Copies kept on the way to a reader can take up to 6 minutes to go.");
-  if (counts.get("failed") || counts.get("not_found")) process.exitCode = 1;
+  if (look?.failed || since?.failed || since?.shown.size || counts.get("failed") || counts.get("not_known") || counts.get("not_found")) process.exitCode = 1;
 }

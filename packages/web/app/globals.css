@@ -21,13 +21,8 @@
   .cq-hide-compact { display: none !important; }
 }
 
-/* In a narrow pane the summary of a quiet row (quietRow.tsx) takes the row's
-   whole width, under its name, time and control. */
-[data-quiet-row] { container-type: inline-size; }
-@container (max-width: 640px) {
-  [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
-  [data-quiet-row] > [data-cc-row-head] > [data-message-gist] { order: 80; flex: 1 0 100%; }
-}
+/* An opened quiet row (quietRow.tsx) shows the message where its summary was. */
+[data-quiet-row][data-open] [data-message-gist] { display: none; }
 
 /* Capabilities Installed: list + reader. Viewport `lg:` would fire inside a
    280px split pane because the window is still wide — the reader column then
@@ -313,13 +308,11 @@
 [data-owners-sheet] [data-owners-menu] input { font-size: 16px; }
 .own-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px 0 4px; border-radius: 6px; background: color-mix(in srgb, var(--sol-text) 6%, transparent); font-size: var(--fs-meta); color: var(--sol-text-muted); }
 /* Dictation's live dot (components/dictation/DictateControls): the microphone
-   is listening. A recording keeps 10px for it left of ✕ in every phase, so the
-   row does not move as the mic opens; on a touch screen it sits inside ✕'s
-   44px instead (below), so the row stays as wide as the idle mic and caret.
+   is listening. It sits inside ✕'s button, left of the glyph, so the row does
+   not move as the mic opens.
    It fades in and out slowly, and holds still under reduced motion. Not a
    list row: the composer has one of these, while it records. */
-[data-dictate-recording] { position: relative; padding-left: 10px; }
-[data-dictate-live] { position: absolute; left: 2px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 9999px; background: var(--sol-red); pointer-events: none; z-index: 1; }
+[data-dictate-live] { position: absolute; left: 0; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 9999px; background: var(--sol-red); pointer-events: none; z-index: 1; }
 @media (prefers-reduced-motion: no-preference) {
   [data-dictate-live] { animation: dictateLive 1.8s ease-in-out infinite; }
 }
@@ -336,15 +329,13 @@
   [data-terminal-bar]:has([data-terminal-attach]) { height: 44px !important; }
   [data-terminal-attach] { min-height: 44px; }
   [data-cc-agents-band] > button { min-height: 44px; }
-  /* Dictation (components/dictation/DictateControls): mic, caret, ✕ and the
-     slot beside it (the finishing spinner) take 44px of width each, so the row
-     is as wide idle as recording and no target
-     overlaps send; the height comes from a 44px hit area, so the composer's
-     row keeps its height. The language menu's rows are 44px. */
-  [data-dictate-target], [data-dictate-slot] { position: relative; min-width: 44px; }
+  /* Dictation (components/dictation/DictateControls): the mic and ✕
+     take 44px of width, with 12px before send that belong to neither (the phone
+     app's gap), so a thumb never sends by reaching for the mic; the height comes
+     from a 44px hit area, so the composer's row keeps its height. */
+  [data-dictation] { margin-right: 12px; }
+  [data-dictate-target] { position: relative; min-width: 44px; }
   [data-dictate-target]::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
-  [data-dictation-menu] [role="menuitemcheckbox"] { min-height: 44px; }
-  [data-dictate-recording] { padding-left: 0; }
 }
 
 /* Message actions on touch (hooks/useTapMessageActions). With no hover, a tap
@@ -2189,11 +2180,6 @@ diffs-container {
 .simple-view [data-sv-rail] > div:first-child:not([data-sel-bar]):hover {
   opacity: 1;
 }
-/* The Dormant section wears its own [data-sv-rail] (for the compact rules);
-   the quieting above is meant for the chip strip, never for that section. */
-.simple-view [data-dormant-section] > [data-sv-rail] > div:first-child {
-  opacity: 1;
-}
 
 /* Nested rows under an expanded nav section (channels under Chat, projects,
    tasks, docs). The sub-area spans the full rail and reads as a shallow
@@ -2279,12 +2265,6 @@ diffs-container {
   border-color: transparent !important;
   border-radius: 0;
   background: var(--sv-card-bg) !important;
-}
-/* Shipping and Sleeping are compact sections inside a floating-card list:
-   their rows keep the cards' 6px inset, so the icon and title columns run
-   straight down the rail. */
-:root:not(.minimal-style) .simple-view:not(.inbox-compact) .inbox-compact [data-sv-rail] [data-session-id] {
-  margin-inline: 6px;
 }
 :root .inbox-compact [data-sv-rail] [data-session-id]:hover {
   --sv-card-bg: var(--sv-row-hover-bg);
@@ -2568,6 +2548,8 @@ diffs-container {
 :is(.electron-drag-region, .titlebar-head) textarea,
 :is(.electron-drag-region, .titlebar-head) select,
 :is(.electron-drag-region, .titlebar-head) [role="button"],
+:is(.electron-drag-region, .titlebar-head) [data-title-rename],
+:is(.electron-drag-region, .titlebar-head) [data-cc-page-rename],
 :is(.electron-drag-region, .titlebar-head) [role="tab"],
 :is(.electron-drag-region, .titlebar-head) [role="combobox"],
 :is(.electron-drag-region, .titlebar-head) [role="menuitem"],
@@ -3602,7 +3584,7 @@ diffs-container {
   display: block; margin-top: 12px; font-size: calc(var(--fs-title) + 3px); line-height: 1.28; font-weight: 600;
   letter-spacing: -0.015em; color: var(--sol-text); text-wrap: pretty;
 }
-.cc-overview-detail { margin: 10px 0 0; font-size: var(--fs-ui); line-height: 1.5; color: var(--sol-text-muted); text-wrap: pretty; }
+.cc-overview-detail { margin: 10px 0 0; font-size: var(--fs-ui); line-height: 1.55; color: var(--sol-text-muted); text-wrap: pretty; }
 .cc-overview-needs {
   display: flex; gap: 8px; width: 100%; margin-top: 14px; padding: 9px 11px; border-radius: 8px;
   font-size: var(--fs-ui); line-height: 1.45; font-weight: 500; color: var(--sol-text);
@@ -3610,11 +3592,11 @@ diffs-container {
 }
 .cc-overview-needs svg { width: 14px; height: 14px; margin-top: 3px; flex-shrink: 0; color: var(--sol-class-yellow); }
 .cc-overview-waiting { list-style: none; margin: 14px 0 0; padding: 11px; border-radius: 8px; display: flex; flex-direction: column; gap: 12px; background: color-mix(in srgb, var(--sol-yellow) 13%, transparent); }
-.cc-overview-goal { margin-top: 20px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--sol-border) 60%, transparent); }
-.cc-overview-goal h3 { margin: 0 0 3px; font-size: var(--fs-meta); font-weight: 500; color: var(--sol-text-dim); }
-.cc-overview-goal p { margin: 0; font-size: var(--fs-body); line-height: 1.45; color: var(--sol-text); text-wrap: pretty; }
+.cc-overview-part { margin-top: 20px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--sol-border) 60%, transparent); }
+.cc-overview-part h3 { margin: 0 0 3px; font-size: var(--fs-meta); font-weight: 500; color: var(--sol-text-dim); }
+.cc-overview-part p { margin: 0; font-size: var(--fs-ui); line-height: 1.55; color: var(--sol-text); text-wrap: pretty; }
 .cc-overview-steps { list-style: none; margin: 20px 0 0; padding: 0; }
-.cc-overview-step { position: relative; padding: 0 0 18px 26px; }
+.cc-overview-step { position: relative; padding: 0 0 20px 26px; }
 .cc-overview-step::before { content: ""; position: absolute; left: 7px; top: 20px; bottom: -2px; width: 1px; background: color-mix(in srgb, var(--sol-border) 85%, transparent); }
 .cc-overview-step[data-end="gap"]::before { top: 0; background: none; border-left: 1px dashed var(--sol-border); }
 .cc-overview-step:last-child { padding-bottom: 0; }
@@ -3632,13 +3614,23 @@ diffs-container {
 .cc-overview-when { display: block; margin-bottom: 1px; font-size: var(--fs-mark); line-height: 16px; font-weight: 400; color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
 .cc-overview-ask { display: block; width: 100%; font-size: var(--fs-ui); line-height: 1.45; font-weight: 600; color: var(--sol-text); text-wrap: pretty; }
 .cc-overview-step[data-end="replaced"] .cc-overview-ask { font-weight: 500; color: var(--sol-text-muted); }
-.cc-overview-outcome { display: block; width: 100%; margin-top: 3px; font-size: var(--fs-ui); line-height: 1.5; color: var(--sol-text-muted); text-wrap: pretty; }
-.cc-overview :is(.cc-overview-headline, .cc-overview-ask, .cc-overview-outcome):hover { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+.cc-overview-story { margin: 4px 0 0; font-size: var(--fs-ui); line-height: 1.55; color: var(--sol-text-muted); text-wrap: pretty; }
+.cc-overview-typed { display: block; white-space: pre-line; overflow-wrap: anywhere; }
+.cc-overview-typed[data-folded] { max-height: 8lh; overflow: hidden; mask-image: linear-gradient(#000 calc(100% - 2lh), transparent); }
+.cc-overview-fold { display: grid; place-items: center; width: 26px; height: 20px; margin: 3px 0 0 -6px; border-radius: 5px; color: var(--sol-text-dim); }
+.cc-overview-fold:hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-border) 45%, transparent); }
+.cc-overview-fold svg { width: 14px; height: 14px; transition: transform 0.15s ease; }
+.cc-overview-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+.cc-overview-line { color: inherit; text-decoration: none; }
+.cc-overview-left { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: var(--fs-ui); line-height: 1.5; color: var(--sol-text-muted); }
+.cc-overview-left li { position: relative; padding-left: 26px; text-wrap: pretty; }
+.cc-overview-left li::before { content: ""; position: absolute; left: 5px; top: 0.62em; width: 5px; height: 5px; border-radius: 50%; background: var(--sol-text-dim); }
+.cc-overview :is(.cc-overview-headline, .cc-overview-ask, .cc-overview-line):hover { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
 .cc-overview .cc-overview-ask:hover .cc-overview-when { text-decoration: none; }
-.cc-overview button:focus-visible { outline: 2px solid var(--sol-cyan); outline-offset: 3px; border-radius: 4px; }
+.cc-overview :is(button, a):focus-visible { outline: 2px solid var(--sol-cyan); outline-offset: 3px; border-radius: 4px; }
 .cc-overview-image { display: block; margin-top: 8px; border-radius: 7px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--sol-border) 70%, transparent); }
 .cc-overview-image img { display: block; max-height: 110px; width: auto; max-width: 100%; object-fit: cover; object-position: top left; }
-.cc-overview-goal .cc-overview-steps { margin-top: 12px; }
+.cc-overview-part .cc-overview-steps { margin-top: 12px; }
 .cc-overview-step[data-end="asked"] .cc-overview-mark { width: 7px; height: 7px; left: 4px; top: 5px; border: 0; background: var(--sol-text-dim); }
 .cc-overview-step[data-end="asked"] .cc-overview-ask { font-weight: 500; }
 .cc-overview-reading { margin: 18px 0 0; }
@@ -4067,11 +4059,6 @@ diffs-container {
 /* Variant for headers that must WRAP (a list panel's tabs + toolbar reflow as
    the panel narrows). Same rule, same ground, same type — it just grows
    instead of clipping, so it stays in the family without losing its behavior. */
-/* The inbox rail's header sheds as it narrows (hooks/useRailHead): Group and
-   Sort drop their values to icons, then Filter its terms to icon + ×. */
-.cc-panel__head[data-squeeze~="1"] [data-arrange-value],
-.cc-panel__head[data-squeeze~="2"] [data-filter-face-text] { display: none; }
-.cc-panel__head[data-squeeze~="2"] [data-sv-rail-filter] { min-width: auto; flex-shrink: 0; }
 .cc-panel__head--flow {
   height: auto;
   /* A list header is not a title strip: it carries the status pills, the search
@@ -4587,10 +4574,12 @@ html[lang="zh-CN"] {
 
 /* The top bar sheds by measurement (TopbarRow's useSqueezeToFit), lowest
    value first, so nothing in it ever lands on top of its neighbour:
-   1. the call card's words: its dot, faces and controls already say it;
+   1. the huddle button, which New also opens, and the call card's words: its
+      dot, faces and controls already say it;
    2. idle faces and their count, keeping me and whoever I am engaged with;
    3. the workspace's name, keeping its crest;
    4. recently viewed, which the palette also lists. */
+[data-cc-topbar-row][data-squeeze~="1"] .people-bar [data-huddle],
 [data-cc-topbar-row][data-squeeze~="1"] .people-bar :is(.walkie-stage .engagement-card-words, .walkie-strip-end-label),
 [data-cc-topbar-row][data-squeeze~="2"] .people-bar [data-overflow],
 [data-cc-topbar-row][data-squeeze~="2"] .people-bar .face-seat:has(> [data-face-hit]:not([data-me]):is([data-state="offline"], [data-state="away"], [data-state="idle"], [data-state="online"], [data-state="busy"])),
@@ -5322,7 +5311,7 @@ html[lang="zh-CN"] {
   background: linear-gradient(to bottom, var(--sol-bg) calc(100% - 20px), color-mix(in srgb, var(--sol-bg) 0%, transparent));
 }
 /* The "earlier messages" pill pins to the same spot the bubble floats in. */
-.minimal-style [data-cc-conversation]:has([data-sv-sticky]) [data-cc-edge="up"] {
+.minimal-style [data-cc-conversation]:has([data-sv-sticky]) [data-cc-edge="up"]:not([data-failed]) {
   visibility: hidden;
 }
 
@@ -6044,7 +6033,7 @@ html[lang="zh-CN"] {
   text-decoration-color: currentColor;
 }
 
-/* The pinned state above the composer: the status is a word. */
+/* The goal above the composer: its status is a word. */
 .minimal-style [data-cc-thread-state] span[class*="rounded-full"][class*="border"] {
   padding: 0;
   border: 0;
@@ -7141,6 +7130,11 @@ p:has(.object-reveal-slot[data-reveal-inline])::after, li:has(.object-reveal-slo
   box-decoration-break: clone;
 }
 .entity-ref--flow .entity-ref__label { white-space: normal; }
+/* A state after the name is a mark, and a line may break on either side of
+   one: the joiners keep it with the title's last word, and the full stop that
+   follows with it. */
+.entity-ref--flow .entity-ref__label:has(+ .chg-seg)::after,
+.entity-ref--flow:has(> .chg-seg)::after { content: "\2060"; white-space: nowrap; }
 .entity-ref--flow .entity-ref__icon {
   vertical-align: -0.125em;
   height: 1em;
@@ -7192,6 +7186,17 @@ p:has(.object-reveal-slot[data-reveal-inline])::after, li:has(.object-reveal-slo
 .entity-ref__expand[aria-expanded="true"] .entity-ref__caret {
   opacity: 1;
   transform: rotate(180deg);
+}
+/* A pill that says its state after its name keeps the caret out of the line,
+   where it would be a third mark and a gap before the full stop: it takes room
+   once the keyboard is on it or its band is open. */
+.entity-ref__expand--quiet:not(:focus-visible, [aria-expanded="true"]) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 /* The open pill is the band's handle: outlined in its colour, the one
    reference on the page that says "open below". */
@@ -7523,12 +7528,25 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 
 /* ---- Dormant section ------------------------------------------------------
    Parked sessions need nothing from the person until their wake lands, so the
-   section reads quieter than the ones above it: compact one-line rows (the
-   wrapper carries .inbox-compact) at reduced contrast, back to full on hover
-   or when open. The wake line under each row keeps its own color, so a
+   section reads quieter than the ones above it: the same cards at reduced
+   contrast, back to full on hover or when open. The wake line under each row keeps its own color, so a
    session with nothing scheduled still shows its warning. */
 [data-dormant-section] [data-session-id]:not([data-active="true"]):not(:hover) {
   opacity: 0.62;
+}
+
+/* The pinned state on the composer's status line (ThreadStatePanel). Resting
+   words give it the line; while the session works, the live words lead and it
+   keeps only a pin and how much it asks. Folded, it is that small at rest too. */
+[data-cc-composer-meta] > [data-cc-state-line] { margin-right: auto; }
+[data-cc-composer-meta]:not([data-cc-status-live]) > [data-cc-state-line]:not([data-cc-state-folded]) ~ p,
+[data-cc-status-live] [data-cc-state-fold],
+:is([data-cc-status-live], [data-cc-state-folded]) [data-cc-state-rest] { display: none; }
+:is([data-cc-status-live], [data-cc-state-folded]) [data-cc-state-tucked] { display: flex; }
+[data-cc-status-live] > [data-cc-state-line],
+[data-cc-composer-meta] > [data-cc-state-folded] { order: 1; flex: none; }
+@media (max-width: 639px) {
+  [data-cc-state-line] [data-cc-state-age] { display: none; }
 }
 
 /* ============================================================
@@ -7556,17 +7574,18 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    reads in the sans at 15/24, each text block held to about 80 characters
    (68ch of Instrument Sans) inside the one column token (.conv-col); code,
    tables and images keep the column's width. [data-sv-feed] lifts these
-   above simple view's own sizes, which Modern sits on. A run card (.sj) drawn
-   in a reply keeps its own lists and spacing: a prose indent on its stages
-   put step names under their marks. */
+   above simple view's own sizes, which Modern sits on. A run card (.sj) and a
+   change's card (.chr-body) drawn in a reply keep their own lists and spacing:
+   a prose indent on a run's stages put step names under their marks. Any
+   object's card (.entity-card) fills its own width rather than the measure. */
 .modern-style [data-sv-feed] [data-cc-prose] {
   font-size: var(--fs-read);
   line-height: 24px;
 }
-.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, dl):where(:not(.sj *)) {
+.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, dl):where(:not(.sj *, .entity-card *)) {
   max-width: 68ch;
 }
-.modern-style [data-sv-feed] [data-cc-prose] p:where(:not(.sj *)) {
+.modern-style [data-sv-feed] [data-cc-prose] p:where(:not(.sj *, .chr-body *)) {
   margin: 0 0 12px;
 }
 .modern-style [data-sv-feed] [data-cc-prose] :is(h1, h2, h3, h4, h5, h6) {
@@ -7583,16 +7602,16 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   line-height: 20px;
   color: var(--sol-text-secondary);
 }
-.modern-style [data-sv-feed] [data-cc-prose] :is(ul, ol):where(:not(.sj *)) {
+.modern-style [data-sv-feed] [data-cc-prose] :is(ul, ol):where(:not(.sj *, .chr-body *)) {
   margin: 0 0 12px;
   padding-left: 22px;
 }
-.modern-style [data-sv-feed] [data-cc-prose] li:where(:not(.sj *)) {
+.modern-style [data-sv-feed] [data-cc-prose] li:where(:not(.sj *, .chr-body *)) {
   margin: 4px 0;
   padding-left: 2px;
 }
-.modern-style [data-sv-feed] [data-cc-prose] li > :is(ul, ol):where(:not(.sj *)) { margin: 4px 0 0; }
-.modern-style [data-sv-feed] [data-cc-prose] li > p:where(:not(.sj *)) { margin: 0 0 4px; }
+.modern-style [data-sv-feed] [data-cc-prose] li > :is(ul, ol):where(:not(.sj *, .chr-body *)) { margin: 4px 0 0; }
+.modern-style [data-sv-feed] [data-cc-prose] li > p:where(:not(.sj *, .chr-body *)) { margin: 0 0 4px; }
 .modern-style [data-sv-feed] [data-cc-prose] li::marker { color: var(--sol-text-dim); }
 .modern-style [data-sv-feed] [data-cc-prose] strong { color: var(--sol-text); font-weight: 600; }
 .modern-style [data-sv-feed] [data-cc-prose] blockquote {
@@ -7603,8 +7622,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   font-style: normal;
 }
 .modern-style [data-sv-feed] [data-cc-prose] hr { margin: 20px 0; border-color: var(--sol-border); }
-.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table, h1, h2, h3, h4, h5, h6):first-child:where(:not(.sj *)) { margin-top: 0; }
-.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table):last-child:where(:not(.sj *)) { margin-bottom: 0; }
+.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table, h1, h2, h3, h4, h5, h6):first-child:where(:not(.sj *, .chr-body *)) { margin-top: 0; }
+.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table):last-child:where(:not(.sj *, .chr-body *)) { margin-bottom: 0; }
 /* Inline code: mono, one step under its sentence, on a faint tint. */
 .modern-style [data-sv-feed] [data-cc-prose] :not(pre) > code {
   font-family: var(--font-mono), monospace;
@@ -7961,33 +7980,9 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   border-left-color: var(--sol-class-yellow) !important;
 }
 
-/* A message from another session or a trigger firing (quietRow.tsx): a summary
-   to read and a disclosure chevron, so it keeps its own outline and may take a
-   second line. */
-.modern-style [data-sv-feed] [data-quiet-row] { margin: 4px 0; }
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] {
-  align-items: flex-start;
-  margin: 0;
-  padding: 6px 10px;
-  border: 1px solid var(--sol-border);
-  background: var(--cc-m-tint);
-}
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::before,
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::after { content: none; }
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-quiet-row-toggle] { order: 70; }
-/* The time and the control sit at the right edge, with or without a summary between. */
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-cc-row-meta] { margin-left: auto; }
-.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] {
-  flex: 1 1 0;
-  white-space: normal;
-  color: var(--sol-text);
-}
-
-/* In a narrow pane (the base rule is beside the other container queries at the top). */
-@container (max-width: 640px) {
-  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] { flex-wrap: wrap; }
-  .modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head] [data-message-gist] { order: 80; flex: 1 0 100%; }
-}
+/* A message from another session or a trigger firing (quietRow.tsx) is a row
+   like the rest; its line of text already fills the room before the time. */
+.modern-style [data-sv-feed] [data-quiet-row] > [data-cc-row-head]::before { content: none; }
 
 /* ---- MODERN · HEADER -------------------------------------------------------
    One calm line: the title in the reading size, the facts as plain muted
@@ -8075,15 +8070,14 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 
 /* ---- MODERN · COMPOSER -----------------------------------------------------
    One rounded field (14px) on the conversation's column, with a hairline and
-   a soft shadow; the controls (model and effort, the permission mode, and on
-   the new-session page checkout and machine) sit as quiet text buttons in
-   its footer, and Send is a filled accent disc at the right, dimmed until
-   there is something to send (ComposerSendButton). The status line sits in
-   that footer after the controls, so it takes no room of its own and its
-   coming and going moves nothing. All of it is layout from the composer's
-   own data attributes (ComposerShell): nothing on the keystroke path
-   changes, and the field never moves on focus, because it is already full
-   width. */
+   a soft shadow, and Send a filled accent disc at its right, dimmed until
+   there is something to send (ComposerSendButton). The row above it is the
+   one every style has (ComposerShell): the live status on the left, the
+   controls (attach, model and effort, the permission mode) as quiet text
+   buttons on the right. The row is always there, so the status coming and
+   going moves nothing. All of it is layout from the composer's own data
+   attributes: nothing on the keystroke path changes, and the field never
+   moves on focus, because it is already full width. */
 .modern-style [data-cc-composer-stack="dock"] { --cc-col-px: 8px; }
 @media (min-width: 640px) {
   .modern-style [data-cc-composer-stack="dock"] { --cc-col-px: 16px; }
@@ -8091,37 +8085,24 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 .modern-style [data-cc-composer-stack="dock"] > :is(form, [data-cc-composer-meta]) {
   max-width: var(--conv-col-w, 56rem);
 }
-/* The meta row laid over the field's footer: controls, then the status. */
 .modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] {
-  position: absolute;
-  bottom: 7px;
-  left: 0;
-  right: 0;
-  margin: 0 auto;
-  height: 30px;
-  justify-content: flex-start;
-  pointer-events: none;
+  min-height: 24px;
+  gap: 12px;
 }
-.modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > * { pointer-events: auto; }
 .modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > p {
   flex: 1 1 auto;
   min-width: 0;
-  margin-right: 12px;
-  padding-left: 10px;
   font-size: var(--fs-meta);
-  line-height: 30px;
+  line-height: 24px;
   color: var(--sol-text-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.modern-style [data-cc-composer-stack="dock"] [data-cc-composer-controls] {
-  order: -1;
-  flex: none;
-  margin-left: 8px;
-  height: 30px;
-  gap: 6px;
-}
+/* The live words end where they end, so the pin stands beside them. */
+.modern-style [data-cc-composer-stack="dock"] > [data-cc-status-live] > p,
+.modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > [data-cc-state-folded] ~ p { flex: 0 1 auto; }
+.modern-style [data-cc-composer-stack="dock"] [data-cc-composer-controls] { flex: none; }
 /* A model's name and a mode's words are not code: the interface face. */
 .modern-style [data-cc-composer-controls] :is([data-session-control-trigger], [data-composer-mode] > button > span) {
   font-family: var(--font-ui);
@@ -8138,28 +8119,10 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   --cc-field-pr: 12px;
   --cc-field-pl: 14px;
   --cc-field-r: var(--radius-dialog, 14px);
-  padding: var(--cc-field-pt) var(--cc-field-pr) 44px var(--cc-field-pl);
+  padding: var(--cc-field-pt) var(--cc-field-pr) 10px var(--cc-field-pl);
 }
 .modern-style :is([data-cc-composer-box="dock"], [data-cc-composer-box="hero"]):focus-within {
   border-color: color-mix(in srgb, var(--sol-cyan) 40%, var(--sol-border));
-}
-/* Opaque, with a fade at its left edge, so a long status line runs out
-   under the send buttons instead of through them. */
-.modern-style [data-cc-composer-box="dock"] [data-cc-composer-send] {
-  position: relative;
-  z-index: 1;
-  margin-bottom: -38px;
-  background: var(--sol-card);
-}
-.modern-style [data-cc-composer-box="dock"] [data-cc-composer-send]::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  right: 100%;
-  width: 24px;
-  background: linear-gradient(to right, transparent, var(--sol-card));
-  pointer-events: none;
 }
 /* The triage verbs under the composer: quiet, on the composer's edges. */
 .modern-style [data-triage-bar] > div > div {
@@ -8440,8 +8403,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 }
 /* "N earlier messages" floated over the transcript's first lines and said
    only what the scroll position already says. It shows while a page of
-   earlier messages is loading, and not otherwise. */
-.modern-style [data-cc-edge="up"]:not([data-loading]) {
+   earlier messages is loading or could not be read, and not otherwise. */
+.modern-style [data-cc-edge="up"]:not([data-loading], [data-failed]) {
   visibility: hidden;
 }
 

@@ -255,7 +255,7 @@ function runStatus(run: ShippingRun, o: { now: number; pulse?: ShipPulse | null;
     if (stop) {
       return {
         kind: "held", state: { word: "Stopped on purpose", tone: "muted" }, why: stop.why ?? "No reason was recorded", owner: session(stop.session) ?? starter,
-        next: hold ? hold.next + moreHolds : "Stays stopped until someone ships it again", since: run.updated_at,
+        next: hold ? hold.next + moreHolds : run.owed?.why ?? "Stays stopped until someone ships it again", since: run.updated_at,
       };
     }
     // The flow's own exits: its driver dropped the change, or ended the attempt and said why.
@@ -263,9 +263,9 @@ function runStatus(run: ShippingRun, o: { now: number; pulse?: ShipPulse | null;
     const reason = base.detail && base.detail !== "Not merged" && base.detail !== "Not merged: dropped" ? base.detail : null;
     if (exit === "dropped") return { kind: "held", state: { word: "Dropped", tone: "muted" }, why: reason ?? "No reason was recorded", owner: starter, next: "Nothing: it was decided not to land it", since: run.updated_at };
     if (hold) return { kind: "held", state: { word: "On hold", tone: "muted" }, why: hold.why + moreHolds, owner: hold.owner ?? starter, next: hold.next, since: hold.since ?? run.updated_at };
-    if (exit === "stopped") return { kind: "failed", state: { word: "Ended by its driver", tone: "orange" }, why: reason ?? "No reason was recorded", owner: starter, next: "Nothing until someone ships it again", since: run.updated_at };
+    if (exit === "stopped") return { kind: "failed", state: { word: "Ended by its driver", tone: "orange" }, why: reason ?? "No reason was recorded", owner: starter, next: run.owed?.why ?? "Nothing until someone ships it again", since: run.updated_at };
     const at = station?.label ?? run.current_node_label;
-    return { kind: "failed", state: { word: at ? `Failed at ${at}` : "Failed", tone: "red" }, why: base.detail ?? null, owner: starter, next: "Its session fixes it and ships it again", since: run.updated_at };
+    return { kind: "failed", state: { word: at ? `Failed at ${at}` : "Failed", tone: "red" }, why: base.detail ?? null, owner: starter, next: run.owed?.why ?? "Its session fixes it and ships it again", since: run.updated_at };
   }
 
   // A person it waits on comes before anything the machines are doing.
@@ -447,6 +447,20 @@ export function openPrStatus(pr: OpenPr, runVerdict: string | null): ChangeStatu
   if (pr.checks_state === "pending") return out("moving", "Needs a review and a merge after CI", null);
   if (state.word === "Ready to merge") return out("person", "Someone merges it");
   return out("person", "Someone reviews it", null);
+}
+
+/** The session a change is with, and whether it works. `id` null: one the viewer may not read. `word` null: no sign of life was read. */
+export type SessionNow = { id: string | null; tone: "green" | "orange" | "muted"; word: string | null };
+
+export function sessionNow(run: Pick<ShippingRun, "waiting_on_session" | "spawner_conversation_id" | "stand_in">, life: ShipPulseRun | null, now: number): SessionNow | null {
+  const s = life?.session ?? null;
+  // A session that was read but may not be named is not the one that started the run.
+  const id = run.waiting_on_session?.conversation_id ?? (s ? s.conversation_id : run.stand_in ? null : run.spawner_conversation_id) ?? null;
+  if (!s) return id ? { id, tone: "muted", word: null } : null;
+  const wrote = mins(now - s.last_active_at);
+  if (s.stopped) return { id, tone: "orange", word: s.stopped.kind === "limit" ? "account limit" : "stopped on an error" };
+  if (now - s.last_active_at <= QUIET_SESSION_MS) return { id, tone: "green", word: `wrote ${wrote} ago` };
+  return { id, tone: "muted", word: s.running ? `quiet ${wrote}` : `not running, ${wrote}` };
 }
 
 /** How many changes stand in each kind. */

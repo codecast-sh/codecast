@@ -18,6 +18,8 @@
 # (scripts/cli-release-codecast.ts).
 # Any other argument goes to that driver (--dry-run, --mac, --linux).
 set -euo pipefail
+# A connection to GitHub that dies is dropped within a minute: one with no such limit held a CLI release for 77 minutes (dp-9650).
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 RUNNER=${CLI_RELEASE_RUNNER:-github}
 if [[ "${1:-}" == "--runner" ]]; then RUNNER=$2; shift 2; fi
 REPO=codecast-sh/codecast
@@ -84,7 +86,7 @@ green_source() {
 }
 
 if [[ "$RUNNER" == "codecast" ]]; then
-  git fetch --quiet origin main
+  git fetch --quiet origin main || { sleep 3; git fetch --quiet origin main; } # another fetch may hold the ref
   if already_live; then
     echo "CLI $live_version (${live_sha:0:10}) already carries ${CAST_DEPLOY_SHA:0:10}: no new release cut"
     cast ship mark --surface cli --sha "$live_sha" --version "$live_version" --deploy "$CAST_DEPLOY_ID"
@@ -102,7 +104,7 @@ while :; do
     busy+="$(gh run list -R "$REPO" --workflow "$wf" -L 5 --json status,databaseId -q '.[] | select(.status != "completed") | "\(.databaseId) "')"
   done
   if [[ -z "$busy" ]]; then
-    git fetch --quiet origin main
+    git fetch --quiet origin main || { sleep 3; git fetch --quiet origin main; } # another fetch may hold the ref
     if already_live; then
       echo "CLI $live_version (${live_sha:0:10}) already carries ${CAST_DEPLOY_SHA:0:10}: no new release cut"
       cast ship mark --surface cli --sha "$live_sha" --version "$live_version" --deploy "$CAST_DEPLOY_ID"

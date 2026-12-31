@@ -4,7 +4,8 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { listLiveManagedSessions } from "./liveSessions";
 import { maskedSessionError, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./poolLogins";
-import { auqQuestionPreview, notifPreview } from "../notifications";
+import { auqQuestionPreview } from "../notifications";
+import { agentWordsPreview } from "./notifPreview";
 import { deriveConversationVerdict } from "./conversationVerdict";
 import { needsInputKind, HEARTBEAT_ALIVE_MS } from "../inboxFilters";
 import { isAgentSpawnedConversation } from "../ccAccountsShared";
@@ -82,7 +83,7 @@ export function liveActivitySessionOf(
   if (status === "waiting") {
     detail =
       auqQuestionPreview(verdict.lastMsg) ??
-      (verdict.lastMsg?.role === "assistant" ? notifPreview(verdict.lastMsg.content, LIVE_ACTIVITY_DETAIL_LIMIT) : null) ??
+      agentWordsPreview(verdict.lastMsg, LIVE_ACTIVITY_DETAIL_LIMIT) ??
       conv.idle_summary ??
       "Waiting for your input";
   } else if (status === "failed") {
@@ -155,7 +156,7 @@ export async function collectLiveActivitySessions(
     if (!isStripCandidate(conv)) continue;
     if (user && (await focusHolds(ctx, user, conv, readGroup))) continue;
     const verdict = await deriveConversationVerdict(ctx, conv, session, now);
-    const mayRead = String(conv.user_id) === String(userId) || readsSessionAccount(userId, conv.user_id, await ctx.db.get(conv.user_id));
+    const mayRead = String(conv.user_id) === String(userId) || typeof conv.cc_pin_fixed !== "boolean" && readsSessionAccount(userId, conv.user_id, await ctx.db.get(conv.user_id));
     const said = await maskedSessionError(masksMemo, userId, conv, sessionErrorFor(conv.session_error, mayRead, sessionAccountNames(conv)));
     const row = liveActivitySessionOf(conv, verdict, session.agent_status_updated_at ?? conv.updated_at, said);
     if (row) out.push(strip ? stripLiveActivitySession(row) : row);

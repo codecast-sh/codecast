@@ -79,14 +79,13 @@ describe("isBlockedConversation", () => {
     const codex = { ...base, agent_type: "codex" };
     expect(isBlockedConversation(codex)).toBe(true); // limit: continue, or a reset credit
     expect(isBlockedConversation({ ...codex, pending_api_error_kind: "throttle" })).toBe(true); // paced continue
+    // A continue on the login now on disk. No Claude account is spent on it (accountSwitch.recovery.test.ts).
+    expect(isBlockedConversation({ ...codex, pending_api_error_kind: "auth" })).toBe(true);
     expect(isBlockedConversation({ ...codex, pending_api_error_kind: "safety" })).toBe(true); // badge + hint only
   });
 
   test("codex is NOT blocked on kinds only a Claude credential could fix", () => {
     const codex = { ...base, agent_type: "codex" };
-    // The auth branch swaps a CLAUDE credential; routing a codex login failure
-    // into it would spend a Claude account on a session it cannot reach.
-    expect(isBlockedConversation({ ...codex, pending_api_error_kind: "auth" })).toBe(false);
     expect(isBlockedConversation({ ...codex, pending_api_error_kind: "connection" })).toBe(false);
     expect(isBlockedConversation({ ...codex, pending_api_error_kind: "fatal" })).toBe(false);
   });

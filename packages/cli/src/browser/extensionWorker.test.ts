@@ -491,6 +491,34 @@ describe('tabs the human is using stay theirs', () => {
     expect(focusedWins).toEqual([2]);
   });
 
+  test('finishing a sign-in card answers every other card waiting on that site, and touches no other handoff', async () => {
+    const badges: Record<number, string> = {};
+    const { ctx } = context({
+      tabs: { get: async (id: number) => ({ id, windowId: 1, url: 'https://codecast.sh/', title: 'Sign in', groupId: -1 }), sendMessage: async () => ({ ok: true }) },
+      action: { setBadgeText: async ({ tabId, text }: any) => { badges[tabId] = text; }, setBadgeBackgroundColor: async () => {}, setBadgeTextColor: async () => {}, setTitle: async () => {}, setIcon: async () => {} },
+    });
+    run(ctx, 'ownershipLoaded = Promise.resolve()');
+    const ask = (tab: number, id: string, signIn?: string) => run(ctx, `setHandoff(${tab}, ${JSON.stringify({ id, text: 'Sign in', signIn })})`);
+    const states = () => run(ctx, 'JSON.stringify([...handoffs].map(([, h]) => h.id + " " + h.state))');
+    await ask(5, 'card-a', 'codecast.sh');
+    await ask(6, 'card-b', 'codecast.sh');
+    await ask(7, 'other-site', 'example.com');
+    // Tab 8 asked for the same sign-in, then for something else: the newer ask stays up.
+    await ask(8, 'card-c', 'codecast.sh');
+    await ask(8, 'permission');
+    await ask(9, 'not-a-host', 'https://codecast.sh/"');
+    expect(badges[6]).toBe('WAIT');
+    run(ctx, 'settleHandoff(5, "done")');
+    expect(JSON.parse(states())).toEqual(['card-a done', 'card-b answered', 'other-site waiting', 'permission waiting', 'not-a-host waiting']);
+    expect(run(ctx, 'pageStatus(6).state')).not.toBe('waiting');
+    expect(badges[6]).not.toBe('WAIT');
+    // A sign-in asked for after that one waits for its own answer, and a cancelled or expired one answers nobody.
+    await ask(6, 'card-d', 'codecast.sh');
+    await ask(5, 'card-e', 'codecast.sh');
+    run(ctx, 'settleHandoff(5, "expired")');
+    expect(JSON.parse(states()).slice(0, 2)).toEqual(['card-e expired', 'card-d waiting']);
+  });
+
   test('handoff-open-session and handoff-done await loadOwnership when waking a stopped worker', async () => {
     const created: any[] = [];
     const { chrome, ctx } = context({
@@ -555,5 +583,28 @@ describe('a command that hits another extension\'s frame', () => {
     sent.length = 0;
     await expect(vm.runInContext('cdpPastForeignFrames(3, "DOM.getDocument", {})', ctx)).rejects.toThrow('different extension');
     expect(sent).toEqual(['DOM.getDocument', 'DOM.getDocument', 'DOM.getDocument']);
+  });
+});
+
+describe('a fresh install', () => {
+  const opened = async (installType: string, reason = 'install') => {
+    const urls: string[] = [];
+    const chrome = chromeStub({
+      management: { getSelf: async () => ({ installType }) },
+      tabs: { create: async (p: { url: string }) => { urls.push(p.url); return { id: 9, windowId: 1 }; } },
+    });
+    loadWorker({ chrome });
+    chrome.runtime.onInstalled.emit({ reason });
+    await new Promise((r) => setTimeout(r, 0));
+    return urls;
+  };
+
+  test('from the Web Store opens the setup page', async () => {
+    expect(await opened('normal')).toEqual(['https://codecast.sh/setup/browser?installed=1']);
+    expect(await opened('normal', 'update')).toEqual([]);
+  });
+
+  test("loaded by cast into a host's own Chrome opens nothing: nobody there would close it", async () => {
+    expect(await opened('development')).toEqual([]);
   });
 });

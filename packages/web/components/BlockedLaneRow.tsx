@@ -8,7 +8,8 @@
 // offers to open it there through the shared review.
 import type { ReactNode } from "react";
 import { ChevronRight, Server } from "lucide-react";
-import { formatCountdown, worstUsagePercent } from "@codecast/shared/contracts";
+import { formatCountdown, isWindowRolled, worstUsagePercent } from "@codecast/shared/contracts";
+import { usageTone } from "../lib/usageTone";
 import { WHERE_ACCOUNTS_RUN_ID } from "../lib/accountMachineAnchors";
 import { useT } from "../hooks/useI18n";
 import { ContinueAccountPicker } from "./ContinueAccountPicker";
@@ -58,25 +59,69 @@ export function BlockedLaneRow({
   const isThisMachine = lane.devices.length === 1 && lane.devices[0].device_id === localDeviceId;
   const singleDeviceId = lane.devices.length === 1 ? lane.devices[0].device_id : null;
   const rosterDevice = useInboxStore((s) => (singleDeviceId ? rosterDeviceOf(s.machineRoster as any, singleDeviceId) : undefined));
-  const resumesIn = lane.state === "wait" && lane.resumesAt ? formatCountdown(lane.resumesAt - now) : null;
+  const usage = lane.state === "wait" ? waitingUsage(lane) : target ? target.usage : lane.fleetUsage;
+  const windows = [
+    { label: t("5h"), reading: usage?.session },
+    { label: t("Week"), reading: usage?.weekly },
+  ].filter(({ reading }) => reading && !isWindowRolled(reading, now));
+  // What a waiting lane says is too long to share a line with its machine.
+  const oneLine = lane.state !== "wait";
+  // The machine's shrink is huge so the account gives up nothing: a sub-pixel loss already draws its ellipsis.
   return (
-    <div className="px-2.5 py-2" data-blocked-lane={lane.state}>
-      <div className="flex items-center gap-1.5 text-meta" title={lane.devices.map((d) => d.label).join(", ")}>
-        {rosterDevice ? (
-          <DeviceIcon d={rosterDevice} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
-        ) : (
-          <Server className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
-        )}
-        <span className="min-w-0 truncate font-medium text-sol-text">{isThisMachine ? t("This machine") : lane.label}</span>
-        {lane.state === "offline" && (
-          <span className="inline-flex shrink-0 items-center rounded bg-sol-orange/12 px-1.5 py-px text-mark font-medium leading-tight text-sol-orange modern:rounded-[4px]">
-            {t("Offline")}
-          </span>
-        )}
-        {resumesIn && (
-          <span className="inline-flex shrink-0 items-center rounded bg-sol-amber/15 px-1.5 py-px text-mark font-medium leading-tight tabular-nums text-sol-amber modern:rounded-[4px]">
-            {t("Resets {time}", { time: resumesIn })}
-          </span>
+    <div className="[container-type:inline-size] px-2.5 py-1.5" data-blocked-lane={lane.state}>
+      {/* The account and its usage sit under the machine, or beside it where the rail has room; the count stays at the top right. */}
+      <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-meta ${oneLine ? "[@container_(min-width:560px)]:flex-nowrap" : ""}`}>
+        <div className={`flex min-w-28 flex-1 items-center gap-1.5 ${oneLine ? "[@container_(min-width:560px)]:[flex:0_99999_auto]" : ""}`} title={lane.devices.map((d) => d.label).join(", ")}>
+          {rosterDevice ? (
+            <DeviceIcon d={rosterDevice} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+          ) : (
+            <Server className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+          )}
+          <span className="min-w-0 truncate font-medium text-sol-text">{isThisMachine ? (lane.devices[0].codex ? t("This machine · Codex") : t("This machine")) : lane.label}</span>
+          {lane.state === "offline" && (
+            <span className="inline-flex shrink-0 items-center rounded bg-sol-orange/12 px-1.5 py-px text-mark font-medium leading-tight text-sol-orange modern:rounded-[4px]">
+              {t("Offline")}
+            </span>
+          )}
+        </div>
+        {lane.state !== "offline" && (
+          <div className={`order-last flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 ${oneLine ? "[@container_(min-width:560px)]:order-none [@container_(min-width:560px)]:flex-auto [@container_(min-width:560px)]:flex-nowrap" : ""}`}>
+            {(lane.state === "continue" || lane.state === "switch") && (
+              lane.accounts.length === 0 ? (
+                <span className="text-meta text-sol-text-muted">{lane.fleetEmails[0] ?? t("Current account")}</span>
+              ) : (
+                <ContinueAccountPicker
+                  machines={lane.devices.map((d) => ({
+                    deviceId: d.device_id,
+                    label: d.label,
+                    isLocal: d.device_id === localDeviceId,
+                    email: lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : d.active_email,
+                    usage: lane.fleetUsage,
+                    sessions: n,
+                  }))}
+                  accounts={lane.accounts}
+                  unavailable={lane.unavailable}
+                  value={target?.key ?? ""}
+                  canStay={!lane.cannotStay}
+                  recommendedKey={recommendedKey}
+                  onChange={onPick}
+                  disabled={busy}
+                  now={now}
+                />
+              )
+            )}
+            {windows.length > 0 && (
+              <span className="inline-flex items-center gap-2 whitespace-nowrap tabular-nums text-sol-text-muted">
+                {windows.map(({ label, reading }) => reading && (
+                  <span key={label} title={reading.resets_at ? t("Resets in {time}", { time: formatCountdown(reading.resets_at - now) }) : undefined}>
+                    {label} <span className="font-medium" style={{ color: usageTone(reading.percent) }}>{Math.round(reading.percent)}%</span>
+                  </span>
+                ))}
+                {t("used")}
+              </span>
+            )}
+            {lane.state === "wait" && <WaitLane lane={lane} now={now} recoveryDevice={recoveryDevice} />}
+          </div>
         )}
         {onToggleExpand ? (
           <button
@@ -90,35 +135,6 @@ export function BlockedLaneRow({
           </button>
         ) : (
           <span className="ml-auto shrink-0 tabular-nums text-sol-text-dim">{countLabel}</span>
-        )}
-      </div>
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-        {(lane.state === "continue" || lane.state === "switch") && (
-          lane.accounts.length === 0 ? (
-            <span className="text-meta text-sol-text-muted">{lane.fleetEmails[0] ?? t("Current account")}</span>
-          ) : (
-            <ContinueAccountPicker
-              machines={lane.devices.map((d) => ({
-                deviceId: d.device_id,
-                label: d.label,
-                isLocal: d.device_id === localDeviceId,
-                email: lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : d.active_email,
-                usage: lane.fleetUsage,
-                sessions: n,
-              }))}
-              accounts={lane.accounts}
-              unavailable={lane.unavailable}
-              value={target?.key ?? ""}
-              recommendedKey={recommendedKey}
-              onChange={onPick}
-              disabled={busy}
-              now={now}
-            />
-          )
-        )}
-        {lane.state === "wait" && <WaitLane lane={lane} now={now} recoveryDevice={recoveryDevice} />}
-        {lane.state === "offline" && (
-          <span className="text-meta text-sol-text-muted">{t("Offline: continue them once it is back")}</span>
         )}
       </div>
       {children}
@@ -138,11 +154,19 @@ function openWhereAccountsRun() {
   requestAnimationFrame(find);
 }
 
+// The login can be signed out while a different account is out of room.
+function waitingUsage(lane: BlockedLane) {
+  if (lane.heldAccounts.length !== 1) return undefined;
+  const [held] = lane.heldAccounts;
+  return lane.devices.flatMap((d) => d.profiles)
+    .find((p) => p.usage && (p.email?.toLowerCase() || p.name) === held)?.usage;
+}
+
 function WaitLane({ lane, now, recoveryDevice }: { lane: BlockedLane; now: number; recoveryDevice?: RecoveryDevice }) {
   const resumesIn = lane.resumesAt ? formatCountdown(lane.resumesAt - now) : null;
   // The one account they can run is the spent one; the login they run now may only be signed out.
   const only = lane.heldAccounts[0] ?? (lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : undefined);
-  const spent = lane.heldAccounts.length > 1 ? `All ${lane.heldAccounts.length} accounts used up` : `${only ? short(only) : "Its account"} used up`;
+  const spent = lane.signIn && lane.heldAccounts.length === 0 ? "Signed out" : lane.heldAccounts.length > 1 ? `All ${lane.heldAccounts.length} accounts used up` : `${only ? short(only) : "Its account"} used up`;
   const accounts = [...lane.fleetEmails, ...lane.unavailable.map(([e, why]) => `${e} (${why})`)].join(", ");
   return (
     <>
@@ -195,7 +219,7 @@ function ResetLine({ device, resumesIn }: { device: RecoveryDevice; resumesIn: s
 function OpenAccountHere({ lane, now, resumesIn }: { lane: BlockedLane; now: number; resumesIn: string | null }) {
   const setAccountDevices = useInboxStore((s) => s.setAccountDevices);
   const account = lane.keptOff[0];
-  const percent = worstUsagePercent(account.usage, now);
+  const percent = account.measured ? worstUsagePercent(account.usage, now) : null;
   const ledger = openAccountLedger({
     email: account.email,
     percent,
@@ -216,7 +240,7 @@ function OpenAccountHere({ lane, now, resumesIn }: { lane: BlockedLane; now: num
           data-open-account={account.email}
           onClick={press}
           className="rounded border border-sol-amber/40 px-2 py-0.5 text-meta font-medium text-sol-amber hover:bg-sol-amber/10 modern:rounded-control"
-          title={`${account.email} has room but is kept off ${lane.label}`}
+          title={account.measured ? `${account.email} has room but is kept off ${lane.label}` : `${account.email} is kept off ${lane.label}. Its usage has not been read since its last reset.`}
         >
           Use {short(account.email)} now
           {percent != null && <span className="ml-1 font-normal text-sol-text-dim">{Math.round(percent)}% used</span>}

@@ -16,6 +16,12 @@ export function sessionWorkspaceOf(row: SessionRow): string | null {
   return team ? String(team) : null;
 }
 
+/** Whether a move to `to` (null: Personal) takes a session away from a team that can read it now. */
+export function leavesTeam(row: SessionRow, to: string | null): boolean {
+  const at = sessionWorkspaceOf(row);
+  return at !== null && at !== to;
+}
+
 /**
  * Personal first, then each of the viewer's teams by name, the current one
  * marked. Null when the viewer does not own the session (only its owner moves

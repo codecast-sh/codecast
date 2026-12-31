@@ -35,6 +35,9 @@ import { serviceProof, type Asking } from "../../lib/deploys/status";
 import { ShippingColumn } from "./ShippingColumn";
 import { RepoTag } from "./RepoFace";
 import { EntityIdPill } from "../EntityIdPill";
+import { useLandedChanges, useSyncLandedAs } from "../../hooks/useChangeOfCode";
+import { changeRowsFor, isLooseRow } from "../../lib/deploys/changeRows";
+import { CarriedChangeRow } from "./DeployChange";
 import { ShareControl } from "../ShareControl";
 import { CiMark } from "../ci/CiMark";
 import "./deploys.css";
@@ -46,6 +49,7 @@ const logWord = (d: Pick<TeamDeployRow, "source" | "url">) => `${sourceWord(d)} 
 
 const VIEW_WORDS: Record<BoardView, { word: string; rows: string }> = {
   sessions: { word: "Sessions", rows: "sessions" },
+  changes: { word: "Changes", rows: "changes" },
   prs: { word: "PRs", rows: "pull requests" },
   shas: { word: "SHAs", rows: "commits" },
   tasks: { word: "Tasks", rows: "tasks" },
@@ -86,7 +90,7 @@ export type DeploysBoardProps = {
   prsFailed?: boolean;
   /** The viewer's GitHub login: Mine keeps the pull requests they opened. */
   meLogin: string | null;
-  /** deployRefs.deployLines by deploy id, for the cards shown: their commits' lines, PR and branch ("—" until read). */
+  /** deployRefs.deployLines by deploy id, for the cards shown: their commits' lines, PR and branch (left empty until read). */
   linesByDeploy?: ReadonlyMap<string, ReadonlyArray<DeployLine>>;
   /** The deploys whose lines the cards now shown want, each time that set changes. */
   onLinesWanted?: (deployIds: string[]) => void;
@@ -232,7 +236,7 @@ export function DeploysBoard(p: DeploysBoardProps) {
       <div className="dpp-body">
         {showShipping ? (
           <div className="dpp-col" data-deploy-col="before">
-            <ShippingColumn runs={runs} shippers={shippers ?? []} error={!!p.shippingError} pulse={p.pulse} pulseFailed={p.pulseFailed} queues={p.queues} asking={p.asking} prs={p.prs} prsFailed={!!p.prsFailed} checkouts={p.checkouts} repositories={repositories} tagIn={tagged ? t.workspace : null} now={now} me={me} meLogin={p.meLogin} mine={mine} focus={focus} onMain={board.onMain} landedPrs={board.landedPrs} />
+            <ShippingColumn workspace={t.workspace} runs={runs} shippers={shippers ?? []} error={!!p.shippingError} pulse={p.pulse} pulseFailed={p.pulseFailed} queues={p.queues} asking={p.asking} prs={p.prs} prsFailed={!!p.prsFailed} checkouts={p.checkouts} repositories={repositories} tagIn={tagged ? t.workspace : null} now={now} me={me} meLogin={p.meLogin} mine={mine} focus={focus} onMain={board.onMain} landedPrs={board.landedPrs} />
           </div>
         ) : null}
         <div className="dpp-col" data-deploy-col="after">
@@ -305,7 +309,7 @@ function DeploysColumn(p: Omit<DeploysBoardProps, "shipping"> & { n: ReturnType<
               </span>
               <span className="dpp-card-end"><DeployButton t={t} production={production} n={n} onPress={p.onPress} /></span>
             </div>
-            {next ? <CarriedList carried={next} view={show} mine={mine} isMine={isMine} newer={your.newer} self="next" focus={focus} repository={t.repository} me={p.me} now={now} /> : null}
+            {next ? <CarriedList carried={next} view={show} mine={mine} isMine={isMine} newer={your.newer} self="next" focus={focus} workspace={t.workspace} repository={t.repository} me={p.me} now={now} /> : null}
           </li>
         ) : null}
         {shown.slice(0, limit).map((c) => {
@@ -411,7 +415,7 @@ function DeployCard({ card, view, mine, me, focus, now, target: t, production, d
       {openOne ? <DeployDetail d={openOne} now={now} /> : null}
       {quiet ? null
         : empty ? <p className="dpp-none">{lead.status === "live" ? (rebuiltOnly(lead) ? "Rebuilt, nothing new" : "Nothing recorded") : "Nothing recorded yet"}</p>
-        : <CarriedList carried={c} view={view} mine={mine} isMine={isMine} newer={newer} self={lead.short_id} focus={focus} repository={t.repository} me={me} now={now} />}
+        : <CarriedList carried={c} view={view} mine={mine} isMine={isMine} newer={newer} self={lead.short_id} focus={focus} workspace={t.workspace} repository={t.repository} me={me} now={now} />}
     </li>
   );
 }
@@ -419,15 +423,21 @@ function DeployCard({ card, view, mine, me, focus, now, target: t, production, d
 /** Whether the view draws a row holding the linked thing (Branches unrecorded draws none). */
 function rowsHold(c: Carried, view: BoardView, isMine: (id: string) => boolean, focus: DeployFocus | null): boolean {
   if (!focus || (view === "branches" && !c.branchesKnown)) return false;
+  // The Changes view lists every commit of the card, under its change or with those that have none.
+  if (view === "changes") return rowsFor(c, "shas", isMine).some((r) => rowMatches(r, c, focus));
   return rowsFor(c, view, isMine).some((r) => rowMatches(r, c, focus));
 }
 
 /** What a card carried, as the switch lists it: own rows first with a blue dot, + and − in their own columns. */
-function CarriedList({ carried: c, view, mine, isMine, newer, self, focus, repository, me, now }: {
+function CarriedList({ carried: c, view, mine, isMine, newer, self, focus, workspace, repository, me, now }: {
   now: number;
+  workspace: string;
   carried: Carried; view: BoardView; mine: boolean; isMine: (id: string) => boolean; newer: ReadonlyMap<string, CardId>; self: CardId; focus: DeployFocus | null; repository: string; me: string | null;
 }) {
-  const all = rowsFor(c, view, isMine, me);
+  const byChange = view === "changes";
+  const changeOf = useLandedChanges(workspace);
+  const landed = useSyncLandedAs(byChange ? repository : null, useMemo(() => (byChange ? c.commits.map((x) => x.sha) : []), [byChange, c.commits]));
+  const all = byChange ? changeRowsFor(c, repository, isMine, changeOf, landed.asked) : rowsFor(c, view, isMine, me);
   const hit = (r: BoardRow) => rowMatches(r, c, focus);
   // Next deploy's row holding the linked change is what the focus chip's place (N of M) links to.
   const placeRow = self === "next" ? all.find(hit)?.key ?? null : null;
@@ -437,16 +447,20 @@ function CarriedList({ carried: c, view, mine, isMine, newer, self, focus, repos
   // Folded rows open on their own while one of them is the linked thing; the viewer's press then decides.
   const [toggled, setToggled] = useState<boolean | null>(null);
   const open = toggled ?? rows.slice(shown).some(hit);
+  // The commits in no change open in place, each as its own row.
+  const [loose, setLoose] = useState(false);
+  const opened = (r: BoardRow) => (byChange && loose && isLooseRow(r) ? [r, ...rowsFor({ ...c, commits: c.commits.filter((x) => r.shas!.includes(x.sha)) }, "shas", isMine)] : [r]);
   if (view === "branches" && !c.branchesKnown) return <p className="dpp-none">Branches aren't recorded on this deploy</p>;
   if (!rows.length) return <p className="dpp-none" data-deploy-none-mine={mine ? "" : undefined}>{mine ? "None of yours" : "Nothing recorded"}</p>;
-  const counted = view !== "tasks";
+  // The column of numbers is there once one of the rows has some.
+  const counted = view !== "tasks" && rows.some((r) => r.insertions != null || r.deletions != null);
   return (
     <>
       <ul className="dpp-list" data-view={view}>
-        {(open ? rows : rows.slice(0, shown)).map((r) => (
+        {(open ? rows : rows.slice(0, shown)).flatMap(opened).map((r) => (
           <li key={r.key} className="dpp-row" data-counted={counted ? "" : undefined} data-mine={r.mine ? "" : undefined} id={r.key === placeRow ? NEXT_FOCUS_ROW : undefined} data-focus={hit(r) ? "" : undefined} data-deploy-row={r.key}>
             <span className="dpp-gutter">{r.mine && !mine ? <i className="dpp-you" title="Yours" aria-label="yours" /> : null}</span>
-            <RowItem r={r} c={c} view={view} newer={newer} self={self} repository={repository} now={now} />
+            {byChange && !r.sha ? <CarriedChangeRow row={r} open={loose} onToggle={() => setLoose(!loose)} /> : <RowItem r={r} c={c} view={byChange ? "shas" : view} newer={newer} self={self} repository={repository} now={now} />}
             {counted ? <Lines add={r.insertions} del={r.deletions} /> : null}
           </li>
         ))}
@@ -490,9 +504,9 @@ function BranchPill({ branch, pr, repository }: { branch: string; pr: number | n
   );
 }
 
-/** Lines added and removed, the way GitHub prints them; "—" when nothing recorded them. */
+/** Lines added and removed, the way GitHub prints them; an empty place where nothing recorded them. */
 function Lines({ add, del }: { add?: number; del?: number }) {
-  if (add == null && del == null) return <span className="dpp-lines"><b className="dpp-unk">—</b><b /></span>;
+  if (add == null && del == null) return <span className="dpp-lines" />;
   return <span className="dpp-lines"><b className="dpp-add">+{(add ?? 0).toLocaleString()}</b><b className="dpp-del">−{(del ?? 0).toLocaleString()}</b></span>;
 }
 
@@ -578,7 +592,7 @@ export function Paused({ p, canLift, now, onLift }: { p: DeployPauseView; canLif
         {p.rollback ? <><dt>Rollback</dt><dd><EntityIdPill shortId={p.rollback} compact /></dd></> : null}
         <dt>Lifts</dt>
         <dd data-deploy-pause-lifts>
-          {u ? <>{u.task ? <EntityIdPill shortId={u.task} compact /> : <span className="dpp-dim">its task</span>} {u.kind === "revert" ? "revert" : "fix forward"} green on main</> : `${p.by} or the Release Captain`}
+          {u ? <>{u.task ? <EntityIdPill shortId={u.task} compact /> : <span className="dpp-dim">its task</span>} {u.kind === "revert" ? "revert" : "fix forward"} green on main</> : p.by}
         </dd>
         {u?.migrations.length ? (
           <>

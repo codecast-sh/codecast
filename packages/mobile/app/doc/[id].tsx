@@ -19,7 +19,7 @@ import { Mono, uiFace } from "@/constants/fonts";
 import { useInboxStore } from "@codecast/web/store/inboxStore";
 import { useFeedLoading } from "@/hooks/useSyncWorkspaceData";
 import { useSyncDocDetail } from "@codecast/web/hooks/useSyncDocs";
-import { useQueryNoThrow } from "@codecast/web/hooks/useQueryNoThrow";
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { isConvexId } from "@codecast/web/store/inboxStore";
 import { DOC_TYPE_CONFIG } from "@/components/DocItem";
 import { MarkdownContent } from "@/components/MarkdownRenderer";
@@ -46,11 +46,12 @@ export default function DocDetailScreen() {
   // A share link carries the token along (?share=). When the doc isn't in the
   // viewer's store — a guest, or a teammate before docs sync — the public
   // token query renders the same screen from the shared snapshot.
-  const sharedDoc = useQueryNoThrow(
+  const sharedDoc = useStoredQuery(
     (api as any).docs.getShared,
-    !storeDoc && !cachedDetail && share ? { share_token: share } : "skip",
+    (liveDetail === null || (!storeDoc && !cachedDetail)) && share ? { share_token: share } : "skip",
   ).data as any;
-  const doc = storeDoc ?? cachedDetail ?? (sharedDoc || undefined);
+  // null is the server's answer that this person can't open it, whatever a cache still holds.
+  const doc = (liveDetail === null ? undefined : storeDoc ?? cachedDetail) ?? (sharedDoc || undefined);
   const docDetail = cachedDetail;
 
   // With a token present, "not found" is only true once ITS query settled.
@@ -64,7 +65,7 @@ export default function DocDetailScreen() {
           {resolved ? (
             <>
               <FontAwesome name="exclamation-circle" size={28} color={Theme.textMuted0} />
-              <RNText style={styles.loadingText}>Document not found</RNText>
+              <RNText style={styles.loadingText}>This document doesn't exist, or you can't open it</RNText>
               <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
                 <RNText style={styles.backBtnText}>Go back</RNText>
               </TouchableOpacity>

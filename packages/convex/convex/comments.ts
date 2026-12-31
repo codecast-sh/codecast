@@ -1,7 +1,7 @@
 import { personNameFor } from "./lib/personNaming";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";

@@ -27,7 +27,7 @@ async function setup() {
         { name: "bare", email: "bare@example.com" },
       ],
     };
-    await ctx.db.insert("devices", { user_id: user, device_id: BOX, label: "buildbox", platform: "linux", last_seen: now, local_project_roots: ["/repo"], cc_accounts } as any);
+    await ctx.db.insert("devices", { user_id: user, device_id: BOX, label: "buildbox", platform: "linux", last_seen: now, local_project_roots: ["/repo"], cc_accounts, run_pins: true } as any);
   });
   const spawn = (cc_account: string) => t.mutation((api as any).spawn.createSessionFromCli, { api_token: TOKEN, agent_type: "claude_code", project_path: "/repo", git_root: "/repo", device: BOX, prompt: "go", cc_account });
   const written = () => t.run(async (ctx) => (await ctx.db.query("conversations").collect()).length + (await ctx.db.query("daemon_commands").collect()).length);
@@ -75,6 +75,18 @@ describe("cast spawn --account on a machine of the shared pool", () => {
     expect((await t.run((ctx) => ctx.db.get(id)))!.cc_account).toBeUndefined();
   });
 
+  test("a run whose trigger pins its account keeps it after the pool moved on, and waits for it", async () => {
+    const { t, onPool, startArgs } = await setup();
+    const { user } = await onPool("pool-ashley");
+    const id = await t.run(async (ctx) => {
+      const conversationId = await ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", session_id: "s1", status: "active", started_at: 1, updated_at: 1, message_count: 0, is_private: true, cc_account: "pool-mike-2", cc_pin_fixed: true, project_path: "/repo", owner_device_id: BOX } as any);
+      await enqueueStartSession(ctx, user, { conversationId, agentType: "claude", projectPath: "/repo", targetDeviceId: BOX, ccAccount: "pool-mike-2", fromStartQueue: true } as any);
+      return conversationId;
+    });
+    expect(await startArgs()).toMatchObject({ cc_account: "pool-mike-2", cc_account_required: true, cc_pin_fixed: true });
+    expect(await t.run((ctx) => ctx.db.get(id))).toMatchObject({ cc_account: "pool-mike-2", cc_pin_fixed: true });
+  });
+
   test("a start the machine moved off its account takes that name off the session, and no other", async () => {
     const { t, spawn, onPool } = await setup();
     await onPool("pool-mike-2");
@@ -107,5 +119,46 @@ describe("cast spawn --account", () => {
     expect(await written()).toBeGreaterThan(0);
     // The daemon checks again: the inventory read here can be out of date.
     expect(await startArgs()).toMatchObject({ cc_account: account, cc_account_required: true });
+  });
+});
+
+// Cmd+K handed a session to Antigravity on a Mac without it: the new session never came up and the old one read as handed off.
+describe("a start on a machine that lacks the agent", () => {
+  const lacking = async (agent_clis: string[] | undefined) => {
+    const { t, written } = await setup();
+    const ids = await t.run(async (ctx) => {
+      const device = (await ctx.db.query("devices").first())!;
+      await ctx.db.patch(device._id, { agent_clis } as any);
+      const source = await ctx.db.insert("conversations", { user_id: device.user_id, agent_type: "claude_code", session_id: "src", short_id: "jxsrc01", status: "active", started_at: 1, updated_at: 1, message_count: 3, is_private: true, project_path: "/repo", git_root: "/repo", owner_device_id: BOX } as any);
+      const task = await ctx.db.insert("tasks", { user_id: device.user_id, workspace: `user:${device.user_id}`, short_id: "ct-1", title: "Ledger", status: "open", project_path: "/repo", created_at: 1, updated_at: 1 } as any);
+      return { source, task };
+    });
+    const before = await written();
+    return { t, before, written, ...ids };
+  };
+
+  test("a hand off is refused by name, and its source is left as it was", async () => {
+    const { t, before, written, source } = await lacking(["claude", "codex"]);
+    const handOff = (agent_type: string) => t.mutation((api as any).spawn.createSessionFromCli, { api_token: TOKEN, agent_type, project_path: "/repo", git_root: "/repo", prompt: "go on", handoff_from_session: String(source) });
+    await expect(handOff("antigravity")).rejects.toThrow("Antigravity isn't installed on buildbox");
+    expect(await written()).toBe(before);
+    const row: any = await t.run((ctx) => ctx.db.get(source));
+    expect(row.handed_off_to_conversation_id ?? null).toBeNull();
+    expect(row.thread_state_status ?? null).toBeNull();
+    await handOff("codex");
+    expect(await written()).toBeGreaterThan(before);
+  });
+
+  test("a machine that reports no list rules nothing out", async () => {
+    const { t, before, written, source } = await lacking(undefined);
+    await t.mutation((api as any).spawn.createSessionFromCli, { api_token: TOKEN, agent_type: "antigravity", project_path: "/repo", git_root: "/repo", prompt: "go on", handoff_from_session: String(source) });
+    expect(await written()).toBeGreaterThan(before);
+  });
+
+  test("a task start on it is refused, and the task keeps no session", async () => {
+    const { t, before, written, task } = await lacking(["claude"]);
+    await expect(t.mutation((api as any).tasks.spawnForTask, { api_token: TOKEN, short_id: "ct-1", agent_type: "antigravity", device: BOX })).rejects.toThrow("Antigravity isn't installed on buildbox");
+    expect(await written()).toBe(before);
+    expect(((await t.run((ctx) => ctx.db.get(task))) as any).conversation_ids ?? []).toEqual([]);
   });
 });

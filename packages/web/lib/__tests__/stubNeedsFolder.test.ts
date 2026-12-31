@@ -17,6 +17,8 @@ test("the row rule: a folderless stub needs a folder; a created session, a fork 
   expect(stubNeedsFolder(REAL, { agent_type: "claude_code" })).toBe(false);
   expect(stubNeedsFolder(STUB, { agent_type: "claude_code", forked_from: "jx7parent" })).toBe(false);
   expect(stubNeedsFolder(STUB, { agent_type: "codecast" })).toBe(false);
+  // A priority's orchestrator runs in no folder either.
+  expect(stubNeedsFolder(STUB, { agent_type: "claude_code", _start: { orchestrator: true } })).toBe(false);
 });
 
 test("a new session nobody has sent from yet is held for a folder", () => {

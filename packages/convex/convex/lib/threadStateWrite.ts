@@ -13,7 +13,13 @@ import { internal } from "../_generated/api";
 import { focusHolds } from "./priorityFocus";
 import { stageTextAlert } from "./textRail";
 import { outcomeOfDeclaration, subagentEnded } from "../subagentFleet";
-import { schedulePrioritySessionPin } from "./prioritySessionRow";
+
+/** Put `text` in place of a pin's words, keeping its status and time: for
+ *  words that may no longer be shown (a brief limited to its owner), or their
+ *  return. Declares nothing, so nothing resurfaces or notifies. */
+export async function replacePinnedText(ctx: Pick<MutationCtx, "db">, conv: Doc<"conversations">, text: string): Promise<void> {
+  if (conv.thread_state && conv.thread_state !== text) await ctx.db.patch(conv._id, { thread_state: text });
+}
 
 // The one write path for a pinned thread state (`cast state`, and the brief
 // edit that mirrors a role's first line, orgRoles.performBriefEdit). `text`
@@ -35,6 +41,7 @@ export async function performSetThreadState(
     thread_state_at: at,
     thread_state_msg_count: conv.message_count ?? 0,
     thread_state_status: status,
+    pin_reopened_at: undefined,
     // Every write replaces the result, so a later state never carries an
     // earlier station's report.
     thread_state_result: result ?? undefined,
@@ -100,7 +107,5 @@ export async function performSetThreadState(
   // worktree (subagentFleet.ts).
   const outcome = outcomeOfDeclaration(status);
   if (outcome && conv.parent_conversation_id) await subagentEnded(ctx, conv, outcome);
-  // A priority's own session ending a turn (a settled pin) advances its owner's migration (prioritySessions).
-  await schedulePrioritySessionPin(ctx, conv, status);
   return { at, resurfaced };
 }

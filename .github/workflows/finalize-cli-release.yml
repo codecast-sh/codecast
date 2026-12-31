@@ -54,6 +54,11 @@ on:
         required: false
         default: ""
         type: string
+      publish_socket:
+        description: Local socket for the Codecast runner to claim publication
+        required: false
+        default: ""
+        type: string
       deploy:
         description: The codecast deploy its cut was dispatched for (dp-N), named in this run
         required: false
@@ -79,6 +84,14 @@ env:
 
 jobs:
   finalize:
+    # Applies to actions/checkout too, before any repository config exists.
+    env:
+      GIT_HTTP_LOW_SPEED_LIMIT: "1"
+      GIT_HTTP_LOW_SPEED_TIME: "60"
+    if: github.ref == 'refs/heads/main'
+    # Holds the release secrets. Its branch rule in the repository's settings admits main alone, so a run of any other
+    # branch's copy of this file never reads them (docs/architecture/cli-releases.md).
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -228,10 +241,13 @@ jobs:
           jq --arg version "$RELEASE_VERSION" '.version = $version' \
             "$build_root/packages/cli/package.json" > $RUNNER_TEMP/build-cli-package.json
           mv $RUNNER_TEMP/build-cli-package.json "$build_root/packages/cli/package.json"
+          # The build installs its own packages, and bun's runtimes for the other platforms, into a folder of this run.
+          export BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/cli-build-packages
           (
             cd "$build_root"
-            # The workspaces the CLI's build reads, as the cut installs them (cut-cli-release.yml).
-            bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared
+            # The workspaces the CLI's build reads, as the cut installs them (cut-cli-release.yml). The registry
+            # answers in well under a minute; one that hangs fails the release.
+            timeout --kill-after=30 600 bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared
           )
           mkdir -p "$output_root"
           CODECAST_IMSG_PIN=$(jq -c '.imsg // empty' $RUNNER_TEMP/release-expected.json)
@@ -262,6 +278,7 @@ jobs:
           )
           # Only the binaries are read from here on, and the rest of the job needs the disk.
           git worktree remove --force "$build_root" || echo "::warning::the build's tree could not be removed"
+          rm -rf "$RUNNER_TEMP/cli-build-packages" || echo "::warning::the build's packages could not be removed"
 
           for artifact in \
             codecast-linux-arm64 \
@@ -552,12 +569,19 @@ jobs:
         shell: bash
         env:
           CI_VERDICT: ${{ inputs.ci_verdict }}
+          PUBLISH_SOCKET: ${{ inputs.publish_socket }}
+          DEPLOY: ${{ inputs.deploy }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           args=(check --source "$SOURCE_COMMIT")
           [[ "$DRY_RUN" == "true" ]] && args+=(--dry-run)
           printf '%s' "$CI_VERDICT" | bun scripts/ci/release-ci-verdict.ts "${args[@]}"
+
+          # A moved send must stop before it can stage, tag or publish anything.
+          if [[ -n "$DEPLOY" && "$DRY_RUN" != "true" ]]; then
+            curl --fail --silent --show-error --max-time 90 --unix-socket "${PUBLISH_SOCKET:?}" -X POST http://localhost/publish
+          fi
 
       - name: Stage immutable release objects
         if: ${{ !inputs.dry_run }}
@@ -681,6 +705,37 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
           exit "$failed"
 
+      # The token this job began with lasts an hour, and the builds and waits above take from it. The runner asks the
+      # server for a new one (scripts/cli-release-finalize.ts), which it gives only while this machine still holds the
+      # release. A machine that does not stops here, before the tag.
+      - name: Get a new GitHub token
+        if: ${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER == 'codecast' && inputs.deploy != '' }}
+        shell: bash
+        env:
+          PUBLISH_SOCKET: ${{ inputs.publish_socket }}
+        run: |
+          set -euo pipefail
+          umask 077
+          answer="$RUNNER_TEMP/release-token"
+          status=$(curl --silent --show-error --max-time 120 --unix-socket "${PUBLISH_SOCKET:?}" -o "$answer" -w '%{http_code}' -X POST http://localhost/token)
+          token=$(<"$answer")
+          rm -f "$answer"
+          if [[ "$status" == 204 ]]; then
+            echo "The job goes on with the token it began with"
+            exit 0
+          fi
+          if [[ "$status" != 200 || ! "$token" =~ ^gh[a-z]_[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::no GitHub token for the tag (answer $status)"
+            exit 1
+          fi
+          # git's header is written to the file by the shell itself, so the token is in no argument list.
+          key=http.https://github.com/.extraheader
+          git config --local --unset-all "$key" || [[ $? == 5 ]]
+          basic=$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')
+          printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$basic" >> "$(git rev-parse --git-path config)"
+          echo "RELEASE_TOKEN=$token" >> "$GITHUB_ENV"
+          echo "New GitHub token for the tag and the release"
+
       - name: Tag the source commit
         if: ${{ !inputs.dry_run }}
         shell: bash
@@ -702,16 +757,19 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git tag -a "$tag" "$SOURCE_COMMIT" -m "Codecast CLI $RELEASE_VERSION"
           fi
-          if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+          # Only exit 2 means the tag is absent. A timeout leaves its state unknown.
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null || {
+            status=$?
+            if [[ "$status" != 2 ]]; then exit "$status"; fi
             git push origin "refs/tags/$tag"
-          fi
+          }
           echo "Release tag: \`$tag\` on \`$SOURCE_COMMIT\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or verify GitHub release
         if: ${{ !inputs.dry_run }}
         id: github_release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ env.RELEASE_TOKEN || github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -802,7 +860,7 @@ jobs:
         # release it created is already public, something else published it and
         # the bytes behind it were never checked (ct-49566).
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ env.RELEASE_TOKEN || github.token }}
           CREATED_DRAFT: ${{ steps.github_release.outputs.created_draft }}
         shell: bash
         run: |
@@ -832,7 +890,7 @@ jobs:
         # Why: publishing a release that is missing a platform points clients at
         # a download that does not exist (ct-49566).
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ env.RELEASE_TOKEN || github.token }}
         shell: bash
         run: bun scripts/ci/verify-release-required-assets.ts "v$RELEASE_VERSION"
 
@@ -841,7 +899,7 @@ jobs:
         # Why: the only draft -> published transition, and it runs after both
         # checks above, before latest.json points anyone at these bytes.
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ env.RELEASE_TOKEN || github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1042,7 +1100,7 @@ jobs:
       - name: Verify the exact public manifest and referenced bytes
         if: ${{ !inputs.dry_run }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ env.RELEASE_TOKEN || github.token }}
         shell: bash
         run: |
           set -euo pipefail

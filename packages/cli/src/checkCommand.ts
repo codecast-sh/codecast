@@ -84,6 +84,9 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     if (on.length) queueMark.leftRunning();
     return on;
   };
+  // The places an earlier ask of the same waiter kept (checkPlaces.ts) for what this one no longer asks about.
+  const { leavePlaces } = await import("./checkPlaces.js");
+  leavePlaces((t) => wanted.some((w) => w.name === t.project));
   const began = Date.now();
   // What this machine could not hold even with every watcher stopped waits in no line here: it goes to a host now.
   const unfit: import("./checkOutcome.js").ProjectOutcome[] = [];
@@ -93,6 +96,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       if (short) unfit.push({ project: t.name, failure: new CheckFailure(`this machine cannot hold the ${t.name} typecheck`, "no-room", { short }) });
     }
   }
+  leavePlaces((t) => t.root !== root || !unfit.some((x) => x.project === t.project));
   const over = new AbortController();
   const sent = unfit.length ? sendUnfit(root, unfit, realDeps(root, note, over.signal), needOf) : null;
   const orEnd = sent?.orEnd ?? (<T>(ask: () => Promise<T>) => ask());
@@ -154,6 +158,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     } catch (err) {
       const failure = err instanceof CheckFailure ? err : new CheckFailure((err as Error).message, "infra");
       outcomes.push({ project, failure });
+      // flow-check.sh reads this one, for the line on the run's page.
       note(`${project} got no answer here: ${timed(failure.kind)}`);
       if (o.json) results.push({ project, error: failure.message, kind: failure.kind });
       else { beat?.said(`${project}: ${failure.message}`); console.error(`${fmt.error("✗")} ${project}: ${failure.message}`); }
@@ -217,6 +222,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // With no verdict, every project still without one, on a line a script can read: the hint names one kind only.
   const unjudged = code !== 0 && code !== 1 ? unjudgedOf(outcomes) : [];
   if (unjudged.length && !o.json) console.error(`cast: unjudged: ${unjudged.join(" ")}`);
+  leavePlaces((t) => unjudged.includes(t.project) && !outcomes.some((x) => x.project === t.project && "failure" in x && x.failure.kind === "no-room"));
   // A pass that runs on is no check that only waits: flow-check.sh puts no mark up for it (stationQueue.ts).
   const here = await noteRunning();
   for (const [line, on] of [[STILL_RUNNING, here], [STILL_ON_HOST, [...queueMark.onHost]]] as const) {

@@ -46,10 +46,12 @@ import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { linkConversationToEntityBestEffort } from "./conversationLinks";
 import { cliDocWriter, docLiveState, docRevision, writeDocBody } from "./lib/docBody";
 import { mergePlanEntries, recalcProgress } from "./lib/planProgress";
+import { inPlanDocWorkspace, planDocReaders, planReadersReadDoc, requirePlanDocWorkspace } from "./lib/planDoc";
 import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 import { publicPersonLabel } from "./lib/personLabel";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
+import { limitLeavesOpen } from "./lib/limitedDoc";
 export { canAccessPlan };
 
 async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: any) {
@@ -58,7 +60,7 @@ async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: a
 }
 
 async function canReadPlanDoc(ctx: any, userId: Id<"users">, plan: any, doc: any) {
-  return isSameWorkspace(doc, workspaceForResource(plan))
+  return planReadersReadDoc(plan, doc)
     && await canAccessDoc(ctx, userId, doc);
 }
 
@@ -169,6 +171,7 @@ export const create = mutation({
       source: docSourceForPlanSource(args.source || "human"),
       plan_id: id,
       project_id,
+      ...(await planDocReaders(ctx, await ctx.db.get(id), auth.userId, (callWorkspace ?? args.workspace) === "personal")),
     });
     await ctx.db.patch(id, { doc_id: docId });
 
@@ -444,14 +447,15 @@ export const update = mutation({
     if (args.body !== undefined) {
       if (plan.doc_id) {
         const doc = await requireAccessibleDoc(ctx, auth.userId, plan.doc_id);
-        requireSameWorkspace(doc, planWorkspace, "plan doc");
+        requirePlanDocWorkspace(plan, doc);
         ({ revision: doc_revision } = await writeDocBody(ctx, doc, { content: args.body, title: args.title || doc.title }, {
           writer: await cliDocWriter(ctx, auth.userId, args.session_id), base: args.base, force: args.force, requireBase: true,
         }));
       } else {
+        const placed = await planDocReaders(ctx, plan, auth.userId);
         const db = await createDataContext(ctx, {
           userId: auth.userId,
-          ...(plan.team_id ? { workspace: "team" as const, team_id: plan.team_id } : { workspace: "personal" as const }),
+          ...(placed.team_id ? { workspace: "team" as const, team_id: placed.team_id } : { workspace: "personal" as const }),
         });
         const docId = await db.insert("docs", {
           title: args.title || plan.title,
@@ -460,6 +464,7 @@ export const update = mutation({
           source: docSourceForPlanSource((plan as any).source),
           plan_id: plan._id,
           project_id: plan.project_id,
+          ...placed,
         });
         updates.doc_id = docId;
         doc_revision = docRevision(args.body, 0);
@@ -1343,10 +1348,7 @@ export const webUpdate = mutation({
 
     if (args.title && plan.doc_id) {
       const doc = await requireAccessibleDoc(ctx, userId, plan.doc_id);
-      const planWorkspace = plan.team_id
-        ? { type: "team" as const, teamId: plan.team_id }
-        : { type: "personal" as const, userId: plan.user_id };
-      requireSameWorkspace(doc, planWorkspace, "plan doc");
+      requirePlanDocWorkspace(plan, doc);
       await ctx.db.patch(plan.doc_id, { title: args.title, updated_at: Date.now() });
     }
 
@@ -1424,7 +1426,7 @@ export const webGet = query({
     let doc_content: string | undefined;
     if (plan.doc_id) {
       const doc = await ctx.db.get(plan.doc_id);
-      if (doc && (await canReadPlanDoc(ctx, userId, plan, doc))) {
+      if (doc && inPlanDocWorkspace(plan, doc) && (await canAccessDoc(ctx, userId, doc))) {
         doc_content = doc.content;
       }
     }
@@ -1483,7 +1485,7 @@ export const ensureDoc = mutation({
     if (!(await canAccessPlan(ctx, userId, plan))) throw new Error("Unauthorized");
     if (plan.doc_id) {
       const doc = await requireAccessibleDoc(ctx, userId, plan.doc_id);
-      requireSameWorkspace(doc, workspaceForResource(plan), "plan doc");
+      requirePlanDocWorkspace(plan, doc);
       return { doc_id: plan.doc_id, created: false };
     }
 
@@ -1496,7 +1498,7 @@ export const ensureDoc = mutation({
       plan_id: plan._id,
       project_id: plan.project_id,
       user_id: plan.user_id,
-      team_id: (plan as any).team_id,
+      ...(await planDocReaders(ctx, plan, plan.user_id)),
       created_at: now,
       updated_at: now,
     });
@@ -1915,7 +1917,8 @@ export const getShared = query({
     let doc_content: string | undefined;
     if (plan.doc_id) {
       const doc = await ctx.db.get(plan.doc_id);
-      if (doc && isSameWorkspace(doc, workspaceForResource(plan))) doc_content = doc.content;
+      // Anyone may hold the link, so nobody in particular is asking.
+      if (doc && isSameWorkspace(doc, workspaceForResource(plan)) && (await limitLeavesOpen(ctx, doc, null))) doc_content = doc.content;
     }
 
     const comments = mergePlanEntries(plan);

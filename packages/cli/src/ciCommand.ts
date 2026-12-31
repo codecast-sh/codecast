@@ -9,8 +9,9 @@ import { apiPost, apiUpload, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { checkoutRepository } from "./checkoutWords.js";
 import { logTail, parseRunnerVerdict, type RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
+import { mapLimit } from "@codecast/shared/async";
 import { parseDuration } from "@codecast/shared/time";
-import { execFileSync } from "./proc.js";
+import { execFileAsync, execFileSync } from "./proc.js";
 import { failureLines, failureReport, gitHistory, NO_HISTORY, type CiLeaseRow, type CiRunRow, type History } from "./ciFailures.js";
 
 const DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -22,6 +23,55 @@ function repositoryOf(opt: string | undefined): string {
   if (!repo) throw new Error("Not in a checkout with an origin remote; pass --repo owner/name.");
   return repo;
 }
+
+/**
+ * Whether main holds a commit: its head or any ancestor. The checkout answers after a fresh fetch, so a commit pushed a
+ * moment ago passes; GitHub answers when this is no checkout of the repository, the fetch fails, or the checkout is
+ * shallow and its history may stop before the commit. null when neither can say.
+ */
+async function onMain(repository: string, sha: string, cwd: string): Promise<boolean | null> {
+  const { isAncestor } = await import("./land/replay.js");
+  const options = { cwd, encoding: "utf8", timeout: 30_000 } as const;
+  if (checkoutRepository(cwd)?.toLowerCase() === repository.toLowerCase()) {
+    try {
+      await execFileAsync("git", [
+        "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--no-prune", "--no-tags", "--no-write-fetch-head",
+        "origin", "+refs/heads/main:refs/remotes/origin/main",
+      ], options);
+      if (await isAncestor(cwd, sha, "refs/remotes/origin/main")) return true;
+      const shallow = await execFileAsync("git", ["rev-parse", "--is-shallow-repository"], options);
+      if (shallow.stdout.trim() === "false") return false;
+    } catch {
+      // A failed fetch or missing object leaves GitHub to answer.
+    }
+  }
+
+  // With the requested commit as the base, "ahead" means main contains it.
+  try {
+    const { stdout } = await execFileAsync("gh", ["api", `repos/${repository}/compare/${sha}...main`, "--jq", ".status"], options);
+    switch (stdout.trim()) {
+      case "identical": case "ahead": return true;
+      case "behind": case "diverged": return false;
+    }
+  } catch {
+    // GitHub could not compare the two commits.
+  }
+  return null;
+}
+
+/**
+ * A request without --landing is a run of main: the pool serves it ahead of landings and may queue it for a nightly's
+ * paid tests, so a commit main does not hold is refused here (ct-119977).
+ */
+async function requireMainCommit(repository: string, sha: string): Promise<void> {
+  if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error(`"${sha}" is not a full 40-character commit sha.`);
+  const verified = await onMain(repository, sha, process.env.CODECAST_CWD || process.cwd());
+  if (verified === null) throw new Error(`Could not verify ${sha} against main in ${repository} using Git or GitHub. Run inside a checkout of ${repository}, or use --landing <branch> for a landing.`);
+  if (!verified) throw new Error(`${sha} is not on main: ask again with cast ci request ${sha} --landing <branch>`);
+}
+
+/** How many of a verdict's job logs are uploaded at once. */
+const LOG_UPLOADS = 12;
 
 /** A job's log, its tail gzipped, uploaded as this caller's own (record claims it): the storage id. */
 async function uploadLog(deps: PublishDeps, file: string): Promise<string> {
@@ -40,19 +90,29 @@ export async function recordVerdict(deps: PublishDeps, file: string, log: (line:
   if ("problems" in parsed) throw new Error(`${file} breaks the verdict contract:\n  ${parsed.problems.join("\n  ")}`);
   const v: RunnerVerdict = parsed.verdict;
   const dir = path.dirname(path.resolve(file));
-  const jobs = [];
-  for (const j of v.jobs) {
+  // Side by side: one after another, the 35 logs of a run took up to two and a half minutes to store on a busy backend
+  // (2026-12-29), while its verdict and its host waited.
+  const jobs = await mapLimit(v.jobs, LOG_UPLOADS, async (j) => {
     const logFile = j.log ? path.join(dir, j.log) : null;
     const has = o.logs !== false && !!logFile && fs.existsSync(logFile);
     if (o.logs !== false && logFile && !has) log(`${j.name}: no log at ${j.log}; recording the job without one`);
     const { log: _l, ...rest } = j;
-    jobs.push({ ...rest, ...(has ? { log_storage_id: await uploadLog(deps, logFile!) } : {}) });
-  }
+    return { ...rest, ...(has ? { log_storage_id: await uploadLog(deps, logFile!) } : {}) };
+  });
   return apiPost(deps, "/cli/ci/record", {
     repository: v.repository, sha: v.sha, name: v.name, run_kind: v.kind, host: v.host, run_id: v.run_id,
     started_at: v.started_at, status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}),
     ...(v.same_config !== undefined ? { same_config: v.same_config } : {}), jobs,
   }, { exitOnError: false, retries: 2 });
+}
+
+/** `cast ci runners` as lines: whether the list is on, what it names, and each machine that spoke for the CI lately. */
+export function runnerLines(r: any): string[] {
+  if (!r.pool) return [`${r.repository} has no CI pool.`];
+  return [
+    r.on ? `${r.repository} takes CI verdicts only from machines reserved "ci: ${r.repository}"${r.runners.length ? ` and ${r.runners.map((x: any) => x.device_id.slice(0, 8)).join(", ")}` : ""}` : `${r.repository} takes CI verdicts from any machine of a team admin`,
+    ...r.spoke.map((s: any) => `  ${s.counts ? "ok  " : "NO  "} ${s.host}  ${s.device_id?.slice(0, 8) ?? "no machine"}  ${new Date(s.at).toLocaleString()}${s.counts ? "" : `  ${r.on ? "" : "with the list on: "}${s.refused}`}`),
+  ];
 }
 
 const MARK: Record<string, string> = { success: "ok  ", failure: "FAIL", skipped: "skip", infra: "INFR" };
@@ -78,6 +138,17 @@ export function showLines(r: any): string[] {
     for (const o of others) out.push(`  ${o.name} (${o.kind}): ${o.status === "completed" ? o.conclusion : o.status}${o.url ? `  ${o.url}` : ""}`);
   }
   return out;
+}
+
+type PostAnswer = { sha: string; posts: Array<{ run_kind: string; posted: boolean; state?: string; reason?: string }> };
+
+/** What `cast ci post` did, a line per run codecast holds on the commit; ok only when GitHub took every one. */
+export function postReport(r: PostAnswer): { lines: string[]; ok: boolean } {
+  if (!r.posts.length) return { lines: [`Nothing to post: codecast holds no CI run on ${r.sha.slice(0, 12)}.`], ok: false };
+  return {
+    lines: r.posts.map((p) => `${p.run_kind} run of ${r.sha.slice(0, 12)}: ${p.posted ? `posted ${p.state}` : `not posted: ${p.reason ?? "no reason given"}`}`),
+    ok: r.posts.every((p) => p.posted),
+  };
 }
 
 /** Verdicts this far before the window are read too, as the bases its first red runs are compared with. */
@@ -175,7 +246,7 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
 
   ci.command("request")
     .description("Ask the repository's CI pool to run a commit (idempotent: a sha already asked for stands unless --again)")
-    .argument("<sha>", "The commit (a full 40-character sha)")
+    .argument("<sha>", "The commit (a full 40-character sha), on main unless --landing names its branch")
     .option("--landing <branch>", "A landing candidate: test the branch merged onto the pool's branch")
     .option("--again", "Run a finished commit again")
     .option("--os <os>", "The lane: linux or darwin (default linux)")
@@ -185,12 +256,46 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
     .action(async (sha, opts) => {
       try {
         const run = opts.landing ? (opts.run || process.env.run_id || "") : "";
+        const repository = repositoryOf(opts.repo);
+        if (!opts.landing) await requireMainCommit(repository, sha);
         const r = await apiPost(deps, "/cli/ci/request", {
-          repository: repositoryOf(opts.repo), sha, ...(opts.os ? { lane: opts.os } : {}), ...(opts.landing ? { landing: opts.landing } : {}), ...(opts.again ? { again: true } : {}), ...(run ? { run_id: run } : {}),
+          repository, sha, ...(opts.os ? { lane: opts.os } : {}), ...(opts.landing ? { landing: opts.landing } : {}), ...(opts.again ? { again: true } : {}), ...(run ? { run_id: run } : {}),
         }, { exitOnError: false });
         const kind = r.lease.landing ? `landing run of ${r.lease.landing}` : "main run";
         console.log(opts.json ? JSON.stringify(r, null, 2) : `${r.requested ? "Requested" : "Already asked for"}: ${kind} of ${r.lease.sha.slice(0, 12)} on ${r.lease.lane}, ${r.status}${r.conclusion ? ` (${r.conclusion})` : ""}${r.lease.host ? ` on ${r.lease.host}` : ""}`);
       } catch (err) { fail(err); }
+    });
+
+  ci.command("judge")
+    .description("Have the repository's CI pool judge a change's commit as Land would, after its quick tests here, and wait: a flow can run it before Land (exit 0 green, 1 red with what failed, 3 no verdict)")
+    .argument("<ref>", "The commit, in this checkout")
+    .option("--base <ref>", "The default branch as origin has it", "origin/main")
+    .option("--run <id>", "The flow run asking (default: $run_id); the commit is tested from a branch of its own, deleted after")
+    .action(async (ref, opts) => {
+      const at = process.env.CODECAST_CWD || process.cwd();
+      try {
+        const runId = opts.run || process.env.run_id || "";
+        if (!/^[\w-]+$/.test(runId)) throw new Error("Name the run asking: --run <id>.");
+        const { checkCi } = await import("./workflow/checkCi.js");
+        const { defaultExec } = await import("./lineMerge.js");
+        const shaOf = (r: string) => execFileSync("git", ["rev-parse", "--verify", `${r}^{commit}`], { cwd: at, encoding: "utf-8" }).trim();
+        const { quickCheck } = await import("./workflow/quickTests.js");
+        const sha = shaOf(ref), onto = shaOf(opts.base);
+        const quick = await quickCheck({ exec: defaultExec, at, sha, onto, log: (l) => console.log(l) });
+        if (quick) {
+          console.log(quick.brief(sha));
+          process.exit(1);
+        }
+        const found = await checkCi({
+          repository: repositoryOf(undefined), sha, onto, runId, at,
+          exec: defaultExec, log: (l) => console.log(l), post: (route, body) => apiPost(deps, route, body, { exitOnError: false, retries: 2 }),
+        });
+        console.log(found.line);
+        process.exit({ green: 0, red: 1, none: 3 }[found.verdict]);
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exit(3);
+      }
     });
 
   ci.command("gate")
@@ -207,6 +312,29 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       } catch (err) { fail(err); }
     });
 
+  ci.command("runners")
+    .description("Which machines may speak for this repository's CI; --on takes verdicts only from machines reserved \"ci: <owner/name>\" and those added, --off from any machine of a team admin")
+    .option("--on", "Take verdicts only from the listed machines")
+    .option("--off", "Take verdicts from any machine of a team admin")
+    .option("--add <device>", "Add a machine of yours by its device id (cast machines); repeat for each", (d: string, acc: string[] = []) => [...acc, d])
+    .option("--remove <device>", "Take a machine off the list; repeat for each", (d: string, acc: string[] = []) => [...acc, d])
+    .option("--force", "Even though a machine that ran the CI in the last 7 days would be refused")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--json", "Machine-readable output")
+    .action(async (opts) => {
+      try {
+        if (opts.on && opts.off) throw new Error("--on or --off, not both.");
+        const repository = repositoryOf(opts.repo);
+        if (opts.on || opts.off || opts.add || opts.remove) {
+          await apiPost(deps, "/cli/ci/runners/set", {
+            repository, ...(opts.on ? { on: true } : opts.off ? { on: false } : {}), ...(opts.add ? { add: opts.add } : {}), ...(opts.remove ? { remove: opts.remove } : {}), ...(opts.force ? { force: true } : {}),
+          }, { exitOnError: false });
+        }
+        const r = await apiPost(deps, "/cli/ci/runners", { repository }, { read: true, exitOnError: false });
+        console.log(opts.json ? JSON.stringify(r, null, 2) : runnerLines(r).join("\n"));
+      } catch (err) { fail(err); }
+    });
+
   ci.command("show")
     .description("A commit's CI: the runner's jobs and failing tests, and every other run on it")
     .argument("<sha>", "The commit (7 or more hex characters)")
@@ -216,6 +344,23 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       try {
         const r = await apiPost(deps, "/cli/ci/show", { repository: repositoryOf(opts.repo), sha }, { read: true, exitOnError: false });
         console.log(opts.json ? JSON.stringify(r, null, 2) : showLines(r).join("\n"));
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("post")
+    .description("Post a commit's stored CI state to GitHub now, within this request, when its status is late or missing (exit 0 GitHub took it, 1 it did not or nothing is stored)")
+    .argument("<sha>", "The commit (7 or more hex characters)")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--json", "Machine-readable output")
+    .action(async (sha, opts) => {
+      try {
+        const repository = repositoryOf(opts.repo);
+        const full = sha.length === 40 ? sha : (await apiPost(deps, "/cli/ci/show", { repository, sha }, { read: true, exitOnError: false })).sha;
+        if (!full) throw new Error(`No CI recorded on ${sha} in ${repository}.`);
+        const r = await apiPost(deps, "/cli/ci/post", { repository, sha: full }, { exitOnError: false });
+        const { lines, ok } = postReport(r);
+        console.log(opts.json ? JSON.stringify(r, null, 2) : lines.join("\n"));
+        if (!ok) process.exit(1);
       } catch (err) { fail(err); }
     });
 

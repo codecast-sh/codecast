@@ -4,8 +4,9 @@ import { StyleSheet, TouchableOpacity, Platform, ScrollView, ActivityIndicator, 
 import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { TextInput } from '@/components/Themed';
 import { Text } from '@/components/Themed';
+import { needsPasswordSignIn, signInUnavailable } from '@codecast/shared/contracts/signIn';
 import { useAuth } from '@/lib/auth';
-import { Link } from 'expo-router';
+import { Link, router } from 'expo-router';
 import { Theme, themedStyles, useTheme } from '@/constants/Theme';
 import { appAlert } from '@/lib/popups';
 
@@ -30,7 +31,7 @@ export default function SignupScreen() {
       const detail = typeof error?.message === 'string' && error.message.trim()
         ? `\n\n${error.message.trim().slice(0, 140)}`
         : '';
-      appAlert("Couldn't sign up", `Apple sign up failed. Please try again.${detail}`);
+      appAlert("Couldn't sign up", signInUnavailable(error) ?? `Apple sign up failed. Please try again.${detail}`);
     } finally {
       setLoading(false);
     }
@@ -41,7 +42,7 @@ export default function SignupScreen() {
     try {
       await signInWithGitHub();
     } catch (error) {
-      appAlert("Couldn't sign up", 'GitHub sign up failed. Please try again.');
+      appAlert("Couldn't sign up", signInUnavailable(error) ?? 'GitHub sign up failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -66,11 +67,17 @@ export default function SignupScreen() {
         setPendingVerification(true);
       }
     } catch (error: any) {
+      const recovery = signInUnavailable(error);
+      if (needsPasswordSignIn(recovery)) {
+        router.replace('/auth/login');
+        appAlert("Sign in", recovery);
+        return;
+      }
       const message = error?.message || 'Sign up failed';
       if (message.includes('already exists')) {
         appAlert("Couldn't sign up", 'An account with this email already exists');
       } else {
-        appAlert("Couldn't sign up", 'Sign up failed. Please try again.');
+        appAlert("Couldn't sign up", signInUnavailable(error) ?? 'Sign up failed. Please try again.');
       }
     } finally {
       setLoading(false);
@@ -82,8 +89,14 @@ export default function SignupScreen() {
     setLoading(true);
     try {
       await verifyEmailCode(email, code.trim());
-    } catch {
-      appAlert("Couldn't sign up", 'Invalid or expired code. Check the email and try again.');
+    } catch (error) {
+      const recovery = signInUnavailable(error);
+      if (needsPasswordSignIn(recovery)) {
+        router.replace('/auth/login');
+        appAlert("Sign in", recovery);
+        return;
+      }
+      appAlert("Couldn't sign up", recovery ?? 'Invalid or expired code. Check the email and try again.');
     } finally {
       setLoading(false);
     }

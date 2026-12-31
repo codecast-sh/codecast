@@ -1,5 +1,7 @@
 # .codecast/quick-tests.toml: tests Land runs itself on a change, and on each
 # batch as it stacks it, before it asks CI (packages/cli/src/workflow/quickTests.ts).
+# `cast ci judge` runs them on a change before it waits for a CI machine, and the
+# pre-push hook (.githooks/pre-push) on a push from a checkout.
 # A change that fails one goes back to its session at once, and one waiting
 # behind another stays out of the batch, so a change one over a fixed limit no
 # longer turns a whole batch red. Land reads this file from main.
@@ -8,12 +10,42 @@
 # newer main, it takes seconds, and it runs from the repo's top in a tree with
 # nothing installed (hence the ./ paths: `bun test` inside packages/convex loads
 # a preload that needs the install). CI runs these tests too: one that cannot
-# run here blames nobody.
+# run here blames nobody. The time allowed is long because the machine that lands
+# may be busy: on 2026-12-30 "max lines", a second's work, ran past 60s six times
+# in a day and let through the change that turned the batch red.
 
 [[test]]
 name = "max lines"
 run = "bun test ./packages/shared/ratchet/maxLines.ratchet.test.ts"
+timeout_s = 240
 
 [[test]]
 name = "convex entry closure"
 run = "bun test ./packages/convex/convex/entryClosure.test.ts"
+timeout_s = 240
+
+[[test]]
+name = "fast refresh boundaries"
+run = "bun test ./packages/web/lib/__tests__/fastRefreshBoundaries.guard.test.ts"
+timeout_s = 240
+
+[[test]]
+name = "record hold"
+run = "bun test ./packages/cli/src/workspace/recordHold.guard.test.ts"
+timeout_s = 240
+
+[[test]]
+name = "mobile guards"
+run = "bun test ./packages/mobile/lib/mobileCreateCallers.guard.test.ts ./packages/mobile/lib/tabNavigation.guard.test.ts"
+timeout_s = 240
+
+[[test]]
+name = "counted limits"
+run = "bun test ./packages/cli/src/childProcessImports.ratchet.test.ts ./packages/convex/convex/conversationVisibilityPatch.ratchet.test.ts ./packages/web/lib/__tests__/directSubscription.ratchet.test.ts"
+timeout_s = 240
+
+# The code every cast command loads has a size limit that changes cross together: two batches went red on it on 2026-12-30.
+[[test]]
+name = "cast startup size"
+run = "bun test ./packages/cli/src/bench/bootGraph.guard.test.ts"
+timeout_s = 240

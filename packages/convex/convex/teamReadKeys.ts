@@ -18,7 +18,7 @@ import { requireTeamAdmin } from "./lib/access";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { sha256Hex } from "./lib/hash";
 import { listsSessionsToTeam, teamFloorScope } from "./privacy";
-import { needsHostedTitle } from "./assistant/backfills";
+import { settledTitle } from "./assistant/backfills";
 import { isAfter, pageNewestFirst, type StreamPosition } from "./feedPagination";
 import { windowSpent } from "./ipRateLimit";
 import { emailFor, teamKeyViewer } from "./lib/personNaming";
@@ -281,7 +281,7 @@ export const sessionsForKey = internalQuery({
         agent: c.agent_type,
         branch: c.git_branch ?? null,
         repo: repositoryFromRemote(c.git_remote_url),
-        title: (c.title_is_custom || c.subtitle !== undefined) && !needsHostedTitle(c) ? (c.title ?? null) : null,
+        title: settledTitle(c),
         summary: c.subtitle ?? null,
         sharing: floor.contentVisible(c) ? "full" : "summary",
         transcript_messages: c.message_count,

@@ -97,14 +97,15 @@ function userContent(req: SurfaceRequest) {
  * The cheap model thinks by default, and its thinking spends the reply's
  * max_tokens. Its prompts are short single answers sized for a model that
  * did not think, so it runs with thinking off, whichever model
- * CODECAST_CHEAP_MODEL puts in its place (wireModel).
+ * CODECAST_CHEAP_MODEL puts in its place (wireModel). A request that names an
+ * effort asks for the thinking, and sizes max_tokens for it.
  */
 export function anthropicBody(req: SurfaceRequest) {
   return {
     model: wireModel(req.model),
     max_tokens: req.max_tokens,
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-    ...(sendsThinkingOff(req.model) ? { thinking: { type: "disabled" as const } } : {}),
+    ...(sendsThinkingOff(req.model) && !req.effort ? { thinking: { type: "disabled" as const } } : {}),
     ...(req.system ? { system: req.system } : {}),
     messages: [{ role: "user" as const, content: userContent(req) }],
     ...(req.tools ? { tools: req.tools } : {}),

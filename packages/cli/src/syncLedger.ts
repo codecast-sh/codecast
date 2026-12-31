@@ -110,7 +110,8 @@ export function markExamined(filePath: string, at: number = Date.now()): void {
   store().set(filePath, { ...existing, lastSyncedAt: at });
 }
 
-export function getAllSyncRecords(): SyncLedger {
+export function getAllSyncRecords(options?: { refresh?: boolean }): SyncLedger {
+  if (options?.refresh) store().reloadIfChanged();
   return store().getAll();
 }
 

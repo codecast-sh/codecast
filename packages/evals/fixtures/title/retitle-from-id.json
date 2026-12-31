@@ -1,0 +1,79 @@
+{
+ "asOf": "2026-01-15T15:00:00.000Z",
+ "notes": "synthetic session whose current generated title names its task by id",
+ "snapshot": {
+  "mode": "title",
+  "spine": [
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "Pick up ct-5120: people who sign in with Google get logged out after an hour.",
+    "timestamp": 1768485600000,
+    "line": 1
+   },
+   {
+    "_id": "m3",
+    "role": "user",
+    "content": "ct-5120 needs a test for the cookie rewrite too.",
+    "timestamp": 1768485720000,
+    "line": 3
+   },
+   {
+    "_id": "m5",
+    "role": "user",
+    "content": "Good, ship ct-5120.",
+    "timestamp": 1768485840000,
+    "line": 5
+   }
+  ],
+  "latest": [
+   {
+    "_id": "m6",
+    "role": "assistant",
+    "content": "ct-5120 is on main and deploying.",
+    "timestamp": 1768485900000,
+    "line": 6
+   },
+   {
+    "_id": "m5",
+    "role": "user",
+    "content": "Good, ship ct-5120.",
+    "timestamp": 1768485840000,
+    "line": 5
+   },
+   {
+    "_id": "m4",
+    "role": "assistant",
+    "content": "Added a test that rewrites the cookie and checks the refresh token survives.",
+    "timestamp": 1768485780000,
+    "line": 4
+   },
+   {
+    "_id": "m3",
+    "role": "user",
+    "content": "ct-5120 needs a test for the cookie rewrite too.",
+    "timestamp": 1768485720000,
+    "line": 3
+   },
+   {
+    "_id": "m2",
+    "role": "assistant",
+    "content": "The refresh token is dropped when the session cookie is rewritten. I'll keep it.",
+    "timestamp": 1768485660000,
+    "line": 2
+   },
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "Pick up ct-5120: people who sign in with Google get logged out after an hour.",
+    "timestamp": 1768485600000,
+    "line": 1
+   }
+  ],
+  "conversation": {
+   "message_count": 6,
+   "title": "ct-5120 build and ship",
+   "subtitle": "- Fixing ct-5120\n- Test added"
+  }
+ }
+}

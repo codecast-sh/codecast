@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { bootstrapMessage } from "./anchors";
-import { SAY_GUIDANCE } from "./lib/anchorBootstrap";
+import { SAY_GUIDANCE } from "@codecast/shared/contracts/cleanChat";
 import { isBootstrapPrompt } from "@codecast/shared/contracts";
 
 // A role's opening message (org-roles-standing.md T1): who it is and whom it

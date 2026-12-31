@@ -1,0 +1,26 @@
+{
+  "name": "priority-pass unheard-call",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:unheard-call"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "priority-pass:unheard-call",
+    "title": "priority-pass unheard-call"
+  },
+  "asOf": "2026-11-24T15:00:00.000Z",
+  "trigger": {
+    "type": "priority-pass"
+  },
+  "meta": {
+    "surface": "priority-pass",
+    "visibility": "public",
+    "snapshot": "fixtures/priority-pass/unheard-call.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "e02e91db-2a4d-44b9-8717-4e9aba1373c2",
+  "createdAt": "2026-12-29T19:24:14.938Z"
+}

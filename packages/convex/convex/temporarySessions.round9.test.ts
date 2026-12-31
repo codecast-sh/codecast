@@ -6,7 +6,7 @@ import { hashToken } from "./apiTokens";
 import { fullTraceCheck } from "./lib/temporaryFullTrace";
 import { RETURN_WAIT_MS, reapableRows } from "./lib/temporaryHold";
 import { MARK_CHECK_BUDGET } from "./lib/temporarySessions";
-import { HOUR, convOf, live, phase, row, rowOf, setup, sleep, sweep, temporary, due, type World } from "./temporarySessions.testkit";
+import { HOUR, convOf, leftIds, live, phase, row, rowOf, setup, sleep, sweep, temporary, due, type World } from "./temporarySessions.testkit";
 
 const kills = (w: World) => w.t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === "kill_session"));
 const reap = async (w: World) => { await w.t.mutation(internal.managedSessions.reapStaleManagedSessions, {}); };
@@ -177,7 +177,7 @@ describe("should fix: every id the session held is tombstoned", () => {
     const t = await token(w);
     const conv = await temporary(w, 3 * HOUR, { session_id: "stub-1" });
     for (const id of ["real-a", "real-b"]) await w.t.mutation(api.conversations.updateSessionId, { api_token: t, conversation_id: conv, session_id: id } as any);
-    expect([...((await rowOf(w.t, conv)).earlier_session_ids ?? [])].sort()).toEqual(["real-a"]);
+    expect(await leftIds(w.t, conv)).toEqual(["real-a", "stub-1"]);
     await sweep(w.t);
     await due(w.t);
     await sweep(w.t);
@@ -196,7 +196,7 @@ describe("should fix: every id the session held is tombstoned", () => {
     await expect(w.t.mutation(api.managedSessions.updateManagedSessionId, { api_token: t, old_session_id: "real-c", new_session_id: "real-d" } as any)).rejects.toThrow("already has a conversation");
     expect((await convOf(w.t, conv)).session_id).toBe("real-c");
     await w.t.mutation(api.conversations.updateSessionId, { api_token: t, conversation_id: conv, session_id: "real-d" } as any);
-    expect((await rowOf(w.t, conv)).earlier_session_ids).toEqual(["real-c"]);
+    expect(await leftIds(w.t, conv)).toEqual(["real-c", "stub-2"]);
   });
 });
 

@@ -92,7 +92,8 @@ export function tokenize(src: string): Token[] {
     if (/[a-zA-Z_@$]/.test(src[i])) {
       let id = '';
       // A `-` belongs to the name (`fix-check`) unless it opens an arrow: `a->b` is an edge.
-      while (i < src.length && /[a-zA-Z0-9_.$@/\-]/.test(src[i]) && !(src[i] === '-' && src[i + 1] === '>')) id += src[i++];
+      // A `/` belongs to it (`@a/b.md`) unless it opens a comment: `true/* why */` is `true`.
+      while (i < src.length && /[a-zA-Z0-9_.$@/\-]/.test(src[i]) && !(src[i] === '-' && src[i + 1] === '>') && !(src[i] === '/' && /[/*]/.test(src[i + 1] ?? ''))) id += src[i++];
       tokens.push({ type: "IDENT", value: id });
       continue;
     }
@@ -296,6 +297,7 @@ export class Parser {
     if (attrs.asks_if) node.asks_if = String(attrs.asks_if);
     if (attrs.refresh !== undefined) node.refresh = attrs.refresh === true || attrs.refresh === "true";
     if (attrs.reviewer !== undefined) node.reviewer = attrs.reviewer === true || attrs.reviewer === "true";
+    if (attrs.one_brief !== undefined) node.one_brief = attrs.one_brief === true || attrs.one_brief === "true";
     if (attrs.temperature !== undefined) node.temperature = attrs.temperature as number;
     if (attrs.timeout !== undefined) node.timeout = Number(attrs.timeout);
     if (attrs.silent !== undefined) node.silent = Number(attrs.silent);

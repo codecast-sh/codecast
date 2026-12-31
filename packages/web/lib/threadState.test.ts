@@ -1,5 +1,6 @@
 import { test, expect, describe } from "bun:test";
-import { compactAge, declaredOfPlacement, declaredOfWorkState, sessionNeedWord, threadStateView, waitedFor } from "./threadState";
+import { threadStateRows } from "@codecast/shared/contracts";
+import { compactAge, declaredOfPlacement, declaredOfWorkState, sessionNeedWord, threadStateAskItems, threadStateView, waitedFor } from "./threadState";
 
 const NOW = 1_700_000_000_000;
 
@@ -192,5 +193,17 @@ describe("threadStateView: the placement overrules the declared status", () => {
     expect(declaredOfPlacement({ bucket: "snoozed", state: "done" })).toBe("dormant");
     // A pinned row has no status section: its state decides.
     expect(declaredOfPlacement({ bucket: "pinned", state: "dormant" })).toBe("dormant");
+  });
+});
+
+describe("threadStateAskItems", () => {
+  const asks = (text: string) => threadStateAskItems(threadStateRows(`Head\n${text}`));
+  test("each You line is an ask, and so is each part of a list run together with semicolons", () => {
+    expect(asks("You: OK the waiver\nDone: booked\nYou: pick a time")).toEqual(["OK the waiver", "pick a time"]);
+    expect(asks("You: call the clinic; OK the waiver; pick a time.")).toEqual(["Call the clinic", "OK the waiver", "Pick a time"]);
+  });
+  test("one semicolon is punctuation, and a command is never cut", () => {
+    expect(asks("You: allow it? Checks go on; fixes wait")).toEqual(["allow it? Checks go on; fixes wait"]);
+    expect(asks("You: run `a; b; c`")).toEqual(["run `a; b; c`"]);
   });
 });

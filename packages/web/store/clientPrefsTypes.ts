@@ -144,6 +144,9 @@ export type ClientDismissed = {
   // kept separate from blocked_sessions_banner so snoozing a stuck machine
   // never hides a fresh account-limit or login outage).
   machine_waits_banner?: number;
+  // That banner dismissed for good, and when: it opens only from the header
+  // pill until the person turns it back on there (0).
+  blocked_banner_off?: number;
   // "Turn on desktop notifications" nudge X (timestamp snooze; a missed
   // message overrides it — lib/notificationNudge.ts).
   notif_nudge?: number;

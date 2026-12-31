@@ -191,8 +191,10 @@ export const priorityTables = {
     .index("by_user_workspace_started", ["user_id", "workspace", "started_at"])
     // Whether the listener already ran on a call for a person (priorityListener reserveListen).
     .index("by_transcript_user", ["transcript_id", "user_id"])
-    // Whether a pair has finished an ok run (priorityPassRun hasOkRun): one indexed read, however many runs it has.
-    .index("by_user_workspace_status", ["user_id", "workspace", "status"]),
+    // A pair's ok runs, newest first (priorityCardPost).
+    .index("by_user_workspace_status", ["user_id", "workspace", "status"])
+    // Whether a pair has finished an ok pass (priorityPassRun hasOkRun): one indexed read past any number of listener runs (transcript_id set).
+    .index("by_user_workspace_status_transcript", ["user_id", "workspace", "status", "transcript_id"]),
 
   // A session a pass read and left with no priority (priorityPassRun
   // applyPlan), for the next passes' list of recent unfiled sessions

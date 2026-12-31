@@ -38,21 +38,12 @@ export interface ManagedHostDeps {
   provision?: (id: string) => Promise<void>;
 }
 
-/** The registered codecast machine, or a new one launched, registered and provisioned. */
+/** The registered codecast machine, or a new one launched, registered and provisioned. One whose setup did not finish is set up again first. */
 export async function managedHost(log: (l: string) => void, deps: ManagedHostDeps = {}): Promise<CloudHost> {
   const existing = (deps.hosts ?? readHosts)().find((h) => h.provider === "codecast");
-  if (existing) return existing;
-  const key = deps.key?.() ?? { path: managedKeyPath(), pub: ensureManagedKey() };
-  log("asking codecast for a cloud machine");
-  const answer = (deps.request ?? ((pub) => codecastMachine("request", { ssh_public_key: pub })))(key.pub);
-  const id: string | undefined = answer?.instance_id;
-  if (!id) throw new Error("codecast did not return a machine");
-  const host: CloudHost = {
-    id, provider: "codecast", region: CODECAST_REGION, platform: "linux", user: "ubuntu", keyPath: key.path,
-    ...(answer.Reservations?.[0]?.Instances?.[0]?.PublicIpAddress ? { address: answer.Reservations[0].Instances[0].PublicIpAddress } : {}),
-  };
-  (deps.upsert ?? upsertHost)(host);
-  log(`registered ${id}; setting it up (a first setup takes several minutes)`);
+  if (existing && !existing.setupUnfinished) return existing;
+  const id = existing?.id ?? launchManagedHost(log, deps);
+  log(`setting up ${id} (a first setup takes several minutes)`);
   await (deps.provision ?? (async (hostId) => {
     const { Command } = await import("commander");
     const { registerHostsCommand } = await import("../../hosts/cli.js");
@@ -60,5 +51,23 @@ export async function managedHost(log: (l: string) => void, deps: ManagedHostDep
     registerHostsCommand(program);
     await program.parseAsync(["hosts", "provision", hostId], { from: "user" });
   }))(id);
-  return (deps.hosts ?? readHosts)().find((h) => h.id === id) ?? host;
+  const ready = (deps.hosts ?? readHosts)().find((h) => h.id === id);
+  if (!ready) throw new Error(`${id} is no longer registered`);
+  return ready;
+}
+
+/** Launch and register it; its setup clears `setupUnfinished`. */
+function launchManagedHost(log: (l: string) => void, deps: ManagedHostDeps): string {
+  const key = deps.key?.() ?? { path: managedKeyPath(), pub: ensureManagedKey() };
+  log("asking codecast for a cloud machine");
+  const answer = (deps.request ?? ((pub) => codecastMachine("request", { ssh_public_key: pub })))(key.pub);
+  const id: string | undefined = answer?.instance_id;
+  if (!id) throw new Error("codecast did not return a machine");
+  const host: CloudHost = {
+    id, provider: "codecast", region: CODECAST_REGION, platform: "linux", user: "ubuntu", keyPath: key.path, setupUnfinished: true,
+    ...(answer.Reservations?.[0]?.Instances?.[0]?.PublicIpAddress ? { address: answer.Reservations[0].Instances[0].PublicIpAddress } : {}),
+  };
+  (deps.upsert ?? upsertHost)(host);
+  log(`registered ${id}`);
+  return id;
 }

@@ -381,6 +381,9 @@ function RootLayoutNav() {
                     <Stack.Screen name="priority/[id]" options={{ title: 'Priority' }} />
                     {/* Draws its own header, as the Tasks tab does (components/nav/ScreenHeader). */}
                     <Stack.Screen name="priorities" options={{ title: 'Priorities', headerShown: false }} />
+                    <Stack.Screen name="moves" options={{ title: 'Moves' }} />
+                    <Stack.Screen name="change/[id]" options={{ title: 'Change' }} />
+                    <Stack.Screen name="changes" options={{ title: 'Changes', headerShown: false }} />
                     <Stack.Screen name="picture/[token]" options={{ title: 'Picture' }} />
                     <Stack.Screen name="doc/[id]" options={{ title: 'Doc' }} />
                     <Stack.Screen name="org/index" options={{ title: 'Org' }} />

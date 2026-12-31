@@ -18,6 +18,10 @@ describe('mobileRouteForUrl', () => {
     expect(mobileRouteForUrl('https://www.codecast.sh/docs/xyz')).toBe('/doc/xyz');
     expect(mobileRouteForUrl('https://codecast.sh/decisions/sd-289')).toBe('/decisions/sd-289');
     expect(mobileRouteForUrl('https://codecast.sh/decisions/stacks/ds-4')).toBeNull();
+    // A decision alone, and one of a set, keep what their address holds.
+    expect(mobileRouteForUrl('https://codecast.sh/decisions/sd-2?set=sd-1,sd-2')).toBe('/decisions/sd-2?set=sd-1,sd-2');
+    expect(mobileRouteForUrl('https://codecast.sh/decisions?set=sd-1,sd-2')).toBe('/decisions/sd-1?set=sd-1,sd-2');
+    expect(mobileRouteForUrl('/decisions/sd-2?in=queue')).toBe('/decisions/sd-2');
   });
 
   test('share links of every kind land on the /share resolver screen', () => {
@@ -26,6 +30,7 @@ describe('mobileRouteForUrl', () => {
       .toBe('/share/doc/1a221088-1fc3-48c8-a814-71119676adf0');
     expect(mobileRouteForUrl('https://codecast.sh/share/plan/abc123def')).toBe('/share/plan/abc123def');
     expect(mobileRouteForUrl('https://codecast.sh/share/message/abc123def')).toBe('/share/message/abc123def');
+    expect(mobileRouteForUrl('https://codecast.sh/share/change/abc123def')).toBe('/share/change/abc123def');
     // A sub-kind word with no token is a malformed link, not a token.
     expect(mobileRouteForUrl('https://codecast.sh/share/doc')).toBeNull();
   });
@@ -44,6 +49,7 @@ describe('mobileRouteForUrl', () => {
   test('settings sections the phone has a page for open there', () => {
     expect(mobileRouteForUrl('https://codecast.sh/settings/devices')).toBe('/settings/devices');
     expect(mobileRouteForUrl('https://codecast.sh/settings/notifications')).toBe('/settings/notifications');
+    expect(mobileRouteForUrl('/settings/migrate')).toBe('/moves');
     expect(mobileRouteForUrl('https://codecast.sh/settings')).toBe('/(tabs)/settings');
     expect(mobileRouteForUrl('https://codecast.sh/settings/keyboard')).toBeNull();
   });
@@ -250,9 +256,22 @@ describe('redirectSystemPath (+native-intent)', () => {
       .toBe('/share/doc/1a221088-1fc3-48c8-a814-71119676adf0');
   });
 
+  test('text pairing links open the native settings panel on launch and while running', () => {
+    const { android } = require('../app.json').expo;
+    const links = android.intentFilters.find((filter: { autoVerify?: boolean }) => filter.autoVerify);
+    for (const host of ['codecast.sh', 'www.codecast.sh']) {
+      expect(links.data).toContainEqual({ scheme: 'https', host, path: '/settings/phone' });
+      for (const initial of [true, false]) {
+        expect(redirectSystemPath({ path: `https://${host}/settings/phone`, initial })).toBe('/settings/phone');
+      }
+    }
+    expect(redirectSystemPath({ path: 'codecast://settings/phone', initial: true })).toBe('/settings/phone');
+  });
+
   test('the app scheme speaks the same vocabulary', () => {
     expect(redirectSystemPath({ path: 'codecast://tasks/ct-4102', initial: false })).toBe('/task/ct-4102');
     expect(redirectSystemPath({ path: 'https://codecast.sh/priorities/pri-60', initial: false })).toBe('/priority/pri-60');
+    expect(redirectSystemPath({ path: 'https://codecast.sh/changes?task=ct-9', initial: false })).toBe('/changes?task=ct-9');
     expect(redirectSystemPath({ path: 'codecast://share/abc123def', initial: false })).toBe('/share/abc123def');
   });
 
@@ -314,6 +333,25 @@ describe('flow and proposal links', () => {
     expect(mobileEntityRoute('proposal', 'OP-55#3')).toBe('/proposal/op-55?focus=3');
     expect(mobileRouteForUrl('https://codecast.sh/org?proposal=op-55')).toBe('/proposal/op-55');
     expect(mobileRouteForUrl('https://codecast.sh/org?proposal=op-55&focus=3')).toBe('/proposal/op-55?focus=3');
+  });
+});
+
+describe('change links', () => {
+  test('a change opens the phone change screen from its reference, its page and a notification', () => {
+    expect(mobileEntityRoute('change', 'CHG-7')).toBe('/change/chg-7');
+    expect(mobileRouteForUrl('https://codecast.sh/changes/chg-7')).toBe('/change/chg-7');
+    expect(mobileRouteForUrl('/changes/chg-7?tab=code')).toBe('/change/chg-7');
+    expect(mobileNotificationRoute({ link: '/changes/chg-7' })).toBe('/change/chg-7');
+    expect(mobileNotificationRoute({ entity_type: 'change', entity_id: 'chg-7' })).toBe('/change/chg-7');
+  });
+  test('the list opens the phone list, and a day of the daily edition neither', () => {
+    expect(mobileRouteForUrl('https://codecast.sh/changes')).toBe('/changes');
+    // Its filters come along, and nothing else of the address does.
+    expect(mobileRouteForUrl('/changes?repo=a%2Fb')).toBe('/changes?repo=a%2Fb');
+    expect(mobileRouteForUrl('https://codecast.sh/changes?mine=1&utm=x&task=ct-9#top')).toBe('/changes?mine=1&task=ct-9');
+    expect(mobileRouteForUrl('/changes/?mine=')).toBe('/changes');
+    expect(mobileRouteForUrl('/changes?d=2026-10-02')).toBeNull();
+    expect(mobileRouteForUrl('/changes?story=s_1')).toBeNull();
   });
 });
 

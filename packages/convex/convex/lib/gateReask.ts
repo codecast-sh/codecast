@@ -4,29 +4,34 @@
 // for word, so the person read it as the line forgetting their answer ("yes, I already approved it").
 // Direct gates explain the stops. Presenter cards already explain the change and link back to the answer.
 import type { Doc, Id } from "../_generated/dataModel";
+import { rowsOfWork } from "./changeKey";
 
 type Ctx = { db: any };
+type AskingRun = Pick<Doc<"workflow_runs">, "_id" | "created_at" | "change_id" | "task_id" | "branch" | "repository" | "workflow_id" | "workspace" | "user_id">;
 
 /** How many of the run's stops since the answer the card names, and how long each may be. */
 export const REASK_SINCE_MAX = 3;
 const SINCE_CHARS = 240;
 
 /**
- * The latest answered card of this gate: on the run's task across its runs (a stopped run run again asks the same
- * gate), else on the asking session for this run alone.
+ * The latest answered card of this gate: on the run's change across its runs (a stopped run run again asks the same
+ * gate; runs with no change share their task's), else on the asking session for this run alone.
  */
 export async function previousGateAnswer(
   ctx: Ctx,
-  run: Pick<Doc<"workflow_runs">, "_id" | "task_id" | "workflow_id">,
+  run: AskingRun,
   nodeId: string,
   askerConversationId: Id<"conversations"> | null | undefined,
 ): Promise<Doc<"session_decisions"> | null> {
-  const rows: Doc<"session_decisions">[] = run.task_id
-    ? await ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", run.task_id).eq("status", "answered")).collect()
+  const answeredBy = (index: "by_change" | "by_task", id: string): Promise<Doc<"session_decisions">[]> =>
+    ctx.db.query("session_decisions").withIndex(index, (q: any) => q.eq(index === "by_task" ? "task_id" : "change_id", id).eq("status", "answered")).collect();
+  const acrossRuns = !!run.change_id || !!run.task_id;
+  const rows: Doc<"session_decisions">[] = acrossRuns
+    ? await rowsOfWork(run, { change: (id) => answeredBy("by_change", id), task: (id) => answeredBy("by_task", id) })
     : askerConversationId
       ? await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", askerConversationId).eq("status", "answered")).collect()
       : [];
-  const ofGate = rows.filter((d) => d.gate_node_id === nodeId && !!d.workflow_run_id && (run.task_id ? true : String(d.workflow_run_id) === String(run._id)));
+  const ofGate = rows.filter((d) => d.gate_node_id === nodeId && !!d.workflow_run_id && (acrossRuns || String(d.workflow_run_id) === String(run._id)));
   const at = (d: Doc<"session_decisions">) => d.resolved_at ?? d.created_at;
   // Another run's card counts only when that run ran the same flow: a gate id such as "review" recurs across flows.
   for (const d of ofGate.sort((a, b) => at(b) - at(a))) {
@@ -78,7 +83,7 @@ export function reaskNote(
 /** The note for a card a gate is about to post, with the answerer's name read from their user row. */
 export async function gateReaskNote(
   ctx: Ctx,
-  run: Pick<Doc<"workflow_runs">, "_id" | "task_id" | "workflow_id">,
+  run: AskingRun,
   nodeId: string,
   askerConversationId: Id<"conversations"> | null | undefined,
   since: ReadonlyArray<string> | undefined,
@@ -103,7 +108,7 @@ async function formatReask(
 // Preserve the presenter's opening and keep the earlier answer reachable without copying runner logs.
 export async function adoptedReask(
   ctx: Ctx,
-  run: Pick<Doc<"workflow_runs">, "_id" | "task_id" | "workflow_id">,
+  run: AskingRun,
   nodeId: string,
   card: Pick<Doc<"session_decisions">, "_id" | "status" | "context_md" | "conversation_id">,
   since: ReadonlyArray<string> | undefined,

@@ -327,7 +327,8 @@ describe("its mapped sessions are on its work path; its own priority session is 
     await session(t, ada, p1, 2, { ...pin("dormant"), is_subagent: true, runs_in_parent: true });
     await t.run((ctx: any) => ctx.db.patch(p1, { session_id: own }));
     await t.run((ctx: any) => settleStatus(ctx, p1));
-    expect(await rowOf(t, p1)).toMatchObject({ status: "done", in_flight: 0 });
+    // Its work stopped, so its live session judges the goal.
+    expect(await rowOf(t, p1)).toMatchObject({ status: "evaluating", in_flight: 0 });
   });
 
   test("the sweep settles open priorities a session's own move left behind", async () => {

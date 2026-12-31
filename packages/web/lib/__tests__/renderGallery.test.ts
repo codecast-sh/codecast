@@ -3,6 +3,7 @@
 // gallery does not show: a new user-row kind, fence, tool family, `cast`
 // command card, system subtype or failure banner. Fix it by adding the row to
 // the gallery, not by loosening the test.
+import { buildPassRuns } from "../passRuns";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -88,6 +89,19 @@ describe("render gallery", () => {
     expect(plan.split("\n").length).toBeGreaterThan(8);
   });
 
+  test("a commit and its push sit together with no message between them", () => {
+    const now = 1_790_000_000_000;
+    const { externalEvents, commits } = renderGalleryRecords(now, "u1", "team:t1", "c1");
+    const linked = commits.find((c) => "conversation_id" in c)!;
+    expect(externalEvents.map((e) => e.kind)).toEqual(["commit", "push", "commit"]);
+    const messages = renderGalleryMessages(now);
+    const before = messages.filter((m) => m.timestamp < externalEvents[0].created_at);
+    expect(before.at(-1)!.content).toContain("Git activity");
+    expect(messages[before.length].timestamp).toBeGreaterThan(externalEvents.at(-1)!.created_at);
+    expect(linked.timestamp).toBeGreaterThan(externalEvents.at(-1)!.created_at);
+    expect(messages[before.length].timestamp).toBeGreaterThan(linked.timestamp);
+  });
+
   test("ids are unique and prefixed, timestamps ascend", () => {
     expect(new Set(rows.map((r) => r._id)).size).toBe(rows.length);
     expect(rows.every((r) => r._id.startsWith("gallery-"))).toBe(true);
@@ -100,6 +114,12 @@ describe("render gallery", () => {
     expect(missing, "add a gallery row of each kind").toEqual([]);
     const unreachable = Object.entries(USER_ROW_KINDS).filter(([k, v]) => v !== true && seen.has(k as UserMessageKind["kind"])).map(([k]) => k);
     expect(unreachable, "these became reachable: mark them true").toEqual([]);
+  });
+
+  test("shows passed turns folded, and a pass on its own", () => {
+    const timeline = rows.map((r) => ({ type: "message" as const, data: r as any, timestamp: r.timestamp }));
+    const counts = [...buildPassRuns(timeline, (id) => kinds.get(id), rows as any).runs.values()].map((r) => r.count);
+    expect(counts.some((c) => c > 1) && counts.includes(0)).toBe(true);
   });
 
   test("shows every fence renderFence draws", () => {
@@ -146,7 +166,15 @@ describe("render gallery", () => {
     const shared = new Set(["summary", "handoff", "context", "ask"]);
     expect(cardCategories.filter((c) => !shared.has(c) && !ran.has(c))).toEqual([]);
     // The dedicated cards: a session addressed by send/read, chat, decide, state.
-    for (const c of ["send", "read", "chat", "decide", "state"]) expect(ran.has(c), c).toBe(true);
+    for (const c of ["send", "read", "chat", "decide", "state", "change"]) expect(ran.has(c), c).toBe(true);
+  });
+
+  test("runs every verb of cast change, each on a change the gallery holds", () => {
+    const cli = read("cli/src/changeCommand.ts");
+    const verbs = [...cli.matchAll(/\.command\("(\w+)/g)].map((m) => m[1]).filter((v) => v !== "change");
+    expect(verbs.length).toBeGreaterThan(5);
+    const ran = casts.filter((c) => c!.category === "change").map((c) => c!.subcommand);
+    expect(verbs.filter((v) => !ran.includes(v))).toEqual([]);
   });
 
   test("shows every system subtype either app draws", () => {

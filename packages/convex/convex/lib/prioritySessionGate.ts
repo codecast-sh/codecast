@@ -1,25 +1,55 @@
-// The one rollout check for priority sessions (design doc pl-1202): the
-// priority's OWNER has the `priority_sessions` experiment and priorities are on
-// in its workspace. Leaf, no function definitions, so lib/priorityLinks and
-// the readers import it freely. Rolling out to everyone with Priorities is
-// deleting the experiment check here (inRollout).
+// A priority's orchestrator, its own session (priorities.session_id): whether
+// it is alive, and whether it runs the priority. Everyone with Priorities may
+// start one, from the priority's goal line; nothing else does. Leaf, no
+// function definitions, so lib/priorityLinks and the readers import it freely.
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { PRIORITY_SESSIONS_EXPERIMENT } from "@codecast/shared/contracts/priorities";
 import { hasExperiment } from "./experiments";
 import { prioritiesOn } from "./priorityPassSchedule";
+import { sessionDead } from "./prioritySessionRow";
 
-/** A person is in the rollout in a workspace: priorities on there, and the experiment on for them. Their priorities there run sessions, and the call listener replaces their pass. */
-export async function inRollout(ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<boolean> {
+/**
+ * When orchestrators stopped needing the experiment (ct-120892). One started before this, whose owner is not in
+ * the experiment, was asleep, and Ashot ruled those be left alone: it stays asleep until its owner writes in it.
+ * Left alone means as before the change (ruled on ct-120892): its own armed triggers still fire and reach it, so a
+ * scheduler's message to one is delivered, never held, and nothing new wakes it.
+ */
+export const LEFT_ASLEEP_BEFORE = Date.UTC(2026, 11, 29, 17, 30);
+
+/** An orchestrator left asleep (LEFT_ASLEEP_BEFORE), closed or not: it counts as none, and its own CLI writes are refused. */
+export async function leftAsleep(ctx: { db: any }, conv: Pick<Doc<"conversations">, "user_id" | "started_at" | "last_person_turn_at">): Promise<boolean> {
+  return conv.started_at < LEFT_ASLEEP_BEFORE && (conv.last_person_turn_at ?? 0) < LEFT_ASLEEP_BEFORE && !(await hasExperiment(ctx, conv.user_id, PRIORITY_SESSIONS_EXPERIMENT));
+}
+
+/** Whether the priority's orchestrator was left asleep (leftAsleep). */
+export async function orchestratorLeftAsleep(ctx: { db: any }, p: Pick<Doc<"priorities">, "session_id">): Promise<boolean> {
+  const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+  return !!conv && (await leftAsleep(ctx, conv));
+}
+
+/** The priority's running orchestrator, or null: none was started, it is closed (sessionDead), or it was left asleep (leftAsleep). */
+export async function liveOrchestrator(ctx: { db: any }, p: Pick<Doc<"priorities">, "session_id">): Promise<Doc<"conversations"> | null> {
+  const conv: Doc<"conversations"> | null = p.session_id ? await ctx.db.get(p.session_id) : null;
+  return !conv || sessionDead(conv) || (await leftAsleep(ctx, conv)) ? null : conv;
+}
+
+/**
+ * Its orchestrator judges its done (shared pathStatus `sessionRun`): priorities
+ * are on in its workspace and its orchestrator runs. One with none, or a closed
+ * one, finishes and goes quiet by its path, since nobody would judge it.
+ */
+export async function sessionRun(ctx: { db: any }, p: Pick<Doc<"priorities">, "workspace" | "session_id">): Promise<boolean> {
+  return !!p.session_id && (await prioritiesOn(ctx, p.workspace)) && !!(await liveOrchestrator(ctx, p));
+}
+
+/**
+ * What the `priority_sessions` experiment still decides, and all it decides:
+ * the listener reads this person's private calls (priorityCallReads
+ * listenerReadsCall), and their sessions are filed as they appear where their
+ * team has no priority_classifier flag (lib/priorityClassifierHook
+ * classifierOn). Neither may widen to someone who did not opt in to it.
+ */
+export async function privateCallsAndFiling(ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<boolean> {
   return (await hasExperiment(ctx, userId, PRIORITY_SESSIONS_EXPERIMENT)) && (await prioritiesOn(ctx, workspace));
-}
-
-/** The owner is in the rollout (inRollout) in the priority's workspace. */
-export async function prioritySessionsOn(ctx: { db: any }, p: Pick<Doc<"priorities">, "user_id" | "workspace">): Promise<boolean> {
-  return inRollout(ctx, p.user_id, p.workspace);
-}
-
-/** Its session judges its done: an owner in the rollout, and it has its session. The path then only counts (shared pathStatus `sessionRun`). */
-export async function sessionRun(ctx: { db: any }, p: Pick<Doc<"priorities">, "user_id" | "workspace" | "session_id">): Promise<boolean> {
-  return !!p.session_id && (await prioritySessionsOn(ctx, p));
 }

@@ -1,5 +1,4 @@
-import { forwardRef, type FormEventHandler, type ReactElement, type ReactNode, type Ref, type TextareaHTMLAttributes } from "react";
-import { ListEnd } from "lucide-react";
+import { forwardRef, isValidElement, type FormEventHandler, type ReactElement, type ReactNode, type Ref, type TextareaHTMLAttributes } from "react";
 import { ComposerFade } from "./ComposerFade";
 import { composerColumn, FIELD_SIZING_STYLE } from "./composerLayout";
 
@@ -21,6 +20,7 @@ export function ComposerShell({
   onSubmit,
   before,
   meta,
+  state,
   metaEnd,
   between,
   tab,
@@ -50,9 +50,12 @@ export function ComposerShell({
   before?: ReactNode;
   /** The status line's left side: what the session is doing now. */
   meta?: ReactNode;
+  /** The pinned state, on the status line: it takes the line while `meta` has
+   *  nothing live to say, and shrinks to a pin while it does. */
+  state?: ReactNode;
   /** The status line's right side (the permission mode dot). */
   metaEnd?: ReactNode;
-  /** Between the status line and the field (thread state, menus). */
+  /** Between the status line and the field (the session's goal, menus). */
   between?: ReactNode;
   /** First of the status row's controls: the branch map's button. */
   tab?: ReactNode;
@@ -70,6 +73,8 @@ export function ComposerShell({
   // Which composer this is, for the Modern style's layout (app/globals.css
   // "MODERN · COMPOSER"): only the conversation's docked one changes shape.
   const variant = bare ? "bare" : inline ? "inline" : hero ? "hero" : "dock";
+  // Resting words ("Ready", "Session idle") are marked data-quiet where they are written.
+  const live = !!meta && typeof meta !== "string" && !(isValidElement<{ "data-quiet"?: boolean }>(meta) && meta.props["data-quiet"]);
   return (
     // The z-index lifts the composer over an opened picture's backdrop only on
     // a positioned box: the docked composer is sticky, and the hero and inline
@@ -84,11 +89,12 @@ export function ComposerShell({
               left side carries the live status (or nothing); the right side
               is the send-options "?" and the permission mode dot. */}
           {!bare && (
-            <div data-cc-composer-meta className={`mx-auto mb-1 min-h-[18px] flex justify-between items-center ${colClass} ${lightboxOpen ? "hidden" : ""}`}>
+            <div data-cc-composer-meta data-cc-status-live={live ? "" : undefined} className={`mx-auto mb-1 min-h-[18px] flex justify-between items-center ${colClass} ${lightboxOpen ? "hidden" : ""}`}>
+              {state}
               <p className="text-meta text-sol-text-muted pl-1">
                 {meta}
               </p>
-              <div data-cc-composer-controls className="flex items-center gap-2">
+              <div data-cc-composer-controls className="order-2 flex items-center gap-2">
                 {tab}
                 {metaEnd}
               </div>
@@ -196,9 +202,8 @@ export const ComposerTextarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttr
  * ("Send and apply 3", from batchSendWords) the button is a violet pill that
  * says what the send does; the bare box ignores it. While a turn runs and
  * there is text, `stopAndSend` joins a Stop square to the disc's left: the
- * square stops the turn and then sends, the arrow sends into the running turn
- * now, and `queueSend` puts a third choice between them that holds the text
- * for the end of the turn.
+ * square stops the turn and then sends, and the arrow sends into the running
+ * turn now.
  * `tip` puts the surface's tooltip on each button; a disabled button is wrapped
  * in a span first, since a disabled button gets no pointer events.
  */
@@ -210,7 +215,6 @@ export function ComposerSendButton({
   label,
   stop,
   stopAndSend,
-  queueSend,
   tip,
 }: {
   canSubmit: boolean;
@@ -226,8 +230,6 @@ export function ComposerSendButton({
   stop?: { label: string; onStop: () => void; accel?: string };
   /** Stop the running turn, then send. `wrap` puts a tooltip on the square. */
   stopAndSend?: { onStopAndSend: () => void; wrap?: (square: ReactElement) => ReactNode };
-  /** Hold the text for the end of the running turn. `wrap` puts a tooltip on it. */
-  queueSend?: { onQueue: () => void; wrap?: (button: ReactElement) => ReactNode };
   /** Wraps a button in a tooltip with its words and, when it can act, its key. */
   tip?: (button: ReactElement, label: string, accel?: string) => ReactNode;
 }) {
@@ -269,32 +271,18 @@ export function ComposerSendButton({
       <div className="h-8 rounded-full border border-sol-blue/50 bg-sol-blue/20 flex items-stretch overflow-hidden">
         {stopAndSend.wrap ? stopAndSend.wrap(square) : square}
         <span aria-hidden className="w-px my-2 bg-sol-blue/30" />
-        {queueSend && (() => {
-          const button = (
-            <button
-              type="button"
-              onClick={queueSend.onQueue}
-              className="h-full px-2 flex items-center justify-center text-sol-text-muted transition-colors hover:text-sol-blue hover:bg-sol-blue/30"
-              aria-label="Send when this turn ends"
-              data-cc-queue-send=""
-            >
-              <ListEnd className="w-4 h-4" aria-hidden />
-            </button>
-          );
-          return <>{queueSend.wrap ? queueSend.wrap(button) : button}<span aria-hidden className="w-px my-2 bg-sol-blue/30" /></>;
-        })()}
         {tipped(<button
           type="submit"
           disabled={inert}
           aria-disabled={!canSubmit || undefined}
           className={`h-full pl-2 pr-2.5 flex items-center justify-center text-sol-blue transition-colors ${canSubmit ? "hover:bg-sol-blue/30" : "opacity-40 cursor-not-allowed"}`}
-          aria-label={queueSend ? "Send now" : "Send"}
+          aria-label="Send"
           data-cc-send=""
         >
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden>
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 19V5M5 12l7-7 7 7" />
           </svg>
-        </button>, queueSend && !title ? "Send now" : sendWords, "enter", canSubmit)}
+        </button>, sendWords, "enter", canSubmit)}
       </div>
     );
   }

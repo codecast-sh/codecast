@@ -10,6 +10,8 @@ Read the root `AGENTS.md` first. Before building or changing a screen read `docs
 
 **A module mock keeps the real exports.** Write `const real = { ...(await import("<module>")) }; mock.module("<module>", () => ({ ...real, useThing: stub }))`. A mock that returns only the hook makes any later importer of a sibling export die with `SyntaxError: Export named 'orgRolesSig' not found`, and only in a combined run. Two files that mock the same module must return the same shape and values, because the first registration wins for constants computed at import time.
 
+**A session row a test says the server sent comes from the server's own query body.** Ownership and triage fields differ between the conversation queries (`getConversation` sends no `is_own`), and a hand-written answer passed over a Close that deleted co-owned rows. Run the body over `makeFakeDb`, as `serve` in `components/priorities/PriorityItemActions.mount.test.tsx` does.
+
 **Leave the process as you found it.**
 - Close a jsdom window with `closeDomWindow` from `test-helpers/domGlobals.ts`. A bare `window.close()` leaves a dead window installed and the next file fails inside jsdom (`idlUtils.implForWrapper(window._document)._location`).
 - bun runs tests in UTC with `process.env.TZ` unset. Restore a changed TZ to `Intl.DateTimeFormat().resolvedOptions().timeZone` captured before the change; assigning `undefined` stores the string "undefined" and `delete` falls back to the machine zone. `components/ops/issuesRound9.test.ts` shows the pattern.
@@ -25,6 +27,10 @@ Read the root `AGENTS.md` first. Before building or changing a screen read `docs
 **Flow-run UI tests replay real runner reports, never hand-made node states.** Hand-written fixtures drifted into states the runner never produces (a station `running` beside its finished fix, round 1's result shown as round 2's), and every surface passed against them while real runs drew wrong. Record runs from the cli e2e (`RECORD_PERSONAL_REPORTS=1`, `scripts/record-personal-reports.ts`) and rebuild them the way the server merges reports (`lib/ship/__tests__/replayReports.ts`); `personalReplay.test.ts` is the example. Drawing rules for one flow key off an explicit mark on that flow, never off its graph's shape: a shape guess matched teams' own repo flows (Union's land.cast) that no shipped-flow comparison loads.
 
 **Hot paths have exact-count budgets.** `scripts/perf-budgets.sh` holds what a warm conversation switch, the 5,000-session inbox and a long diff may cost (fetches, subscriptions, store writes, commits, layout reads), and `scripts/perf-bench.sh` times base against head with strobe. When a change moves a count, `perf/README.md` says how to read it and when to update it.
+
+## Looking at a screen
+
+**Look at a screen with `cast dev --fixture`.** It serves the web app over an invented workspace (`lib/acmeWorld`) with no account and no backend, and refuses to start if it could reach either. Use the ordinary `cast dev`, which signs in as the person, only when the change needs their real data. Where no browser can open it, say the look is not done.
 
 ## Interface languages
 

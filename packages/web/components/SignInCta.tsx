@@ -33,6 +33,7 @@ export function SignInCta({
   device,
   signInAs,
   authSessionIds,
+  endsNone,
   disabled,
 }: {
   device: { device_id: string; label?: string; active_email?: string; login_flow?: LoginFlowState };
@@ -40,6 +41,8 @@ export function SignInCta({
   signInAs?: string;
   /** The sessions the sign-in restarts; none when all it does is give the others an account to continue on. */
   authSessionIds: string[];
+  /** The account has no room for the model any of the blocked sessions run. */
+  endsNone?: boolean;
   disabled: boolean;
 }) {
   const requestLogin = useMutation(api.accountSwitch.requestLoginFlow);
@@ -159,7 +162,9 @@ export function SignInCta({
           {rejectedRecent ? `Try signing in as ${who} again` : `Sign in as ${who}`}
         </Button>
         <span className="text-meta leading-snug text-sol-text-dim">
-          {authSessionIds.length > 0
+          {endsNone
+            ? "Opens your browser to re-authenticate, so the machine can run other models. The blocked sessions wait for their model's limit to reset."
+            : authSessionIds.length > 0
             ? `Opens your browser to re-authenticate, then restarts the signed-out session${authSessionIds.length === 1 ? "" : "s"} automatically.`
             : "Opens your browser to re-authenticate. The blocked sessions can then continue on this account."}
         </span>

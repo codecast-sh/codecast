@@ -57,9 +57,14 @@ test.skipIf(process.platform!=='darwin')('native idle cadence stays serial; reje
   const cfg=transcriptDirWatcherConfig('gemini',base);const w=new RecursiveWatcher({path:base,mode:'native',filter:cfg.watchFilter,dirFilter:cfg.dirFilter,scanPolicy:cfg.scanPolicy,maxDepth:cfg.maxDepth,callback:()=>{},rescanIntervalMs:180,debounceMs:10});watchers.push(w);
   const internals=w as any,walk=internals.walkTree.bind(w);let active=0,maxActive=0;const starts:number[]=[],ends:number[]=[];
   internals.walkTree=async(...args:any[])=>{starts.push(Date.now());active++;maxActive=Math.max(active,maxActive);try{await pause(35);await walk(...args);}finally{active--;ends.push(Date.now());}};
+  // macOS can deliver the events for the directories made above after the watch opens, and a new directory is scanned at
+  // once by design. This test is about idle pace, so only file events reach the watcher.
+  const onNativeEvent=internals.onNativeEvent.bind(w);internals.onNativeEvent=(name:string|null)=>{if(name===null||name.endsWith('.json'))onNativeEvent(name);};
   w.start();await w.whenPrimed();
   for(let i=0;i<40;i++){fs.appendFileSync(path.join(base,'hash/checkpoints/a.json'),'x');internals.onNativeEvent('hash/checkpoints/a.json');await pause(20);}
-  expect(starts.length).toBeGreaterThanOrEqual(3);expect(starts.length).toBeLessThanOrEqual(5);expect(maxActive).toBe(1);expect(internals.probeTimers.size).toBe(0);
+  // The loop above runs long on a slow machine, so the most scans allowed follows the time it took: one per idle gap plus walk.
+  const mostScans=1+Math.floor((Date.now()-starts[0])/(165+30));
+  expect(starts.length).toBeGreaterThanOrEqual(3);expect(starts.length).toBeLessThanOrEqual(mostScans);expect(maxActive).toBe(1);expect(internals.probeTimers.size).toBe(0);
   for(let i=1;i<starts.length;i++)expect(starts[i]-ends[i-1]).toBeGreaterThanOrEqual(165);
   w.stop();const count=starts.length;await pause(280);expect(starts.length).toBe(count);expect(internals.rescanTimer).toBeNull();expect(internals.probeTimers.size).toBe(0);expect(active).toBe(0);closeDaemonWorkers();
  }

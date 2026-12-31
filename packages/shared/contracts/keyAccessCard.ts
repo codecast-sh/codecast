@@ -43,7 +43,8 @@ export function plainClaim(text: string | undefined): string {
     .trim();
 }
 
-const quoted = (text: string, max: number) => `“${cut(plainClaim(text), max)}”`;
+/** Someone else's words inside quotes they cannot close (plainClaim), cut to `max`. */
+export const quotedClaim = (text: string, max = REASON_BODY_MAX) => `“${cut(plainClaim(text), max)}”`;
 
 // Scripts written without spaces, and about how many characters one word takes in them.
 const UNSPACED: [RegExp, number][] = [
@@ -133,16 +134,24 @@ export function keyAccessBody(card: KeyAccessCard): string {
   const reason = said && saysWhy(said) && titleReason(said) === said
     ? "**Its reason,** quoted in the title, is the session's own words. Nobody has checked it."
     : said
-    ? `**Its reason, in its own words (nobody has checked it):** ${quoted(card.why!, REASON_BODY_MAX)}`
+    ? `**Its reason, in its own words (nobody has checked it):** ${quotedClaim(card.why!, REASON_BODY_MAX)}`
     : `**Its reason:** none given. It tried to ${site ? `sign in to ${site}` : PURPOSE_PHRASE[card.purpose]}.`;
   const title = plainClaim(card.session.title);
-  const who = [title && quoted(title, NAME_MAX), card.session.short_id && (title ? `(${card.session.short_id})` : card.session.short_id)].filter(Boolean).join(" ") || "a session";
+  const who = [title && quotedClaim(title, NAME_MAX), card.session.short_id && (title ? `(${card.session.short_id})` : card.session.short_id)].filter(Boolean).join(" ") || "a session";
   return [
     `**Risk:** ${risk}`,
     `**Approve:** only this session can read ${it}, until it ends or for ${card.hours} hours, whichever is sooner. It asks again if ${many ? "a" : "the"} value changes.`,
     `**Deny:** the session does not get ${it}. It can ask again later.`,
     reason,
     `${FOOT}${joinNames(secrets.map((s) => `${s.name} (${s.short_id})`))}, by ${who}.`,
+  ].join("\n\n");
+}
+
+/** The body of an ask for a restricted secret: what a give does first, then the session's reason in quotes. */
+export function accessAskBody(ask: { secret: string; session?: string; hours: number; give: string; why: string }): string {
+  return [
+    `${ask.give} lets ${ask.session ?? "this session"} and the sessions it starts read ${ask.secret} for at most ${ask.hours} hours. To give it for good, add them in its Access section on the Vault page.`,
+    `**Its reason, in its own words (nobody has checked it):** ${quotedClaim(ask.why)}`,
   ].join("\n\n");
 }
 
@@ -157,7 +166,7 @@ export function keysAskedFor(contextMd: string | undefined): string | null {
 export function keyRecordNote(records: readonly { name: string; note?: string }[]): string {
   return records
     .map((r) => (plainClaim(r.note)
-      ? `**What ${r.name} opens, as its Vault record puts it:** ${quoted(r.note!, REASON_BODY_MAX)}`
+      ? `**What ${r.name} opens, as its Vault record puts it:** ${quotedClaim(r.note!, REASON_BODY_MAX)}`
       : `**What ${r.name} opens:** its Vault record does not say.`))
     .join("\n\n");
 }

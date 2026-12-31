@@ -20,6 +20,7 @@ import {
 import { redactionValuesOf } from "@codecast/shared/contracts/secrets";
 import { redactSecrets } from "./secretRedaction.js";
 import { vaultRedactionSource } from "./secrets/redactionSource.js";
+import { digestFeed } from "./test-helpers/vaultFeed.js";
 
 const values = (list: Array<{ value: string }>) => list.map((v) => v.value);
 
@@ -171,22 +172,24 @@ describe("matcher", () => {
     expect(redactKnownValues("opaque-Pw-7731xyz")).toBe("opaque-Pw-7731xyz");
   });
 
-  test("200 KB message with 500 known values stays under 20 ms", () => {
+  test("a 200 KB message costs about as much with 500 known values as with one", () => {
     const rand = (n: number) => Array.from({ length: n }, () => "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 56)]).join("");
     const known = Array.from({ length: 500 }, (_, i) => ({ value: `${rand(11 + (i % 40))}7`, name: `V${i}` }));
     const m = buildMatcher(known);
     const filler = "const result = await fetch(url, { headers }); // ordinary transcript text\n";
     let text = "";
     while (text.length < 200_000) text += filler + (Math.random() < 0.05 ? known[Math.floor(Math.random() * 500)].value : "");
-    redactWithMatcher(text, m); // warm up
-    const runs: number[] = [];
-    for (let i = 0; i < 5; i++) {
+    const one = buildMatcher(known.slice(0, 1));
+    const took = (matcher: typeof m) => {
       const t0 = performance.now();
-      redactWithMatcher(text, m);
-      runs.push(performance.now() - t0);
-    }
-    const median = runs.sort((a, b) => a - b)[2];
-    expect(median).toBeLessThan(20);
+      redactWithMatcher(text, matcher);
+      return performance.now() - t0;
+    };
+    took(m), took(one); // warm up
+    // In turns, so a busy machine slows both; the fastest of each is its own cost. About 1 time, and about 470 when each
+    // value is searched for on its own (2026-12-30). A fixed limit in ms failed on a loaded CI machine.
+    const pairs = Array.from({ length: 10 }, () => [took(m), took(one)]);
+    expect(Math.min(...pairs.map(([all]) => all)) / Math.min(...pairs.map(([, single]) => single))).toBeLessThan(10);
     const out = redactWithMatcher(text, m);
     for (const { value } of known) expect(out.includes(value)).toBe(false);
   });
@@ -205,10 +208,10 @@ describe("store", () => {
     fs.writeFileSync(path.join(home, ".aws", "credentials"), "[default]\naws_secret_access_key = awsSecret/998877abc\n");
     fs.writeFileSync(path.join(home, "unlisted.txt"), "password = neverReadMe-445566\n");
     fs.writeFileSync(path.join(configDir, "provider-keys.json"), JSON.stringify({ anthropic: "provKey-55443322" }));
-    // Built at runtime so no credential-looking literal sits in the source.
-    const proxyValue = `proxy-${crypto.randomUUID().slice(0, 8)}`;
+    // Built at runtime so no credential-looking literal sits in the source. The 7 is there because a short value of letters only is not redacted.
+    const proxyValue = `proxy-7${crypto.randomUUID().slice(0, 8)}`;
     fs.writeFileSync(path.join(configDir, "access-headers.json"), JSON.stringify({ version: 1, servers: { "https://convex.example.com": [{ name: "X-Proxy-Token", value: proxyValue }] } }));
-    const certPassphrase = `cert-${crypto.randomUUID().slice(0, 8)}`;
+    const certPassphrase = `cert-7${crypto.randomUUID().slice(0, 8)}`;
     fs.writeFileSync(path.join(configDir, "client-certs.json"), JSON.stringify({ version: 1, servers: { "https://convex.example.com": { p12: "/keys/me.p12", passphrase: certPassphrase } } }));
     fs.writeFileSync(path.join(repo, ".env"), "SERVICE_PASSWORD=repoEnvPw-776655\n");
 
@@ -340,7 +343,6 @@ describe("vault values", () => {
       expect(redactKnownValues(url)).toBe("https://u:[redacted:known:zz-slash]@h/x");
     }
   });
-
   test("an encoded form shorter than 8 chars is not matched, and a value outside the Vault gets no encoded forms", () => {
     const short = buildMatcher([{ value: "ab", name: "x", vault: true }, { value: "pin123", name: "pin", vault: true }]);
     expect(redactWithMatcher(Buffer.from("pin").toString("base64"), short)).toBe("cGlu");
@@ -348,19 +350,17 @@ describe("vault values", () => {
     const encoded = Buffer.from("zq7Kp2Lm9Xw4").toString("base64");
     expect(redactWithMatcher(encoded, env)).toBe(encoded);
   });
-
   test("a Vault value inside a marker is dropped, so a second pass changes nothing", () => {
     const m = buildMatcher([{ value: "redacted", name: "a", vault: true }, { value: "stripe-test", name: "stripe-test", vault: true }, { value: "zq7Kp2Lm9Xw4", name: "key" }]);
     expect(m.size).toBe(1);
     const once = redactWithMatcher("zq7Kp2Lm9Xw4 redacted stripe-test", m);
     expect(redactWithMatcher(once, m)).toBe(once);
   });
-
   test("end to end: a transcript line holding a Vault value syncs with the secret's name", async () => {
     let version = "team:a=1";
     let values = [{ name: "prod-db", value: "opaque-Db-Pw-7731xyz" }];
     const fetch = (async (url: string) =>
-      url.endsWith("/redaction-version") ? Response.json({ version }) : Response.json({ version, values })) as unknown as typeof globalThis.fetch;
+      url.endsWith("/redaction-version") ? Response.json({ version }) : Response.json(digestFeed(version, values))) as unknown as typeof globalThis.fetch;
     const store = new KnownValueStore({
       ...emptyHome(),
       env: () => ({}),
@@ -437,7 +437,9 @@ describe("one build per change of the Vault", () => {
   const setup = () => {
     const server = { version: 1, secrets: [1], fail: false, hold: false, waiting: [] as Array<() => void> };
     const release = () => { server.hold = false; for (const go of server.waiting.splice(0)) go(); };
+    // A server from before the digests: the values come here, so each change is a build.
     const fetch = (async (url: string) => {
+      if (url.endsWith("/redaction-digests")) return new Response(null, { status: 404 });
       const answer = { version: String(server.version), values: server.secrets.map((n) => ({ name: `s${n}`, value: secret(n) })) };
       if (server.hold) await new Promise<void>((r) => server.waiting.push(r));
       if (server.fail) throw new Error("offline");
@@ -712,14 +714,13 @@ describe("the first Vault poll after a start", () => {
     });
     return { store, warnings };
   };
-  const ok = (route: string, values = [{ name: "demo", value: VALUE }]) => Response.json(route === "redaction-version" ? { version: "1" } : { version: "1", values });
+  const ok = (route: string, values = [{ name: "demo", value: VALUE }]) => Response.json(route === "redaction-version" ? { version: "1" } : digestFeed("1", values));
   const waiting = async (store: KnownValueStore, ms = 60) => {
     let done = false;
     void store.whenVaultSettled().then(() => { done = true; });
     await Bun.sleep(ms);
     return !done && store.vaultWait() !== null;
   };
-
   test("a caller waits for a slow poll and finds its values in force", async () => {
     const { store } = boot(async (r) => { await Bun.sleep(40); return ok(r); });
     try {
@@ -730,7 +731,6 @@ describe("the first Vault poll after a start", () => {
       expect(store.vaultWait()).toBeNull();
     } finally { store.stop(); }
   });
-
   test("however long polls fail it waits, tries again, and says why in plain words", async () => {
     let up = false;
     const { store, warnings } = boot((r) => up ? ok(r) : new Response("secret detail", { status: 503 }), { warnMs: 10 });

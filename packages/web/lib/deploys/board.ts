@@ -79,9 +79,9 @@ export const CHANGE_STEPS: readonly Step[] = [
  * personal Ship reports its check only when it ends.
  */
 export const PERSONAL_STEPS: readonly Step[] = [
-  // Codecast's own direct path runs its check beside Local CI and the review (`direct_checks`), and one fix answers all
-  // three: a red check or Local CI reads as Check's failures, a review's changes alone as the review's (runState).
-  { word: "Check", stations: ["find_check", "check", "verify", "fix_check", "direct_check", "direct_fix", "direct_typecheck", "local_ci", "checks_fix"], forks: ["checks", "direct_checks"], fixing: "Fixing check failures" },
+  // Codecast's own direct path runs CI beside the review (`direct_checks`), and one fix answers both: a red CI reads
+  // as Check's failures, a review's changes alone as the review's (runState).
+  { word: "Check", stations: ["find_check", "check", "verify", "fix_check", "direct_check", "direct_fix", "direct_typecheck", "local_ci", "direct_ci", "checks_fix"], forks: ["checks", "direct_checks"], fixing: "Fixing check failures" },
   { word: "Review", stations: ["review", "changes", "rejected", "verdicts", "brief", "fix", "fix_review", "direct_review", "direct_revise"], passes: ["approved"], fixing: "Fixing review findings" },
   // A ship command's own station (`ship__ship`) is followed by its segment's exit (`shipped`, `landed` when already
   // merged); `ship` alone also names the Ship a person picks on a decision card (`decide__ship`), so it lands nothing.
@@ -403,7 +403,7 @@ export type Shipper = (commit: CreditedCommit, own: SessionRef | null) => Sessio
 
 /**
  * Who a commit belongs to: the session that pressed Ship on it, else the session its own trailer names. A flow's
- * station sessions ("Review · ct-N") land commits but did not write the change. The run whose merge put this very
+ * station sessions ("Review · <task name>") land commits but did not write the change. The run whose merge put this very
  * commit on main decides it; else the newest run of one of its tasks started before the commit. Stand-in spawners
  * and runs without one credit nobody. Both columns credit through it.
  */
@@ -643,7 +643,7 @@ export function mineSessionIds(carried: ReadonlyArray<Carried | null>, userId: s
 /** The Branches row of commits that name no branch. */
 export const NO_BRANCH = "no-branch";
 
-export const VIEWS = ["sessions", "prs", "shas", "tasks", "branches", "priorities"] as const;
+export const VIEWS = ["sessions", "changes", "prs", "shas", "tasks", "branches", "priorities"] as const;
 export type BoardView = (typeof VIEWS)[number];
 
 export type BoardRow = Lines & {
@@ -656,6 +656,9 @@ export type BoardRow = Lines & {
   pr?: number | null;
   sha?: string;
   branch?: string;
+  /** The change the row names, and the commits it landed here (changeRows.ts). */
+  change?: string;
+  shas?: string[];
   /** A priority's sessions. */
   sessions?: string[];
   /** The priority a Priorities row groups, with its owner's rank. */

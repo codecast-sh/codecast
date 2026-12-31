@@ -43,9 +43,9 @@ export function SessionsLegacyHeader({ counts, parkCount, onPark, killCount, onK
               onClick={onKill}
               aria-haspopup="dialog"
               className="px-3 py-1.5 text-xs bg-sol-red/15 text-sol-red border border-sol-red/30 rounded-md hover:bg-sol-red/20 transition-colors"
-              title="Kill every session in the current view (terminates tmux + claude + child processes)"
+              title="Stop every session in this view and keep the transcripts"
             >
-              Kill all {killCount}
+              Finish all {killCount}
             </button>
           )}
           {reviews.kill}

@@ -78,8 +78,11 @@ describe("triggerTriageNote", () => {
     expect(textOf({ created_by_conversation_id: HOME })).toContain("only wakes this session if a run fails, ends without reporting, or asks for attention");
     expect(textOf({ created_by_conversation_id: HOME, schedule_type: "once", wake_creator: true })).toContain("wakes this session when it finishes, fails, or asks for attention");
     expect(textOf({ created_by_conversation_id: "other", target_conversation_id: HOME })).toContain("posts its summary here without waking this session");
-    expect(textOf({ created_by_conversation_id: "other" }, HOME, false, true)).toContain("Dismissing this run leaves the trigger armed");
+    expect(textOf({ created_by_conversation_id: "other" }, HOME, false, true)).toContain("Done on this run leaves the trigger armed");
     expect(textOf({ originating_conversation_id: HOME })).toContain("the trigger still fires here");
-    expect(textOf({ originating_conversation_id: "other" })).toContain("keeps the target session running quietly");
+    expect(textOf({ originating_conversation_id: "other" })).toContain("keeps the target session working out of your inbox");
+    // The words are the buttons' own: Hide and Done.
+    for (const text of [textOf({ originating_conversation_id: HOME }), textOf({ originating_conversation_id: "other" }), textOf({ originating_conversation_id: HOME }, HOME, true)]) expect(text).toMatch(/Hide .*Done /);
+    expect(textOf({ created_by_conversation_id: HOME })).toContain("Done on this session leaves the trigger armed; Cancel above stops future runs.");
   });
 });

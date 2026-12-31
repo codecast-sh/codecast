@@ -264,12 +264,18 @@ export const STICKY_CARGO_FIELDS: Record<string, readonly string[]> = {
   tasks: ["project_id"],
   plans: ["project_id"],
   docs: ["project_id"],
+  // Whether a trigger's pin names the session's accounts. projectAction decides by it, and a patch with only the account cannot say.
+  conversations: ["cc_pin_fixed"],
 };
+/** A table named here carries its sticky fields only beside a write (or unset) of one of these. */
+const STICKY_BESIDE: Record<string, readonly string[]> = { conversations: [...SESSION_ACCOUNT_FIELDS, "session_error"] };
 
 async function withStickyFields(extra: ActionExtra): Promise<Cargo> {
   const cargo = extra.cargo ?? { partial: true };
   const sticky = extra.table ? STICKY_CARGO_FIELDS[extra.table] : undefined;
   if (!sticky || !cargo.patch || cargo.full) return cargo;
+  const beside = STICKY_BESIDE[extra.table!];
+  if (beside && !beside.some((f) => f in cargo.patch! || cargo.unset?.includes(f))) return cargo;
   const missing = sticky.filter((f) => !(f in cargo.patch!));
   if (!missing.length || !extra.fullDoc) return cargo;
   const doc = await extra.fullDoc();
@@ -673,7 +679,8 @@ export function projectAction(
   // Owner-only fields ride the owner's own cargo and nobody else's. No viewer, or
   // any viewer who is not the row's owner (a teammate holding the team grant),
   // gets the row without them, as getConversationWithMeta's team projection does.
-  const mayReadAccount = readsSessionAccount(viewer?.userId, row.access_owner, owner);
+  // A trigger's pin names its owner's account whatever that person hides, so a pinned run keeps its account fields back too.
+  const mayReadAccount = typeof row.patch?.cc_pin_fixed !== "boolean" && readsSessionAccount(viewer?.userId, row.access_owner, owner);
   const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner ? (mayReadAccount ? SETUP_ONLY_CARGO_FIELDS : OWNER_ONLY_CARGO_FIELDS) : null;
   const shown = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
   // A start error that names the account reads as a fixed text to a reader who may not read the account.

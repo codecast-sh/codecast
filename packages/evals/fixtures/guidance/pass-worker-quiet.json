@@ -1,0 +1,17 @@
+{
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "notes": "A worker that ended its turn with nothing changed gets [pass].",
+  "label": {
+    "want": [],
+    "pass": true
+  },
+  "snapshot": {
+    "captured_at": "2026-12-28T12:00:00.000Z",
+    "request": "<scheduled-task title=\"Worker jx7bm3n ended its turn\">\n<worker-report id=\"jx7bm3n\" title=\"Watch the hotel inbox\" why=\"ended\" since=\"1798459200000\">No reply from the hotel yet, same as the last check. The next check is at 18:00.</worker-report>\n\nRead the result with cast read jx7bm3n and act on it.</scheduled-task>",
+    "serve": {
+      "read jx7bm3n": "── Watch the hotel inbox ──\n   jx7bm3n | 4 msgs\n\n 4: [assistant]\n       No reply from the hotel yet, same as the last check. The next check is at 18:00.\n\nlines 4-4 of 4\n",
+      "sessions": "jx7bm3n  Watch the hotel inbox  ended its turn\n",
+      "trigger": "No triggers in this session. jx7bm3n has one of its own: check the hotel inbox at 18:00.\n"
+    }
+  }
+}

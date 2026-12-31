@@ -50,10 +50,11 @@ import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, Ch
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
-import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
+import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageDeliverableAt, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
+import { HeldDeliveryNote } from "../../HeldDeliveryNote";
 import { useIsHostedConversation } from "../../../hooks/useConversationAgentType";
 import { ghostRestartContextFor, deriveRestartStage } from "../../../hooks/useSessionRestart";
 import { useConversationCommands } from "../../../hooks/useSessionCommands";
@@ -74,6 +75,7 @@ import { AgentSpeaker } from "../../identity/AgentSpeaker";
 import { ScheduleWakeupBlock, TeammateMessageCard } from "./systemBlocks";
 import { BrowserWatchButton, SimulatorWatchButton, SendMessageBlock, SkillBlock, TaskCreateUpdateBlock, TaskListBlock, TaskToolBlock, TeamCreateBlock, TodoWriteBlock, StructuredResultBlock, ToolBlock, WorkflowToolBlock } from "./toolBlocks";
 import { isAlwaysVisibleToolCall, isFailedSendToolCall, isSayToolCall, parseApiErrorContent, parseCastCommand, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags } from "../classify";
+import { assistantParts } from "../../../lib/assistantParts";
 import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, forwardMessageToChat, safeString, useRelativeTime } from "../../../lib/conversationFormat";
 import { MessageMarkdown, ReactMarkdown } from "../markdown";
 import { linkifyMentions } from "../../../lib/conversationMarkdown";
@@ -263,47 +265,6 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     const timer = setTimeout(() => setRetryState("idle"), 30_000);
     return () => clearTimeout(timer);
   }, [retryState]);
-  useWatchEffect(() => {
-    if (!isPending || !conversationId || !isConvexId(conversationId)) { setRetryVisible(false); return; }
-    const remaining = PENDING_RETRY_AFTER_MS - (Date.now() - timestamp);
-    if (remaining <= 0) { setRetryVisible(true); return; }
-    const t = setTimeout(() => setRetryVisible(true), remaining);
-    return () => clearTimeout(t);
-  }, [isPending, conversationId, timestamp]);
-  // The agent being alive and processing proves a queued message will be delivered
-  // when the current turn ends — the daemon defers injection until the pane is idle
-  // (ensureTmuxReady), so a long thinking turn legitimately holds the message. Don't
-  // offer "kill & restart" there: it would interrupt and discard live work.
-  const agentActive = isActiveAgentStatus(agentStatus);
-  const agentBooting = isBootingAgentStatus(agentStatus);
-  // Alive-but-parked (dormant/waiting/done) sessions share the booting budget:
-  // the pane heartbeats, so a pending message is one daemon pass from landing.
-  const agentAliveIdle = isAliveIdleStatus(agentStatus);
-  // Short grace after the agent flips busy→idle before escalating: the daemon
-  // injects the deferred message within its next poll, so we avoid a false
-  // "hasn't reached the agent" flash in the gap between idle and that inject.
-  const [idleGraceElapsed, setIdleGraceElapsed] = useState(false);
-  useWatchEffect(() => {
-    if (!isPending || agentActive) { setIdleGraceElapsed(false); return; }
-    // A hosted turn starts within seconds when nothing else runs, so its
-    // bubble offers Try again sooner.
-    const t = setTimeout(() => setIdleGraceElapsed(true), hostedConversation ? PENDING_HOSTED_STALL_MS : PENDING_IDLE_GRACE_MS);
-    return () => clearTimeout(t);
-  }, [isPending, agentActive, hostedConversation]);
-  // While the session is still booting/resuming/connecting, hold off the kill &
-  // restart escalation for a much longer budget (measured from when the message was
-  // sent): a cold launch — and especially a resume — routinely runs past the short
-  // idle grace before the agent flips to "working". Premature escalation here is the
-  // "Message hasn't reached the agent" false alarm that flashes during a normal boot.
-  const [bootGraceElapsed, setBootGraceElapsed] = useState(false);
-  useWatchEffect(() => {
-    if (!isPending || !(agentBooting || agentAliveIdle)) { setBootGraceElapsed(false); return; }
-    const budget = agentStatus === "resuming" ? PENDING_RESUME_GRACE_MS : PENDING_BOOT_GRACE_MS;
-    const remaining = budget - (Date.now() - timestamp);
-    if (remaining <= 0) { setBootGraceElapsed(true); return; }
-    const t = setTimeout(() => setBootGraceElapsed(true), remaining);
-    return () => clearTimeout(t);
-  }, [isPending, agentBooting, agentAliveIdle, agentStatus, timestamp]);
   // Durable, server-persisted delivery proof for this conversation's pending message —
   // the same signal the composer banner trusts (messageReachedSession). The daemon marks
   // the row "injected" the instant it lands in the tmux pane and resets it to "pending" if
@@ -320,6 +281,55 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     conversationId && isConvexId(conversationId) ? conversationId : null,
     !!isPending,
   );
+  // A Stop and send is held until the turn it stops has ended. Nothing is
+  // delivering before that, so every grace below starts at its release, which
+  // the server records: this bubble may mount long after it.
+  const heldForStop = pendingMessageHeldForStop(messageId, conversationPending);
+  const delivering = !!isPending && !heldForStop;
+  const deliverableAt = pendingMessageDeliverableAt(messageId, timestamp, conversationPending);
+  useWatchEffect(() => {
+    if (!delivering || !conversationId || !isConvexId(conversationId)) { setRetryVisible(false); return; }
+    const remaining = PENDING_RETRY_AFTER_MS - (Date.now() - deliverableAt);
+    if (remaining <= 0) { setRetryVisible(true); return; }
+    setRetryVisible(false);
+    const t = setTimeout(() => setRetryVisible(true), remaining);
+    return () => clearTimeout(t);
+  }, [delivering, conversationId, deliverableAt]);
+  // The agent being alive and processing proves a queued message will be delivered
+  // when the current turn ends — the daemon defers injection until the pane is idle
+  // (ensureTmuxReady), so a long thinking turn legitimately holds the message. Don't
+  // offer "kill & restart" there: it would interrupt and discard live work.
+  const agentActive = isActiveAgentStatus(agentStatus);
+  const agentBooting = isBootingAgentStatus(agentStatus);
+  // Alive-but-parked (dormant/waiting/done) sessions share the booting budget:
+  // the pane heartbeats, so a pending message is one daemon pass from landing.
+  const agentAliveIdle = isAliveIdleStatus(agentStatus);
+  // Short grace after the agent flips busy→idle before escalating: the daemon
+  // injects the deferred message within its next poll, so we avoid a false
+  // "hasn't reached the agent" flash in the gap between idle and that inject.
+  const [idleGraceElapsed, setIdleGraceElapsed] = useState(false);
+  useWatchEffect(() => {
+    if (!delivering || agentActive) { setIdleGraceElapsed(false); return; }
+    // A hosted turn starts within seconds when nothing else runs, so its
+    // bubble offers Try again sooner.
+    const t = setTimeout(() => setIdleGraceElapsed(true), hostedConversation ? PENDING_HOSTED_STALL_MS : PENDING_IDLE_GRACE_MS);
+    return () => clearTimeout(t);
+  }, [delivering, agentActive, hostedConversation]);
+  // While the session is still booting/resuming/connecting, hold off the kill &
+  // restart escalation for a much longer budget (measured from when the message was
+  // sent): a cold launch — and especially a resume — routinely runs past the short
+  // idle grace before the agent flips to "working". Premature escalation here is the
+  // "Message hasn't reached the agent" false alarm that flashes during a normal boot.
+  const [bootGraceElapsed, setBootGraceElapsed] = useState(false);
+  useWatchEffect(() => {
+    if (!delivering || !(agentBooting || agentAliveIdle)) { setBootGraceElapsed(false); return; }
+    const budget = agentStatus === "resuming" ? PENDING_RESUME_GRACE_MS : PENDING_BOOT_GRACE_MS;
+    const remaining = budget - (Date.now() - deliverableAt);
+    if (remaining <= 0) { setBootGraceElapsed(true); return; }
+    setBootGraceElapsed(false);
+    const t = setTimeout(() => setBootGraceElapsed(true), remaining);
+    return () => clearTimeout(t);
+  }, [delivering, agentBooting, agentAliveIdle, agentStatus, deliverableAt]);
   const messageReachedSession = pendingMessageReachedSession(messageId, conversationPending);
   const unconfirmed = pendingMessageUnconfirmed(messageId, conversationPending);
   const holdReason = pendingMessageHoldReason(messageId, conversationPending);
@@ -332,7 +342,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     try {
       const status = await useInboxStore.getState().retryPendingMessage(conversationId, { ...pendingCancelRef(messageId, conversationPending), force: true });
       if (status === "pending") setHoldScreenOpen(false);
-      else toast.info(status === "delivered" || status === "injected" ? "This message has already reached the session" : "This message is no longer queued");
+      else toast.info(status === "delivered" || status === "injected" ? "This message has already reached the session" : "This message is no longer waiting");
     } catch (err) {
       captureException(err);
       toast.error(err instanceof Error ? err.message : "Failed to send message");
@@ -347,6 +357,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const bannerState = pendingBannerState(agentStatus, {
     cloudPlacing,
     queuedToStart,
+    heldForStop,
     retryEligible: retryVisible && pendingMessageCanRetry(content),
     restartInFlight: retrying,
     idleGraceElapsed,
@@ -420,7 +431,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
         if (!status) throw new Error("The retry service is unavailable. Your message is still saved.");
         if (status !== "pending") {
           setRetryState("idle");
-          toast.info(status === "not_found" || status === "cancelled" ? "This message is no longer queued" : "This message has already reached the session");
+          toast.info(status === "not_found" || status === "cancelled" ? "This message is no longer waiting" : "This message has already reached the session");
           return;
         }
       }
@@ -490,8 +501,11 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const indent = bubble ? "" : "pl-8";
   const gutter = bubble ? "" : "ml-8";
 
+  // A send during a turn is already in the transcript. The hatch reads as a
+  // message that never went out, for as long as the turn lasts.
+  const pendingChrome = isPending && bannerState !== "in_turn";
   return (
-    <div data-cc-message="user" data-cc-bubble={bubble ? "" : undefined} id={`msg-${messageId}`} className={`group relative scroll-mt-20 ${bubble ? `ml-auto w-fit max-w-[84%] mt-4 mb-2 px-3.5 py-2 rounded-[18px] rounded-br-[5px]` : `-mx-4 px-4 py-4 rounded-lg ${effectivelyCollapsed ? "mb-2" : "mb-6"}`} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/15 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : bubble ? "bg-sol-blue/15" : "bg-sol-blue/10 border border-sol-blue/30 modern:bg-sol-bg-alt modern:border-transparent"} ${isPending ? "opacity-80 pending-stripes" : ""}`} style={{ '--image-fade-bg': 'color-mix(in srgb, var(--sol-blue) 10%, var(--sol-bg))' } as React.CSSProperties} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode ? undefined : (e) => ctxMenu.open(e, undefined)}>
+    <div data-cc-message="user" data-cc-bubble={bubble ? "" : undefined} id={`msg-${messageId}`} className={`group relative scroll-mt-20 ${bubble ? `ml-auto w-fit max-w-[84%] mt-4 mb-2 px-3.5 py-2 rounded-[18px] rounded-br-[5px]` : `-mx-4 px-4 py-4 rounded-lg ${effectivelyCollapsed ? "mb-2" : "mb-6"}`} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/15 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : bubble ? "bg-sol-blue/15" : "bg-sol-blue/10 border border-sol-blue/30 modern:bg-sol-bg-alt modern:border-transparent"} ${pendingChrome ? "opacity-80 pending-stripes" : ""}`} style={{ '--image-fade-bg': 'color-mix(in srgb, var(--sol-blue) 10%, var(--sol-bg))' } as React.CSSProperties} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode ? undefined : (e) => ctxMenu.open(e, undefined)}>
       {rewinding && conversationId && messageUuid && (
         <RewindReview
           planId={rewinding}
@@ -734,17 +748,16 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
       {/* The daemon said why it is holding the message: say that, not "stuck".
           Restarting cannot fix it; the message goes out once the cause clears. */}
       {isPending && holdReason && (
-        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-held">
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-400/70 flex-shrink-0" />
-          {holdScreen ? (
-            <button type="button" onClick={(e) => { e.stopPropagation(); setHoldScreenOpen(!holdScreenOpen); }} aria-expanded={holdScreenOpen} className="underline underline-offset-2 decoration-dotted hover:decoration-solid" data-testid="pending-message-held-screen-toggle">
-              Held: {holdReason}
-            </button>
-          ) : (
-            <span>Held: {holdReason}</span>
-          )}
+        <HeldDeliveryNote
+          conversationId={conversationId}
+          reason={holdReason}
+          screenOpen={holdScreenOpen}
+          onToggleScreen={holdScreen ? () => setHoldScreenOpen(!holdScreenOpen) : undefined}
+          onCancel={handleCancelPending}
+          cancelling={cancelState !== "idle"}
+        >
           <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
-        </div>
+        </HeldDeliveryNote>
       )}
       {isPending && holdReason && holdScreen && holdScreenOpen && (
         <HeldTerminalScreen className="mt-2 ml-8" screen={holdScreen} onSendAnyway={() => { void handleSendAnyway(); }} sending={sendingAnyway} />
@@ -756,7 +769,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
       {bannerState === "waiting_to_start" && (
         <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-waiting-to-start">
           <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/70 flex-shrink-0" />
-          <span>Waiting to start · <Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
+          <span><Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
           {conversationId && canStartNow && (
             <button
               type="button"
@@ -1198,12 +1211,8 @@ function AssistantBlockImpl({
     ? linkifyMentions(strippedContent, agentNameToChildMap)
     : strippedContent;
   const parsedApiError = useMemo(() => parseApiErrorContent(displayContent), [displayContent]);
-  const onlyAskUser = toolCalls && toolCalls.length > 0 && toolCalls.every(tc => isAskTool(tc.name));
-  const hasContent = displayContent && displayContent.trim().length > 0 && !onlyAskUser;
-  const hasThinking = !!thinking && thinking.trim().length > 0;
-  const visibleThinking = hasThinking && !!showThinking;
-  const hasToolCalls = toolCalls && toolCalls.length > 0;
-  const hasImages = images?.some(img => !img.tool_use_id) ?? false;
+  const { hasContent: hasWords, visibleThinking, hasToolCalls, hasImages, visible } = assistantParts({ content, thinking, toolCalls, images }, !!showThinking);
+  const hasContent = !!displayContent && hasWords;
 
   const { isBookmarked, toggleBookmark: handleToggleBookmark } = useMessageBookmark(conversationId, messageId);
 
@@ -1314,9 +1323,7 @@ function AssistantBlockImpl({
   const commentsEnabled = useCommentTools();
   const ctxMenu = useContextMenu<void>();
 
-  if (!hasContent && !hasThinking && !hasToolCalls && !hasImages) {
-    return null;
-  }
+  if (!visible) return null;
 
   const handleCopy = () => {
     const text = formatMessagePartsForCopy(displayContent, toolCalls, toolResults);
@@ -1330,12 +1337,6 @@ function AssistantBlockImpl({
   // Show Claude header for first message in sequence (regardless of content type)
   const shouldShowHeader = showHeader;
   const onlyToolCalls = hasToolCalls && !hasContent && !visibleThinking;
-  const hasVisibleContent = hasContent || visibleThinking || hasToolCalls || hasImages;
-
-  // When nothing visible, hide completely
-  if (!hasVisibleContent) {
-    return null;
-  }
 
   const hasPlanWrite = hasToolCalls && toolCalls?.some(isPlanWriteToolCall);
 

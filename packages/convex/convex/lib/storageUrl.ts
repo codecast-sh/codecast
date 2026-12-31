@@ -31,6 +31,11 @@ export async function storageBlob(ctx: StorageBlobCtx, storageId: string | null 
   return await ctx.storage.get(storageId);
 }
 
+/** The last part of a closed picture's storage address, for sealing into a pass (closedPictures.pass) and for nothing else: with it the address opens for anyone, for good. */
+export async function closedPictureFile(ctx: Required<StorageUrlCtx>, storageId: string): Promise<string | null> {
+  return (await ctx.storage.getUrl(storageId))?.match(/\/api\/storage\/([\w=+-]+)$/)?.[1] ?? null;
+}
+
 // For a file this server stored itself, named by a row only the server writes
 // or by the store() call just above: no closed picture can stand behind such an
 // id, so the check is spared. The guard test lists who may use these and why.

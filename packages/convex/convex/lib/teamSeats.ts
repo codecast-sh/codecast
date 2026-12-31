@@ -229,16 +229,19 @@ export interface SeatExclusion {
   email?: string | null;
 }
 
+/** The people on a team: its memberships without the bots (roles, anchors and
+ *  Slack shadows). Every member count a person reads and the seat limit come
+ *  from here, so a page never shows a number the limit does not judge by. */
+export async function humanMembers(ctx: Pick<Ctx, "db">, teamId: Id<"teams">): Promise<Doc<"users">[]> {
+  const memberships = await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", teamId)).collect();
+  const users = await Promise.all(memberships.map((m) => ctx.db.get(m.user_id)));
+  return users.filter((u): u is Doc<"users"> => !!u && !u.is_bot);
+}
+
 export async function countSeats(ctx: Ctx, team: Doc<"teams">, exclude: SeatExclusion = {}): Promise<SeatCounts> {
-  const memberships = await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", team._id)).collect();
+  const people = await humanMembers(ctx, team._id);
   const memberEmails = new Set<string>();
-  let members = 0;
-  for (const m of memberships) {
-    const user = await ctx.db.get(m.user_id);
-    if (!user || user.is_bot) continue;
-    members++;
-    if (user.email) memberEmails.add(user.email.toLowerCase());
-  }
+  for (const user of people) if (user.email) memberEmails.add(user.email.toLowerCase());
   const excludedEmail = exclude.email?.trim().toLowerCase();
   const now = Date.now();
   const linkLive = !team.invite_code_expires_at || now <= team.invite_code_expires_at;
@@ -248,7 +251,7 @@ export async function countSeats(ctx: Ctx, team: Doc<"teams">, exclude: SeatExcl
     : [];
   const requests = (await ctx.db.query("team_join_requests").withIndex("by_team_status", (q) => q.eq("team_id", team._id).eq("status", "pending")).collect())
     .filter((r) => r.user_id !== exclude.userId);
-  return { members, pending: invites.length + requests.length, requests: requests.length };
+  return { members: people.length, pending: invites.length + requests.length, requests: requests.length };
 }
 
 /** Judges adding `adding` seats to `team` for `operation`, logs a fail-open or

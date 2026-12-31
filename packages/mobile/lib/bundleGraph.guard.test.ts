@@ -63,7 +63,7 @@ for (const platform of ["ios", "android"] as const) {
 
     test("no web route or desktop stage file reaches the native bundle", () => {
       const webOnly = [...graph.nodes.keys()].filter((f) =>
-        /packages\/web\/(app\/|components\/RoutePane|components\/stage\/)/.test(f),
+        /packages\/web\/(app\/|components\/RoutePane|components\/stage\/|lib\/stage\.ts|lib\/workbenchSwitch\.ts)/.test(f),
       );
       expect(webOnly.map(chainTo)).toEqual([]);
     });
@@ -91,6 +91,18 @@ for (const platform of ["ios", "android"] as const) {
           .replace(/`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, "\"\"");
         return /\bimport\.meta\b/.test(code);
       });
+      expect(offenders.map(chainTo)).toEqual([]);
+    }, 120_000);
+
+    // The phone has no page origin, and its fetch throws at once on a relative
+    // URL: web's "/api/cli/latest" read, reached through a shared hook, crashed
+    // every session screen of a role.
+    test("no file in the native bundle fetches a relative URL", () => {
+      // The desktop shell's version check and the browser pane's frame check, which only web components call, and example code in a string.
+      const NOT_CALLED = ["packages/web/lib/desktop.ts", "packages/web/lib/browserPane.ts", "packages/shared/contracts/snippets.ts"];
+      const offenders = [...graph.nodes.keys()].filter((file) =>
+        !file.includes("/node_modules/") && fs.existsSync(file) && !NOT_CALLED.includes(rel(file)) &&
+        /\bfetch\(\s*[`'"]\//.test(fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "")));
       expect(offenders.map(chainTo)).toEqual([]);
     }, 120_000);
 

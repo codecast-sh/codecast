@@ -1,4 +1,5 @@
 import { PENDING_JOURNAL_PREFIX } from "./pendingMessageJournal";
+import { isConvexId } from "../lib/entityLinks";
 import { COLLECTION_STORE_KEYS, META_STORE_KEYS } from "./clientSyncRegistry";
 
 // The native cache's key scheme over kv-store's flat `storage` table, and the
@@ -148,17 +149,35 @@ function ownedKeyPrefixes(): string[] {
   return [COLLECTION_PREFIX, META_PREFIX, CONVMSG_PREFIX, CONVUSERMSG_PREFIX, SPLIT_PREFIX, DEVICE_PREFIX, PENDING_INPUT_PREFIX, PENDING_JOURNAL_PREFIX];
 }
 
-/** A key the native cache wrote, outside `keepPrefix`. */
-export function isPurgeable(key: string, keepPrefix: string | null): boolean {
-  if (keepPrefix && key.startsWith(keepPrefix)) return false;
+/** What a purge leaves in place. */
+export type Kept = { prefix: string; keys: string[] } | null;
+
+/** What `principal` typed: the messages filed under them, and, while the cache is theirs, its drafts and
+ *  notes, the sessions not started yet that hold one, and the row that says whose it is. The native side of the
+ *  web's store/keptInput.ts. */
+export function keptFor(principal: string | null, owner: string | null, drafts: Record<string, any> | null): Kept {
+  if (!principal) return null;
+  return {
+    prefix: `${PENDING_INPUT_PREFIX}${principal}:`,
+    keys: owner !== principal ? [] : [
+      ...["currentUser", "drafts", "reviewComments"].map((key) => META_PREFIX + key),
+      ...Object.keys(drafts ?? {}).filter((id) => !isConvexId(id)).map((id) => collectionRowKey("sessions", id)),
+    ],
+  };
+}
+
+/** A key the native cache wrote, outside `kept`. */
+export function isPurgeable(key: string, kept: Kept): boolean {
+  if (kept && (key.startsWith(kept.prefix) || kept.keys.includes(key))) return false;
   return key === OUTBOX_KEY || ownedKeyPrefixes().some((prefix) => key.startsWith(prefix));
 }
 
 /** isPurgeable as a SQL condition over kv-store's `storage` table. */
-export function ownedKeysWhere(keepPrefix: string | null): { where: string; params: Array<string | number> } {
+export function ownedKeysWhere(kept: Kept): { where: string; params: Array<string | number> } {
   const prefixes = ownedKeyPrefixes();
   const owned = [...prefixes.map(() => "substr(key, 1, ?) = ?"), "key = ?"].join(" OR ");
   const params: Array<string | number> = [...prefixes.flatMap((p) => [p.length, p]), OUTBOX_KEY];
-  if (!keepPrefix) return { where: `(${owned})`, params };
-  return { where: `(${owned}) AND substr(key, 1, ?) <> ?`, params: [...params, keepPrefix.length, keepPrefix] };
+  if (!kept) return { where: `(${owned})`, params };
+  const outside = ["substr(key, 1, ?) <> ?", ...kept.keys.map(() => "key <> ?")].join(" AND ");
+  return { where: `(${owned}) AND ${outside}`, params: [...params, kept.prefix.length, kept.prefix, ...kept.keys] };
 }

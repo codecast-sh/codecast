@@ -19,7 +19,7 @@ import { accessStampFor, authorizedFor } from "./accessKeys";
 import { buildLadder, workspaceAdmins } from "./roleLadder";
 import { checkConversationAccess } from "../privacy";
 import { internal } from "../_generated/api";
-import { waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
+import { finishedChild, liftsAskingSession, waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { deadParentAt, humanStarterUser, ownersModelOn, sessionOwnerFactsOf } from "../sessionOwners";
 
 export type InboxOwnerFields = { owners_model: true; implicit_owner: string | null; owner_session_id: string | null };
@@ -210,12 +210,30 @@ export async function waitAudienceOf(ctx: { db: any }, conv: any, opts: { agentR
  *    (notifications.releaseDeadParentChildren writes it);
  *  - a released subagent its runner did not start (one moved to another
  *    account): the nested seat is its runner's, and the runner is not who
- *    owns it. */
+ *    owns it;
+ *  - a released subagent that reads finished (shared finishedChild), which
+ *    the nested seat leaves out until its wait is stamped. */
 export async function unseatedChild(ctx: { db: any }, conv: any): Promise<boolean> {
   if (conv.parent_released_at == null) return (await deadParentAt(ctx, conv)) != null;
   if (conv.is_subagent !== true) return false;
+  if (finishedChild(conv)) return true;
   const owners = await inboxOwnersOf(ctx, conv);
   return !!owners?.implicit_owner && owners.implicit_owner !== String(conv.user_id);
+}
+
+/** A question of the session's own is open in front of a person: a pending card that lifts it into Questions (shared
+ *  liftsAskingSession), whatever its pin says. */
+export async function askingCard(ctx: { db: any }, conv: any): Promise<boolean> {
+  const cards: any[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).take(50);
+  return cards.some((d) => liftsAskingSession(d) && (d.asked_user_ids === undefined || d.asked_user_ids.length > 0));
+}
+
+// A wait stands on the child: one it told its parent (hand_wake_notified_key,
+// "<message_count>:<state>") with no message since, or one that already
+// reached its people.
+export function standingWait(child: any): boolean {
+  const told = typeof child.hand_wake_notified_key === "string" && Number(child.hand_wake_notified_key.split(":")[0]) === (child.message_count ?? 0);
+  return told || waitReachedPeople(child);
 }
 
 /** The wait reaches its people (waitAudienceOf, never one of `exclude`):
@@ -250,8 +268,9 @@ export async function rerouteEscalatedWait(ctx: { db: any; scheduler?: any }, co
   if (!gone.includes(person) && (await canOpen(ctx, person, conv))) return false;
   await escalateWait(ctx, conv, { exclude: [...new Set([person, ...gone])] });
   // The person who was rung is gone; the episode's new people were not.
-  await ctx.db.patch(conv._id, { needs_input_notified_key: undefined });
-  conv.needs_input_notified_key = undefined;
+  const again = { needs_input_notified_key: undefined, dialog_route: undefined };
+  await ctx.db.patch(conv._id, again);
+  Object.assign(conv, again);
   if (ctx.scheduler) await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
   return true;
 }
@@ -263,7 +282,7 @@ export async function rerouteEscalatedWait(ctx: { db: any; scheduler?: any }, co
  *  The episode key stays: the agent path never reads it, and a wait that
  *  already rang its people does not ring them again (the check's `dup`). */
 export async function rehandWait(ctx: { db: any; scheduler?: any }, conv: any): Promise<void> {
-  const stale = ["wait_up_at", "wait_up_count", "wait_up_person", "hand_wake_notified_key"].filter((k) => conv[k] !== undefined);
+  const stale = ["wait_up_at", "wait_up_count", "wait_up_person", "hand_wake_notified_key", "dialog_route"].filter((k) => conv[k] !== undefined);
   if (stale.length) {
     await ctx.db.patch(conv._id, Object.fromEntries(stale.map((k) => [k, undefined])));
     for (const k of stale) conv[k] = undefined;

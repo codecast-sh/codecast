@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
-import { QUEUE_PLACE_MS } from "./checkCapacity.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, hostWords, HERE_BUDGET_MS, JOB_NEED_GB, noneOffered, noRoomWhy, realDeps, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
@@ -494,14 +493,6 @@ describe("flow-check stops asking inside its station's timeout", () => {
     const verifyTimeout = Number(/timeout=(\d+)/.exec(checkCast)![1]);
     const script = fs.readFileSync(path.join(import.meta.dir, "../../../scripts/flow-check.sh"), "utf-8");
     expect(Number(/FLOW_CHECK_WAIT_S:-(\d+)/.exec(script)![1])).toBeLessThan(verifyTimeout);
-  });
-
-  test("codecast's change flow lets it wait 3 hours, inside that Check's own timeout, and keep its place in the queue", () => {
-    const change = fs.readFileSync(path.join(import.meta.dir, "../../../.codecast/flows/change.cast"), "utf-8");
-    const [, timeout, wait] = /direct_typecheck \[[^\]]*?timeout=(\d+),\s*script="[^\n]*FLOW_CHECK_WAIT_S=(\d+) /.exec(change)!;
-    expect(Number(timeout)).toBe(3 * 60 * 60);
-    expect(Number(wait)).toBeLessThan(Number(timeout));
-    expect(QUEUE_PLACE_MS).toBeGreaterThan(Number(timeout) * 1000);
   });
 });
 

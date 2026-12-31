@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { diskLine, diskSaid, hostWork } from "./cli-release-disk";
 
-/** A host run's shape around `body`, with a df whose free space is what the body last wrote to $FREE. */
-function run(body: string, df = 'echo head; echo "/dev/x 1 1 $(cat "$FREE") 1% /"') {
+/** A host run's shape around `body`, with a df whose free space is what the body last wrote to $FREE. A read that
+ *  falls while the body is writing finds $FREE empty: it fails, as a df that cannot read does. */
+function run(body: string, df = 'local free; free=$(cat "$FREE"); [ -n "$free" ] || return 1; echo head; echo "/dev/x 1 1 $free 1% /"') {
   const root = mkdtempSync(join(tmpdir(), "release-disk-"));
   try {
     writeFileSync(join(root, "free"), "9000");

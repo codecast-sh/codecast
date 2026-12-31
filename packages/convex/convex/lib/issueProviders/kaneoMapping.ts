@@ -8,6 +8,7 @@
 
 import type { NormalizedComment, NormalizedIssue } from "../issueMapping";
 import type { KaneoColumn } from "./kaneoApi";
+import { kaneoFields } from "./trackerFieldValues";
 
 /**
  * A task we hold, as the issue that says it is gone (what a deleted or moved
@@ -205,6 +206,7 @@ export function normalizeKaneoTask(raw: any, ctx: KaneoContext): NormalizedIssue
     labels: [],
     remote_updated_at: now,
     seen: kaneoSeen(raw),
+    fields: kaneoFields(raw),
     remote_created_at: raw?.createdAt ? ts(raw.createdAt, now) : undefined,
     actor: ctx.actor,
     deleted: ctx.deleted || undefined,

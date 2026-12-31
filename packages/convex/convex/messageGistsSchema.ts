@@ -16,6 +16,8 @@ export const messageGistTables = {
     /** A sent message, or one still queued for the session, which gets its own row in messages on delivery. */
     message_id: gistMessageId,
     gist: v.string(),
+    /** GIST_VERSION it was written under. Absent on the first ones. */
+    version: v.optional(v.number()),
     created_at: v.number(),
   })
     .index("by_conversation", ["conversation_id"])

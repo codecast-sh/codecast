@@ -1,12 +1,15 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, WORK_STARTING_DAEMON_COMMANDS, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
-import { parkOnCloudHost } from "./cloudPlacement";
+import { parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
+import { personSendContent } from "./teamSuggestions";
 import { startQueuedForResume } from "./lib/startQueue";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 import { codexProfileResumeArgs } from "./codexProfileLaunch";
 import { opencodeProfileResumeArgs } from "./opencodeProfileLaunch";
 import { poolMasks, type PoolMasks } from "./lib/poolLogins";
+import { ConvexError } from "convex/values";
+import { BROWSE_RESULT_MAX_BYTES, BROWSE_ROW_TTL_MS, parseBrowseFoldersArgs } from "@codecast/shared/contracts/browseFolders";
 
 /**
  * Just the database handle, which is all the writers below touch. Narrower than
@@ -313,7 +316,7 @@ export async function stopAndSendForUser(
   const conv = await requireSessionCommandTarget(ctx, userId, conversationId);
   // A replay of a press that already stopped the turn queues neither the message nor a second stop.
   if (requestId !== undefined && await findSessionCommandByRequest(ctx, conv.user_id, requestId)) return { interrupted: true };
-  await enqueuePendingMessage(ctx, conv, userId, { content, client_id: clientId, human: true, queue: true });
+  await enqueuePendingMessage(ctx, conv, userId, { content: await personSendContent(ctx, conv, userId, content), client_id: clientId, human: true, until_stopped: true });
   const sessions: Array<{ agent_status?: string }> = await ctx.db.query("managed_sessions")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId)).collect();
   const turnRunning = sessions.some((s) => ACTIVE_AGENT_STATUSES.has(s.agent_status ?? "") || MID_TURN_AGENT_STATUSES.has(s.agent_status ?? ""));
@@ -346,7 +349,7 @@ export async function resumeConversationSession(
   ctx: DbCtx,
   userId: Id<"users">,
   conversationId: Id<"conversations">,
-  opts: { leaveOut?: string[] } = {},
+  opts: { leaveOut?: string[]; deviceId?: string } = {},
 ): Promise<
   | { skipped: true; reason: "fresh_session_no_messages" }
   | { reparked: true }
@@ -356,10 +359,14 @@ export async function resumeConversationSession(
   const conversation = await requireSessionCommandTarget(ctx, userId, conversationId);
   // A cloud park whose `cast cloud start` failed has no agent to resume: the
   // retry is a fresh park on the same host, carrying what the human chose to
-  // leave out of an over-cap context. Before the fresh-session skip, since a
+  // leave out of an over-cap context, or on the host they picked when that one
+  // was full (a pick is binding; a plain retry keeps what the row was). Before the fresh-session skip, since a
   // row that never started has no messages yet.
   if (conversation.cloud_placement === "pending" && conversation.cloud_placement_failed_at && conversation.owner_device_id) {
-    await parkOnCloudHost(ctx, conversation.user_id, conversation, conversation.owner_device_id, { force: true, leaveOut: opts.leaveOut });
+    const picked = opts.deviceId ? await resolveCloudDevice(ctx, conversation.user_id, opts.deviceId, conversation) : null;
+    await parkOnCloudHost(ctx, conversation.user_id, conversation, picked?.device_id ?? conversation.owner_device_id, {
+      force: true, leaveOut: opts.leaveOut, machineDefault: !picked && !!conversation.cloud_machine_default,
+    });
     return { reparked: true };
   }
 
@@ -475,3 +482,70 @@ export async function reissueMissedKills(ctx: DbCtx, userId: Id<"users">, device
   }
   return sent;
 }
+
+// ---- `browse_folders`: a folder listing of one of the person's machines, asked by the new-session picker
+// (shared/contracts/browseFolders.ts). daemon_commands rows are never deleted, and a folder list never reaches the server
+// otherwise, so the row holds the path or text the person typed and the folder names the machine answered only for
+// BROWSE_ROW_TTL_MS: users.requestBrowseFolders schedules blankBrowseRow for that moment, answered or not, and an answer
+// that arrives after it is not stored. Kept here, in a module users.ts already loads, to hold its entry closure budget.
+
+/** Commands a person may have waiting on one machine at once: a picker keeps one in flight. */
+const MAX_WAITING = 8;
+
+type Db = { db: any };
+
+/** Check a listing request for one of the viewer's live machines and return the args to store. Throws for a machine that is not theirs or not live, and for a request that is not one of the two shapes. */
+export async function checkBrowseRequest(
+  ctx: Db,
+  userId: Id<"users">,
+  deviceId: string,
+  request: unknown,
+  now: number,
+  deviceOnlineMs: number,
+): Promise<{ args: string }> {
+  const parsed = parseBrowseFoldersArgs(request);
+  if (!parsed) throw new ConvexError("That is not a folder request");
+  const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
+  if (!device) throw new ConvexError("That machine is not yours: only its owner can list its folders");
+  if (!(now - device.last_seen < deviceOnlineMs)) throw new ConvexError("That machine is offline");
+  const queued = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined)).take(200);
+  const waiting = queued.filter((c: any) => c.command === "browse_folders" && c.target_device_id === deviceId).length;
+  if (waiting >= MAX_WAITING) throw new ConvexError("Too many folder requests are waiting on that machine");
+  return { args: JSON.stringify(parsed) };
+}
+
+/** Have the row blanked BROWSE_ROW_TTL_MS from now, answered or not (`blank` is users.blankBrowseFolders). */
+export async function ensureBrowseRowBlanked(ctx: { scheduler: { runAfter: (ms: number, ref: any, args: any) => Promise<unknown> } }, blank: unknown, commandId: Id<"daemon_commands">): Promise<void> {
+  await ctx.scheduler.runAfter(BROWSE_ROW_TTL_MS, blank, { command_id: commandId });
+}
+
+/** A command as staff see it: a folder request without what was typed or answered. */
+export const withoutFolderNames = <T extends { command: string }>(row: T): T => (row.command === "browse_folders" ? { ...row, args: undefined, result: undefined } : row);
+
+/** Take the typed text and the folder names off a row, and close it when nobody answered. Idempotent. */
+export async function blankBrowseRow(ctx: Db, commandId: Id<"daemon_commands">, now: number): Promise<void> {
+  const row = await ctx.db.get(commandId);
+  if (!row || row.command !== "browse_folders") return;
+  await ctx.db.patch(row._id, {
+    args: undefined,
+    result: undefined,
+    error: row.executed_at === undefined ? "expired_ttl" : undefined,
+    executed_at: row.executed_at ?? now,
+  });
+}
+
+/**
+ * An answer to a `browse_folders` row, before it is stored. True when it was handled here and must not be stored: it came
+ * after the row was closed (blanked, expired or answered already), after the minute was up, or it is larger than any
+ * daemon sends. A late answer blanks the row instead of landing on it.
+ */
+export async function dropBrowseAnswer(ctx: Db, command: { _id: Id<"daemon_commands">; command: string; created_at: number; executed_at?: number }, result: string | undefined, now: number): Promise<boolean> {
+  if (command.command !== "browse_folders") return false;
+  const late = command.executed_at !== undefined || now - command.created_at >= BROWSE_ROW_TTL_MS;
+  const oversize = (result?.length ?? 0) > BROWSE_RESULT_MAX_BYTES;
+  if (late || oversize) await blankBrowseRow(ctx, command._id, now);
+  return late || oversize;
+}
+
+/** Commands whose args are taken off the row when it is closed unanswered (the heartbeat's stale expiry): a sealed key, a typed folder path. */
+export const BLANKED_WHEN_CLOSED: ReadonlySet<string> = new Set(["set_provider_key", "browse_folders"]);

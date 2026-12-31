@@ -20,6 +20,12 @@ export type RecentProject = RecentProjectPath & {
   team_name?: string | null;
 };
 
+/** The team a session started in this folder belongs to, by the project list: null for only me, undefined for a folder no project lists. */
+export function folderTeam(projects: ReadonlyArray<Pick<RecentProject, "path" | "checkouts" | "team_id">>, path: string | null | undefined): string | null | undefined {
+  if (!path) return undefined;
+  return (projects.find((p) => p.path === path) ?? projects.find((p) => p.checkouts?.includes(path)))?.team_id;
+}
+
 type ProjectSession = {
   user_id?: string;
   project_path?: string;

@@ -11,7 +11,7 @@ import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { requireUserOrToken } from "./lib/auth";
-import { requireTeamMembership, workspaceGrantsAccess } from "./lib/access";
+import { requireTeamMembership, runsForWorkspace, workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
 import { newResolveCaches, resolveCommitSessions } from "./lib/commitSessions";
 import { enqueueConfigCommand } from "./users";
@@ -56,17 +56,28 @@ export async function recordCore(ctx: any, userId: Id<"users">, args: { team_id:
   // Who wrote each new change: the blame resolver's tiers (trailer, commits row, stored hash, subject and time).
   const fresh: typeof args.changes = [];
   for (const c of args.changes) if (!(await rowOf(c.sha))) fresh.push(c);
+  // Attribution and main_at lookups spend one transaction budget for commit rows.
+  const caches = newResolveCaches();
+  // Keep only the first matching repository timestamp, never the large patches.
+  const mainAt = new Map<string, number | undefined>();
+  const remember = (row: Doc<"commits">) => {
+    if (row.repository === repository && !mainAt.has(row.sha)) mainAt.set(row.sha, row.main_at);
+  };
   const resolved = fresh.length
-    ? await resolveCommitSessions(ctx, userId, fresh.map((c) => ({ sha: c.sha.toLowerCase(), summary: c.subject, author_time: c.committed_at, ...(c.session ? { session: c.session } : {}) })), newResolveCaches())
+    ? await resolveCommitSessions(ctx, userId, fresh.map((c) => ({ sha: c.sha.toLowerCase(), summary: c.subject, author_time: c.committed_at, ...(c.session ? { session: c.session } : {}) })), caches, remember)
     : {};
   let inserted = 0, linked = 0;
   for (const c of fresh) {
     const sha = c.sha.toLowerCase();
     const s: any = resolved[sha];
-    const commit = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)).filter((q: any) => q.eq(q.field("repository"), repository)).first();
+    // A trailer or another repository's session can end attribution before our row.
+    if (!mainAt.has(sha)) {
+      const commit = await caches.findCommit<Doc<"commits">>(ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)), (r) => r.repository === repository);
+      if (commit) remember(commit);
+    }
     await ctx.db.insert("landed_changes", {
       workspace, team_id: args.team_id, repository, sha, subject: c.subject.slice(0, 300),
-      landed_at: commit?.main_at ?? c.committed_at,
+      landed_at: mainAt.get(sha) ?? c.committed_at,
       ...(s?.conversation_id ? { conversation_id: s.conversation_id } : {}),
       ...(s?.run_id ? { run_id: s.run_id } : {}),
       ...(s?.role_id ? { role_id: s.role_id } : {}),
@@ -137,6 +148,7 @@ export const nightly = internalMutation({
       const prof = p.line_profile;
       if (!p.team_id || !prof?.device_id || !prof.publisher_user_id || !prof.root) continue;
       const k = `${p.team_id}|${prof.device_id}`;
+      if (!asks.has(k) && !(await runsForWorkspace(ctx, prof.publisher_user_id, `team:${p.team_id}`))) continue;
       const a = asks.get(k) ?? { user: prof.publisher_user_id, device: prof.device_id, team: p.team_id, roots: new Set<string>() };
       a.roots.add(prof.root);
       asks.set(k, a);

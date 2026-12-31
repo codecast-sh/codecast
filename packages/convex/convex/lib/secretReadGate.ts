@@ -6,7 +6,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { atLeast, isRestricted } from "@codecast/shared/contracts/secretAccess";
 import type { SecretNeedsApproval, SecretReadPurpose } from "@codecast/shared/contracts/secrets";
-import { accessRefusal, vaultAccessFor, type VaultJudge } from "./secretAccess";
+import { accessRefusal, giveStands, vaultAccessFor, type VaultJudge } from "./secretAccess";
 import { approvalHolds, askFirstGate } from "./secretAskFirst";
 
 type Ctx = { db: any };
@@ -48,7 +48,7 @@ async function givenFor(ctx: Ctx, row: SecretRow, chain: Doc<"conversations">[],
       .withIndex("by_secret_conversation", (q: any) => q.eq("secret_id", row._id).eq("conversation_id", c._id))
       .first();
     // While the given session's approval holds and the reading session is active.
-    if (a?.via === "give" && approvalHolds(a, c, now) && chain[0].status === "active") return true;
+    if (a?.via === "give" && approvalHolds(a, c, now) && chain[0].status === "active" && (await giveStands(ctx, row, userId, a.at))) return true;
   }
   return false;
 }

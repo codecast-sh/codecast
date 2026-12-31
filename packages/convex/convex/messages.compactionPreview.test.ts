@@ -76,13 +76,16 @@ describe("a summary written ahead of its compaction", () => {
         { role: "user", message_uuid: "s1", content: SUMMARY, timestamp: 9_000, covers_until: 4_000 },
       ],
     } as any);
+    await as.mutation(api.messages.addMessage, { conversation_id: conversation, role: "system", subtype: "compact_boundary", content: "Conversation compacted", timestamp: 20_000 });
     await as.mutation(api.messages.addMessage, { conversation_id: conversation, role: "user", message_uuid: "s2", content: `${SUMMARY} again`, timestamp: 20_000, covers_until: 12_000 });
     const page: any = await as.query(api.conversations.exportConversationMessagesPage, { api_token: token, conversation_id: String(conversation), limit: 50 });
-    expect(page.messages.map((m: any) => [m.role, m.covers_until])).toEqual([
-      ["assistant", undefined],
-      ["system", undefined],
-      ["user", new Date(4_000).toISOString()],
-      ["user", new Date(12_000).toISOString()],
+    // The latest summary goes out where it was written, for a CLI that does not know covers_until.
+    expect(page.messages.map((m: any) => [m.message_uuid ?? m.role, Date.parse(m.timestamp), m.covers_until])).toEqual([
+      ["assistant", 5_000, undefined],
+      ["system", 9_000, undefined],
+      ["s1", 9_000, new Date(4_000).toISOString()],
+      ["s2", 12_000, undefined],
+      ["system", 20_000, undefined],
     ]);
   });
 });

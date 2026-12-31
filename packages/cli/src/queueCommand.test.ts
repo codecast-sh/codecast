@@ -36,7 +36,7 @@ test("the report shows each queue's load against its cap, what waits, and how to
   expect(text).toContain("Slot local_ci  1/2 running, 1 waiting");
   expect(text).toContain("waiting 1m: pid 5  Local CI of ct-8");
   expect(text).toContain("Workers on this machine  1/2 running, 1 waiting");
-  expect(text).toContain("jx7que1  queued, next, 1m  fix the thing");
+  expect(text).toContain("jx7que1  waiting, next, 1m  fix the thing");
   expect(text).toContain("(1 more on your other machines)");
   expect(text).toContain("interactive_jobs.per_machine");
 });
@@ -103,11 +103,11 @@ test("a waiting worker names the limit holding it, so the header's limit never h
   // Target limit 0: nothing holds it (the server starts it on its next drain).
   const free = renderQueueReport(report(0, null), now);
   expect(free).toContain("Workers on this machine  10/no limit running, 1 waiting");
-  expect(free).toContain("jx72103  queued, next, 1m  Wake model retraining");
+  expect(free).toContain("jx72103  waiting, next, 1m  Wake model retraining");
   // Target limit 2: held by this machine's limit, named.
   const held = renderQueueReport(report(2, { full: "machine", limit: 2, running: 10 }), now);
   expect(held).toContain("Workers on this machine  10/2 running, 1 waiting");
-  expect(held).toContain("jx72103  queued, next, 1m, held by this machine's limit of 2 (10 running)  Wake model retraining");
+  expect(held).toContain("jx72103  waiting, next, 1m, held by this machine's limit of 2 (10 running)  Wake model retraining");
   // A session limit holds it: the header can say no limit, and the row says why it waits.
   const bySession = renderQueueReport(report(0, { full: "session", limit: 6, running: 6 }), now);
   expect(bySession).toContain("10/no limit running");

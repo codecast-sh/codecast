@@ -82,8 +82,10 @@ export const INBOX_ROW_FIELDS = [
   "implementation_session",
   "inbox_pinned_at", "is_pinned", "inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden", "fire_and_forget", "inbox_dimmed_at",
   "inbox_snoozed_until", "inbox_killed_at", "temporary_expired_at", "inbox_closed_at", "inbox_adopted_at", "inbox_stash_ride", "headless_launch", "runs_in_parent", "is_deferred", "inbox_deferred_at", "inbox_rest", "inbox_rest_at", "user_rest",
-  "settle_verdict", "settle_ask", "is_favorite",
-  "has_pending", "pending_since", "person_waiting_since", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "session_error", "hosted_stop", "tool_blocker",
+  "settle_verdict", "settle_verdict_at", "settle_ask", "is_favorite", "clean_chat",
+  "has_pending", "pending_since", "person_waiting_since", "send_held", "pending_hold_reason", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "recovery_until", "session_error", "hosted_stop", "tool_blocker",
+  // Started on the promise that nothing reaches it after its brief: the recovery card leaves it out.
+  "one_brief",
   "idle_summary", "thread_state", "thread_state_at", "thread_state_msg_count", "thread_state_status",
   "open_comment_threads", "last_comment_at", "last_comment_author", "last_comment_author_id", "last_comment_excerpt",
   "active_plan", "active_task", "agent_task_id", "armed_trigger_kind", "parked_wake_kind", "waiting_on", "last_turn_at", "pin_predates_user_message", "owner_told", "loop_state", "pr_status",
@@ -98,11 +100,12 @@ export const INBOX_ROW_FIELDS = [
   // applies to (underOwnersModel): the marker, the implicit starter (the one
   // owner a row can name without reading owner rows), the session that owns
   // it, whether a role started it, the last owner write (an ENRICH trigger),
+  // the turn a finished subagent took since (finishedChild),
   // when a person dragged it under a parent (its placement in the inbox),
   // and its current wait's escalation: when, the message count it covers, and
   // the person it reached that no owner row names (waitReachedPeople). Who
   // else owns it is the owners read, never the row.
-  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at", "adopted_at", "wait_up_at", "wait_up_count", "wait_up_person",
+  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at", "pin_reopened_at", "adopted_at", "wait_up_at", "wait_up_count", "wait_up_person",
   // When a person took it over from its parent, on or off the model: from
   // then on it is theirs to hear (shared answersToParent), and under the
   // model it takes the nested seat.
@@ -110,6 +113,8 @@ export const INBOX_ROW_FIELDS = [
   // The waiting episode the needs-input push last covered ("<count>:<kind>"):
   // an escalated wait's kind (shared escalatedAsks).
   "needs_input_notified_key",
+  // The terminal's own dialog it shows (shared openDialogOf).
+  "dialog_count", "dialog_key", "dialog_machine", "dialog_at",
   "author_avatar", "local_mirror", "migration_batch_id",
   "cloud_placement", "cloud_seed", "cloud_workspace", "cloud_context_too_large", "cloud_placement_progress",
   "subagent_slot", "subagent_slot_at", "subagent_slot_device", "subagent_caps", "merge_back",
@@ -139,7 +144,7 @@ export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model",
 // list omits them off the model, and cargo never lands them there. A missing
 // field reads as null everywhere (underOwnersModel is `=== true`).
 export const INBOX_MODEL_ONLY_ROW_FIELDS: ReadonlySet<string> = new Set([
-  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at",
+  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at", "pin_reopened_at",
   "adopted_at", "wait_up_at", "wait_up_count", "wait_up_person", "needs_input_notified_key",
 ]);
 

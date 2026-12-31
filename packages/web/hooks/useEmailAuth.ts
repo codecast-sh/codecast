@@ -3,19 +3,24 @@
 // their own look. When the backend requires email verification (the Password
 // provider's `verify` option), signIn resolves `signingIn: false` after
 // mailing a code; `pendingVerification` then asks the surface for the code
-// step (useEmailCode). A forgotten password is the same shape in two steps:
-// useResetRequest mails a code, useResetConfirm trades it and a new password
-// for a signed-in session.
+// step (useEmailCode). A forgotten password takes two steps: useResetRequest
+// mails a link, and useResetConfirm, on the page the link opens, trades its
+// one-time code and a new password for a signed-in session.
 import { useState, type FormEvent } from "react";
 import { useAuthActions } from "@convex-dev/auth/react";
-import { useMutation } from "convex/react";
+import { useConvex } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
+import type { PasswordResetLink } from "@codecast/shared/contracts/passwordResetLink";
+import { isRefreshInTransit } from "../lib/authRefreshRetry";
+import { signInUnavailable } from "@codecast/shared/contracts/signIn";
 
 export type EmailAuthFlow = "signIn" | "signUp";
 
 /** What a failed attempt says, in words a person can act on. */
 function failure(flow: EmailAuthFlow, err: unknown): string {
   if (!(err instanceof Error)) return "An unexpected error occurred.";
+  const away = signInUnavailable(err);
+  if (away) return away;
   const m = err.message;
   if (flow === "signUp") {
     if (m.includes("already") || m.includes("exists") || m.includes("registered")) return "Email already registered";
@@ -88,8 +93,8 @@ export function useEmailCode(email: string, onVerified: () => void) {
     try {
       await signIn("password", { email, code: code.trim(), flow: "email-verification" });
       onVerified();
-    } catch {
-      setError("Invalid or expired code. Check the email and try again.");
+    } catch (err) {
+      setError(signInUnavailable(err) ?? "Invalid or expired code. Check the email and try again.");
       setLoading(false);
     }
   };
@@ -97,26 +102,29 @@ export function useEmailCode(email: string, onVerified: () => void) {
   return { code, setCode: (v: string) => setCode(v.toUpperCase()), error, loading, ready: code.trim().length >= 6, submit };
 }
 
-/** Step one of a forgotten password: mail a reset code to the address. */
+/** Step one of a forgotten password: mail a reset link to the address. Asks the
+ *  server directly: this step answers with no tokens, which `signIn` from
+ *  useAuthActions takes for a sign-out, so a signed-in person lost their session
+ *  and the remount that follows wiped this form before it could say "sent". */
 export function useResetRequest(initialEmail = "") {
   const [email, setEmail] = useState(initialEmail);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
-  const { signIn } = useAuthActions();
+  const convex = useConvex();
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError("");
     try {
-      await signIn("password", { email, flow: "reset" });
+      await convex.action(api.auth.signIn, { provider: "password", params: { email, flow: "reset" } });
       setSent(true);
     } catch (err) {
       setError(
         !(err instanceof Error) ? "An unexpected error occurred."
-          : err.message.includes("not found") ? "No account found with this email."
-            : "Failed to send reset code. Please try again.",
+          : signInUnavailable(err) ?? (err.message.includes("not found") ? "No account found with this email."
+            : "Failed to send the reset link. Please try again."),
       );
     } finally {
       setLoading(false);
@@ -126,16 +134,15 @@ export function useResetRequest(initialEmail = "") {
   return { email, setEmail, error, loading, sent, submit, /** No mail arrived: back to the address. */ again: () => setSent(false) };
 }
 
-/** Step two: the mailed code and a new password. Accepting them signs the
- *  person in, so `onDone` runs signed in. */
-export function useResetConfirm(email: string, onDone: () => void) {
-  const [code, setCode] = useState("");
+/** Step two: the link's code and a new password. Accepting them signs the
+ *  person in, so `onDone` runs signed in. The app may have remounted for the
+ *  new account by then: `onDone` leaves by a full load, never the old router. */
+export function useResetConfirm({ email, code }: PasswordResetLink, onDone: () => void) {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const { signIn } = useAuthActions();
-  const notifyPasswordChanged = useMutation(api.emails.send.notifyPasswordChanged);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -151,23 +158,18 @@ export function useResetConfirm(email: string, onDone: () => void) {
     setLoading(true);
     try {
       await signIn("password", { email, code, newPassword, flow: "reset-verification" });
-      // Security notice to the account's inbox. The reset just signed us in,
-      // so the authenticated mutation targets our own address. Best effort:
-      // never block the redirect on it.
-      notifyPasswordChanged({}).catch(() => {});
       onDone();
     } catch (err) {
       setError(
         !(err instanceof Error) ? "An unexpected error occurred."
-          : err.message.includes("Invalid") || err.message.includes("code") ? "Invalid or expired reset code. Please try again."
-            : "Failed to reset password. Please try again.",
+          : signInUnavailable(err) ?? (isRefreshInTransit(err) ? "Could not reach Codecast. Check your connection and try again."
+            : "This reset link has expired or was already used. Request a new one below."),
       );
       setLoading(false);
     }
   };
 
   return {
-    code, setCode: (v: string) => setCode(v.toUpperCase()),
     newPassword, setNewPassword, confirmPassword, setConfirmPassword,
     error, loading, submit,
   };

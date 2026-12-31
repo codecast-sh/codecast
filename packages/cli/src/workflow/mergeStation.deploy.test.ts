@@ -67,6 +67,93 @@ describe("cast flow merge: before-merge steps", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a step a signal killed runs once more under the same lease; killed twice, nothing merges", async () => {
+    // Real processes: the step itself killed, and one it waits on (the shell then exits 143).
+    for (const [kill, kills] of [["kill -TERM $$", 1], ["kill -KILL $$", 1], ["sh -c 'kill -TERM $$'; exit $?", 1], ["kill -TERM $$", 2]] as const) {
+      const s = setup();
+      try {
+        const ran = join(s.root, "ran");
+        s.profile(`echo x >> ${ran}; [ $(wc -l < ${ran}) -gt ${kills} ] || { ${kill}; }`);
+        const head = s.branch("api/route.ts", "export {}\n");
+        s.ci(head);
+        const r = await s.run();
+        expect(readFileSync(ran, "utf-8").trim().split("\n")).toHaveLength(2);
+        expect(r.code, r.line).toBe(kills === 1 ? 0 : 2);
+        expect(s.merged()).toBe(kills === 1);
+        if (kills === 2) expect(r.line).toStartWith("before-merge step convex failed (exit 143): ");
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("what a killed step left running ends before it runs again; while it does not, nothing merges and the turn is not handed on", async () => {
+    for (const [lasts, drainMs] of [["1", undefined], ["30", 300]] as const) {
+      const s = setup();
+      try {
+        const ran = join(s.root, "ran"), child = join(s.root, "child"), seen = join(s.root, "seen");
+        // The child's output is redirected, so the step's shell closes without it.
+        s.profile(`echo x >> ${ran}; if [ -f ${child} ]; then kill -0 $(cat ${child}) 2>/dev/null && echo alive > ${seen}; exit 0; fi; sleep ${lasts} >/dev/null 2>&1 & echo $! > ${child}; kill -KILL $$`);
+        const head = s.branch("api/route.ts", "export {}\n");
+        s.ci(head);
+        const ops: string[] = [];
+        s.answers["/cli/repo-lease"] = (body) => { ops.push(body.op); return body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 }; };
+        const r = await s.run({ drainMs });
+        const pid = Number(readFileSync(child, "utf-8"));
+        if (drainMs) process.kill(pid, "SIGKILL");
+        expect(existsSync(seen)).toBe(false);
+        expect(r.code, r.line).toBe(drainMs ? 2 : 0);
+        expect(s.merged()).toBe(!drainMs);
+        expect(readFileSync(ran, "utf-8").trim().split("\n")).toHaveLength(drainMs ? 1 : 2);
+        expect(ops.includes("release")).toBe(!drainMs);
+        if (drainMs) expect(r.line).toContain("what it started still runs");
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("a killed step runs again from the tested commit, never from what it half wrote, also onto a main that moved", async () => {
+    for (const moves of [false, true]) {
+      const s = setup();
+      try {
+        const sent = join(s.root, "sent");
+        s.profile("deploy");
+        const head = s.branch("api/route.ts", "export {}\n");
+        s.ci(head);
+        const dirs: string[] = [];
+        const r = await s.run({ runStep: async (_cmd, cwd, log, env, onChild) => {
+          dirs.push(cwd);
+          if (dirs.length === 1) {
+            if (moves) s.advanceMain("api/other.ts", "export {}\n");
+            return runShell("echo partial > api/route.ts; echo partial > api/stray.ts; kill -TERM $$", cwd, log, env, onChild);
+          }
+          return runShell(`cat api/*.ts > ${sent}; git status --porcelain >> ${sent}`, cwd, log, env, onChild);
+        } });
+        expect(r.code, r.line).toBe(0);
+        expect(readFileSync(sent, "utf-8")).toBe("export {}\n".repeat(moves ? 2 : 1));
+        expect(dirs[1]).not.toBe(dirs[0]);
+        expect(existsSync(dirs[0])).toBe(false);
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("main moving under a killed step: it is sent again from the new main only", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      const head = s.branch("api/route.ts", "export {}\n");
+      s.ci(head);
+      const bases: string[] = [];
+      let moved = "";
+      const before = s.git(s.work, "rev-parse", "origin/main");
+      const r = await s.run({ runStep: async (_cmd, _cwd, _log, env) => {
+        bases.push(env!.CAST_SHIP_BASE!);
+        if (bases.length > 1) return { code: 0, output: "" };
+        moved = s.advanceMain("api/other.ts", "export {}\n");
+        return { code: 143, output: "Terminated" };
+      } });
+      expect(r.code, r.line).toBe(0);
+      expect(bases).toEqual([before, moved]);
+    } finally { s.done(); }
+  }, T);
+
   test("main changing what a step deployed while it ran: the change goes onto it and the step runs again before the merge", async () => {
     const s = setup();
     try {
@@ -616,7 +703,7 @@ describe("cast flow merge: one at a time, in a tree of its own", () => {
     } finally { s.done(); }
   }, T);
 
-  test("the real scratch tree: marked as the station's own under the main checkout, set up only for a step, released after", async () => {
+  test("the real land place: the tool's own under the main checkout, set up only for a step, kept and recorded after", async () => {
     const s = setup();
     try {
       s.profile("deploy");
@@ -631,11 +718,37 @@ describe("cast flow merge: one at a time, in a tree of its own", () => {
         return { code: 0, output: "" };
       } });
       expect(r.code).toBe(0);
-      expect(at[0].startsWith(join(realpathSync(s.work), ".codecast", "worktrees", "merge-scratch-"))).toBe(true);
-      expect(marked).toMatchObject({ kind: "merge-scratch", pid: process.pid });
-      expect(listStates(s.work).map((w) => w.name)).toEqual([]);
+      const place = join(realpathSync(s.work), ".codecast", "worktrees", "land-place-1");
+      expect(at[0]).toBe(place);
+      expect(marked).toMatchObject({ kind: "land-place", pid: process.pid });
+      // Kept for the next landing, at a commit it recorded, with its lock gone.
+      expect(listStates(s.work).map((w) => w.name)).toEqual(["land-place-1"]);
+      const records = join(s.work, ".git", "codecast", "land-scratch");
+      expect(readFileSync(join(records, "land-place-1.head"), "utf-8").trim()).toBe(s.git(place, "rev-parse", "HEAD"));
+      expect(existsSync(join(records, "land-place-1.lock"))).toBe(false);
       expect(s.git(s.work, "branch", "--list", "codecast/merge-scratch-*")).toBe("");
-      expect(s.git(s.work, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length).toBe(1);
+    } finally { s.done(); }
+  }, { timeout: 180_000 });
+
+  test("the real land place: a killed step runs again in the next place, and its own is put back and kept", async () => {
+    const s = setup();
+    try {
+      s.profile("deploy");
+      s.ci(s.branch("api/route.ts", "export {}\n"));
+      const at: string[] = [];
+      const seen = join(s.root, "seen");
+      const r = await s.run({ scratch: undefined, runStep: async (_cmd, cwd, log, env, onChild) => {
+        at.push(cwd);
+        return runShell(at.length === 1 ? "echo partial > api/route.ts; echo partial > api/stray.ts; kill -TERM $$" : `cat api/*.ts > ${seen}`, cwd, log, env, onChild);
+      } });
+      expect(r.code, r.line).toBe(0);
+      expect(at.map((p) => p.split("/").pop())).toEqual(["land-place-1", "land-place-2"]);
+      expect(readFileSync(seen, "utf-8")).toBe("export {}\n");
+      const records = join(s.work, ".git", "codecast", "land-scratch");
+      for (const place of at) {
+        expect(s.git(place, "status", "--porcelain")).toBe("");
+        expect(readFileSync(join(records, `${place.split("/").pop()}.head`), "utf-8").trim()).toBe(s.git(place, "rev-parse", "HEAD"));
+      }
     } finally { s.done(); }
   }, { timeout: 180_000 });
 });

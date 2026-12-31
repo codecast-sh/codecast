@@ -15,6 +15,8 @@ import { syncDecisionInbox } from "./lib/decisionInbox";
 import { noticeAreaOwner } from "./decisionRouting";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { askerCanAct, READER_ANGLES, READER_VERDICTS, type HeldDelivery } from "./lib/cardReaders";
+import { untoldClosedPages } from "./lib/cardPageClose";
+import { readersDone } from "./lib/cardPages";
 import { refreshHolder, tellHearingRole } from "./sessionDecisions";
 
 type DecisionRow = Doc<"session_decisions">;
@@ -96,7 +98,7 @@ export async function registerReadersCore(
     if (String((conv as any).parent_conversation_id ?? "") !== String(row.conversation_id)) return { error: `${r.session} is not a reader this session started (cast spawn --subagent)` };
     readers.push({ angle: r.angle, conversation_id: conv._id });
   }
-  await ctx.db.patch(row._id, { readers, checks: [], read_rescue: undefined, updated_at: Date.now() });
+  await ctx.db.patch(row._id, { readers, checks: [], ...(readersDone(row) ? { check_round: (row.check_round ?? 0) + 1 } : {}), read_rescue: undefined, updated_at: Date.now() });
   if (ofStation) await stopReplacedReaders(ctx, row);
   return { id: row._id, short_id: row.short_id, check_version: row.check_version, readers: readers.length };
 }
@@ -128,7 +130,7 @@ export async function tellAskerRefused(ctx: Ctx, cardId: Id<"session_decisions">
   const last = checks[checks.length - 1].conversation_id;
   await ctx.db.patch(row._id, { read_rescue: { ...(row.read_rescue ?? { starts: 0 }), told: { to: "asker", id: String(asker._id), at: now } } });
   await enqueuePendingMessage(ctx, asker, row.user_id, {
-    content: formatSessionMessage((await ctx.db.get(last))?.short_id ?? String(last), notPassedText(row, checks)),
+    content: formatSessionMessage((await ctx.db.get(last))?.short_id ?? String(last), notPassedText(row, checks) + (await untoldClosedPages(ctx, row._id))),
     client_id: `decision-read:${row._id}:${row.check_version}`,
     human: false,
   });
@@ -166,7 +168,7 @@ export async function readVerdictCore(
     // Nothing to do but wait, so a session that has ended is not brought back for it.
     if (asker && !asker.inbox_killed_at && !asker.ended_at) {
       await enqueuePendingMessage(ctx, asker, row.user_id, {
-        content: formatSessionMessage(reader.short_id ?? args.session_id, `${handle} ("${row.question}") passed both readers on version ${row.check_version} and is now with the people it asks. Wait for the answer.`, { intent: "inform" }),
+        content: formatSessionMessage(reader.short_id ?? args.session_id, `${handle} ("${row.question}") passed both readers on version ${row.check_version} and is now with the people it asks. Wait for the answer.${await untoldClosedPages(ctx, row._id)}`, { intent: "inform" }),
         client_id: `decision-read:${row._id}:${row.check_version}`,
         human: false,
       });

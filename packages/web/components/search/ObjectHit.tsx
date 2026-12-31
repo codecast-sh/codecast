@@ -9,6 +9,8 @@ import { EntityKindIcon, CardMetaLine } from "../EntityObjectCard";
 import { AuthorAvatar } from "../entityDisplay";
 import { RoleFace } from "../org/RoleFace";
 import { ShortId } from "../ShortId";
+import { FoundChangeState } from "../changes/PaletteChanges";
+import { changeMatchedBy } from "../../hooks/useChangeSearch";
 import { formatSearchTimestamp } from "../../lib/searchTimestamp";
 import { highlightMatch, getSnippet } from "../../lib/searchHighlight";
 import { parseQueryTerms, snippetAround, termSpans } from "@codecast/shared/search";
@@ -39,10 +41,10 @@ export const ObjectHit = memo(function ObjectHit({ hit, highlight, selected = fa
   const shortId = hit.entity?.short_id;
   const handle = hit.kind === "role" && hit.entity?.handle ? `@${hit.entity.handle}` : null;
   // Found by what it is for, not what it is called (a plan's goal, a
-  // routine's instruction): the stretch that matched follows the title.
+  // routine's instruction, a change's branch): the stretch that matched follows the title.
   const terms = parseQueryTerms(highlight);
   const body: string | undefined = termSpans(hit.title, terms).length === 0 ? hit.entity?.goal || hit.entity?.prompt : undefined;
-  const why = body && termSpans(body, terms).length > 0 ? snippetAround(body.replace(/\s+/g, " "), terms, 90) : undefined;
+  const why = body && termSpans(body, terms).length > 0 ? snippetAround(body.replace(/\s+/g, " "), terms, 90) : hit.kind === "change" ? changeMatchedBy(hit.entity, highlight) : undefined;
   const done = hit.kind === "task" && (hit.entity?.status === "done" || hit.entity?.status === "dropped");
   return (
     <Link
@@ -68,6 +70,7 @@ export const ObjectHit = memo(function ObjectHit({ hit, highlight, selected = fa
           <CardMetaLine type={hit.type} entity={hit.kind === "doc" ? { ...hit.entity, created_at: undefined } : hit.entity} />
         </span>
       )}
+      {hit.kind === "change" && <FoundChangeState id={hit.key} />}
       <ShortId id={shortId} className="text-meta text-sol-text-dim" />
       {hit.at ? <span className="flex-shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{formatSearchTimestamp(hit.at)}</span> : null}
     </Link>

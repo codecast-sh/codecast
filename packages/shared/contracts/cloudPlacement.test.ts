@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isCiReservation, isRecordsReservation, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
+import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isCiReservation, isRecordsReservation, keptStoppedText, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
 
 const host = { platform: "linux", local_project_roots: ["/home/ubuntu/work/codecast"] };
 const mac = { platform: "darwin", local_project_roots: ["/Users/me/src/app"] };
@@ -132,5 +132,15 @@ describe("isRecordsReservation", () => {
   test("no reservation, another purpose, or records in the middle is not one", () => {
     for (const reserved_for of [undefined, null, "", "build line", "ci: records", "keep records"]) expect(isRecordsReservation({ reserved_for })).toBe(false);
     expect(isRecordsReservation(null)).toBe(false);
+  });
+});
+
+describe("keptStoppedText", () => {
+  test("names the machines a continue left out, and says nothing when it left out none", () => {
+    expect(keptStoppedText(3, ["Box A"])).toBe("3 left stopped: Box A is kept for its records");
+    expect(keptStoppedText(2, ["Box A", "Box B"])).toBe("2 left stopped: Box A, Box B are kept for their records");
+    // A server older than the rule sends neither.
+    expect(keptStoppedText(undefined, undefined)).toBe("");
+    expect(keptStoppedText(0, [])).toBe("");
   });
 });

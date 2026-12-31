@@ -178,3 +178,33 @@ test("held presses show one notice; a picked folder clears it and the draft goes
   expect(sent.length).toBe(1);
   expect((sent[0] as any).content).toBe(text);
 });
+
+// An agent its machine lacks would be refused after the words had left the box.
+test("a new session whose machine lacks its agent holds the send and names both", async () => {
+  const stubId = `stubfolder${++run}abcdefghij`;
+  useInboxStore.setState({
+    machineRoster: [{ device_id: "mini", label: "Mac Mini", platform: "darwin", online: true, agent_clis: ["claude"] }],
+    sessions: { [stubId]: { _id: stubId, agent_type: "antigravity", message_count: 0, project_path: "/Users/someone/code/kb", target_device_id: "mini" } },
+  } as any);
+  const { MessageInput } = await import("../MessageInput");
+  const container = w.document.createElement("div");
+  w.document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(<ConvexProvider client={fakeConvex()}><MessageInput conversationId={stubId} status="active" agentType="antigravity" initialDraft="read the logs" /></ConvexProvider>);
+  });
+  const press = () => act(async () => { container.querySelector("form")!.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true })); });
+  const pending = () => (useInboxStore.getState().pendingMessages[stubId] ?? []).length;
+  await press();
+  const notice = container.querySelector("[data-cc-send-held]");
+  const held = { text: notice?.textContent ?? "", buttons: notice?.querySelectorAll("button").length, pending: pending(), left: container.querySelector("textarea")?.value };
+  await act(async () => { useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [stubId]: { ...s.sessions[stubId], agent_type: "claude_code" } } })); });
+  await press();
+  const sent = pending();
+  await act(async () => { root.unmount(); });
+  container.remove();
+  useInboxStore.setState({ machineRoster: [] } as any);
+  expect(held.text).toContain("Antigravity isn't installed on Mac Mini. Pick another agent or machine");
+  expect(held).toMatchObject({ buttons: 0, pending: 0, left: "read the logs" });
+  expect(sent).toBe(1);
+});
