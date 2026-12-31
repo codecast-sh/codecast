@@ -289,9 +289,9 @@ export function runPinsOf(
 /** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the
  *  agent, account, profile or definition drops the parked session (the patch says so, in every path that edits them), and
  *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept. */
-export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "agent_type">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined } {
+export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "agent_type">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined; parked_run_at?: undefined } {
   const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", ...TRIGGER_PROFILE_FIELDS, "agent_definition"].includes(k)));
-  return task.parked_run_session_uuid && moved ? { parked_run_session_uuid: undefined } : {};
+  return task.parked_run_session_uuid && moved ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {};
 }
 
 /** Whether a run parked at a limit is still the one the trigger starts, and what its claim then carries (undefined: not
@@ -763,7 +763,7 @@ export async function recordPrecheckSkip(
     retry_count: 0,
     lease_holder: undefined,
     lease_expires_at: undefined,
-    parked_run_session_uuid: undefined, // the claim kept it for a launch, and this firing launched nothing: the next one starts new
+    parked_run_session_uuid: undefined, parked_run_at: undefined, // the claim kept it for a launch, and this firing launched nothing: the next one starts new
     ...fields,
   });
 }

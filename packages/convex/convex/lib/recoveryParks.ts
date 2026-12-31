@@ -24,7 +24,8 @@ export async function heldByTrigger(ctx: { db: any }, convs: Doc<"conversations"
     if (!conv.agent_task_id) continue;
     const task: Doc<"agent_tasks"> | null = await ctx.db.get(conv.agent_task_id);
     if (task?.status !== "running") continue;
-    const mine = task.parked_run_session_uuid === conv.session_id || String(task.last_run_conversation_id) === String(conv._id);
+    // Before the first turn the parked id is still there. After the first beat only parked_run_at says that this firing resumed it: it goes with the firing.
+    const mine = task.parked_run_session_uuid === conv.session_id || (task.parked_run_at !== undefined && String(task.last_run_conversation_id) === String(conv._id));
     if (mine && blockedAt(conv) <= (task.firing_claimed_at ?? Infinity)) held.add(String(conv._id));
   }
   return held;

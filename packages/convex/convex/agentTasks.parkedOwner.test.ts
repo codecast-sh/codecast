@@ -472,9 +472,18 @@ describe("what recovery leaves to a trigger that runs", () => {
     const { w, id, conv } = await parked("claude");
     await w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, cc_account: "fleet" });
     expect((await w.row(id)).parked_run_session_uuid).toBeUndefined();
+    expect((await w.row(id)).parked_run_at).toBeUndefined();
     expect(await w.row(conv)).toMatchObject({ pending_api_error: false });
     await recover(w);
     expect(await sends(w)).toEqual([]);
+  });
+
+  test("a run that fails after it started (a session of its own) ends the park and its block time", async () => {
+    const { w, id } = await parked("claude", { mode: "off" });
+    await claim(w, id);
+    await w.t.mutation(api.agentTasks.failTaskRun, { api_token: TOKEN, task_id: id, daemon_id: "d1", error: "died", run_session_uuid: "a-new-run" });
+    expect((await w.row(id)).parked_run_session_uuid).toBeUndefined();
+    expect((await w.row(id)).parked_run_at).toBeUndefined();
   });
 
   test("a trigger that parked nothing is untouched by the claim of another", async () => {
@@ -482,5 +491,86 @@ describe("what recovery leaves to a trigger that runs", () => {
     const other = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-2", status: "scheduled", run_at: T0 + 10 * H })));
     await claim(w, id);
     expect(await w.row(other)).toMatchObject({ status: "scheduled", run_count: 0 });
+  });
+});
+
+describe.each(kinds)("%s: only a message newer than the block is evidence that the run went on", (kind) => {
+  for (const [name, task] of [["one-off", {}], ["repeating", { schedule_type: "recurring", interval_ms: H }]] as const) {
+    test(`${name}: a banner a person dismissed starts the run at the reset, as on main`, async () => {
+      const p = await parked(kind, { mode: "off", task });
+      expect(await p.w.as.mutation(api.accountSwitch.acknowledgeBlocked, { conversation_ids: [p.conv] })).toMatchObject({ acknowledged: 1 });
+      expect(await p.w.row(p.conv)).toMatchObject({ pending_api_error: false });
+      expect(await claim(p.w, p.id)).not.toBeNull();
+      expect(await p.w.row(p.id)).toMatchObject({ status: "running", run_count: 0 });
+    });
+  }
+
+  test("a banner that went with no message of the run's after the block is not evidence either", async () => {
+    const p = await parked(kind);
+    await wentOn(p, "working", T0 - 20 * 60_000); // a message from before the block it parked for
+    expect(await claim(p.w, p.id)).not.toBeNull();
+  });
+
+  test("a row parked before the block time was kept has no evidence, and its trigger takes the run", async () => {
+    const p = await parked(kind);
+    await wentOn(p);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { parked_run_at: undefined }));
+    expect(await claim(p.w, p.id)).not.toBeNull();
+  });
+
+  test("the block time is written at the park and goes with the firing", async () => {
+    const p = await parked(kind, { mode: "off" });
+    expect((await p.w.row(p.id)).parked_run_at).toBe(limited.pending_api_error_at);
+    await claim(p.w, p.id);
+    expect((await p.w.row(p.id)).parked_run_at).toBe(kind === "claude" ? limited.pending_api_error_at : undefined); // a replaced run's goes at the claim
+    await p.w.t.mutation(api.agentTasks.renewLease, { api_token: TOKEN, task_id: p.id, daemon_id: "d1" });
+    expect((await p.w.row(p.id)).parked_run_at).toBe(kind === "claude" ? limited.pending_api_error_at : undefined); // and a resumed one's stays while it runs
+    await p.w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", summary: "ok" });
+    expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
+    const ended = await parked(kind);
+    await wentOn(ended, "stopped");
+    await claim(ended.w, ended.id);
+    expect((await ended.w.row(ended.id)).parked_run_at).toBeUndefined();
+  });
+});
+
+describe.each(kinds)("%s: a run that went on and then stopped at another block", (kind) => {
+  const block = (p: Pick<Parked, "w" | "conv">) => p.w.t.run((ctx: any) => ctx.db.patch(p.conv, { pending_api_error: true, pending_api_error_kind: "auth", pending_api_error_at: Date.now() }));
+
+  test("inside the cap the trigger waits, as recovery handles most of these itself", async () => {
+    const p = await parked(kind);
+    await wentOn(p);
+    await block(p);
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect((await p.w.row(p.id)).status).toBe("scheduled");
+  });
+
+  test("once the agent has stopped it is not a finished run: the trigger takes it", async () => {
+    const p = await parked(kind);
+    await wentOn(p, "stopped");
+    await block(p);
+    expect(await claim(p.w, p.id)).not.toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "running", run_count: 0 });
+  });
+
+  test("past the cap too", async () => {
+    const p = await parked(kind, { task: { max_runtime_ms: 5 * 60_000 } });
+    await wentOn(p, "working", Date.now() - 6 * 60_000);
+    await block(p);
+    expect(await claim(p.w, p.id)).not.toBeNull();
+  });
+});
+
+describe("a run recovery owns is not held during the trigger's next slot", () => {
+  test("it ended, hit a limit again, and then the trigger claimed its next slot", async () => {
+    const p = await parked("claude", { task: { schedule_type: "recurring", interval_ms: H } });
+    await wentOn(p, "stopped");
+    expect(await claim(p.w, p.id)).toBeNull(); // the firing ends as the one run it is
+    await limitAgain(p, Date.now() - 1000); // the continued run's own second limit, older than the next claim
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: T0 - 1 }));
+    expect(await claim(p.w, p.id, { daemon_id: "d2" })).not.toBeNull();
+    expect((await p.w.row(p.id)).status).toBe("running");
+    const listed = await p.w.t.run(async (ctx: any) => (await listBlockedConversations(ctx, p.w.ids.user, false, false, null)).uncapped.map((c: any) => String(c._id)));
+    expect(listed).toContain(String(p.conv));
   });
 });

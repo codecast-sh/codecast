@@ -33,7 +33,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, watchPrecheckDue, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RunOutcome } from "@codecast/shared/contracts";
 import { isOrgReviewFocusKey, type OrgReviewFocusKey } from "@codecast/shared/contracts/orgReview";
 import { ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor } from "./lib/orgRoutine";
-import { listOnlineDevices, parkedAccountResetAt, recoveryModeOf } from "./ccAccountsShared";
+import { blockedAt, listOnlineDevices, parkedAccountResetAt, recoveryModeOf } from "./ccAccountsShared";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { canReadCall } from "./lib/callReadAccess";
 import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers, triggerMatchArgs } from "./lib/triggerMatch";
@@ -342,6 +342,7 @@ async function parkRunAtLimit(
     last_run_session_uuid: runConv.session_id,
     last_run_conversation_id: runConv._id,
     parked_run_session_uuid: runConv.session_id,
+    parked_run_at: blockedAt(runConv),
     requested_run_source: task.last_run_source === "manual" ? "manual" : undefined,
   });
 }
@@ -1024,7 +1025,7 @@ export const claimTask = mutation({
     // is alive (renewLease) or ended: a launch that fails, or a daemon that dies before it, leaves it for the retry.
     await patchTask(ctx, task, {
       ...claim,
-      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // its client is no longer claude
+      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {}), // its client is no longer claude
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
       // retry or resumed run keeps the one it was woken with.
@@ -1369,7 +1370,7 @@ export const failTaskRun = mutation({
         lease_expires_at: undefined,
         last_run_summary: args.error ? `Failed: ${args.error}` : "Failed",
         last_run_failed: true,
-        last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined } : {}), // a failed launch has no run, and keeps the parked one
+        last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {}), // a failed launch has no run, and keeps the parked one
       });
     } else {
       const spent = retriesSpentFields(task, Date.now());
@@ -1379,7 +1380,7 @@ export const failTaskRun = mutation({
         lease_expires_at: undefined,
         last_run_summary: args.error ? `Failed: ${args.error}` : "Failed (max retries)",
         last_run_failed: true,
-        last_run_session_uuid: runUuid, parked_run_session_uuid: undefined,
+        last_run_session_uuid: runUuid, parked_run_session_uuid: undefined, parked_run_at: undefined,
         ...spent.fields,
       });
 
