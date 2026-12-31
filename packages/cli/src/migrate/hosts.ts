@@ -4,7 +4,7 @@
  */
 
 import * as fs from "node:fs";
-import { isOffReservation, isRecordsReservation } from "@codecast/shared/contracts";
+import { machineHoldText } from "@codecast/shared/contracts";
 import { ensureUp, readHosts, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
 import { confirmHostDeviceId, learnHostDeviceId, readHostDeviceId, unconfirmedHost } from "../cloud/prepare.js";
 import { adoptHostForDevice, serverDevices } from "../hosts/adopt.js";
@@ -38,10 +38,10 @@ export function hostResolver(
   const hosts = new Map<string, Promise<Entry>>();
   const resolve = async (deviceId: string): Promise<Entry> => {
     const rows = await deps.devices();
-    const held = rows.filter((d) => isRecordsReservation(d) || isOffReservation(d));
+    const held = rows.filter((d) => machineHoldText(d));
     const refuseHeld = (instanceId: string | undefined, ...ids: Array<string | undefined>) => {
       const hold = held.find((d) => ids.includes(d.device_id) || (!!instanceId && d.cloud_host?.instance_id === instanceId));
-      if (hold) throw new Error(`${hold.label ?? hold.device_id.slice(0, 8)} is ${isOffReservation(hold) ? "switched off on purpose" : "kept for its records"}, so it was not started`);
+      if (hold) throw new Error(`${hold.label ?? hold.device_id.slice(0, 8)} ${machineHoldText(hold)}, so it was not started`);
     };
     const instance = rows.find((d) => d.device_id === deviceId)?.cloud_host?.instance_id;
     refuseHeld(instance, deviceId);

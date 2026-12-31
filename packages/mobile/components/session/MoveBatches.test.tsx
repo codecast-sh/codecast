@@ -84,3 +84,11 @@ test('a session that landed without starting says so instead of done', () => {
   expect(byId(root, 'move-session-b')[0].props).toMatchObject({ icon: 'check-circle', meta: 'done' });
   expect(root.findAll((n) => (n.type as unknown) === 'Text').map((n) => n.props.children)).toEqual(['Moved to the other machine · not started there yet, a message starts it']);
 });
+
+test('a session that waits for a machine that is off says so under its row', () => {
+  batches = [batch([row('a', { waiting_on: 'Box is switched off on purpose' }), row('b', { status: 'transferring', stage: 'copying', waiting_on: 'stale' })])];
+  const said = render().findAll((n) => typeof n.type === 'string' && typeof n.props.children === 'string').map((n) => n.props.children);
+  expect(said).toContain('Box is switched off on purpose');
+  expect(said).toContain('copying');
+  expect(said).not.toContain('stale');
+});

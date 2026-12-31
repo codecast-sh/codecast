@@ -162,7 +162,7 @@ for (const [why, hold] of [["pinned to its template's machine", pinToMac], ["on 
 // A machine held on purpose keeps its role too, though another host could take it: the owner is told which hold it is.
 for (const [reserved_for, stays] of [
   ["records, until lifted", "Jason's MacBook is kept for its records, so its sessions stay there until that ends"],
-  ["off: account blocked", "Jason's MacBook is switched off on purpose, so its sessions wait there."],
+  ["off: account blocked", "Jason's MacBook is switched off on purpose (reserved as \"off: account blocked\"), so its sessions wait there."],
 ] as const) {
   test(`a role on a host reserved as "${reserved_for}" stays, and the owner is told why, once`, async () => {
     const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
@@ -191,6 +191,28 @@ for (const [reserved_for, stays] of [
     expect(await sweepAt(w.now + 10 * MIN)).toEqual([expect.objectContaining({ moved: true, to: "cloud-1" })]);
   });
 }
+
+// A cloud host is booted by queued work, so its silence is no trouble; one switched off on purpose is booted by nothing.
+test("a role on a cloud host that is switched off: its owner is told once, and hears nothing once that is lifted", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  const host = (more: object) => w.t.run(async (ctx: any) => {
+    const mac = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "jason-mac");
+    await ctx.db.patch(mac._id, more);
+  });
+  await host({ label: "Build host", platform: "linux", is_remote: true, cloud_host: { managed_by: "laptop", instance_id: "i-1", provider: "aws", state: "stopped", images: [], logins_held: [], at: w.now } });
+  expect((await sweep(w.t, w.now)).outcomes).toEqual([]);
+  await host({ reserved_for: "off until Friday" });
+  expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ reason: "offline", moved: false })]);
+  expect((await sweep(w.t, w.now + 5 * MIN)).outcomes).toEqual([]);
+  const lines = await notices(w.t, w.seed.ashot);
+  expect(lines).toHaveLength(1);
+  expect(lines[0].message).toContain('Build host is switched off on purpose (reserved as "off until Friday"), so its sessions wait there.');
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.conv))).owner_device_id).toBe("jason-mac");
+  await host({ reserved_for: undefined });
+  expect((await sweep(w.t, w.now + 10 * MIN)).outcomes).toEqual([]);
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toBeUndefined();
+  expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
+});
 
 // The incident on Nov 15: a floor bump marked @agent-quality stuck, its host
 // updated minutes later, and the Stuck banner stayed for 16 hours.

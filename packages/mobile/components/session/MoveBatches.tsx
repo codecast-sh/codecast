@@ -56,7 +56,7 @@ function Batch({ b }: { b: MigrationBatch }) {
           const status = effectiveRowStatus(b, r);
           // Handed over, but not running there: never drawn as done.
           const landed = landedUnstarted(r);
-          const said = landed ? landedLabel(r, dest, t) : r.error ?? (isRowActive(status) ? r.stage : null);
+          const said = landed ? landedLabel(r, dest, t) : r.error ?? (isRowActive(status) ? r.stage : status === 'queued' ? r.waiting_on : null);
           return (
             <View key={r.migration_id}>
               <LinkRow icon={landed ? 'clock-o' : status === 'done' ? 'check-circle' : status === 'failed' ? 'times-circle' : 'circle-o'} color={landed ? Theme.accent : tone(status)} title={titleOf(r)} meta={landed ? undefined : ROW_STATUS_LABEL[status]}

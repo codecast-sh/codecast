@@ -60,11 +60,12 @@ import { liveAgentsOf } from "./lib/liveSessions";
 import { collectMigrationCandidates, SELECTOR_LIVE_CANDIDATES, UNCHECKED_REASON } from "./lib/migrationCandidates";
 export { collectMigrationCandidates };
 import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
-import { invalidBringPaths, runsAgain } from "@codecast/shared/contracts/moveRehearsal";
+import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
   closedByPerson, type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
 } from "./lib/sessionMigrationPlan";
-import { confirmedLanding, enqueueRunner, batchRowsOf, loadBatch, offMachineRefusal, runnerRowsOf } from "./lib/migrationReissue";
+import { confirmedLanding, enqueueRunner, batchRowsOf, loadBatch, offMachineRefusal, offMachineWaits, runnerRowsOf } from "./lib/migrationReissue";
+import { performRetryFailed } from "./lib/heldMoves";
 import { heldNow, sentFromOwner, sourceChanged } from "./lib/migrationUnderway";
 import { stayingMachines } from "./lib/machineChange";
 import { performMoveNow, turnWaitOf } from "./lib/moveNow";
@@ -419,34 +420,6 @@ export const moveNow = mutation({
     return performMoveNow(ctx, userId, args.batch_id, args.attempt);
   },
 });
-
-/**
- * Re-queue the failed rows of a batch and wake the executors again. Rows keep
- * their ids and attempt counts; a row whose session moved meanwhile is
- * re-validated by beginSession, not here.
- */
-export async function performRetryFailed(ctx: { db: any }, userId: Id<"users">, batchId: string, now = Date.now()): Promise<{ requeued: number; command_ids: string[] }> {
-  const batch = await loadBatch(ctx, userId, batchId);
-  if (!batch) throw new Error("no such batch");
-  if (batch.resource_offload) throw new Error("Review resource offload again before retrying this batch");
-  const executors = new Set<string>();
-  let requeued = 0;
-  for (const row of await batchRowsOf(ctx, batchId)) {
-    if (!runsAgain(row)) continue;
-    await ctx.db.patch(row._id, {
-      status: "queued" as const, error: undefined, stage: undefined, finished_at: undefined, started_at: undefined,
-      resume_command_id: undefined, updated_at: now,
-    });
-    executors.add(row.executor_device_id);
-    requeued++;
-  }
-  const commandIds: string[] = [];
-  if (requeued > 0) {
-    await ctx.db.patch(batch._id, { cancelled_at: undefined, updated_at: now });
-    for (const executor of executors) commandIds.push(await enqueueRunner(ctx, userId, batchId, executor, now));
-  }
-  return { requeued, command_ids: commandIds };
-}
 
 export const retryFailed = mutation({
   args: { api_token: v.optional(v.string()), batch_id: v.string() },
@@ -1008,6 +981,7 @@ export const listBatches = query({
       .withIndex("by_user_created", (q: any) => q.eq("user_id", userId))
       .order("desc")
       .take(MAX_LISTED_BATCHES);
+    const waits = offMachineWaits(ctx, userId);
     const out: any[] = [];
     for (const b of batches) {
       const rows = await batchRowsOf(ctx, b.batch_id);
@@ -1025,9 +999,9 @@ export const listBatches = query({
         concurrency: b.concurrency,
         executor_device_ids: b.executor_device_ids,
         ...summary,
-        rows: rows
+        rows: await Promise.all(rows
           .sort((a: any, b2: any) => a.position - b2.position)
-          .map((r: any) => ({
+          .map(async (r: any) => ({
             migration_id: r._id,
             conversation_id: r.conversation_id,
             session_id: r.session_id ?? null,
@@ -1049,7 +1023,9 @@ export const listBatches = query({
             source_path: r.source_path ?? null,
             destination_path: r.destination_path ?? null,
             verification: r.verification ?? null,
-          })),
+            // A queued row held back by a machine that is switched off, and which one.
+            waiting_on: await waits(r),
+          }))),
       });
     }
     return out;

@@ -209,7 +209,8 @@ describe("collectMigrationCandidates", () => {
     const offline = now - 3_600_000;
     for (const [reserved_for, last_seen, why] of [
       ["records, until lifted", now, "Kept is kept for its records"], ["records, until lifted", offline, "Kept is kept for its records"],
-      ["off: account blocked", offline, "Kept is switched off on purpose, so its sessions wait there. The person whose machine it is can lift that"],
+      ["off: account blocked", offline, "Kept is switched off on purpose (reserved as \"off: account blocked\"), so its sessions wait there. The person whose machine it is can lift that"],
+      ["off until Friday", offline, "Kept is switched off on purpose (reserved as \"off until Friday\"), so its sessions wait there"],
     ] as const) {
       const kept = world(reserved_for, last_seen);
       const out = await move(kept, LAPTOP);
@@ -221,7 +222,7 @@ describe("collectMigrationCandidates", () => {
       expect(onto.skipped.find((s) => s.conversation_id === "conversations_here")?.reason).toContain("nothing moves there");
     }
     // Any other reservation, or none, holds nobody, a worker on an offline machine included.
-    for (const other of ["Union CI", undefined]) for (const last_seen of [now, offline]) {
+    for (const other of ["Union CI", "Office builds", undefined]) for (const last_seen of [now, offline]) {
       expect(moved(await move(world(other, last_seen), LAPTOP))).toEqual(["conversations_asleep", "conversations_free", "conversations_lead", "conversations_live"]);
       expect(moved(await move(world(other, last_seen), HOST))).toEqual(["conversations_here"]);
     }

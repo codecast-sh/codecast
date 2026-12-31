@@ -221,9 +221,23 @@ export function isRecordsReservation(d: { reserved_for?: string | null } | null 
   return /^records/i.test(d?.reserved_for?.trim() ?? "");
 }
 
-/** A machine a person switched off: its reservation is exactly "off" or starts with "off:". Nothing wakes it by itself while that stands; its wake stamp, messages and sessions stay for when it is lifted. */
+/**
+ * A machine a person switched off: its reservation is "off", alone or with why or until when after it ("off: disk full",
+ * "off (disk full)", "off until Friday"). A purpose that only begins with those letters ("office", "offline tests",
+ * "off-peak builds") is a job like any other. Nothing wakes the machine by itself while that stands; its wake stamp,
+ * messages and sessions stay for when it is lifted.
+ */
 export function isOffReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
-  return /^off(:|$)/i.test(d?.reserved_for?.trim() ?? "");
+  return /^off(\s*[:(]|\s+until\b|$)/i.test(d?.reserved_for?.trim() ?? "");
+}
+
+/** What holds this machine, to follow its name in a sentence, or null: kept for its records, or switched off, with the
+ *  reservation as the person wrote it when that says more than "off". */
+export function machineHoldText(d: { reserved_for?: string | null } | null | undefined): string | null {
+  if (isRecordsReservation(d)) return "is kept for its records";
+  if (!isOffReservation(d)) return null;
+  const label = d!.reserved_for!.replace(/\s+/g, " ").trim();
+  return `is switched off on purpose${/^off$/i.test(label) ? "" : ` (reserved as "${label}")`}`;
 }
 
 type MachineRow = { device_id: string; reserved_for?: string | null; cloud_host?: { instance_id?: string } | null };

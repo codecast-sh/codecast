@@ -317,6 +317,8 @@ function BatchCard({ b, devices, now, expandedDefault }: { b: Batch; devices: Ma
                   </div>
                   {r.error ? (
                     <div className="mt-0.5 text-meta leading-relaxed text-sol-red break-words">{r.error}</div>
+                  ) : r.waiting_on ? (
+                    <div className="mt-0.5 text-meta leading-relaxed text-sol-yellow break-words">{r.waiting_on}</div>
                   ) : r.stage ? (
                     <div className={cn("mt-0.5 text-meta leading-relaxed", isRowActive(r.status) ? "text-sol-text" : "text-sol-text-muted")}>{r.stage}</div>
                   ) : null}

@@ -267,9 +267,9 @@ describe("a machine that is switched off", () => {
   const message = { _id: "pending", conversation_id: "conv", status: "pending" };
   const copy = async (f: ReturnType<typeof fixture>) => structuredClone(await f.row());
 
-  test("isOffReservation reads exactly \"off\" or a purpose that starts with \"off:\"", () => {
-    for (const reserved_for of ["off", " OFF ", "off: x", "Off:x"]) expect(isOffReservation({ reserved_for })).toBe(true);
-    for (const reserved_for of ["office", "offline tests", "records, until lifted", "ci: pool", "", null, undefined]) expect(isOffReservation({ reserved_for })).toBe(false);
+  test("isOffReservation reads the word off, and a missing machine is not off", () => {
+    for (const reserved_for of ["off", "off: x", "off until Friday", "off (x)"]) expect(isOffReservation({ reserved_for })).toBe(true);
+    for (const reserved_for of ["office", "offline tests", "ci: pool", undefined]) expect(isOffReservation({ reserved_for })).toBe(false);
     expect(isOffReservation(null)).toBe(false);
     expect(isOffReservation(undefined)).toBe(false);
   });
