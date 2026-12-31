@@ -559,6 +559,7 @@ import type * as lib_liveSessions from "../lib/liveSessions.js";
 import type * as lib_livekitJwt from "../lib/livekitJwt.js";
 import type * as lib_livekitServer from "../lib/livekitServer.js";
 import type * as lib_localCommitFiles from "../lib/localCommitFiles.js";
+import type * as lib_machineSettings from "../lib/machineSettings.js";
 import type * as lib_mainRedBrief from "../lib/mainRedBrief.js";
 import type * as lib_mainRedValidators from "../lib/mainRedValidators.js";
 import type * as lib_managedSecret from "../lib/managedSecret.js";
@@ -1888,6 +1889,7 @@ declare const fullApi: ApiFromModules<{
   "lib/livekitJwt": typeof lib_livekitJwt;
   "lib/livekitServer": typeof lib_livekitServer;
   "lib/localCommitFiles": typeof lib_localCommitFiles;
+  "lib/machineSettings": typeof lib_machineSettings;
   "lib/mainRedBrief": typeof lib_mainRedBrief;
   "lib/mainRedValidators": typeof lib_mainRedValidators;
   "lib/managedSecret": typeof lib_managedSecret;

@@ -41,6 +41,14 @@ test('a hand pick is stamped, and the default stays listed beside it', () => {
   expect(ids(r)).toEqual(['mac', 'reserved']);
 });
 
+test("another team's pool is not offered, and a pool's member is stamped even when it is the default", () => {
+  const pooled = { ...base, device_id: 'pooled', label: 'Worker 1', routing_pool: { team: 'a', name: 'Workers' } };
+  const args = { picked: null, intended: null, projectPath: '' };
+  expect(newSessionMachine([mac, pooled], { ...args, team: 'b' }).devices.map((d) => d.device_id)).toEqual(['mac']);
+  expect(newSessionMachine([pooled], { ...args, team: 'a', picked: 'pooled' }).targetDeviceId).toBeUndefined();
+  expect(newSessionMachine([pooled], { ...args, team: 'a', picked: 'pooled', pool: true }).targetDeviceId).toBe('pooled');
+});
+
 test('moving a session offers no CI, line or held machine, and keeps the one it is on', () => {
   const held = { ...base, device_id: 'held', label: 'Codecast Worker 1', reserved_for: 'records: kept' };
   const worker = { ...base, device_id: 'worker', label: 'Codecast Worker 2' };
