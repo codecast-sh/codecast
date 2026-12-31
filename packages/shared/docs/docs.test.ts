@@ -69,6 +69,13 @@ describe("title = leading heading", () => {
     expect(leadingHeading(undefined)).toBeNull();
   });
 
+  test("a title keeps 200 characters unless more are asked for", () => {
+    const long = "x".repeat(300);
+    expect(leadingHeading(`# ${long}\n\nbody`)).toBe(long.slice(0, 200));
+    expect(leadingHeading(`# ${long}\n\nbody`, Infinity)).toBe(long);
+    expect(docTitleFromContent(`# ${long}`, "Fallback")).toBe(long.slice(0, 200));
+  });
+
   test("a leading horizontal rule is not frontmatter", () => {
     const md = "---\n\nTimeline notes\n\n# Later\n\n---\nmore";
     expect(leadingHeading(md)).toBeNull();

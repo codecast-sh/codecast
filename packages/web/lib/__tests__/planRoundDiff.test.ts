@@ -3,6 +3,13 @@ import { diffPlanRounds, placeEarlierNote, planUnits } from "../planRoundDiff";
 
 const plan = (...blocks: string[]) => blocks.join("\n\n");
 const marks = (a: string, b: string) => diffPlanRounds(a, b).diff.units.map((u) => u.mark);
+/** The processor time `run` takes, in milliseconds: a loaded machine slows the clock on the wall and leaves this one nearly alone. */
+const cpuMs = <T>(run: () => T): { value: T; ms: number } => {
+  const c0 = process.cpuUsage();
+  const value = run();
+  const u = process.cpuUsage(c0);
+  return { value, ms: (u.user + u.system) / 1000 };
+};
 
 describe("planUnits", () => {
   test("numbers a list by item and a table as one block, as the page does", () => {
@@ -83,9 +90,9 @@ describe("diffPlanRounds", () => {
   test("a rewrite beyond the edit limit reads as new and gone, never as a freeze", () => {
     const a = Array.from({ length: 4000 }, (_, i) => `old block number ${i} with words`).join("\n\n");
     const b = Array.from({ length: 4000 }, (_, i) => `fresh ${i} entirely other text`).join("\n\n");
-    const t = performance.now();
-    const { diff } = diffPlanRounds(a, b);
-    expect(performance.now() - t).toBeLessThan(3000);
+    // 1.0 to 1.7 s of processor time here. Aligning the units with the `diff` package's array diff took 8 to 10 s.
+    const { value: { diff }, ms } = cpuMs(() => diffPlanRounds(a, b));
+    expect(ms).toBeLessThan(3000);
     expect(diff.coarse).toBe(true);
     expect(diff.units.every((u) => u.mark === "added")).toBe(true);
     expect(diff.removed.length).toBe(4000);
@@ -96,9 +103,9 @@ describe("diffPlanRounds", () => {
     const edited = blocks.slice();
     edited[100] = edited[100].replace("carefully", "slowly"); edited[1200] = `${edited[1200]} and more`; edited.splice(2000, 3);
     expect(a.length).toBeGreaterThan(190_000);
-    const t = performance.now();
-    const { diff } = diffPlanRounds(a, edited.join("\n\n"));
-    expect(performance.now() - t).toBeLessThan(1500);
+    // 0.5 to 0.7 s of processor time here. Holding every new unit against every old one by similarity, with no alignment first, took 24 s.
+    const { value: { diff }, ms } = cpuMs(() => diffPlanRounds(a, edited.join("\n\n")));
+    expect(ms).toBeLessThan(1500);
     expect(diff.counts.removed).toBe(3);
     expect(diff.counts.changed).toBe(2);
   });
