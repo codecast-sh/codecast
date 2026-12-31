@@ -43,7 +43,9 @@ describe("codecast's ci.yml, planned as GitHub runs it", () => {
       "guard, ratchet and cross-package tests",
       "test-web (1/2)",
       "test-web (2/2)",
-      "test-convex (1/1)",
+      "test-convex (1/3)",
+      "test-convex (2/3)",
+      "test-convex (3/3)",
       "build",
       "typecheck (web)",
       "typecheck (cli evals ci-scripts)",
@@ -75,7 +77,7 @@ describe("codecast's ci.yml, planned as GitHub runs it", () => {
 
   test("an unclassified path (or an empty diff) runs every job, as the classifier fails closed", () => {
     const { names } = started("push", ["somewhere-new/file.txt"]);
-    for (const job of ["build", "lint", "test-convex (1/1)", "test-platform", "test-shared", "test-mobile", "test-electron", "verify"]) expect(names).toContain(job);
+    for (const job of ["build", "lint", "test-convex (1/3)", "test-platform", "test-shared", "test-mobile", "test-electron", "verify"]) expect(names).toContain(job);
     expect(started("push", []).names).toEqual(names);
   });
 
