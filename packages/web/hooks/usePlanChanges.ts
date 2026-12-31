@@ -45,6 +45,8 @@ export type PlanChanges = {
 export type PlanChangesReading = { prepare?: (md: string) => string; titleOf?: (md: string) => string | null };
 
 const sentOf = (row: { sent_at?: number } | undefined) => (row?.sent_at ? "1" : "");
+/** A line end is no part of what the page draws: a plan saved with CRLF is read as the same plan saved with LF. */
+const lineEnds = (s: string | undefined) => (s && s.includes("\r") ? s.replace(/\r\n?/g, "\n") : s);
 const squash = (s: string | null) => (s ?? "").replace(/\s+/g, " ").trim();
 
 /**
@@ -62,20 +64,21 @@ export function usePlanChanges(planId: string | undefined, review: PlanReviewVie
   const [asked, setAsked] = useState<string | null>(null);
   const against = picked !== null && earlier.includes(picked) ? picked : earlier[0];
   const text = usePlanRoundText(planId, earlier.length ? against : undefined);
-  const roundText = text.row?.text;
+  const roundText = useMemo(() => lineEnds(text.row?.text), [text.row?.text]);
+  const shownLf = useMemo(() => lineEnds(shownText), [shownText]);
   const wasText = useMemo(() => (roundText === undefined ? undefined : prepare ? prepare(roundText) : roundText), [roundText, prepare]);
-  const currentText = useMemo(() => (shownText === undefined ? undefined : prepare ? prepare(shownText) : shownText), [shownText, prepare]);
+  const currentText = useMemo(() => (shownLf === undefined ? undefined : prepare ? prepare(shownLf) : shownLf), [shownLf, prepare]);
   const title = useMemo<TitleChange | null>(() => {
-    if (!titleOf || roundText === undefined || shownText === undefined) return null;
+    if (!titleOf || roundText === undefined || shownLf === undefined) return null;
     const was = squash(titleOf(roundText));
-    const now = squash(titleOf(shownText));
+    const now = squash(titleOf(shownLf));
     return was === now ? null : { was, now };
-  }, [titleOf, roundText, shownText]);
+  }, [titleOf, roundText, shownLf]);
   const sentWhere = useMemo(() => (row: SentNoteRow) => String(row.plan_id) === planId && row.round === against, [planId, against]);
   const sent = useCollectionRows<SentNoteRow>("planSentNotes", { where: sentWhere, sig: sentOf as any });
 
   const have = wasText !== undefined && currentText !== undefined;
-  const sameText = have && roundText === shownText;
+  const sameText = have && roundText === shownLf;
   const size = have ? Math.max(wasText.length, currentText.length) : 0;
   const tooLarge = size > MAX_COMPARE_CHARS;
   const cheap = size <= OPEN_COMPARE_CHARS;
