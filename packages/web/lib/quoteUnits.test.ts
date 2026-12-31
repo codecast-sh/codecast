@@ -113,3 +113,22 @@ describe("quoteUnitAt", () => {
     expect(quoteUnitAt(content as any, stray as any)).toBeNull();
   });
 });
+
+describe("chrome drawn between lines (data-reveal-slot) is no unit", () => {
+  const slot = (tag: string) => Object.assign(el(tag), { hasAttribute: (n: string) => n === "data-reveal-slot" });
+
+  test("a ghost list item takes no index and moves none", () => {
+    const a = el("LI");
+    const b = el("LI");
+    const content = el("DIV", [el("UL", [a, slot("LI"), b])]);
+    expect(units(content)).toEqual([a, b] as any);
+  });
+
+  test("a ghost table row, in a section or directly under the table, takes no index", () => {
+    const head = el("TR");
+    const r1 = el("TR");
+    const loose = el("TR");
+    const content = el("DIV", [el("TABLE", [el("THEAD", [head]), el("TBODY", [slot("TR"), r1]), slot("TR"), loose])]);
+    expect(units(content)).toEqual([head, r1, loose] as any);
+  });
+});
