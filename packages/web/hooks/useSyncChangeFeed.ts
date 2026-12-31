@@ -271,6 +271,7 @@ async function applyLogPage(
   convex: any,
   scopeKey: string,
   actions: LogAction[],
+  from: number,
   upTo: number,
   purgedTeams: Set<string>,
 ): Promise<void> {
@@ -376,8 +377,18 @@ async function applyLogPage(
   state.noteSyncLogApply(direct, byIds.length);
   tallyApply(direct, byIds.length);
   if (byIds.length) await applyEntityIds(convex, planFeedApply(byIds), { fromLog: true });
-  store.recordSyncMeta(scopeMetaKey(scopeKey), { cursor: upTo });
+  advanceScope(scopeKey, from, upTo);
 }
+
+/**
+ * The cursor moves on only from where its page began. The disk's older rows can join mid-page with a lower cursor
+ * (store/lateDisk): passing over it would skip what lies between, so the page's run ends and the next one starts there.
+ */
+function advanceScope(scopeKey: string, from: number, upTo: number): void {
+  if (rewound(scopeKey, from)) return;
+  useInboxStore.getState().recordSyncMeta(scopeMetaKey(scopeKey), { cursor: upTo });
+}
+const rewound = (scopeKey: string, from: number): boolean => (useInboxStore.getState().syncMeta[scopeMetaKey(scopeKey)]?.cursor ?? from) < from;
 
 // synclog_apply telemetry (E6/E10 acceptance signal): the direct-vs-refetch
 // tally, flushed at most once a minute while there is something to report and
@@ -477,14 +488,15 @@ export async function catchUpScope(
       return;
     }
     if (res.actions?.length) {
-      await applyLogPage(convex, head.scope_key, res.actions, res.nextFrom, purgedTeams);
+      await applyLogPage(convex, head.scope_key, res.actions, from, res.nextFrom, purgedTeams);
     } else if (typeof res.nextFrom === "number" && res.nextFrom > from) {
-      useInboxStore.getState().recordSyncMeta(scopeMetaKey(head.scope_key), { cursor: res.nextFrom });
+      advanceScope(head.scope_key, from, res.nextFrom);
     } else if (!res.hasMore) {
       // Empty range below a moving head (coalescing moved rows past us):
       // nothing left to apply — the head subscription will wake us again.
       return;
     }
+    if (rewound(head.scope_key, from)) return;
     from = Math.max(from, typeof res.nextFrom === "number" ? res.nextFrom : from);
     if (!res.hasMore) return;
   }
