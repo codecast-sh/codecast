@@ -187,6 +187,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v54 (ct-120153): a subagent its parent's end released holds no nested seat
   // once finished (finishedChild). No fixture row is released from a parent, so none moved.
   54: "fb4411d0e118d188",
+  // v55 (ct-122690): a done pin outranks a worker at rest. No fixture row has both, so none moved.
+  55: "fb4411d0e118d188",
 };
 
 type Expected = {

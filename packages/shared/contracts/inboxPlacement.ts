@@ -216,12 +216,15 @@ export function pinAskStands(row: StoppedRow & { thread_state?: string | null; t
   return row.last_turn_origin === "machine" && (row.thread_state_status === "blocked" || accountStopped(row)) && pinAsksPerson(row);
 }
 
+/** Its machine is kept for its records, so nothing continues the stop until that ends. */
+export const rowKeptForRecords = (row: Pick<StoppedRow, "session_error">): boolean => row.session_error === RECORDS_KEPT_NOTE;
+
 /** Codecast continues this stopped session by itself: the recovery pass wrote
  *  when it looks again (convex lib/recoveryWait.ts), and that time is ahead.
  *  On a machine kept for its records it waits for that to end, unless the
  *  turn that was cut off was a person's. */
 export function rowRecoveryWaits(row: StoppedRow, epoch: number): boolean {
-  return accountStopped(row) && ((row.recovery_until ?? 0) > epoch || (row.session_error === RECORDS_KEPT_NOTE && row.last_turn_origin === "machine"));
+  return accountStopped(row) && ((row.recovery_until ?? 0) > epoch || (rowKeptForRecords(row) && row.last_turn_origin === "machine"));
 }
 
 // conversations.start_queue_key: set while the session waits in the work queue
@@ -291,7 +294,9 @@ export function rowWakeInputs(
       !pinAsks(),
     // Like every structural park, only while the machine delivered the last
     // turn: a person who spoke last reads the answer under Done.
-    parkedWakeLive: rowParkedWakeLive(row, epoch) && rowLastTurnAllowsPark(row),
+    // A worker at rest does not reopen what the agent declared done.
+    parkedWakeLive: rowParkedWakeLive(row, epoch) && rowLastTurnAllowsPark(row) &&
+      !(row.parked_wake_kind === "worker" && row.thread_state_status === "done" && !pinPredatesTurn),
     // The person put the session's priority to sleep: a snooze of their own,
     // which a person's turn ends as a send ends a snooze.
     prioritySleep: row.parked_wake_kind === "priority" && rowLastTurnAllowsPark(row),

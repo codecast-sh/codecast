@@ -10,7 +10,7 @@
 // row shape. The words for a wake stay with each surface (web
 // components/inbox/dormantWake.ts dormantWakeLabel).
 import { DORMANT_CLAIM_TTL_MS } from "./agentStatus";
-import { rowParkedWakeLive, rowRecoveryWaits } from "./inboxPlacement";
+import { rowKeptForRecords, rowParkedWakeLive, rowRecoveryWaits } from "./inboxPlacement";
 import { MACHINE_WAIT_SHOWN_MS, queueWaitSince } from "./machineWait";
 import { threadStateHeadline, threadStateRows } from "./threadState";
 
@@ -54,8 +54,9 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
    *  is its worker and reports to it. */
   | { kind: "spawn" }
   /** Stopped by a usage limit or a sign-in, and codecast continues it by
-   *  itself (recovery_until). `reason` is the stop's kind. */
-  | { kind: "recovery"; reason: "limit" | "auth" }
+   *  itself (recovery_until), or its machine is `kept` for its records and only
+   *  a message wakes it before that ends. `reason` is the stop's kind. */
+  | { kind: "recovery"; reason: "limit" | "auth"; kept: boolean }
   /** Only waits stand (parked_wake_kind "wait"): on the held task, or set on
    *  another. The row does not say which wait, nor who set it. */
   | { kind: "wait" }
@@ -196,7 +197,7 @@ export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, 
  *  or the agent's unverified claim. */
 export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWakeSession, triggers: T[], now: number, queuePlace: number | null = null): SleepingWake<T> {
   if (session.start_queue_key != null) return { kind: "queued", place: queuePlace };
-  if (rowRecoveryWaits(session, now)) return { kind: "recovery", reason: session.pending_api_error_kind === "auth" ? "auth" : "limit" };
+  if (rowRecoveryWaits(session, now)) return { kind: "recovery", reason: session.pending_api_error_kind === "auth" ? "auth" : "limit", kept: rowKeptForRecords(session) };
   const armed = triggers.filter((r) => isArmedTrigger(r) && !isSpawnOnlyTrigger(r, session));
   const next = soonest(armed);
   if (next) return { kind: "trigger", row: next, others: armed.length - 1 };
