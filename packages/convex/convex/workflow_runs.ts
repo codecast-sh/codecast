@@ -70,6 +70,7 @@ import { runWorkKey, sameRunWork } from "./lib/changeKey";
 import { changeOpen, requireChange } from "./lib/codeChangeRead";
 import { GATE_PRESENT_AGAIN, runLive } from "./lib/runLive";
 import { taskStillOf } from "./lib/changeTasks";
+import { landedSince } from "./lib/unlandedChange";
 import { changeWordsOf, graphForRunner, knowsChanges, reportRefusal, runStarted, startOfRun, type RunChangeArgs } from "./lib/runChange";
 import { runEndStatus, settleRunTask, settleRunWork } from "./lib/runTaskEnd";
 import { changeSourceValidator, resolveChangeArgs } from "./codeChangesSchema";
@@ -2111,7 +2112,8 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
     if (e.superseded && e.superseded.why !== "newer_run") continue;
     const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
     const change = run.change_id ? await ctx.db.get(run.change_id) : null;
-    if (change ? !changeOpen(change) : task && isTerminalTaskStatus(task.status)) continue;
+    // A run that stopped after its change reached main another way (a batch, by hand) asks nothing of anyone.
+    if (change ? !changeOpen(change) : task && (isTerminalTaskStatus(task.status) || (run.status === "failed" && (await landedSince(ctx, run, task))))) continue;
     runs.push({
       _id: run._id,
       status: run.status as ShippingRun["status"],

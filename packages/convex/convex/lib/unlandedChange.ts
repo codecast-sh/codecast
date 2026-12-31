@@ -170,6 +170,10 @@ export async function changeStands(ctx: Ctx, task: Doc<"tasks">): Promise<"lande
   return landed ? "landed" : null;
 }
 
+/** Whether the change of a run without its own record reached main since the run began, by the run or by hand, with nothing of it pushed after. */
+export const landedSince = async (ctx: Ctx, run: Pick<Run, "created_at" | "merge">, task: Doc<"tasks">): Promise<boolean> =>
+  Math.max(ownLandedAt(task), run.merge?.at ?? 0) > run.created_at && (await changeStands(ctx, task)) === "landed";
+
 export const unlandedChange = async (ctx: Ctx, task: Doc<"tasks">): Promise<boolean> => (await changeStands(ctx, task)) === "unlanded";
 
 /**
