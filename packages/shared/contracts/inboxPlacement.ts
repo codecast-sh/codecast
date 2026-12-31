@@ -203,10 +203,11 @@ const accountStopped = (row: StoppedRow) => row.pending_api_error === true && (r
 /** The pin's "You:" line: what the agent asks of the person. */
 const pinAsksPerson = (row: { thread_state?: string | null }) => !!row.thread_state && !!threadStateAskRow(threadStateRows(`.\n${row.thread_state}`));
 
-/** A machine's message opened a turn the account refused, so the agent never
- *  took it: what its pin asks of the person still stands, whatever its status. */
-export function pinAskCutOff(row: StoppedRow & { thread_state?: string | null }): boolean {
-  return accountStopped(row) && row.last_turn_origin === "machine" && pinAsksPerson(row);
+/** The pin asks something of the person and only machines have opened turns
+ *  since, so nobody has answered it: a blocked pin's ask, or any pin's when the
+ *  account refused that turn and the agent never took it. */
+export function pinAskStands(row: StoppedRow & { thread_state?: string | null; thread_state_status?: string | null }): boolean {
+  return row.last_turn_origin === "machine" && (row.thread_state_status === "blocked" || accountStopped(row)) && pinAsksPerson(row);
 }
 
 /** Codecast continues this stopped session by itself: the recovery pass wrote
