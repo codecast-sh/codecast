@@ -46,7 +46,7 @@ import { applyHideTransition, cascadeHideToNestedChildren } from "./cleanup";
 import { paginationOptsValidator } from "convex/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { AgentStatus } from "@codecast/shared/contracts";
-import { PATCHABLE_CONVERSATION_FIELDS, dialogRowFields, forkSeedClientId, isCompactionSummaryMessage, openToolBlocker } from "@codecast/shared/contracts";
+import { PATCHABLE_CONVERSATION_FIELDS, dialogAsks, dialogRowFields, forkSeedClientId, isCompactionSummaryMessage, openToolBlocker } from "@codecast/shared/contracts";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
 import { isHotRow, packLivenessResult, packWireMap, splitRows } from "@codecast/shared/contracts/inboxSplit";
@@ -8745,8 +8745,9 @@ async function enrichInboxSessionRow(
   // poll's tool_use line out of order relative to surrounding entries), so it
   // would miss exactly the blocked sessions we care about. The order("desc")
   // read below is authoritative.
-  let awaitingInput = false;
-  if (!skip?.auq && (!isIdle || agentStatus === "hibernated") && conv.message_count > 0) {
+  let awaitingInput = dialogAsks(conv, agentStatus);
+  if (awaitingInput) isIdle = true;
+  else if (!skip?.auq && (!isIdle || agentStatus === "hibernated") && conv.message_count > 0) {
     const lastMsg = await ctx.db
       .query("messages")
       .withIndex("by_conversation_timestamp", (q: any) =>
@@ -10853,6 +10854,7 @@ export function deriveLivenessAt(
     producing_until: producingUntil,
     last_role_is_user: lastRoleIsUserOf(reads.lastMsgRole, reads.lastUserMessage),
     auq_open: reads.auqOpen,
+    ...dialogRowFields(conv),
     open_tasks: openTasks?.tasks ?? null,
     open_tasks_at: openTasks?.at ?? null,
     activity: conv.activity ?? null,

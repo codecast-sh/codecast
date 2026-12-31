@@ -191,6 +191,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   55: "fb4411d0e118d188",
   // v56: a settle judged done stays done when its process exits. No fixture row has both, so none moved.
   56: "fb4411d0e118d188",
+  // v57: an open terminal dialog asks until its process stops. No fixture row shows one, so none moved.
+  57: "fb4411d0e118d188",
 };
 
 type Expected = {

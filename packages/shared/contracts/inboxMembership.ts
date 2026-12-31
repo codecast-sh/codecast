@@ -264,6 +264,12 @@ export function openDialogOf(row: DialogRow): { key: string; machine: string | n
   return { key: row.dialog_key, machine: row.dialog_machine ?? null };
 }
 
+/** An open terminal dialog asks for as long as it is on screen: past the trust
+ *  its session's quiet status loses (trustedStatusAt), until the process stops. */
+export function dialogAsks(row: DialogRow, agentStatus: string | null | undefined): boolean {
+  return agentStatus !== "stopped" && !!openDialogOf(row);
+}
+
 /** The dialog stamps an inbox row carries: what openDialogOf reads, and which opening it is. */
 export const dialogRowFields = (conv: DialogStamps) => ({
   dialog_count: conv.dialog_count ?? null,

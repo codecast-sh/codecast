@@ -5,6 +5,8 @@ import { settledIdleWorld, withSessionPingsOn, type Rec } from "./notifications.
 import { scheduleAskCheck, waitStampsPatch } from "./lib/terminalDialog";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { computeInboxSessions } from "./conversations";
+import { cliSessionClassifier } from "./cliSessionClassifier";
+import { deriveConversationVerdict } from "./lib/conversationVerdict";
 import { makeFakeDb } from "./testDb";
 
 // A terminal's own dialog on a session an agent owns: every agent message is
@@ -136,6 +138,22 @@ describe("a terminal dialog on an agent-owned session", () => {
       expect((await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" })).notified).toBe(true);
       expect(rung(tables)).toEqual([["u1", "conv1"]]);
       expect(["questions", "needs_input"]).toContain(await bucket(tables));
+    }
+  });
+
+  test("two quiet hours later the dialog still asks on every surface, whatever the session had declared", async () => {
+    const quiet = now - 2 * 3_600_000;
+    for (const pin of [{}, { thread_state_status: "done", thread_state: "Shipped", thread_state_at: quiet }, { thread_state_status: "dormant", thread_state: "Waiting on CI", thread_state_at: quiet }]) for (const status of ["working", "idle", "stopped"]) {
+      const { ctx, tables } = await world(owned.nobody, ask(true), ["conv1"], pin);
+      Object.assign(tables.conversations[0], { updated_at: quiet });
+      Object.assign(tables.managed_sessions[0], { agent_status: status, agent_status_updated_at: quiet, last_heartbeat: Date.now() });
+      const asks = status !== "stopped", conv = tables.conversations[0];
+      const cli = await cliSessionClassifier(ctx as any, Date.now()).rowFields(conv);
+      const { sessions } = await computeInboxSessions({ db: makeFakeDb(JSON.parse(JSON.stringify(tables))) } as any, "u1" as any, { projection: true });
+      const row: any = sessions.find((s: any) => s._id === "conv1");
+      const verdict = await deriveConversationVerdict(ctx as any, conv, tables.managed_sessions[0], Date.now());
+      expect([cli.awaiting_input, row.awaiting_input, verdict.awaitingInput]).toEqual([asks, asks, asks]);
+      if (asks) expect([cli.work_state, row.bucket, verdict.state]).toEqual(["needs_input", "questions", "needs_input"]);
     }
   });
 

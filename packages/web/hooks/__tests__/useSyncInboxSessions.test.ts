@@ -65,6 +65,17 @@ describe("shouldPlayWaitingSound", () => {
     expect(plays).toEqual([true, false, false, true]);
   });
 
+  it("does not ring again for an open terminal dialog once its quiet session's status is no longer trusted", () => {
+    const notified = new Map<string, string>();
+    const open = { ...baseSession, agent_status: "working" as const, awaiting_input: true, dialog_count: 5, dialog_key: "mac:1", dialog_at: 100 };
+    let result = apply([{ ...baseSession, agent_status: "working", awaiting_input: false }], null, notified);
+    result = apply([open], result.nextWaiting, notified);
+    expect(result.play).toBe(true);
+    result = apply([{ ...open, agent_status: "idle", is_idle: true, awaiting_input: false, updated_at: Date.now() - 2 * 3_600_000, agent_status_updated_at: Date.now() - 2 * 3_600_000 }], result.nextWaiting, notified);
+    expect(result.play).toBe(false);
+    expect([...result.nextWaiting.values()]).toEqual([true]);
+  });
+
   it("plays again for a new waiting episode on the same session", () => {
     const notified = new Map<string, string>();
 
