@@ -12,7 +12,7 @@ import { redactSecrets } from "./redact";
 import { askClassifier } from "./lib/priorityClassifierHook";
 import { isLowSignalPrompt, extractTitleJson, NAME_WORK_NOT_IDS } from "./lib/titleText";
 import { firstPromptOf } from "./lib/titleSchedule";
-import { namedWorkFor, type NamedWork } from "./lib/namedWork";
+import { namedWorkFor, withWorkNamed, type NamedWork } from "./lib/namedWork";
 
 /** A hosted turn's answer has landed in full: name the conversation from it
  *  now. The count milestone at message 2 fires while the reply is still
@@ -658,10 +658,7 @@ export function buildTitleMessageContext(
       `=== Most recent activity ===\n${recentWindow.map((m) => fmt(m, RECENT_CHARS)).join("\n\n")}`
     );
   }
-  if (named.length) {
-    sections.push(`=== What the ids above are called ===\n${named.map((w) => `${w.id}: ${w.title}`).join("\n")}`);
-  }
-  return sections.join("\n\n");
+  return withWorkNamed(sections.join("\n\n"), named);
 }
 
 // A short title is a NAME: one or two words, no sentence punctuation, within
