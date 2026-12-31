@@ -157,6 +157,7 @@ import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
 import { foreignDaemonService, logOnce, ownsDaemonService, readServiceUnit, unitCommand, unitRunsCommand } from "./daemonService.js";
+import { closedOff } from "./closedOff.js";
 import { autostartDisabledByEnv, ensureKeepSessionsDropIn, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
 import { findSystemDaemonUnit, isTemplateInstance } from "./systemdUnits.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
@@ -1061,6 +1062,8 @@ function ensureDaemonRunning(): void {
   if (autostartDisabledByEnv()) return;
   const config = readConfig();
   if (!config?.auth_token || messagingOnly(config)) return;
+  // From a sandbox neither a start nor a version bounce: the daemon would live in the sandbox.
+  if (closedOff()) return;
   if (isDaemonRunning()) {
     try {
       const runningVersion = fs.existsSync(VERSION_FILE)
@@ -1627,6 +1630,8 @@ function stopDaemon(): void {
  * up on the new code; a start that failed has printed why and set the exit code.
  */
 function bounceDaemonIfBuildChanged(previous: Set<number>, installedAt: number | null): boolean {
+  // The daemon it would start lives in this sandbox; the machine's own takes the new version at its next check.
+  if (closedOff()) return false;
   // One that came up during the update may run the old code too.
   if (previous.size === 0 && !isDaemonRunning()) return false;
 
@@ -1668,6 +1673,12 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   // here: cast start, cast restart, and the installer re-run on a signed-in machine.
   if (messagingOnly(readConfig())) {
     console.log(MESSAGING_ONLY_NO_DAEMON_MESSAGE);
+    return;
+  }
+  // A container of one user may run its own daemon when asked to; without a network none can work.
+  if (closedOff() === "network") {
+    console.error("This command runs in a sandbox without a network, where a daemon cannot work. Start it from a normal shell: cast start");
+    process.exitCode = 1;
     return;
   }
   ensureConfigDir();

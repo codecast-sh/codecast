@@ -269,6 +269,7 @@ describe("a macOS restart ends on the new code", () => {
       readConfig: () => ({ messaging_only: opts.messagingOnly }),
       readConfigToEdit: () => ({ messaging_only: opts.messagingOnly }),
       messagingOnly: (config: { messaging_only?: boolean }) => !!config.messaging_only,
+      closedOff: () => null,
       MESSAGING_ONLY_NO_DAEMON_MESSAGE: "messaging-only",
       readRunningBuildId: () => stamp()?.code ?? null,
       selfExecArgv: () => ["cast", "_build-id"],
