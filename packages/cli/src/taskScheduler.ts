@@ -432,7 +432,7 @@ export class TaskScheduler {
     const agentType = launched.launch.agent;
     const tmuxSession = runTmuxSession(agentType, taskId);
     // A run is a child of the session that set the trigger and takes its no-memory flag, asked of the server at each run.
-    const memory = await (await import("./noMemoryLaunch.js")).triggerRunMemory(this.syncService, task.originating_conversation_id, agentType, this.log, stableLaunchMode(this.config?.stable_mode) === null);
+    const memory = await (await import("./noMemoryLaunch.js")).triggerRunMemory(this.syncService, task.created_by_conversation_id ?? task.originating_conversation_id, agentType, this.log, stableLaunchMode(this.config?.stable_mode) === null);
     if (memory.refused) { await this.syncService.failTaskRun(task._id, this.daemonId, memory.refused); return false; }
 
     const parked = agentType === "claude" ? task.parked_run_session_uuid : undefined;

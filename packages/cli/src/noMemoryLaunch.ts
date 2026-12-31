@@ -263,16 +263,16 @@ export async function fencedStartRefusal(
     : { code: "NO_MEMORY_UNSUPPORTED", message: "This session runs without memory, and the fenced execution runtime cannot start it that way yet." };
 }
 
-/** A scheduled run takes the flag of the session that set its trigger (none when the trigger has no session). */
+/** A scheduled run takes the flag of the session that set its trigger (none when the trigger has no session), the one the server names too (convex lib/noMemoryDecide.ts triggerSession). */
 export function triggerRunMemory(
   server: NoMemoryServer,
-  originatingConversationId: string | undefined | null,
+  triggerConversationId: string | undefined | null,
   agent: AgentClientId,
   log: (line: string, level?: "warn" | "error") => void,
   hookless?: boolean,
 ): Promise<NoMemoryGate> {
   // The run fails with its own words (nobody is there to send a message), and the session that set the trigger is not marked failed for it.
-  return gateNoMemory(server, originatingConversationId, agent, log, { quiet: true, hookless }).then((gate) => gate.refused ? { ...gate, refused: NO_MEMORY_UNKNOWN_RUN_TEXT } : gate);
+  return gateNoMemory(server, triggerConversationId, agent, log, { quiet: true, hookless }).then((gate) => gate.refused ? { ...gate, refused: NO_MEMORY_UNKNOWN_RUN_TEXT } : gate);
 }
 
 /** What a workflow run says when the flag of its own session cannot be told. */
