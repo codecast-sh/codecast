@@ -274,6 +274,23 @@ test("the startup path repair sends the server no folder of a session outside th
   expect([...repaired.values()].filter(projectPath => projectPath !== SELECTED)).toEqual([]);
 }, 90_000);
 
+test("a second start sends nothing the server already answered for, rows it has and rows it does not", async () => {
+  const known = claudeSession(SELECTED);
+  const unknown = claudeSession(SELECTED);
+  let sent: string[] = [];
+  const server = strictStub<SyncService>("SyncService", {
+    updateProjectPath: async (sessionId) => {
+      sent.push(sessionId);
+      return { updated: false, known: sessionId !== unknown };
+    },
+  });
+  await repairProjectPaths(server, ONLY_SELECTED);
+  expect(sent).toEqual(expect.arrayContaining([known, unknown]));
+  sent = [];
+  await repairProjectPaths(server, ONLY_SELECTED);
+  expect(sent).toEqual([]);
+}, 90_000);
+
 test("Codex: a conversation gets no more messages once its folder leaves the selected projects", async () => {
   const { sessionId, file, pass } = codexSession(OUTSIDE);
   const conversations = { [sessionId]: "conversation-synced-earlier" };

@@ -5594,10 +5594,11 @@ export const updateProjectPath = mutation({
       .first();
 
     if (!conversation) {
-      return { updated: false };
+      // `known: false`: the daemon stops asking until it has a conversation for the session.
+      return { updated: false, known: false };
     }
     if (args.device_id && conversation.owner_device_id && conversation.owner_device_id !== args.device_id) {
-      return { updated: false };
+      return { updated: false, known: true };
     }
 
     if (
@@ -5605,7 +5606,7 @@ export const updateProjectPath = mutation({
       (!args.git_root || conversation.git_root === args.git_root) &&
       (!args.git_remote_url || conversation.git_remote_url === args.git_remote_url)
     ) {
-      return { updated: false };
+      return { updated: false, known: true };
     }
 
     const patch: Record<string, any> = { project_path: args.project_path };

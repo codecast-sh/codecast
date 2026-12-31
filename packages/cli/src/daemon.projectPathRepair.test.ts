@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { managedWorktreeName, projectPathRepairKey, projectPathRepairNeeded } from "./daemon.js";
+import { managedWorktreeName, projectPathRepairKey, projectPathRepairNeeded, unknownToServer } from "./daemon.js";
 
 // The boot sweep sends conversations:updateProjectPath only for transcripts
 // whose (path, git root) the server has not already confirmed for that session.
@@ -27,6 +27,14 @@ describe("projectPathRepairNeeded", () => {
     const plan = projectPathRepairNeeded({}, "sess-x", "/p", "/g");
     expect(plan.send).toBe(true);
     expect(projectPathRepairNeeded({ "sess-x": plan.key }, "sess-x", "/p", "/g").send).toBe(false);
+  });
+
+  test("a session the server has no row for is sent again only once this daemon has a conversation for it, or it moved", () => {
+    const kept = { "sess-u": unknownToServer(projectPathRepairKey("/p", "/g")) };
+    const again = projectPathRepairNeeded(kept, "sess-u", "/p", "/g", undefined, false);
+    expect(again).toMatchObject({ send: false, keep: kept["sess-u"] });
+    expect(projectPathRepairNeeded(kept, "sess-u", "/p", "/g", undefined, true).send).toBe(true);
+    expect(projectPathRepairNeeded(kept, "sess-u", "/moved", "/g", undefined, false).send).toBe(true);
   });
 
   test("path and git root cannot alias each other in the key", () => {
