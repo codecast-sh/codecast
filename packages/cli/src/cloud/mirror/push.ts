@@ -5,7 +5,6 @@ import { gzip } from "node:zlib";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { atomicWriteFile } from "../../atomicWrite.js";
 import { CODECAST_OWNED_HOME_PATHS, CODEX_HOOK_APPROVAL_REL } from "../../codecastOwned.js";
 import { readLocalConfig } from "../../config/readLocalConfig.js";
 import { defaultConfigDir } from "../../config/configDir.js";
@@ -25,6 +24,7 @@ import { projectDestination, projectPathMappings, readProjectRegistrations, unre
 import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.js";
 import { goneSourceRoots, noteGone } from "./heldProjects.js";
 import { AGENT_RUNTIME_ROOTS, GONE_PROJECT_REASON, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
+import { readLocalStamps, writeLocalStamps, type LocalMirrorStamp, type LocalMirrorStamps } from "./laptopStamps.js";
 import { KEY_FILE_REASON, KeyFiles, keyCheckouts } from "./keyFiles.js";
 import { projectTrim } from "./projectTrim.js";
 import { transformByKind, type MirrorKind, type TransformContext } from "./transform.js";
@@ -406,43 +406,6 @@ const MIRROR_VERIFY_COMMAND = `${HOST_PATH_EXPORT}; cast --version; cast cloud m
 /** The host stamp after verification against actual bytes and modes, with the version of the cast that answered. */
 export async function readRemoteMirrorStamp(host: RemoteHost, timeoutMs = MIRROR_STAMP_TIMEOUT_MS, signal?: AbortSignal, command = MIRROR_VERIFY_COMMAND, strict = false): Promise<MirrorStamp | null> {
   return readVerifyReply(await mirrorSsh(host, command, { timeoutMs, signal, what: "reading the host's mirror stamp" }), strict);
-}
-
-// ---------------------------------------------------------------------------
-// Laptop stamps
-// ---------------------------------------------------------------------------
-
-export interface LocalMirrorStamp {
-  hash: string;
-  at: string;
-  last_failure?: { reason: string; at: string; hash: string };
-  /**
-   * The host's receiver last said it releases, never deletes, a tracked
-   * project file the bundle stops carrying (apply.ts). A hint for which bundle
-   * the fast tick hashes; a push narrows only on the --verify read it makes
-   * just before sending.
-   */
-  keeps_tracked?: boolean;
-}
-
-export type LocalMirrorStamps = Record<string, LocalMirrorStamp>;
-
-export function localStampsFile(): string {
-  return path.join(defaultConfigDir(), "browser", "mirror-pushes.json");
-}
-
-export function readLocalStamps(file = localStampsFile()): LocalMirrorStamps {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-export function writeLocalStamps(stamps: LocalMirrorStamps, file = localStampsFile()): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  atomicWriteFile(file, JSON.stringify(stamps, null, 2) + "\n", { mode: 0o600 });
 }
 
 // ---------------------------------------------------------------------------

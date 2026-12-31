@@ -13,7 +13,8 @@ import { applyMirrorBundle, mirrorVerifyAnswer, readStamp, verifyMirrorStamp } f
 import { parseMirrorBundle } from "./bundle";
 import { pullHostMemory } from "./memoryBack";
 import { readProjectRegistrations, registerProjectContext, unregisterProjectContext } from "./projectRefresh";
-import { buildHomeMirror, mirrorHomeToHost, resetBuildCache, runMirrorTick, type LocalMirrorStamps, type MirrorDeps } from "./push";
+import { buildHomeMirror, mirrorHomeToHost, resetBuildCache, runMirrorTick, type MirrorDeps } from "./push";
+import type { LocalMirrorStamps } from "./laptopStamps";
 
 let dir: string, local: string, remote: string, app: string, gone: string, away: string, appTarget: string, goneTarget: string, file: string;
 let host: { address: string; user: string; keyPath: string; homeDir: string; remoteBaseDir: string };
