@@ -366,6 +366,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   // Machine and agent control
   convCommand: MACHINE,
   cloudHostAction: MACHINE,
+  answerLeavingLogin: MACHINE,
   setRoutingPool: SETTINGS,
   setCloudAutoscale: SETTINGS,
   restartSession: MACHINE,

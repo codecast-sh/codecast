@@ -636,11 +636,12 @@ describe("the daemon's login rounds", () => {
     writeHosts([awake, asleep]);
     const theirs = path.join(there, ".codecast", "provider-keys.json");
     let up = [awake, asleep], keys: string | null = KEYS;
-    const lines: string[] = [];
-    const r = new LoginRounds({ hosts: async () => up.map(toRemoteHost), readKeys: () => keys, keysGone: () => true, revive: async () => 0, log: (l) => lines.push(l) });
+    const lines: string[] = [], cleared: string[] = [];
+    const r = new LoginRounds({ hosts: async () => up.map(toRemoteHost), readKeys: () => keys, keysGone: () => true, revive: async () => 0, cleared: (h) => cleared.push(h.address), log: (l) => lines.push(l) });
     const tick = () => r.keys("tick", { onlyIfChanged: true });
     await tick();
     dialed();
+    expect(cleared).toEqual([]);
     for (const none of [null, "{}\n"]) {
       keys = none;
       up = [awake];
@@ -655,6 +656,7 @@ describe("the daemon's login rounds", () => {
       expect(lines.at(-1)).toBe(`[REMOTE-KEYS] pushed provider keys to ${to(asleep)} (tick, cleared)`);
       await tick();
       expect(dialed()).toEqual([]);
+      expect(cleared.splice(0)).toEqual([awake, asleep].map((h) => toRemoteHost(h).address));
       keys = KEYS;
       await tick();
       expect(dialed()).toEqual([to(awake), to(asleep)].sort());

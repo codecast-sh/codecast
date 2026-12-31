@@ -20,10 +20,22 @@ const LAPTOP_SNIPPETS = Object.fromEntries(
   ["browser", "computer", "check", "vault", "limits", "skills", "memory", "messaging", "tasks", "state", "pr", "decide", "publish", "visual", "triggers", "workflows", "orchestration"].map((s) => [s, true]),
 );
 
+/** `?acme-logins=leaving` in the address: Codex is signed out on the laptop and about to leave the cloud machines, and one login on acme-linux comes from another Mac. */
+const loginReport = (now: number) =>
+  typeof location !== "undefined" && new URLSearchParams(location.search).get("acme-logins") === "leaving"
+    ? {
+        leaving: [{ login: "codex", since: now - 5 * HOUR, at: now + 19 * HOUR, machines: [LINUX_ID, MAC_ID] }],
+        refused: [{ login: "gh", machine: LINUX_ID, on_record: STUDIO_ID, at: now - 5 * HOUR }],
+      }
+    : undefined;
+const STUDIO_ID = "acme-studio";
+
 export const MACHINE_ROSTER = (now: number) => {
   const [laptop, linux] = MACHINES(now) as any[];
+  const report = loginReport(now);
   return [
-    { ...laptop, cli_version: "1.1.240", provider_key_pubkey: "acme-fixture-pubkey-not-a-real-key", managed_provider_ids: [], settings: { snippets: LAPTOP_SNIPPETS, stable_mode: "team", stable_global: false, hooks_enabled: true, auto_update: true } },
+    ...(report ? [{ device_id: STUDIO_ID, label: "acme-studio", display_name: "Alex's Mac Studio", platform: "darwin", last_seen: now, is_remote: false, online: true, local_project_roots: [], cli_version: "1.1.240" }] : []),
+    { ...laptop, ...(report ? { login_report: report } : {}), cli_version: "1.1.240", provider_key_pubkey: "acme-fixture-pubkey-not-a-real-key", managed_provider_ids: [], settings: { snippets: LAPTOP_SNIPPETS, stable_mode: "team", stable_global: false, hooks_enabled: true, auto_update: true } },
     {
       ...linux,
       cli_version: "1.1.240",

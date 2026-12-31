@@ -73,6 +73,12 @@ function goneForGood(seen: SeenLogins, dir: string, now: number): Set<string> {
 /** The same from what the daemon wrote down, for a process beside it. */
 export const loginsGoneForGood = (dir: string, now = Date.now()): Set<string> => goneForGood(readSeenLogins(dir), dir, now);
 
+/** The names a person said stay on the hosts, for as long as they are gone. */
+export function keptOnHosts(dir: string): Set<string> {
+  const seen = readSeenLogins(dir);
+  return new Set(Object.entries(readAnswers(dir)).filter(([name, a]) => a.says === "keep" && seen[name]?.gone === a.of).map(([name]) => name));
+}
+
 /** Writes a person's answer about logins that are missing now; false when one of them is not missing any more. */
 export function answerGoneLogins(dir: string, asked: Record<string, number>, says: GoneAnswer["says"]): boolean {
   const seen = readSeenLogins(dir);

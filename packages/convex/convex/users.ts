@@ -724,6 +724,8 @@ export const daemonHeartbeat = mutation({
     return {
       // The device row's open update request (Settings > Daemon's Update).
       update_request: updateRequest,
+      // The person's presses on a login that is about to leave their machines (loginReports.ts).
+      login_answers: deviceRow?.login_answers as Doc<"devices">["login_answers"],
       // The daemon stops uploading logs while this is true (lib/telemetryOptOut.ts); old daemons ignore it.
       telemetry_opt_out: rowOptedOut(user),
       sync_mode: user?.sync_mode ?? "all",

@@ -21,6 +21,8 @@ import { ConfirmButton } from "../integrations/parts";
 import { deviceDisplayName, relativeSeen, useDevices, type Device } from "../DeviceBadge";
 import { useHostLoads } from "../../hooks/useHostLoads";
 import { formatHostLoad } from "../../lib/hostLoad";
+import { useT } from "../../hooks/useI18n";
+import { loginsFrom, loginsFromWords } from "../../lib/loginNotices";
 import { AddCloudHost } from "./AddCloudHost";
 import { CloudAutoscale } from "./CloudAutoscale";
 
@@ -110,17 +112,20 @@ function SetupRow({ h, laptop }: { h?: HostReadiness; laptop: string }) {
   return <Row tone="ok" label="Your setup">agent config, skills, shell and memory in step · {m.files.toLocaleString()} files{when ? ` · ${when}` : ""}</Row>;
 }
 
-function LoginsRow({ h, r, laptop }: { h?: HostReadiness; r?: CloudHostReport; laptop: string }) {
+function LoginsRow({ h, r, laptop, deviceId }: { h?: HostReadiness; r?: CloudHostReport; laptop: string; deviceId: string }) {
+  const t = useT();
+  const from = loginsFrom(deviceId, useDevices().devices);
   const have = h?.logins ?? [];
   const held = r?.logins_held ?? [];
   const list = have.length > 8 ? `${have.slice(0, 8).join(", ")} +${have.length - 8}` : have.join(", ");
-  if (!have.length && !held.length) return <Row tone="idle" label="Logins">none copied yet</Row>;
+  if (!have.length && !held.length && !from.length) return <Row tone="idle" label="Logins">none copied yet</Row>;
   return (
     <Row
       tone={held.length ? "warn" : "ok"}
       label="Logins"
-      fix={held.length ? (
+      fix={held.length || from.length ? (
         <span className="block space-y-0.5">
+          {from.map((x) => <span key={x.logins.join()} className="block" data-logins-from>{loginsFromWords(x, t)}</span>)}
           {held.slice(0, 5).map((x) => <span key={x.id} className="block"><span className="text-sol-yellow">{x.id}</span> held back: {x.reason}.{/expir|lapsed|stale|refresh/i.test(x.reason) ? ` Sign in again on ${laptop} and it follows.` : ""}</span>)}
         </span>
       ) : undefined}
@@ -194,7 +199,7 @@ export function CloudHostPanel({ d }: { d: Device }) {
       <ul className="mt-2 space-y-1.5">
         <LoadRow deviceId={d.device_id} asleep={asleep} />
         <SetupRow h={h} laptop={laptop} />
-        <LoginsRow h={h} r={r} laptop={laptop} />
+        <LoginsRow h={h} r={r} laptop={laptop} deviceId={d.device_id} />
         <ToolsRow h={h} />
         <HostSetupRow h={h} />
       </ul>

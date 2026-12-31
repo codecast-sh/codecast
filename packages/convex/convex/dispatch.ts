@@ -34,6 +34,7 @@ import { performSetDeviceDirectLinks } from "./peerLinks";
 import { performSetAgentProfileLook, performSetClaudeProfileLook } from "./claudeProfileLooks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
 import { performSetDeviceReservation } from "./deviceReservation";
+import { performAnswerLeavingLogin } from "./loginReports";
 import { performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
 import { enqueueStartSession } from "./lib/startQueue";
 import { killUnlessQueued, START_UNQUEUED } from "./workQueue";
@@ -89,7 +90,7 @@ import { cancelPendingMessageForUser } from "./lib/cancelMessages";
 import { composerChannel } from "./pendingMessageWrites";
 import { performSetLocalMirror } from "./cloud";
 import { performCloudHostAction, performSetCloudAutoscale, performSetRoutingPool, poolSessionTeam } from "./lib/machineSettings";
-import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
+import type { CloudHostAction, LocalMirrorMode, LoginAnswerSays, MirrorResolve } from "@codecast/shared/contracts";
 import { effectiveStartFrom, enqueueCloudSpawn, findSharedCheckoutOccupant, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
 import { codexProfileCreate } from "./codexProfileLaunch";
@@ -1652,6 +1653,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     performSetRoutingPool(ctx, userId, deviceId, pool),
   setCloudAutoscale: async (ctx, userId, [hostDeviceId, policy]: [string, { enabled: boolean; max_extra: number; size: string }]) =>
     performSetCloudAutoscale(ctx as any, userId, hostDeviceId, policy),
+
+  // Remove a login now that is gone from this computer, or keep it on the machines. The web writes the press on the roster row.
+  answerLeavingLogin: async (ctx, userId, [deviceId, login, since, says]: [string, string, number, LoginAnswerSays]) =>
+    performAnswerLeavingLogin(ctx, userId, deviceId, login, since, says),
 
   // Settings > Machines. The web drops the rows from `machineRoster` on the
   // draft; that list is not a dispatch table, so this is the only server write.

@@ -38,8 +38,8 @@ import {
   stepText,
   upgradesFrom,
   usageHeadline,
-  whenSaid,
 } from "./lane";
+import { whenSaid } from "@codecast/shared/time";
 
 const BANNED = /\b(agent|session|model|token|repo|repository|device)s?\b/i;
 

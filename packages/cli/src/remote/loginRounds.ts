@@ -28,6 +28,8 @@ export interface LoginRoundsDeps {
   keysGone: () => boolean;
   /** Continues the remote sessions parked on an expired login; how many. */
   revive: () => Promise<number>;
+  /** A host whose keys went because this laptop has none, or that keeps them by its never-touch list. */
+  cleared?: (host: RemoteHost) => void;
   log: (line: string) => void;
   now?: () => number;
 }
@@ -176,6 +178,7 @@ export class LoginRounds {
         if (opts.onlyIfChanged && !due) continue;
         try {
           const res = await copyProviderKeysToRemoteAsync(host, blob);
+          if (clears) this.deps.cleared?.(host);
           if (res.said) {
             this.keysOwed.set(id, renewal ? { hash } : { hash, held: true, retryAt: now + RENEWAL_RETRY_MS });
             this.failures.delete(`provider keys ${id}`);

@@ -67,6 +67,7 @@ import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
 import { deviceStartQueueFields, startQueueFields, subagentFleetFields, subagentSlotsTable } from "./startQueuesSchema";
 import { deviceHeartbeatFields } from "./lib/deviceHeartbeatFields";
+import { loginReportFields } from "./lib/loginReportFields";
 import { teamHostTables } from "./teamHostsSchema";
 import { voiceFeatureFields } from "./lib/voiceFeatureSchema";
 import { repoReadTables } from "./repoReadSchema";
@@ -3354,6 +3355,7 @@ export default defineSchema({
     // heartbeat-reported, so Settings does not call it connected.
     cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
     ...deviceHeartbeatFields,
+    ...loginReportFields,
     // Auto-switch on usage limits: limit-parked sessions switch this machine to the best saved profile and revive,
     // retrying until unblocked or every account is spent. Legacy per-machine form of users.cc_recovery_mode
     // (read only while that is unset); the heartbeat never writes these.

@@ -4,12 +4,12 @@
  * the rest, by the receiver's own rules.
  */
 import type { Command } from "commander";
-import { hostReservations, readHosts, takesOptInLogins, type CloudHost } from "../browser/cloudHost.js";
+import { hostReservations, readHosts } from "../browser/cloudHost.js";
 import { fmt, icons } from "../colors.js";
 import { defaultConfigDir } from "../config/configDir.js";
-import { AGENT_AUTH_SOURCES, ENV_NAME, hostLoginName, hostLoginTravels, laptopHome, OPT_IN_LOGINS, TOOL_AUTH_SOURCES } from "../remote/agentAuth.js";
+import { AGENT_AUTH_SOURCES, ENV_NAME, hostLoginName, laptopHome, TOOL_AUTH_SOURCES } from "../remote/agentAuth.js";
+import { hostsLosing } from "../remote/loginReport.js";
 import { answerGoneLogins, KEY_STORE, lookAtLogins, readSeenLogins } from "../remote/loginsGone.js";
-import { copiesToEntry } from "../remote/recordsHost.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { askYesNo } from "../terminalAsk.js";
 
@@ -42,9 +42,8 @@ export async function signOut(login: string, deps: SignOutDeps): Promise<{ lines
   const gone = Object.fromEntries(names.flatMap((n) => (seen[n]?.gone === undefined ? [] : [[n, seen[n]!.gone!]])));
   if (Object.keys(gone).length < names.length) return { lines: [`The codecast daemon on this machine has not noticed yet that ${login} is gone. It looks every minute: try again then. Nothing changed.`], done: false };
 
-  const serves = (await hostReservations(deps.reservations, Date.now(), readHosts())).map((r) => r.host).filter((h) => !SOURCES.some((s) => hostLoginName(s) === login) || hostLoginTravels(h.logins, login));
-  const keeps = (h: CloudHost) => copiesToEntry(h).signIns !== "all" || (OPT_IN_LOGINS.has(login) && !takesOptInLogins(h));
-  const from = serves.filter((h) => !keeps(h)).map((h) => h.id), stays = serves.filter(keeps).map((h) => h.id);
+  const split = hostsLosing(login, (await hostReservations(deps.reservations, Date.now(), readHosts())).map((r) => r.host));
+  const from = split.from.map((h) => h.id), stays = split.stays.map((h) => h.id);
   const lines = [
     from.length ? `${login} goes from: ${from.join(", ")}. ${login === KEY_STORE ? "The whole key store there goes, keys set on that machine itself too" : "Only the copy this machine sent there"}; a machine that is asleep loses it once it wakes.` : `No machine loses ${login}.`,
     ...(stays.length ? [`It stays on: ${stays.join(", ")} (kept for their records or for CI, shared, or not known to be free).`] : []),
