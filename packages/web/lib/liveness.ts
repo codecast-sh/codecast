@@ -1,4 +1,4 @@
-import { deriveLiveAt, isHibernated, rowHeartbeatAliveAt, trustedStatusAt, type LiveFactsRow } from "@codecast/shared/contracts";
+import { deriveLiveAt, dialogRowFields, isHibernated, rowHeartbeatAliveAt, trustedStatusAt, type DialogStamps, type LiveFactsRow } from "@codecast/shared/contracts";
 import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 
 // A session row as the shared live derivation reads it (deriveLiveAt): the
@@ -32,7 +32,7 @@ export function liveFactsOf(s: {
   send_held?: string | null;
   thread_state_at?: number | null;
   last_turn_at?: number | null;
-} & RunsInParentFacts): LiveFactsRow {
+} & RunsInParentFacts & DialogStamps): LiveFactsRow {
   return {
     status: s.status ?? "active",
     agent_type: s.agent_type ?? null,
@@ -56,6 +56,7 @@ export function liveFactsOf(s: {
     open_tasks_at: s.open_tasks_at ?? null,
     loop_state: s.loop_state ?? null,
     activity: s.activity ?? null,
+    ...dialogRowFields(s),
     pending_since: s.pending_since ?? null,
     person_waiting_since: s.person_waiting_since ?? null,
     send_held: s.send_held ?? null,

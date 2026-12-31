@@ -1,6 +1,6 @@
 import { wakeFieldsOf, wakeCost } from "./wakeCost";
 import { childProducingNow, deriveSessionActivity, classifyWorkState, trustedAgentStatus, userRestOf, isSettleVerdictCurrent, HEARTBEAT_ALIVE_MS, type WorkState } from "./inboxFilters";
-import { agentAnswersRow, agentOwnerOfRow, openTasksVouchForWaiting, ownerToldThisEpisode } from "@codecast/shared/contracts";
+import { agentAnswersRow, agentOwnerOfRow, dialogAsks, openTasksVouchForWaiting, ownerToldThisEpisode } from "@codecast/shared/contracts";
 import { inboxOwnersOf } from "./lib/inboxOwners";
 import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
@@ -92,8 +92,8 @@ export function cliSessionClassifier(ctx: any, now: number) {
       runsInParent: runsInParentProcess(conv),
       now,
     });
-    let awaitingInput = false;
-    if (((!activity.isIdle && isLive) || agentStatus === "hibernated") && (conv.message_count || 0) > 0) {
+    let awaitingInput = dialogAsks(conv, agentStatus);
+    if (!awaitingInput && (((!activity.isIdle && isLive) || agentStatus === "hibernated") && (conv.message_count || 0) > 0)) {
       const lastMsg = await ctx.db
         .query("messages")
         .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
