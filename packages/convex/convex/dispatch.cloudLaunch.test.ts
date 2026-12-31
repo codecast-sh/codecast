@@ -43,7 +43,8 @@ describe("createSession — dropdown-targeted cloud host launches (ct-49427)", (
     await expect(create(db, { ...args, target_pool: { ...pool, name: "Old" } })).rejects.toThrow("Pool membership changed");
     const id = await create(db, { ...args, target_pool: pool });
     const target = await (placementTarget as any)._handler(ctx(db), { conversation_id: id });
-    expect(target.machine_default).toBe(true);
+    expect(target).toMatchObject({ machine_default: true, pool_picked: true });
+    expect((await db.get(id)).cloud_machine_default).toBe("pool");
     expect(target.eligible_hosts.sort()).toEqual([HOST, "peer"]);
     expect(commands(db)).toEqual(["cloud_spawn"]);
   });

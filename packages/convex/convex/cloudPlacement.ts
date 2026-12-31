@@ -340,7 +340,7 @@ export async function parkOnCloudHost(
   userId: Id<"users">,
   conv: any,
   cloudDeviceId: string,
-  opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[]; machineDefault?: boolean } = {},
+  opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[]; machineDefault?: boolean | "pool" } = {},
 ): Promise<Id<"daemon_commands"> | null> {
   assertNotRegisterOnly(conv);
   await requirePlaceable(ctx, conv, cloudDeviceId);

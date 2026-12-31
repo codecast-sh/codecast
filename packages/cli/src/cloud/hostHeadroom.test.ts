@@ -287,7 +287,7 @@ test("a full default moves with a clean checkout and stops with a changed one; t
     fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
     git("add", ".");
     git("commit", "-qm", "one");
-    const place = (isDefault: boolean, from: "checkout" | "origin_main" = "checkout") => chooseCloudHost("full", () => {}, { fallback: true, stay: placementStays(isDefault, from, repo) }, deps([host("full"), host("big")], {
+    const place = (isDefault: boolean, from: "checkout" | "origin_main" = "checkout", poolPicked = false) => chooseCloudHost("full", () => {}, { fallback: true, stay: placementStays(isDefault, from, repo, poolPicked) }, deps([host("full"), host("big")], {
       full: { fit: false, why: "swap 1.9 of 2.0 GB used" }, big: { fit: true, memoryAvailable: 30 * GB },
     }));
     expect(place(true)).toMatchObject({ host: { id: "big" }, moved: true, from: { id: "full" } });
@@ -296,6 +296,9 @@ test("a full default moves with a clean checkout and stops with a changed one; t
     const e = refusal(() => place(true));
     expect(e.noRoom).toEqual({ why: "swap 1.9 of 2.0 GB used", changes: true, rooms: [{ host_id: "big", host_device_id: "dev-big", free_gb: 30 }] });
     expect(e.message).toContain("uncommitted changes, so it was not moved");
+    // Whoever picked a pool chose every machine in it, so the changes go along; a named machine is still binding.
+    expect(place(true, "checkout", true)).toMatchObject({ host: { id: "big" }, moved: true });
+    expect(() => place(false, "checkout", true)).toThrow();
     // A start from origin/main brings none of them.
     expect(place(true, "origin_main").moved).toBe(true);
   } finally { fs.rmSync(repo, { recursive: true, force: true }); }

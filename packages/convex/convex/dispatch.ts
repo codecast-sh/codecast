@@ -1489,7 +1489,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         projectPath: resolvedProjectPath,
         gitRoot: resolvedGitRoot,
         workspace: cloudWorkspace,
-        startFrom: cloudStartFrom, machineDefault: !!opts.target_pool || opts.target_picked === false,
+        startFrom: cloudStartFrom, machineDefault: opts.target_pool ? "pool" : opts.target_picked === false,
       });
       return conversationId;
     }

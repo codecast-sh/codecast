@@ -14,15 +14,15 @@ type Member = {
   is_remote?: boolean;
   platform?: string;
   online?: boolean;
-  update_required?: boolean;
 };
 
 export function samePool(a?: RoutingPool | null, b?: RoutingPool | null) {
   return a?.team === b?.team && a?.name === b?.name;
 }
 
+/** Whether a pool may send work here. A machine below the minimum CLI version still counts: every release raises the minimum, and the pool would stand empty until each machine updated. */
 export function routableMember(d: Member) {
-  return !d.infrastructure && !d.line_host && !d.line_slots?.length && !d.update_required && !isReservedDevice(d);
+  return !d.infrastructure && !d.line_host && !d.line_slots?.length && !isReservedDevice(d);
 }
 
 /** The machines a team's sessions may be offered: none in another team's pool, and shared ones only from that team. Which kinds of machine a picker shows is everydayMachines' call. */

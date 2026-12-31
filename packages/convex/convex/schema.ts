@@ -1563,9 +1563,11 @@ export default defineSchema({
     // one nobody is preparing (an occupancy refusal) and is never re-issued.
     cloud_placement_token: v.optional(v.string()),
     // Nobody named the host this row is parked on: it was only the default, so
-    // `cast cloud start` may place it on another one. Absent = named, binding.
+    // `cast cloud start` may place it on another one. "pool" = the person chose
+    // the pool, so uncommitted changes may follow it to any machine there.
+    // Absent = named, binding.
     // Written by every park, cleared by placeConversation.
-    cloud_machine_default: v.optional(v.literal(true)),
+    cloud_machine_default: v.optional(v.union(v.literal(true), v.literal("pool"))),
     // When the laptop's `cast cloud start` for THIS park failed (the child
     // reports it through cloud.reportPlacementFailure, which ignores a report
     // whose token no longer matches the row). A failed park is not retried on

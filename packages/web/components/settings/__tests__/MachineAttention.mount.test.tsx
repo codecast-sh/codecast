@@ -16,6 +16,7 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Element", 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { useInboxStore } = await import("../../../store/inboxStore");
+const { machinePools } = await import("@codecast/shared/contracts");
 const { MachinePoolRow } = await import("../../../app/settings/devices/page");
 const convex = offlineConvexClient("https://example.convex.cloud");
 
@@ -76,6 +77,9 @@ test("choosing a team files every machine of the pool, and a pool with a team of
     const select = document.querySelector<HTMLSelectElement>("[data-pool-team] select")!;
     await act(async () => { select.value = "t1"; select.dispatchEvent(new dom.window.Event("change", { bubbles: true })); });
     expect(filed.splice(0)).toEqual([["w1", pool], ["w2", pool]]);
+    // Filed, it is the same row: what the person has open stays open.
+    const key = (machines: any[]) => machinePools(machines).pools.map((p) => p.key);
+    expect(key([worker(1, { routing_pool: pool }), worker(2, { routing_pool: pool })])).toEqual(key([worker(1), worker(2)]));
     await show([worker(1, { routing_pool: pool }), worker(3)], "t1");
     expect(text()).toContain("Acme");
     await press("Add 1");
