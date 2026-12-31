@@ -59,7 +59,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     description: `Folders outside your repos that every machine of yours shares, such as a tool's local data
 
   cast datasync        the shared folders: where, declared by which repo, how much
-  cast datasync now    sync them now (the daemon does every minute)
+  cast datasync now    sync them now (the daemon does within seconds of a change)
   cast datasync add <dir>   share a folder under $HOME without a repo declaring it
 
 A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/<tool>/<dir>"].`,

@@ -22,12 +22,18 @@ import { addSessionOwnerRow, isSessionOwner, syncPrimaryOwnerCache } from "./ses
 export async function listTeamMachines(ctx: { db: any }, userId: Id<"users">) {
   const memberships = await ctx.db.query("team_memberships")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-  const machines: Array<{ device: any; runner: any; teamId: Id<"teams">; canEdit: boolean }> = [];
-  const seen = new Set<string>();
+  const machines: Array<{ device: any; runner: any; teamId: Id<"teams">; teams: Id<"teams">[]; canEdit: boolean }> = [];
+  const seen = new Map<string, Id<"teams">[]>();
   const add = (device: any, runner: any, teamId: Id<"teams">, canEdit: boolean) => {
-    if (seen.has(device._id.toString())) return;
-    seen.add(device._id.toString());
-    machines.push({ device, runner, teamId, canEdit });
+    const key = device._id.toString();
+    const teams = seen.get(key);
+    if (teams) {
+      if (!teams.includes(teamId)) teams.push(teamId);
+      return;
+    }
+    const shared = [teamId];
+    seen.set(key, shared);
+    machines.push({ device, runner, teamId, teams: shared, canEdit });
   };
   for (const membership of memberships) {
     const users = await ctx.db.query("users")

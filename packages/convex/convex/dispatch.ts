@@ -87,7 +87,8 @@ import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesS
 import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
 import { cancelPendingMessageForUser } from "./lib/cancelMessages";
 import { composerChannel } from "./pendingMessageWrites";
-import { performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
+import { samePool, routableMember } from "../../shared/contracts/routingPool";
+import { performSetRoutingPool, performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
 import { effectiveStartFrom, enqueueCloudSpawn, findSharedCheckoutOccupant, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
@@ -1174,7 +1175,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; /** Started to do the linked task (SessionStart). */ task_start?: boolean; /** Started as the priority's orchestrator, from its goal line (SessionStart). */ orchestrator?: boolean; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; target_pool?: { team: string; name: string }; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; /** Started to do the linked task (SessionStart). */ task_start?: boolean; /** Started as the priority's orchestrator, from its goal line (SessionStart). */ orchestrator?: boolean; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
     // Whether it becomes the orchestrator or an ordinary session (orchestratorOpts), it has no folder and goes to the always-on host.
     const homeOk = !!opts.orchestrator;
     const orchestrates = opts.orchestrator ? await orchestratorStart(ctx, userId, opts.priority) : null;
@@ -1381,6 +1382,15 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         sharedVisibility = pickedVisibility;
       }
     }
+    if (opts.target_pool) {
+      if (!opts.target_device_id || runnerUserId !== userId || opts.target_pool.team !== resolvedTeamId ||
+          (opts.cloud_device_id && opts.cloud_device_id !== opts.target_device_id)) throw new Error("Choose a pool for this project’s team");
+      const member = await ctx.db.query("devices").withIndex("by_user_device", (q: any) =>
+        q.eq("user_id", userId).eq("device_id", opts.target_device_id)).first();
+      if (!member?.routing_pool || !samePool(member.routing_pool, opts.target_pool) || !routableMember(member)) {
+        throw new Error("Pool membership changed. Choose the pool again.");
+      }
+    }
     const conversationId = await ctx.db.insert("conversations", {
       runs_in_parent: false,
       user_id: runnerUserId,
@@ -1487,7 +1497,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         projectPath: resolvedProjectPath,
         gitRoot: resolvedGitRoot,
         workspace: cloudWorkspace,
-        startFrom: cloudStartFrom, machineDefault: opts.target_picked === false,
+        startFrom: cloudStartFrom, machineDefault: !!opts.target_pool || opts.target_picked === false,
       });
       return conversationId;
     }
@@ -1646,6 +1656,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     performCloudHostAction(ctx as any, userId, hostDeviceId, action, arg),
   // Settings > Machines' autoscale switch on a Linux host (the template). The
   // web paints the roster row; this stores the policy the laptop reads.
+  setRoutingPool: async (ctx, userId, [deviceId, pool]: [string, { team: string; name: string } | null]) =>
+    performSetRoutingPool(ctx, userId, deviceId, pool),
   setCloudAutoscale: async (ctx, userId, [hostDeviceId, policy]: [string, { enabled: boolean; max_extra: number; size: string }]) =>
     performSetCloudAutoscale(ctx as any, userId, hostDeviceId, policy),
 

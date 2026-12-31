@@ -3334,6 +3334,7 @@ export default defineSchema({
     cloud_host: v.optional(cloudHostReportValidator),
     // Autoscale with this host as the template (Settings > Machines): the
     // laptop that prepares a placement reads it (cloud.autoscalePolicies).
+    routing_pool: v.optional(v.object({ team: v.id("teams"), name: v.string() })),
     cloud_autoscale: v.optional(cloudAutoscaleValidator),
     // Saved CC account profiles on this machine (names/emails/tiers only,
     // never tokens) — heartbeat-reported, drives the web account switcher.

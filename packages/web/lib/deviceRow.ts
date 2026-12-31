@@ -3,6 +3,7 @@
 // device badge's components.
 export type Device = {
   device_id: string;
+  routing_pool?: import("@codecast/shared/contracts").RoutingPool;
   label: string;
   /** A name set in Settings. Absent means the automatic name from the hostname. */
   display_name?: string | null;

@@ -165,6 +165,16 @@ describe("machine pools", () => {
     expect(pools.map((p) => [p.name, p.machines.map((d) => d.device_id)])).toEqual([["Codecast Worker", ["w2", "w10", "new"]], ["Union Mac", ["a", "i"]]]);
   });
 
+  it("a pool set for a team gathers its machines, and an unfiled one numbered with its name", () => {
+    const set = { routing_pool: { team: "t1", name: "Codecast Worker" } };
+    const { computers, pools } = machinePools([
+      m("w1", "Codecast Worker 1", set), m("w2", "Codecast Worker 2"), m("mac", "Desk", { is_remote: false, platform: "darwin", ...set }),
+      m("u1", "Union Worker 1"),
+    ]);
+    expect(computers).toEqual([]);
+    expect(pools.map((p) => [p.name, p.team, p.machines.map((d) => d.device_id)])).toEqual([["Codecast Worker", "t1", ["w1", "w2", "mac"]], ["Union Worker", undefined, ["u1"]]]);
+  });
+
   it("two laptops whose names carry a number stay computers; beside a remote machine they are a pool", () => {
     const laptop = (id: string, name: string) => m(id, name, { is_remote: false, platform: "darwin", label: "macOS - MacBook-Pro" });
     const laptops = [laptop("a14", "MacBook Pro 14"), laptop("b16", "MacBook Pro 16"), laptop("c16", "MacBook Pro 16")];

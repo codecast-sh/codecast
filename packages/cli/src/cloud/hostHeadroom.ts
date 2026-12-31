@@ -173,7 +173,7 @@ export function sizeFor(need: RepoNeed | undefined, atLeast: string): string {
 export function chooseCloudHost(
   hostArg: string | undefined,
   log: (m: string) => void,
-  opts: { fallback: boolean; stay?: "named" | "changes"; autoscale?: AutoscalePlan; need?: RepoNeed },
+  opts: { eligible?: ReadonlySet<string>; otherPools?: ReadonlySet<string>; fallback: boolean; stay?: "named" | "changes"; autoscale?: AutoscalePlan; need?: RepoNeed },
   deps: HostChoiceDeps = placementDeps(),
 ): HostChoice {
   const asked = deps.resolve(hostArg);
@@ -188,7 +188,8 @@ export function chooseCloudHost(
   if (room.fit && !small && (!fallback || (room.memoryAvailable ?? 0) >= ROOMY)) return { host: asked, moved: false };
   const full = `${asked.id} has no room for another session (${room.why})`;
   // A host reserved for one job (devices.reserved_for), or whose setup never finished, is never a fallback; it takes work only when named.
-  const others = deps.hosts().filter((h) => h.id !== asked.id && h.deviceId && takesUnnamedWork(h));
+  // `eligible` keeps a pooled session inside its pool.
+  const others = deps.hosts().filter((h) => h.id !== asked.id && h.deviceId && (!opts.eligible || opts.eligible.has(h.deviceId)) && takesUnnamedWork(h));
   const platform = (h: CloudHost) => h.platform ?? "linux";
   const samePlatformFirst = (a: CloudHost, b: CloudHost) => Number(platform(b) === platform(asked)) - Number(platform(a) === platform(asked));
   /** The other awake hosts that can take the session, same platform first, then the most free memory. */
@@ -225,7 +226,8 @@ export function chooseCloudHost(
       log(`${lead}: waking ${sleeping.id} (autoscale)`);
       return { host: sleeping, moved: true, from: asked, why };
     }
-    const added = deps.hosts().filter((h) => h.autoscaled && deps.state(h) !== "missing").length;
+    // The cap is per pool. A host in no pool yet counts here, so a launch whose filing failed never frees the cap.
+    const added = deps.hosts().filter((h) => h.autoscaled && !(h.deviceId && opts.otherPools?.has(h.deviceId)) && deps.state(h) !== "missing").length;
     const { template, maxExtra, size } = opts.autoscale;
     if (added >= maxExtra) {
       capped = `; autoscale already added ${added} of ${maxExtra} hosts`;

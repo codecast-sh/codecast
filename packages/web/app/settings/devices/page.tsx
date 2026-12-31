@@ -1,6 +1,6 @@
 "use client";
 
-import { compareMachineChips, listedDeviceNames, machinePools, type MachinePool } from "@codecast/shared/contracts";
+import { compareMachineChips, listedDeviceNames, machinePools, routableMember, type MachinePool } from "@codecast/shared/contracts";
 import { useT } from "../../../hooks/useI18n";
 import { copyToClipboard } from "../../../lib/utils";
 import { useMemo, useState } from "react";
@@ -25,6 +25,7 @@ import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
 import { DeviceReservationControl } from "../../../components/settings/DeviceReservationControl";
+import { DevicePoolControl, PoolTeamControl } from "../../../components/settings/MachinePoolControls";
 import { ManagedDevicePill } from "../../../components/settings/ManagedDevicePill";
 import { useSharedWithLabel } from "../../../hooks/useDeviceSharing";
 import { AgentProfileLooks, ClaudeProfileLooks } from "../../../components/settings/ClaudeProfileLooks";
@@ -455,6 +456,7 @@ function MachineSummaryRow({ d, distinction, waiting, inactive }: { d: Device; d
           <GrantAccessCard d={d} blocked={(d.git_plane ?? []).filter((r) => r.needs_access)} />
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
+          <DevicePoolControl d={d} />
           <MachineTailnet device={d} />
           <DeviceDetails d={d} />
         </div>
@@ -471,15 +473,19 @@ export function MachinePoolRow({ pool, names }: { pool: MachinePool<Device>; nam
   const t = useT();
   const [open, setOpen] = useState(false);
   const online = pool.machines.filter((d) => d.online).length;
-  const template = pool.machines.find((d) => d.cloud_autoscale?.enabled);
+  // The machine autoscale copies: the one it is on for, else, in a team's pool, one it could copy.
+  const scaling = pool.machines.find((d) => d.cloud_autoscale?.enabled);
+  const template = scaling ?? (pool.team ? pool.machines.find((d) => d.is_remote && d.cloud_host && /linux/i.test(d.platform) && routableMember(d)) : undefined);
+  const teamName = useInboxStore((s) => (pool.team ? s.teams.find((x) => x._id === pool.team)?.name : undefined));
   const attention = pool.machines.filter((d) => machineAttention(d).length > 0).length;
   const attentionLabel = attention === 1 ? t("1 needs attention") : t("{count} need attention", { count: attention });
   return (
     <div data-machine-pool={pool.name}>
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="group flex w-full items-center gap-3 px-4 py-3 text-left sm:px-5">
         <span className="min-w-0 truncate text-sm text-sol-text">{pool.name}</span>
+        {teamName && <span className="shrink-0 text-meta text-sol-cyan">{teamName}</span>}
         <ChevronRight className={`h-3 w-3 shrink-0 text-sol-text-dim transition-transform ${open ? "rotate-90" : ""}`} />
-        {template && !open && <span className="shrink-0 text-meta text-sol-green">{t("Autoscale")}</span>}
+        {scaling && !open && <span className="shrink-0 text-meta text-sol-green">{t("Autoscale")}</span>}
         {attention > 0 && !open && (
           <span data-pool-attention role="img" aria-label={attentionLabel} title={attentionLabel} className="flex shrink-0 items-center gap-1 text-meta tabular-nums text-sol-yellow">
             <TriangleAlert className="h-3 w-3" />
@@ -495,7 +501,10 @@ export function MachinePoolRow({ pool, names }: { pool: MachinePool<Device>; nam
       </button>
       {open && (
         <div className="divide-y divide-sol-border/40 border-t border-sol-border/40 bg-sol-bg-alt/30">
-          {template && <div className="px-4 py-2.5 sm:px-5"><CloudAutoscale d={template} /></div>}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-5">
+            <PoolTeamControl pool={pool} />
+            {template && <CloudAutoscale d={template} />}
+          </div>
           {pool.machines.map((d) => <MachineSummaryRow key={d.device_id} d={d} distinction={names.get(d.device_id)?.host} />)}
         </div>
       )}
@@ -709,7 +718,7 @@ export default function DevicesSettingsPage() {
           </span>
         )}
       >
-        {pools.map((pool) => <MachinePoolRow key={pool.name} pool={pool} names={names} />)}
+        {pools.map((pool) => <MachinePoolRow key={pool.key} pool={pool} names={names} />)}
         <SettingsLinkRow
           icon={Cloud}
           label={t("Add a cloud machine")}

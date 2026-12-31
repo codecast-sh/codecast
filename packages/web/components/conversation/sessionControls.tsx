@@ -23,7 +23,7 @@ import { agentAccent } from "../../lib/agentColors";
 import { useNewSessionProjects } from "../../hooks/useNewSessionProjects";
 import { useShallow } from "zustand/react/shallow";
 import { createPortal } from "react-dom";
-import { AGENT_PICKER_OPTIONS, agentTypeChangeRefusal, fromConvexAgentType, isHostedAgentType, cloudAgentLaunch, cloudAgentLaunchKey, cloudAgentProviderForLaunch, cloudAgentProvidersFor, compareMachineChips, modelOptionKey, type CloudAgentLaunch, type CloudAgentProviderSpec, type ConvexAgentType } from "@codecast/shared/contracts";
+import { teamMachines, AGENT_PICKER_OPTIONS, agentTypeChangeRefusal, fromConvexAgentType, isHostedAgentType, cloudAgentLaunch, cloudAgentLaunchKey, cloudAgentProviderForLaunch, cloudAgentProvidersFor, compareMachineChips, modelOptionKey, type CloudAgentLaunch, type CloudAgentProviderSpec, type ConvexAgentType } from "@codecast/shared/contracts";
 import { useLiveSessionMeta } from "../../hooks/useLiveSessionMeta";
 import { launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
 import { lacksAgent } from "../../lib/installedAgents";
@@ -152,7 +152,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const storeSession = useInboxStore(useShallow((s) => {
     const sess = s.sessions[s.resolveLiveSessionId(conversation._id)];
     if (!sess) return undefined;
-    return { _id: sess._id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, picked_device_id: sess.picked_device_id, cloud_placement: sess.cloud_placement, finding: !!sess._filterProject?.finding };
+    return { _id: sess._id, team_id: sess.team_id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, picked_device_id: sess.picked_device_id, picked_pool: sess.picked_pool, cloud_placement: sess.cloud_placement, finding: !!sess._filterProject?.finding };
   }));
   const isolatedToggle = useInboxStore((s) => s.isolatedWorktreeMode);
   // The composer's new project switch (NewSessionProjectToggle) words the question.
@@ -203,7 +203,12 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // Devices heartbeat every ~30s, so this subscription re-renders the switcher a
   // couple of times a minute — cheap next to the per-second churn the narrowed
   // store selector above avoids, and the row can't be drawn without it.
-  const devices = useSessionMachines();
+  const roster = useSessionMachines();
+  const recentProjects = useNewSessionProjects({ machines: roster });
+  const folder = storeSession?.project_path || storeSession?.git_root || conversation.git_root || conversation.project_path;
+  const project = folder && recentProjects.find(p => p.path === folder);
+  const sessionTeam = project ? project.team_id : storeSession?.team_id;
+  const devices = useMemo(() => teamMachines(roster, sessionTeam, [storeSession?.owner_device_id]), [roster, sessionTeam, storeSession?.owner_device_id]);
   // listDevices comes back sorted by last_seen; chips hold still instead.
   const machineChips = useMemo(() => [...devices].sort(compareMachineChips), [devices]);
   // A machine chosen on purpose for this stub (by its launcher, or a chip click
@@ -294,7 +299,6 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // What stays per machine is the folder BROWSE behind typed text, which that
   // machine's daemon answers; a cloud host has no listing of its own.
   const scopedDeviceId = cloudMode ? null : scopeProjectsToDeviceId;
-  const recentProjects = useNewSessionProjects({ machines: machineChips });
   const suggestedPaths = useMemo(
     () => new Set(recentProjects.filter((p) => p.suggested).map((p) => p.path)),
     [recentProjects],
@@ -532,12 +536,12 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // bites when the conversation already exists server-side; every new-session
   // surface defers its create, so the stamp below is what usually carries the
   // choice — see createSessionFromStub.
-  const handleMachinePick = useCallback((d: SessionMachine) => {
+  const handleMachinePick = useCallback((d: SessionMachine, pool = false) => {
     // The DROPDOWN is the standing choice: every transition goes through the
     // pure helpers so cloudMode === isCloudHost(picked) holds by construction.
     const next = machineSelectionAfterPick(d);
     setPickedDeviceId(next.pickedDeviceId);
-    setSessionTargetDevice(stubId, next.pickedDeviceId, { picked: true });
+    setSessionTargetDevice(stubId, next.pickedDeviceId, { picked: true, pool: pool ? d.routing_pool : undefined });
     // Remember the choice: it becomes the picker's default for subsequent NEW
     // sessions, which is what makes "explicit every time" cost one click total
     // rather than one click per session. A cloud host is a legitimate standing
@@ -647,7 +651,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // Team machines you are not on: a string, so a machine's minute-by-minute
   // load moving re-renders nothing here.
   const joinableSig = useInboxStore((s) => s.teamMachines
-    .filter((m) => !myMembership(m, s.currentUser?._id))
+    .filter((m) => m.team_id === sessionTeam && !myMembership(m, s.currentUser?._id))
     .map((m) => `${m._id}\u0001${m.name}`).join("\u0002"));
   const joinable = useMemo(
     () => (joinableSig ? joinableSig.split("\u0002").map((x) => { const [id, name] = x.split("\u0001"); return { id, name }; }) : []),
@@ -661,12 +665,13 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     <MachineChips
       loads={hostLoads}
       machines={machineChips}
+      selectedPool={storeSession?.picked_device_id === selectedDeviceId ? storeSession?.picked_pool?.name : undefined}
       selectedDeviceId={selectedDeviceId}
       lacksProject={currentProject ? (d) => machineLacksProject(d, currentProject) : undefined}
       projectName={currentName}
       open={machinesOpen}
       onOpen={() => setMachinesOpen(true)}
-      onPick={(d) => { handleMachinePick(d); setMachinesOpen(false); }}
+      onPick={(d, pool) => { handleMachinePick(d, pool); setMachinesOpen(false); }}
       onShare={() => useInboxStore.getState().openSettingsModal("devices")}
       joinable={joinable}
       onJoin={() => useInboxStore.getState().openSettingsModal("devices")}

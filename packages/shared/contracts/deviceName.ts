@@ -194,7 +194,8 @@ function severalLogins(machines: readonly DeviceNameSource[]): boolean {
   return new Set(numbers).size < numbers.length;
 }
 
-export interface MachinePool<T> { name: string; machines: T[] }
+/** `team`: the team this pool takes sessions for, once a person set one (devices.routing_pool). */
+export interface MachinePool<T> { key: string; name: string; team?: string; machines: T[] }
 
 const ciRepo = (d: { reserved_for?: string | null }) => (isCiReservation(d) ? /^ci:\s*(\S+)/i.exec(d.reserved_for!.trim())?.[1] : undefined);
 
@@ -202,9 +203,10 @@ const ciRepo = (d: { reserved_for?: string | null }) => (isCiReservation(d) ? /^
  * The machine list by purpose: the computers a person sits at, then one pool
  * per numbered name, so a machine added to a pool files itself. A short-lived
  * CI machine nobody numbered joins the pool that serves the same repository.
- * Display only: placement and reservations never read a name.
+ * A pool a person set for a team (routing_pool) comes first, and unfiled machines
+ * numbered with its name show in it. Placement reads routing_pool, never a name.
  */
-export function machinePools<T extends DeviceNameSource & { device_id: string; reserved_for?: string | null; online?: boolean; last_seen?: number }>(
+export function machinePools<T extends DeviceNameSource & { device_id: string; reserved_for?: string | null; routing_pool?: { team: string; name: string } | null; online?: boolean; last_seen?: number }>(
   rows: readonly T[],
 ): { computers: T[]; pools: MachinePool<T>[] } {
   const numbered = new Map<string, T[]>();
@@ -217,17 +219,25 @@ export function machinePools<T extends DeviceNameSource & { device_id: string; r
   const ciPools = new Map<string, string>();
   for (const [pool, machines] of numbered) for (const d of machines) { const repo = ciRepo(d); if (repo) ciPools.set(repo, pool); }
   const computers: T[] = [];
-  const pools = new Map<string, T[]>();
+  const pools = new Map<string, MachinePool<T>>();
+  const setKey = (p: { team: string; name: string }) => JSON.stringify([p.team, p.name]);
+  const setPools = new Map(rows.flatMap((d) => (d.routing_pool ? [[setKey(d.routing_pool), d.routing_pool] as const] : [])));
+  // Two teams may use one name; an unfiled machine then shows under the name alone.
+  const setPoolNamed = (name: string) => { const of = [...setPools.values()].filter((p) => p.name === name); return of.length === 1 ? of[0] : undefined; };
   for (const d of rows) {
     const own = machinePoolName(d);
     const repo = ciRepo(d);
     const pool = own && numbered.has(own) ? own : repo ? ciPools.get(repo) ?? "CI" : isRemoteHost(d) ? "Cloud" : undefined;
-    if (pool) pools.set(pool, [...(pools.get(pool) ?? []), d]);
-    else computers.push(d);
+    const set = d.routing_pool ?? (pool ? setPoolNamed(pool) : undefined);
+    const key = set ? setKey(set) : pool;
+    if (!key) { computers.push(d); continue; }
+    const into = pools.get(key) ?? { key, name: set?.name ?? pool!, ...(set ? { team: set.team } : {}), machines: [] };
+    into.machines.push(d);
+    pools.set(key, into);
   }
   const byName = (a: T, b: T) => deviceDisplayName(a).localeCompare(deviceDisplayName(b), undefined, { numeric: true }) || compareMachineChips(a, b);
   return {
     computers: computers.sort(byName),
-    pools: [...pools].map(([name, machines]) => ({ name, machines: machines.sort(byName) })).sort((a, b) => a.name.localeCompare(b.name)),
+    pools: [...pools.values()].map((p) => ({ ...p, machines: p.machines.sort(byName) })).sort((a, b) => a.name.localeCompare(b.name)),
   };
 }

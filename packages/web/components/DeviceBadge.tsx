@@ -7,6 +7,8 @@
  * lands on the most-recently-active local laptop/desktop (see convex/deviceRouting).
  */
 
+import { poolChoices, teamMachines } from "@codecast/shared/contracts";
+import { useHostLoads } from "../hooks/useHostLoads";
 import { useMemo, useSyncExternalStore } from "react";
 import { Loader2 } from "lucide-react";
 import { useStoredQuery } from "../hooks/useStoredQuery";
@@ -343,15 +345,18 @@ export function RunOnDeviceItems({
 }) {
   const { devices, byId } = useDevices();
   const moving = useMoveInFlight(conversationId);
+  const sessionTeam = useInboxStore(s => s.sessions[conversationId]?.team_id ?? s.conversations[conversationId]?.team_id);
+  const loads = useHostLoads();
   // Only machines still in service, plus the ones this session is tied to. A
   // laptop's old install that stopped reporting reads exactly like the laptop
   // (same hostname), so offering it here is a second copy of the machine that
   // can never run anything; Settings → Devices lists it as inactive.
   const now = useCoarseNow(60_000);
   const { locals, remotes } = useMemo(() => {
-    const listed = everydayMachines(devices, [ownerDeviceId, moving?.to_device_id], now);
+    const keep = [ownerDeviceId, moving?.to_device_id];
+    const listed = teamMachines(everydayMachines(devices, keep, now), sessionTeam, keep);
     return { locals: listed.filter((d) => !d.is_remote), remotes: listed.filter((d) => d.is_remote) };
-  }, [devices, ownerDeviceId, moving?.to_device_id, now]);
+  }, [devices, ownerDeviceId, moving?.to_device_id, now, sessionTeam]);
   const foreignOwner = useForeignOwnerDevice(
     conversationId,
     !!ownerDeviceId && !byId.get(ownerDeviceId),
@@ -365,7 +370,10 @@ export function RunOnDeviceItems({
   // never comes back as a "team machine".
   // Team machines out of service stay out too, as they do in the composer.
   const teamRoster = useTeamMachines(devices);
-  const team = useMemo(() => everydayMachines(teamRoster, [ownerDeviceId, moving?.to_device_id], now), [teamRoster, ownerDeviceId, moving?.to_device_id, now]);
+  const team = useMemo(() => {
+    const keep = [ownerDeviceId, moving?.to_device_id];
+    return everydayMachines(teamMachines(teamRoster, sessionTeam, keep), keep, now);
+  }, [teamRoster, sessionTeam, ownerDeviceId, moving?.to_device_id, now]);
   const fromName = ownerDeviceId && byId.get(ownerDeviceId) ? deviceDisplayName(byId.get(ownerDeviceId)!) : null;
   const teamNames = useMemo(() => teamRowNames([...locals, ...remotes], team), [locals, remotes, team]);
 
@@ -426,6 +434,15 @@ export function RunOnDeviceItems({
           />
         </DropdownMenuItem>
       )}
+      {!moving && poolChoices(teamMachines(allowRemoteMove ? [...locals, ...remotes] : locals, sessionTeam), loads, ownerDeviceId).map(pool => (
+        <DropdownMenuItem key={pool.key} onSelect={() => {
+          const member = pool.pick();
+          move(member, member.is_remote);
+        }}>
+          <span className="flex-1 truncate text-sol-cyan">{pool.name}</span>
+          <span className="ml-2 text-meta text-sol-text-muted">{pool.members.length} available</span>
+        </DropdownMenuItem>
+      ))}
       {[...locals].sort((a, b) => Number(b.device_id === localDeviceId) - Number(a.device_id === localDeviceId)).map((d) => row(d, false))}
       {allowRemoteMove && remotes.length > 0 && <DropdownMenuSeparator />}
       {allowRemoteMove && remotes.map((d) => row(d, true))}

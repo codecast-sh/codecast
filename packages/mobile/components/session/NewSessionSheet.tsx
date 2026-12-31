@@ -17,6 +17,10 @@ import { useInboxStore, type BucketItem, filteredProjectId, filteredProjectPath,
 import {
   AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
+  poolChoices,
+  samePool,
+  teamMachines,
+  type RoutingPool,
 } from '@codecast/shared/contracts';
 import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
 import { intendedMachineId, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
@@ -224,6 +228,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   useEffect(() => { if (sharedImages.length) images.attachImages(sharedImages); }, []);
   // `deviceId`: an explicit pick or where a project pick moved; null lets routing choose.
   const [deviceId, setDeviceId] = useState<string | null>(null);
+  // Set when the pick was a pool: `deviceId` is the member it chose, and the session may still go to another one in it.
+  const [poolPick, setPoolPick] = useState<RoutingPool | null>(null);
   // Store-fed (StoreSyncBridge mounts useSyncDevices), so the row paints at open.
   const rawDevices = useInboxStore((s) => s.machineRoster) as MachineDevice[];
   // What auto-routing would choose, so the highlighted chip matches where the
@@ -264,10 +270,16 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const projectPath = pathPick ?? startPath ?? filterRoute?.path ?? (findingFolder ? "" : savedProject ?? fittingProject?.path ?? "");
   const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);
   const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
+  // The folder's team, which decides whose pools and shared machines are offered (web's rule, sessionControls).
+  const activeTeam = useInboxStore((s) => s.clientState.ui?.active_team_id ?? null);
+  const sessionTeam = currentProject ? currentProject.team_id : activeTeam;
   const { defaultDeviceId, devices, selectedDevice, selectedDeviceId, targetDeviceId } = useMemo(
-    () => newSessionMachine(rawDevices, { picked: deviceId, intended: intendedDeviceId, projectPath }),
-    [rawDevices, deviceId, intendedDeviceId, projectPath],
+    () => newSessionMachine(teamMachines(rawDevices, sessionTeam, [deviceId, intendedDeviceId]), { picked: deviceId, intended: intendedDeviceId, projectPath }),
+    [rawDevices, sessionTeam, deviceId, intendedDeviceId, projectPath],
   );
+  const pools = useMemo(() => poolChoices(teamMachines(rawDevices, sessionTeam)), [rawDevices, sessionTeam]);
+  // A pick made for one team's folder does not follow to another team's.
+  const pool = poolPick && poolPick.team === sessionTeam && selectedDevice && samePool(selectedDevice.routing_pool, poolPick) ? poolPick : null;
 
   // Deliver every launch choice to the session the sheet creates. They must ride
   // the CREATE itself, never a follow-up reconfigure: the create's server side
@@ -282,7 +294,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // setting. Read at submit time because heartbeats can reorder the devices
   // between the pick and the send.
   const launchStampsForCreate = () => ({
-    target_device_id: targetDeviceId,
+    target_device_id: pool ? selectedDeviceId ?? undefined : targetDeviceId,
+    ...(pool ? { target_picked: true, target_pool: pool } : {}),
     model: orchestrates ? PRIORITY_SESSION_MODEL : model !== "default" ? model : undefined,
     effort: effort !== "default" ? effort : undefined,
     stable_mode: stableMode !== "auto" ? stableMode : undefined,
@@ -320,6 +333,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     setAgentId(null);
     setProjectPath("");
     setDeviceId(null);
+    setPoolPick(null);
     setModel("default");
     setEffort("default");
     setProfileChoice(NO_PROFILE);
@@ -461,7 +475,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const pickFolder = (path: string) => {
     const listed = recentProjects.find((p) => p.path === path);
     const route = listed ? routeProjectPick(rawDevices, listed, { selectedDeviceId }) : null;
-    if (route?.moved) setDeviceId(route.deviceId);
+    if (route?.moved) { setDeviceId(route.deviceId); setPoolPick(null); }
     setProjectPath(route?.path ?? path);
     setFolderQuery("");
     setFolderSearching(false);
@@ -641,7 +655,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             {devices.length > 0 && (
               <SettingRow
                 label="Machine"
-                value={selectedDevice ? deviceDisplayName(selectedDevice) : "Auto"}
+                value={pool ? pool.name : selectedDevice ? deviceDisplayName(selectedDevice) : "Auto"}
                 dot={selectedDevice ? (selectedDevice.online ? Theme.green : Theme.textMuted0) : undefined}
                 onPress={() => setOpenSheet("machine")} code={!!selectedDevice}
               />
@@ -702,16 +716,25 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           visible={openSheet === "machine"}
           onClose={() => setOpenSheet(null)}
           title="Machine"
-          options={devices.map((d) => ({
+          options={[...pools.map((p) => ({
+            key: `pool:${p.key}`,
+            label: p.name,
+            hint: `${p.members.length} machine${p.members.length === 1 ? "" : "s"}`,
+            dim: false,
+            leading: <RNView style={[modalStyles.machineDot, { backgroundColor: p.members.some((d) => d.online) ? Theme.green : Theme.textMuted0 }]} />,
+          })), ...devices.map((d) => ({
             key: d.device_id,
             label: deviceDisplayName(d),
             hint: machineLacksProject(d, currentProject) ? `No ${folderName(currentProject!.path)}` : d.online ? undefined : "Offline",
             dim: !d.online,
             leading: <RNView style={[modalStyles.machineDot, { backgroundColor: d.online ? Theme.green : Theme.textMuted0 }]} />,
-          }))}
-          selectedKey={selectedDeviceId ?? null}
-          onSelect={(id) => {
-            setDeviceId(id === defaultDeviceId ? null : id);
+          }))]}
+          selectedKey={pool ? `pool:${JSON.stringify([pool.team, pool.name])}` : selectedDeviceId ?? null}
+          onSelect={(key) => {
+            const inPool = pools.find((p) => `pool:${p.key}` === key)?.pick();
+            const id = inPool?.device_id ?? key;
+            setPoolPick(inPool?.routing_pool ?? null);
+            setDeviceId(id === defaultDeviceId && !inPool ? null : id);
             // "Last used" for the next new session, on every device.
             useInboxStore.getState().updateClientUI({ last_picked_device_id: id });
             const picked = devices.find((d) => d.device_id === id);

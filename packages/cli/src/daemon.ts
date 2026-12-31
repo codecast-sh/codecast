@@ -661,6 +661,7 @@ const joinExecResults = (results: unknown[]): { stdout: string; stderr: string }
 let tmuxEnvServerPid: number | undefined;
 /** The local halves of mods on this machine, once the runner has started (mods/localRunner.ts). */
 let localMods: { wakeCalls: () => void } | null = null;
+let dataSyncLoop: import("./dataSync/loop.js").DataSyncLoop | null = null;
 async function ensureTmuxCarriesSessionIds(): Promise<void> {
   let pid: number;
   try {
@@ -31818,11 +31819,12 @@ async function main(): Promise<void> {
     log: (m) => log(`[MIRROR] ${m}`),
   });
   // Folders the person's repos declare for every machine ([host] data), synced through codecast (dataSync/).
-  void import("./dataSync/loop.js").then(({ startDataSyncLoop }) => startDataSyncLoop({
+  void import("./dataSync/loop.js").then(({ startDataSyncLoop }) => { dataSyncLoop = startDataSyncLoop({
+    deviceId: deviceId(),
     shouldRun: () => !!readConfig()?.auth_token && !tokenRejected(),
     log: (m) => log(`[DATA-SYNC] ${m}`),
     firstTickMs: 45_000 * bootPacing.fanoutOffsetScale,
-  })).catch((err) => log(`[DATA-SYNC] did not start: ${err instanceof Error ? err.message : String(err)}`));
+  }); }).catch((err) => log(`[DATA-SYNC] did not start: ${err instanceof Error ? err.message : String(err)}`));
   // The Messages service (imsg/service.ts): kept up while Messages is on for this Mac; a no-op otherwise.
   if (process.platform === "darwin") void import("./imsg/service.js").then(({ keepMessagesServiceUp }) => keepMessagesServiceUp({ log, logError, firstTickMs: 20_000 * bootPacing.fanoutOffsetScale }));
   // New texts in the person's own Messages fire their `imessage` triggers (imsg/watch.ts): an envelope, never a body.
@@ -34974,6 +34976,26 @@ async function main(): Promise<void> {
     }
   };
   setupModCallSubscription();
+
+  // A file another machine synced starts a pass here at once (dataSync/loop.ts).
+  let dataSyncUnsubscribe: (() => void) | null = null;
+  const setupDataSyncSubscription = () => {
+    try {
+      dataSyncUnsubscribe = subscriptionClient.onUpdate(
+        "dataSync:head" as any,
+        { api_token: config.auth_token },
+        (head: any) => dataSyncLoop?.remoteHead(head ?? null),
+        makeSubscriptionErrorHandler(
+          "Data sync",
+          () => { if (dataSyncUnsubscribe) { dataSyncUnsubscribe(); dataSyncUnsubscribe = null; } },
+          () => setupDataSyncSubscription(),
+        ),
+      );
+    } catch {
+      setTimeout(() => setupDataSyncSubscription(), getReconnectDelay());
+    }
+  };
+  setupDataSyncSubscription();
 
   const setupCommandSubscription = () => {
     try {
