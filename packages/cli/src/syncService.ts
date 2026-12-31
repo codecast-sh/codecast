@@ -1903,6 +1903,7 @@ export class SyncService {
       project_path: projectPath,
       git_root: gitRoot,
       git_remote_url: gitRemoteUrl,
+      device_id: deviceId(), // refused from a machine the session has left
       api_token: this.apiToken,
     };
     const bind = (args: Record<string, unknown>) => this.mutate("conversations:updateSessionId" as any, args);
@@ -2564,17 +2565,25 @@ export class SyncService {
     }
   }
 
-  async markSessionCompleted(conversationId: string): Promise<void> {
+  /** `sessionId`: the copy that ended. The server ignores an older one, while a newer copy of the conversation goes on. */
+  async markSessionCompleted(conversationId: string, sessionId?: string): Promise<void> {
     if (!this.apiToken) return;
     try {
       await this.mutate(
         "conversations:markSessionCompleted" as any,
         {
           conversation_id: conversationId,
+          ...(sessionId ? { session_id: sessionId } : {}),
           api_token: this.apiToken,
         }
       );
     } catch {}
+  }
+
+  /** A session moved here cannot be brought up: it goes back to the machine it left, if that is up. Its name, or null. */
+  async handBackMove(conversationId: string, commandId: string): Promise<string | null> {
+    const res = await this.mutate("sessionArrival:handBack" as any, { conversation_id: conversationId, device_id: deviceId(), command_id: commandId, api_token: this.apiToken }).catch(() => null);
+    return (res as any)?.handed_back ? (res as any).to ?? "the machine it left" : null;
   }
 
   async markSessionActive(conversationId: string): Promise<void> {
@@ -2598,7 +2607,7 @@ export class SyncService {
   // turn behind it) and when the lead turn ended. Both are what let the server
   // tell a real completion from a lifecycle event (ct-49533).
   // status undefined: a park clear that keeps the server's status (statusForStatuslessWake).
-  async updateSessionAgentStatus(conversationId: string, status: AgentStatus | undefined, clientTs?: number, permissionMode?: string, openTasks?: OpenTaskReport[], presumed?: boolean, hibernatedAt?: number | null, settle?: { sessionBoundary?: boolean; turnCompletedAt?: number }): Promise<boolean> {
+  async updateSessionAgentStatus(conversationId: string, status: AgentStatus | undefined, clientTs?: number, permissionMode?: string, openTasks?: OpenTaskReport[], presumed?: boolean, hibernatedAt?: number | null, settle?: { sessionBoundary?: boolean; turnCompletedAt?: number; sessionId?: string }): Promise<boolean> {
     if (!this.apiToken) return false;
     try {
       const result = await this.mutate(
@@ -2615,6 +2624,7 @@ export class SyncService {
           ...(presumed ? { presumed: true } : {}),
           ...(hibernatedAt !== undefined ? { hibernated_at: hibernatedAt } : {}),
           ...(settle?.sessionBoundary ? { session_boundary: true } : {}),
+          ...(status === "stopped" && settle?.sessionId ? { session_id: settle.sessionId } : {}),
           ...(settle?.turnCompletedAt !== undefined ? { turn_completed_at: settle.turnCompletedAt } : {}),
         }
       );

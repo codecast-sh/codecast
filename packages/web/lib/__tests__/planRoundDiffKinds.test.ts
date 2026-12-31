@@ -74,6 +74,14 @@ describe("a change the words do not show is a change, with its label", () => {
     expectLabel("- one\n- two", "- one\n  - two", "Nesting");
     expectLabel("- one\n  - two", "- one\n  1. two", "Nesting");
   });
+  test("a numbered list that starts over after another one: 1 2 3 4 becomes 1 2 1 2", () => {
+    expectLabel("1. a\n2. b\n3. c\n4. d", "1. a\n2. b\n1) c\n2) d", "Numbering");
+    const { diff } = run("1. a\n2. b\n3. c\n4. d", "1. a\n2. b\n1) c\n2) d");
+    expect(diff.units.map((u) => u.mark)).toEqual(["same", "same", "changed", "changed"]);
+    // The first of the two lists reads as it did, and a bulleted list before a numbered one has no number to start over.
+    expect(run("1. a\n2. b\n1) c", "1. a\n2. b\n1) c").diff.same).toBe(true);
+    expect(run("- a\n\n1. c", "1. c").diff.counts).toEqual({ added: 0, changed: 0, removed: 1 });
+  });
   test("table alignment", () => {
     expectLabel("| a | b |\n| - | - |\n| 1 | 2 |", "| a | b |\n| - | :-: |\n| 1 | 2 |", "Alignment");
   });
@@ -177,6 +185,11 @@ describe("a rewrite the page draws the same stays the same", () => {
     same("1. one\n2. two", "1) one\n2) two");
     same("```sh\nrun\n```", "~~~sh\nrun\n~~~");
     same("Title\n=====\n\nbody", "# Title\n\nbody");
+  });
+  test("line ends: a plan saved with CRLF (or a bare CR) is the plan saved with LF, in a code block, a title and a list", () => {
+    same("```sh\nnpm ci\nnpm test\n```", "```sh\r\nnpm ci\r\nnpm test\r\n```");
+    same("# Title\n\nbody text\nsecond line\n\n- a\n- b\n\n```ts\nlet x = 1\n\nlet y = 2\n```", "# Title\r\n\r\nbody text\r\nsecond line\r\n\r\n- a\r\n- b\r\n\r\n```ts\r\nlet x = 1\r\n\r\nlet y = 2\r\n```");
+    same("one\n\n```sh\nrun\nagain\n```", "one\r\r```sh\rrun\ragain\r```");
   });
   test("a rule written another way", () => {
     same(plan("a", "---", "b"), plan("a", "***", "b"));

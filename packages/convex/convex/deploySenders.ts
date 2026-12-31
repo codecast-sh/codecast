@@ -18,6 +18,7 @@ import { finalizeParentOpen, expireFinalize, sweepCut } from "./lib/deployFinali
 import { kickDispatch } from "./deployDispatch";
 import { mainCommitsAfter } from "./deployTargetsState";
 import { latestLiveDeploy } from "./lib/deployRows";
+import { diedBeforeSend } from "./lib/deployExitReport";
 
 export type Standby = { machine: string; device_id?: string; root?: string };
 type Placed = { machine?: string; device_id?: string; root?: string; kept?: true };
@@ -174,14 +175,15 @@ async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now
 }
 
 /**
- * A deploy its own machine reports failed while it is still requested: no step began there, so the failure is the
- * machine's (each step says running before it does anything), and it is cut on GitHub instead. The Main Mac read as
+ * A deploy its own machine reports failed while it is still requested, or whose runner there ended with nothing sent and
+ * nothing left to go on with it (diedBeforeSend): the failure is the machine's (each step says running before it does
+ * anything), and it is cut on GitHub instead. The Main Mac read as
  * online on Dec 31 while its calls to the backend timed out: it took and failed dp-10337, dp-10341, dp-10345 and
  * dp-10351, and no CLI release went out for an hour and a half. Returns whether it went.
  */
-export async function failedStartToGithub(ctx: any, d: Doc<"deploys">, args: { api_token?: string; device_id?: string; note?: string }, now = Date.now()): Promise<boolean> {
-  if (d.status !== "requested" || d.entered || !d.device_id || reportingDevice(args) !== d.device_id) return false;
-  return await stoppedSendToGithub(ctx, d, (args.note ?? "no cause given").split("\n")[0]!.slice(0, 300), now, "failed before its first step");
+export async function failedStartToGithub(ctx: any, d: Doc<"deploys">, args: { api_token?: string; device_id?: string; note?: string; status?: string }, now = Date.now()): Promise<boolean> {
+  if ((args.status && d.status !== "requested") || !diedBeforeSend(d) || !d.device_id || reportingDevice(args) !== d.device_id) return false;
+  return await stoppedSendToGithub(ctx, d, (args.note ?? "no cause given").split("\n")[0]!.slice(0, 300), now, `failed before its ${d.status === "requested" ? "first step" : "send"}`);
 }
 
 // A finalize cannot publish without the inputs returned at preparing. Older

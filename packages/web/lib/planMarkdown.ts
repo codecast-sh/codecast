@@ -3,8 +3,9 @@
 // micromark's table construct is quadratic in a table's rows: 1,000 rows took 0.3 s, 2,000 took 1.3 s and 4,000 took 7.6 s, and a
 // plan may be 200,000 bytes. A table that long is parsed in slices of CHUNK_ROWS rows, each under its own copy of the header and the
 // delimiter row, and the slices' rows are joined into one table node: the same tree, in time linear in the rows. Only a table that
-// is surely a top-level one is sliced (it starts at the left edge after a blank line, every row starts with a pipe, and a blank
-// line or the end follows it); anything else goes through the parser whole.
+// is surely a top-level one is sliced (it starts at the left edge after a blank line, with or without a pipe at the start of its
+// rows, and a blank line or the end follows it); anything else, and any slice that does not parse to a table, goes through the parser
+// whole.
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfm } from "micromark-extension-gfm";
 import { gfmFromMarkdown } from "mdast-util-gfm";
@@ -16,7 +17,8 @@ const OPTIONS = { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] };
 export const BIG_TABLE_ROWS = 200;
 const CHUNK_ROWS = 100;
 
-const DELIMITER = /^\|(?:\s*:?-+:?\s*\|)*(?:\s*:?-+:?\s*)?\r?$/;
+/** A delimiter row, with or without the pipe at its start (it holds a pipe, or it is no table's). */
+const DELIMITER = /^(?:\|(?:\s*:?-+:?\s*\|)*(?:\s*:?-+:?\s*)?|\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?)\r?$/;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 type Big = { header: string; delimiter: string; rows: string[] };
@@ -39,9 +41,9 @@ function cutBigTables(md: string): { text: string; tables: Big[]; token: string 
     }
     const open = line.match(FENCE_OPEN);
     if (open && !(open[1][0] === "`" && open[2].includes("`"))) { fence = { char: open[1][0], size: open[1].length }; out.push(line); continue; }
-    if (line.startsWith("|") && (i === 0 || !lines[i - 1].trim()) && i + 1 < lines.length && DELIMITER.test(lines[i + 1])) {
+    if (/^\S/.test(line) && (i === 0 || !lines[i - 1].trim()) && i + 1 < lines.length && DELIMITER.test(lines[i + 1])) {
       let end = i + 2;
-      while (end < lines.length && lines[end].startsWith("|")) end++;
+      while (end < lines.length && lines[end].trim()) end++;
       const clean = end >= lines.length || !lines[end].trim();
       if (clean && end - (i + 2) > BIG_TABLE_ROWS) {
         tables.push({ header: line, delimiter: lines[i + 1], rows: lines.slice(i + 2, end) });
@@ -84,7 +86,8 @@ const parseTable = (big: Big, definitions: readonly Defined[]): Table | null => 
     const used = said ? definitions.filter((d) => said.includes(d.identifier)).map((d) => d.line) : [];
     const tree = fromMarkdown([slice, ...used].join("\n\n"), OPTIONS);
     const [first, ...rest] = tree.children;
-    const table = first?.type === "table" && rest.every((n) => n.type === "definition" || n.type === "footnoteDefinition") ? first : null;
+    // As many nodes after the table as were given: one more is a definition that stood straight under the rows, and is not a row.
+    const table = first?.type === "table" && rest.length === used.length && rest.every((n) => n.type === "definition" || n.type === "footnoteDefinition") ? first : null;
     if (!table) return null;
     if (!joined) joined = table; else joined.children.push(...table.children.slice(1));
   }

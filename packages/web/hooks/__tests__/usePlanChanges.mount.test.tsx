@@ -30,8 +30,10 @@ afterAll(() => { mock.module("../useQueryNoThrow", () => realQuery); mock.module
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { usePlanChanges } = await import("../usePlanChanges");
-const { comparisonStats, OPEN_COMPARE_CHARS, MAX_COMPARE_CHARS } = await import("../../lib/planChanges");
+const { comparisonStats, OPEN_COMPARE_CHARS, MAX_COMPARE_CHARS, DOC_PLAN_READING } = await import("../../lib/planChanges");
 const { useSyncPlanReview } = await import("../useSyncPlanReview");
+const { planUnits } = await import("../../lib/planUnits");
+const { stripTitleHeading } = await import("@codecast/shared/docs");
 
 const PLAN = "p57aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER = "p57cccccccccccccccccccccccccccccc";
@@ -41,8 +43,9 @@ const review = { row: card("sd3", PLAN, 3), round: 3, hash: "h3", standing: "wai
 
 let seen: ReturnType<typeof usePlanChanges> = null;
 let current = text(3);
+let reading: typeof DOC_PLAN_READING | undefined;
 function Probe() {
-  seen = usePlanChanges(PLAN, review, current);
+  seen = usePlanChanges(PLAN, review, current, reading);
   return null;
 }
 async function mount() {
@@ -62,6 +65,7 @@ beforeEach(() => {
   answers = {};
   seen = null;
   current = text(3);
+  reading = undefined;
   useInboxStore.setState({ sessionDecisions: { sd1: card("sd1", PLAN, 1), sd2: card("sd2", PLAN, 2), sd3: card("sd3", PLAN, 3), x1: card("x1", OTHER, 1) }, planRounds: {}, planSentNotes: {}, reviewComments: {} } as any);
 });
 
@@ -227,4 +231,72 @@ test("a plan over the cap says it is too large and never compares, even after a 
   expect(seen!.view).toBeNull();
   expect(comparisonStats.runs).toBe(before);
   await m.unmount();
+});
+
+// The docs page draws a plan's title apart from its blocks, so the title is compared by itself (DOC_PLAN_READING).
+test("a plan whose only change is its title has one change, and the view names the old and the new title", async () => {
+  reading = DOC_PLAN_READING;
+  current = "# Ship the beta\n\nThe body stays\n\nThe tail stays";
+  answers["round:2"] = { round: 2, text: "# Ship the alpha\n\nThe body stays\n\nThe tail stays", hash: "h2" };
+  const m = await mount();
+  expect(seen).toMatchObject({ state: "ready", counts: { added: 0, changed: 1, removed: 0 } });
+  await act(() => { seen!.toggle(); });
+  expect(seen!.view?.title).toEqual({ was: "Ship the alpha", now: "Ship the beta" });
+  expect(seen!.view?.diff.same).toBe(true);
+  await m.unmount();
+});
+
+test("a title that differs only past the 200 characters a stored title keeps is still a change", async () => {
+  reading = DOC_PLAN_READING;
+  const long = "A very long title ".repeat(14);
+  expect(long.length).toBeGreaterThan(200);
+  current = `# ${long}ends in beta\n\nThe body stays`;
+  answers["round:2"] = { round: 2, text: `# ${long}ends in alpha\n\nThe body stays`, hash: "h2" };
+  const m = await mount();
+  expect(seen).toMatchObject({ state: "ready", counts: { changed: 1 } });
+  await act(() => { seen!.toggle(); });
+  expect(seen!.view?.title?.now.endsWith("ends in beta")).toBe(true);
+  await m.unmount();
+});
+
+const CRLF_PLAN = "# Ship the beta\n\nThe body stays\nsecond line\n\n- one\n- two\n\n```sh\nnpm ci\nnpm test\n```";
+
+test("a plan whose line ends went from CRLF to LF has no change", async () => {
+  reading = DOC_PLAN_READING;
+  current = CRLF_PLAN;
+  answers["round:2"] = { round: 2, text: CRLF_PLAN.replace(/\n/g, "\r\n"), hash: "h2" };
+  const m = await mount();
+  expect(seen).toMatchObject({ state: "same", view: null });
+  await m.unmount();
+});
+
+test("an edit in a plan whose line ends also changed is the one change, and the title is not one", async () => {
+  reading = DOC_PLAN_READING;
+  current = CRLF_PLAN;
+  answers["round:2"] = { round: 2, text: CRLF_PLAN.replace(/\n/g, "\r\n").replace("npm test", "npm run test"), hash: "h2" };
+  const m = await mount();
+  expect(seen).toMatchObject({ state: "ready", counts: { added: 0, changed: 1, removed: 0 } });
+  await act(() => { seen!.toggle(); });
+  expect(seen!.view?.title).toBeNull();
+  await m.unmount();
+});
+
+// The marks are placed by unit number: a comparison with one unit fewer than the page draws marks nothing. DocumentDetailLayout
+// draws stripTitleHeading of the text as it is saved.
+test("a plan saved with CRLF is compared in the units the docs page draws, with its title taken off", async () => {
+  reading = DOC_PLAN_READING;
+  const crlf = (md: string) => md.replace(/\n/g, "\r\n");
+  for (const front of ["", "---\nowner: ops\n---\n"]) {
+    current = crlf(`${front}${CRLF_PLAN}`.replace("npm test", "npm run test"));
+    answers["round:2"] = { round: 2, text: crlf(`${front}${CRLF_PLAN}`), hash: "h2" };
+    useInboxStore.setState({ planRounds: {} } as any);
+    const m = await mount();
+    expect(seen).toMatchObject({ state: "ready", counts: { added: 0, changed: 1, removed: 0 } });
+    await act(() => { seen!.toggle(); });
+    expect(seen!.view!.title).toBeNull();
+    const drawn = planUnits(stripTitleHeading(current));
+    expect(drawn.some((u) => u.kind === "heading" && u.text === "Ship the beta")).toBe(false);
+    expect(seen!.view!.diff.units.length).toBe(drawn.length);
+    await m.unmount();
+  }
 });

@@ -8,7 +8,7 @@ import { cutDaemon } from "./cutDaemon.js";
 export const ACCOUNT_START_SESSION = "11111111-2222-4333-8444-555555555555";
 const SESSION = ACCOUNT_START_SESSION;
 
-export type AccountStartOpts = { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean; codexServer?: boolean; offline?: boolean };
+export type AccountStartOpts = { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean; codexServer?: boolean; offline?: boolean; handsBackTo?: string };
 
 /** A daemon for conversation `conv`, whose checkout is `repo`. */
 export async function accountStartDaemon({ conv, repo }: { conv: string; repo: string }, opts: AccountStartOpts = {}) {
@@ -19,6 +19,8 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
   const claims: string[] = [];
   const cleared: string[] = [];
   const hosts: string[] = [];
+  /** The moved conversations this machine asked to hand back. */
+  const handBacks: string[] = [];
   /** The Codex app server's threads, by conversation. */
   const threads = new Map<string, string>();
   /** The teardowns a kill ran, each with the panes open by then. */
@@ -82,6 +84,7 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
       getProjectInfo: async () => { throw new Error("offline"); },
       pinForResume: async () => { throw new Error("offline"); },
       getConversationOwnerInfo: async (_: string, o?: { strict?: boolean }) => { if (opts.offline && o?.strict) throw new Error("offline"); return { ownerDeviceId: "device-2" }; },
+      handBackMove: async (id: string, commandId: string) => { handBacks.push(`${id} for ${commandId}`); return opts.handsBackTo ?? null; },
       claimConversationForStart: async () => ({ won: true }),
       claimSession: async () => {}, registerManagedSession: async () => {}, createSessionNotification: async () => {}, markSessionActive: async () => {}, updateSessionAgentStatus: async () => {},
     },
@@ -91,7 +94,7 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
     await cut.executeCommandBatch(cmds, { convex_url: "https://x.convex.cloud", auth_token: "t" }, "TEST");
   };
   return {
-    typed, panes, hosts, threads, errors, reports, claims, cleared, kills, results, restarting: cut.restartingSessionIds as Map<string, number>,
+    typed, panes, hosts, handBacks, threads, errors, reports, claims, cleared, kills, results, restarting: cut.restartingSessionIds as Map<string, number>,
     deliver: () => cut.startFreshSessionForDelivery(conv) as Promise<{ tmuxSession: string; worktreePath?: string } | null>,
     start: (id: string, args: object) => batch([{ id, command: "start_session", args: JSON.stringify(args) }]),
     kill: (id: string, cause: string, ...others: string[]) => batch([conv, ...others].map((conversation_id, i) => (

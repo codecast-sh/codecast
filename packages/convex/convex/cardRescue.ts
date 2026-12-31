@@ -13,6 +13,8 @@
 //   - a card its readers finished without passing goes to a session that can fix or withdraw it: its asker, else the live
 //     session holding its task, else the role that owns the flow's machinery, as a task. Each has a while to act;
 //   - when none of them moved it, its person sees it, marked as not passed by its readers (`unpassed`).
+// A role often runs on another account and may not withdraw the card, or must not because a flow run waits on it. Its task
+// closed as dropped is its answer that the card is no longer needed: the card stays as it is and nobody else is asked.
 // An edit is a new version, which starts all of this over. The sweep only picks: each card is moved in a transaction of
 // its own (`move`), a few a pass, so a backlog never starts dozens of sessions at once.
 import { v } from "convex/values";
@@ -142,6 +144,16 @@ async function stillTheirs(ctx: any, card: Card, told: NonNullable<NonNullable<C
   return !!task && !isTerminalTaskStatus(task.status);
 }
 
+/** Whether a role asked about this version said, by dropping its task, that the card is no longer needed. */
+async function roleDropped(ctx: any, card: Card): Promise<boolean> {
+  for (const asked of [card.read_rescue?.stale, card.read_rescue?.told]) {
+    if (asked?.to !== "role") continue;
+    const id = ctx.db.normalizeId("tasks", asked.id);
+    if (id && (await ctx.db.get(id))?.status === "dropped") return true;
+  }
+  return false;
+}
+
 /** What one sweep holds across its cards: the sessions it already starts for each role, each role's use today, and each
  *  person's machines with room. */
 type Pass = { planned: Map<string, number>; reads: Map<string, Promise<number>>; machines: Map<string, Promise<ReaderMachine[]>> };
@@ -199,6 +211,7 @@ async function startStep(ctx: any, asker: Conv, angles: ReaderAngle[], now: numb
 
 /** What moves a checking card on, or why it waits. */
 export async function nextStep(ctx: any, card: Card, now: number, pass?: Pass): Promise<Step> {
+  if (await roleDropped(ctx, card)) return { kind: "wait", why: "its role says it is no longer needed" };
   const checks = card.checks ?? [];
   const rescue = card.read_rescue ?? { starts: 0 };
   const refused = refusedByReaders(card);
@@ -339,6 +352,15 @@ export const stopReader = internalMutation({
   },
 });
 
+/** Warns whoever may withdraw a card that a flow run waits on it. Empty when none does. */
+async function runNote(ctx: any, card: Card): Promise<string> {
+  const run: Doc<"workflow_runs"> | null = card.workflow_run_id ? await ctx.db.get(card.workflow_run_id) : null;
+  return run && ["pending", "running", "paused"].includes(run.status) ? "A flow run waits on this card, and withdrawing the card can end that run." : "";
+}
+
+/** How a role answers without withdrawing. */
+const DROP_NOTE = "If the card is no longer needed and you may not withdraw it, or its run must go on, say why in a comment here and set this task to dropped: the card then stays as it is and its person is not asked.";
+
 /** What an owner other than the asker reads: the card, what its readers found, and what it can do. */
 function ownerText(card: Card, asker: Conv | null, task: Doc<"tasks"> | null, quote = true): string {
   const handle = card.short_id ?? String(card._id);
@@ -361,10 +383,12 @@ async function askStillNeeded(ctx: any, card: Card, owner: Extract<Step, { kind:
   const task: Doc<"tasks"> | null = card.task_id ? await ctx.db.get(card.task_id) : null;
   const days = Math.floor((now - Math.max(card.created_at, card.updated_at ?? 0)) / (24 * HOUR));
   const other = owner?.to === "asker" ? "" : ` --session ${from}`;
+  const run = await runNote(ctx, card);
   const text = (quote: boolean) => [
     `Card ${handle}${quote ? ` ("${card.question}")` : ""}${task ? ` on ${task.short_id} (${task.status})` : ""} has not moved for ${days} days. It never passed its readers, so nobody has been asked. What it asks may be settled by now: check it against main and its task before anyone reads it.`,
     `- No longer needed: \`cast decide cancel ${handle}${owner?.to === "asker" ? "" : ' --note "<why>"'}\`.\n- Still needed: bring it up to date with \`cast decide edit ${handle}${other}\`. Changed words get fresh readers.${owner?.to === "asker" ? ` If every word still holds, have it read again: \`cast decide check ${handle}\`.` : ""}`,
-  ].join("\n\n");
+    run,
+  ].filter(Boolean).join("\n\n");
   if (owner?.to === "asker") {
     await mark("asker", String(owner.session._id));
     return void (await enqueuePendingMessage(ctx, owner.session, card.user_id, {
@@ -377,7 +401,7 @@ async function askStillNeeded(ctx: any, card: Card, owner: Extract<Step, { kind:
   if (owner) {
     const made = await createTaskAs(ctx, card.user_id, {
       title: quote ? `Is this decision card still needed: ${card.question.replace(/\s+/g, " ").trim().slice(0, 120)}` : `Is card ${handle} still needed? The session that asked it does not answer`,
-      description: `${text(quote)}\n\nThe session that asked it, ${from}, is gone or did not answer. Both commands run from a session on the account that asked it. If every word still holds, close this task with the card unchanged: its readers then start again. A day after this task was filed with nothing done, the card is shown to its person marked as not passed.`,
+      description: `${text(quote)}\n\nThe session that asked it, ${from}, is gone or did not answer. Both commands run from a session on the account that asked it. ${DROP_NOTE} If every word still holds, close this task as done with the card unchanged: its readers then start again. A day after this task was filed with nothing done, the card is shown to its person marked as not passed.`,
       task_type: "bug",
       assignee: `@${owner.role.handle}`,
       labels: ["stuck-card"],
@@ -397,12 +421,14 @@ async function tellOwner(ctx: any, card: Card, owner: Owner, now: number): Promi
   const told = (id: string) => ctx.db.patch(card._id, { read_rescue: { ...(card.read_rescue ?? { starts: 0 }), told: { to: owner.to, id, at: now } } });
   const asker: Conv | null = await ctx.db.get(card.conversation_id);
   const task: Doc<"tasks"> | null = card.task_id ? await ctx.db.get(card.task_id) : null;
+  const run = await runNote(ctx, card);
+  const forOther = (quote = true) => [ownerText(card, asker, task, quote), run].filter(Boolean).join("\n\n");
   if (owner.to === "role") {
     const from = asker?.short_id ?? String(card.conversation_id);
     const quote = !card.team_id || (await teamMayRead(ctx, card));
     const made = await createTaskAs(ctx, card.user_id, {
       title: quote ? `Fix a decision card its readers refused: ${card.question.replace(/\s+/g, " ").trim().slice(0, 120)}` : `Card ${card.short_id} did not pass its readers and has no session to fix it`,
-      description: `${ownerText(card, asker, task, quote)}\n\nFrom another account, wake the session that asked it: \`cast send ${from} "<what to change>"\`. A day after this task was filed, or when it closes with the card unchanged, the card is shown to its person marked as not passed.`,
+      description: `${forOther(quote)}\n\nFrom another account, wake the session that asked it: \`cast send ${from} "<what to change>"\`. ${DROP_NOTE} A day after this task was filed, or when it closes as done with the card unchanged, the card is shown to its person marked as not passed.`,
       task_type: "bug",
       assignee: `@${owner.role.handle}`,
       labels: ["stuck-card"],
@@ -412,7 +438,7 @@ async function tellOwner(ctx: any, card: Card, owner: Owner, now: number): Promi
     return void (await told(String(made.id)));
   }
   await told(String(owner.session._id));
-  const body = owner.to === "asker" && card.checks?.length ? notPassedText(card, card.checks) : ownerText(card, asker, task);
+  const body = owner.to === "asker" && card.checks?.length ? notPassedText(card, card.checks) : forOther();
   const closed = owner.to === "asker" ? await untoldClosedPages(ctx, card._id) : "";
   await enqueuePendingMessage(ctx, owner.session, card.user_id, {
     content: formatSessionMessage("unknown", body + closed, { name: "codecast" }),

@@ -14,7 +14,7 @@ mock.module("convex/react", () => ({
   useConvex: () => ({ query: async () => null, mutation: async () => null }),
 }));
 const { classifyUserMessage, FOLD_KEPT_USER_KINDS, isStickyWorthy } = await import("../conversation/classify");
-const { EscalationDivider } = await import("../conversation/blocks/systemBlocks");
+const { EscalationDivider, MachineMoveDivider } = await import("../conversation/blocks/systemBlocks");
 const { IdentityPrefsOverride } = await import("../../hooks/useIdentityPrefs");
 const { DEFAULT_IDENTITY_PREFS } = await import("../../lib/sessionIdentity");
 
@@ -71,4 +71,13 @@ describe("escalation divider", () => {
     expect(backHtml).toContain("this session is back with @calling");
     expect(backHtml).not.toContain("data-switch-divider-body");
   });
+});
+
+test("a session's move names the machine it left and why it moved", async () => {
+  const { formatMachineSwitchNotice } = await import("@codecast/shared/contracts");
+  const content = formatMachineSwitchNotice({ toLabel: "cloud-2", fromLabel: "cloud-1", why: "cloud-1 stopped taking input with work waiting" });
+  const kind: any = classifyUserMessage({ role: "user", content, subtype: "machine_switch" } as any);
+  expect(kind).toMatchObject({ kind: "machine_move", destination: "cloud-2", fromLabel: "cloud-1", why: "cloud-1 stopped taking input with work waiting" });
+  const html = renderToStaticMarkup(<MemoryRouter><MachineMoveDivider content={content} destination={kind.destination} fromLabel={kind.fromLabel} why={kind.why} machineChanged={kind.machineChanged} timestamp={1} /></MemoryRouter>);
+  for (const text of ["cloud-2", "was cloud-1", "cloud-1 stopped taking input with work waiting"]) expect(html).toContain(text);
 });

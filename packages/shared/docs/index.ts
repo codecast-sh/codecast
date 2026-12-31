@@ -194,7 +194,10 @@ export function docSourceForPlanSource(planSource: string | null | undefined): "
 // Only real YAML frontmatter: the opening --- must be followed directly by a
 // `key:` line. A doc whose body simply opens with a horizontal rule (---,
 // blank line, prose) must not have everything up to the next --- swallowed.
-const FRONTMATTER_RE = /^---[ \t]*\n(?=[A-Za-z0-9_-]+[ \t]*:)[\s\S]*?\n---[ \t]*(?:\n|$)/;
+// A line ends with LF, CRLF or CR here and in the title below, as it does for
+// the markdown renderer: a page and a comparison of the same text must agree
+// on where its title is.
+const FRONTMATTER_RE = /^---[ \t]*(?:\r\n?|\n)(?=[A-Za-z0-9_-]+[ \t]*:)[\s\S]*?(?:\r\n?|\n)---[ \t]*(?:\r\n?|\n|$)/;
 
 export function splitFrontmatter(content: string): { front: string; body: string } {
   const fm = content.match(FRONTMATTER_RE);
@@ -205,18 +208,18 @@ export function splitFrontmatter(content: string): { front: string; body: string
 function leadingHeadingMatch(body: string): { text: string; start: number; end: number } | null {
   const start = body.search(/\S/);
   if (start < 0) return null;
-  const lineEnd = body.indexOf("\n", start);
-  const end = lineEnd < 0 ? body.length : lineEnd;
+  const length = body.slice(start).search(/[\r\n]/);
+  const end = length < 0 ? body.length : start + length;
   const m = body.slice(start, end).match(/^#{1,6}(?:[ \t]+(.*?))?[ \t#]*$/);
   if (!m) return null;
   return { text: (m[1] ?? "").trim(), start, end };
 }
 
-/** The heading a doc opens with ("" for a bare `#`), or null when the content starts with anything else. */
-export function leadingHeading(content: string | null | undefined): string | null {
+/** The heading a doc opens with ("" for a bare `#`), or null when the content starts with anything else. A title is cut at `max` characters (200, the length a stored title keeps). */
+export function leadingHeading(content: string | null | undefined, max = 200): string | null {
   if (!content) return null;
   const m = leadingHeadingMatch(splitFrontmatter(content).body);
-  return m ? m.text.slice(0, 200) : null;
+  return m ? m.text.slice(0, max) : null;
 }
 
 /** The stored `title` for a body: its leading heading, else the given fallback. */
@@ -249,7 +252,7 @@ export function stripTitleHeading(content: string | null | undefined): string {
   const { front, body } = splitFrontmatter(content);
   const m = leadingHeadingMatch(body);
   if (!m) return content;
-  return front + body.slice(m.end).replace(/^\s*\n/, "");
+  return front + body.slice(m.end).replace(/^\s*[\r\n]/, "");
 }
 
 /** How much of a doc rides along when someone mentions it; the rest is a read away. */

@@ -24,12 +24,11 @@ import {
 import { bucketTs } from "./presenceState";
 import { checkConversationAccess, isTeamAdmin, isTeamMember, shareATeam } from "./privacy";
 import { isSessionOwner } from "./sessionOwners";
-import { navPromptField } from "./userMessagesFilter";
+import { insertMachineSwitchDivider } from "./lib/machineDivider";
+import { holdStartForRelease, placesAfterLeaving, placeToReturnTo, supersedeMoveWait } from "./lib/moveOrder";
 import {
   localAgentTypeOf,
   deviceDisplayName,
-  formatMachineSwitchNotice,
-  type DeviceNameSource,
   checkoutInUseMessage,
   posixRepoBasename,
 } from "@codecast/shared/contracts";
@@ -201,40 +200,6 @@ export const resolveConversationBySession = query({
 });
 
 /**
- * Transcript divider for a box switch, inserted the moment the picker fires —
- * same shape as switchSessionAgent's agent-switch notice. Blank sessions skip
- * it (nothing to divide). The destination daemon may later inject a longer
- * reorientation notice; the timeline folds the two into one rule.
- */
-async function insertMachineSwitchDivider(
-  ctx: { db: any },
-  conv: any,
-  opts: { to: DeviceNameSource; from?: DeviceNameSource | null },
-): Promise<void> {
-  if (conv.message_count === 0) return;
-  const toLabel = deviceDisplayName(opts.to);
-  const fromLabel = opts.from ? deviceDisplayName(opts.from) : undefined;
-  const notice = formatMachineSwitchNotice({
-    toLabel,
-    fromLabel: fromLabel && fromLabel !== toLabel ? fromLabel : undefined,
-  });
-  await ctx.db.insert("messages", {
-    conversation_id: conv._id,
-    role: "user",
-    content: notice,
-    subtype: "machine_switch",
-    message_uuid: crypto.randomUUID(),
-    timestamp: Date.now(),
-    ...navPromptField({ role: "user", content: notice, subtype: "machine_switch" }),
-  });
-  await ctx.db.patch(conv._id, {
-    message_count: (conv.message_count ?? 0) + 1,
-    last_message_role: "user",
-    updated_at: Date.now(),
-  });
-}
-
-/**
  * The CLI transfer flip (`cast remote move` / `back`): the files are already
  * on the destination, so this only re-homes ownership, resumes there, and
  * releases the source. Exported for tests; the mutation below is the wrapper.
@@ -261,8 +226,10 @@ export async function performMoveSessionToDevice(
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
   }
   requireClaudeProfileOn(conv, dest);
+  await supersedeMoveWait(ctx, conv, args.owner_device_id);
   await ctx.db.patch(args.conversation_id, {
     owner_device_id: args.owner_device_id,
+    left_places: placesAfterLeaving(conv, args.owner_device_id, Date.now()),
     project_path: args.project_path,
     status: "active" as const,
     updated_at: Date.now(),
@@ -440,9 +407,13 @@ export async function performReassignToDevice(
   if (queued) return { ok: true, command_id: queued.commandId, device_id: args.device_id, label: device.label };
 
   const prevOwner = (conv as any).owner_device_id as string | undefined;
+  const earlier = await supersedeMoveWait(ctx, conv, args.device_id);
+  const back = await placeToReturnTo(ctx, conv, args.device_id, userId);
 
   await ctx.db.patch(args.conversation_id, {
     owner_device_id: args.device_id,
+    ...back?.fields,
+    left_places: placesAfterLeaving(conv, args.device_id, Date.now()),
     session_error: undefined,
     status: "active" as const,
     updated_at: Date.now(),
@@ -450,27 +421,23 @@ export async function performReassignToDevice(
     ...(isClosedSession(conv) ? { inbox_dismissed_at: undefined } : {}), // run it there: no longer closed
   });
 
-  if (prevOwner && prevOwner !== args.device_id) {
-    const from = await ctx.db
-      .query("devices")
-      .withIndex("by_user_device", (q: any) =>
-        q.eq("user_id", userId).eq("device_id", prevOwner),
-      )
-      .first();
-    await insertMachineSwitchDivider(ctx, conv, { to: device, from });
-  }
+  const from = prevOwner && prevOwner !== args.device_id ? await ownDevice(ctx, userId, prevOwner) : null;
+  if (prevOwner && prevOwner !== args.device_id) await insertMachineSwitchDivider(ctx, conv, { to: device, from });
 
   const held = prevOwner !== args.device_id ? await sendHeldStart(ctx, conv, { userId, deviceId: args.device_id, projectPath: conv.project_path, requestId: args.request_id }) : null;
   const agentType = localAgentTypeOf(conv.agent_type);
+  const place = { ...conv, ...back?.fields };
   const commandId = held ?? await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "resume_session" as const,
     request_id: args.request_id,
     args: JSON.stringify({
-      session_id: conv.session_id,
+      session_id: place.session_id,
       agent_type: agentType,
       conversation_id: args.conversation_id,
-      ...(conv.project_path ? { project_path: conv.project_path } : {}),
+      ...(place.project_path ? { project_path: place.project_path } : {}),
+      ...(back?.rebuild ? { force_reconstitute: true } : {}),
+      ...(prevOwner !== args.device_id ? { moved: true } : {}),
       ...claudeProfileResumeArgs(conv, userId),
       ...codexProfileResumeArgs(conv, userId),
       ...opencodeProfileResumeArgs(conv, userId),
@@ -479,13 +446,14 @@ export async function performReassignToDevice(
     target_device_id: args.device_id,
   });
   if (prevOwner && prevOwner !== args.device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
-  await releasePreviousOwner(ctx, {
+  const release = await releasePreviousOwner(ctx, {
     queueUserId: userId,
     conversationId: args.conversation_id,
     sessionId: conv.session_id,
     priorDeviceId: prevOwner,
     newDeviceId: args.device_id,
   });
+  if (!held) await holdStartForRelease(ctx, args.conversation_id, { start: commandId, release, prior: from, earlier });
   return { ok: true, command_id: commandId, device_id: args.device_id, label: device.label };
 }
 
@@ -595,6 +563,9 @@ export async function performReparentSessionToDevice(
   ctx: { db: any },
   userId: Id<"users">,
   args: { session_id: string; device_id: string; remote_url?: string; request_id?: string },
+  // `why`: what the thread says of it. `handedBack`: no person moved it, it returns from a move that failed (sessionArrival.ts);
+  // `neverLeft`: its agent was not ended there, so there is nothing to tell it.
+  opts: { why?: string; handedBack?: boolean; neverLeft?: boolean } = {},
 ): Promise<{ ok: true; command_id: any; device_id: string; label: string; cross_user: boolean }> {
   // Authorization is folded into resolution: the caller must RUN it (user_id),
   // OWN it (owner set / cached primary), or be a HUMAN teammate who can SEE it
@@ -622,6 +593,7 @@ export async function performReparentSessionToDevice(
   }
   const crossUser = conv.user_id.toString() !== runnerId.toString(); // account actually changes hands
   const previousConversation = { ...conv };
+  const why = opts.why ?? (conv.standing_role_id ? "moved by hand" : undefined);
   // The refused start names its runner's account and definition, so it cannot be handed to another one.
   if (crossUser && conv.held_start) throw new Error("This session can't move: it has not started. Its start was refused for an account only its own runner can sign in to, so sign in there or start a new session");
 
@@ -648,8 +620,12 @@ export async function performReparentSessionToDevice(
   const nameOf = async (u: any): Promise<string | undefined> => (u ? namerFor(ctx, userId).name(u) : undefined); // as the one who moves it may read them
   const fromUser = crossUser ? await nameOf(await ctx.db.get(conv.user_id)) : undefined;
   const toUser = crossUser ? await nameOf(await ctx.db.get(runnerId)) : undefined;
+  const earlier = await supersedeMoveWait(ctx, conv, args.device_id);
+  const back = await placeToReturnTo(ctx, conv, args.device_id, runnerId);
   const patch: any = {
     owner_device_id: args.device_id,
+    ...back?.fields,
+    left_places: placesAfterLeaving(conv, args.device_id, Date.now()),
     session_error: undefined,
     status: "active" as const,
     updated_at: Date.now(),
@@ -672,10 +648,10 @@ export async function performReparentSessionToDevice(
   // Moved onto a team machine: the caller keeps the session as an owner.
   if (onTeamMachine) await retainSessionCreator(ctx, conv._id, userId, runnerId);
   if (conv.standing_role_id) {
-    await roleSeatMoved(ctx, conv.standing_role_id, { by: userId, from: priorDeviceId && deviceChanged ? { device_id: priorDeviceId, label: priorDevice?.label || priorDeviceId } : null, to: { device_id: args.device_id, label: device.label || args.device_id } });
+    await roleSeatMoved(ctx, conv.standing_role_id, { ...(opts.handedBack ? { why } : { by: userId }), from: priorDeviceId && deviceChanged ? { device_id: priorDeviceId, label: priorDevice?.label || priorDeviceId } : null, to: { device_id: args.device_id, label: device.label || args.device_id } });
   }
   if (deviceChanged) {
-    await insertMachineSwitchDivider(ctx, conv, { to: device, from: priorDevice });
+    await insertMachineSwitchDivider(ctx, conv, { to: device, from: priorDevice, why });
     await queueMoveContinueIfMidTurn(ctx, conv._id, userId);
   }
   // Hand over the managed-session row with the conversation. The source
@@ -715,21 +691,24 @@ export async function performReparentSessionToDevice(
   const remoteUrl = queued || held ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
   // The address the person typed is their word; one that came with the session is checked.
   const remoteOwn = !!remoteUrl && (!!args.remote_url?.trim() || await isOwnRemote(ctx, [userId, runnerId], previousConversation, remoteUrl));
+  const projectPath = back?.fields.project_path ?? previousConversation.project_path;
   const commandId = queued ? queued.commandId : held ?? await ctx.db.insert("daemon_commands", {
     user_id: runnerId,
     command: "resume_session" as const,
     request_id: args.request_id,
     args: JSON.stringify({
-      session_id: conv.session_id,
+      session_id: back?.fields.session_id ?? previousConversation.session_id,
       agent_type: agentType,
       conversation_id: conv._id,
-      ...(conv.project_path ? { project_path: conv.project_path } : {}),
+      ...(projectPath ? { project_path: projectPath } : {}),
+      ...(back?.rebuild ? { force_reconstitute: true } : {}),
+      ...(deviceChanged && !opts.handedBack ? { moved: true } : {}),
       // The row after the patch: a cross-user move makes the runner its owner.
       ...claudeProfileResumeArgs({ ...conv, ...patch }, runnerId),
       ...codexProfileResumeArgs({ ...conv, ...patch }, runnerId),
       ...opencodeProfileResumeArgs({ ...conv, ...patch }, runnerId),
       ...(remoteUrl ? { git_remote_url: remoteUrl, git_remote_own: remoteOwn } : {}),
-      reparented: true,
+      reparented: !opts.neverLeft,
       device_changed: deviceChanged,
       ...(priorDevice?.label ? { from_device: priorDevice.label } : {}),
       ...(crossUser ? { cross_user: true } : {}),
@@ -742,15 +721,14 @@ export async function performReparentSessionToDevice(
 
   // conv is the pre-patch snapshot, so conv.user_id is the pre-move runner —
   // whose queue the release must land in.
-  if (deviceChanged) {
-    await releasePreviousOwner(ctx, {
-      queueUserId: conv.user_id,
-      conversationId: conv._id,
-      sessionId: conv.session_id,
-      priorDeviceId,
-      newDeviceId: args.device_id,
-    });
-  }
+  const release = await releasePreviousOwner(ctx, {
+    queueUserId: previousConversation.user_id,
+    conversationId: conv._id,
+    sessionId: previousConversation.session_id,
+    priorDeviceId,
+    newDeviceId: args.device_id,
+  });
+  if (!queued && !held) await holdStartForRelease(ctx, conv._id, { start: commandId, release, prior: priorDevice, earlier, handedBack: opts.handedBack });
 
   // The takeover notice says the session now bills to the caller; a move onto
   // a team machine bills to that machine's account, so it sends none.

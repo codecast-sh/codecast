@@ -1,5 +1,6 @@
 // What the plan page's Changes view needs beyond the diff itself (docs/architecture/plan-review.md P9): which earlier rounds
 // can be compared with, which of the person's sent notes sit on the round compared with, and where each lands. Pure.
+import { leadingHeading, stripTitleHeading } from "@codecast/shared/docs";
 import { diffPlanRounds, placeEarlierNote, type EarlierNotePlace, type PlanDiff, type PlanUnit } from "./planRoundDiff";
 
 /** The rounds before `round` that this plan has a card for, newest first: the ones the page can offer to compare with. */
@@ -8,6 +9,9 @@ export function earlierRounds(rows: Iterable<{ plan_review?: { plan_id: string; 
   for (const r of rows) if (r?.plan_review && String(r.plan_review.plan_id) === planId && r.plan_review.round < round) seen.add(r.plan_review.round);
   return [...seen].sort((a, b) => b - a);
 }
+
+/** How the docs page reads a plan: it draws the title apart from the blocks, so the blocks are the text without its heading, and the heading is compared whole (a stored title keeps 200 characters, a heading may be longer and may differ only after them). */
+export const DOC_PLAN_READING = { prepare: stripTitleHeading, titleOf: (md: string) => leadingHeading(md, Infinity) };
 
 /** A sent note of the person's, as the store holds it (convex plan_notes through planReviewState). */
 export type SentNoteRow = { _id: string; plan_id: string; round: number; quote: string; body: string; block_index: number; created_at: number; sent_at: number };

@@ -409,10 +409,11 @@ export function NudgeLine({ messageId, text, count, timestamp, userName, avatarU
 // (Modern: a row). Clicking discloses the notice the agent was given; `body` is
 // a line to see whole (the role's reason), markdown under it; `lead` a face first.
 function SwitchDivider({
-  caption, fromLabel, content, extra, timestamp, lead, body, testId, markdown,
+  caption, fromLabel, why, content, extra, timestamp, lead, body, testId, markdown,
 }: {
   caption: string;
   fromLabel?: string;
+  why?: string;
   content: string;
   extra?: string;
   timestamp: number;
@@ -444,6 +445,7 @@ function SwitchDivider({
             )}
             <span data-cc-row-verb className="contents">{caption}</span>
             {fromLabel && <span data-cc-row-text className="text-sol-text-dim/70">was {fromLabel}</span>}
+            {why && <span data-cc-row-text className="min-w-0 truncate text-sol-text-dim/70" title={why}><span className="modern:hidden">· </span>{why}</span>}
             <span data-cc-row-meta className="text-sol-text-dim/60"><span className="modern:hidden">· </span>{formatRelativeTime(timestamp)}</span>
           </span>
         </TimelineRule>
@@ -526,11 +528,12 @@ export function ContextRecoveryDivider({ recovery, timestamp }: { recovery: Cont
 }
 
 export function MachineMoveDivider({
-  content, destination, fromLabel, machineChanged, extra, timestamp,
+  content, destination, fromLabel, why, machineChanged, extra, timestamp,
 }: {
   content: string;
   destination?: string;
   fromLabel?: string;
+  why?: string;
   machineChanged: boolean;
   extra?: string;
   timestamp: number;
@@ -542,6 +545,7 @@ export function MachineMoveDivider({
     <SwitchDivider
       caption={caption}
       fromLabel={fromLabel}
+      why={why}
       content={content}
       extra={extra}
       timestamp={timestamp}

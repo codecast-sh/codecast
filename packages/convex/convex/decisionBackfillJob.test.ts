@@ -6,10 +6,10 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { convexTest } from "convex-test";
 import schema from "./schema";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
-import { MAX_ATTEMPTS, RUN_NAME, STALE_MS, searchAfterTeamWrite } from "./decisionBackfillJob";
+import { MAX_ATTEMPTS, PAGES_NOTE, RUN_NAME, STALE_MS, searchAfterTeamWrite } from "./decisionBackfillJob";
 import { searchBackfillPage } from "./decisionSearchBackfill";
 
 setDefaultTimeout(120_000);
@@ -146,5 +146,48 @@ describe("the decision backfills' dry run", () => {
     expect(passed.length).toBeGreaterThan(0);
     expect(new Set(passed)).toEqual(new Set(["DRY_RUN"]));
     expect(src).not.toMatch(/v\.boolean\(\)/);
+  });
+});
+
+describe("the staff view of the totals", () => {
+  async function viewers() {
+    const { t } = await setup();
+    const as = async (extra: Record<string, unknown>) => {
+      const id = await t.run((ctx) => ctx.db.insert("users", { name: "Viewer", email: `${crypto.randomUUID()}@acme.dev`, ...extra } as any));
+      return t.withIdentity({ subject: `${id}|session` });
+    };
+    // role "admin" marks every team founder, never staff.
+    return { t, staff: await as({ staff: true }), founder: await as({ role: "admin" }) };
+  }
+
+  test("staff see the counts, with no cursor and no id, midway and at the end", async () => {
+    const { t, staff } = await viewers();
+    await t.mutation(internal.decisionBackfillJob.tend, {});
+    const { _id: id } = await runRow(t);
+    await t.run((ctx: any) => ctx.db.patch(id, { cursor: "secret-cursor" }));
+    const midway = await staff.query(api.decisionBackfillJob.staffTotals, {});
+    expect(midway?.run).toMatchObject({ name: RUN_NAME, status: "running", step: "team", attempts: 1 });
+    expect(JSON.stringify(midway)).not.toContain("secret-cursor");
+
+    await t.run((ctx: any) => ctx.db.patch(id, { cursor: undefined }));
+    const row = await drain(t);
+    const { _id, _creationTime, ...shown } = row;
+    expect(await staff.query(api.decisionBackfillJob.staffTotals, {})).toEqual({ run: shown, pagesNote: PAGES_NOTE });
+    expect(shown.team).toMatchObject({ set: 3, changed: 1, cleared: 1 });
+    expect(Object.keys(shown)).not.toContain("cursor");
+  });
+
+  test("a signed-in person who isn't staff and a signed-out caller get nothing", async () => {
+    const { t, founder } = await viewers();
+    await t.mutation(internal.decisionBackfillJob.tend, {});
+    await drain(t);
+    expect(await founder.query(api.decisionBackfillJob.staffTotals, {})).toBeNull();
+    expect(await t.query(api.decisionBackfillJob.staffTotals, {})).toBeNull();
+  });
+
+  test("before the run has started there is no row, and looking starts none", async () => {
+    const { t, staff } = await viewers();
+    expect(await staff.query(api.decisionBackfillJob.staffTotals, {})).toEqual({ run: null, pagesNote: PAGES_NOTE });
+    expect(await runRow(t)).toBeNull();
   });
 });

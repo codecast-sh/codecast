@@ -82,10 +82,11 @@ export function registerDataSyncCommand(program: Command): void {
       const report = await runDataSync({ dirs: [process.cwd(), ...paneProjectPaths()], log: (l) => console.error(l) });
       if (!report) return console.log(opts.json ? "null" : "Another pass is running; it covers this one.");
       if (opts.json) return console.log(JSON.stringify(report));
-      const moved = report.pulled + report.pushed + report.deletedHere;
+      const moved = report.pulled + report.pushed + report.deletedHere + report.held.length;
       if (opts.quiet && !moved && !report.conflicts.length && !report.skipped.length) return;
       console.log(`${report.folders.length} folder(s): ${report.pulled} in, ${report.pushed} out, ${report.deletedHere} deleted here, ${report.conflicts.length} conflict(s)`);
       for (const s of report.skipped) console.log(`  skipped ${s}`);
+      if (report.held.length) console.log(`  ${report.held.length} change(s) from here went on the held list, made from another version than the shared one: cast datasync held`);
     });
 
   registerHeldCommands(cmd, { api: liveApi, stateDir: dataSyncStateDir });

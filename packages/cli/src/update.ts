@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import {
   compareVersions,
   createUpdater,
+  nodeUpdaterFs,
   type DownloadOptions,
   type Updater,
   type UpdateResult,
@@ -24,6 +25,7 @@ import { DARWIN_RELEASE_REQUIREMENT, DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELE
 import { getVersion, RUNS_FROM_SOURCE } from "./cliVersion.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isManagedInstall } from "./managedInstall.js";
+import { binaryOfBackup, keepReplacedWhileHeld } from "./updateKeep.js";
 import type { InstallCause } from "./installLog.js";
 
 export * from "./snippetVersions.js";
@@ -117,16 +119,17 @@ export const RELEASE_CHECK_INTERVAL_MS = 60 * 60_000;
 
 /**
  * Where this install's binary lives, whatever the running process was started from. An update renames the old binary
- * to `<binary>.backup` and deletes it, and a host install renames a new one over it. On Linux a command that starts in
+ * to `<binary>.backup` and deletes it (or keeps it, updateKeep.ts), and a host install renames a new one over it. On Linux a command that starts in
  * that moment is told its own path is `codecast.backup`, or `codecast.backup (deleted)`; written into the `cast`
  * link, that left a shared server without `cast` (Dec 28 2026).
  */
 export function installedPath(execPath = process.execPath): string {
-  return execPath.replace(/ \(deleted\)$/, "").replace(/\.backup$/, "");
+  return binaryOfBackup(execPath.replace(/ \(deleted\)$/, ""));
 }
 
 /** The production updater, with any field overridable for a test. */
 export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): Updater {
+  const execPath = overrides.execPath ?? installedPath();
   return createUpdater({
     // Shown as "Downloading cast v1.2.3..." — the name a human types, which is
     // what they are waiting on.
@@ -141,8 +144,9 @@ export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): U
     download: makeCurlDownload(),
     verifyPlatformSignature: makeDarwinSignatureCheck(),
     checkIntervalMs: RELEASE_CHECK_INTERVAL_MS,
-    execPath: installedPath(),
+    execPath,
     ...overrides,
+    fs: keepReplacedWhileHeld(overrides.fs ?? nodeUpdaterFs, { binary: execPath, running: overrides.currentVersion ?? VERSION, log: overrides.log }),
   });
 }
 

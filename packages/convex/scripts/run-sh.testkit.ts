@@ -20,7 +20,7 @@ export function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast
   const root = mkdtempSync(join(tmpdir(), "run-sh-"));
   made.push(root);
   for (const dir of ["packages/convex/scripts", "scripts", "bin"]) mkdirSync(join(root, dir), { recursive: true });
-  for (const file of ["packages/convex/run.sh", "packages/convex/scripts/rows-by-hash.mjs", "packages/convex/scripts/prod-call.mjs", "packages/convex/scripts/account-mail.mjs", "packages/convex/scripts/key-service-file.mjs", "packages/convex/scripts/key-move.mjs", "packages/convex/scripts/decision-yes.mjs", "scripts/convex-prod-env.sh"]) cpSync(join(REPO, file), join(root, file));
+  for (const file of ["packages/convex/run.sh", "packages/convex/scripts/rows-by-hash.mjs", "packages/convex/scripts/prod-call.mjs", "packages/convex/scripts/account-mail.mjs", "packages/convex/scripts/key-service-file.mjs", "packages/convex/scripts/key-move.mjs", "packages/convex/scripts/decision-yes.mjs", "scripts/convex-prod-env.sh", "scripts/convex-prod-key-rule.sh"]) cpSync(join(REPO, file), join(root, file));
   // The approved mails are known here by their sums alone, so the copy approves made-up ones.
   const mail = join(root, "packages/convex/scripts/account-mail.mjs");
   writeFileSync(mail, readFileSync(mail, "utf-8").replace(/send: "[0-9a-f]{64}"/, `send: "${MAIL.sum}"`).replace(/named: "[0-9a-f]{64}"/, `named: "${SECOND.sum}"`));
@@ -34,14 +34,16 @@ export function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast
   stub("git", `echo git >> "${root}/started"\ncase "$*" in *user.name) ${gitName ? `echo "${gitName}"` : "exit 1"} ;; *) echo someone@example.com ;; esac`);
   return root;
 }
-type Opts = Identity & { env?: Record<string, string>; answer?: string };
+export type Opts = Identity & { env?: Record<string, string>; answer?: string };
+/** The person whose calls only get a warning. */
+export const WARNED = readFileSync(join(REPO, "scripts/convex-prod-key-rule.sh"), "utf-8").match(/^WARNS_ONLY=(\w+)/m)![1]!;
 /** Runs run.sh with none of this shell's variables; with `answer`, on a terminal of its own that types it. */
-export function run(args: string[], { env = {}, answer, ...who }: Opts = {}) {
-  const root = checkout(who);
-  const script = join(root, "packages/convex/run.sh");
+export const run = (args: string[], opts: Opts = {}) => runIn(checkout(opts), (root) => ["bash", join(root, "packages/convex/run.sh"), ...args], opts);
+/** The same for any command in such a checkout. */
+export function runIn(root: string, command: (root: string) => [string, ...string[]], { env = {}, answer }: Opts = {}) {
   const TERMINAL = "import os,pty,sys\npid,fd=pty.fork()\nif pid==0: os.execvp(sys.argv[2],sys.argv[2:])\nos.write(fd,sys.argv[1].encode())\nout=b''\nwhile True:\n  try: b=os.read(fd,4096)\n  except OSError: break\n  if not b: break\n  out+=b\nsys.stdout.buffer.write(out)\nsys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]))";
-  const [cmd, argv] = answer === undefined ? ["bash", [script, ...args]] as const : ["python3", ["-c", TERMINAL, `${answer}\n`, "bash", script, ...args]] as const;
-  const r = spawnSync(cmd, argv, { encoding: "utf-8", timeout: 20_000, env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...env } });
+  const [cmd, ...argv] = answer === undefined ? command(root) : ["python3", "-c", TERMINAL, `${answer}\n`, ...command(root)];
+  const r = spawnSync(cmd!, argv, { encoding: "utf-8", timeout: 20_000, env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...env } });
   const calls = existsSync(join(root, "calls")) ? readFileSync(join(root, "calls"), "utf-8").trim().split("\n") : [];
   const read = (f: string, by: string) => (existsSync(join(root, f)) ? readFileSync(join(root, f), "utf-8").split(by).slice(0, -1) : []);
   return { code: r.status, started: read("started", "\n"), argv: read("npx-argv", "\0"), err: r.stderr, said: r.stdout + r.stderr, calls, held: existsSync(join(root, "held")), actor: calls.join("\n").match(/"actor":"([^"]*)"/)?.[1] };

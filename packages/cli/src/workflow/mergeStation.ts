@@ -31,7 +31,8 @@
 //   exit 2  refused (or the station crashed): the last line says why, and what a step left deployed
 //   exit 3  retest: CI tested another head, or the default branch's changes interact with the change
 //   exit 4  still in line for the repository's lease after LEASE_LINE_MS, or (landing gate on) the CI pool gave no verdict
-//           and the lease went to the next in line: nothing landed, the place in line is kept in $run_dir for the graph
+//           and the lease went to the next in line, or the default branch could not be fetched (three visits at most):
+//           nothing landed, the place in line is kept in $run_dir for the graph
 //   exit 5  handed to the role behind the run, whose merge is off by design: the last line names the role
 //   exit 7  (no pull request) with the landing gate on, a quick test (quickTests.ts) or CI twice (landingCi.ts) red, or a
 //           red marker a batch ahead in line left for this landing (landBatch.ts): the last line is the brief, also a blocker
@@ -80,6 +81,7 @@ import type { LandingCiArgs } from "./landingCi";
 import { gateCameOn, judgeLanding, landingRound } from "./landSplit";
 import { passed, readGate } from "./landingCi";
 import { checkCi, type CheckCi } from "./checkCi";
+import { fetchFailed } from "./fetchVisits.js";
 import { trainFor, type Train } from "./trainCi";
 import { noteCommand } from "./runNoteCmd";
 import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, nameTop, runName, testedWaits, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
@@ -434,7 +436,12 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       const turn = await landingRound({ pr, post: args.post, repository: args.repository, runDir });
       if ("code" in turn) return await fail(turn.code, turn.line);
       const { gate } = turn, gated = gate?.on === true;
-      if (!onto) return await fail(2, `git fetch origin ${into} failed`);
+      if (!onto) {
+        const failed = fetchFailed(runDir, into);
+        const r = await fail(failed.code, failed.line);
+        back = failed.code === 4;
+        return r;
+      }
       // A before-merge step of an earlier round may have rewritten tracked files it never commits (a deploy's
       // codegen): the change is its committed tip, and this tree is the station's own, so they are put back before
       // the rebase, which refuses a tree with unstaged changes.

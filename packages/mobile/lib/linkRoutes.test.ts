@@ -420,6 +420,8 @@ describe('mobileNotificationRoute', () => {
       .toBe('/chat/jx7abcdefghijklmnopqrstuvwxyz012?m=jn7m');
     expect(mobileNotificationRoute({ entity_type: 'device', entity_id: 'd1' })).toBe('/settings/devices');
     expect(mobileNotificationRoute({ entity_type: 'machine', entity_id: 'dev-9' })).toBe('/offload/dev-9');
+    // A shared_folders notice opens the machine it is about, and the inbox when no machine is known (convex lib/dataSyncNotice.ts).
+    expect(mobileNotificationRoute({ entity_type: 'machine', entity_id: '' })).toBe('/(tabs)/inbox');
     expect(mobileNotificationRoute({ entity_type: 'metric_watch', entity_id: 'mw-4' })).toBe('/metric/mw-4');
     expect(mobileNotificationRoute({ entity_type: 'priority', entity_id: 'pri-4' })).toBe('/priority/pri-4');
     expect(mobileNotificationRoute({ entity_type: 'deploy', entity_id: 'dp-2374' })).toBe('/deploy/dp-2374');

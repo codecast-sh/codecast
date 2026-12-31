@@ -5,44 +5,20 @@
 // last `seq` it saw. Every function is scoped to the caller: a row is one
 // person's file and nobody else's.
 import { ConvexError, v } from "convex/values";
-import { getAuthUserId } from "@convex-dev/auth/server";
 import { mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
-import { deviceTokenCaller } from "./apiTokens";
-import { bytesInUse, holdFields, holdOf, holdVersion, HOLD_REASON_MAX, isNewRow, keepReplaced, noteHold, noteSwitch, refuseRecordsMachine, settleHeld, storedContent } from "./lib/dataSyncHold";
+import { requireCaller, requireMover, requireReason } from "./lib/dataSyncCaller";
+import { holdFields, holdOf, holdVersion, isNewRow, keepReplaced, noteHold, noteSwitch, openHere, refuseRecordsMachine, settleHeld, standingOf, storedContent, verdictOf } from "./lib/dataSyncHold";
+import { tellPerson, tellReplaced } from "./lib/dataSyncNotice";
+import { fileAt, foldersOf, lastSeqOf, openLedger } from "./lib/dataSyncWrite";
 import { ownDevice } from "./lib/ownDevice";
 import { storageUrl } from "./lib/storageUrl";
 import {
   DATA_SYNC_MAX_FILE_BYTES,
-  DATA_SYNC_MAX_USER_BYTES,
   DATA_SYNC_PAGE,
   dataFolderProblem,
   dataRelProblem,
 } from "@codecast/shared/contracts/dataSync";
-
-/** Who calls: a signed-in browser, else a token's person; boundDeviceId is the machine the token's own row names. */
-async function requireCaller(ctx: any, apiToken: string | undefined): Promise<{ userId: Id<"users">; signedIn: boolean; boundDeviceId?: string }> {
-  const session = await getAuthUserId(ctx);
-  const token = await deviceTokenCaller(ctx, apiToken);
-  const userId = session ?? token?.userId;
-  if (!userId) throw new Error("Authentication required");
-  return { userId, signedIn: !!session, boundDeviceId: token?.boundDeviceId };
-}
-
-/** The caller of a function that moves files, or lists them: never a machine that is kept for its records. */
-async function requireMover(ctx: any, apiToken: string | undefined): Promise<Id<"users">> {
-  const { userId, boundDeviceId } = await requireCaller(ctx, apiToken);
-  await refuseRecordsMachine(ctx, userId, boundDeviceId);
-  return userId;
-}
-
-const foldersOf = (ctx: { db: any }, userId: Id<"users">): Promise<any[]> =>
-  ctx.db.query("data_folders").withIndex("by_user_path", (q: any) => q.eq("user_id", userId)).collect();
-const lastSeqOf = async (ctx: { db: any }, userId: Id<"users">): Promise<number> =>
-  (await ctx.db.query("data_files").withIndex("by_user_seq", (q: any) => q.eq("user_id", userId)).order("desc").first())?.seq ?? 0;
-
-const fileAt = (ctx: { db: any }, userId: Id<"users">, folder: string, rel: string): Promise<any> =>
-  ctx.db.query("data_files").withIndex("by_user_folder_rel", (q: any) => q.eq("user_id", userId).eq("folder", folder).eq("rel", rel)).first();
 
 /** Convex keeps a blob's sha256 as base64; the index keys files by hex. */
 const hexOf = (b64: string): string => Array.from(atob(b64), (c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
@@ -75,13 +51,17 @@ export const declareFolders = mutation({
   },
 });
 
-/** The caller's synced folders, with their live size. */
+/**
+ * The caller's synced folders, with their live size. level_at is there after a
+ * hold was switched off, and names that switch: a machine compares its files
+ * with the index once for each (catchUp).
+ */
 export const folders = query({
   args: { api_token: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<Array<{ path: string; declared_by: string | null; bytes: number; files: number; updated_at: number }>> => {
-    const userId = await requireMover(ctx, args.api_token);
+  handler: async (ctx, args): Promise<Array<{ path: string; declared_by: string | null; bytes: number; files: number; updated_at: number; level_at?: number }>> => {
+    const { userId } = await requireMover(ctx, args.api_token);
     const rows = await foldersOf(ctx, userId);
-    return rows.map((r: any) => ({ path: r.path, declared_by: r.declared_by ?? null, bytes: r.bytes, files: r.files, updated_at: r.updated_at }));
+    return rows.map((r: any) => ({ path: r.path, declared_by: r.declared_by ?? null, bytes: r.bytes, files: r.files, updated_at: r.updated_at, ...(r.hold_off_at !== undefined ? { level_at: r.hold_off_at } : {}) }));
   },
 });
 
@@ -91,35 +71,60 @@ export const folders = query({
  * out before the page is cut, never filtered from a page: an empty page that
  * says there is more would make it ask forever.
  */
-async function changesAfter(ctx: { db: any }, userId: Id<"users">, since: number, n: number): Promise<any[]> {
+async function changesAfter(ctx: { db: any }, userId: Id<"users">, since: number, n: number, level: number | undefined): Promise<any[]> {
   const hold = await holdOf(ctx, userId, await foldersOf(ctx, userId));
+  const standing = standingOf(hold, level);
   // New rows only (isNewRow), in order of seq. The index leaves out the deleted ones, and the database reads past the ones
   // older code edited and still fills the page.
-  const newRows = (upTo: number) => ctx.db.query("data_files").withIndex("by_user_live_new_seq", (q: any) => q.eq("user_id", userId).eq("deleted", false).gt("new_seq", since).lte("new_seq", upTo))
-    .filter((q: any) => q.eq(q.field("new_seq"), q.field("seq"))).take(n);
-  if (hold.on) return await newRows(Number.MAX_SAFE_INTEGER);
-  const offSeq = hold.offSeq;
-  if (offSeq === undefined) return await ctx.db.query("data_files").withIndex("by_user_seq", (q: any) => q.eq("user_id", userId).gt("seq", since)).take(n);
-  // Switched off by hand: the new files from before that moment, then everything written after it. A deletion or a
-  // change from before it reaches nobody, not even a machine that asks from an old position.
-  const fresh = since < offSeq ? await newRows(offSeq) : [];
-  if (fresh.length >= n) return fresh;
-  return [...fresh, ...await ctx.db.query("data_files").withIndex("by_user_seq", (q: any) => q.eq("user_id", userId).gt("seq", Math.max(since, offSeq))).take(n - fresh.length)];
+  if (standing === "held" || standing === "late") {
+    return await ctx.db.query("data_files").withIndex("by_user_live_new_seq", (q: any) => q.eq("user_id", userId).eq("deleted", false).gt("new_seq", since))
+      .filter((q: any) => q.eq(q.field("new_seq"), q.field("seq"))).take(n);
+  }
+  // What is from before the switch, a level machine has compared already.
+  const from = Math.max(since, hold.on ? 0 : hold.off?.seq ?? 0);
+  return await ctx.db.query("data_files").withIndex("by_user_seq", (q: any) => q.eq("user_id", userId).gt("seq", from)).take(n);
 }
+
+type Row = { folder: string; rel: string; sha256: string; size: number; mtime: number; deleted: boolean; seq: number; device_id: string | null; url: string | null };
+const rowOf = async (ctx: any, r: any): Promise<Row> => ({
+  folder: r.folder, rel: r.rel, sha256: r.sha256, size: r.size, mtime: r.mtime, deleted: r.deleted, seq: r.seq, device_id: r.device_id ?? null,
+  url: r.deleted ? null : await storageUrl(ctx, r.storage_id),
+});
 
 /** What this machine should take in after `since`, oldest first, with a download URL for each live file: every change, less what a hold keeps back. */
 export const changes = query({
-  args: { api_token: v.optional(v.string()), since: v.number(), limit: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<{ rows: Array<{ folder: string; rel: string; sha256: string; size: number; mtime: number; deleted: boolean; seq: number; device_id: string | null; url: string | null }>; more: boolean }> => {
-    const userId = await requireMover(ctx, args.api_token);
+  args: { api_token: v.optional(v.string()), since: v.number(), limit: v.optional(v.number()), level: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ rows: Row[]; more: boolean }> => {
+    const { userId } = await requireMover(ctx, args.api_token);
     const limit = Math.min(Math.max(args.limit ?? DATA_SYNC_PAGE, 1), DATA_SYNC_PAGE);
-    const page = await changesAfter(ctx, userId, args.since, limit + 1);
+    const page = await changesAfter(ctx, userId, args.since, limit + 1, args.level);
     const rows = [];
-    for (const r of page.slice(0, limit)) {
-      const url = r.deleted ? null : await storageUrl(ctx, r.storage_id);
-      rows.push({ folder: r.folder, rel: r.rel, sha256: r.sha256, size: r.size, mtime: r.mtime, deleted: r.deleted, seq: r.seq, device_id: r.device_id ?? null, url });
-    }
+    for (const r of page.slice(0, limit)) rows.push(await rowOf(ctx, r));
     return { rows, more: page.length > limit };
+  },
+});
+
+/**
+ * Every row of the caller, page by page, for a machine that compares its files
+ * with the index after a hold was switched off. This sends the versions it
+ * moved past again. before_off marks a row from before the switch: a deletion
+ * among them is carried out nowhere. open_here is what this machine itself has
+ * open on the held list for the path. head is where the index stands: a machine
+ * that began at the first page's head and saw every page is level. Null while
+ * there is nothing to compare for, a hold that is on included.
+ */
+export const catchUp = query({
+  args: { api_token: v.optional(v.string()), device_id: v.optional(v.string()), cursor: v.optional(v.union(v.string(), v.null())), limit: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ level_at: number; head: number; cursor: string | null; rows: Array<Row & { before_off: boolean; open_here: "deleted" | "changed" | null }> } | null> => {
+    const { userId } = await requireMover(ctx, args.api_token);
+    const hold = await holdOf(ctx, userId, await foldersOf(ctx, userId));
+    if (hold.on || !hold.off) return null;
+    const { off } = hold;
+    const page = await ctx.db.query("data_files").withIndex("by_user_folder_rel", (q: any) => q.eq("user_id", userId))
+      .paginate({ cursor: args.cursor ?? null, numItems: Math.min(Math.max(args.limit ?? DATA_SYNC_PAGE, 1), DATA_SYNC_PAGE) });
+    const rows = [];
+    for (const r of page.page as any[]) rows.push({ ...await rowOf(ctx, r), before_off: r.seq <= off.seq, open_here: await openHere(ctx, r, args.device_id) });
+    return { level_at: off.at, head: await lastSeqOf(ctx, userId), cursor: page.isDone ? null : page.continueCursor, rows };
   },
 });
 
@@ -143,7 +148,7 @@ export const head = query({
 export const knownContents = query({
   args: { api_token: v.optional(v.string()), shas: v.array(v.string()) },
   handler: async (ctx, args): Promise<string[]> => {
-    const userId = await requireMover(ctx, args.api_token);
+    const { userId } = await requireMover(ctx, args.api_token);
     const known: string[] = [];
     for (const sha of [...new Set(args.shas)].slice(0, DATA_SYNC_PAGE)) {
       if (await storedContent(ctx, userId, sha)) known.push(sha);
@@ -168,12 +173,18 @@ export const uploadUrl = mutation({
  *
  * While a hold is on, only a file whose path the index has never seen is
  * written. Any other difference goes on the held list and leaves the row as it
- * is, and a change that got that far gets the row's own seq back.
+ * is, and a change that got that far gets the row's own seq back. After the hold
+ * the same goes for a machine that has not compared its files with the index
+ * since (standingOf). One that has sends level, and is told what became of each
+ * change: written or already so ("ok"), on the held list, or behind (verdictOf).
  */
 export const commit = mutation({
   args: {
     api_token: v.optional(v.string()),
     device_id: v.optional(v.string()),
+    // The switch this machine has compared its files for, and the last seq it has read.
+    level: v.optional(v.number()),
+    seen: v.optional(v.number()),
     changes: v.array(v.object({
       folder: v.string(),
       rel: v.string(),
@@ -182,36 +193,26 @@ export const commit = mutation({
       mtime: v.number(),
       deleted: v.boolean(),
       storage_id: v.optional(v.id("_storage")),
+      // The content of the shared version this change was made from; absent when it was made from none.
+      base: v.optional(v.string()),
     })),
   },
-  handler: async (ctx, args): Promise<{ seqs: number[] }> => {
-    const userId = await requireMover(ctx, args.api_token);
+  handler: async (ctx, args): Promise<{ seqs: number[]; outcomes?: Array<"ok" | "held" | "behind"> }> => {
+    const { userId } = await requireMover(ctx, args.api_token);
     if (args.changes.length > DATA_SYNC_PAGE) throw new Error(`at most ${DATA_SYNC_PAGE} changes per commit`);
-    const folderRows = new Map<string, any>();
-    const folderOf = async (path: string) => {
-      if (!folderRows.has(path)) folderRows.set(path, await ctx.db.query("data_folders").withIndex("by_user_path", (q: any) => q.eq("user_id", userId).eq("path", path)).first());
-      const row = folderRows.get(path);
-      if (!row) throw new Error(`${path} is not a synced folder; a repo declares it in .codecast/workspace.toml [host] data`);
-      return row;
-    };
-    let seq = await lastSeqOf(ctx, userId);
     const allFolders = await foldersOf(ctx, userId);
-    let userBytes = allFolders.reduce((n: number, f: any) => n + f.bytes, 0);
-    const orphaned = new Map<Id<"_storage">, string>();
+    const ledger = await openLedger(ctx, userId, allFolders);
     const seqs: number[] = [];
-    const heldFolders = new Set<any>();
-    const count = (folder: any, held: Awaited<ReturnType<typeof holdVersion>>) => {
-      folder.held_entries = (folder.held_entries ?? 0) + held.entries;
-      folder.held_bytes = (folder.held_bytes ?? 0) + held.bytes;
-      if (held.dropped) orphaned.set(held.dropped.storage_id, held.dropped.sha256);
-      heldFolders.add(folder);
-    };
+    const outcomes: Array<"ok" | "held" | "behind"> = [];
+    const replaced: string[] = [];
     // For a person without a hold and without an explicit off this reads all their device rows, on every commit, and a
     // heartbeat that writes one of them meanwhile can make the commit run again.
     const hold = await holdOf(ctx, userId, allFolders);
     if (hold.on && !hold.noted) await noteHold(ctx, userId, allFolders, Date.now());
+    const standing = standingOf(hold, args.level);
+    const offSeq = hold.on ? undefined : hold.off?.seq;
     for (const c of args.changes) {
-      const folder = await folderOf(c.folder);
+      const folder = ledger.folder(c.folder);
       const problem = dataRelProblem(c.rel);
       if (problem) throw new Error(`${c.folder}/${c.rel}: ${problem}`);
       if (!/^[0-9a-f]{64}$/.test(c.sha256)) throw new Error(`${c.rel}: sha256 must be 64 hex digits`);
@@ -231,44 +232,31 @@ export const commit = mutation({
       const now = Date.now();
       const same = prev ? prev.deleted === c.deleted && (c.deleted || prev.sha256 === c.sha256) : c.deleted;
       let onHold = prev?.on_hold ? await settleHeld(ctx, userId, c.folder, c.rel, c.deleted ? null : { deviceId: args.device_id }, now) : false;
-      if (hold.on && (prev || same)) {
-        if (!same) {
-          count(folder, await holdVersion(ctx, userId, c.folder, c.rel, args.device_id, c.deleted ? "deleted" : "changed", { sha256: c.sha256, size: c.size, mtime: c.mtime, storage_id: storageId }, now));
+      const verdict = verdictOf(standing, prev, same, c, args.seen ?? 0);
+      outcomes.push(verdict === "hold" ? "held" : verdict === "behind" ? "behind" : "ok");
+      if (verdict !== "write") {
+        // Bytes a level machine uploaded for a change that is not kept.
+        if (standing === "level" && c.storage_id && verdict !== "hold") ledger.orphan(c.storage_id, c.sha256);
+        if (verdict === "hold") {
+          ledger.count(folder, await holdVersion(ctx, userId, c.folder, c.rel, args.device_id, c.deleted ? "deleted" : "changed", { sha256: c.sha256, size: c.size, mtime: c.mtime, storage_id: storageId }, now));
           onHold = true;
         }
         if (prev && !!prev.on_hold !== onHold) await ctx.db.patch(prev._id, { on_hold: onHold || undefined });
-        seqs.push(prev?.seq ?? seq);
+        seqs.push(prev?.seq ?? ledger.seq());
         continue;
       }
-      // The committing machine may never have been sent this version (keepReplaced). A new file always reaches it first.
-      const offSeq = hold.on ? undefined : hold.offSeq;
-      if (prev && !same && !prev.deleted && !isNewRow(prev) && offSeq !== undefined && prev.seq <= offSeq) count(folder, await keepReplaced(ctx, prev, now));
-      const delta = (c.deleted ? 0 : c.size) - (prev && !prev.deleted ? prev.size : 0);
-      if (delta > 0 && userBytes + delta > DATA_SYNC_MAX_USER_BYTES) throw new Error(`synced data is over the ${Math.round(DATA_SYNC_MAX_USER_BYTES / 2 ** 30)} GiB limit`);
-      userBytes += delta;
-      seq = Math.max(seq + 1, now);
+      // A version from before the switch (keepReplaced). A new file always reaches every machine first.
+      if (prev && !same && !prev.deleted && !isNewRow(prev) && offSeq !== undefined && prev.seq <= offSeq) {
+        ledger.count(folder, await keepReplaced(ctx, prev, now));
+        replaced.push(c.rel);
+      }
       // New stays new through a second hold, until its content changes or it is deleted.
       const isNew = !c.deleted && (prev ? same && isNewRow(prev) : hold.on || offSeq !== undefined);
-      const row = {
-        sha256: c.sha256, size: c.size, mtime: c.mtime, deleted: c.deleted, storage_id: storageId, device_id: args.device_id, seq,
-        new_seq: isNew ? seq : undefined, on_hold: onHold || undefined,
-      };
-      if (prev) {
-        if (prev.storage_id && prev.storage_id !== storageId) orphaned.set(prev.storage_id, prev.sha256);
-        await ctx.db.patch(prev._id, row);
-      } else {
-        await ctx.db.insert("data_files", { user_id: userId, folder: c.folder, rel: c.rel, ...row });
-      }
-      folder.bytes += delta;
-      folder.files += (c.deleted ? 0 : 1) - (prev && !prev.deleted ? 1 : 0);
-      seqs.push(seq);
+      seqs.push(await ledger.write(folder, c.rel, prev, { sha256: c.sha256, size: c.size, mtime: c.mtime, deleted: c.deleted, storage_id: storageId, device_id: args.device_id }, { isNew, onHold }));
     }
-    for (const f of folderRows.values()) if (f) {
-      await ctx.db.patch(f._id, { bytes: f.bytes, files: f.files, updated_at: Date.now(), ...(heldFolders.has(f) ? { held_entries: f.held_entries, held_bytes: f.held_bytes } : {}) });
-    }
-    // Bytes neither a file nor a held version points to any more: a tombstone keeps its sha but not its storage.
-    for (const [id, sha] of orphaned) if (!(await bytesInUse(ctx, userId, id, sha))) await ctx.storage.delete(id);
-    return { seqs };
+    await ledger.close();
+    await tellReplaced(ctx, userId, allFolders, args.device_id, replaced, Date.now());
+    return { seqs, ...(args.level === undefined ? {} : { outcomes }) };
   },
 });
 
@@ -278,24 +266,24 @@ export const commit = mutation({
  * stays refused as long as its reservation stands. Neither way carries out
  * anything on the list, and asking for the state it already has changes nothing.
  *
- * The order for switching it off. It is a written order, outside the code, and
- * only the owner of the records decision has this used. ct-120041 must be live
- * before step 1: until then a machine that lost its sync state replaces newer
- * files with its older ones as soon as the hold is off.
- * 1. The reservation is removed.
- * 2. Every machine of the person syncs once, so what is missing or changed on
- *    it goes on the list. That means one finished round, which the server
- *    cannot see. The proof is on the machine: `cast datasync now` ends without
- *    an error and prints its counts, and a second run right after shows 0 out.
- *    "Another pass is running" does not count.
- * 3. Only then the hold is switched off.
+ * Switching it off passes nothing on by itself, and no machine has to do
+ * anything before. Each one goes on as if the hold were on until it has
+ * compared its files with the index (standingOf), which a current cast does on
+ * its next pass and an older one never does. The order:
+ * 1. Somebody reads the list (`cast datasync held --all`).
+ * 2. The reservation is removed from each machine whose folders are present
+ *    and readable: until then its own token stays refused.
+ * 3. The hold is switched off, with a reason.
+ * 4. Each machine compares by itself. `cast datasync now` on it says so, and a
+ *    second run right after shows 0 out.
+ * 5. Somebody picks from the list what is to be applied (dataSyncPicks.ts).
  */
 export const setHold = mutation({
   args: { api_token: v.optional(v.string()), on: v.boolean(), reason: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ on: boolean; changed: boolean }> => {
-    const { userId, signedIn, boundDeviceId } = await requireCaller(ctx, args.api_token);
-    const reason = args.reason?.replace(/\s+/g, " ").trim().slice(0, HOLD_REASON_MAX) || undefined;
-    if (!signedIn && !reason) throw new ConvexError("Say why the hold is switched: a token needs a reason");
+    const caller = await requireCaller(ctx, args.api_token);
+    const { userId, boundDeviceId } = caller;
+    const reason = requireReason(caller, args.reason, "Say why the hold is switched");
     const rows = await foldersOf(ctx, userId);
     if (!rows.length) throw new ConvexError("There is no shared folder to hold: no repo of yours has declared one");
     const now = Date.now();
@@ -314,6 +302,9 @@ export const setHold = mutation({
       });
     }
     console.log(`data_sync_hold ${args.on ? "on" : "off"} by=${userId} device=${device} at=${new Date(now).toISOString()} reason=${JSON.stringify(reason ?? "")}`);
+    await tellPerson(ctx, userId, boundDeviceId, args.on
+      ? `Your shared folders are on hold: only new files reach your other machines.${reason ? ` ${reason}` : ""}`
+      : `The hold on your shared folders was switched off. Each machine compares its files first, and nothing on the held list goes out by itself.${reason ? ` ${reason}` : ""}`);
     return { on: args.on, changed: true };
   },
 });
@@ -350,11 +341,11 @@ export const heldChanges = query({
   handler: async (ctx, args): Promise<{
     rows: Array<{
       id: Id<"data_sync_held">; folder: string; rel: string; device_id: string | null; device_label: string | null; at: number; mtime: number; kind: "deleted" | "changed" | "replaced";
-      size: number; sha256: string; lapsed_at: number | null; several_devices: boolean; shared: { sha256: string; size: number; mtime: number; deleted: boolean } | null;
+      size: number; sha256: string; lapsed_at: number | null; several_devices: boolean; decided_as: "held" | "shared" | null; shared: { sha256: string; size: number; mtime: number; deleted: boolean } | null;
     }>;
     cursor: string | null;
   }> => {
-    const userId = await requireMover(ctx, args.api_token);
+    const { userId } = await requireMover(ctx, args.api_token);
     const page = await ctx.db.query("data_sync_held").withIndex("by_user_at", (q: any) => q.eq("user_id", userId)).order("desc")
       .paginate({ cursor: args.cursor ?? null, numItems: Math.min(Math.max(args.limit ?? DATA_SYNC_PAGE, 1), DATA_SYNC_PAGE) });
     const labels = new Map<string, string | null>();
@@ -367,7 +358,7 @@ export const heldChanges = query({
       const file = await fileAt(ctx, userId, h.folder, h.rel);
       rows.push({
         id: h._id, folder: h.folder, rel: h.rel, device_id: h.device_id ?? null, device_label: h.device_id ? labels.get(h.device_id) ?? null : null, at: h.at, mtime: h.mtime,
-        kind: h.kind, size: h.size, sha256: h.sha256, lapsed_at: h.lapsed_at ?? null, several_devices: first?.device_id !== last?.device_id,
+        kind: h.kind, size: h.size, sha256: h.sha256, lapsed_at: h.lapsed_at ?? null, several_devices: first?.device_id !== last?.device_id, decided_as: h.decided_as ?? null,
         shared: file ? { sha256: file.sha256, size: file.size, mtime: file.mtime, deleted: file.deleted } : null,
       });
     }
@@ -377,13 +368,13 @@ export const heldChanges = query({
 
 /**
  * Where to download the file an entry of the held list names. A deletion names
- * the content that was deleted, found by its sha. url is null when nobody's
- * bytes with that sha are stored any more.
+ * the content that was deleted, found by its sha. url is null when the
+ * caller has no bytes with that sha stored any more.
  */
 export const heldFile = query({
   args: { api_token: v.optional(v.string()), id: v.id("data_sync_held") },
   handler: async (ctx, args): Promise<{ folder: string; rel: string; sha256: string; mtime: number; url: string | null }> => {
-    const userId = await requireMover(ctx, args.api_token);
+    const { userId } = await requireMover(ctx, args.api_token);
     const h: any = await ctx.db.get(args.id);
     if (!h || h.user_id !== userId) throw new ConvexError("There is no such entry on your held list");
     return { folder: h.folder, rel: h.rel, sha256: h.sha256, mtime: h.mtime, url: await storageUrl(ctx, h.storage_id ?? await storedContent(ctx, userId, h.sha256)) };

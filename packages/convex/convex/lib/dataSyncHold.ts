@@ -21,8 +21,8 @@ export async function refuseRecordsMachine(ctx: Ctx, userId: Id<"users">, boundD
   if (boundDeviceId && isRecordsReservation(await ownDevice(ctx, userId, boundDeviceId))) throw new ConvexError(RECORDS_REFUSAL);
 }
 
-/** on: noted says the folder rows already carry it. off: offSeq is the person's highest seq when the hold was switched off, absent when there never was one. */
-export type Hold = { on: true; noted: boolean } | { on: false; offSeq?: number };
+/** on: noted says the folder rows already carry it. off: when it was switched off and the person's highest seq then, absent when there never was one. */
+export type Hold = { on: true; noted: boolean } | { on: false; off?: { at: number; seq: number } };
 
 /**
  * On when a folder row has hold_since; off when a row carries an explicit off,
@@ -34,9 +34,44 @@ export type Hold = { on: true; noted: boolean } | { on: false; offSeq?: number }
 export async function holdOf(ctx: Ctx, userId: Id<"users">, folders: any[]): Promise<Hold> {
   if (folders.some((f) => f.hold_since !== undefined)) return { on: true, noted: folders.every((f) => f.hold_since !== undefined) };
   const off = folders.find((f) => f.hold_off_at !== undefined);
-  if (off) return { on: false, offSeq: off.hold_off_seq ?? 0 };
+  if (off) return { on: false, off: { at: off.hold_off_at, seq: off.hold_off_seq ?? 0 } };
   const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   return devices.some(isRecordsReservation) ? { on: true, noted: false } : { on: false };
+}
+
+/**
+ * How a machine stands towards the hold.
+ * - "free": there never was one.
+ * - "held": it is on.
+ * - "late": it was switched off, and this machine has not compared its files
+ *   with the index since. What it would send may be weeks old, so it goes on as
+ *   if the hold were on: only its new files are passed on, and it gets only new
+ *   files. A cast that does not know the comparison stays here.
+ * - "level": it has. Its state file names that switch (packages/cli/src/dataSync/engine.ts),
+ *   so a machine that loses the file, or gets another machine's, is late again.
+ */
+export type Standing = "free" | "held" | "late" | "level";
+export const standingOf = (hold: Hold, level: number | undefined): Standing =>
+  hold.on ? "held" : !hold.off ? "free" : level === hold.off.at ? "level" : "late";
+
+/**
+ * What becomes of one change. "hold" puts it on the list, "nothing" writes
+ * nothing, and "behind" writes nothing because the machine has not read this
+ * row's newest version yet: its next pass does, and settles the two there.
+ *
+ * A level machine names the version its change was made from (base) and the last
+ * seq it read (seen). A change made from another version than the shared one, or
+ * a file older than it, would take the place of something its writer never saw.
+ */
+export function verdictOf(standing: Standing, prev: any, same: boolean, c: { deleted: boolean; mtime: number; base?: string }, seen: number): "write" | "hold" | "nothing" | "behind" {
+  if (standing === "free") return "write";
+  if (same) return "nothing";
+  if (!prev) return "write";
+  if (standing !== "level") return "hold";
+  const fromPrev = !prev.deleted && c.base === prev.sha256;
+  if (prev.seq > seen && !fromPrev) return "behind";
+  if (prev.deleted) return "write";
+  return fromPrev && (c.deleted || c.mtime >= prev.mtime) ? "write" : "hold";
 }
 
 /** Whether a hold still passes this row on: it is new, and nothing has rewritten it since (data_files.new_seq). */
@@ -92,28 +127,45 @@ export async function settleHeld(ctx: Ctx, userId: Id<"users">, folder: string, 
   return !!(await open("deleted").first() ?? await open("changed").first());
 }
 
+const ownEntries = (ctx: Ctx, userId: Id<"users">, folder: string, rel: string, deviceId: string | undefined, kind: "deleted" | "changed") =>
+  ctx.db.query("data_sync_held").withIndex("by_user_path_device", (q: any) =>
+    q.eq("user_id", userId).eq("folder", folder).eq("rel", rel).eq("device_id", deviceId).eq("kind", kind));
+
+/**
+ * Whether what this machine has at a row's path waits on the list, as a deletion
+ * or a change; else null. Its newest changed entry is the file it has now: once
+ * somebody decided that one, an older entry that is still open keeps nothing there.
+ */
+export async function openHere(ctx: Ctx, row: any, deviceId: string | undefined): Promise<"deleted" | "changed" | null> {
+  if (!row.on_hold) return null;
+  for (const kind of ["deleted", "changed"] as const) {
+    const newest = await ownEntries(ctx, row.user_id, row.folder, row.rel, deviceId, kind).order("desc").first();
+    if (newest && newest.lapsed_at === undefined) return kind;
+  }
+  return null;
+}
+
 type Version = { sha256: string; size: number; mtime: number; storage_id?: Id<"_storage"> };
 /** What one held version adds to the folder's totals, and the version whose place it took. */
-type Held = { entries: number; bytes: number; dropped?: { storage_id: Id<"_storage">; sha256: string } };
+export type Held = { entries: number; bytes: number; dropped?: { storage_id: Id<"_storage">; sha256: string } };
 
 /**
  * Puts a deletion or a changed file on the list. Every deletion stays, once: a
  * commit sent again names one that is still open, and adds nothing. So
  * does the first changed version of each file and machine; after it a machine
  * keeps one version an hour, the newest: a change less than an hour after the
- * newest entry was made takes that entry's place. The hour runs from
- * window_at, which never moves, so a file that changes every minute still
- * leaves one version per hour.
+ * newest entry was made takes that entry's place, unless somebody decided that
+ * one: it stays as it was picked. The hour runs from window_at, which never
+ * moves, so a file that changes every minute still leaves one version per hour.
  */
 export async function holdVersion(ctx: Ctx, userId: Id<"users">, folder: string, rel: string, deviceId: string | undefined, kind: "deleted" | "changed", version: Version, now: number): Promise<Held> {
-  const own = (k: "deleted" | "changed") => ctx.db.query("data_sync_held").withIndex("by_user_path_device", (q: any) =>
-    q.eq("user_id", userId).eq("folder", folder).eq("rel", rel).eq("device_id", deviceId).eq("kind", k));
+  const own = (k: "deleted" | "changed") => ownEntries(ctx, userId, folder, rel, deviceId, k);
   if (kind === "deleted") {
     const last = await own("deleted").order("desc").first();
     if (last && last.lapsed_at === undefined && last.sha256 === version.sha256) return { entries: 0, bytes: 0 };
   } else {
     const newest = await own("changed").order("desc").first();
-    if (newest && now - newest.window_at < HELD_VERSION_WINDOW_MS) {
+    if (newest && newest.lapsed_at === undefined && now - newest.window_at < HELD_VERSION_WINDOW_MS) {
       const first = await own("changed").first();
       const deletion = await own("deleted").order("desc").first();
       if (first._id !== newest._id && !(deletion && deletion._creationTime > newest._creationTime)) {
@@ -131,10 +183,9 @@ export async function holdVersion(ctx: Ctx, userId: Id<"users">, folder: string,
 
 /**
  * Keeps the server's own version of a file that a commit is about to replace
- * or delete. After an explicit off nobody is sent a version from before it, so
- * the machine that commits may never have seen this one, and the machines that
- * have it take the new row without a conflict copy: this entry is then the only
- * copy left.
+ * or delete. For a version from before the hold was switched off this entry can
+ * be the only copy left: the machines that have it take the new row without a
+ * conflict copy.
  */
 export async function keepReplaced(ctx: Ctx, row: any, now: number): Promise<Held> {
   await ctx.db.insert("data_sync_held", {

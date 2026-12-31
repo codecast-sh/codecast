@@ -604,10 +604,13 @@ export async function sendHeldStart(
   return id;
 }
 
-/** Whether a waiting command is still wanted: a start only while its session waits for it on that machine, the rest always. */
+/** Whether a waiting command is still wanted: a start only while its session waits for it on that machine, a
+ *  release only while the session is on another one, the rest always. */
 export async function stillWaitedFor(ctx: any, command: { _id: any; command: string; args?: string; target_device_id?: string }): Promise<boolean> {
-  if (command.command !== "start_session") return true;
+  if (command.command !== "start_session" && command.command !== "release_session") return true;
   const conv = await ctx.db.get(JSON.parse(command.args || "{}").conversation_id);
+  // A release that waited while its machine was away must not end a session that has come back there.
+  if (command.command === "release_session") return conv?.owner_device_id !== command.target_device_id;
   return !!conv && conv.held_start === command._id && conv.owner_device_id === command.target_device_id && !conv.inbox_killed_at;
 }
 
