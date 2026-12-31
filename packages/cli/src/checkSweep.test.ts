@@ -99,17 +99,24 @@ describe("the typecheck cache sweep", () => {
     // A link named like a tree folder, pointing out of the cache: neither it nor its target is touched.
     const outside = path.join(tmp, "outside");
     fs.mkdirSync(outside);
-    fs.writeFileSync(path.join(outside, "keep.txt"), "x".repeat(5000));
+    // Far bigger than the folder itself on any filesystem (ext4 counts 4096 bytes for each directory).
+    const OUTSIDE_BYTES = 1_000_000;
+    fs.writeFileSync(path.join(outside, "keep.txt"), "x".repeat(OUTSIDE_BYTES));
     age_(outside, 60 * DAY);
     fs.symlinkSync(outside, path.join(home, `${"a".repeat(12)}-link`));
     // Inside a folder that goes, a link to the outside is removed as a link; its target stays and is not counted.
     const dir = cacheFor(path.join(trees, "gone"), 20 * DAY);
-    fs.symlinkSync(outside, path.join(dir, "web", "out"));
+    const link = path.join(dir, "web", "out");
+    fs.symlinkSync(outside, link);
+    // The link and the folder it was just made in carry today's date: date both back, or the folder counts as in use.
+    const then = new Date(NOW - 20 * DAY);
+    fs.lutimesSync(link, then, then);
+    age_(dir, 20 * DAY);
     const r = sweep();
     expect(r.folders.map((x) => x.name)).toEqual([path.basename(dir)]);
-    expect(r.folders[0].bytes).toBeLessThan(5000);
+    expect(r.folders[0].bytes).toBeLessThan(OUTSIDE_BYTES);
     expect(fs.readdirSync(home).sort()).toEqual([`${"a".repeat(12)}-link`, "events.log", "peaks", "queue", SWEEP_LOG].sort());
-    expect(fs.readFileSync(path.join(outside, "keep.txt"), "utf-8")).toHaveLength(5000);
+    expect(fs.readFileSync(path.join(outside, "keep.txt"), "utf-8")).toHaveLength(OUTSIDE_BYTES);
   });
 
   test("logs each folder it clears with its reason and size, and the total", () => {

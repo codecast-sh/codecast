@@ -11,6 +11,7 @@
  * here, apart from the rest of the typecheck, which the daemon does not run (bench/bootGraph.guard.test.ts).
  */
 
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
@@ -22,6 +23,9 @@ export const QUEUE_HOLDER_ENV = "CAST_QUEUE_HOLDER";
 export function checkHome(): string {
   return codecastPath("typecheck");
 }
+
+/** The name of a checkout's folder in the cache: twelve hex digits of its path's hash, a dash, its basename. */
+export const treeFolderName = (root: string): string => `${createHash("sha256").update(root).digest("hex").slice(0, 12)}-${path.basename(root)}`;
 
 export const queueDir = (): string => path.join(checkHome(), "queue");
 

@@ -43,7 +43,6 @@ import { entryArgv } from "./bunIsolation.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "./proc.js";
 import { acquireFileLock, LockWaitError } from "./lockFile.js";
 import { isPidAlive } from "./workspace/chrome.js";
@@ -53,7 +52,7 @@ import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativ
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
 import { EVICTED_LINE, REPLACED_LINE, repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
-import { checkHome } from "./checkPlaces.js";
+import { checkHome, treeFolderName } from "./checkPlaces.js";
 import { diskVersionsPath, missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
 export { checkHome } from "./checkPlaces.js";
@@ -301,8 +300,7 @@ export function repoRoot(cwd = process.cwd()): string {
 
 /** One directory per tree and project: the state, the log, the lock. */
 export function watchDir(root: string, project: string): string {
-  const key = createHash("sha256").update(root).digest("hex").slice(0, 12);
-  return path.join(checkHome(), `${key}-${path.basename(root)}`, project);
+  return path.join(checkHome(), treeFolderName(root), project);
 }
 
 export const statePath = (dir: string): string => path.join(dir, "state.json");
