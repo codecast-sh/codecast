@@ -60,8 +60,10 @@ const newestStored = (ctx: Db, conversationId: Id<"conversations">) =>
 
 /** The conversation's wait stamps once `messages`, already stored, bring it to
  *  `messageCount`: what ended comes off, and a dialog the newest message opens
- *  goes on. A card older than what the session says now opens nothing. */
+ *  goes on. A card older than what the session says now opens nothing. A batch
+ *  with no turn in it (a session notice, which the caller leaves out) ends nothing. */
 export async function waitStampsPatch(ctx: Db, conv: any, messageCount: number, messages: Message[]): Promise<Record<string, unknown>> {
+  if (!messages.length) return carriedStamps(conv, messageCount);
   const newest = messages.reduce<Message | undefined>((a, b) => (a && (a.timestamp ?? Infinity) > (b.timestamp ?? Infinity) ? a : b), undefined);
   if (openDialogOf(conv) && conv.dialog_at != null && (newest?.timestamp ?? Infinity) <= conv.dialog_at) return carriedStamps(conv, messageCount);
   const dialog = dialogIn(newest);

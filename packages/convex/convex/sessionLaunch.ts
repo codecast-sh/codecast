@@ -218,6 +218,36 @@ export const shownProfileRefusal = (conv: { cc_pin_fixed?: boolean }, refusal: s
   conv.cc_pin_fixed === true ? "The profile this trigger is pinned to is not available on this machine" : refusal;
 
 /**
+ * What a fork keeps of its source's pinned Claude account. An account is a
+ * name on one machine, so the pin travels only when the same person forks on
+ * the machine that runs the source: the fork row holds it, and the daemon's
+ * resume reads it as it reads any pin. Elsewhere the fork opens on that
+ * machine's own account, and for a pin a person chose the command says so
+ * (`fork_account`, never the account's name: the fork's row holds the command,
+ * and the row's readers do not read the owner's accounts) so the daemon can say
+ * on the session what it knows once it runs. A teammate's fork gets neither the
+ * pin nor the notice: the account is the owner's. A provider-profile session
+ * has its own credentials, so no account applies to it. A fork of a trigger's
+ * run is a person's session, not held to the pin, but the account it names is
+ * still kept from everyone else (pinKeptFrom): `cc_pin_fixed: false` says both.
+ */
+export function claudeAccountFork(
+  source: Doc<"conversations">,
+  forkerId: Id<"users">,
+  forkAgentType: string | undefined,
+  targetDeviceId: string | undefined,
+): { fields: { cc_account?: string; cc_account_auto?: boolean; cc_pin_fixed?: false }; command: { fork_account?: "kept" | "elsewhere" } } {
+  const none = { fields: {}, command: {} };
+  if (!source.cc_account || source.claude_profile || fromConvexAgentType(forkAgentType) !== "claude" || source.user_id !== forkerId) return none;
+  const person = source.cc_account_auto !== true;
+  if (!targetDeviceId || targetDeviceId !== source.owner_device_id) return person ? { fields: {}, command: { fork_account: "elsewhere" } } : none;
+  return {
+    fields: { cc_account: source.cc_account, ...(source.cc_account_auto ? { cc_account_auto: true } : {}), ...(typeof source.cc_pin_fixed === "boolean" ? { cc_pin_fixed: false as const } : {}) },
+    command: person ? { fork_account: "kept" } : {},
+  };
+}
+
+/**
  * enqueueStartSession's profile step: a conversation created under a profile
  * starts under it or not at all. Null when there is no profile to apply. A
  * refusal lands on the row as its error.

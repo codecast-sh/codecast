@@ -26,6 +26,7 @@ import type { ClaudeProfileChoice } from "../claudeProfileLaunch.js";
 import { buildLaunchArgs, claudePermissionFlagsFor, getConfiguredAgentArgs, getDefaultParamFlags } from "../launchCommand.js";
 import type { ResumeClaim } from "../resumeClaim.js";
 import type { ClaudeSdkBackend } from "./backend.js";
+import { noteForkAccount, noteForkFallback } from "./forkNotice.js";
 import { chooseClaudeBackend, type ClaudeBackend } from "./select.js";
 
 export interface SdkStartArgs {
@@ -130,6 +131,7 @@ const settled = new Set<string>();
 
 /** Record the fork a command asks for, as it arrives (the batch of commands calls it before any command runs). */
 export function noteForkCommand(command: { command?: string; args?: string }, now = Date.now()): void {
+  noteForkAccount(command, now);
   if ((command.command !== "fork_session" && command.command !== "resume_session") || !command.args) return;
   let args: Record<string, unknown>;
   try { args = JSON.parse(command.args); } catch { return; }
@@ -226,6 +228,7 @@ export async function startForkInSdk(d: SdkForkDeps, o: ForkStartInput): Promise
   // A host already runs the fork: it resumes there, never beside it.
   if (d.backend.owns(o.conversationId)) {
     settleFork(o.conversationId);
+    noteForkFallback(o.conversationId, undefined);
     await send();
     return "owned";
   }
@@ -250,12 +253,15 @@ export function settleFork(conversationId: string): void {
 
 async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: string | undefined, send: () => Promise<void>): Promise<ForkStart> {
   const short = o.conversationId.slice(0, 12);
+  // Each attempt says its own outcome: what an earlier one noted is stale once this one decides.
+  noteForkFallback(o.conversationId, undefined);
   const machineDefault = chooseClaudeBackend(undefined, process.env, d.config.claude_backend);
   if (forkBackend({ parentSessionId, backend: d.backend, parentOnThisMachine: (id) => !!d.findSession(id), machineDefault }) !== "sdk") return "tmux";
   const binary = d.binary();
   const refusal = await d.refusal(binary);
   if (refusal) {
     d.log(`[claude-sdk] fork ${short} starts in tmux: ${refusal}`);
+    noteForkFallback(o.conversationId, refusal);
     return "tmux";
   }
   const guard = <T>(run: () => Promise<T>) => (d.duringTransfer ? d.duringTransfer(run) : run());
@@ -284,8 +290,12 @@ async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: strin
       await d.backend.stop(o.conversationId, { forget: true }).catch(() => false);
       if (d.backend.owns(o.conversationId)) return "stopped";
     }
-    return may === true ? "tmux" : "stopped";
+    if (may !== true) return "stopped";
+    // Only here does the fork go to a terminal: a host that stayed up, or a resume that may not go on, leaves no word.
+    noteForkFallback(o.conversationId, err instanceof Error ? err.message : String(err));
+    return "tmux";
   }
+  noteForkFallback(o.conversationId, undefined);
   d.log(`[claude-sdk] fork ${short} (${o.sessionId.slice(0, 8)}) runs on the SDK backend, as its parent does`);
   await send();
   return "started";

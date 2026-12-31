@@ -94,6 +94,7 @@ function harness(refresh?: Promise<void>, drainFails = false) {
     hibernationInFlight, expectedHibernationExits, lastResumeAt: new Map<string, number>(),
     RESUME_IN_FLIGHT_TIMEOUT_MS: 60_000,
     resumeClaim, transcriptRebuild, runningIdOf: (id: string) => id, noteResumeCancelled,
+    forgetResumeInFlight: (id: string) => { resumeInFlight.delete(id); resumeInFlightStarted.delete(id); },
     swapHeld: (id: string) => state.swapping.has(id),
     backendSwitchHeld: () => false,
     claudeSdkBackend: null, resumedAs: (id: string) => id,
