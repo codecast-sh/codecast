@@ -83,6 +83,25 @@ describe("serving a page to an installed host", () => {
     expect(browser.headers.get("X-Cast-Version")).toBe("1");
   });
 
+  test("codecast may keep a public page that needs no address of its own, and no other", async () => {
+    const { t, api_token } = await setup();
+    const keeps = async (content: string, query = "", patch?: Record<string, unknown>) => {
+      const { body: made } = await publish(t, { api_token, title: "P", content });
+      if (patch) await t.run(async (ctx: any) => {
+        const row = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", made.slug)).first();
+        await ctx.db.patch(row._id, patch);
+      });
+      const res = await fetchAs(t, `/cli/a/${made.slug}${query}`, BROWSER_UA);
+      return (await res.text()).includes('<meta name="codecast:keeps"');
+    };
+    expect(await keeps(PAGE)).toBe(true);
+    expect(await keeps(PAGE, "?theme=dark&embed=1&r=v1")).toBe(true);
+    expect(await keeps(PAGE, "?preview=1")).toBe(false);
+    expect(await keeps(PAGE.replace("</body>", "<script>location.href</script></body>"))).toBe(false);
+    expect(await keeps(PAGE, "", { password_hash: "x" })).toBe(false);
+    expect(await keeps(PAGE, "", { expires_at: Date.now() + 86400_000 })).toBe(false);
+  });
+
   test("a host user agent naming another page is treated as a browser", async () => {
     const { t, api_token } = await setup();
     const { body } = await publish(t, { api_token, title: "Vitals", content: PAGE });

@@ -40,7 +40,7 @@ import { addressMarkupPictures, addressPagePictures, canNamePictures, isPagePict
 import { appIconProblem, appIconSize, parsePageApp, type PageApp } from "@codecast/shared/contracts/pageApp";
 import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
-import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
+import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageKeeps, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
 import { injectPageTheme } from "@codecast/shared/render";
 import { sha256Hex, passwordMatches, storedPassword, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
 import { ownFileBlob, ownFileUrl } from "./lib/storageUrl";
@@ -1584,6 +1584,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
     hasAgent: !!artifact.session_conversation_id,
     card,
     installable,
+    keeps: kind !== "bundle" && !artifact.expires_at && cachePolicy(artifact) === CACHE_PUBLIC && doc.version === artifact.version && (kind === "markdown" || pageKeeps(raw)),
   });
   return pageDocResponse(branded, cachePolicy(artifact), doc.version, false);
 }));

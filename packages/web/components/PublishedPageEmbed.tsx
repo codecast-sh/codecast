@@ -6,8 +6,10 @@ import { toast } from "sonner";
 import { useStoredQuery } from "../hooks/useStoredQuery";
 import { usePageInfo } from "../hooks/usePageInfo";
 import { hasStoredAuthToken } from "../lib/localAuth";
-import { frameKey, preloadFrame, type PageHeight } from "../lib/pageFramePool";
+import { frameKey, hasParkedFrame, preloadFrame, type PageHeight } from "../lib/pageFramePool";
 import { PooledFrame } from "./PooledFrame";
+import { usePageBody } from "../hooks/usePageBody";
+import { keepableVersion, keptDocument } from "../lib/pageBodies";
 import { useTheme } from "./ThemeProvider";
 import { linkPreviewStale } from "@codecast/convex/convex/lib/linkPreviewMeta";
 import { PAGE_GATE_MESSAGE, PAGE_HEIGHT_MESSAGE } from "../../shared/render/pageTheme";
@@ -540,6 +542,12 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   if (!baseVersion && version) setBaseVersion(version);
   const src = pageEmbedSrc(slug, mountTheme, keys, mountVersion || version > baseVersion ? version : undefined);
   srcRef.current = src;
+  const poolKey = confirmed ? frameKey(src, meta?.version) : null;
+  // A page kept on this machine draws from its body. One already started at the bare address, or parked, goes on.
+  // Decided once per address: claiming the parked frame empties its place in the pool.
+  const parked = useMemo(() => hasParkedFrame(poolKey), [src]); // eslint-disable-line react-hooks/exhaustive-deps
+  const kept = usePageBody(slug, src.endsWith(`&r=v${version}`) && !parked ? keepableVersion(meta) : undefined);
+  const frameContent = useMemo(() => (kept ? { src, srcDoc: keptDocument(kept, src) } : { src }), [src, kept]);
   // A frame started before the page's info arrived shows the moment it loads, unless what loaded was a gate (it says
   // so: PAGE_GATE_MESSAGE): then it waits for the info, which brings the tokens past it or says the reader has none.
   const [gateSrc, setGateSrc] = useState<string | null>(null);
@@ -591,7 +599,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
         </span>
       }
     >
-      <PooledFrame key={src} content={{ src }} poolKey={confirmed ? frameKey(src, meta?.version) : null} title={title} frameRef={frameRef} onLoad={onLoad} onHeight={replayHeight} />
+      {kept !== undefined && <PooledFrame key={src} content={frameContent} poolKey={poolKey} title={title} frameRef={frameRef} onLoad={onLoad} onHeight={replayHeight} />}
     </FramelessPage>
   );
 }
