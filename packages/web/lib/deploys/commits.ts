@@ -112,11 +112,11 @@ export function onTheirWay(items: ReadonlyArray<{ run: ShippingRun; status: Chan
   const place = (x: OnItsWay) => x.status.place ?? 0;
   const tier = (x: OnItsWay) => (x.status.kind === "line" ? 2 : x.main?.landing ? 3 : x.main ? 1 : 0);
   rows.sort((a, b) => tier(a) - tier(b) || (tier(a) === 2 ? place(b) - place(a) : tier(a) === 0 ? (b.status.since ?? 0) - (a.status.since ?? 0) : (b.main?.mid ?? 0) - (a.main?.mid ?? 0)));
-  // A change ahead in the line lands no later than the one behind it, so one that outlasted every past landing takes that time.
+  // A change ahead in the line lands no later than the one behind it, so one with no time of its own, or a later one, takes that time.
   let behind: OnItsWay | null = null;
   return rows.map((x) => {
     if (x.status.kind !== "line") return x;
-    if (!x.main && behind?.main) x = { ...x, main: behind.main, live: behind.live };
+    if (behind?.main && (!x.main || x.main.mid > behind.main.mid)) x = { ...x, main: behind.main, live: behind.live };
     return (behind = x);
   });
 }

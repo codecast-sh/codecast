@@ -22,7 +22,10 @@
 .trk .trk-kind[aria-pressed="true"] { border-color: var(--trk-c); }
 .trk-note { margin: 0; padding: 0 26px 10px; color: var(--sol-text-muted); }
 
-.trk-grid { display: grid; grid-template-columns: minmax(150px, 0.95fr) repeat(2, minmax(160px, 1fr)) minmax(190px, 1.15fr) minmax(180px, 1.1fr) minmax(330px, 1.6fr); grid-template-rows: auto minmax(130px, auto) auto minmax(40px, auto) auto; align-content: start; column-gap: 16px; min-height: calc(100% - 84px); padding: 0 26px 32px; }
+.trk-grid { display: grid; --trk-fix: minmax(130px, 1.1fr); --trk-land: minmax(140px, 1.1fr); grid-template-columns: minmax(110px, 0.8fr) repeat(2, minmax(130px, 1fr)) var(--trk-fix) var(--trk-land) minmax(300px, 1.5fr); grid-template-rows: auto minmax(130px, auto) auto minmax(40px, auto) auto; align-content: start; column-gap: 16px; min-height: calc(100% - 84px); padding: 0 26px 32px; }
+/* The least these take is the 1080px below which the stages stack. A stage with nothing in it gives up its room. */
+.trk-grid:has(> [data-stage="fix"][data-empty]) { --trk-fix: 56px; }
+.trk-grid:has(> [data-stage="land"][data-empty]) { --trk-land: 90px; }
 .trk-stage { display: contents; }
 .trk-stage h3 { grid-row: 1; margin: 0; padding: 4px 0 12px; font-size: 13px; font-weight: 600; color: var(--sol-text-muted); }
 .trk-up { grid-row: 2; align-self: end; min-width: 0; }
@@ -51,6 +54,7 @@
 .trk-brick-why, .trk-brick-who { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; }
 .trk-brick-why { font-weight: 550; color: color-mix(in srgb, var(--trk-c) 65%, var(--sol-text)); }
 .trk-brick-who { color: var(--sol-text-muted); overflow: hidden; white-space: nowrap; }
+.trk-brick-who > .cln-who { flex: none; }
 .trk-brick-who > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .trk .trk-more { display: block; padding: 5px 0; border: 0; background: none; font-size: 12px; font-weight: 550; color: var(--sol-text-muted); }
 .trk .trk-more:hover { color: var(--sol-text); }
@@ -116,6 +120,9 @@
 .trk-panel .dpp-stepper { flex-wrap: wrap; row-gap: 2px; }
 .trk-panel-list { display: flex; flex-direction: column; }
 
+/* With no room to spare, what is open lies over the targets and moves nothing. */
+@container trk (max-width: 1480px) { .trk-panel { position: absolute; inset: 0 0 0 auto; width: min(380px, 100%); z-index: 3; box-shadow: 0 0 40px rgb(0 0 0 / 0.25); } }
+
 /* Too narrow for a rail: the stages stand one under another, in the same order. */
 @container trk (max-width: 1080px) {
   .trk-grid { display: flex; flex-direction: column; gap: 18px; min-height: 0; }
@@ -128,7 +135,6 @@
   .trk-live { min-height: 0; }
   .trk-main, .trk-targets { position: static; transform: none; width: auto; height: auto; }
   .trk-main { margin-bottom: 8px; }
-  .trk-panel { position: absolute; inset: 0 0 0 auto; width: min(380px, 100%); z-index: 3; box-shadow: 0 0 40px rgb(0 0 0 / 0.25); }
 }
 @container trk (max-width: 560px) { .trk-top { gap: 6px 12px; padding: 12px 12px 10px; } .trk-grid { padding: 0 12px 32px; } }
 @media (pointer: coarse) { .trk .trk-line, .trk .trk-row, .trk-car { min-height: 40px; } }

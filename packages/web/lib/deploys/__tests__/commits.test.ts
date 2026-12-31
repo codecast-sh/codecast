@@ -104,6 +104,9 @@ describe("how long a change has left", () => {
     const behind = run({ _id: "behind", current_node_id: "land", node_statuses: [{ node_id: "land", started_at: NOW }] });
     const line = onTheirWay([{ run: old, status: st("line", 1) }, { run: behind, status: st("line", 2) }], { trips, deploy: null, now: NOW });
     expect(line.map((x) => [x.run._id, x.main?.mid])).toEqual([["behind", 8 * MIN], ["old", 8 * MIN]]);
+    // Nor later when its own past says so.
+    const slow = onTheirWay([{ run: run({ _id: "slow" }), status: st("line", 1) }, { run: behind, status: st("line", 2) }], { trips, deploy: null, now: NOW });
+    expect(slow.map((x) => [x.run._id, x.main?.mid])).toEqual([["behind", 8 * MIN], ["slow", 8 * MIN]]);
   });
   test("a fix says what broke and that its session has it", () => {
     const say = (word: string) => wayWords({}, { kind: "moving", state: { word, tone: "yellow" } }).word;
