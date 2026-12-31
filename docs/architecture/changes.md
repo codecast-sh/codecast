@@ -764,7 +764,9 @@ feature flag.
 2. **What waits on you.** When the now is the viewer's (CH2), the decision card
    draws whole and answerable, with its discussion, directly under the head. An
    answered card folds into the stage it settled.
-3. **What and why.** The summary, then its writers, branch and pull request.
+3. **What and why.** The summary, then its writers, branch and pull request. A change
+   shipped by its branch or pull request lists no writer: the session that shipped it is
+   named, else the one that asked for it (`writersOf`), here, on its card and in the list.
 4. **The track.** One track, the five stages of CH1. Each stage is pressable and
    opens its detail under it. Only the stage that holds the now starts open;
    when the change is live, none does. Check holds the attempts' stations, the
@@ -819,10 +821,11 @@ reads as landed.
   waiting, shipped, closed. Mine, repository and task filter it. Shipped and
   closed page back through the records by `landed_at` and `closed_at`. Where a
   change stands decides its group, so the page itself reads each repository's
-  pull requests and `codeChanges.standing`: each open change's newest run and how
-  far each landing of the last week got, whether or not its row is drawn. That
+  pull requests and `codeChanges.standing`: each open change's newest run, how
+  far each landing of the last week got and the sessions each came from, whether or not its row is drawn. That
   is a query of its own because every window holds `list`, which no run's report
-  may wake. A row
+  may wake. A row names the session it came from, which opens it, in place of its
+  branch. A row
   whose read is out says so and claims nothing, and "none" waits for every read.
   A landing over a week old reads as on main whatever its own deploy did, since
   every deploy after it carried it. The filters are remembered for each

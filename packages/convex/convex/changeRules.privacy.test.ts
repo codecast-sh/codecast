@@ -105,3 +105,21 @@ describe("a session that moved", () => {
     expect(JSON.stringify(said)).not.toContain(String(w.sessionId));
   });
 });
+
+describe("the session a change came from", () => {
+  test("one shipped by its branch names the session that shipped it, on its page and in the list, to who may open it", async () => {
+    const w = await setUp();
+    const mine = await w.session(w.ann, { title: "Dates", is_private: true, team_visibility: undefined });
+    const open = await w.change(1, { short_id: "chg-50", writer_conversation_id: w.sessionId, started_at: 1 });
+    const hidden = await w.change(2, { short_id: "chg-51", asked_by_conversation_id: mine, started_at: 1 });
+    const reads = async (who: any) => {
+      const rows = await w.as(who).query(api.codeChanges.standing, { workspace: w.teamKey });
+      return Promise.all([["chg-50", open], ["chg-51", hidden]].map(async ([ref, id]) => [
+        (await w.as(who).query(api.codeChanges.get, { ref: ref as string }) as any).writers, rows.find((r) => r.change_id === String(id))!.writers,
+      ]));
+    };
+    const session = (id: any) => [{ conversation_id: String(id), paths: [], path_count: 0 }];
+    expect(await reads(w.ann)).toMatchObject([[session(w.sessionId), session(w.sessionId)], [session(mine), session(mine)]]);
+    expect((await reads(w.bob))[1]).toEqual([[{ private: true }], [{ private: true }]]);
+  });
+});

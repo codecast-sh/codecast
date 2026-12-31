@@ -696,10 +696,10 @@ test("a deploy that failed says why, where its record does", async () => {
   expect([id, q("[data-target-why]")?.textContent]).toEqual([dp.short_id, dp.note]);
 });
 
-test("a session named as its change is a mark beside the person; another name is said", async () => {
+test("the session it came from is said by its name, or by its id where the change has the same one", async () => {
   const same = await page({ owner: "Sam", writers: [writer({ title: "Say why it stopped" })], writer: session });
   expect(q("[data-change-owner]")!.textContent).toContain("Sam");
-  expect(q("[data-change-writer]")!.textContent).toBe("");
+  expect(q("[data-change-writer]")!.textContent).toBe("jx7abcd");
   expect(q("[data-change-writer] a")!.getAttribute("aria-label")).toBe("Its session, Say why it stopped");
   await same.unmount();
   await page({ owner: "Sam", writers: [writer({ title: "Stops" })], writer: session });

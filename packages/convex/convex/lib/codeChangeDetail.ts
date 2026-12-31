@@ -50,8 +50,11 @@ function sessionReader(ctx: Ctx, reader: Reader, leftOut?: LeftOut) {
 }
 type SessionReader = ReturnType<typeof sessionReader>;
 
+/** The sessions that wrote a change. One shipped by its branch or pull request lists none, so it is the session that shipped it, else the one that asked for it. */
 async function writersOf(ctx: Ctx, change: CodeChange, session: SessionReader): Promise<Judged<CodeChangeWriter>[]> {
-  const rows: Doc<"code_change_writers">[] = await ctx.db.query("code_change_writers").withIndex("by_change", (q: any) => q.eq("change_id", change._id)).take(ROWS_MAX);
+  const listed: Doc<"code_change_writers">[] = await ctx.db.query("code_change_writers").withIndex("by_change", (q: any) => q.eq("change_id", change._id)).take(ROWS_MAX);
+  const from = change.writer_conversation_id ?? change.asked_by_conversation_id;
+  const rows: Array<Pick<Doc<"code_change_writers">, "conversation_id" | "paths" | "path_count" | "commit_subject" | "created_at">> = listed.length || !from ? listed : [{ conversation_id: from, paths: [], path_count: 0, created_at: change.created_at }];
   const out = await Promise.all(rows.map(async (w): Promise<Judged<CodeChangeWriter> | null> => {
     const s = await session(w.conversation_id);
     if (!s) return null;
@@ -221,13 +224,14 @@ export async function changesStanding(ctx: Ctx, reader: Reader, changes: Readonl
   const session = sessionReader(ctx, reader);
   const open = changes.filter(changeOpen).slice(0, STANDING_RUNS);
   const landed = changes.filter((c) => c.landed_at && now - c.landed_at < STANDING_MS).slice(0, STANDING_LANDED);
+  // Who is on each, without its files.
+  const on = async (c: CodeChange) => (await writersOf(ctx, c, session)).map((w) => ("private" in w ? w : { ...w, paths: [] }));
   return Promise.all([
     ...open.map(async (c): Promise<CodeChangeStanding> => {
       const run: Doc<"workflow_runs"> | null = c.current_run ? await ctx.db.get(c.current_run) : null;
-      const writers = run || c.pr_number || !c.started_at ? null : (await writersOf(ctx, c, session)).map((w) => ("private" in w ? w : { ...w, paths: [] }));
-      return { change_id: String(c._id), ...(writers ? { writers } : {}), run: run && ((await judge("workflow_runs", run)) ? await slimRun(ctx, run, await hearsStations(run, reader, session)) : privateRun(run)) };
+      return { change_id: String(c._id), writers: await on(c), run: run && ((await judge("workflow_runs", run)) ? await slimRun(ctx, run, await hearsStations(run, reader, session)) : privateRun(run)) };
     }),
-    ...landed.map(async (c): Promise<CodeChangeStanding> => ({ change_id: String(c._id), ...(await changeReach(ctx, canReadTargets, c, await landingRows(ctx, c))) })),
+    ...landed.map(async (c): Promise<CodeChangeStanding> => ({ change_id: String(c._id), writers: await on(c), ...(await changeReach(ctx, canReadTargets, c, await landingRows(ctx, c))) })),
   ]);
 }
 

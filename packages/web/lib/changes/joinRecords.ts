@@ -52,7 +52,7 @@ function writersOf(c: CodeChangeView, rows: ReadonlyArray<AssembledChange>): Cha
   }
   for (const w of c.writers ?? []) {
     if (isPrivateLink(w) || seen.has(w.conversation_id)) continue;
-    seen.set(w.conversation_id, { conversation_id: w.conversation_id, title: w.title, state: w.state, href: `/conversation/${w.conversation_id}` });
+    seen.set(w.conversation_id, { conversation_id: w.conversation_id, ...(w.short_id ? { short_id: w.short_id } : {}), title: w.title, state: w.state, href: `/conversation/${w.conversation_id}` });
   }
   return [...seen.values()];
 }
