@@ -34,9 +34,10 @@ import { SelectBox } from "../../components/ui/select-box";
 import { SegmentedToggle } from "../../components/SegmentedToggle";
 import { useInboxStore, useTrackedStore, filterInboxScopeFromState, type TriggerEdit } from "../../store/inboxStore";
 import { runValuesOf, triggerFormFields } from "./triggerFormFields";
-import { definitionLimits, formRefusal, pinOf, readOnlyOffered, type TriggerPin } from "./triggerFormCheck";
+import { definitionLimits, formRefusal, pinEdit, pinOf, readOnlyOffered, samePin, type TriggerPin } from "./triggerFormCheck";
 import { deriveInitial, parseDuration, type SchedKind } from "./triggerSchedule";
-import { FormRow, RunsAsRow, RunsOnRow } from "./TriggerFormRows";
+import { AgentRow, FormRow, RunsAsRow, RunsOnRow } from "./TriggerFormRows";
+import { agentTakesPin } from "../../lib/triggerPicks";
 import { gestureToast, gestureToastOnceSaved } from "../../store/undoStack";
 import { isRefusedDispatchError } from "../../store/mutativeMiddleware";
 import { isTriggerEditable } from "../../lib/triggerEditable";
@@ -59,7 +60,7 @@ import { PageFrame, PageHeader } from "../../components/ui/page-header";
 import { TriggersLegacyHeader } from "./TriggersLegacyHeader";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { triggerClientOf, triggerPinLabel } from "@codecast/shared/contracts/triggerAgent";
+import { triggerClientOf, triggerPinLabel, triggerRunsInSession } from "@codecast/shared/contracts/triggerAgent";
 import { useT } from "../../hooks/useI18n";
 import { FeatureUpsell } from "../../components/agentFeatures/FeatureUpsell";
 import { Button } from "../../components/ui/button";
@@ -146,16 +147,13 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const agent = pickedAgent ?? init.agent;
   const [project, setProject] = useState(init.project);
   const [submitting, setSubmitting] = useState(false);
-  // The pin comes off with the save that carries it; the server's refusal (a limit only it holds) stays in the form.
-  const [pinRemoved, setPinRemoved] = useState(false);
+  // The pin the person picked, or undefined while the trigger's own stands. The server's refusal (a limit only it holds) stays in the form.
+  const [pickedPin, setPickedPin] = useState<TriggerPin>();
   const [refusedBy, setRefusedBy] = useState<{ reason: string; choice: string } | null>(null);
-  // What the server refused is that agent, mode and pin together: a change to any of them takes its sentence away.
-  const choice = JSON.stringify([agent, mode, pinRemoved]);
-  const serverReason = refusedBy?.choice === choice ? refusedBy.reason : "";
   // A new trigger spends agent runs: Set trigger opens the shared review and
   // only its confirm creates. Saving an edit stays one press.
-  // It holds the pin that review shows: the copy takes that one or, if the original's has changed since, none is made.
-  const [reviewing, setReviewing] = useState<{ pin: TriggerPin } | null>(null);
+  // It holds the pin that review shows. One the copy keeps from its original (`copied`) is made only while the original still has it.
+  const [reviewing, setReviewing] = useState<{ pin: TriggerPin; copied: boolean } | null>(null);
   const runCost = useRunCost(null);
   // A routine for the hosted assistant, being edited or copied: its home is a
   // hosted conversation. It takes no agent or project and runs on a schedule
@@ -163,11 +161,15 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const hostedRoutine = (editTask ?? seedTask)?.hosted_home === true;
   const liveSource = useTrackedStore([(s) => (source?._id ? s.agentTasks[source._id] : undefined)]).agentTasks[source?._id];
   const pinBefore = pinOf(isEdit ? source : liveSource ?? source); // names reach only the trigger's owner: a teammate's row says "pinned" and no more
-  const pinLabel = triggerPinLabel(pinBefore);
-  const showsPin = !hostedRoutine && (isEdit || agent === "claude"); // a copy takes a pin only onto claude, and only the one the original has
-  const copiedPin = !isEdit && showsPin && pinLabel && !pinRemoved ? pinLabel : undefined;
-  const pinLost = !isEdit && showsPin && !pinLabel && seedTask?.pinned === true; // a teammate's trigger arrives with no names
-  const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: showsPin && !pinRemoved ? pinBefore : {} }, { isEdit, storedAgent: editTask?.agent_type, definition });
+  const inSession = isEdit && triggerRunsInSession(editTask); // a copy runs in sessions of its own
+  // An agent that takes no pin sends none, and an edit takes off the one the trigger holds. A row stored with both stays as it is until its agent or pin is touched.
+  const takesPin = !hostedRoutine && (agentTakesPin(agent) || (isEdit && !!triggerPinLabel(pinBefore) && agent === init.agent));
+  const pin = takesPin ? pickedPin ?? pinBefore : {};
+  const pinLost = !isEdit && takesPin && !triggerPinLabel(pin) && seedTask?.pinned === true; // a teammate's trigger arrives with no names
+  const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: pin }, { isEdit, storedAgent: editTask?.agent_type, definition });
+  // What the server refused is that agent, mode and pin together: a change to any of them takes its sentence away.
+  const choice = JSON.stringify([agent, mode, pin.cc_account, pin.claude_profile]);
+  const serverReason = refusedBy?.choice === choice ? refusedBy.reason : "";
   // A mail example only once mail is connected (lane.ts firstAsks' rule).
   const mailAbilities = useLaneMailAbilities();
 
@@ -203,10 +205,10 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const press = () => {
     if (!valid || submitting) return;
     if (isEdit) void submit();
-    else setReviewing({ pin: copiedPin ? pinBefore : {} });
+    else setReviewing({ pin, copied: !pickedPin });
   };
 
-  const submit = async (reviewedPin: TriggerPin = {}) => {
+  const submit = async (reviewed?: { pin: TriggerPin; copied: boolean }) => {
     if (!valid || submitting) return;
     setSubmitting(true);
     setRefusedBy(null);
@@ -225,7 +227,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
         args.schedule_type = "once";
         args.run_at = kind === "in" ? Date.now() + parsed! : Date.now();
       }
-      if (isEdit && pinRemoved) for (const k of Object.keys(pinBefore)) args[k] = "";
+      if (isEdit) Object.assign(args, pinEdit(pinBefore, pin));
       if (isEdit) {
         // Through the store: the edit paints at once and is one undo.
         const state = useInboxStore.getState();
@@ -237,7 +239,8 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
           await gestureToastOnceSaved(t("Saved"), () => state.editTriggerChecked(editTask._id, args).catch((e: unknown) => { if (isRefusedDispatchError(e)) throw e; }));
         } else gestureToast("Saved", () => state.editTrigger(editTask._id, args));
       } else {
-        await create(seedTask?._id && !hostedRoutine ? { ...args, copy_of: { task_id: seedTask._id, ...reviewedPin } } : args);
+        if (!reviewed?.copied) Object.assign(args, reviewed?.pin);
+        await create(seedTask?._id && !hostedRoutine ? { ...args, copy_of: { task_id: seedTask._id, ...(reviewed?.copied ? reviewed.pin : {}) } } : args);
         toast.success(kind === "now" ? "Runs within a minute" : "Trigger set");
       }
       onClose();
@@ -349,29 +352,20 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
       </FormRow>
       {hostedRoutine && <FormRow label="Then">{hostedModeChoice}</FormRow>}
       {!hostedRoutine && (
-        <FormRow label="Agent">
-          <SegmentedToggle
-            variant="bare"
-            value={agent}
-            onChange={setAgent}
-            items={[
-              { key: "claude", label: "claude", disabled: runLocked, title: runLocked ? LOCKED_TITLE : undefined },
-              { key: "codex", label: "codex", disabled: runLocked, title: runLocked ? LOCKED_TITLE : undefined },
-              ...(init.agent !== "claude" && init.agent !== "codex" ? [{ key: init.agent, label: init.agent, disabled: runLocked, title: runLocked ? LOCKED_TITLE : undefined }] : []),
-            ]}
-          />
-          {readOnlyBox}
-        </FormRow>
+        <AgentRow agent={agent} locked={runLocked} lockedTitle={LOCKED_TITLE} onChange={setAgent}>{readOnlyBox}</AgentRow>
       )}
       {!hostedRoutine && source?.agent_definition && <RunsAsRow name={source.agent_definition} limits={definitionLimits(definition)} />}
       {!hostedRoutine && (
         <RunsOnRow
-          label={showsPin ? pinLabel : undefined}
-          hidden={isEdit && !pinLabel && source?.pinned === true}
+          session={inSession}
+          takesPin={takesPin}
+          pin={pin}
+          held={pinBefore}
+          hidden={isEdit && source?.pinned === true}
           none={pinLost}
-          removed={pinRemoved}
+          dropped={triggerPinLabel(pinBefore) && t("{pin} comes off", { pin: triggerPinLabel(pinBefore)! })}
           locked={runLocked}
-          onToggle={() => setPinRemoved((v) => !v)}
+          onPick={(next) => setPickedPin(samePin(next, pinBefore) ? undefined : next)}
         />
       )}
       {(refusal || serverReason) && <p role="alert" className="py-2 pl-[5.75rem] text-meta text-sol-red">{refusal ?? serverReason}</p>}
@@ -422,7 +416,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
             intervalMs: kind === "every" ? parsed ?? null : null,
             agent: hostedRoutine ? null : agent,
             definition: !hostedRoutine && source?.agent_definition ? [source.agent_definition, ...definitionLimits(definition)].join(", ") : null,
-            pin: triggerPinLabel(reviewing.pin) ?? (pinLost ? t("No pin") : undefined),
+            pin: triggerPinLabel(reviewing.pin) ?? t("The machine's login"),
             project: hostedRoutine ? null : project.trim() || null,
             applies: mode === "apply" && definition?.mode !== "propose",
             hosted: hostedRoutine,
@@ -430,7 +424,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
             now: kind === "now",
           }, runCost)}
           onClose={() => setReviewing(null)}
-          onConfirm={() => { const { pin } = reviewing; setReviewing(null); void submit(pin); }}
+          onConfirm={() => { setReviewing(null); void submit(reviewing); }}
         />
       )}
     </div>
