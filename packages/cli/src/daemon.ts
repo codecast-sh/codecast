@@ -8720,6 +8720,8 @@ async function executeRemoteCommand(
 
         // Waiting to restart from here: the gate and the teardowns can take minutes before the queue holds them.
         const beforeQueue = { waiting: sendContinue ? [...conversationIds, ...followIds] : [] };
+        // One session, asked for by a person or an agent: it goes ahead of the queue. The automatic checks wait their turn.
+        const first = beforeQueue.waiting.length === 1 && typeof parsed.cause === "string" && !parsed.cause.startsWith("automatic");
         trackSwitchQueue(beforeQueue);
         const gateWaitStarted = Date.now();
         const releaseAccountSwitch = profile
@@ -8830,6 +8832,7 @@ async function executeRemoteCommand(
             const clientIdOf = (convId: string) => continueClientIds[convId] || `acct-switch-${commandId}-${convId}`;
             offered = continues.offer(
               [...conversationIds, ...followIds].map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId), ...(held.has(convId) ? { held: true } : {}) })),
+              { first },
             );
             untrackSwitchQueue(beforeQueue);
             continued = await continues.drain();
@@ -31022,6 +31025,7 @@ async function queueRevive(syncService: SyncService, convId: string, now: number
 
 // A session whose process is gone and that nothing will bring back: completed, stopped, its status file gone.
 function markDeadSessionCompleted(syncService: SyncService, convId: string, sessionId: string, why: string): void {
+  if (waitingForRestart().includes(convId)) return; // its continue is queued (switchContinues.ts)
   log(`[COMPLETE] ${why}, marking completed`);
   syncService.markSessionCompleted(convId, sessionId).catch(logConvexFailure);
   sendAgentStatus(syncService, convId, sessionId, "stopped");
@@ -31160,6 +31164,8 @@ function startWatchdog(
           if (!paneStaleEnough(data.status, ageMs, predatesBoot)) continue;
           const convId = deps.conversationCache[sessionId];
           if (!convId) { await dropRecordFileAsync(filePath, "agent-status").catch(() => {}); continue; }
+          // An account switch stopped it, and its continue is queued: neither ended nor to be revived ahead of the queue.
+          if (waitingForRestart().includes(convId)) continue;
           // A turn that was still open is the turn claim's to settle or resume
           // (turnClaims.ts). A status from before the ledger existed opens it.
           // A claim released since (a kill, a restart) refuses it: then the

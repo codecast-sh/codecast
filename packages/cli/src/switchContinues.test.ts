@@ -203,6 +203,48 @@ test("a held session that finished by itself is left alone", async () => {
   expect(q.waiting).toEqual([]);
 });
 
+test("a session asked for by name goes out next, whether it already waits or is new", async () => {
+  const h = host();
+  const q = h.make();
+  q.offer(offers(["a", "b", "c"]));
+  expect(q.offer(offers(["c"]), { first: true })).toMatchObject({ queued: 0, already: 1 });
+  expect(q.waiting).toEqual(["c", "a", "b"]);
+  expect(q.offer(offers(["d"]), { first: true })).toMatchObject({ queued: 1, continues: ["d"] });
+  // An automatic check naming a waiting session leaves the order alone.
+  q.offer(offers(["b"]));
+  expect(q.waiting).toEqual(["d", "c", "a", "b"]);
+  await tick(h, q, 4 * RESUME_BURST_SPACING_MS + 4 * SWITCH_DRAIN_INTERVAL_MS);
+  expect(h.state.sent).toEqual(["d", "c", "a", "b"]);
+});
+
+test("a session waiting for its continue is not marked completed; once it left the queue it is", async () => {
+  const { functionBlock } = await import("./test-helpers/sourceRegion.js");
+  const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+  const code = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, "markDeadSessionCompleted").text);
+  const completed: string[] = [];
+  const mark = new Function("waitingForRestart", "log", "logConvexFailure", "sendAgentStatus", "forgetStatusFile", `${code}; return markDeadSessionCompleted;`)(
+    waitingForRestart, () => {}, () => {}, () => {}, () => {},
+  );
+  const sync = { markSessionCompleted: async (id: string) => { completed.push(id); } };
+  const q = host().make();
+  q.start();
+  try {
+    q.offer(offers(["a"]));
+    mark(sync, "a", "s-a", "stale");
+    mark(sync, "b", "s-b", "stale");
+    expect(completed).toEqual(["b"]);
+    await q.drain();
+    mark(sync, "a", "s-a", "stale");
+    expect(completed).toEqual(["b", "a"]);
+  } finally {
+    q.stop();
+  }
+  // The watchdog's sweep skips it before it would revive it, too.
+  const sweep = source.slice(source.indexOf("await stationHandsFirstForRevive(await readAgentStatusFiles()"));
+  expect(sweep.indexOf("waitingForRestart().includes(convId)")).toBeGreaterThan(0);
+  expect(sweep.indexOf("waitingForRestart().includes(convId)")).toBeLessThan(sweep.indexOf("reviveMidWorkSession("));
+});
+
 // The daemon's reader for a switched session (daemon.ts switchParkOf), run on real transcripts.
 test("a switched session is owed a continue on a limit banner or an open turn, and nothing once it answered", async () => {
   const { readFileSync } = await import("node:fs");
