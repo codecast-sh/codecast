@@ -37,8 +37,7 @@ import { sshSocketOption } from "../remote/sshSocket.js";
 import { codecastPath } from "../codecastDir.js";
 import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
-import type { WakePhase } from "@codecast/shared/contracts";
-import { deviceDisplayName, isCiReservation, isRecordsReservation, machineCopies, type DeviceNameSource, type MachineCopies } from "@codecast/shared/contracts";
+import { deviceDisplayName, isCiReservation, isRecordsReservation, machineCopies, type DeviceNameSource, type MachineCopies, type WakePhase } from "@codecast/shared/contracts";
 import { withoutOptInLogins, type HostLogins } from "../remote/agentAuth.js";
 import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
 
@@ -73,6 +72,8 @@ export interface CloudHost {
    * first time a session is placed there (cloud/prepare.ts). Lets the daemon
    * map a wake request (a device id) back to an instance it can boot. */
   deviceId?: string;
+  /** The last start the provider refused because the account is blocked; gone once a start works. */
+  startRefused?: { at: number; detail: string };
   /** The job this host's daemon is kept for (devices.reserved_for), as last read
    *  from the server by hostReservations. Automatic host picks skip it. */
   reservedFor?: string;

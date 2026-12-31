@@ -135,6 +135,7 @@ import { KEY_STORE, LoginWatch, stillGoing, type Heard } from "./remote/loginsGo
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush } from "./remote/agentAuth.js";
 import { primeGhToken } from "./remote/ghLogin.js";
 import { keptLoginNote } from "./remote/agentAuthOutcome.js";
+import { AutoWake } from "./cloud/autoWake.js";
 import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
 import {
   AGENT_BRIDGE_REFUSED_EXIT, AGENT_BRIDGE_TICK_MS, HOST_AGENT_SOCK, agentBridgeArgs, hostAgentSocket, hostAgentSocketEnv,
@@ -4432,35 +4433,6 @@ const REMOTE_CRED_CHANGE_TICK_MS = 60 * 1000;
  * at the next move anyway (refreshRemoteCredential runs at move time, and
  * provisioning pushes one too).
  */
-// One wake per device at a time, and one "no registry entry" line per device
-// rather than one per beat: the stamp stays set until the host's own beat
-// clears it, so every 30s beat would otherwise repeat the same story.
-const cloudWakeInFlight = new Set<string>();
-const cloudWakeUnknownLogged = new Set<string>();
-async function wakeCloudDevice(deviceId: string, label?: string): Promise<void> {
-  if (isRemoteDevice() || cloudWakeInFlight.has(deviceId)) return;
-  const host = hostForDevice(deviceId);
-  if (!host) {
-    if (!cloudWakeUnknownLogged.has(deviceId)) {
-      cloudWakeUnknownLogged.add(deviceId);
-      log(`[CLOUD] work is waiting for ${label ?? deviceId.slice(0, 8)} but this machine's host registry has no entry for it — another machine (or \`cast hosts wake\`) must boot it`);
-    }
-    return;
-  }
-  cloudWakeInFlight.add(deviceId);
-  try {
-    log(`[CLOUD] waking ${host.id} (${label ?? deviceId.slice(0, 8)}) — work is queued for it`);
-    // Through the host reports, like the web's Wake button: "wake running",
-    // then its outcome, reach the host's row, and the session waiting on this
-    // host shows each as it happens.
-    const res = await (await hostReports()).run(deviceId, "wake", ["cloud", "wake", host.id], 6 * 60 * 1000);
-    if (res.ok) log(`[CLOUD] ${host.id} is up: ${res.tail.split(" · ").pop()}`);
-    else log(`[CLOUD] wake of ${host.id} failed (exit ${res.code}): ${res.tail}`, "warn");
-  } finally {
-    cloudWakeInFlight.delete(deviceId);
-  }
-}
-
 /** Where this laptop's credentials are pushed: every reachable host but a CI machine (reachableCredentialHosts). */
 async function reachableTransferHosts(): Promise<RemoteHost[]> {
   return reachableCredentialHosts(listScalewayHosts());
@@ -4528,6 +4500,8 @@ async function hostReports(): Promise<import("./cloud/hostReports.js").HostRepor
   return hostReportsInstance;
 }
 const HOST_REPORT_INTERVAL_MS = 15 * 60_000;
+/** Starts the sleeping hosts the server lists as having work waiting (cloud/autoWake.ts). */
+const autoWake = new AutoWake({ isRemoteDevice, hostForDevice, hostReports, log });
 let hostReadinessReporter: import("./cloud/hostReadiness.js").HostReadinessReporter | null = null;
 // Loaded on the first heartbeat, off the daemon's boot graph (bench/bootGraph.guard.test.ts).
 let lineSlotsReporter: import("./lineSlots.js").LineSlotsReporter | null = null;
@@ -6144,7 +6118,7 @@ async function sendHeartbeat(): Promise<void> {
     // blocks this loop. Off the beat, fire-and-forget.
     if (Array.isArray(data.wake_devices) && data.wake_devices.length > 0) {
       for (const w of data.wake_devices as Array<{ device_id: string; label: string | null }>) {
-        void wakeCloudDevice(w.device_id, w.label ?? undefined);
+        void autoWake.wake(w.device_id, w.label ?? undefined);
       }
     }
     void ensureProfileStores("heartbeat");
