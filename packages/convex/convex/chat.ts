@@ -62,6 +62,7 @@ import { displayName } from "./lib/displayNames";
 import { personNamer } from "./lib/personNaming";
 import { purgeUserTeam, touchThread } from "./threadReads";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { leavesNoMemory } from "./lib/searchSelf";
 // `userCanAccessAnchor` is the WAKE permission (any member of a team anchor's
 // team may spend a turn on it). It is used on the wake path and NOT on
 // `replyAsAnchor`, which gates on the host — see the comment there.
@@ -2507,7 +2508,8 @@ export async function postChatMessage(
     if (conv) {
       originSession = {
         id: conv._id.toString(),
-        title: sessionLineTitle(conv.title),
+        // A line a session without memory typed names no title: the line is read by every agent in the room (lib/noMemory.ts).
+        title: leavesNoMemory(conv) ? undefined : sessionLineTitle(conv.title),
         agent_type: conv.agent_type,
       };
     }
@@ -2701,7 +2703,7 @@ export const repairMissingOriginSession = internalMutation({
     );
     if (!conversation) throw new Error("Session is not owned by the message author");
     const sessionId = conversation._id.toString();
-    const title = sessionLineTitle(conversation.title);
+    const title = leavesNoMemory(conversation) ? undefined : sessionLineTitle(conversation.title);
     if (
       message.origin_session_id === sessionId
       && message.origin_session_title === title

@@ -34,6 +34,7 @@ import { mergeAsked } from "./lib/mergeAsked";
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
+import { sessionLeftOut } from "./lib/searchSelf";
 import { isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { teamRepositories } from "./lib/teamRepositories";
 import { tasksOfPull } from "./lib/changeTasks";
@@ -394,7 +395,8 @@ export const resolve = query({
 });
 
 export const show = query({
-  args: { api_token: v.optional(v.string()), ...locatorArgs },
+  // agent_read and no_memory: the gate's (lib/noMemory.ts), which sessions the answer leaves out (sessionLeftOut).
+  args: { api_token: v.optional(v.string()), ...locatorArgs, agent_read: v.optional(v.boolean()), no_memory: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
     const pr = await resolvePullRequest(ctx, userId, args);
@@ -429,6 +431,7 @@ export const show = query({
     }
 
     const sessions = [];
+    const leftOut = sessionLeftOut(args);
     const seen = new Set<string>();
     const sessionIds = [
       ...(pr.shepherd_conversation_id ? [pr.shepherd_conversation_id] : []),
@@ -440,7 +443,7 @@ export const show = query({
       const conversation = await ctx.db.get(id);
       // Reading the pull request is team membership; a linked session keeps its
       // own rule, so a private one never shows its title here.
-      if (!conversation || !(await canAccessConversation(ctx, userId, conversation))) continue;
+      if (!conversation || leftOut?.(conversation) || !(await canAccessConversation(ctx, userId, conversation))) continue;
       sessions.push({
         id: String(conversation._id),
         short_id: conversation.short_id ?? null,

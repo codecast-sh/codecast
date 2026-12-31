@@ -13,6 +13,7 @@ import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, r
 import { nextShortId } from "./counters";
 import { linkReaderFor, resolveSessionConversation, workspaceKey } from "./lib/access";
 import { resolveActor } from "./lib/actor";
+import { hiddenSessions, sessionLeftOut } from "./lib/searchSelf";
 import { computeOrgHealth } from "./orgHealth";
 import { userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { requireWorkspaceCaller } from "./org";
@@ -72,6 +73,8 @@ import { changeLineFor, changeRowsForClient, countsOf, proposalAsReadBy, refuseC
 // applied or skipped.
 
 type Ctx = { db: any; auth?: any; scheduler?: any };
+/** The sessions a read leaves out for an agent (`sessionLeftOut`, lib/searchSelf): their titles are not told. */
+type SessionHider = (conv: any) => boolean;
 type ProposalRow = any;
 type ChangeRow = any;
 
@@ -338,12 +341,12 @@ async function enrichSupersession(ctx: Ctx, row: ProposalRow): Promise<Record<st
  * role's name, handle, short id and avatar, a person's name. A row whose
  * subject is gone keeps the bare kind and id, so the pill still renders.
  */
-async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"], readerId: Id<"users">): Promise<Record<string, unknown>> {
+async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"], readerId: Id<"users">, leftOut?: SessionHider): Promise<Record<string, unknown>> {
   try {
     if (author.kind === "session") {
       const conv: any = await ctx.db.get(author.id as Id<"conversations">);
       if (!conv) return author;
-      const title = (await linkReaderFor(ctx, readerId).may("conversations", conv)) ? conv.title ?? undefined : undefined;
+      const title = !leftOut?.(conv) && (await linkReaderFor(ctx, readerId).may("conversations", conv)) ? conv.title ?? undefined : undefined;
       return { ...author, title, name: title, short_id: conv.short_id ?? undefined };
     }
     if (author.kind === "role") {
@@ -357,12 +360,12 @@ async function enrichAuthor(ctx: Ctx, author: ProposalRow["author"], readerId: I
   }
 }
 
-export async function readProposal(ctx: Ctx, userId: Id<"users">, ref: string): Promise<any | null> {
+export async function readProposal(ctx: Ctx, userId: Id<"users">, ref: string, leftOut?: SessionHider): Promise<any | null> {
   const proposal = await findProposal(ctx, ref);
   if (!proposal || !(await userCanAccessRole(ctx, userId, hostShape(proposal)))) return null;
   const { proposal: shown, rows, closed } = await proposalAsReadBy(ctx, userId, proposal, await changesOf(ctx, proposal._id));
   const changes = changeRowsForClient(rows);
-  return { ...shown, closed, ...(await enrichSupersession(ctx, proposal)), ...(await enrichThread(ctx, proposal, userId)), author: await enrichAuthor(ctx, proposal.author, userId), changes, asks: resolveOrgAsks(shown.asks, rows), link: PROPOSAL_LINK(proposal.short_id), counts: countsOf(changes) };
+  return { ...shown, closed, ...(await enrichSupersession(ctx, proposal)), ...(await enrichThread(ctx, proposal, userId, leftOut)), author: await enrichAuthor(ctx, proposal.author, userId, leftOut), changes, asks: resolveOrgAsks(shown.asks, rows), link: PROPOSAL_LINK(proposal.short_id), counts: countsOf(changes) };
 }
 
 /** The conversation bound to a proposal (S18): the stored pointer, else,
@@ -381,10 +384,10 @@ export async function threadOf(ctx: Ctx, proposal: ProposalRow): Promise<any | n
   return null;
 }
 
-async function enrichThread(ctx: Ctx, proposal: ProposalRow, readerId: Id<"users">): Promise<{ thread: { conversation_id: string; short_id?: string; title?: string } | null; thread_conversation_id?: string }> {
+async function enrichThread(ctx: Ctx, proposal: ProposalRow, readerId: Id<"users">, leftOut?: SessionHider): Promise<{ thread: { conversation_id: string; short_id?: string; title?: string } | null; thread_conversation_id?: string }> {
   const conv = await threadOf(ctx, proposal);
   if (!conv) return { thread: null, thread_conversation_id: undefined };
-  const title = (await linkReaderFor(ctx, readerId).may("conversations", conv)) ? conv.title ?? undefined : undefined;
+  const title = !leftOut?.(conv) && (await linkReaderFor(ctx, readerId).may("conversations", conv)) ? conv.title ?? undefined : undefined;
   return { thread: { conversation_id: String(conv._id), short_id: conv.short_id ?? undefined, title }, thread_conversation_id: String(conv._id) };
 }
 
@@ -399,7 +402,7 @@ export async function readProposalOrigin(ctx: Ctx, userId: Id<"users">, ref: str
 }
 
 /** `open_changes`: an open proposal's row carries its change rows, as `get` sends them, so a client that lists proposals draws any open one without asking again. */
-export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_id?: Id<"teams">; status?: string; open_changes?: boolean }): Promise<any[]> {
+export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_id?: Id<"teams">; status?: string; open_changes?: boolean; leftOut?: SessionHider }): Promise<any[]> {
   const rows: ProposalRow[] = args.team_id
     ? await ctx.db.query("org_proposals").withIndex("by_team", (q: any) => q.eq("team_id", args.team_id)).order("desc").take(PROPOSAL_LIST_CAP * 2)
     : await ctx.db.query("org_proposals").withIndex("by_scope_user", (q: any) => q.eq("scope_user_id", userId)).order("desc").take(PROPOSAL_LIST_CAP * 2);
@@ -408,7 +411,7 @@ export async function listProposals(ctx: Ctx, userId: Id<"users">, args: { team_
   const out = [];
   for (const p of kept) {
     const { proposal: shown, rows, closed } = await proposalAsReadBy(ctx, userId, p, await changesOf(ctx, p._id));
-    out.push({ ...shown, closed, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p, userId)), author: await enrichAuthor(ctx, p.author, userId), asks: resolveOrgAsks(shown.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows), ...(args.open_changes && p.status === "open" ? { changes: changeRowsForClient(rows) } : {}) });
+    out.push({ ...shown, closed, ...(await enrichSupersession(ctx, p)), ...(await enrichThread(ctx, p, userId, args.leftOut)), author: await enrichAuthor(ctx, p.author, userId, args.leftOut), asks: resolveOrgAsks(shown.asks, rows), link: PROPOSAL_LINK(p.short_id), counts: countsOf(rows), ...(args.open_changes && p.status === "open" ? { changes: changeRowsForClient(rows) } : {}) });
   }
   return out;
 }
@@ -1403,20 +1406,20 @@ export const origin = query({
 });
 
 export const get = query({
-  args: { api_token: v.optional(v.string()), proposal: v.string() },
+  args: { api_token: v.optional(v.string()), proposal: v.string(), ...hiddenSessions },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
-    return readProposal(ctx, userId, args.proposal);
+    return readProposal(ctx, userId, args.proposal, sessionLeftOut(args));
   },
 });
 
 export const list = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), status: v.optional(v.string()), open_changes: v.optional(v.boolean()) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), status: v.optional(v.string()), open_changes: v.optional(v.boolean()), ...hiddenSessions },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return null;
-    return { proposals: await listProposals(ctx, userId, args) };
+    return { proposals: await listProposals(ctx, userId, { ...args, leftOut: sessionLeftOut(args) }) };
   },
 });
 

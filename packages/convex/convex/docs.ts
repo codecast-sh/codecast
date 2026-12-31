@@ -52,59 +52,13 @@ import { cliDocWriter, keyHadPlan, deletePlanVersionsOf, docLiveState, docRevisi
 export { markdownToDoc, writeDocBody, docRevision } from "./lib/docBody";
 import { docTitleFromContent, docTypeChangeAllowed, draftTextNodes, renderDocMentionExcerpt, setTitleHeading, withTitleHeading } from "@codecast/shared/docs";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
-import { conversationProjectRoot, knownCheckoutRoots } from "./projectPaths";
+import { dedupeProjectPaths, docRepoName, knownCheckoutRoots, repoName } from "./projectPaths";
 import { refuseRoleCharterWrite } from "./lib/roleCharter";
 import { publicPersonLabel } from "./lib/personLabel";
+import { docLeftOut } from "./lib/searchSelf";
 import { emailFor, teamViewer } from "./lib/personNaming";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessDoc };
-
-/**
- * The repository folder name a doc's path belongs to: the checkout of a known
- * session containing it (conversationProjectRoot), else the path's own folder.
- */
-function repoName(path: string, checkouts: Set<string>): string {
-  const root = conversationProjectRoot({ project_path: path }, checkouts) ?? path;
-  return root.split('/').filter(Boolean).pop() || path;
-}
-
-function docGitRoot(d: any, convMap: Map<string, any>): string | null {
-  const cid = d.conversation_id || d.related_conversation_ids?.[0];
-  if (cid) {
-    const conv = convMap.get(String(cid));
-    if (conv?.git_root) return conv.git_root;
-  }
-  return null;
-}
-
-function dedupeProjectPaths(paths: string[], checkouts: Set<string>, docs?: any[], convMap?: Map<string, any>): string[] {
-  const gitRootForPath = new Map<string, string>();
-  if (docs && convMap) {
-    for (const d of docs) {
-      if (!d.project_path) continue;
-      const root = docGitRoot(d, convMap);
-      if (root) gitRootForPath.set(d.project_path, root);
-    }
-  }
-
-  const byName = new Map<string, string>();
-  for (const path of paths) {
-    const root = gitRootForPath.get(path);
-    const name = root ? root.split('/').filter(Boolean).pop() || path : repoName(path, checkouts);
-    const existing = byName.get(name);
-    if (!existing || (path.includes('/src/') && !existing.includes('/src/'))) {
-      byName.set(name, path);
-    }
-  }
-  return Array.from(byName.values());
-}
-
-function docRepoName(d: any, convMap: Map<string, any>, checkouts: Set<string>): string {
-  const root = docGitRoot(d, convMap);
-  if (root) return root.split('/').filter(Boolean).pop() || root;
-  return d.project_path ? repoName(d.project_path, checkouts) : "";
-}
-
 
 function isNoiseDocForWeb(d: any): boolean {
   const CONFIG_DOC_NAMES = new Set(["README", "AGENTS", "CLAUDE", "CLAUDE.md", "AGENTS.md", "README.md"]);
@@ -563,10 +517,14 @@ export const list = query({
     project_id: v.optional(v.string()),
     pinned: v.optional(v.boolean()),
     limit: v.optional(v.number()),
+    // An agent is asking (lib/noMemory.ts sessionLeftOut): the docs the sessions left out wrote are not listed.
+    agent_read: v.optional(v.boolean()),
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+    const leftOut = docLeftOut(ctx, args);
 
     // Newest first, streamed, and stopped at the limit. A user's docs carry
     // bodies, entries and embeddings, and collecting the whole set to sort it
@@ -595,6 +553,7 @@ export const list = query({
       if (args.doc_type && d.doc_type !== args.doc_type) continue;
       if (args.pinned !== undefined && !!d.pinned !== args.pinned) continue;
       if (args.project_id && !(await canAccessDoc(ctx, auth.userId, d))) continue;
+      if (leftOut && (await leftOut(d))) continue;
       // The list is a shelf, not the corpus: bodies, timelines and vectors stay
       // behind `docs.get`.
       const { content: _c, entries: _e, embedding: _m, ...thin } = d as any;
@@ -821,10 +780,14 @@ export const search = query({
     query: v.string(),
     doc_type: v.optional(v.string()),
     limit: v.optional(v.number()),
+    // An agent is asking (lib/noMemory.ts sessionLeftOut): the docs the sessions left out wrote are not found.
+    agent_read: v.optional(v.boolean()),
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+    const leftOut = docLeftOut(ctx, args);
 
     // Search the whole title index, then apply the owner-or-team gate — the
     // user_id filter field would hide teammates' team docs that `cast doc show`
@@ -842,7 +805,7 @@ export const search = query({
     const visible: typeof results = [];
     for (const d of results) {
       if (d.archived_at) continue;
-      if (await canAccessDoc(ctx, auth.userId, d)) visible.push(d);
+      if ((await canAccessDoc(ctx, auth.userId, d)) && !(leftOut && (await leftOut(d)))) visible.push(d);
       if (visible.length >= limit) break;
     }
     return visible;

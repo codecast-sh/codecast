@@ -337,7 +337,7 @@ import { FolderNotReadableError } from "./knownValueMatcher.js";
 import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd, type VaultWait, vaultSettled, vaultWait, whenEnvFoldersRecalled, whenVaultSettled } from "./knownValueRedaction.js";
 import { VAULT_REFRESH_PATH, vaultRedactionSource } from "./secrets/redactionSource.js";
 import { agyEnvWords } from "./agyUpdates.js";
-import { CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv, nameUser, cleanTmuxGlobalEnv, forcedUpdateRefusal } from "./agentEnv.js";
+import { CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv, dropSessionNames, nameUser, cleanTmuxGlobalEnv, forcedUpdateRefusal } from "./agentEnv.js";
 import { handStartedAt, launchTokenLedger } from "./launchToken.js";
 import { waitForHandHost } from "./handHostGrace.js";
 export { AGENT_ENV_SCRUB, AGENT_SCRUBBED_ENV_VARS } from "./agentEnv.js";
@@ -597,7 +597,7 @@ const execAsync = (cmd: string, opts?: any): Promise<{ stdout: string; stderr: s
 };
 
 // Drop inherited Claude session markers, and fill a missing USER, before SAFE_ENV is captured (see agentEnv.ts).
-nameUser(scrubAgentEnv(process.env));
+nameUser(dropSessionNames(scrubAgentEnv(process.env)));
 
 const SAFE_ENV = { ...process.env, PATH: ENRICHED_PATH };
 // Sessions the daemon creates are its own, never the work of the agent whose

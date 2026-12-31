@@ -14,6 +14,7 @@ import { triggerSummaryRequest } from "./lib/triggerSummary";
 import { callModel } from "./lib/anthropic";
 import { isRefusalProse } from "./lib/summaryProse";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
+import { hiddenSessions, sessionLeftOut } from "./lib/sessionStarts";
 import { enqueuePush } from "./pushRouter";
 import { focusHolds } from "./lib/priorityFocus";
 import { isTeamMember } from "./privacy";
@@ -45,7 +46,7 @@ import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRev
 import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
-import { deleteTaskRow, firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
+import { accessibleConversationId, deleteTaskRow, firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
 
@@ -467,12 +468,6 @@ const webTaskAction = (apply: (ctx: TaskCtx, task: Doc<"agent_tasks">) => Promis
 // A trigger names conversations by raw id (the inject home, the post target,
 // the creator). Each one must be a conversation the caller can read: a
 // trigger writes its armed state onto its home and posts into its target.
-async function accessibleConversationId(ctx: { db: any }, userId: Id<"users">, id: string): Promise<Id<"conversations"> | null> {
-  const convId = ctx.db.normalizeId("conversations", id);
-  const conv = convId ? await ctx.db.get(convId) : null;
-  return conv && (await canAccessConversation(ctx, userId, conv)) ? convId : null;
-}
-
 async function requireTriggerConversations(
   ctx: { db: any },
   userId: Id<"users">,
@@ -687,6 +682,8 @@ export const listTasks = query({
     // cancelled), the newest FINISHED_LIST_CAP of each. Without it the default
     // list is the armed ones, which is all `cast trigger ls` shows.
     include_finished: v.optional(v.boolean()),
+    // An agent is asking (lib/noMemory.ts): a row keeps its sessions' ids and loses the titles of those sessionLeftOut names.
+    ...hiddenSessions,
     // `cast trigger ls --stopped`: the caller's triggers a session's close
     // stopped in this span and nothing armed since, newest close first.
     stopped: v.optional(v.object({ since: v.number(), until: v.optional(v.number()), never_ran: v.optional(v.boolean()) })),
@@ -694,6 +691,7 @@ export const listTasks = query({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+    const leftOut = sessionLeftOut(args);
 
     if (args.stopped) {
       return await withChannelNames(ctx, auth.userId, await stoppedTriggers(ctx, auth.userId, args.stopped));
@@ -712,7 +710,7 @@ export const listTasks = query({
       }
       const visible: Array<Doc<"agent_tasks"> & { unheard_deploys?: string }> = [];
       for (const t of found.values()) if ((!args.status || t.status === args.status) && (String(t.user_id) === String(auth.userId) || await canViewTask(ctx, auth.userId, t))) visible.push({ ...t, ...(await unheardDeploys(ctx, auth.userId, t)) });
-      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
+      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible, leftOut));
     }
 
     if (args.project_id) {
@@ -721,7 +719,7 @@ export const listTasks = query({
       const rows = await ctx.db.query("agent_tasks").withIndex("by_project", (q) => q.eq("project_id", args.project_id)).collect();
       const visible: Doc<"agent_tasks">[] = [];
       for (const t of rows) if ((!args.status || t.status === args.status) && (await canViewTask(ctx, auth.userId, t))) visible.push(t);
-      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible));
+      return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, visible, leftOut));
     }
 
     // Finished triggers pile up for good (4,830 completed on one account by
@@ -740,7 +738,7 @@ export const listTasks = query({
     }));
     const tasks = perStatus.flat().sort((a, b) => a._creationTime - b._creationTime);
 
-    return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, tasks));
+    return await withChannelNames(ctx, auth.userId, await withResolvedRunConversations(ctx, auth.userId, tasks, leftOut));
   },
 });
 
@@ -1624,7 +1622,9 @@ export const RUN_CONVERSATION_READS = 2000;
 export async function withResolvedRunConversations(
   ctx: TaskCtx,
   userId: Id<"users">,
-  tasks: Doc<"agent_tasks">[]
+  tasks: Doc<"agent_tasks">[],
+  // The sessions an agent is not told of (sessionLeftOut): their rows stay, their titles go.
+  leftOut?: (conv: Doc<"conversations">) => boolean
 ) {
   // Enrich with conversation titles so rows can link to the last run and
   // the originating session without N client queries.
@@ -1651,11 +1651,11 @@ export async function withResolvedRunConversations(
   await Promise.all(
     [...convIds].map(async (id) => {
       const conv = await links.row("conversations", id);
-      if (conv) titles.set(id, conv.title || "Untitled");
+      if (conv && !leftOut?.(conv)) titles.set(id, conv.title || "Untitled");
     })
   );
 
-  const uuidToConv = new Map<string, { id: Id<"conversations">; title: string }>();
+  const uuidToConv = new Map<string, { id: Id<"conversations">; title?: string }>();
   await Promise.all(
     [...pendingUuids].map(async (uuid) => {
       const conv = await ctx.db
@@ -1663,7 +1663,7 @@ export async function withResolvedRunConversations(
         .withIndex("by_session_id", (q: any) => q.eq("session_id", uuid))
         .filter((q: any) => q.eq(q.field("user_id"), userId))
         .first();
-      if (conv) uuidToConv.set(uuid, { id: conv._id, title: conv.title || "Untitled" });
+      if (conv) uuidToConv.set(uuid, { id: conv._id, title: leftOut?.(conv) ? undefined : conv.title || "Untitled" });
     })
   );
 

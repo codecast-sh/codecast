@@ -11,6 +11,7 @@ import { mutation, query } from "./functions";
 import { canAccessConversation, canAccessTask, resolveSessionConversation, workspaceGrantsAccess } from "./lib/access";
 import { getUserOrToken, requireUserOrToken } from "./lib/auth";
 import { changeDetail, changesStanding } from "./lib/codeChangeDetail";
+import { hiddenSessions, sessionLeftOut } from "./lib/sessionStarts";
 import { canReadChange, changeByRef, changeOpen, changeRefusal, changeReserved, changeRow, changesOfTask, requireChange, type CodeChange } from "./lib/codeChangeRead";
 import { sharedChange } from "./lib/codeChangeShared";
 import { dropByPerson, editWords, resolveChangeCore, setTask } from "./lib/codeChangeWrite";
@@ -171,10 +172,10 @@ export const listFromCli = query({
 });
 
 export const getFromCli = query({
-  args: { ...token, change: v.string() },
+  args: { ...token, change: v.string(), ...hiddenSessions },
   handler: async (ctx, args): Promise<CodeChangeDetail> => {
     const reader = await caller(ctx, args);
-    return changeDetail(ctx, reader, await requireChange(ctx, reader, args.change));
+    return changeDetail(ctx, reader, await requireChange(ctx, reader, args.change), sessionLeftOut(args));
   },
 });
 
