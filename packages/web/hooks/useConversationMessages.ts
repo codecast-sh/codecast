@@ -15,6 +15,8 @@ import { mergeUnconfirmedMessages } from "./conversationMessageMerge";
 import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
 import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
+import { MessageRecovery } from "./messageRecovery";
+import { useNewestRows } from "./useNewestRows";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { useOlderPage } from "./useOlderPage";
 import { useOneShotReader } from "./useOneShotReader";
@@ -229,6 +231,7 @@ export function useConversationMessages(
 
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const snapshotInFlightRef = useRef<{ id: string; token: typeof authToken } | null>(null);
+  const [recovery] = useState(() => new MessageRecovery());
 
   // One-shot page-1 fetch: cold opens, and the recovery path for deletes /
   // backfill edits (transcript_revision jumps). Replaces the window and
@@ -263,8 +266,10 @@ export function useConversationMessages(
         anchor: page.length ? page[page.length - 1].timestamp - 1 : 0,
         live: page.length ? page[0].timestamp : 0,
       }));
+      recovery.readDone(conversationId);
     } catch (err) {
-       
+      // A read a newer one replaced says nothing of the one that runs now.
+      if (snapshotInFlightRef.current === request) recovery.readFailed(conversationId);
       console.warn("[useConversationMessages] snapshot fetch failed", { conversationId, err });
     } finally {
       if (snapshotInFlightRef.current === request) {
@@ -272,7 +277,9 @@ export function useConversationMessages(
         setSnapshotLoading(false);
       }
     }
-  }, [convex, conversationId, authToken, drawsClean]);
+  }, [convex, conversationId, authToken, drawsClean, recovery]);
+
+  const { fetchMissing, shownRef, aboveRef, leaveTargetRef } = useNewestRows(conversationId, convId, canQuery, useNormalMode);
 
   // Cold open: wait for the IDB hydration verdict, then either anchor on the
   // cached tail (zero network) or pay the one snapshot round trip.
@@ -436,7 +443,6 @@ export function useConversationMessages(
   // snapshot refetch. A transcript_revision jump (backfill edit behind the
   // tail anchor) also snapshot-refetches.
   const recoveryInFlightRef = useRef(false);
-  const countMismatchRef = useRef<{ id: string; ticks: number }>({ id: conversationId, ticks: 0 });
   const lastRevisionRef = useRef<{ id: string; rev: number } | null>(null);
   const settledRef = useRef<{ id: string; count: number } | null>(null);
   // eslint-disable-next-line no-restricted-syntax -- polled recovery; effect manages its own interval
@@ -466,21 +472,18 @@ export function useConversationMessages(
         return;
       }
       const serverCount = (meta as any)?.message_count ?? 0;
-      if (countMismatchRef.current.id !== conversationId) countMismatchRef.current = { id: conversationId, ticks: 0 };
       if (serverCount === 0) return;
       if (local.length > serverCount) {
-        // Local ahead can be a benign race (the tail delivered rows before the
-        // debounced message_count patch landed) — require it to persist before
-        // treating it as a delete and paying a snapshot refetch.
-        countMismatchRef.current.ticks++;
-        if (countMismatchRef.current.ticks >= 10) {
-          countMismatchRef.current.ticks = 0;
-          fetchSnapshot();
-        }
+        if (recovery.staysAhead(conversationId)) fetchSnapshot();
         return;
       }
-      countMismatchRef.current.ticks = 0;
+      const prev = recovery.look(conversationId, serverCount, local.length);
       if (local.length >= serverCount) return;
+      // An empty window reads the newest page: forward from time 0 would paint the OLDEST.
+      if (local.length === 0) {
+        if (recovery.newestDue(conversationId, prev)) fetchSnapshot();
+        return;
+      }
       // A read forward that found nothing past the newest local row settles
       // this count: the rows it is short of are older than the window held
       // here (a long thread opened on its tail), not missing from the end.
@@ -492,9 +495,13 @@ export function useConversationMessages(
         const before = local.length;
         const fetched = await readForward(convex, convId, rereadAnchor(local, (meta as any)?.agent_type) ?? 0);
         const after = (useInboxStore.getState().messages[conversationId] ?? []).length;
-        if (fetched !== null && after <= before) settledRef.current = { id: conversationId, count: serverCount };
-        // null is unauth/no-access: a transient failure, logged so it doesn't
-        // silently strand the UI in the loading state.
+        if (fetched !== null && after <= before) {
+          settledRef.current = { id: conversationId, count: serverCount };
+          // Messages landed below the newest row: one small read, ADDED to the window.
+          const missing = recovery.unexplained(conversationId, serverCount, prev, after);
+          if (missing > 0) void fetchMissing(missing + 16);
+        }
+        // null is unauth/no-access: a transient failure, logged so it doesn't silently strand the UI in the loading state.
         if (fetched === null) console.warn("[useConversationMessages] recovery got null (auth not ready?)", { conversationId });
         else if (fetched > 0) console.log("[useConversationMessages] recovery fetched", { conversationId, fetched, serverCount });
       } catch (err) {
@@ -504,13 +511,12 @@ export function useConversationMessages(
       }
     };
 
-    // Run once immediately so a freshly-opened stuck conversation catches up
-    // without waiting a full interval, then poll. 1s cadence — getNewMessages
-    // with a current watermark is near-empty, so cost is latency-bound.
+    // Run once immediately so a freshly-opened stuck conversation catches up without waiting a full interval, then poll every 1s
+    // (getNewMessages with a current watermark is near-empty, so cost is latency-bound).
     tick();
     const id = setInterval(tick, 1_000);
     return () => clearInterval(id);
-  }, [conversationId, canQuery, targetMode, convex, convId, fetchSnapshot]);
+  }, [conversationId, canQuery, targetMode, convex, convId, fetchSnapshot, fetchMissing, recovery]);
 
   // =============================================
   // READ FROM STORE (primary source of truth - never waits on Convex)
@@ -747,6 +753,7 @@ export function useConversationMessages(
     // until it answers, the previous window (or the cached tail) stays.
     ? ((targetInitializedRef.current ? targetAroundData ?? aroundData : aroundData ?? targetAroundData)?.messages ?? liveMessages)
     : liveMessages;
+  shownRef.current = rawMessages;
 
   // Resolve image URLs as soon as messages arrive — BEFORE the virtualized
   // ImageBlocks mount — so an image scrolled into view never waits on the
@@ -797,6 +804,7 @@ export function useConversationMessages(
     ? targetHasMoreAbove
     : cleanThread ? cleanThread.hasMoreAbove : (storePagination?.hasMoreAbove ?? false);
 
+  aboveRef.current = hasMoreAbove;
   const hasMoreBelow = targetMode ? targetHasMoreBelow : false;
 
   const { loading: olderPageLoading, failed: olderPageFailed, load: loadOlderPage } = useOlderPage(conversationId);
@@ -811,7 +819,7 @@ export function useConversationMessages(
   // content, so the jump-completion effect must treat this as "not ready yet"
   // and hold the scroll — otherwise it scrolls against stale content and then
   // jumps again when the real page lands. A warm switch never sets this.
-  const isLoadingNewer = targetMode ? targetIsLoadingNewer : snapshotLoading;
+  const isLoadingNewer = targetMode ? targetIsLoadingNewer : snapshotLoading && snapshotInFlightRef.current?.id === conversationId;
 
   const loadOlder = useCallback(() => {
     if (targetMode) {
@@ -891,6 +899,8 @@ export function useConversationMessages(
     setTargetIsLoadingOlder(false);
     setTargetIsLoadingNewer(false);
   }, []);
+
+  leaveTargetRef.current = () => { if (targetMode) jumpToEnd(); };
 
   const jumpToTimestamp = useCallback((ts: number) => {
     const gen = ++jumpGenRef.current;

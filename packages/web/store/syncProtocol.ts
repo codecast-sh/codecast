@@ -43,6 +43,9 @@ export const OPTIONAL_INBOX_TIMESTAMPS: ReadonlySet<string> = new Set([
   // A Close's marker: written by the close, cleared by its undo, unset by the server.
   "inbox_closed_at",
   "inbox_adopted_at",
+  // A Keep's clear of the hiding of an expired temporary session: a revival and a Keep both unset it on the server, so the null lock
+  // would otherwise outlive its echo and hold back the next expiry on this client.
+  "temporary_expired_at",
   "inbox_stash_ride",
   "thread_state",
   "thread_state_at",

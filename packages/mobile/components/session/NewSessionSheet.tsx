@@ -41,6 +41,9 @@ import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPicke
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
+import { NewSessionTemporaryRow } from './NewSessionTemporaryRow';
+import { startSharing } from './temporaryStart';
+import { markWhenCreated } from '@codecast/web/store/temporarySlice';
 import { LabelPill } from './LabelPill';
 import { useProjectLookup } from '@codecast/web/hooks/useProjectLookup';
 import { watchSessionCreate } from './watchSessionCreate';
@@ -201,6 +204,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const [profileChoice, setProfileChoice] = useState<ProfileChoice>(NO_PROFILE);
   const [stableMode, setStableMode] = useState<StableModePick>("auto");
   const [isolated, setIsolated] = useState(false);
+  const [temporary, setTemporary] = useState(false);
   // Tri-state label pick: undefined = untouched (inherit the focused chip's
   // bucket, which beginOptimisticSession stamps on its own); null = explicitly
   // "no label" (defeats the inheritance); string = an explicit bucket.
@@ -383,7 +387,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     const create = (stubId: string) => {
       const now = useInboxStore.getState();
       const projectId = inheritedProjectOf(now, now.sessions[stubId]);
-      return sayIfStartUnlinked(store.createSession({
+      const made = sayIfStartUnlinked(store.createSession({
         agent_type,
         project_path: path,
         git_root: path,
@@ -392,8 +396,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
-        ...(shareSummary ? { team_visibility: 'summary' as const } : {}),
+        ...startSharing(temporary, shareSummary),
       }), start, (message) => appAlert("Not on the priority", message));
+      return temporary ? markWhenCreated(store, stubId, made) : made;
     };
     let stubId: string;
     try {
@@ -671,12 +676,13 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               />
             )}
             <SettingRow label="Context" value={stableModeItem.label} onPress={() => setOpenSheet("context")} />
-            <RNView style={[modalStyles.settingRow, modalStyles.settingRowLast]}>
+            <RNView style={modalStyles.settingRow}>
               <RNText style={modalStyles.settingLabel}>Isolated worktree</RNText>
               <RNView style={modalStyles.switchSlot}>
                 <SettingsSwitch value={isolated} onValueChange={setIsolated} />
               </RNView>
             </RNView>
+            <NewSessionTemporaryRow value={temporary} onValueChange={setTemporary} />
           </RNView>
           </>)}
           {/* Today's screenshots, offered under the choices so they never
@@ -689,7 +695,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
 
           {labels.length > 0 && !orchestrates && <LabelPill label={chosenLabel} empty={hosted ? 'Add a label' : '+ label'} onPress={openBucketPicker} />}
 
-          {start?.priority && !hosted && !orchestrates ? (
+          {start?.priority && !hosted && !orchestrates && !temporary ? (
             <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)} />
           ) : null}
 
