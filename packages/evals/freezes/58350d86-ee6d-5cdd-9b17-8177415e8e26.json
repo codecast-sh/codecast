@@ -1,0 +1,26 @@
+{
+  "name": "title review-opening-abstract-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:review-opening-abstract-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:review-opening-abstract-by-id",
+    "title": "title review-opening-abstract-by-id"
+  },
+  "asOf": "2026-01-15T15:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/review-opening-abstract-by-id.json"
+  },
+  "judge": "the title says this is a review and names the held reply, its promise or the missing attachment, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "58350d86-ee6d-5cdd-9b17-8177415e8e26",
+  "createdAt": "2026-12-31T07:30:00.000Z"
+}

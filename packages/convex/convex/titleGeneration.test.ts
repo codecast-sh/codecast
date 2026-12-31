@@ -18,6 +18,7 @@ import {
 } from "./titleGeneration";
 import { maybeScheduleTitleGeneration, shouldGenerateTitle, firstPromptOf } from "./lib/titleSchedule";
 import { extractTitleJson, isLowSignalPrompt, NAME_WORK_NOT_IDS } from "./lib/titleText";
+import { withWorkNamed } from "./lib/namedWork";
 import { buildTaskSummaryPrompt } from "./lib/triggerSummary";
 import { isRefusalProse } from "./lib/summaryProse";
 
@@ -629,7 +630,16 @@ describe("work a session's prompts mention only by id", () => {
       { id: "ct-1", title: "Replace chokidar with fs.watch" },
       { id: "pl-1", title: "Unify the AI's context around the broker" },
     ]);
-    expect(prompt).toContain("ct-1: Replace chokidar with fs.watch");
+    // The name stands where the id did: listed beside the text, the model still repeated the id.
+    expect(prompt).toContain('reviewer for task "Replace chokidar with fs.watch".');
+    expect(prompt).toContain('Reading "Replace chokidar with fs.watch" now.');
+    expect(prompt).not.toMatch(/ct-1\b/i);
+    // Work nobody could name keeps its id.
+    expect(prompt).toContain("ct-999 are background");
+  });
+
+  test("an id inside a branch or a path stays", () => {
+    expect(withWorkNamed("Build CT-7 on codecast/ct-7.", [{ id: "ct-7", title: 'The "new" badge' }])).toBe('Build "The \\"new\\" badge" on codecast/ct-7.');
   });
 
   test("a private session takes its owner's team work", async () => {
