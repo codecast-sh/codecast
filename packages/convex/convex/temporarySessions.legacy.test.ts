@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { performClaimDeviceAccount, performReparentSessionToDevice } from "./devices";
 import { makePermanent } from "./lib/accessKeys";
-import { HOUR, due, leftIds, listPages, relink, row, rowOf, setup, sweep, temporary, token, type World } from "./temporarySessions.testkit";
+import { HOUR, due, leftIds, listPages, markNow, relink, row, rowOf, setup, sweep, temporary, token, type World } from "./temporarySessions.testkit";
 
 const listed = async (w: World) => (await listPages(w)).map((d) => d.session_id).sort();
 const purge = async (w: World) => { await sweep(w.t); await due(w.t); await sweep(w.t); };
@@ -60,7 +60,7 @@ describe("an id only a temporary row's legacy list holds, when the session stops
   test("T1 was kept before and is made temporary again: the replace of its row does not take the id with it", async () => {
     const w = await setup();
     const t1 = await legacyFirst(w, { phase: "permanent", permanent_at: 1, permanent_reason: "kept" });
-    await w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: t1 } as any);
+    await markNow(w, t1);
     expect((await rowOf(w.t, t1)).earlier_session_ids).toBeUndefined();
     expect(await purgeSecond(w)).toEqual(["B", "stub-t2"]);
   });

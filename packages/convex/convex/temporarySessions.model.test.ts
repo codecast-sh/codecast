@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { performClaimDeviceAccount } from "./devices";
 import { deleteTemporarySessionRows } from "./lib/temporarySessions";
-import { HOUR, listPages, plain, relink, row, rowOf, setup, temporary, token, type World } from "./temporarySessions.testkit";
+import { HOUR, deleteNow, listPages, plain, relink, row, rowOf, setup, temporary, token, type World } from "./temporarySessions.testkit";
 
 const rng = (seed: number) => () => {
   seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
@@ -59,7 +59,7 @@ async function playSeed(seed: number, steps: number): Promise<string[]> {
       await w.as(w.me).mutation(api.sessionDelete.keepTemporary, { conversation_id: c.id } as any);
       c.kept = true; log.push(`keep ${i}`);
     } else if (op === "purge" && c.temporary && !c.kept) {
-      await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: c.id } as any);
+      await deleteNow(w, c.id);
       for (let n = 0; n < 20; n++) {
         const r = await rowOf(w.t, c.id);
         if (!r) break;
