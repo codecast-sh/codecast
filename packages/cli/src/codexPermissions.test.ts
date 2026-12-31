@@ -28,7 +28,8 @@ describe("configured Codex permissions", () => {
       const source = readFileSync(join(import.meta.dir, file), "utf8");
       for (const call of source.matchAll(/\.threadResume\s*\(([^\n]*)/g)) calls.push(`${file}:${call[1]}`);
     }
-    expect(calls).toEqual(['daemon.ts:((p) => ({ ...p, ...memory.config(p.config) }))(codexResumeParams(record, policy)));']);
+    // The thread recovery, and the read of a run's last turn (codexThreadLastTurn): both resume with the record's own policy.
+    expect(calls).toEqual(['daemon.ts:((p) => ({ ...p, ...memory.config(p.config) }))(codexResumeParams(record, policy)));', 'daemon.ts:((p) => ({ ...p, ...memory.config(p.config) }))(codexResumeParams(record, policy)));']);
   }, 120_000);
 
   test("ordinary configured launches default to full access independently of approval policy", () => {

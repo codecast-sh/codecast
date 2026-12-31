@@ -16,19 +16,19 @@ export function triggerAgentOptions(): Array<{ id: string; label: string }> {
   return AGENT_LAUNCH_OPTIONS.filter((o) => Object.prototype.hasOwnProperty.call(TRIGGER_CLIENT_SUPPORT, o.id)).map((o) => ({ id: o.id, label: o.label }));
 }
 
-/** Whether the form can pick an account or a profile for a run on this agent: Claude's accounts and provider profiles, or
- *  OpenCode's profiles. Codex has profiles too, but a trigger's run cannot start under one yet (the support table says
- *  so), so its triggers have no picker. */
-export function agentTakesPin(agent: string): boolean {
-  const client = triggerClientOf(agent);
-  return client !== null && TRIGGER_CLIENT_SUPPORT[client].profile;
-}
-
-/** Which profiles the picker lists for this agent: Claude's provider profiles or OpenCode's. */
+/** Which profiles the picker lists for this agent: Claude's provider profiles or OpenCode's. A Codex trigger can run under a
+ *  profile (`cast trigger --profile`), but the form has no picker for it yet, so Codex lists none. */
 export const pinProfileKind = (agent: string): "claude" | "opencode" | undefined => {
-  const kind = agentTakesPin(agent) ? triggerProfileKindOf(triggerClientOf(agent)) : undefined;
+  const client = triggerClientOf(agent);
+  const kind = client !== null && TRIGGER_CLIENT_SUPPORT[client].profile ? triggerProfileKindOf(client) : undefined;
   return kind === "claude" || kind === "opencode" ? kind : undefined;
 };
+
+/** Whether the form can pick an account or a profile for a run on this agent: Claude's accounts and provider profiles, or
+ *  OpenCode's profiles. */
+export function agentTakesPin(agent: string): boolean {
+  return pinProfileKind(agent) !== undefined;
+}
 
 /** One account or profile the form can pick. `missingOn` are the machines that report the kind of pin and lack this
  *  one: a run on such a machine is refused, never run on another account. `reported` is false for a pin the trigger holds

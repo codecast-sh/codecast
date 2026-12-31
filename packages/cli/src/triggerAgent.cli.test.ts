@@ -124,9 +124,11 @@ test('trigger update sends --profile as the profile of the agent the trigger run
   const cleared = await cast(['update', TASK_ID, '--profile', '']);
   expect(cleared.sent[0].body.profile).toBe('');
   const codex = await cast(['update', TASK_ID, '--agent', 'codex', '--profile', 'work']);
-  expect(codex.code).toBe(1);
-  expect(codex.err).toContain('cannot run under a Codex profile yet');
-  expect(codex.sent).toEqual([]);
+  expect(codex.code).toBe(0);
+  expect(codex.sent[0].body).toMatchObject({ agent_type: 'codex', profile: 'work' });
+  const gemini = await cast(['update', TASK_ID, '--agent', 'gemini', '--profile', 'work']);
+  expect(gemini.code).toBe(1);
+  expect(gemini.sent).toEqual([]);
 });
 
 test('trigger ls and show say the agent and its pin', async () => {

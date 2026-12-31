@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyPolicyInPlace, codexRecoveryAction, codexResumeParams, loadedThreadProfile, recordedCodexPin, recoverCodexTurn, registerPolicyPersistenceHandlers, settledCodexRecord, type PersistedCodexThread } from "./codexTurnRecovery.js";
+import { CODEX_RECOVERY_EXHAUSTED, applyPolicyInPlace, codexRecoveryAction, codexResumeParams, loadedThreadProfile, recordedCodexPin, recoverCodexTurn, registerPolicyPersistenceHandlers, settledCodexRecord, type PersistedCodexThread } from "./codexTurnRecovery.js";
 import { CodexAppServer, CodexPolicyInvalidationFailed, sandboxResumeParams, type SandboxPolicy, type TurnStatus } from "./codexAppServer.js";
 
 const record: PersistedCodexThread = { threadId: "thread", updatedAt: 1, activeTurnId: "turn", cwd: "/project", approvalPolicy: "on-request" };
@@ -38,6 +38,22 @@ describe("Codex interrupted turn recovery", () => {
     let saved = record;
     await recoverCodexTurn({ record, thread: thread(status), save: next => { saved = next; }, start: async () => { throw new Error("must not start"); } });
     expect(saved.activeTurnId).toBeUndefined();
+  });
+
+  test("says how a turn it does not continue ended: no event will", async () => {
+    const endOf = async (snapshot: any, from = record) => {
+      let saved = from;
+      await recoverCodexTurn({ record: from, thread: snapshot, save: next => { saved = next; }, start: async () => ({ turn: { id: "next", status: "inProgress", items: [] } }) });
+      return saved.recoveredEnd;
+    };
+    expect(await endOf(thread("completed"))).toEqual({ status: "completed" });
+    const failed = { ...thread("failed"), turns: [{ id: "turn", status: "failed", items: [], error: { message: "out of credit" } }] };
+    expect(await endOf(failed)).toEqual({ status: "failed", message: "out of credit" });
+    const later = thread("interrupted");
+    later.turns.push({ id: "later", status: "interrupted", items: [] });
+    expect(await endOf(later)).toEqual({ status: "interrupted" });
+    expect(await endOf(thread("interrupted"), { ...record, recoveryAttempts: 3 })).toEqual({ status: "failed", message: CODEX_RECOVERY_EXHAUSTED });
+    expect(await endOf(thread("interrupted"))).toBeUndefined();
   });
 
   test("never restarts an explicitly stopped turn or a legacy history without intent", () => {

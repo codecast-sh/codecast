@@ -24,6 +24,7 @@ import { AuthExpiredError, PlanDocGoneError, WriteBudgetBackoff, isAuthError, is
 export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
+import { TRIGGER_DAEMON_ABILITIES } from "@codecast/shared/contracts/triggerAgent";
 import type { PlanSaveRequest } from "./planMode/versions.js";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
 import { MAX_USER_FILE_SIZE, fileBasename, mediaTypeForFile } from "@codecast/shared/files";
@@ -322,6 +323,7 @@ export interface CreateConversationParams {
   runsInParent?: boolean;
   // The trigger this transcript is a spawned run of (taskScheduler.triggerRunTaskId).
   agentTaskId?: string;
+  codexProfile?: string; codexProfileModel?: string; // a Codex run's, as its thread started under them (the trigger may be edited since)
   // Agent-team stamps from a teammate's JSONL (see parser.extractTeamInfo).
   agentTeamName?: string;
   agentName?: string;
@@ -1291,6 +1293,7 @@ export class SyncService {
           is_subagent: params.isSubagent || undefined,
           runs_in_parent: params.runsInParent,
           agent_task_id: params.agentTaskId,
+          codex_profile: params.codexProfile, codex_profile_model: params.codexProfileModel,
           agent_team_name: params.agentTeamName,
           agent_name: params.agentName,
           ...(params.fork ? { fork: { from: params.fork.from, at_uuid: params.fork.atUuid, copied: params.fork.copied, ...(params.fork.cutoff !== undefined ? { cutoff: params.fork.cutoff } : {}) } } : {}),
@@ -2297,12 +2300,14 @@ export class SyncService {
     });
   }
 
-  async cancelPendingMessage(messageId: string): Promise<void> {
+  /** `skipped`: the message could not be withdrawn. `status` is the row's own (an older server sends none), `cancelled` when it already was. */
+  async cancelPendingMessage(messageId: string): Promise<{ skipped: boolean; status?: string }> {
     return this.guarded(async () => {
-      await this.mutate("pendingMessages:cancelPendingMessage" as any, {
+      const done: { skipped?: boolean; status?: string } | undefined = await this.mutate("pendingMessages:cancelPendingMessage" as any, {
         message_id: messageId,
         api_token: this.apiToken,
       });
+      return { skipped: !!done?.skipped, status: done?.status };
     });
   }
 
@@ -2847,7 +2852,7 @@ export class SyncService {
     if (!this.apiToken) return [];
     const result = await this.client.query(
       "agentTasks:getDueTasks" as any,
-      { api_token: this.apiToken, limit, run_pins: true, profile_pins: true }
+      { api_token: this.apiToken, limit, ...TRIGGER_DAEMON_ABILITIES }
     );
     return (result as any[]) || [];
   }
@@ -2857,10 +2862,8 @@ export class SyncService {
     if (!this.apiToken) return null;
     return await this.mutate(
       "agentTasks:claimTask" as any,
-      // run_pins: this daemon launches every client and honors a trigger's account pins; one without it is refused such a trigger.
-      // profile_pins: and the profile pins of OpenCode and Codex runs, which a daemon that only knows run_pins would start on the machine's own login.
       // device_id: a trigger moved to another machine since the poll is left due for that one.
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, device_id: deviceId(), run_pins: true, profile_pins: true, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, device_id: deviceId(), ...TRIGGER_DAEMON_ABILITIES, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
     );
   }
 
