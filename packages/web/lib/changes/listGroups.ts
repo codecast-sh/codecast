@@ -48,6 +48,10 @@ export function listGroupOf(c: RepoChange, now: number): ChangeListGroupId {
 const TONE_RANK: Record<ChangeTone, number> = { red: 0, blue: 1, orange: 2, yellow: 3, muted: 4, green: 5, dim: 6 };
 const endedAt = (c: RepoChange) => landedAt(c) ?? (c.record && codeChangeEndedAt(c.record)) ?? c.facts.closed?.at ?? c.updated_at;
 
+/** How many changes an open group says it has: the ones known to be in it. A row still being read may turn out to have closed long ago. */
+export const saidCount = (group: { changes: ReadonlyArray<RepoChange> }, reading: ReadonlySet<string>): number =>
+  group.changes.reduce((n, c) => n + (reading.has(c.key) ? 0 : 1), 0);
+
 /** Every group in reading order, the empty ones too. What needs someone puts failures first; what waits puts the parked last. */
 export function groupList(changes: ReadonlyArray<RepoChange>, now: number, groupOf: (c: RepoChange) => ChangeListGroupId = (c) => listGroupOf(c, now)) {
   const held = new Map<ChangeListGroupId, RepoChange[]>(LIST_GROUPS.map((g) => [g.id, []]));

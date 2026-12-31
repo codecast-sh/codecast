@@ -16,7 +16,7 @@ import { useOlderChanges } from '@codecast/web/hooks/useOlderChanges';
 import { useT } from '@codecast/web/hooks/useI18n';
 import { useStays } from '@codecast/web/hooks/useStays';
 import { useWatchEffect } from '@codecast/web/hooks/useWatchEffect';
-import { NO_FILTERS, effectiveFilters, filtering, filtersPage, type ChangeListFilters, type ChangeListGroupId } from '@codecast/web/lib/changes/listGroups';
+import { NO_FILTERS, effectiveFilters, filtering, filtersPage, saidCount, type ChangeListFilters, type ChangeListGroupId } from '@codecast/web/lib/changes/listGroups';
 import { activeWorkspaceKeyOf } from '@codecast/web/lib/workspaceScope';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { Text as RNText } from '@/components/Themed';
@@ -93,7 +93,7 @@ function Changes({ filters, onFilters, retry }: { filters: ChangeListFilters; on
   }
   return (
     <RNView style={objectStyles.container}>
-      <ScreenHeader leading="back" title={t('Changes')} count={list.groups.reduce((n, g) => n + (OPEN.has(g.id) ? g.changes.length : 0), 0)} right={list.total && !list.answered ? <ActivityIndicator size="small" color={Theme.textMuted} accessibilityLabel={t('Loading')} testID="changes-more-coming" /> : null} testID="changes-header">
+      <ScreenHeader leading="back" title={t('Changes')} count={list.groups.reduce((n, g) => n + (OPEN.has(g.id) ? saidCount(g, list.reading) : 0), 0)} right={list.total && !list.answered ? <ActivityIndicator size="small" color={Theme.textMuted} accessibilityLabel={t('Loading')} testID="changes-more-coming" /> : null} testID="changes-header">
         {list.total || narrowed ? <ChangeFilterBar filters={filters} onChange={onFilters} list={list} /> : null}
       </ScreenHeader>
       {body}
@@ -146,7 +146,8 @@ function Groups({ list, filters, onClear }: { list: ChangeList; filters: ChangeL
       return past ? [past] : [];
     }
     if (!group.changes.length) return [];
-    return [{ group, open, count: String(group.changes.length), data: open ? group.changes.slice(0, limit) : [], hidden: Math.max(0, group.changes.length - limit), older: null }];
+    const said = saidCount(group, list.reading);
+    return [{ group, open, count: said ? String(said) : null, data: open ? group.changes.slice(0, limit) : [], hidden: Math.max(0, group.changes.length - limit), older: null }];
   });
   useWatchEffect(() => { if (asks.shipped) shipped.older(); }, [asks.shipped]); // eslint-disable-line react-hooks/exhaustive-deps -- asks once each time it opens empty
   useWatchEffect(() => { if (asks.closed) closed.older(); }, [asks.closed]); // eslint-disable-line react-hooks/exhaustive-deps -- as above
