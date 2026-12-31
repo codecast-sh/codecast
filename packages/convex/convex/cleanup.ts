@@ -345,6 +345,8 @@ export async function applyHideTransition(
   if (opts?.close && doc && (await priorityOfOwnSession(ctx, doc))) {
     canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
     canceledMessages = await cancelQueuedMachineMessages(ctx, doc);
+    // Mid-turn it is only set aside, so no kill below records the stop its owner's next words undo.
+    if (canceledSchedules && action !== "kill") await ctx.db.patch(doc._id, { stop_record: recordStop(doc, { at: patch.inbox_stashed_at ?? Date.now(), cause: opts.cause ?? "hide", by: opts.by }) });
   }
   if (action === "reap") {
     // Tear the agent down, but leave the row for gcEmptyConversations' grace

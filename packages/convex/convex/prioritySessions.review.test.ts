@@ -68,8 +68,45 @@ describe("a killed priority session", () => {
     await ada.mutation((api as any).dispatch.dispatch, { action: "sendMessage", args: [String(a), "Where are we?", [], "m1"] });
     expect(await w.t.run(async (ctx: any) => sessionRun(ctx, await ctx.db.get(w.p1)))).toBe(true);
     // A Close that ended it is undone by her words, and it reads that its next look is armed again (lib/closedTriggers.ts).
-    const note = busy ? [] : [expect.stringContaining('"next look", next ')];
-    expect((await queued(w, a)).map((m) => m.content)).toEqual(["one more thing", ...note, "Where are we?"]);
+    expect((await queued(w, a)).map((m) => m.content)).toEqual(["one more thing", expect.stringContaining('"next look", next '), "Where are we?"]);
+    expect((await w.get(look)).status).toBe("scheduled");
+    expect((await w.get(a)).stop_record).toBeUndefined();
+  });
+
+  /** The web's Close on a session in flight: the server sets it aside instead of stopping it. */
+  async function closedMidTurn() {
+    const w = await world();
+    const a = await w.seat(w.p1, "jx7pri1");
+    const look = await armLook(w, a);
+    const ada = w.t.withIdentity({ subject: `${w.ada}|s` });
+    await w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { user_id: w.ada, session_id: "uuid-jx7pri1", pid: 1, conversation_id: a, agent_status: "working", agent_status_updated_at: Date.now(), last_heartbeat: Date.now(), started_at: Date.now() } as any));
+    const at = Date.now();
+    const patch = (fields: Record<string, unknown>, action = "patchConversation") => ada.mutation((api as any).dispatch.dispatch, { action, args: [String(a)], patches: { conversations: { [String(a)]: fields } } });
+    await patch({ inbox_dismissed_at: at, inbox_closed_at: at }, "closeSession");
+    expect(await w.get(a)).toMatchObject({ inbox_stashed_at: at, inbox_stash_hidden: true, stop_record: { user_id: w.ada } });
+    expect((await w.get(a)).inbox_dismissed_at).toBeUndefined();
+    expect((await w.get(look)).status).toBe("completed");
+    return { w, a, look, patch };
+  }
+
+  test("closed mid-turn, a machine's message arms nothing and says nothing; the owner's words still do both", async () => {
+    const { w, a, look } = await closedMidTurn();
+    const send = (content: string, fields = {}) => w.t.run(async (ctx: any) => { await enqueuePendingMessage(ctx, await ctx.db.get(a), w.ada, { content, ...fields }); });
+    const report = '<session-message from="jx7aaaa">report</session-message>';
+    await send(report);
+    await send("a firing", { origin: "scheduler" });
+    expect((await w.get(look)).status).toBe("completed");
+    expect((await queued(w, a)).map((m) => m.content)).toEqual([report, "a firing"]);
+    await send("carry on", { human: true });
+    expect((await w.get(look)).status).toBe("scheduled");
+    expect((await queued(w, a)).filter((m) => m.content.includes('"next look"'))).toHaveLength(1);
+  });
+
+  test("closed mid-turn, undoing the close arms its next look again", async () => {
+    const { w, a, look, patch } = await closedMidTurn();
+    await patch({ inbox_dismissed_at: null, inbox_closed_at: null, inbox_stashed_at: null, inbox_stash_hidden: null });
+    expect((await w.get(look)).status).toBe("scheduled");
+    expect((await w.get(a)).stop_record).toBeUndefined();
   });
 
   test("a persistent session that is no priority's still sleeps on a kill: its schedules and queue stay", async () => {
