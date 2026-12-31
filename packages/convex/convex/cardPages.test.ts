@@ -358,6 +358,7 @@ describe("a card's readers", () => {
     const conv = await w.session("team");
     const { slug } = await w.publish(conv);
     const { id } = await w.ask(conv, { report_slug: slug, check: true });
+    await w.machineOnline();
     await w.t.run((ctx: any) => ctx.db.patch(id, { created_at: Date.now() - 86_400_000 }));
     expect(await w.t.mutation(internal.cardRescue.move, { decision_id: id })).toBe("start");
     const prompts: string[] = await w.t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).map((m: any) => String(m.content)));

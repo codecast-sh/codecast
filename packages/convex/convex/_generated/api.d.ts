@@ -821,6 +821,7 @@ import type * as lib_queueWait from "../lib/queueWait.js";
 import type * as lib_queuedResume from "../lib/queuedResume.js";
 import type * as lib_quoteRows from "../lib/quoteRows.js";
 import type * as lib_r2 from "../lib/r2.js";
+import type * as lib_readerMachine from "../lib/readerMachine.js";
 import type * as lib_realtimeMint from "../lib/realtimeMint.js";
 import type * as lib_reapWatermark from "../lib/reapWatermark.js";
 import type * as lib_recall from "../lib/recall.js";
@@ -2338,6 +2339,7 @@ declare const fullApi: ApiFromModules<{
   "lib/queuedResume": typeof lib_queuedResume;
   "lib/quoteRows": typeof lib_quoteRows;
   "lib/r2": typeof lib_r2;
+  "lib/readerMachine": typeof lib_readerMachine;
   "lib/realtimeMint": typeof lib_realtimeMint;
   "lib/reapWatermark": typeof lib_reapWatermark;
   "lib/recall": typeof lib_recall;
