@@ -39,6 +39,25 @@ test("a session waiting with no verdict is judged however its process ended, and
   expect(jobs.find((a) => a.conversation_id === ids.asleep).silent).toBeUndefined();
 });
 
+test("a session at rest on an earlier wording's verdict is judged again, and one a person filed is not", async () => {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const at = now - 6 * HOUR - 60_000;
+  const [done, parked] = await t.run(async (ctx) => {
+    const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+    const add = (name: string, extra: Record<string, unknown>) => ctx.db.insert("conversations", { user_id, agent_type: "codex", session_id: name, started_at: at, updated_at: at, message_count: 3, is_private: true, status: "active", settle_verdict: "done", settle_verdict_at: at + 1, settle_verdict_wording: 1, thread_state: "Report handed in", thread_state_status: "done", thread_state_at: at, ...extra } as any);
+    await add("judged by this wording", { settle_verdict_wording: SETTLE_WORDING });
+    await add("filed by a person", { inbox_rest: "done", inbox_rest_at: at + 2 });
+    await add("stashed", { inbox_stashed_at: at + 2 });
+    await add("dismissed", { inbox_dismissed_at: at + 2 });
+    return [await add("done", {}), await add("parked", { settle_verdict: "machine_wait", thread_state_status: "dormant", armed_trigger_kind: "standing" })];
+  });
+  await t.mutation(internal.settleCatchUp.run, { now });
+  const jobs = (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((j) => /generateIdleSummary/.test(j.name)).map((j) => j.args[0] as any);
+  expect(new Set(jobs.map((a) => a.conversation_id))).toEqual(new Set([done, parked]));
+  expect(jobs.every((a) => a.silent)).toBe(true);
+});
+
 test("a window longer than a page is read to its end, and a session that moved on since is left alone", async () => {
   const t = convexTest(schema, allModules);
   const now = Date.now();
