@@ -1,11 +1,26 @@
 import { describe, expect, it, test } from "bun:test";
-import { isForeignSession, entityTypeInStore, findEntityInStore, heldSessionTitle, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
+import { isForeignSession, opensAsOwn, entityTypeInStore, findEntityInStore, heldSessionTitle, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
 
 // Regression for "dismiss doesn't stick on a session assigned to me": the
 // resolver ignored the owner signals, so hideSessionInDraft treated an
 // assigned session (run by a teammate, routed to my inbox via session_owners)
 // as foreign — dismiss degraded to delete-my-local-copy with no server write,
 // and the live inbox subscription re-delivered the row seconds later.
+describe("opensAsOwn", () => {
+  test("a teammate's session is not the viewer's while the server's verdict is missing", () => {
+    expect(opensAsOwn({ user_id: "mate" }, "me")).toBe(false);
+    expect(opensAsOwn({ user_id: "me" }, "me")).toBe(true);
+    expect(opensAsOwn({ user_id: "mate", owned_by_me: true }, "me")).toBe(true);
+    expect(opensAsOwn({ user_id: "mate", owner_user_id: "me" }, "me")).toBe(true);
+  });
+  test("the server's verdict wins, and a session with no known owner is the viewer's", () => {
+    expect(opensAsOwn({ user_id: "mate", is_own: true }, "me")).toBe(true);
+    expect(opensAsOwn({ user_id: "me", is_own: false }, "me")).toBe(false);
+    expect(opensAsOwn({}, "me")).toBe(true);
+    expect(opensAsOwn({ user_id: "mate" }, null)).toBe(true);
+  });
+});
+
 describe("isForeignSession", () => {
   const ME = "users_me";
   const OTHER = "users_other";

@@ -19,6 +19,7 @@ import { ConversationPlaceholder } from "../../components/ConversationPlaceholde
 import { ConversationDiffLayout, type ConversationDiffLayoutProps } from "../../components/ConversationDiffLayout";
 import type { ConversationData } from "../../components/conversation/types";
 import { useConversationMessages } from "../../hooks/useConversationMessages";
+import { opensAsOwn } from "../../lib/liveEntities";
 import { useInboxStore, useTrackedStore, isConvexId, sortSessions, sessionsWakeSig, ensureHydrated, resolveInboxHome, viewerCommandsSession } from "../../store/inboxStore";
 import { freshHomeLaunchPending } from "../../store/viewNav";
 import { FleetBoard, InboxHomeToggle } from "../../components/FleetBoard";
@@ -149,10 +150,10 @@ const ConversationBody = memo(function ConversationBody({ sessionId, isIdle, onS
 
   const convId = (conversation?._id ?? sessionId) as Id<"conversations">;
   useSeedOwnership(sessionId, !!seat?.seedOwnership);
-  const isOwnSession = !!conversation && (!!seat?.seedOwnership || (conversation as any).is_own !== false);
+  const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
+  const isOwnSession = !!conversation && (!!seat?.seedOwnership || opensAsOwn(conversation as any, meId));
   // Resume is a daemon command: only the session's runner or second-party
   // owner may send it (commandsSession), a narrower set than is_own.
-  const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   const canCommand = isOwnSession && viewerCommandsSession(conversation as any, meId);
   // A seat opens on the agent talking to the person: its provisioning prompt,
   // and whatever came before it, fold into one row at the top
