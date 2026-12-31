@@ -25,7 +25,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFleetState, readProfileIndex } from "../ccAccounts.js";
-import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries, SETUP_COPY_FALLBACK } from "../workspace/copyFiles.js";
+import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, copyEntriesOrUsual } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
 import { agentsFor, claudeFor, copiesTo, hasKeys, homeRefused, KEYS_HELD, KEYS_STAY, keysFor, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
@@ -1309,20 +1309,14 @@ export function copyGitignoredFiles(
     return [];
   }
 
-  let candidates: string[] = [];
+  let candidates: string[];
   try {
-    candidates = manifestCopyEntries(root);
+    candidates = copyEntriesOrUsual(root);
   } catch (err) {
-    // A manifest that exists and does not parse is a declaration this transfer
-    // must not guess around. A resolver that could not run at all (no git, no
-    // detectable project) is the ordinary case the fallback list is for.
-    if (err instanceof InvalidWorkspaceManifest) {
-      warn(`setup-file copy skipped: ${err.message}`);
-      return [];
-    }
-  }
-  if (candidates.length === 0) {
-    candidates = [...SETUP_COPY_FALLBACK];
+    // A manifest that exists and cannot be read is a declaration this transfer must not guess around.
+    if (!(err instanceof InvalidWorkspaceManifest)) throw err;
+    warn(`setup-file copy skipped: ${err.message}`);
+    return [];
   }
 
   let files: string[];

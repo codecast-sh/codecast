@@ -355,6 +355,17 @@ test("a laptop copy takes them from the checkout beside it: what the project nam
   expect(read(local, "far.env")).toBeNull();
 });
 
+test("a laptop copy gets none of them when the project's list is empty on purpose", async () => {
+  for (const f of [".env", LOOSE]) put(laptopRepo, f, `checkout ${f}\n`);
+  fs.rmSync(path.join(local, LOOSE), { force: true });
+  put(laptopRepo, ".codecast/workspace.toml", "[setup]\ncopy = []\n");
+  expect(await fillSyncCopy(laptopRepo, local)).toEqual([]);
+  expect([read(local, ".env"), read(local, LOOSE)]).toEqual([null, null]);
+  // No copy key: the usual ones.
+  put(laptopRepo, ".codecast/workspace.toml", `[setup]\ninstall = ["true"]\n`);
+  expect((await fillSyncCopy(laptopRepo, local)).sort()).toEqual([".env", LOOSE]);
+});
+
 test("a pull of the whole checkout, with no sync running, brings neither one of them nor its absence", async () => {
   const deps = { jobs: { describe: () => undefined } as any, hostFor: () => ({ user: "u", address: "host.invalid", keyPath: "/dev/null", homeDir: root }) as any, scopeFor: () => undefined, isProjectRoot: async () => true, home: root };
   const ask = (op: "pull" | "status", seed_tree?: string) => handleSyncRequest({ op, conversation_id: "c1", host_device_id: "d", remote_cwd: hostDir, local_root: laptopRepo, seed_tree }, deps);
