@@ -590,6 +590,9 @@ export default defineSchema({
     claimed_at: v.optional(v.number()),
     claimed_device: v.optional(v.string()),
   }).index("by_user_pending", ["user_id", "executed_at"])
+    // For getMyPendingCommands: one machine's commands, so a command for another machine does not re-run its query.
+    // Staged: rows here are never deleted, and the build must not hold a deploy. Its reader ships once it is built.
+    .index("by_user_pending_device", { fields: ["user_id", "executed_at", "target_device_id"], staged: true })
     .index("by_user_request", ["user_id", "request_id"]),
 
   teams: defineTable({

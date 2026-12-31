@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
+import { getMyPendingCommands } from "./users";
 import { api } from "./_generated/api";
 import { listOnlineDevices } from "./ccAccountsShared";
 
@@ -54,6 +55,24 @@ describe("a reserved machine takes work only by name", () => {
     expect(seen.map((c: any) => c.command).sort()).toEqual(["start_session", "status"]);
     const unreserved = await t.query(api.users.getMyPendingCommands, { api_token: TOKEN, device_id: "laptop" });
     expect(unreserved.filter((c: any) => c.command === "start_session")).toHaveLength(1);
+  });
+
+  // A machine's row moves with every beat, so a poll that read it ran again for each one.
+  test("its poll reads the machine's row only while an untargeted start is pending", async () => {
+    const { t, user } = await seed();
+    const tablesRead = () => t.run(async (ctx) => {
+      const read = new Set<string>();
+      const db = new Proxy(ctx.db, { get: (of: any, key) => key === "query" ? (table: string) => { read.add(table); return of.query(table); } : typeof of[key] === "function" ? of[key].bind(of) : of[key] });
+      await (getMyPendingCommands as any)._handler({ ...ctx, db }, { api_token: TOKEN, device_id: "line-4" });
+      return [...read];
+    });
+    expect(await tablesRead()).toContain("devices");
+    await t.run(async (ctx) => {
+      for (const c of await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q) => q.eq("user_id", user)).collect()) {
+        if (c.command === "start_session" && !c.target_device_id) await ctx.db.patch(c._id, { executed_at: 1 });
+      }
+    });
+    expect(await tablesRead()).not.toContain("devices");
   });
 
   test("opening it again lets it claim like any machine", async () => {
