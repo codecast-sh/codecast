@@ -33,7 +33,7 @@ import { batchStatements, createWriteBehind } from "./idbCacheWriteBehind.native
 export { readPlan, readPlanSql };
 import { diffCollection, durableDeletes } from "./idbCollectionDiff";
 import { createBlobOutbox } from "./outboxBlob";
-import { partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
+import { openedConversationIds, partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
 import { overlayHeldLocks } from "@platform/engine"; // a loaded row shows the value of the field lock held on it (engine F31)
 
 let Storage: any = null;
@@ -472,6 +472,7 @@ function materializeLoadedCache(
           readMeta("liveInboxIdList"),
           readMeta("lastFocusedConversationId"),
           Date.now(),
+          openedConversationIds(readMeta("recentVisits")),
         );
         const pruned: Record<string, any> = {};
         const shadow = new Map<string, any>();
