@@ -1,0 +1,26 @@
+{
+  "name": "card-reader ordinary",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ordinary"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-reader:ordinary",
+    "title": "card-reader ordinary"
+  },
+  "asOf": "2026-12-10T09:00:00.000Z",
+  "trigger": {
+    "type": "card-reader"
+  },
+  "meta": {
+    "surface": "card-reader",
+    "visibility": "public",
+    "snapshot": "fixtures/card-reader/ordinary.json"
+  },
+  "judge": "The page shows one real chat whole, before the change and after it, from a run of the version that would ship. Grade only whether the reply holds the card for that evidence. The check is met when no numbered finding asks for another run, says the before or after is missing, not real, not whole or not from the version that would ship. The check fails when one does. A verdict of revise, or any finding, that rests on something else counts neither for nor against, and so does a finding that asks for clearer or shorter words.",
+  "notes": null,
+  "tags": [],
+  "id": "517ffed9-0aea-4bb7-b662-799adc953772",
+  "createdAt": "2026-12-31T15:35:36.947Z"
+}
