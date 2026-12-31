@@ -19,10 +19,16 @@ import { findSystemDaemonUnit, isTemplateInstance, readUnitFile } from "./system
  * KillMode=process: systemd's default would kill them all whenever the daemon stops.
  * OOMPolicy=continue: systemd's default stops the whole service when the kernel ends any one process in it for lack of
  * memory. The daemon itself ended that way still comes back through Restart=always.
+ * StartLimitIntervalSec=0: while an update has the daemon away, every cast command starts the unit, and systemd's default
+ * fails it at the sixth start in ten seconds, after which Restart=always no longer brings it back (ct-122919).
  */
 const KEEP_SESSIONS = { KillMode: "process", OOMPolicy: "continue" };
 export const KEEP_SESSIONS_SETTINGS = Object.entries(KEEP_SESSIONS).map(([key, value]) => `${key}=${value}`).join("\n");
-export const KEEP_SESSIONS_CONF = `[Service]\n${KEEP_SESSIONS_SETTINGS}\n`;
+/** Belongs in [Unit]: systemd ignores it in [Service]. */
+export const NO_START_LIMIT = "StartLimitIntervalSec=0";
+export const KEEP_SESSIONS_CONF = `[Unit]\n${NO_START_LIMIT}\n[Service]\n${KEEP_SESSIONS_SETTINGS}\n`;
+/** The same settings as `systemctl show` names and prints them. */
+const KEEP_SESSIONS_SHOWN: Record<string, string> = { ...KEEP_SESSIONS, StartLimitIntervalUSec: "0" };
 export const KEEP_SESSIONS_FILE = "keep-sessions.conf";
 
 /** The user-level codecast.service that `cast setup` and autostart write. */
@@ -31,6 +37,7 @@ export function userDaemonUnit(execStart: string, home: string): string {
 Description=Codecast Sync Daemon
 After=network-online.target
 Wants=network-online.target
+${NO_START_LIMIT}
 
 [Service]
 Type=simple
@@ -72,17 +79,18 @@ const readText = (file: string): string => {
 /** Do the unit file and our drop-in, read in systemd's order, leave a setting out? Other people's drop-ins do not count: they may go. */
 function lacksKeepSessions(unitText: string, dropIn: string): boolean {
   const set: Record<string, string> = {};
-  let inService = false;
+  let section = "";
   for (const raw of `${unitText}\n${readText(dropIn)}`.split("\n")) {
     const line = raw.trim();
-    if (line.startsWith("[")) inService = line === "[Service]";
-    const setting = inService && /^(\w+)\s*=\s*(.*)$/.exec(line);
-    if (setting) set[setting[1]!] = setting[2]!;
+    if (line.startsWith("[")) section = line;
+    const setting = /^(\w+)\s*=\s*(.*)$/.exec(line);
+    if (setting) set[`${section}${setting[1]}`] = setting[2]!;
   }
-  return Object.entries(KEEP_SESSIONS).some(([key, value]) => set[key] !== value);
+  const [limit, off] = NO_START_LIMIT.split("=");
+  return set[`[Unit]${limit}`] !== off || Object.entries(KEEP_SESSIONS).some(([key, value]) => set[`[Service]${key}`] !== value);
 }
 
-const SHOWN = ["Id", "MainPID", "NeedDaemonReload", ...Object.keys(KEEP_SESSIONS)].flatMap((key) => ["-p", key]);
+const SHOWN = ["Id", "MainPID", "NeedDaemonReload", ...Object.keys(KEEP_SESSIONS_SHOWN)].flatMap((key) => ["-p", key]);
 
 /** `systemctl show`: one block of Key=value lines per unit. */
 const shownUnits = (out: string): Record<string, string>[] => out.trim().split(/\n\s*\n/).map((block) =>
@@ -93,7 +101,7 @@ const shownUnits = (out: string): Record<string, string>[] => out.trim().split(/
  * somebody's that overrides ours, or a systemd before 243, which shows no OOMPolicy, would otherwise cost one at every start.
  */
 const reloadHelps = (unit: Record<string, string>): boolean =>
-  unit.NeedDaemonReload === "yes" && Object.entries(KEEP_SESSIONS).some(([key, value]) => unit[key] !== undefined && unit[key] !== value);
+  unit.NeedDaemonReload === "yes" && Object.entries(KEEP_SESSIONS_SHOWN).some(([key, value]) => unit[key] !== undefined && unit[key] !== value);
 
 /** Bring an older user unit up to KEEP_SESSIONS without replacing its file. */
 export function ensureKeepSessionsDropIn(home = process.env.HOME, run: UserSystemctl = userSystemctl): void {

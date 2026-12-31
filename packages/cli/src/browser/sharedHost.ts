@@ -16,7 +16,7 @@ import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
 import { bunWrapperScript } from "../bunIsolation.js";
 import { agentCliInstallScript } from "./provisionAgents.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
-import { DAEMON_WANTED_FILE, KEEP_SESSIONS_SETTINGS } from "../systemdDaemonUnit.js";
+import { DAEMON_WANTED_FILE, KEEP_SESSIONS_SETTINGS, NO_START_LIMIT } from "../systemdDaemonUnit.js";
 import { isLinuxUserName } from "@codecast/shared/contracts/teamHosts";
 import { hostGitScript, knownHostLinesFor } from "../cloud/hostGit.js";
 import { deviceKeyComment } from "../gitIdentity.js";
@@ -106,6 +106,7 @@ export function userDaemonUnits(): { service: string; path: string } {
 Description=codecast daemon for %i (shared host)
 After=network-online.target
 Wants=network-online.target
+${NO_START_LIMIT}
 ConditionPathExists=/home/%i/.codecast/config.json
 [Service]
 # Checked before every start, Restart= ones included (a Condition= is not):
