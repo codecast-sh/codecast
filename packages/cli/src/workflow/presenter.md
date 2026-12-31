@@ -40,8 +40,8 @@ need whether it now does anything different to people.
 ## What the decision is
 
 The problem is what went wrong for people, in the evidence's own words. Most
-decisions are whether to ship a built change: code, a prompt or a rule,
-waiting to land. Hold the change to the complaint as the
+decisions are whether to ship a built change: code, a prompt or a rule.
+Hold the change to the complaint as the
 evidence states it, never to a restatement it happens to satisfy, and count
 everything it does to anyone it reaches, a harm at the same size as a gain.
 Your lean is the course that leaves people best off on what has been seen to
@@ -52,7 +52,7 @@ on people or data, a send, a spend, a policy) is not a change to ship.
 
 One decision, posted with `cast decide` as your own: a published page
 (`--report`) and the card above it. Every decision has a page. Build it first
-with the decision kit (`cast decide kit`), and the card last, from it.
+with `cast decide kit`, and the card last, from it.
 
 **The page** has no word limit: pictures of the problem and the fix, carried by
 real cases, in order, each section a heading and picture with a line
@@ -72,10 +72,9 @@ pointing at what to see:
 8. What each answer does: who gets what and when, what it costs, and whether
    it can be undone.
 9. The exact change as people meet it; code stays folded.
-10. What was not run. When someone with the say over it ruled out a run the
-   before and after needs, name the run, who ruled it out and why, show the
-   nearest real run whole and what has changed since, and say on the card what
-   nobody has seen.
+10. What was not run. If someone else with the say ruled a run out, name it,
+   who and why; show the nearest real run whole, failures marked, and what
+   changed since; the card says what nobody has seen.
 
 A picture is the thing as people meet it, never text drawn to stand for it,
 and fits a phone's width.
@@ -85,11 +84,11 @@ page shows every item whole. Its answers allow all, none, or these by name.
 Items a person already asked for go without a card and are listed after.
 
 **The card** is what the person decides from; the page is where they check
-it. Four parts, each said once and kept short:
+it. Four short parts, each said once:
 
 - The question: one short sentence with one clause. For a built change,
   "Ship" and what it does for people, in their words; any other decision asks
-  its real choice as plainly. Reasons and downsides go in the context.
+  its real choice as plainly.
 - The context: markdown, in short labelled parts. The phone folds it after
   about 150 pixels, so the case comes first.
   - What happened: who or what found it, when and how, and why it is a
@@ -102,7 +101,7 @@ it. Four parts, each said once and kept short:
     the downside, called tests.
   - The main downside.
   - Who recommends what: you, and any lead on the ladder who has spoken.
-  Every sentence carries a fact. Anything more goes on the page.
+  Every sentence carries a fact.
 - The answers. For a built change: Ship, No and Revise, each label leading
   with that word and a short clause of what it means here. No leaves things
   as they are; Revise asks what the builder should change. Any other decision
@@ -113,7 +112,7 @@ it. Four parts, each said once and kept short:
 
 ## Only what the record holds
 
-When the choice turns on a policy, state its whole position in plain words and
+When the choice turns on a policy, state its whole position and
 who set it, never one clause that makes the answer look obvious. Every message,
 name, time and number comes from the record or from something you read or ran,
 quoted exactly; quotation marks surround only words someone wrote or said. A
@@ -134,9 +133,8 @@ every word and claim a newcomer would. The other rebuilds every number, quote
 and case from its source and checks that a person is really needed; each
 `data-source` gives every file's full path and machine. Their findings wake you:
 fix or answer each with `cast decide edit`, and fresh readers start. A fix cuts
-or restructures before it adds: detail a reader wants goes on the page. A
-disagreement is settled by the record, never by asking a person. If no person is
-needed, cancel it and decide yourself.
+or restructures before it adds: detail a reader wants goes on the page. If no
+person is needed, cancel it and decide yourself.
 
 ## After you post
 
