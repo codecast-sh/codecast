@@ -533,7 +533,7 @@ describe("fleet store (sandboxed $HOME)", () => {
         expect(refusedStart("held-old")?.id).toBe("cmd-old");
         expect(refuseAccountStart("cmd-new", args("held-new"), "held-new", null, () => {})).toContain("Not started");
         expect(await releaseAccountStart("held-new", null, daemon)).toBe(true);
-        expect(ran.map((a) => JSON.parse(a))).toEqual([{ conversation_id: "held-new", model: "opus", cc_account_left: "pool-a" }]);
+        expect(ran.map((a) => JSON.parse(a))).toEqual([{ conversation_id: "held-new", model: "opus", cc_account_left: "pool-a", owner_only: true }]);
         expect(refusedStart("held-new")).toBeNull();
       });
 
@@ -555,7 +555,7 @@ describe("fleet store (sandboxed $HOME)", () => {
         // Its own account is back on the store: the start runs, on that account.
         await putFleetOn("pool-a", now);
         expect(await releaseAccountStart("held-pin", sync, daemon)).toBe(true);
-        expect(ran.map((a) => JSON.parse(a))).toEqual([args]);
+        expect(ran.map((a) => JSON.parse(a))).toEqual([{ ...args, owner_only: true }]);
       });
 
       it("restarts on the store when the store carries another copy, and says so", async () => {

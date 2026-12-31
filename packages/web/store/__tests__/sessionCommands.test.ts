@@ -114,6 +114,12 @@ test("device move paints its target, dispatches moveSessionToDevice, and narrate
   expect(status.resumed?._id).toBe("resume1");
 });
 
+test("a move that sends the held start instead of a resume counts as moved", () => {
+  const move = { _id: "m", conversation_id: CONV, command: "move_to_device", kind: "move" as const, requested_at: 1_000, executed_at: 1_001, result: "ok", error: null };
+  const start = { ...move, _id: "s", command: "start_session", kind: undefined, requested_at: 1_002, executed_at: 1_003, result: "{}" };
+  expect(deviceMoveStatusOf(move, [move, start] as any, 200_000)).toMatchObject({ resumed: { _id: "s" } });
+});
+
 test("a refused move ends failed with the server's reason", async () => {
   dispatchWith(async () => { throw refusal(); });
   await expect(requestSessionMove(CONV, { device_id: "mac-2", is_remote: false, label: "Mac" })).rejects.toThrow();
