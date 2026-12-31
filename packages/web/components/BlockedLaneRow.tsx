@@ -4,20 +4,17 @@
 // parked sessions runs on, and the one thing that can happen to them there.
 // A lane that can continue carries its own account
 // picker, since accounts belong to machines. A lane that must wait says when it
-// resumes and, when one of your accounts with room is kept off its machines,
-// offers to open it there through the shared review.
+// resumes; what ends the wait sooner is offered once for all of them
+// (BlockedWaitActions).
 import type { ReactNode } from "react";
 import { ChevronRight, Server } from "lucide-react";
-import { formatCountdown, isWindowRolled, worstUsagePercent } from "@codecast/shared/contracts";
+import { recoveryModeOf } from "@codecast/convex/convex/ccAccountsShared";
+import { formatCountdown, isWindowRolled } from "@codecast/shared/contracts";
 import { usageTone } from "../lib/usageTone";
-import { WHERE_ACCOUNTS_RUN_ID } from "../lib/accountMachineAnchors";
 import { useT } from "../hooks/useI18n";
 import { ContinueAccountPicker } from "./ContinueAccountPicker";
-import { ConsequentialSwitch } from "./consequential/ConsequentialSwitch";
-import { openAccountLedger } from "./consequential/ledgers";
-import { useAccountRecoveryToggles } from "../hooks/useAccountRecoveryToggles";
 import { useInboxStore } from "../store/inboxStore";
-import { openedDeviceIds, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import type { BlockedLane, LaneAccount } from "../lib/blockedLanes";
 import { DeviceIcon, rosterDeviceOf } from "./DeviceBadge";
 
 const short = (email?: string) => email?.split("@")[0] ?? "account";
@@ -142,18 +139,6 @@ export function BlockedLaneRow({
   );
 }
 
-/** Settings › Claude Accounts, scrolled to the accounts × machines grid once the modal draws it. */
-function openWhereAccountsRun() {
-  useInboxStore.getState().openSettingsModal("claude-accounts");
-  const started = Date.now();
-  const find = () => {
-    const el = document.getElementById(WHERE_ACCOUNTS_RUN_ID);
-    if (el) el.scrollIntoView({ block: "start" });
-    else if (Date.now() - started < 3000) requestAnimationFrame(find);
-  };
-  requestAnimationFrame(find);
-}
-
 // The login can be signed out while a different account is out of room.
 function waitingUsage(lane: BlockedLane) {
   if (lane.heldAccounts.length !== 1) return undefined;
@@ -167,85 +152,16 @@ function WaitLane({ lane, now, recoveryDevice }: { lane: BlockedLane; now: numbe
   // The one account they can run is the spent one; the login they run now may only be signed out.
   const only = lane.heldAccounts[0] ?? (lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : undefined);
   const spent = lane.signIn && lane.heldAccounts.length === 0 ? "Signed out" : lane.heldAccounts.length > 1 ? `All ${lane.heldAccounts.length} accounts used up` : `${only ? short(only) : "Its account"} used up`;
+  // With recovery on the lane comes back by itself at the reset.
+  const selfResumes = !!recoveryDevice && recoveryModeOf({ cc_auto_switch: recoveryDevice.auto_switch, cc_recovery_ask: recoveryDevice.ask_first, cc_auto_continue: recoveryDevice.auto_continue }) !== "off";
   const accounts = [...lane.fleetEmails, ...lane.unavailable.map(([e, why]) => `${e} (${why})`)].join(", ");
   return (
-    <>
-      <span
-        className="text-meta text-sol-amber"
-        title={`${accounts}${resumesIn ? `. ${lane.resumesOn} resets first.` : ""}${lane.arriving.length > 0 ? ` Arriving: ${lane.arriving.join(", ")}.` : ""}`}
-      >
-        {spent}
-        {resumesIn && (recoveryDevice ? <ResetLine device={recoveryDevice} resumesIn={resumesIn} /> : <ResetText verb="resets" resumesIn={resumesIn} />)}
-      </span>
-      {lane.keptOff[0] ? (
-        <OpenAccountHere lane={lane} now={now} resumesIn={resumesIn} />
-      ) : (
-        <button
-          type="button"
-          onClick={openWhereAccountsRun}
-          className="text-meta text-sol-text-dim underline decoration-dotted hover:text-sol-text"
-        >
-          Accounts
-        </button>
-      )}
-    </>
-  );
-}
-
-function ResetText({ verb, resumesIn }: { verb: string; resumesIn: string }) {
-  return <span className="tabular-nums text-sol-text-muted"> · {verb} in {resumesIn}</span>;
-}
-
-/** With recovery on the lane comes back by itself at the reset; off, it offers the one mode that does. */
-function ResetLine({ device, resumesIn }: { device: RecoveryDevice; resumesIn: string }) {
-  const { recovery } = useAccountRecoveryToggles(device);
-  if (recovery.mode !== "off") return <ResetText verb="resumes by itself" resumesIn={resumesIn} />;
-  return (
-    <>
-      <ResetText verb="resets" resumesIn={resumesIn} />
-      <button
-        type="button"
-        onClick={() => void recovery.set("resume")}
-        disabled={recovery.pending}
-        className="ml-2 rounded border border-sol-border/60 px-1.5 text-meta text-sol-text-muted hover:text-sol-text disabled:opacity-60"
-        title="Turn on continue-after-reset for your machines"
-      >
-        Resume at reset
-      </button>
-    </>
-  );
-}
-
-function OpenAccountHere({ lane, now, resumesIn }: { lane: BlockedLane; now: number; resumesIn: string | null }) {
-  const setAccountDevices = useInboxStore((s) => s.setAccountDevices);
-  const account = lane.keptOff[0];
-  const percent = account.measured ? worstUsagePercent(account.usage, now) : null;
-  const ledger = openAccountLedger({
-    email: account.email,
-    percent,
-    machines: lane.devices.map((d) => d.label),
-    lineHosts: lane.devices.some((d) => d.line_host),
-    sessions: lane.sessionIds.length,
-    resumesIn,
-  });
-  return (
-    <ConsequentialSwitch
-      on={false}
-      ledger={ledger}
-      onTurnOn={() => setAccountDevices(account.email, openedDeviceIds(account, lane))}
-      onTurnOff={() => {}}
-      trigger={({ press }) => (
-        <button
-          type="button"
-          data-open-account={account.email}
-          onClick={press}
-          className="rounded border border-sol-amber/40 px-2 py-0.5 text-meta font-medium text-sol-amber hover:bg-sol-amber/10 modern:rounded-control"
-          title={account.measured ? `${account.email} has room but is kept off ${lane.label}` : `${account.email} is kept off ${lane.label}. Its usage has not been read since its last reset.`}
-        >
-          Use {short(account.email)} now
-          {percent != null && <span className="ml-1 font-normal text-sol-text-dim">{Math.round(percent)}% used</span>}
-        </button>
-      )}
-    />
+    <span
+      className="text-meta text-sol-amber"
+      title={`${accounts}${resumesIn ? `. ${lane.resumesOn} resets first.` : ""}${lane.arriving.length > 0 ? ` Arriving: ${lane.arriving.join(", ")}.` : ""}`}
+    >
+      {spent}
+      {resumesIn && <span className="tabular-nums text-sol-text-muted"> · {selfResumes ? "resumes by itself" : "resets"} in {resumesIn}</span>}
+    </span>
   );
 }

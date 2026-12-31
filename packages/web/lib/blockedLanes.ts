@@ -443,6 +443,25 @@ export function blockedLanes<S extends LaneSession>(input: {
   return lanes.sort((a, b) => rank[a.state] - rank[b.state] || b.sessionIds.length - a.sessionIds.length);
 }
 
+/** One account that would end the wait of every lane in `lanes`. */
+export type SharedOffer = { account: KeptOffAccount; /** Its reading shows the room for each of them. */ measured: boolean; lanes: BlockedLane[] };
+
+/** The account each waiting lane is offered first, once per account: lanes
+ *  split over what their machines hold, and are often offered the same one. */
+export function sharedOffers(lanes: readonly BlockedLane[]): SharedOffer[] {
+  const offers = new Map<string, SharedOffer>();
+  for (const lane of lanes) {
+    const account = lane.keptOff[0];
+    if (!account) continue;
+    const offer = offers.get(account.email);
+    if (offer) {
+      offer.lanes.push(lane);
+      offer.measured &&= account.measured;
+    } else offers.set(account.email, { account, measured: account.measured, lanes: [lane] });
+  }
+  return [...offers.values()];
+}
+
 /** The device list that opens `account` to a lane's machines as well. */
 export function openedDeviceIds(account: KeptOffAccount, lane: Pick<BlockedLane, "devices">): string[] {
   return [...new Set([...account.deviceIds, ...lane.devices.map((d) => d.device_id)])].sort();
