@@ -8,6 +8,7 @@ import { handOnEscalatedWaits } from "./lib/teamMembershipEnd";
 import { checkConversationAccess } from "./privacy";
 import { ensureRoleNeedsInputTrigger } from "./agentTasks";
 import { ROLE_ANSWER_MS } from "./lib/roleRouteUp";
+import { endedEscalationPatch } from "@codecast/shared/contracts";
 import { settledIdleWorld, withSessionPingsOn, type Rec } from "./notifications.needsInput.testkit";
 import { collectInboxSessionsByIds, computeInboxSessions, computeSessionsLiveness } from "./conversations";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
@@ -104,6 +105,50 @@ describe("agent owners answer a session's waits", () => {
     expect(tables.notifications.length).toBe(0);
     await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
     expect(told(tables, "parent").length).toBe(1);
+  });
+
+  const blockedChild = () => {
+    const { ctx, tables } = parentWorld(true);
+    tables.conversations[1].short_id = "jx7lead";
+    const conv = tables.conversations[0];
+    // The session takes another turn and pins its state again.
+    const turn = async (count: number, patch: Rec = {}) => {
+      Object.assign(conv, endedEscalationPatch(conv, count), { message_count: count, last_turn_at: now - 20_000, thread_state_at: now - 10_000 }, patch);
+      await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+      return told(tables, "parent").length;
+    };
+    const agent = (agent_status: string) => Object.assign(tables.managed_sessions[0], { agent_status, agent_status_updated_at: now - 3 * 60_000 });
+    return { ctx, tables, conv, turn, agent };
+  };
+
+  test("a parent hears a block once while its line stands: an acknowledgement asks nothing new, a changed line or a prompt does", async () => {
+    const { conv, turn, agent } = blockedChild();
+    expect([await turn(5), await turn(7), await turn(9)]).toEqual([1, 1, 1]);
+    // Unsent, the stamp still follows the block, so a parent that ends now hands it on (standingWait).
+    expect(conv.hand_wake_notified_key).toBe("9:Which price band for Texas?");
+    expect(await turn(11, { thread_state: "Which price band for Ohio?" })).toBe(2);
+    agent("permission_blocked");
+    expect(await turn(13)).toBe(3);
+  });
+
+  test("a stopped process whose session pins the same wait again tells its parent once; one that was working tells it each time", async () => {
+    for (const [status, tells] of [["dormant", [1, 1, 1]], ["blocked", [1, 1, 1]], ["working", [1, 2, 3]]] as const) {
+      const { turn, agent } = blockedChild();
+      agent("stopped");
+      const pin = { thread_state_status: status, thread_state: "In review; the run wakes this session" };
+      expect([status, [await turn(5, pin), await turn(7, pin), await turn(9, pin)]]).toEqual([status, [...tells]]);
+    }
+  });
+
+  test("a block the parent passed up is told to it again once a later turn ends the escalation", async () => {
+    const { ctx, conv, turn } = blockedChild();
+    expect(await turn(5)).toBe(1);
+    await performPassWaitUp(ctx as any, "u1" as any, "jx7wait", "jx7lead");
+    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+    expect(conv.wait_up_count).toBe(5);
+    expect(await turn(7)).toBe(2);
+    expect(conv.wait_up_count).toBeUndefined();
+    expect(await turn(9)).toBe(2);
   });
 
   test("a plain spawn's wait rings its starter and never its spawner; off the flag nested and spawned stand down as today", async () => {

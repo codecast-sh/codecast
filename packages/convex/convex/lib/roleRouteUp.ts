@@ -13,6 +13,7 @@ import { NOBODY, readRoleDoc, type RoleDocKind } from "./roleDocs";
 import { roleServedInitiatives, servedMetricLines } from "./roleInitiatives";
 import { roleReportsOf } from "../orgPeople";
 import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
+import { declaredStatus } from "@codecast/shared/contracts/inboxPlacement";
 import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, findRoleEventTrigger, roleMachineAway } from "./orgRoutine";
 import { reachableRole, enqueuePendingMessage } from "../pendingMessages";
@@ -204,6 +205,22 @@ const pinnedLine = (conv: Doc<"conversations">) => String(conv.thread_state ?? "
 /** The ask a session's listener was told about, as hand_wake_notified_key holds it. */
 export const waitEpisode = (conv: Doc<"conversations">) => `${conv.message_count ?? 0}:${pinnedLine(conv)}`;
 
+/** Whether the session's listener already heard this ask. Nothing new was said
+ *  at the same message count. Past it, a pin the session wrote again on its
+ *  latest turn, on the line its listener was told, is the same ask: it took a
+ *  turn (an acknowledgement, a check) and still waits on the same thing. That
+ *  covers a declared block, and a process that ended while its pin says it
+ *  waits. A question in prose under an older pin, and an open prompt, are new. */
+export function waitAlreadyTold(conv: Doc<"conversations">, wait: Pick<RoutedWait, "why" | "stuck">): boolean {
+  const [toldAt, ...toldLine] = String(conv.hand_wake_notified_key ?? "").split(":");
+  if (toldAt !== "" && Number(toldAt) === (conv.message_count ?? 0)) return true;
+  const line = pinnedLine(conv);
+  if (!line || toldLine.join(":") !== line) return false;
+  const status = declaredStatus(conv);
+  if (wait.why === "stopped" || wait.why === "unresponsive") return status === "blocked" || status === "dormant";
+  return !wait.stuck && status === "blocked";
+}
+
 /** How long a role holds an ask of a session under it before the ask goes to
  *  its people (notifications.raiseHeldAsk). The role reads it first and passes
  *  up what a person must decide, but its session can stop on a usage limit or
@@ -273,11 +290,8 @@ export async function deliverTriggerRun(
 // the row as the message count it was told at and the first line of the
 // pinned state, because the needs-input check runs up to three times per
 // settle and the reason a session waits can change while it waits (it
-// declares blocked, then its process stops): nothing new was said at the same
-// count. A declared block is one ask per pinned line, so a session that works
-// on and declares the same block again has not asked anything new. A hard
-// stall (an open prompt, a stopped process) is one ask per settle, whatever
-// is pinned. "unreachable" means the role could not be told (fireRoleNeedsInput
+// declares blocked, then its process stops); waitAlreadyTold reads it back.
+// "unreachable" means the role could not be told (fireRoleNeedsInput
 // returned null) and the wait is still the person's to hear about.
 export async function routeUpWaitingSession(
   ctx: TaskCtx,
@@ -287,10 +301,7 @@ export async function routeUpWaitingSession(
   // A killed or closed session's settle is its teardown, not a wait to raise.
   if (conv.inbox_killed_at || isClosedSession(conv)) return "nobody";
   const state = pinnedLine(conv);
-  const count = conv.message_count ?? 0;
-  const [toldAt, ...toldState] = String(conv.hand_wake_notified_key ?? "").split(":");
-  const sameLine = !wait.stuck && conv.thread_state_status === "blocked" && !!state && toldState.join(":") === state;
-  if ((toldAt !== "" && Number(toldAt) === count) || sameLine) return "already";
+  if (waitAlreadyTold(conv, wait)) return "already";
   // A session waiting on its own open decision is one ask: posting the
   // decision told the role (sessionDecisions.tellHearingRole), so the block or
   // the settle that follows it tells nobody again. A "question" is that
