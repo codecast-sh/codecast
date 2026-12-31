@@ -202,11 +202,31 @@ const MODE_ITEMS = [
  * New-session context adjustment: preview the cards that will be injected and
  * let the user swap the mode or drop individual sessions for THIS session.
  */
-export function StableContextPicker({ conversationId, trailing, className = "w-full max-w-2xl mx-auto mt-4" }: {
+export function StableContextPicker(props: {
   conversationId: string;
   className?: string;
   // Rendered at the right end of the header line — the new-session surface
   // parks its machine picker here so the two quiet controls share one row.
+  trailing?: React.ReactNode;
+}) {
+  // While No memory is on, the daemon gives the session no recent sessions at all (no-memory.md NM5), so the control and its feed query
+  // are not drawn: "Context auto · 15 sessions" would promise what does not happen. The machine picker stays where it was. The pick
+  // stays on the stub, and the control is back (its query with it) when the switch goes off. One boolean is read here, so a heartbeat or
+  // any other change of the row wakes nothing, and the body's hooks are not conditional: the body is a component of its own.
+  const noMemory = useInboxStore((s) => ((s.sessions[props.conversationId] ?? s.conversations[props.conversationId]) as { no_memory?: boolean } | undefined)?.no_memory === true);
+  if (noMemory) {
+    return (
+      <div className={props.className ?? "w-full max-w-2xl mx-auto mt-4"} data-stable-context-hidden>
+        <div className="flex items-center justify-end gap-3 flex-shrink-0">{props.trailing}</div>
+      </div>
+    );
+  }
+  return <StableContextPickerBody {...props} />;
+}
+
+function StableContextPickerBody({ conversationId, trailing, className = "w-full max-w-2xl mx-auto mt-4" }: {
+  conversationId: string;
+  className?: string;
   trailing?: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
