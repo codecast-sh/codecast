@@ -21,6 +21,7 @@ import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
 import { shareTrace, teammateTrace, traceOf } from "./temporaryTraces";
+import { dropHeldStart } from "../daemonCommandUtils";
 
 export { TEMPORARY_KEPT } from "./temporaryTables";
 
@@ -244,6 +245,7 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
     if (team) {
       await startDeletion(ctx, { team, actorId: row.user_id, kind: "session", targetId: String(conv._id), targetLabel: conv.title ?? undefined, shortId: conv.short_id, roots: [{ plan: "conversation" as const, id: String(conv._id) }] });
     }
+    await dropHeldStart(ctx, conv);
     await ctx.db.delete(conv._id);
   }
   // The session's own records of the ids it left go with it. A pass that left some behind ends here and goes on, the ids are on the row.
