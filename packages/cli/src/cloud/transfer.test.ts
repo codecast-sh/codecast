@@ -13,7 +13,7 @@ import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
 import { HOST_DEPS, hostResolver } from "../migrate/hosts";
-import { git, snapshotRealHome, write, writeFakeSsh } from "./transfer.testkit";
+import { git, snapshotRealHome, write, writeFakeSsh, writeWorkspaceCli } from "./transfer.testkit";
 
 // Every test here sets up real git repositories, which a busy machine cannot always finish in bun's default 5s.
 setDefaultTimeout(30_000);
@@ -103,15 +103,7 @@ describe("cloud origin/main checkout", () => {
     commit(publisher, ".codecast/workspace.toml", trackedManifest);
     git(publisher, "push", "-q", "origin", "main");
     git(laptop, "pull", "-q", "--ff-only");
-    const runner = path.join(dir, "workspace-cli.ts");
-    fs.writeFileSync(runner, `
-import { Command } from ${JSON.stringify(import.meta.resolve("commander"))};
-import { registerWorkspaceCommand } from ${JSON.stringify(path.resolve(import.meta.dir, "../workspace/cli.ts"))};
-const program = new Command();
-registerWorkspaceCommand(program);
-await program.parseAsync(process.argv);
-`);
-    process.env.CLOUD_TEST_WS_COMMAND = `${shq(process.execPath)} ${shq(runner)}`;
+    process.env.CLOUD_TEST_WS_COMMAND = writeWorkspaceCli(dir);
     const manifest = (label: string) => `
 backend = "not-a-host-backend"
 [setup]
@@ -178,15 +170,7 @@ SNAPSHOT = "${label}"
     commit(publisher, ".gitignore", ".env\nCLAUDE.local.md\n");
     git(publisher, "push", "-q", "origin", "main");
     git(laptop, "pull", "-q", "--ff-only");
-    const runner = path.join(dir, "workspace-cli.ts");
-    fs.writeFileSync(runner, `
-import { Command } from ${JSON.stringify(import.meta.resolve("commander"))};
-import { registerWorkspaceCommand } from ${JSON.stringify(path.resolve(import.meta.dir, "../workspace/cli.ts"))};
-const program = new Command();
-registerWorkspaceCommand(program);
-await program.parseAsync(process.argv);
-`);
-    process.env.CLOUD_TEST_WS_COMMAND = `${shq(process.execPath)} ${shq(runner)}`;
+    process.env.CLOUD_TEST_WS_COMMAND = writeWorkspaceCli(dir);
     write(laptop, ".codecast/workspace.toml", 'backend = "not-a-host-backend"\n[setup]\ninstall = ["true"]\n');
     write(laptop, "CLAUDE.local.md", "# personal, gitignored\n");
     write(laptop, "CLAUDE.md", "# laptop edit that must not travel\n");
@@ -202,6 +186,17 @@ await program.parseAsync(process.argv);
     expect(fs.readFileSync(process.env.CLOUD_TEST_LOG!, "utf-8")).not.toContain("sk-ant-secret");
     expect(fs.existsSync(path.join(remote, "CLAUDE.local.md"))).toBe(false);
     expect(git(remote, "status", "--porcelain", "--untracked-files=all")).toBe("");
+  }, 30_000);
+
+  test("a host with every port taken still takes the session, without a port", async () => {
+    process.env.CLOUD_TEST_WS_COMMAND = writeWorkspaceCli(dir, `if (!process.argv.includes("--no-ports")) { console.error("acquire failed: no free port for workspace 'cloud-full': every port for indices 0-39 is taken."); process.exit(1); }`);
+    write(laptop, ".codecast/workspace.toml", '[setup]\ninstall = ["true"]\n[ports.web]\nbase = 3201\nrange = 20\n');
+    refreshRemoteCheckout(host, laptop, remote);
+    const said: string[] = [];
+    const ws = await acquireRemoteWorkspace(host, remote, "cloud-full", laptop, undefined, { onProgress: (m) => said.push(m) });
+    expect(fs.existsSync(path.join(ws.path, ".git"))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(remote, ".codecast/workspaces/cloud-full/state.json"), "utf8")).ports).toEqual({});
+    expect(said.join()).toContain("this one gets none");
   }, 30_000);
 
   test("clones real origin first and ignores laptop HEAD/default branch", () => {

@@ -3,6 +3,7 @@
 import { execFileSync } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { shq } from "../remote/session-move.js";
 
 // The developer's real HOME must be untouched by anything the fake ssh runs
 // (it executes remote commands locally): every test pins HOME, XDG_CONFIG_HOME,
@@ -111,4 +112,18 @@ if (command === 'bash -c "$(cat)"') input = fs.readFileSync(0);
 const r = spawnSync("/bin/sh", ["-c", command], { stdio: input ? ["pipe", "inherit", "inherit"] : "inherit", input });
 process.exit(r.status ?? 1);
 `, { mode: 0o700 });
+}
+
+/** The host's `cast ws`, run from this tree: the command to put in CLOUD_TEST_WS_COMMAND. `first` runs before it parses. */
+export function writeWorkspaceCli(dir: string, first = ""): string {
+  const runner = path.join(dir, "workspace-cli.ts");
+  fs.writeFileSync(runner, `
+import { Command } from ${JSON.stringify(import.meta.resolve("commander"))};
+import { registerWorkspaceCommand } from ${JSON.stringify(path.resolve(import.meta.dir, "../workspace/cli.ts"))};
+${first}
+const program = new Command();
+registerWorkspaceCommand(program);
+await program.parseAsync(process.argv);
+`);
+  return `${shq(process.execPath)} ${shq(runner)}`;
 }
