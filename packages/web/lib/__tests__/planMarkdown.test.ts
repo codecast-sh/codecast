@@ -77,6 +77,14 @@ describe("a big table written without the pipes at the start of its rows", () =>
     }
   });
 
+  test("a footnote definition straight under the rows is kept as the footnote it is", () => {
+    for (const t of [table(rows), bareTable(rows)]) {
+      for (const md of [`${t}\n[^1]: note`, `${t}\nsee[^1] | 1\n[^1]: note\n\nTail`, `${t}\nsee[^2] | 1\n[^1]: note\n\n[^2]: elsewhere`]) {
+        expect(bare(parseMarkdown(md))).toEqual(bare(whole(md)));
+      }
+    }
+  });
+
   test("a table inside a fence, a list or a quote is not sliced and stays what it is", () => {
     for (const md of [`\`\`\`\n${bareTable(rows)}\n\`\`\``, `- item\n\n  ${bareTable(rows).replace(/\n/g, "\n  ")}`, `> ${bareTable(rows).replace(/\n/g, "\n> ")}`, `Paragraph\n${bareTable(rows)}`]) {
       expect(bare(parseMarkdown(md))).toEqual(bare(whole(md)));
