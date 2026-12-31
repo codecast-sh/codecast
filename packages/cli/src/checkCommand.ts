@@ -71,8 +71,10 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const { checkRefusedElsewhere, sendUnfit, waitHere } = elsewhere;
   const realDeps = standIn.hosts ?? elsewhere.realDeps;
   const { learnedP95, repoOf, shortHere } = await import("./checkCapacity.js");
-  const { readChecker } = await import("./checkConfig.js");
-  const needOf = (project: string) => learnedP95(repoOf(root), project);
+  const { bunPeakKey, bunRunSpare, bunThreads } = await import("./checkBunRuns.js");
+  const { readBunPin, readChecker } = await import("./checkConfig.js");
+  const bun = readChecker(root) === "bun";
+  const needOf = (project: string) => learnedP95(repoOf(root), bun ? bunPeakKey(project) : project);
   const { readWatchState } = await import("./check.js");
   const { queueMark, STILL_RUNNING, STILL_ON_HOST } = await import("./stationQueue.js");
   // A pass under way in this tree for a project asked about, this ask's or an earlier one's.
@@ -82,15 +84,19 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     if (on.length) queueMark.leftRunning();
     return on;
   };
+  // The places an earlier ask of the same waiter kept (checkPlaces.ts) for what this one no longer asks about.
+  const { leavePlaces } = await import("./checkPlaces.js");
+  leavePlaces((t) => wanted.some((w) => w.name === t.project));
   const began = Date.now();
   // What this machine could not hold even with every watcher stopped waits in no line here: it goes to a host now.
   const unfit: import("./checkOutcome.js").ProjectOutcome[] = [];
-  if (o.elsewhere && !o.json && readChecker(root) !== "bun") {
+  if (o.elsewhere && !o.json && !bun) {
     for (const t of wanted) {
       const short = shortHere(root, t);
       if (short) unfit.push({ project: t.name, failure: new CheckFailure(`this machine cannot hold the ${t.name} typecheck`, "no-room", { short }) });
     }
   }
+  leavePlaces((t) => t.root !== root || !unfit.some((x) => x.project === t.project));
   const over = new AbortController();
   const sent = unfit.length ? sendUnfit(root, unfit, realDeps(root, note, over.signal), needOf) : null;
   const orEnd = sent?.orEnd ?? (<T>(ask: () => Promise<T>) => ask());
@@ -152,6 +158,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
     } catch (err) {
       const failure = err instanceof CheckFailure ? err : new CheckFailure((err as Error).message, "infra");
       outcomes.push({ project, failure });
+      // flow-check.sh reads this one, for the line on the run's page.
       note(`${project} got no answer here: ${timed(failure.kind)}`);
       if (o.json) results.push({ project, error: failure.message, kind: failure.kind });
       else { beat?.said(`${project}: ${failure.message}`); console.error(`${fmt.error("✗")} ${project}: ${failure.message}`); }
@@ -166,13 +173,16 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // A watcher that runs already needs no slot.
   const { isPidAlive } = await import("./pidAlive.js");
   const runs = (project: string) => { const s = standIn.ask ? null : readWatchState(watchDir(root, project)); return !!s && isPidAlive(s.pid); };
-  // --fresh stops each program first, and bun runs take seconds: both keep to their turn.
-  const inTurn = o.fresh || readChecker(root) === "bun";
+  // --fresh stops each program's watcher first, and a run on the machine's own bun takes four threads: both keep to their
+  // turn. A pinned bun's runs take one each, so a spare slot lets a program's ask go now, and the ask starts its run itself.
+  const pin = readBunPin(root);
+  const inTurn = bun ? !pin : o.fresh;
   await sideBySide(wanted.filter((t) => !unfit.some((x) => x.project === t.name)), {
     run: runOne,
     spare: async (target) => {
       if (inTurn || (o.elsewhere && !o.json && waitHere(Date.now() - began, false) === null)) return false;
       if (runs(target.name)) return true;
+      if (bun && !standIn.ask) return bunRunSpare(root, target.name, bunThreads(pin));
       // Whatever breaks the start (a full disk, no process left) is this program's to report, from its own ask: thrown
       // here it would end the command with exit 1, which reads as type errors, and lose the others' verdicts.
       const started = await startSpare(target).catch(() => null);
@@ -212,6 +222,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // With no verdict, every project still without one, on a line a script can read: the hint names one kind only.
   const unjudged = code !== 0 && code !== 1 ? unjudgedOf(outcomes) : [];
   if (unjudged.length && !o.json) console.error(`cast: unjudged: ${unjudged.join(" ")}`);
+  leavePlaces((t) => unjudged.includes(t.project) && !outcomes.some((x) => x.project === t.project && "failure" in x && x.failure.kind === "no-room"));
   // A pass that runs on is no check that only waits: flow-check.sh puts no mark up for it (stationQueue.ts).
   const here = await noteRunning();
   for (const [line, on] of [[STILL_RUNNING, here], [STILL_ON_HOST, [...queueMark.onHost]]] as const) {

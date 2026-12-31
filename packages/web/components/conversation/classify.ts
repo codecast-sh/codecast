@@ -2,55 +2,45 @@ import { parseGoalMessage } from "@codecast/shared/contracts/sessionGoal";
 import { isCommandMessage, isStrippedCommand, isSkillExpansion, isBackgroundAgentStoppedNotice, backgroundAgentStoppedName, parseBashInput, parseBashOutput, commandExpansionName, isCodexTurnAbortedMessage, isInterruptNotice } from "../../lib/conversationProcessor";
 import { hasAgentSetupMarker, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
+import { isPassReply, isPassRow } from "@codecast/shared/contracts/passReply";
 import { isAskTool, isExitPlanTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
 import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitorRows";
-import { isCompactionSummaryMessage, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
+import { isCompactionSummaryMessage, stripPastedContent } from "@codecast/shared/contracts";
+import { stripSystemTags } from "@codecast/shared/contracts/systemTags";
 import { jointAuthors, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { parseLineChat } from "@codecast/shared/contracts/lineChat";
 import { parseTextArrival } from "@codecast/shared/contracts/textArrival";
 import { parseInboundSessionMessage, isSessionMessage, isAgentMessage, parseAgentAuthoredMessage, parseUnwrappedSessionReport, parseUserMessage, parseProposalMessage, parseTaskCommentMessage, parseDecisionDiscussion, isTeammateFramingOnly, isSpawnedTaskPrompt, parseSpawnedTaskPrompt, parseChatWakePrompt, parseHuddleSummaryTag, isToolResultCarrier } from "../sessionMessage";
-import { parseCastCommandString, stripCdPrefix, isDecideCastCommand, isFlowObjectCastCommand, isVaultRequestCastCommand, sayTextOf, textSendOf, type ParsedCastCommand, type DecideArgs } from "../castCommand";
+import { stripCdPrefix, isDecideCastCommand, isFlowObjectCastCommand, isVaultRequestCastCommand, sayTextOf, textSendOf, type ParsedCastCommand, type DecideArgs } from "../castCommand";
+import { castCommandOfInput } from "@codecast/shared/contracts/castCommandLine";
 import { hasRichMarkdown } from "../../lib/richMarkdown";
 import { parseContextRecovery, parseSessionHandoff } from "../../lib/sessionHandoff";
 import type { Message, ParsedApiError, ParsedContextBlock, TeammateMessagePart, ToolCall, UserMessageKind } from "./types";
 
-// Cached: this runs seven regex passes over the full message body and is called
-// from renderItem/first-in-sequence logic for every visible row on every feed
-// render. Message content strings are identity-stable in the store, so a small
-// insertion-order LRU keyed by the string dedupes the work; a streaming row's
-// growing content just misses once per tick.
-const STRIP_SYSTEM_TAGS_CACHE = new Map<string, string>();
-export function stripSystemTags(content: string): string {
-  const hit = STRIP_SYSTEM_TAGS_CACHE.get(content);
-  if (hit !== undefined) return hit;
-  const out = stripMentionContext(stripPastedContent(content))
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
-    .replace(/<task-reminder>[\s\S]*?<\/task-reminder>/g, '')
-    .replace(/<local-command-stdout>[\s\S]*?<\/local-command-stdout>/g, '')
-    .replace(/<local-command-stderr>[\s\S]*?<\/local-command-stderr>/g, '')
-    .replace(/<local-command-caveat>[\s\S]*?<\/local-command-caveat>/g, '')
-    .replace(/<\/?(?:command-(?:name|message|args)|antml:[a-z_]+)[^>]*>/g, '')
-    .replace(/^\s*Caveat:.*$/gm, '')
-    .replace(/\n{3,}/g, '\n\n');
-  if (STRIP_SYSTEM_TAGS_CACHE.size > 2000) {
-    STRIP_SYSTEM_TAGS_CACHE.delete(STRIP_SYSTEM_TAGS_CACHE.keys().next().value!);
-  }
-  STRIP_SYSTEM_TAGS_CACHE.set(content, out);
-  return out;
-}
+export { stripSystemTags };
 
-// Assistant stub the timeline renders as nothing (see renderTimelineItem).
+// Assistant stub the timeline renders as nothing (see renderTimelineItem). A
+// pass draws as the gray line on its turn (lib/passRuns), never as its own text.
 // Fork-point selection and branch-chip anchoring must treat it as invisible:
 // a fork recorded against it would have no message to render its chips under.
-export function isHiddenStubMessage(msg: { role?: string; content?: string }): boolean {
-  return msg.role === "assistant" && isNoResponseStub(stripSystemTags(msg.content || ""));
+export function isHiddenStubMessage(msg: AgentRow): boolean {
+  if (msg.role !== "assistant") return false;
+  const text = stripSystemTags(msg.content || "");
+  return isNoResponseStub(text) || isPassRow(text, msg);
+}
+
+type AgentRow = { role?: string; content?: string; tool_calls?: readonly unknown[] | null; images?: readonly unknown[] | null };
+
+/** A row's words as both apps draw them: a pass beside a tool call or a picture is dropped, and the rest of the row stays. */
+export function shownContent(msg: AgentRow): string | undefined {
+  return msg.role === "assistant" && isPassReply(stripSystemTags(msg.content || "")) && !isHiddenStubMessage(msg) ? "" : msg.content;
 }
 
 // Can this message host branch chips? Only user/assistant blocks render a
 // BranchSelector, and hidden stubs render nothing at all. Both picking a fork
 // point and placing the chips must agree on this, or a fork lands on a message
 // with no UI to show it.
-export function canAnchorForkChips(msg: { role?: string; content?: string; message_uuid?: string }): boolean {
+export function canAnchorForkChips(msg: AgentRow & { message_uuid?: string }): boolean {
   if (!msg.message_uuid || isHiddenStubMessage(msg)) return false;
   return msg.role === "assistant" || (msg.role === "user" && !!msg.content?.trim());
 }
@@ -261,11 +251,7 @@ const PARSE_CAST_COMMAND_CACHE = new WeakMap<ToolCall, ParsedCastCommand | null>
 export function parseCastCommand(tool: ToolCall): ParsedCastCommand | null {
   if (!isShellTool(tool.name)) return null;
   if (PARSE_CAST_COMMAND_CACHE.has(tool)) return PARSE_CAST_COMMAND_CACHE.get(tool)!;
-  let out: ParsedCastCommand | null = null;
-  try {
-    const input = JSON.parse(tool.input);
-    out = parseCastCommandString(String(input.command || input.cmd || ""));
-  } catch { out = null; }
+  const out = castCommandOfInput(tool.input);
   PARSE_CAST_COMMAND_CACHE.set(tool, out);
   return out;
 }

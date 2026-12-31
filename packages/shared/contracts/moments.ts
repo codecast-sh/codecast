@@ -35,6 +35,8 @@ export const MOMENT_LIMITS = {
   review_chars: 1_200_000,
   /** A source on 30-day retention keeps a body this long (the replays bucket's lifecycle rule on its prefix). */
   retention_ms: 30 * 24 * 60 * 60 * 1000,
+  /** A source on review retention keeps a body no longer than this, reviewed or not. */
+  review_retention_ms: 24 * 60 * 60 * 1000,
 } as const;
 
 /** How long a kind waits after its newest event before extraction, unless its extractor says otherwise. */
@@ -86,7 +88,7 @@ export interface ExtractorOutput {
   blocks: MomentBlock[];
   refs: MomentRef[];
   at?: number;
-  /** Who the moment is about, as a person names it in a list ("Marilyn Priest, called by Logan"). Absent: codecast
+  /** Who the moment is about, as a person names it in a list ("Rosalie Fenton, called by Logan"). Absent: codecast
    *  reads it off the first facts block's Name or Contact (momentWho). */
   who?: string;
   /** The moment rendered whole for an agent judge's review (agentJudges.agentJudgePrompt): everything the review reads, with long pieces folded to the
@@ -367,8 +369,8 @@ export function publishedFor<T extends { source?: string }>(files: readonly T[],
 /** Where moment bodies live: on the extractor's host (the default, nothing leaves it to storage) or in codecast. */
 export const MOMENT_STORAGES = ["host", "codecast"] as const;
 
-/** How long codecast keeps a source's bodies: 30 days (the default), or for as long as the moment exists. */
-export const MOMENT_RETENTIONS = ["30d", "keep"] as const;
+/** How long codecast keeps a source's bodies: 30 days (the default), for as long as the moment exists, or until its agent reviews are over (24 hours at most). The server refuses review while it deletes no stored text (convex lib/momentText.ts). */
+export const MOMENT_RETENTIONS = ["30d", "keep", "review"] as const;
 
 /**
  * Where a source's judges make their model calls (learning-loop.md LL10): api
@@ -397,7 +399,7 @@ export interface ExtractorInput {
 /**
  * The marks an extractor adds to a moment's text for its judge, which nobody
  * outside codecast ever saw: an entry's match tag ("[About the match with ...
- * (match 1f3dc6ed)]", "[this match]", "[another match: ...]", "[On a thread
+ * (match 1f2f3f4f)]", "[this match]", "[another match: ...]", "[On a thread
  * linked ...]"), its window marker ("[NEW]", "[history]", "[NEW, under
  * judgment]") and a cut ("[...truncated]"). A surface that quotes what a
  * contact received removes them first, so a card never presents a judge's

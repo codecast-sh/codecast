@@ -31,7 +31,7 @@ import { useLocalEditAction, useLocalEditAt } from "../../../../../hooks/useLoca
 import { landOn, useDiffAddress } from "../../../../../hooks/useDiffAddress";
 import { useFollowScroll } from "../../../../../hooks/useFollowSurface";
 import { useLinkedSessions } from "../../../../../hooks/useLinkedSessions";
-import { useQueryNoThrow } from "../../../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../../../hooks/useStoredQuery";
 import { useSyncPRExternalEvents, useExternalEvents } from "../../../../../hooks/useSyncExternalEvents";
 import { useCodeComments, useSyncPRCodeComments } from "../../../../../hooks/useSyncCodeComments";
 import { setCodeThreadResolved } from "../../../../../hooks/useLineComments";
@@ -152,11 +152,13 @@ export function PRContent({
   useSyncPRCodeComments(prId);
   const events = useExternalEvents(useCallback((e: any) => e.pr_id === prId, [prId]));
   const comments = useCodeComments(useCallback((c: any) => c.pull_request_id === prId, [prId]));
-  const reviewsQuery = useQueryNoThrow(
+  const reviewsQuery = useStoredQuery(
     api.reviews.getReviewsForPR,
     prId ? { pull_request_id: prId } : "skip",
   );
   const reviews = useMemo(() => (reviewsQuery.data as any[]) ?? [], [reviewsQuery.data]);
+
+  const wakeLimits = useStoredQuery(api.prShepherd.wakeLimits, prId && pr?.shepherd_enabled ? { pr_id: prId } : "skip").data as any;
 
   const createComment = useMutation(api.codeComments.create);
   const setPrShepherd = useInboxStore((s) => s.setPrShepherd);
@@ -513,6 +515,7 @@ export function PRContent({
         filesHref={prViewHref(repository, number, "files", family)}
         onOpenComments={openThreadStops.length ? () => jumpTo(openThreadStops[0].file, openThreadStops[0].key) : undefined}
         sessionChoices={sessionChoices}
+        wakeLimits={wakeLimits}
         onSetShepherd={(conversationId, enabled) =>
           setPrShepherd(pr._id, conversationId, enabled)
         }

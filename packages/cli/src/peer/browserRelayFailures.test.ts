@@ -43,11 +43,14 @@ describe("tryPeerBrowserExec against a busy server", () => {
 describe("relayedLoopbackNote", () => {
   const refused = "✗ Navigation failed: net::ERR_CONNECTION_REFUSED";
 
-  test("a refused local page names the machine it was looked for on, and the command that opens it here", () => {
+  test("a refused local page names the machine it was looked for on, why it cannot load there, and what needs the person's yes", () => {
     const note = relayedLoopbackNote(["open", "http://127.0.0.1:40323/?theme=light"], refused, "MacBook-Pro");
     expect(note).toContain("127.0.0.1 is MacBook-Pro and not this host");
-    expect(note).toContain("cast browser --on host open 'http://127.0.0.1:40323/?theme=light'");
-    expect(relayedLoopbackNote(["do", "open localhost:3000/a", "shot"], refused, "MacBook-Pro")).toContain("--on host open 'localhost:3000/a'");
+    expect(note).toContain("only once your person has said yes");
+    expect(note).toContain("cast dev --fixture");
+    // Never a ready command for the host's browser.
+    expect(note).not.toContain("--on host open");
+    expect(relayedLoopbackNote(["do", "open localhost:3000/a", "shot"], refused, "MacBook-Pro")).toContain("localhost is MacBook-Pro");
   });
 
   test("the relayed command's own error output carries it", async () => {
@@ -63,7 +66,7 @@ describe("relayedLoopbackNote", () => {
         rawArgv: () => ["open", "http://127.0.0.1:40323/"],
       },
     );
-    expect(res.action === "relayed" && res.stderr).toContain("cast browser --on host open 'http://127.0.0.1:40323/'");
+    expect(res.action === "relayed" && res.stderr).toContain("only once your person has said yes");
   });
 
   test("silent for a site that refused, and for a local page that failed another way", () => {
@@ -97,7 +100,7 @@ esac
     const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     expect(err).toContain("ERR_CONNECTION_REFUSED");
     expect(err).toContain("127.0.0.1 is MacBook-Pro and not this host");
-    expect(err).toContain("cast browser --on host open 'http://127.0.0.1:40323/'");
+    expect(err).toContain("only once your person has said yes");
     expect(code).toBe(1);
   } finally {
     ext.ws.close();

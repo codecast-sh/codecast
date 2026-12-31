@@ -7,7 +7,7 @@ import { useTextSize } from '@/hooks/useTextSize';
 import { sizeStyle } from '@/lib/textSize';
 import { ActivityIndicator, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
-import FontAwesome from '@expo/vector-icons/FontAwesome';
+import FontAwesome from '@/components/glyphs/FontAwesome';
 import { Text as RNText } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme, chipShell, chipText, chipTint, CHROME_FONT_CAP } from '@/constants/Theme';
 import { Mono, uiFace } from '@/constants/fonts';
@@ -15,6 +15,7 @@ import { InboxRowEnvProvider, SessionItem, type SessionData } from '@/components
 import { showActionSheet, type SheetItem } from '@/lib/popups';
 import { copyToClipboard } from '@/lib/clipboard';
 import { shareLink } from '@/lib/shareLink';
+import { spoken } from '@/lib/spoken';
 import { WEB_ORIGIN } from '@/lib/links';
 import { buildEntityUrl, type EntityType } from '@codecast/shared/entities';
 import type { ProjectProgress } from '@codecast/shared/tasks';
@@ -27,7 +28,7 @@ type IconName = React.ComponentProps<typeof FontAwesome>['name'];
 /** A button on the header's line, before ⋯: drawn like ⋯ (the same glyph size and centre), so the two line up. */
 export type HeaderAction = { icon: IconName; label: string; onPress: () => void; testID: string };
 
-export function ObjectHeader({ type, shortId, refId, link, title, menu, actions, shareInMenu }: {
+export function ObjectHeader({ type, shortId, refId, link, title, menu, after, actions, shareInMenu }: {
   /** Null for a page with no entity type (an Ops issue); give it `link`. */
   type: EntityType | null;
   /** What the header shows (a commit's 7-char sha). */
@@ -38,6 +39,8 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu, actions,
   link?: string;
   title: string;
   menu?: SheetItem[];
+  /** ⋯'s rows after Copy, Copy link and Share: the ones reached for least, an ending last. */
+  after?: SheetItem[];
   /** Buttons before ⋯ (a priority's New session). */
   actions?: HeaderAction[];
   /** Share is ⋯'s last row ("Share…", the same share sheet) rather than its own button. */
@@ -47,12 +50,18 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu, actions,
   const textSize = useTextSize();
   const ref = refId ?? shortId;
   const url = link ?? (ref && type && WEB_ORIGIN ? buildEntityUrl(type, ref, WEB_ORIGIN) : null);
+  // A sheet's rows all have a glyph or none does.
+  const glyphs = [...(menu ?? []), ...(after ?? [])].some((i) => i.icon || i.mark);
+  const own = (icon: SheetItem['icon']) => (glyphs ? { icon } : {});
   const items: SheetItem[] = [
     ...(menu ?? []),
-    ...(shortId ? [{ label: `Copy ${shortId}`, onPress: () => { void copyToClipboard(shortId); } }] : []),
-    ...(url ? [{ label: 'Copy link', onPress: () => { void copyToClipboard(url); } }] : []),
-    ...(url && shareInMenu ? [{ label: 'Share…', onPress: () => shareLink(url) }] : []),
+    ...(shortId ? [{ label: `Copy ${shortId}`, ...own('copy'), onPress: () => { void copyToClipboard(shortId); } }] : []),
+    ...(url ? [{ label: 'Copy link', ...own('link'), onPress: () => { void copyToClipboard(url); } }] : []),
+    ...(url && shareInMenu ? [{ label: 'Share…', ...own('share'), onPress: () => shareLink(url) }] : []),
+    ...(after ?? []),
   ];
+  // iOS draws a round button behind whatever view it is given here, an empty one too: with nothing to press it gets none.
+  const holds = !!actions?.length || (!!url && !shareInMenu) || items.length > 0;
   return (
     <Stack.Screen
       options={{
@@ -60,7 +69,7 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu, actions,
         headerStyle: { backgroundColor: Theme.bgAlt },
         headerTintColor: Theme.text,
         headerTitleStyle: sizeStyle({ fontSize: 14, fontFamily: uiFace(Mono.semiBold), color: Theme.textMuted }, textSize),
-        headerRight: () => (
+        headerRight: !holds ? undefined : () => (
           <RNView style={styles.headerButtons}>
             {actions?.map((a) => (
               <TouchableOpacity key={a.testID} onPress={a.onPress} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={a.label} testID={a.testID}>
@@ -96,7 +105,7 @@ export function FactChip({ icon, mark, label, color, onPress, link, testID }: { 
     </>
   );
   return onPress
-    ? <TouchableOpacity style={[chipShell, chipTint(color), styles.chip]} onPress={onPress} activeOpacity={0.6} testID={testID}>{body}</TouchableOpacity>
+    ? <TouchableOpacity style={[chipShell, chipTint(color), styles.chip]} onPress={onPress} activeOpacity={0.6} accessibilityRole={link ? 'link' : 'button'} accessibilityLabel={label} testID={testID}>{body}</TouchableOpacity>
     : <RNView style={[chipShell, chipTint(color), styles.chip]} testID={testID}>{body}</RNView>;
 }
 
@@ -200,7 +209,7 @@ export function LinkRow({ icon, mark, color, title, meta, onPress, testID }: { i
     </>
   );
   return onPress
-    ? <TouchableOpacity style={styles.linkRow} onPress={onPress} activeOpacity={0.6} testID={testID}>{body}</TouchableOpacity>
+    ? <TouchableOpacity style={styles.linkRow} onPress={onPress} activeOpacity={0.6} accessibilityRole="link" accessibilityLabel={spoken(title, meta)} testID={testID}>{body}</TouchableOpacity>
     : <RNView style={styles.linkRow} testID={testID}>{body}</RNView>;
 }
 
@@ -209,7 +218,7 @@ export function MoreToggle({ hidden, open, onPress }: { hidden: number; open: bo
   const Theme = useTheme();
   if (hidden <= 0) return null;
   return (
-    <TouchableOpacity style={styles.more} onPress={onPress} activeOpacity={0.6}>
+    <TouchableOpacity style={styles.more} onPress={onPress} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel={open ? 'Show fewer' : `${hidden} more`}>
       <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.moreText}>{open ? 'Show fewer' : `${hidden} more`}</RNText>
       <FontAwesome name={open ? 'angle-up' : 'angle-down'} size={13} color={Theme.textMuted0} />
     </TouchableOpacity>
@@ -219,9 +228,9 @@ export function MoreToggle({ hidden, open, onPress }: { hidden: number; open: bo
 /** A verb the object takes here (Resolve, Pause, Run now), outlined in its colour;
  *  `filled` marks the one a person most often came to press. Consequential
  *  verbs ask first in the caller's onPress. Lay several out in `objectStyles.verbs`. */
-export function ActionButton({ icon, label, color, filled, onPress, disabled, testID }: { icon: IconName; label: string; color: string; filled?: boolean; onPress: () => void; disabled?: boolean; testID?: string }) {
+export function ActionButton({ icon, label, color, filled, onPress, disabled, busy = disabled, testID }: { icon: IconName; label: string; color: string; filled?: boolean; onPress: () => void; disabled?: boolean; /** Whether it is disabled because its act is going on, which it is unless said otherwise. */ busy?: boolean; testID?: string }) {
   return (
-    <TouchableOpacity onPress={onPress} disabled={disabled} activeOpacity={0.7} style={[styles.verb, { borderColor: color + '55' }, filled && { backgroundColor: color + '18' }, disabled && { opacity: 0.5 }]} accessibilityRole="button" accessibilityState={disabled ? { disabled: true, busy: true } : undefined} testID={testID}>
+    <TouchableOpacity onPress={onPress} disabled={disabled} hitSlop={{ top: 6, bottom: 6 }} activeOpacity={0.7} style={[styles.verb, { borderColor: color + '55' }, filled && { backgroundColor: color + '18' }, disabled && { opacity: 0.5 }]} accessibilityRole="button" accessibilityLabel={label} accessibilityState={disabled ? { disabled: true, busy: !!busy } : undefined} testID={testID}>
       <FontAwesome name={icon} size={13} color={color} />
       <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.verbText, { color }]}>{label}</RNText>
     </TouchableOpacity>
@@ -255,7 +264,7 @@ export function FactRow({ label, icon, tone, onPress, rule, children, testID }: 
   );
   const style = [styles.fact, rule && styles.factRule];
   return onPress
-    ? <TouchableOpacity style={style} onPress={onPress} activeOpacity={0.6} testID={testID}>{body}</TouchableOpacity>
+    ? <TouchableOpacity style={style} onPress={onPress} activeOpacity={0.6} accessibilityLabel={typeof children === 'string' ? spoken(label, children) : undefined} testID={testID}>{body}</TouchableOpacity>
     : <RNView style={style} testID={testID}>{body}</RNView>;
 }
 

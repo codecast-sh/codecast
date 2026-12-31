@@ -254,24 +254,24 @@ describe("an incident's fix reaches a person fast", () => {
 });
 
 describe("a card with no session of its own is asked where merges are answered", () => {
-  test("from the Release Captain's seat, never another role's seat that sorts first", async () => {
+  test("from the workspace's own anchor, never a role's seat, whatever the role once held", async () => {
     const { t, ids } = await world();
-    const { run, captainConv } = await t.run(async (ctx: any) => {
+    const { run, ownConv } = await t.run(async (ctx: any) => {
       const seat = async (name: string, handle: string, authority: any[] | undefined) => {
         const role = await ctx.db.insert("org_roles", { name, handle, host_user_id: ids.me, team_id: ids.team, scope: { project_ids: [], plan_ids: [] }, status: "active", created_at: T0, updated_at: T0, ...(authority ? { authority } : {}) });
         const conv = await ctx.db.insert("conversations", { user_id: ids.me, team_id: ids.team, session_id: `sess-${handle}`, agent_type: "claude_code", status: "active", message_count: 1, started_at: T0, updated_at: T0 });
         await ctx.db.insert("anchors", { scope_type: "team", team_id: ids.team, bot_user_id: ids.me, host_user_id: ids.me, conversation_id: conv, name, status: "active", org_role_id: role, created_at: T0 });
         return conv;
       };
-      // Head of People is seated first, so it is the team's first anchor; Ops also holds the pause and sorts before the
-      // captain, but rollbacks go to `@release`, so the card does too.
+      // Both roles are seated before the workspace's own anchor, and one still carries the retired pause grant.
       await seat("Head of People", "head-of-people", undefined);
-      await seat("Ops", "ops", [{ id: "production-pause", kind: "write", label: "Pause", granted_by: ids.me, granted_at: T0 }]);
-      const captainConv = await seat("Release Captain", "release", [{ id: "production-pause", kind: "write", label: "Pause", granted_by: ids.me, granted_at: T0 }]);
+      await seat("Release Captain", "release", [{ id: "production-pause", kind: "write", label: "Pause", granted_by: ids.me, granted_at: T0 }]);
+      const ownConv = await ctx.db.insert("conversations", { user_id: ids.me, team_id: ids.team, session_id: "sess-own", agent_type: "claude_code", status: "active", message_count: 1, started_at: T0, updated_at: T0 });
+      await ctx.db.insert("anchors", { scope_type: "team", team_id: ids.team, bot_user_id: ids.me, host_user_id: ids.me, conversation_id: ownConv, name: "Acme", status: "active", created_at: T0 });
       const wf = await ctx.db.insert("workflows", { user_id: ids.me, name: "change", slug: "change", label: "Change", ...GRAPH, created_at: T0, updated_at: T0 });
       // A run with no session of its own, and no pull request row to find a shepherd on.
       const run = await ctx.db.insert("workflow_runs", { user_id: ids.me, workflow_id: wf, workspace: ids.ws, team_id: ids.team, status: "running", current_node_id: "land__pr", node_statuses: [], runner_device: "laptop", created_at: T0, updated_at: T0 });
-      return { run, captainConv };
+      return { run, ownConv };
     });
     const posted = await t.run(async (ctx: any) => postApprovalCard(ctx, {
       repository: "acme/app", pr_number: 8, head_sha: "b".repeat(40), key: "k2", judged: [], reason: "unreadable",
@@ -279,6 +279,6 @@ describe("a card with no session of its own is asked where merges are answered",
     }));
     expect(posted).not.toBeNull();
     const card: any = await t.run((ctx: any) => ctx.db.get(posted!.card_id));
-    expect(card.conversation_id).toEqual(captainConv);
+    expect(card.conversation_id).toEqual(ownConv);
   });
 });

@@ -4,10 +4,11 @@ import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { sshSocketPath } from "./sshSocket";
 import { writeHosts, type CloudHost } from "../browser/cloudHost";
 import { FAKE_BOX, installFakeNamespace } from "../test-helpers/fakeNamespace";
 
-const SOCKET = path.join(os.tmpdir(), "cast-ssh-devbox-cast_box");
+const SOCKET = "CONTROL_SOCKET"; // stands for the real path, which run() swaps out: it lies under each test's own CODECAST_DIR
 const PROXY = "/b/devbox ssh-proxy cast-box";
 const box: CloudHost = {
   id: "box123", provider: "namespace", region: "iad", platform: "linux", user: "devbox", keyPath: "/k/ns.key",
@@ -61,7 +62,7 @@ async function run(body: string, sshExit = 0): Promise<{ calls: string[][]; out:
     const nscCalls = () => { try { return fs.readFileSync(process.env.FAKE_NS + "/calls.log", "utf-8").split("\\n").filter((l) => l.startsWith("nsc|")).length; } catch { return 0; } };
     ${body}
   `], { env: { ...process.env, HOME: fake.home, FAKE_NS: fake.state, PATH: `${fake.bin}:${process.env.PATH}` }, timeout: 30_000 });
-  const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf-8").trim().split("\n").filter(Boolean).map((l) => l.split("|")) : [];
+  const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf-8").replaceAll(sshSocketPath("ssh", { user: "devbox", address: "cast-box" }), SOCKET).trim().split("\n").filter(Boolean).map((l) => l.split("|")) : [];
   return { calls, out: stdout.trim() ? JSON.parse(stdout) : undefined };
 }
 

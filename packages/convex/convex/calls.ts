@@ -5,21 +5,16 @@
 import { namerFor, personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation as rawMutation, query } from "./_generated/server";
+import { liveSignInMutation } from "./lib/auth";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
   authorizeRoom, authorizeRoomInviter, authorizeRoomMembership, clearRoomState,
-  expireRoomGrants, isSeat, liveMembers, readRoomState, upsertRoomState, liveSeat, openRoomDoor,
+  expireRoomGrants, isSeat, liveMembers, readRoomState, upsertRoomState, liveSeat, openRoomDoor, seatStands,
 } from "./callRooms";
 import {
-  CALL_INVITE_TTL_MS,
-  CALL_KNOCK_TTL_MS,
-  CALL_MEMBER_STALE_MS,
-  MAX_OCCUPANCY_ROOMS,
-  MAX_ROOM_MEMBERS,
-  isRecRoomKey,
-  parseRoomKey,
+  CALL_INVITE_TTL_MS, CALL_KNOCK_TTL_MS, CALL_MEMBER_STALE_MS, MAX_OCCUPANCY_ROOMS, MAX_ROOM_MEMBERS, isRecRoomKey, parseRoomKey,
 } from "@codecast/shared/contracts";
 import { callTeamsOf, isOwnerOnlyRoom } from "./callRoomOwnership";
 import { isTeamMember } from "./privacy";
@@ -36,6 +31,7 @@ import { kickShareFeed } from "./callShareFeed";
 import { grantRoomBoard } from "./callStage";
 import { admittedGuests, guestKnocks, projectGuest } from "./callGuests";
 import { endGuestAdmissions } from "./lib/callGuestAdmission";
+import { issueMediaGrant, MEMBER_TOKEN_SECONDS, standingSeat } from "./lib/callSeatEnd";
 import { signLivekitJwt } from "./lib/livekitJwt";
 import { livekitConfigFromEnv, removeParticipant } from "./lib/livekitServer";
 import { publicPersonLabel } from "./lib/personLabel";
@@ -47,6 +43,8 @@ import {
   channelHuddleMemberIds,
   seatAnswersRing,
 } from "@codecast/shared/contracts";
+
+const mutation = liveSignInMutation(rawMutation);
 
 export {
   CALL_HEARTBEAT_MS,
@@ -131,7 +129,6 @@ export const getMyCalls = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return { incoming: [], outgoing: [], membership: null };
     const now = Date.now();
-
     const ringingAtMe = await ctx.db
       .query("call_invites")
       .withIndex("by_to_status", (q) =>
@@ -153,7 +150,6 @@ export const getMyCalls = query({
         };
       }),
     );
-
     const myRings = await ctx.db
       .query("call_invites")
       .withIndex("by_from_status", (q) =>
@@ -412,7 +408,6 @@ export const joinRoom = mutation({
       if (m.room_key === args.room_key) existing = m;
       else await ctx.db.delete(m._id);
     }
-
     const startScribe = async () => {
       if (args.deliberate || args.walkie_join) await reserveScribe(ctx, args.room_key, auth.teamId, userId);
     };
@@ -422,7 +417,6 @@ export const joinRoom = mutation({
     await noteRecordedPeople(ctx, args.room_key, [userId]);
     // And sitting down in a private huddle lets you open its board.
     await grantRoomBoard(ctx, args.room_key, [userId]);
-
     const languages = stampedLanguages(args.languages);
     if (existing) {
       await ctx.db.patch(existing._id, {
@@ -479,12 +473,7 @@ export const heartbeat = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
-    const row = await ctx.db
-      .query("call_members")
-      .withIndex("by_user_room", (q) =>
-        q.eq("user_id", userId).eq("room_key", args.room_key),
-      )
-      .unique();
+    const row = await standingSeat(ctx, userId, args.room_key, seatStands);
     const now = Date.now();
     // A heartbeat for a row the sweep already removed is a no-op, not an
     // error: the client will notice via getMyCalls and reconnect or leave.
@@ -1203,7 +1192,6 @@ export const getLiveRooms = query({
         else byRoom.set(row.room_key, [row]);
       }
     }
-
     const out = [];
     const recordingUnavailable = byRoom.size ? ((await recordingOutage(ctx))?.reason ?? null) : null;
     for (const roomKey of [...byRoom.keys()].sort()) {
@@ -1326,13 +1314,14 @@ export const getLiveRooms = query({
 // authorizeRoom as joinRoom, then we sign a token scoped to that one room.
 // Signed with Web Crypto HMAC-SHA256 — no server SDK dependency.
 
-export const authForToken = internalQuery({
+export const authForToken = internalMutation({
   args: { room_key: v.string() },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const auth = await authorizeRoom(ctx, userId, args.room_key);
     if (!auth.ok) return null;
+    await issueMediaGrant(ctx, userId, args.room_key, auth.teamId);
     const user = await ctx.db.get(userId);
     return {
       user_id: String(userId),
@@ -1376,7 +1365,7 @@ export const mintAccessToken = action({
     const livekit = livekitConfigFromEnv();
     if (!livekit) throw new Error("Calling is not configured");
     const { url, apiKey, apiSecret } = livekit;
-    const grant = await ctx.runQuery(internal.calls.authForToken, {
+    const grant = await ctx.runMutation(internal.calls.authForToken, {
       room_key: args.room_key,
     });
     if (!grant) throw new Error("Not authorized for this room");
@@ -1393,7 +1382,7 @@ export const mintAccessToken = action({
       // Short-lived: the SFU trusts the JWT alone, so a long token would keep
       // working after team removal or the session going private. livekit-client
       // reconnects re-mint (callManager), so 15 minutes costs nothing.
-      ttlSeconds: 15 * 60,
+      ttlSeconds: MEMBER_TOKEN_SECONDS,
     });
     return { url, token };
   },

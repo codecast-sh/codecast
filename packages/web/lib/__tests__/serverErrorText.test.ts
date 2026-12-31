@@ -19,6 +19,12 @@ describe("serverErrorText", () => {
     );
   });
 
+  it("reads a ConvexError's own words from its data, whatever its message was wrapped in", () => {
+    const wrapped = (data: unknown) => Object.assign(new Error("[CONVEX M(x)] Server Error"), { data });
+    expect(serverErrorText(wrapped({ code: "refused", message: "chg-2 was dropped" }))).toBe("chg-2 was dropped");
+    expect(serverErrorText(wrapped("chg-2 was dropped"))).toBe("chg-2 was dropped");
+  });
+
   it("leaves a plain message alone", () => {
     expect(serverErrorText(new Error("No GitHub App installation you can use covers a/b"))).toBe(
       "No GitHub App installation you can use covers a/b",

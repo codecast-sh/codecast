@@ -23,6 +23,7 @@ import { afterAll, afterEach, beforeEach } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { heldReason } from "../workspace/treePolicy.js";
 
 export interface IsolatedCodecastDir {
   /** The directory CODECAST_DIR points at for the caller's lifetime. */
@@ -52,13 +53,14 @@ function running(pid: number): boolean {
 }
 
 // Plain bun test runs the preload's afterAll after the last file. Parallel
-// workers rerun the preload and its cleanup for each file.
+// workers rerun the preload and its cleanup for each file. CODECAST_DIR is not redirected yet, so what an earlier run
+// left is asked of this machine's real never-touch list.
 export function sandboxRunCodecastDir(): void {
   if (chosen(process.env.CODECAST_DIR)) return;
   const tmp = os.tmpdir();
   for (const name of fs.readdirSync(tmp)) {
     const pid = name.startsWith(RUN_PREFIX) ? Number(name.slice(RUN_PREFIX.length)) : 0;
-    if (pid > 0 && pid !== process.pid && !running(pid)) fs.rmSync(path.join(tmp, name), { recursive: true, force: true });
+    if (pid > 0 && pid !== process.pid && !running(pid) && !heldReason(path.join(tmp, name))) fs.rmSync(path.join(tmp, name), { recursive: true, force: true });
   }
   const dir = path.join(tmp, `${RUN_PREFIX}${process.pid}`);
   fs.rmSync(dir, { recursive: true, force: true });

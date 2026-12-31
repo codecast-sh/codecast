@@ -9,7 +9,7 @@
 // graph of an ordinary `cast` start.
 
 import { isUsageExhausted } from "@codecast/shared/contracts";
-import { activeCodexSummary, decodeCodexAuth, readProfileAuth, readProfileIndex, readUsageCache } from "./codexAccounts.js";
+import { codexUsageKey, activeCodexSummary, decodeCodexAuth, heardCodexLimits, readProfileAuth, readProfileIndex, readUsageCache } from "./codexAccounts.js";
 import type { CodexUsageSnapshot } from "./codexUsage.js";
 import type { UsageRetryState } from "./usageRetry.js";
 import { assessReading, usageSlots, withoutPercents, type AccountUsageRow } from "./usageCommand.js";
@@ -33,14 +33,18 @@ export function loadLocalCodexUsageProfiles(): CodexUsageProfile[] {
   try {
     const { accounts, backend_retries: retries } = readUsageCache();
     const active = activeCodexSummary();
-    const activeKey = active.account_id || active.email;
+    const index = readProfileIndex();
+    const activeKey = codexUsageKey(active, index);
+    // A cloud host has no probed meter, only what Codex said there as turns ran.
+    const heard = heardCodexLimits();
+    const activeUsage = (key: string) => (heard && heard.fetched_at > (accounts[key]?.fetched_at ?? 0) ? heard : accounts[key]);
     const profiles: CodexUsageProfile[] = [];
     let coversActive = false;
-    for (const [name, meta] of Object.entries(readProfileIndex().profiles)) {
-      const key = meta.account_id || meta.email || "";
+    for (const [name, meta] of Object.entries(index.profiles)) {
+      const key = codexUsageKey(meta, index) ?? "";
       const isActive = !!activeKey && key === activeKey;
       if (isActive) coversActive = true;
-      const usage = accounts[key];
+      const usage = isActive ? activeUsage(key) : accounts[key];
       // The probe's live plan beats the claim saved with the profile.
       profiles.push({
         name, email: meta.email, plan: usage?.plan_type ?? meta.plan, active: isActive, usage, retry: retries?.[key],
@@ -49,7 +53,7 @@ export function loadLocalCodexUsageProfiles(): CodexUsageProfile[] {
     }
     profiles.sort((a, b) => a.name.localeCompare(b.name));
     if (activeKey && !coversActive) {
-      const usage = accounts[activeKey];
+      const usage = activeUsage(activeKey);
       profiles.push({ name: "(active login)", email: active.email, plan: usage?.plan_type, active: true, usage, retry: retries?.[activeKey], loginUsable: active.usable });
     }
     return profiles;

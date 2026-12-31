@@ -1,0 +1,26 @@
+{
+  "name": "settle cut-off-by-usage-limit",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:cut-off-by-usage-limit"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:cut-off-by-usage-limit",
+    "title": "settle cut-off-by-usage-limit"
+  },
+  "asOf": "2026-12-30T07:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/cut-off-by-usage-limit.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "3b77b3b3-9215-406a-b180-541c7c2e290d",
+  "createdAt": "2026-12-30T17:00:00.000Z"
+}

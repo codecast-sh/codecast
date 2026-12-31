@@ -18,7 +18,8 @@ export type ReachDeploy = {
   note?: string | null;
 };
 
-export type ReachDeployRef = { short_id: string; status: ReachDeploy["status"]; sha: string | null; at: number; url: string | null };
+/** `note`: why a failed one failed, where it says. */
+export type ReachDeployRef = { short_id: string; status: ReachDeploy["status"]; sha: string | null; at: number; url: string | null; note?: string };
 
 export type TargetReach = {
   target: string;
@@ -55,12 +56,14 @@ export function deployHolds(d: ReachDeploy, c: ReachChange): boolean {
   return d.status === "live" && c.merged_at != null && (d.live_at ?? d.created_at) >= c.merged_at;
 }
 
+const NOTE_MAX = 500;
 const refOf = (d: ReachDeploy): ReachDeployRef => ({
   short_id: d.short_id,
   status: d.status,
   sha: d.sha ?? null,
   at: d.live_at ?? d.finished_at ?? d.created_at,
   url: d.url ?? null,
+  ...(d.status === "failed" && d.note?.trim() ? { note: d.note.trim().slice(0, NOTE_MAX) } : {}),
 });
 
 /** One target's reach, from its deploys (any order). */

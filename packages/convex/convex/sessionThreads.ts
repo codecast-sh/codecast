@@ -11,6 +11,7 @@ import { query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { resolveConversationRef } from "./conversations";
+import { conversationAccessMemo, teamReadLevelMemo } from "./lib/access";
 import { checkConversationAccess } from "./privacy";
 import { pageNewestFirst } from "./feedPagination";
 import { readBytes } from "./lib/deliverableRead";
@@ -138,10 +139,20 @@ export const listSessionThreads = query({
       return picked;
     }
 
+    // A session the reader may not see shows no details. Named only by the
+    // message's own text, which anyone can type, it stays a ghost; one the row
+    // records as sender or receiver keeps its id, so the link still joins them.
+    const teamLevel = teamReadLevelMemo(ctx, me);
+    const opens = conversationAccessMemo(ctx, me, teamLevel);
     const nodes = new Map<string, NodeOut>();
-    function addNode(conv: any): string | null {
+    async function addNode(conv: any, recorded: boolean): Promise<string | null> {
       if (!conv) return null;
       const id = conv._id.toString();
+      const mayName = nodes.get(id)?.resolved || (await teamLevel(conv)) !== "none" || (await opens(conv));
+      if (!mayName) {
+        const short = conv.short_id ?? id.slice(0, 7);
+        return recorded ? addGhost(short, id) : addGhost(short);
+      }
       if (!nodes.has(id)) {
         nodes.set(id, {
           _id: id,
@@ -160,8 +171,7 @@ export const listSessionThreads = query({
       return id;
     }
     // A sender we couldn't resolve still gets a placeholder node so the edge renders.
-    function addGhost(short: string): string {
-      const id = `ghost:${short}`;
+    function addGhost(short: string, id = `ghost:${short}`): string {
       if (!nodes.has(id)) {
         nodes.set(id, {
           _id: id,
@@ -184,16 +194,16 @@ export const listSessionThreads = query({
     for (const r of recent) {
       const parsed = parseSessionThreadMessage(r.content);
       const toConv = convCache.get(r.conversation_id.toString());
-      const toId = addNode(toConv) ?? addGhost(r.conversation_id.toString().slice(0, 7));
+      const toId = (await addNode(toConv, true)) ?? addGhost(r.conversation_id.toString().slice(0, 7));
 
       const fromUserId = r.from_user_id?.toString() ?? "";
       let fromId: string | null = null;
       if (r.from_conversation_id) {
-        fromId = addNode(convCache.get(r.from_conversation_id.toString()));
+        fromId = await addNode(convCache.get(r.from_conversation_id.toString()), true);
       }
       if (!fromId && parsed?.from) {
         const senderConv = await resolveShort(parsed.from, fromUserId);
-        fromId = senderConv ? addNode(senderConv) : addGhost(parsed.from);
+        fromId = senderConv ? await addNode(senderConv, false) : addGhost(parsed.from);
       }
       if (!fromId) fromId = addGhost(parsed?.from || "unknown");
 

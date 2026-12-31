@@ -5,17 +5,15 @@
 import { useMemo } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../store/inboxStore";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { lastTurns } from "../lib/lastTurns";
 
 export function SessionLastTurns({ conversationId, className = "" }: { conversationId: string; className?: string }) {
   const local = useInboxStore((s) => s.messages[conversationId]);
   const hasLocal = !!local?.length;
-  const { data: remote } = useQueryNoThrow(
+  const { data: remote } = useStoredQuery(
     api.sessionPeek.recentTurns,
-    hasLocal ? "skip" : { conversation_id: conversationId, limit: 6 },
-    { remember: true },
-  );
+    hasLocal ? "skip" : { conversation_id: conversationId, limit: 6 });
   const turns = useMemo(() => lastTurns((hasLocal ? local : remote) ?? []), [hasLocal, local, remote]);
   if (turns.length === 0) return null;
   return (

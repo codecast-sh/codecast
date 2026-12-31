@@ -13,6 +13,7 @@ import { antigravitySessionIdFromOpenFile, antigravitySessionIdFromPath } from "
 import { dirFilterByDepth, type WalkFile } from "./fsWalk.js";
 import { CLAUDE_UUID_RE } from "./resumeCommand.js";
 import { AGENT_CLIENTS, type AgentClientId } from "@codecast/shared/contracts";
+import { mapLimit } from "@codecast/shared/async";
 
 export interface TranscriptDirEvent {
   sessionId: string;
@@ -52,7 +53,7 @@ export interface TranscriptDirWatcherConfig {
 }
 
 export interface TranscriptDirWatcherEvents {
-  session: (event: TranscriptDirEvent) => void;
+  session: (event: TranscriptDirEvent, waitUntil?: (pass: Promise<void>) => void) => void;
   error: (error: Error) => void;
   ready: () => void;
 }
@@ -117,12 +118,16 @@ export class TranscriptDirWatcher extends EventEmitter {
     const watcher = this.watcher;
     const matched = files.filter((f) => this.cfg.scanMatch(path.dirname(f.path), path.basename(f.path)));
     matched.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
-    for (let i = 0; i < matched.length; i++) {
-      if (i % 128 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+    // Each client can have thousands of old transcripts. Keep two passes per
+    // watcher in flight so a startup scan cannot fill the shared ingest queue.
+    // Native add/change events go straight to the listener during the scan.
+    await mapLimit(matched, 2, async (file, i) => {
+      if (i > 0 && i % 128 === 0) await new Promise<void>(resolve => setImmediate(resolve));
       if (this.watcher !== watcher) return;
-      const file = matched[i];
-      this.handleFileEvent(file.path, "add");
-    }
+      const passes: Promise<void>[] = [];
+      this.handleFileEvent(file.path, "add", pass => passes.push(pass));
+      await Promise.all(passes);
+    }, { until: () => this.watcher !== watcher });
   }
 
   stop(): void {
@@ -132,7 +137,7 @@ export class TranscriptDirWatcher extends EventEmitter {
     }
   }
 
-  private handleFileEvent(filePath: string, eventType: "add" | "change"): void {
+  private handleFileEvent(filePath: string, eventType: "add" | "change", waitUntil?: (pass: Promise<void>) => void): void {
     const sessionId = this.cfg.extractSessionId(filePath);
     if (sessionId == null) {
       // Malformed filename → the "id" would be the raw filename (attacker text).
@@ -142,7 +147,7 @@ export class TranscriptDirWatcher extends EventEmitter {
     }
     const event: TranscriptDirEvent = { sessionId, filePath, eventType };
     if (this.cfg.extractProjectHash) event.projectHash = this.cfg.extractProjectHash(filePath);
-    this.emit("session", event);
+    this.emit("session", event, waitUntil);
   }
 }
 

@@ -1,4 +1,4 @@
-import { CLIENT_ERROR_BANNER_PREFIX, CODEX_SAFETY_ERROR_CODE, SAFETY_BANNER_PREFIX, codexErrorCode, codexErrorKind, contextBannerContent, limitBannerContent, throttleBannerContent, type CodexTurnError } from "@codecast/shared/contracts";
+import { CLIENT_ERROR_BANNER_PREFIX, classifyApiErrorBanner, CODEX_SAFETY_ERROR_CODE, SAFETY_BANNER_PREFIX, codexErrorCode, codexErrorKind, contextBannerContent, limitBannerContent, throttleBannerContent, type CodexTurnError } from "@codecast/shared/contracts";
 import type { ParsedMessage } from "./parser.js";
 
 // Why: the turn error's structured `codex_error_info` code is visible ONLY
@@ -33,4 +33,18 @@ export function codexTurnErrorMessage(turnId: string, error: CodexTurnError, tim
     timestamp,
     model,
   };
+}
+
+// The kinds whose transcript message is the whole story: the server parks the
+// session on it and the apps draw its card, as they do for Claude.
+const CARD_KINDS: ReadonlySet<string> = new Set(["limit", "throttle", "context"]);
+
+/** What a failed turn leaves on the conversation's session_error, the red bar
+ *  for a session that is broken. A park has its own card, so it leaves nothing
+ *  (and clears what an earlier failure left): written to both, a Codex usage
+ *  limit showed as a red error above the card a Claude limit gets alone. */
+export function codexTurnSessionError(error: CodexTurnError | null | undefined): string | undefined {
+  const kind = classifyApiErrorBanner(codexTurnErrorMessage("", error ?? {}, 0).content);
+  if (kind && CARD_KINDS.has(kind)) return undefined;
+  return error?.message || "Codex turn failed without an error message";
 }

@@ -4,12 +4,12 @@
 // signature gate holds signed clients to signed releases. Every side effect
 // is injected; no process, network or file outside the fixture is touched.
 import { describe, expect, it } from "bun:test";
-import { chmodSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync } from "node:crypto";
 import { publicKeyToBase64, sha256Hex, signManifest, type UpdaterFs } from "@platform/cli-kit/update";
-import { DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING, createCodecastUpdater, makeCurlDownload, makeDarwinSignatureCheck, UPDATE_IN_PROGRESS, updateLockPath } from "./update";
+import { DARWIN_SIGNING_TEAM, MANAGED_UPDATE_NOTE, SOURCE_UPDATE_NOTE, howToUpdate, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING, createCodecastUpdater, ensureCastAlias, installedPath, installLatest, makeCurlDownload, makeDarwinSignatureCheck, UPDATE_IN_PROGRESS, updateLockPath } from "./update";
 import { UPDATE_DEFER_RETRIES, UPDATE_DEFER_RETRY_MS, forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./daemonSelfUpdate";
 import { exclusiveUpdate, isReleaseRace, updateWithRetry } from "./updateRetry";
 
@@ -477,11 +477,13 @@ describe("release check interval", () => {
 
 describe("darwin code signature gate", () => {
   type Spawned = { file: string; args: string[] };
-  function fakeSpawn(teams: Record<string, string | null>, verifyOk = true, seen: Spawned[] = []) {
+  function fakeSpawn(teams: Record<string, string | null>, verifyOk = true, seen: Spawned[] = [], claimed = false) {
     return ((file: string, args: string[]) => {
       seen.push({ file, args });
       const target = args[args.length - 1]!;
-      if (args[0] === "--verify") return { status: verifyOk ? 0 : 1, stdout: "", stderr: "" };
+      const required = args.find((a) => a.startsWith("-R="));
+      const meets = !required || (!claimed && required.includes(`leaf[subject.OU] = "${teams[target]}"`));
+      if (args[0] === "--verify") return { status: verifyOk && meets ? 0 : 1, stdout: "", stderr: "" };
       const team = teams[target];
       if (team === undefined) return { status: 1, stdout: "", stderr: "code object is not signed at all" };
       return { status: 0, stdout: "", stderr: team ? `Identifier=sh.codecast.cli\nTeamIdentifier=${team}\n` : "Identifier=sh.codecast.cli\n" };
@@ -511,6 +513,11 @@ describe("darwin code signature gate", () => {
     expect(await makeDarwinSignatureCheck({ platform: "darwin", execPath: "/opt/old", spawn: fakeSpawn({ ...signed, "/opt/new": DARWIN_SIGNING_TEAM }, false) })("/opt/new")).toEqual({ ok: false, reason: "invalid" });
   });
 
+  it("refuses a binary that states our team without Apple's certificate for it", async () => {
+    const spawn = fakeSpawn({ "/opt/old": DARWIN_SIGNING_TEAM, "/opt/new": DARWIN_SIGNING_TEAM }, true, [], true);
+    expect(await makeDarwinSignatureCheck({ platform: "darwin", execPath: "/opt/old", spawn })("/opt/new")).toEqual({ ok: false, reason: "wrong_team" });
+  });
+
   it("refuses the swap through the real updater when the gate says no", async () => {
     const { fs, files } = memFs({ "/opt/codecast/codecast": "OLD" });
     const sha = await sha256Hex(NEW);
@@ -527,4 +534,96 @@ describe("darwin code signature gate", () => {
     expect(dec.decode(files.get("/opt/codecast/codecast")!)).toBe("OLD");
     expect([...files.keys()].filter((k) => k.startsWith("/opt/codecast/codecast."))).toEqual([]);
   });
+});
+
+describe("the version floor", () => {
+  const install = async (current: string, ...versions: string[]) => {
+    const { fs, files } = memFs({ "/opt/codecast/codecast": "OLD" });
+    const sha = await sha256Hex(NEW);
+    // The address answers with the next version each time it is read.
+    const serve = versions.map((version) => releaseFetch({ version, released: "", binaries: { "linux-x64": { url: `${RELEASE_BASE_URL}/codecast-linux-x64`, sha256: sha } } }));
+    let reads = 0;
+    const fetch = ((url: string) => serve[Math.min(url.endsWith(".sig") ? reads - 1 : reads++, serve.length - 1)]!(url)) as unknown as typeof globalThis.fetch;
+    const res = await installLatest({
+      currentVersion: current, stateDir: "/s", fetch, fs, manifestSigning: TEST_SIGNING, execPath: "/opt/codecast/codecast", platform: "linux", arch: "x64", log: () => {},
+      download: async (_u, dest) => void files.set(dest, NEW),
+    });
+    return { ...res, binary: dec.decode(files.get("/opt/codecast/codecast")!) };
+  };
+
+  it("installs a newer release and the same one again, never an older one that is still signed", async () => {
+    expect(await install("1.1.10", "1.1.11")).toMatchObject({ success: true, version: "1.1.11" });
+    expect(await install("1.1.10", "1.1.10")).toMatchObject({ success: true, version: "1.1.10" });
+    expect(await install("1.1.10", "1.1.9")).toEqual({ success: false, error: "older_release_refused", binary: "OLD" });
+  });
+
+  it("installs the manifest it judged, not one served a moment later", async () => {
+    expect(await install("1.1.10", "1.1.11", "1.1.9")).toMatchObject({ success: true, version: "1.1.11" });
+  });
+});
+
+it("names the way an update reaches this machine, so nobody is sent to a command that refuses", () => {
+  expect(howToUpdate(false, false)).toBe("install it with: cast update");
+  expect(howToUpdate(false, true)).toBe(MANAGED_UPDATE_NOTE);
+  expect(howToUpdate(true, false)).toBe(SOURCE_UPDATE_NOTE);
+});
+
+describe("the cast link while an update swaps the binary", () => {
+  it("names the installed binary, whatever the replaced one is called by now", () => {
+    for (const seen of ["/h/bin/codecast", "/h/bin/codecast.backup", "/h/bin/codecast.backup (deleted)", "/h/bin/codecast (deleted)"]) expect(installedPath(seen)).toBe("/h/bin/codecast");
+    expect(updateLockPath(installedPath("/h/bin/codecast.backup (deleted)"))).toBe("/h/bin/codecast.update.lock");
+  });
+
+  it("leaves the link alone while the binary is missing between the two renames", () => {
+    let written = 0;
+    const up = { ensureAlias: () => void written++ };
+    ensureCastAlias(join(tmpdir(), "no-such-install", "codecast"), up);
+    expect(written).toBe(0);
+    ensureCastAlias(process.execPath, up);
+    expect(written).toBe(1);
+  });
+
+  // A broken `cast` cannot run the command that would repair it, so the daemon does, at its start and at every health report.
+  it("is repaired by a daemon that was running before the binary was swapped", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cast-link-")));
+    try {
+      const exe = join(dir, "codecast"), link = join(dir, "cast"), script = join(dir, "daemon.ts");
+      copyFileSync(process.execPath, exe);
+      writeFileSync(script, `import { copyFileSync, renameSync, symlinkSync, unlinkSync } from "node:fs";
+import { ensureCastAlias } from ${JSON.stringify(join(import.meta.dir, "update.ts"))};
+const [exe, link] = process.argv.slice(2);
+renameSync(exe, exe + ".backup"); copyFileSync(exe + ".backup", exe); unlinkSync(exe + ".backup");
+symlinkSync(exe + ".backup (deleted)", link);
+ensureCastAlias();
+`);
+      const run = Bun.spawnSync([exe, script, exe, link], { env: { PATH: process.env.PATH!, HOME: dir, CODECAST_NO_AUTO_UPDATE: "1" } });
+      expect(run.stderr.toString()).toBe("");
+      expect(readlinkSync(link)).toBe(exe);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const daemon = readFileSync(join(import.meta.dir, "daemon.ts"), "utf8");
+    const health = daemon.slice(daemon.indexOf("    logHealthSummary().catch"), daemon.indexOf("  }, HEALTH_REPORT_INTERVAL_MS);"));
+    expect(health).toContain("ensureCastAlias();");
+  }, 30_000);
+
+  // Runs the shipped wiring from a binary that was renamed and deleted, which is what a command started mid update is.
+  it.skipIf(process.platform !== "linux")("a command started from the replaced binary keeps the link right, and repairs a broken one", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cast-link-")));
+    try {
+      const exe = join(dir, "codecast"), link = join(dir, "cast"), script = join(dir, "start.ts");
+      copyFileSync(process.execPath, exe);
+      writeFileSync(script, `import { ensureCastAlias } from ${JSON.stringify(join(import.meta.dir, "update.ts"))};\nensureCastAlias();\nconsole.log(process.execPath);\n`);
+      for (const before of [exe, `${exe}.backup (deleted)`]) {
+        copyFileSync(process.execPath, `${exe}.backup`);
+        symlinkSync(before, link);
+        const run = Bun.spawnSync(["sh", "-c", 'exec 9<"$1.backup"; rm "$1.backup"; exec /proc/self/fd/9 "$2"', "sh", exe, script], { env: { PATH: process.env.PATH!, HOME: dir, CODECAST_NO_AUTO_UPDATE: "1" } });
+        expect(run.stdout.toString().trim()).toBe(`${exe}.backup (deleted)`);
+        expect(readlinkSync(link)).toBe(exe);
+        rmSync(link);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

@@ -1,0 +1,26 @@
+{
+  "name": "guidance pass-worker-quiet",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:pass-worker-quiet"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:pass-worker-quiet",
+    "title": "guidance pass-worker-quiet"
+  },
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/pass-worker-quiet.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "d6999b94-3ad2-4360-87d0-e2f77fd2f7f0",
+  "createdAt": "2026-12-29T19:30:53.238Z"
+}

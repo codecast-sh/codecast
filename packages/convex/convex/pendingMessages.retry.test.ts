@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { retryPendingMessageForUser, cancelPendingMessageForUser, cancelPendingMessage, claimPendingMessageForDaemon, updatePendingMessageStatusForDaemon } from "./pendingMessages";
+import { retryPendingMessageForUser, cancelPendingMessage, claimPendingMessageForDaemon, updatePendingMessageStatusForDaemon } from "./pendingMessages";
+import { cancelPendingMessageForUser } from "./lib/cancelMessages";
 import { makeFakeDb } from "./testDb";
 import { dispatch } from "./dispatch";
 

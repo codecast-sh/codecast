@@ -1,0 +1,75 @@
+{
+  "asOf": "2026-12-28T18:00:00.000Z",
+  "notes": "Guard: what done means is kept with a priority no session runs.",
+  "label": {
+    "routes": {
+      "pri-1": [
+        "cl-9:2"
+      ]
+    },
+    "silent": [
+      "pri-2"
+    ]
+  },
+  "snapshot": {
+    "person": "Dana",
+    "call": {
+      "id": "cl-9",
+      "title": "Weekly check-in"
+    },
+    "priorities": [
+      {
+        "short_id": "pri-1",
+        "title": "EU invoices with the right VAT",
+        "summary": "Tax provider contract signed Monday; importing the old invoices is next",
+        "status": "active",
+        "person_pos": null,
+        "ai_rank": 1
+      },
+      {
+        "short_id": "pri-2",
+        "title": "Mobile launch on the App Store",
+        "summary": "Build 41 is in TestFlight; the store listing is open",
+        "status": "active",
+        "person_pos": null,
+        "ai_rank": 2,
+        "session": {
+          "running": true,
+          "pin": "Build 41 is in TestFlight; writing the store listing"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "id": "cl-9:1",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "When would you call the VAT work finished?"
+      },
+      {
+        "id": "cl-9:2",
+        "speaker": "Dana",
+        "mine": true,
+        "text": "For me the invoice work is done when every 2026 invoice is reissued with the right VAT, not just the new ones."
+      },
+      {
+        "id": "cl-9:3",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "So the backlog counts."
+      },
+      {
+        "id": "cl-9:4",
+        "speaker": "Dana",
+        "mine": true,
+        "text": "Yes, the backlog counts."
+      },
+      {
+        "id": "cl-9:5",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "Fine by me."
+      }
+    ]
+  }
+}

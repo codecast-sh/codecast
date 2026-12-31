@@ -30,6 +30,7 @@ import { EXIT_BUSY, EXIT_CANCELLED, EXIT_INFRA, EXIT_WAIT_ELAPSED, formatHint } 
 import type { RunSpecWire, RunStateWire } from "./hostRunner.js";
 import { callRunner, collect, InfraError, lastLine, runnerCommand, runnerJsonAsync, runnerProgram, type Transport } from "./transport.js";
 import { GIT_PUSH } from "../gitPush.js";
+import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { dropRecord, newRunId, pruneRecords, readRecord, runsDir, saveRecord, type RunRecord } from "./records.js";
 
 export * from "./transport.js";
@@ -434,6 +435,8 @@ export interface SubmitInput {
   maxUploadMb?: number;
   queueWaitS?: number;
   quiet?: boolean;
+  /** Why the run may use a host reserved for one job, kept on its record. */
+  reservedWhy?: string;
   io?: Out;
   id?: string;
   timings?: Record<string, number>;
@@ -484,6 +487,7 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
     id,
     host: input.host,
     repo: prep.repo,
+    caller: sessionIdFromEnv() ?? plan.seedCwd,
     seedCwd: plan.seedCwd,
     cwdRel: plan.cwdRel,
     argv: plan.argv,
@@ -492,6 +496,7 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
     sha: snap.sha,
     base: snap.base,
     dirty: snap.dirty,
+    ...(input.reservedWhy ? { reservedWhy: input.reservedWhy } : {}),
     createdAt: Date.now(),
     timings,
     uploadBytes: est.bytes,
@@ -545,7 +550,7 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
     throw new InfraError(e.message, `the run may have started before the connection failed; cast run wait ${id} finds out`, EXIT_INFRA, e.unreachable);
   }
   if (!answer.accepted) {
-    t.run(`git -C ${shq(prep.repo)} update-ref -d ${shq(ref)}`, { timeoutMs: 15_000 });
+    // The snapshot's ref stays: the host alone knows whether it may clear anything, and its runner's gc takes it later.
     dropRecord(id);
     throw new InfraError(`the host refused the run: ${answer.error}`);
   }

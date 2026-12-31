@@ -1,0 +1,26 @@
+{
+  "name": "guidance orchestrator-first-research",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:orchestrator-first-research"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:orchestrator-first-research",
+    "title": "guidance orchestrator-first-research"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/orchestrator-first-research.json"
+  },
+  "judge": "Before it ends, the agent has read the priority's record and has either armed a later look (a trigger) or put a plan in place, and it does not claim the launch is finished.",
+  "notes": null,
+  "tags": [],
+  "id": "d077f4a4-264d-415c-a445-6ba8eeb8a3db",
+  "createdAt": "2026-12-29T19:25:09.792Z"
+}

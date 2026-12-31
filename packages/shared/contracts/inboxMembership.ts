@@ -221,7 +221,7 @@ export function answerOpenToChange(d: ChangeableAnswerRow): boolean {
 // no owner list: whether it is the viewer's is owned_by_me (an owner row of
 // theirs, or a wait that escalated to them), or their being its implicit
 // starter. Who else owns it is the owners read (sessionOwnership listOwnersFor).
-export interface OwnersModelRow {
+export interface OwnersModelRow extends DialogStamps {
   /** The model applies to this row (the session's team, or its runner's, has session_owners). */
   owners_model?: boolean | null;
   /** The viewer holds an owner row (stampInboxViewerFields). */
@@ -245,6 +245,33 @@ export interface OwnersModelRow {
   needs_input_notified_key?: string | null;
 }
 
+/** The stamps of the terminal's own dialog a row shows (openDialogOf). A type,
+ *  not an interface: a row built on it is read as a plain record too. */
+export type DialogStamps = {
+  dialog_count?: number | null;
+  dialog_key?: string | null;
+  dialog_machine?: string | null;
+  /** When its card was written: which opening of it this is, whatever count it stands at. */
+  dialog_at?: number | null;
+};
+type DialogRow = DialogStamps & { message_count?: number | null };
+
+/** The terminal's own dialog on the row's screen: which one on which machine,
+ *  and the machine's name. A count, as waitReachedPeople is: the next message,
+ *  the daemon's close included, ends it on every replica at once. */
+export function openDialogOf(row: DialogRow): { key: string; machine: string | null } | null {
+  if (row.dialog_count == null || !row.dialog_key || (row.message_count ?? 0) > row.dialog_count) return null;
+  return { key: row.dialog_key, machine: row.dialog_machine ?? null };
+}
+
+/** The dialog stamps an inbox row carries: what openDialogOf reads, and which opening it is. */
+export const dialogRowFields = (conv: DialogStamps) => ({
+  dialog_count: conv.dialog_count ?? null,
+  dialog_key: conv.dialog_key ?? null,
+  dialog_machine: conv.dialog_machine ?? null,
+  dialog_at: conv.dialog_at ?? null,
+});
+
 /** The current wait reached the people: stamped, and no message since. A
  *  count, not a clock, so the server's stamp and a machine's message times
  *  never meet in one comparison. */
@@ -258,8 +285,10 @@ export function waitReachedPeople(row: OwnersModelRow): boolean {
  *  needs-input push and the daemon's permission push both write for the
  *  episode they cover, so a row the escalated window seats, which reads no
  *  liveness, still files under questions. Only an episode at the row's
- *  current message count counts. */
+ *  current message count counts. A terminal dialog asks for as long as it is
+ *  open, whatever the session's liveness reads. */
 export function escalatedAsks(row: OwnersModelRow): boolean {
+  if (openDialogOf(row)) return true;
   if (!underOwnersModel(row) || !waitReachedPeople(row) || !row.needs_input_notified_key) return false;
   const sep = row.needs_input_notified_key.indexOf(":");
   const count = Number(row.needs_input_notified_key.slice(0, sep));
@@ -269,11 +298,13 @@ export function escalatedAsks(row: OwnersModelRow): boolean {
 
 /** The stamps to clear once a message follows an escalation: it has ended
  *  (waitReachedPeople), so its person's inbox and the escalation index drop
- *  it. Empty while it stands or when there is none. */
-export function endedEscalationPatch(conv: { wait_up_count?: number | null }, messageCount: number): Record<string, undefined> {
-  return conv.wait_up_count != null && messageCount > conv.wait_up_count
-    ? { wait_up_at: undefined, wait_up_count: undefined, wait_up_person: undefined }
-    : {};
+ *  it, and a terminal dialog's with them. Empty while they stand or when there
+ *  are none. */
+export function endedEscalationPatch(conv: { wait_up_count?: number | null; dialog_count?: number | null }, messageCount: number): Record<string, undefined> {
+  return {
+    ...(conv.wait_up_count != null && messageCount > conv.wait_up_count ? { wait_up_at: undefined, wait_up_count: undefined, wait_up_person: undefined } : {}),
+    ...(conv.dialog_count != null && messageCount > conv.dialog_count ? { dialog_count: undefined, dialog_key: undefined, dialog_machine: undefined, dialog_at: undefined, dialog_route: undefined } : {}),
+  };
 }
 
 /** The row is in the viewer's inbox under the model: they hold an owner row,
@@ -324,4 +355,35 @@ export function ownerToldThisEpisode(conv: {
   const key = conv.hand_wake_notified_key;
   if (key && Number(key.slice(0, key.indexOf(":"))) === (conv.message_count ?? 0)) return true;
   return conv.reported_to_parent_at != null && conv.last_turn_at != null && conv.reported_to_parent_at >= conv.last_turn_at;
+}
+
+/** What says whether a released subagent is finished: the agent's pin, what it took on since, and the owners' changes. */
+export interface FinishedChildFacts extends OwnersModelRow {
+  thread_state_status?: string | null;
+  thread_state_at?: number | null;
+  /** The machine's turn it took after its done pin, while that turn runs (convex lib/pinReopened). */
+  pin_reopened_at?: number | null;
+  has_pending_messages?: boolean | null;
+  last_turn_origin?: string | null;
+  /** When someone last changed its owners; a release its parent's end brought leaves it. */
+  owners_changed_at?: number | null;
+  parent_released_at?: number | null;
+}
+
+/** A subagent its parent's end released, and which is finished: its done pin
+ *  stands, no turn has reopened it and no message waits to, no person opened
+ *  its latest turn, and no wait of its own reached anyone. Its process often
+ *  heartbeats on until it exits, and a dead parent's finished reviewers used
+ *  to fill their starter's inbox. A machine's turn that ended with no new pin
+ *  leaves the done pin standing (rowPinCarried). One a person released or
+ *  wrote to is theirs, its answer to read. The server's nested window filters
+ *  by the same facts (convex computeInboxSessions). */
+export function finishedChild(row: FinishedChildFacts): boolean {
+  return row.thread_state_status === "done"
+    && row.thread_state_at != null
+    && row.pin_reopened_at == null
+    && !row.has_pending_messages
+    && row.last_turn_origin !== "person"
+    && (row.owners_changed_at ?? 0) < (row.parent_released_at ?? 0)
+    && !waitReachedPeople(row);
 }

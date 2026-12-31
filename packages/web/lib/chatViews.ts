@@ -35,6 +35,23 @@ export type ChatMember = {
 
 const UNKNOWN: ChatAuthor = { id: "", name: "Someone" };
 
+/** The message a reader of this thread has read down to: the newest one shown,
+ *  or the root when there are no replies. It stops above an answer still being
+ *  written, whose row keeps its stamp when the text lands, and skips a send the
+ *  server has not named yet. */
+export function threadViewMarker(rootId: string, replies: ChatMessageView[]): string | undefined {
+  let marker = isConvexId(rootId) ? rootId : undefined;
+  for (const m of replies) {
+    if (isWritingAnswer(m)) break;
+    if (isConvexId(m.id)) marker = m.id;
+  }
+  return marker;
+}
+
+export function isWritingAnswer(m: Pick<ChatMessageView, "agentStatus">): boolean {
+  return m.agentStatus === "thinking" || m.agentStatus === "streaming";
+}
+
 /** What a room is called where a name is shown.
  *
  *  A channel is its slug. A DM is the OTHER side's names, resolved live from

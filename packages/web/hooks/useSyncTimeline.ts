@@ -28,8 +28,9 @@ const deployCardSig = (p: OpenPr) => `${p.state}|${p.title}|${p.created_at}|${p.
  * is held and unread. A repository's answer holds every open PR it read (pull_requests.getPRsForTimeline), in the
  * order their rows were stored until its read budget runs out, so a row the store holds as open, stored no later than
  * the last open one the answer holds, and missing from it, has closed out of sight: it leaves rather than stand as a
- * card forever. One stored after that may only be past a cut, and stays; so does every row when the answer holds no
- * open row (another team's rows of the repository can spend the budget before any of the viewer's). A drop never
+ * card forever. One stored after that may only be past a cut, and stays. An answer that goes on into finished pull
+ * requests was not cut, since those are read after the last open one: there every open row it lacks has closed. One with
+ * neither says nothing (another team's rows of the repository can spend the budget before any of the viewer's). A drop never
  * reaches IndexedDB (rows keyed by Convex ids are not deleted there), so the rows are drawn only once this window's
  * feeder has answered: a cached copy of a PR that closed meanwhile is never shown as open. `failed`: the read failed.
  */
@@ -60,7 +61,8 @@ export function useSyncOpenPullRequests(repository: string | null): { live: bool
     return {
       select: (rows: OpenPr[] | null | undefined) => {
         const open = (rows ?? []).filter(isOpenHere).map(stored);
-        lastSent = open.length ? Math.max(...open) : -Infinity;
+        const whole = !!rows?.some((p) => p.state !== "open" && normalizeRepository(p.repository) === repo);
+        lastSent = whole ? Number.MAX_VALUE : open.length ? Math.max(...open) : -Infinity;
         if (rows) setApplied(repo);
         return rows;
       },

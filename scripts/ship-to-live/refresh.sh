@@ -1,6 +1,7 @@
 #!/bin/bash
 # Refresh the live Ship click → Live page (ct-113738): fetch the rows, measure the rolling 7 days, render, republish.
-# Republishing the same site directory keeps the page's URL. Hourly from jb-m2-pro's m2 crontab; state, data and
+# Republishing the same site directory keeps the page's URL. Every 6 hours from jb-m2-pro's m2 crontab, never 21:00
+# to 22:30 UTC, the backend's peak (the server reads the whole window's runs each time); state, data and
 # log live in ~/.local/state/ship-to-live. A run that finds another still going exits quietly.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

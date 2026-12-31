@@ -4,6 +4,9 @@
  *
  *   bun scripts/social-post.ts --text "…" [--link https://…] [--only bluesky,x,linkedin,threads] [--dry]
  *
+ * Read ~/src/family/x-growth/SOCIAL.md (Ashot's Main Mac) before writing the text: it is the one
+ * brief for how every account writes and posts.
+ *
  * Transports:
  *   bluesky   AT Protocol with an app password: ~/.config/codecast/social/bluesky.json
  *             { "handle": "codecast.sh", "appPassword": "xxxx-xxxx-xxxx-xxxx" }

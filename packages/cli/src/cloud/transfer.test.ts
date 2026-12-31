@@ -12,6 +12,8 @@ import { readHosts, writeHosts } from "../browser/cloudHost";
 import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
+import { HOST_DEPS, hostResolver } from "../migrate/hosts";
+import { git, snapshotRealHome, write, writeFakeSsh } from "./transfer.testkit";
 
 // Every test here sets up real git repositories, which a busy machine cannot always finish in bun's default 5s.
 setDefaultTimeout(30_000);
@@ -19,38 +21,6 @@ setDefaultTimeout(30_000);
 let dir: string, origin: string, laptop: string, publisher: string, remote: string, host: RemoteHost, home: string;
 let savedEnv: NodeJS.ProcessEnv;
 let realHomeBefore: Record<string, string | null>;
-
-// The developer's real HOME must be untouched by anything the fake ssh runs
-// (it executes remote commands locally): every test pins HOME, XDG_CONFIG_HOME,
-// GIT_CONFIG_GLOBAL and CODEX_HOME to a temp dir, and these files are compared
-// byte for byte afterwards.
-const REAL_HOME_WATCH = [".ssh/known_hosts", ".ssh/config", ".gitconfig", ".codecast/git"];
-
-function snapshotRealHome(realHome: string): Record<string, string | null> {
-  const out: Record<string, string | null> = {};
-  for (const rel of REAL_HOME_WATCH) {
-    const p = path.join(realHome, rel);
-    const st = fs.lstatSync(p, { throwIfNoEntry: false });
-    if (!st) out[rel] = null;
-    else if (st.isDirectory()) {
-      const files = fs.readdirSync(p, { recursive: true, encoding: "utf-8" }).sort();
-      out[rel] = files.map((f) => {
-        const fp = path.join(p, f);
-        return `${f}:${fs.lstatSync(fp).isFile() ? fs.readFileSync(fp).toString("base64") : "dir"}`;
-      }).join("\n");
-    } else out[rel] = fs.readFileSync(p).toString("base64");
-  }
-  return out;
-}
-
-function git(repo: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", repo, ...args], { encoding: "utf-8", stdio: "pipe" }).trim();
-}
-
-function write(root: string, rel: string, content: string): void {
-  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
-  fs.writeFileSync(path.join(root, rel), content);
-}
 
 function commit(repo: string, rel: string, content: string): string {
   write(repo, rel, content);
@@ -94,78 +64,7 @@ beforeEach(() => {
   host = { address: "cloud-test.invalid", user: "ubuntu", keyPath: "/test key's path", remoteBaseDir: dir };
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, "ssh"), `#!${process.execPath}
-const fs = require("node:fs"), { spawnSync } = require("node:child_process");
-const args = process.argv.slice(2);
-if (args.includes("-G")) process.exit(0);
-let command = args.at(-1);
-fs.appendFileSync(process.env.CLOUD_TEST_LOG, JSON.stringify(command) + "\\n");
-if (process.env.CLOUD_TEST_UNCONFIRMED && command.includes("bun -e")) process.exit(0);
-// The host's daemon answering "cast remote hosts" (learnHostDeviceId).
-if (command.includes("cast remote hosts")) { process.stdout.write("test host (0123456789abcdef)\\n"); process.exit(0); }
-// The host git setup (cloud/hostGit.ts): a transport failure when asked for, else the
-// script runs for real against the redirected HOME below.
-if (command === 'bash -c "$(cat)"' && process.env.CLOUD_TEST_FAIL_HOSTGIT) { fs.readFileSync(0); process.stderr.write("ssh: connect to host: Connection refused\\n"); process.exit(255); }
-// The agent-auth python receiver (remote/agentAuthReceiver.py.ts): drain stdin, answer as applied.
-if (command.includes("python3 -c")) { fs.readFileSync(0); process.stdout.write("applied files=0 kept= deleted=0 env= trust=0\\n"); process.exit(0); }
-// The host tools script (cloud/hostTools.ts) downloads tarballs: never run it here; answer as all present.
-if (command.includes("cast-host-tools")) { fs.readFileSync(0); process.stdout.write('{"ok":[],"installed":[],"missing":[],"unsupported":[],"install":1}\\n'); process.exit(0); }
-// The host's own cast: a "cast cloud mirror-apply" command runs this checkout's CLI (like cast ws acquire).
-if (command.includes("cast cloud mirror-apply")) {
-  if (process.env.CLOUD_TEST_OLD_HOST) { fs.readFileSync(0); process.stderr.write("error: unknown command 'mirror-apply'\\n"); process.exit(1); }
-  if (process.env.CLOUD_TEST_NO_CAST) { fs.readFileSync(0); process.stderr.write("bash: line 1: cast: command not found\\n"); process.exit(127); }
-  command = command.replace("cast cloud mirror-apply", process.env.CLOUD_TEST_CAST_COMMAND + " cloud mirror-apply");
-}
-if (process.env.CLOUD_TEST_FAIL_ORIGIN && (command.includes("git fetch -q") || (command.includes("git clone -q") && !command.includes("main.bundle")))) {
-  if (process.env.CLOUD_TEST_OCCUPY) {
-    fs.mkdirSync(process.env.CLOUD_TEST_OCCUPY, { recursive: true });
-    fs.writeFileSync(process.env.CLOUD_TEST_OCCUPY + "/user-work", "preserve me");
-  }
-  process.exit(128);
-}
-if (process.env.CLOUD_TEST_FAIL_TRANSFER && (command.includes("bun -e") || command.includes("git-receive-pack") || command.includes("cat >"))) {
-  process.stdout.write("SECRET_VALUE"); process.stderr.write("SECRET_VALUE"); process.exit(9);
-}
-// The seed push alone fails (the reservation before it succeeds).
-if (process.env.CLOUD_TEST_FAIL_SEED_PUSH && command.includes("git-receive-pack")) {
-  process.stdout.write("SECRET_VALUE"); process.stderr.write("SECRET_VALUE"); process.exit(9);
-}
-// The capability probe never reaches the host (a transport failure, not an answer).
-if (process.env.CLOUD_TEST_FAIL_HELP && command.includes("cast ws acquire --help")) {
-  process.stderr.write("ssh: connect to host cloud-test.invalid port 22: Connection refused\\n"); process.exit(255);
-}
-// A host whose cast predates seeded worktrees: its acquire --help has no --start-point.
-if (process.env.CLOUD_TEST_NO_START_POINT && command.includes("cast ws acquire --help")) {
-  process.stdout.write("Usage: cast ws acquire [options] <name>\\n  --branch <branch>  Override branch name\\n"); process.exit(0);
-}
-if (command.includes("cast ws acquire")) {
-  if (process.env.CLOUD_TEST_WS_COMMAND) {
-    command = command.replace("cast ws acquire", process.env.CLOUD_TEST_WS_COMMAND + " ws acquire");
-  } else {
-    process.stdout.write(process.env.CLOUD_TEST_ACQUIRE || "{}");
-    process.exit(Number(process.env.CLOUD_TEST_ACQUIRE_STATUS || "0"));
-  }
-}
-// The host's cast ws root (shared checkout): an old host does not know it.
-if (command.includes("cast ws root")) {
-  if (process.env.CLOUD_TEST_OLD_HOST) { process.stderr.write("error: unknown command 'root'\\n"); process.exit(1); }
-  if (process.env.CLOUD_TEST_WS_COMMAND) {
-    command = command.replace("cast ws root", process.env.CLOUD_TEST_WS_COMMAND + " ws root");
-  } else {
-    process.stdout.write(process.env.CLOUD_TEST_ROOT || "{}");
-    if (process.env.CLOUD_TEST_ROOT_STDERR) process.stderr.write(process.env.CLOUD_TEST_ROOT_STDERR);
-    process.exit(Number(process.env.CLOUD_TEST_ROOT_STATUS || "0"));
-  }
-}
-let input;
-if (command.includes('cat > "$stage/main.bundle"')) {
-  input = fs.readFileSync(0);
-  fs.writeFileSync(process.env.CLOUD_TEST_BUNDLE, input, { mode: 0o600 });
-}
-if (command === 'bash -c "$(cat)"') input = fs.readFileSync(0);
-const r = spawnSync("/bin/sh", ["-c", command], { stdio: input ? ["pipe", "inherit", "inherit"] : "inherit", input });
-process.exit(r.status ?? 1);
-`, { mode: 0o700 });
+  writeFakeSsh(bin);
   process.env.PATH = `${bin}:${process.env.PATH}`;
   process.env.CLOUD_TEST_LOG = path.join(dir, "ssh.log");
   process.env.CLOUD_TEST_BUNDLE = path.join(dir, "received.bundle");
@@ -406,14 +305,15 @@ await program.parseAsync(process.argv);
     // reads the version over execFileSync ssh, which the PATH-shimmed fake ssh never sees).
     const currentCast = () => "cast current on the host";
     let work: string;
+    const prepare = async (lines: string[] = []) => ({ lines, prepared: await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) }) });
     beforeEach(() => {
       work = path.join(dir, "work");
-      writeHosts([{ id: hostId, provider: "scaleway-mac", region: "test", user: `u/../..${dir}`, keyPath: "/k", address: "cloud-test.invalid" }]);
+      // The server has answered that nobody reserved it: a host never asked about counts as kept for its records.
+      writeHosts([{ id: hostId, provider: "scaleway-mac", region: "test", user: `u/../..${dir}`, keyPath: "/k", address: "cloud-test.invalid", reservationReadAt: Date.now() }]);
     });
 
     test("the hostGit command runs BEFORE any git clone/fetch, records the probe in the registry, and the checkout follows", async () => {
-      const lines: string[] = [];
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      const { lines, prepared } = await prepare();
       expect(prepared.repoPath).toBe(path.join(work, "laptop repo"));
       expect(prepared.deviceId).toBe("0123456789abcdef");
       expect(prepared.git?.access).toEqual({ origin, read: true, write: true });
@@ -434,6 +334,55 @@ await program.parseAsync(process.argv);
       expect(lines.some((l) => l.includes("cast hosts key"))).toBe(false);
     }, 30_000);
 
+    test("a host is asked which machine it is, over a stale or missing registry id, and a refusal then has written nothing there", async () => {
+      const SELF = "0123456789abcdef";
+      for (const deviceId of [undefined, "deadbeefdeadbeef"]) {
+        fs.rmSync(process.env.CLOUD_TEST_LOG!, { force: true });
+        writeHosts([{ ...readHosts()[0]!, deviceId }]);
+        const reached: string[] = [];
+        const steps: string[] = [];
+        await expect(prepareCloudHost({
+          hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onStep: (s) => { steps.push(s); },
+          castStep: () => { steps.push("cast"); return "cast current"; },
+          onReached: async (id) => { reached.push(id); throw new Error("held"); },
+        })).rejects.toThrow("held");
+        expect(reached).toEqual([SELF]);
+        expect(steps).toEqual(["wake"]);
+        const log = sshLog();
+        expect(log).toHaveLength(1);
+        expect(log[0]).toContain("cast remote hosts");
+        expect(fs.existsSync(work)).toBe(false);
+        expect(readHosts()[0]!.deviceId).toBe(SELF);
+      }
+    }, 30_000);
+
+    test("a move does not take a host for the machine a stale registry id names", async () => {
+      writeHosts([{ ...readHosts()[0]!, deviceId: "deadbeefdeadbeef" }]);
+      await expect(hostResolver(() => {}, undefined, { ...HOST_DEPS, devices: async () => [] })("deadbeefdeadbeef")).rejects.toThrow("reports device 01234567, not deadbeef");
+      expect((await hostResolver(() => {}, undefined, { ...HOST_DEPS, devices: async () => [] })("0123456789abcdef")).cloud.id).toBe(hostId);
+    }, 30_000);
+
+    test("a host that cannot say which machine it is gets nothing written, whatever id the registry has", async () => {
+      process.env.CLOUD_TEST_NO_IDENTITY = "1";
+      writeHosts([{ ...readHosts()[0]!, deviceId: "deadbeefdeadbeef" }]);
+      const reached: string[] = [];
+      await expect(prepareCloudHost({ hostArg: hostId, seedCwd: laptop, repoRoot: laptop, castStep: currentCast, onReached: async (id) => { reached.push(id); } })).rejects.toThrow("did not say which codecast machine it is");
+      await expect(hostResolver(() => {}, undefined, { ...HOST_DEPS, devices: async () => [] })("deadbeefdeadbeef")).rejects.toThrow("did not say which codecast machine it is");
+      expect(reached).toEqual([]);
+      expect(sshLog().every((l) => l.includes("cast remote hosts"))).toBe(true);
+      expect(fs.existsSync(work)).toBe(false);
+    }, 30_000);
+
+    test("a host whose reservation was never read gets the checkout and no git setup", async () => {
+      writeHosts([{ ...readHosts()[0]!, reservationReadAt: undefined }]);
+      const { lines, prepared } = await prepare();
+      expect(prepared.git).toBeUndefined();
+      expect(sshLog().some((l) => l.includes(JSON.stringify(HOST_GIT_REMOTE_COMMAND).slice(1, -1)))).toBe(false);
+      expect(fs.existsSync(path.join(home, ".codecast/git/id_ed25519.pub"))).toBe(false);
+      expect(lines.some((l) => l.includes("its reservation could not be read yet"))).toBe(true);
+      expect(git(prepared.repoPath, "rev-parse", "HEAD")).toBe(git(publisher, "rev-parse", "HEAD"));
+    }, 30_000);
+
     test("prepareCloudHost is fetch-only: an existing checkout on another branch keeps its HEAD while origin/main advances", async () => {
       const repoPath = path.join(work, "laptop repo");
       git(dir, "clone", "-q", origin, repoPath);
@@ -449,8 +398,7 @@ await program.parseAsync(process.argv);
 
     test("a transport-failing hostGit step is non-fatal: prepareCloudHost still returns the checkout", async () => {
       process.env.CLOUD_TEST_FAIL_HOSTGIT = "1";
-      const lines: string[] = [];
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      const { lines, prepared } = await prepare();
       expect(prepared.repoPath).toBe(path.join(work, "laptop repo"));
       expect(prepared.git).toBeUndefined();
       expect(lines.some((l) => l.startsWith("host git setup skipped: host git setup on") && l.includes("Connection refused"))).toBe(true);
@@ -464,8 +412,7 @@ await program.parseAsync(process.argv);
 case "$*" in *ls-remote*) echo "git@github.com: Permission denied (publickey)." >&2; exit 128;; esac
 exec ${realGit} "$@"
 `, { mode: 0o755 });
-      const lines: string[] = [];
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) });
+      const { lines, prepared } = await prepare();
       expect(prepared.git?.access).toEqual({ origin, read: false, write: false, error: "git@github.com: Permission denied (publickey)." });
       expect(lines).toContain(`host has no push access to ${origin} (git@github.com: Permission denied (publickey).) — cast hosts key ${hostId}`);
       expect(fs.existsSync(path.join(prepared.repoPath, "app.txt"))).toBe(true);
@@ -1002,12 +949,11 @@ await program.parseAsync(process.argv);
     expect(status).toContain("?? new-untracked.txt");
     expect(fs.readFileSync(path.join(ws.path, "tracked.txt"), "utf8")).toBe("tracked v2 (uncommitted)\n");
     expect(fs.readFileSync(path.join(ws.path, "feature.txt"), "utf8")).toBe("unpushed feature commit\n");
-    // Gitignored files travel with the seed (the person's own host, over ssh),
-    // and arrive as they are on the laptop: present, still untracked.
+    // The manifest names .env, so it arrives by the setup copy, still untracked; the seed itself does not hold it.
     expect(fs.readFileSync(path.join(ws.path, ".env"), "utf8")).toBe("SECRET_VALUE\n");
     expect(git(ws.path, "ls-files").split("\n")).not.toContain(".env");
     expect(git(ws.path, "status", "--porcelain")).not.toContain(".env");
-    expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-ab12cd").split("\n")).toContain(".env");
+    expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-ab12cd").split("\n")).not.toContain(".env");
     // The Chrome profile is excluded by the seed, not by any ignore file.
     expect(fs.existsSync(path.join(ws.path, ".codecast/workspaces/w1"))).toBe(false);
     expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-ab12cd")).not.toContain("Cookies");
@@ -1046,6 +992,30 @@ await program.parseAsync(process.argv);
     await acquireRemoteWorkspace(host, remote, "cloud-keys02", laptop, await seedForHost(prepared(mainHead), { startFrom: "origin_main" }), { onProgress: (m) => said2.push(m) });
     expect(said2.some((l) => l.startsWith("left on this machine: ") && l.includes(CONVEX))).toBe(true);
     expect(spawnSync("grep", ["-rlF", "ADMINKEY", remote], { encoding: "utf-8" }).stdout).toBe("");
+  }, 90_000);
+
+  test.each([
+    [true, false], [true, true], [false, false], [false, true],
+  ])("credential files stay except the setup files, and guessed ones stay too when the start moved to another machine (named: %p, moved: %p)", async (named, moved) => {
+    const sent = named || !moved;
+    dirtyFeatureLaptop();
+    write(laptop, "app/.env.staging", "OTHER_VALUE\n");
+    write(laptop, "app/notes.txt", "notes\n");
+    write(laptop, ".codecast/workspace.toml", `[setup]\n${named ? 'copy = [".env"]\n' : ""}install = ["true"]\n`);
+    const mainHead = refreshRemoteCheckout(host, laptop, remote).head;
+    for (const startFrom of ["checkout", "origin_main"] as const) {
+      const said: string[] = [];
+      const ws = await acquireRemoteWorkspace(host, remote, `cloud-names-${startFrom === "checkout" ? 1 : 2}`, laptop, await seedForHost(prepared(mainHead), { startFrom }), { onProgress: (m) => said.push(m), moved });
+      expect(fs.existsSync(path.join(ws.path, ".env"))).toBe(sent);
+      expect(fs.existsSync(path.join(ws.path, "app/.env.staging"))).toBe(false);
+      expect(fs.existsSync(path.join(ws.path, "app/notes.txt"))).toBe(startFrom === "checkout");
+      const root = fs.realpathSync(laptop);
+      const expected = [...(sent ? [] : [".env"]), ...(startFrom === "checkout" ? ["app/.env.staging"] : [])].map((f) => path.join(root, f)).sort();
+      const line = said.find((l) => l.startsWith("left on this machine: "));
+      expect(line ? line.slice("left on this machine: ".length).split(", ").sort() : []).toEqual(expected);
+      expect(said.some((l) => l.includes("copy under [setup]"))).toBe(expected.length > 0);
+    }
+    expect(spawnSync("grep", ["-rlF", "OTHER_VALUE", remote], { encoding: "utf-8" }).stdout).toBe("");
   }, 90_000);
 
   test("the seed ref is pushed only after the name is reserved, and dropped when the acquire fails after the push", async () => {

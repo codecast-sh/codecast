@@ -30,7 +30,8 @@ mock.module("../../lib/teamFeatures", () => ({
 }));
 mock.module("../../store/inboxStore", () => ({
   ...realStore,
-  useInboxStore: (selector: (st: any) => unknown) => selector(state()),
+  // The real store is also read outside React, some of it as a module loads.
+  useInboxStore: Object.assign((selector: (st: any) => unknown) => selector(state()), { getState: state }),
   useTrackedStore: state,
 }));
 

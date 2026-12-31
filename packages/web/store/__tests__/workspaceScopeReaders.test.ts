@@ -22,7 +22,7 @@ const stateIn = (team: string | null, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-const row = (id: string, team: string) => ({ _id: id, workspace: `team:${team}`, team_id: team, updated_at: 1, timestamp: 1, created_at: 1 });
+const row = (id: string, team: string) => ({ _id: id, workspace: `team:${team}`, team_id: team, updated_at: 1, timestamp: 1, created_at: 1, started_at: 1 });
 
 describe("workspace collections read through the chokepoint", () => {
   for (const key of WORKSPACE_SCOPED_KEYS) {

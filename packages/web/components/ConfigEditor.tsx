@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useMemo, type MutableRefObject } from "react";
 import { useQuery, useMutation } from "convex/react";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { Bot, ChevronDown, ChevronLeft, FileText, Flag, Keyboard, Plug, Plus, Settings } from "lucide-react";
 import { useInboxStore } from "../store/inboxStore";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -485,7 +486,7 @@ export function ConfigEditor() {
   useMountEffect(() => { setDeskClass(desktopHeaderClass()); });
   const sentPathsRef = useRef<string | null>(null);
   const listCmd = useConfigCommand();
-  const projects = useQuery(api.projects.webList, {});
+  const projects = useStoredQuery(api.projects.webList, {}, { keep: false });
   // Local-first: the persisted projects collection usually already holds the
   // roster, so the config_list command goes out immediately instead of
   // waiting a round-trip. Keyed on the PATH SET, not a sent-once flag: if the
@@ -493,10 +494,10 @@ export function ConfigEditor() {
   // cache), the command re-runs and the listing self-corrects.
   const cachedProjects = useInboxStore((s) => s.projects);
   const projectRows = useMemo(() => {
-    if (projects !== undefined) return projects;
+    if (projects.live) return projects.data;
     const rows = Object.values(cachedProjects ?? {});
     return rows.length > 0 ? rows : undefined;
-  }, [projects, cachedProjects]);
+  }, [projects.live, projects.data, cachedProjects]);
 
   useWatchEffect(() => {
     if (projectRows === undefined) return;

@@ -10,7 +10,9 @@
 // it read the same shape.
 import { parseDuration } from "../time";
 import { parseRelease } from "../changes/classify";
+import type { LeasePlace } from "./leasePlace";
 import type { SessionPriorityRef } from "./priorities";
+import type { ShipAsk, ShipHold, ShipReview } from "./shipStatus";
 
 /** Where a target's command runs. */
 export const DEPLOY_TARGET_RUNS = ["here", "push"] as const;
@@ -420,10 +422,10 @@ export function fileShipsTo(t: TargetPaths, file: string): boolean {
 
 /**
  * Whether a commit ships to a target: it touches a file the target ships. A commit whose files are unknown (null)
- * counts; one known to change no file (`[]`, an empty merge whose work landed in an earlier commit) ships nowhere.
+ * counts unless the target exempts every path; one known to change no file (`[]`, an empty merge whose work landed in an earlier commit) ships nowhere.
  */
 export function commitTouchesTarget(t: TargetPaths, files: readonly string[] | null | undefined): boolean {
-  if (files == null) return true;
+  if (files == null) return !t.unless?.includes("**");
   if (!files.length) return false;
   if (!t.paths?.length && !t.unless?.length) return true;
   return files.some((f) => fileShipsTo(t, f));
@@ -578,16 +580,29 @@ export type ShippingRun = {
   task_id: string | null;
   task_short_id: string | null;
   task_title: string | null;
+  /** The change it carries (changes.md), its words null when it is in another workspace than the run. */
+  change_id?: string;
+  change_short_id?: string | null;
+  change_title?: string | null;
   workflow_slug: string | null;
   workflow_label: string | null;
   current_node_id: string | null;
   current_node_label: string | null;
   /** `started_at`: when the run last entered the station, which dates the brief a session it waits on was sent. */
-  node_statuses: Array<{ node_id: string; status: "pending" | "running" | "completed" | "failed"; started_at?: number }>;
+  node_statuses: Array<{ node_id: string; status: "pending" | "running" | "completed" | "failed"; started_at?: number; completed_at?: number; /** A session works this station (its own word says little of the stage). */ driven?: boolean; label?: string }>;
   pr: { repository: string; number: number; first_head_sha: string; head_sha: string; at: number } | null;
   fail_reason: string | null;
   /** The session the run waits on at a station it works (its fix), `blocked` while that session waits on a person. */
-  waiting_on_session?: { node_id: string; conversation_id: string; since: number; blocked?: boolean } | null;
+  waiting_on_session?: { node_id: string; conversation_id: string; since: number; blocked?: boolean; note?: string } | null;
+  /** Its place in the repository's merge line, while it holds the turn or waits for it (leasePlace.ts). */
+  lease_place?: LeasePlace | null;
+  /** What its task was made to wait for on purpose, still open; and who can answer the decision it waits on. */
+  holds?: ShipHold[];
+  ask?: ShipAsk | null;
+  /** A stopped change still owed to whoever shipped it: what happens to it next, and since when it is owed. */
+  owed?: { why: string; since: number } | null;
+  /** The latest review verdict on its task since it began; null when none. */
+  review?: ShipReview | null;
   /** The CI station's verdict and the reviewer's, as their stations reported them; the merge once it landed. */
   ci_verdict?: { green: boolean; head_sha: string; at: number } | null;
   /** `head_sha`: the head the reviewer read; a verdict binds to it (verdictOnHead). */
@@ -607,6 +622,8 @@ export type ShippingRun = {
   /** The spawner is a stand-in (the project lead's standing session), not the session that pressed Ship. */
   stand_in?: boolean;
   spawner_conversation_id: string | null;
+  /** The session its task was filed from: only the id, whose title comes from the viewer's own store. */
+  origin_conversation_id?: string | null;
   primary_conversation_id: string | null;
   project_path: string | null;
   user_id: string;
@@ -623,12 +640,26 @@ export type ShippingRun = {
 export type ShippingShipper = {
   run_id: string;
   task_short_id: string | null;
+  change_id?: string;
   merged_sha: string | null;
   spawner_conversation_id: string | null;
   user_id: string | null;
   stand_in: boolean;
   created_at: number;
+  /** When a merged run's change reached main, and when its last landing began (landingSince): what a change on its way
+   *  is timed against. Absent for an unmerged run and from an older server. */
+  merged_at?: number;
+  landing_at?: number;
 };
+
+type Station = { node_id: string; started_at?: number };
+/** A station that takes an approved change onto main: a land segment's own, or the pull request's merge. */
+export const isLandingStation = (id: string | null | undefined): boolean => !!id && (/(^|__)(land|merge)(__|$)/.test(id));
+/** When a run last began to land, from its stations (each keeps only its last visit); null when none has started. */
+export function landingSince(stations: ReadonlyArray<Station>): number | null {
+  const at = stations.flatMap((n) => (isLandingStation(n.node_id) && n.started_at != null ? [n.started_at] : []));
+  return at.length ? Math.min(...at) : null;
+}
 
 export type ShippingRuns = { runs: ShippingRun[]; shippers: ShippingShipper[] };
 

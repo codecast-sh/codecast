@@ -67,6 +67,9 @@ test("Mark done, Stash, Close and Restore paint the row's status and ride their 
     // A sleeping one's Close undoes back to sleep: its snooze rides the undo, and it is in the Sleeping fold again.
     const until = NOW + DAY;
     await act(async () => { resetPriorities(); useInboxStore.getState().syncTable("priorities", [{ ...stored("pri-2"), snoozed_until: until }] as any, { isDelta: true }); });
+    // The list repaints a moment after the write: only then is the row in the fold, which starts closed.
+    await page.waitFor(() => !!document.querySelector("[data-sleeping-toggle]"));
+    await openSleeping();
     await press(rowAct("pri-2", "close"));
     expect(stored("pri-2").snoozed_until).toBeUndefined();
     await act(async () => undoButtons.get("Closed “One simple ship flow”")!());

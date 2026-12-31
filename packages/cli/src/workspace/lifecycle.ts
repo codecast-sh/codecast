@@ -21,6 +21,7 @@
 
 import { execFileAsync } from "../proc.js";
 import { execFileSyncToFile, execFileToFile, halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
+import { makeWorktreesDir } from "./worktreesDir.js";
 import { materializing } from "./materializeSlot.js";
 import { DiskFullError, worktreeDiskRefusal } from "../diskFull.js";
 import { WIP_SNAPSHOT_SUBJECT } from "../wipSnapshot.js";
@@ -51,8 +52,10 @@ import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { ROOT_WORKSPACE_NAME, currentBranchOf, isRootState, refreshRootBranch } from "./rootRecord.js";
 import { runSetup } from "./setup.js";
 import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR, type TrashHooks } from "./trash.js";
-import { refuseHeld } from "./treePolicy.js";
+import { heldReason, refuseHeld } from "./treePolicy.js";
+import { freePort, ownPortBlock } from "../portBlock.js";
 import { withWorktreeAdd } from "./worktreeAdd.js";
+import { madeTree, type MadeTree } from "./madeTree.js";
 import { branchExists, branchTip, clearLeftover, dropRecord, dropSeed, firstStderrLine, gitArgv, gitFailure, leftoverOf, pruneWorktrees, removeMade, resolveCommit } from "./acquireLeftovers.js";
 import type {
   AcquireOptions,
@@ -71,6 +74,8 @@ export interface AcquireResult {
   workspace: Workspace;
   /** True if the workspace was created fresh; false if attached to existing. */
   created: boolean;
+  /** Set when this very call had git make the worktree; `created` is also true for a checkout without a record that it took over. */
+  made?: MadeTree;
   notices?: string[];
 }
 
@@ -160,6 +165,15 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       }
       return { workspace: ws, created: false };
     }
+  }
+
+  // The half-made folder a retry takes over below would be moved away and its entry pruned, and so would the entry of
+  // every other worktree whose folder is missing: refused where the never-touch list covers something here, before the
+  // record or anything else changes.
+  const halfMade = path.join(repoRoot, WORKTREES_DIR, name);
+  if (existingBefore && existingBefore.state !== "ready" && !opts.startPoint && fs.existsSync(halfMade) && !ownCheckout(halfMade)) {
+    const held = heldReason(repoRoot);
+    if (held) throw new Error(`${halfMade} is half made (git does not see it as a checkout of its own) and stays: ${held}. Take another name`);
   }
 
   // Anything past here makes a tree, and a disk short of room takes none (diskFull.ts diskRoomShort): refused before
@@ -279,7 +293,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       }
 
       // Copy gitignored files from main worktree.
-      copyWorkspaceFiles(manifest, repoRoot, made.path, inputRoot, freshWorktree);
+      if (!opts.skipCopy) copyWorkspaceFiles(manifest, repoRoot, made.path, inputRoot, freshWorktree);
 
       // Borrow the shared dependency directories (ct-49541): the ones the
       // project asks for, and detected ones its setup leaves alone.
@@ -296,6 +310,8 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     if (!opts.skipHooks) {
       await runHook("after-create", ctxBase, opts.onStep);
     }
+    // Without the record the cleanup compares with the main checkout, so a start does not fail over it.
+    if (seed && freshWorktree) await import("./agentFiles.js").then((m) => m.recordAgentFiles(repoRoot, name, created.path)).catch(() => {});
 
     // Validate contract and persist final state.
     const ws: Workspace = {
@@ -314,16 +330,17 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     ws.contract = contract;
     ws.state = contract.ok ? "ready" : "broken";
     writeState(repoRoot, workspaceToState(ws));
-    return { workspace: ws, created: !existing, notices };
+    return { workspace: ws, created: !existing, notices, ...(created.made ? { made: madeTree(created.path) } : {}) };
   } catch (err) {
     // A failed setup removes the worktree and branch it made, so a retry starts clean instead of tripping over them
     // (ct-111636: each failed change run left both behind and blocked the next). What was there before stays.
-    await removeMade(repoRoot, {
+    const kept = await removeMade(repoRoot, {
       worktree: freshWorktree ? worktreePath : undefined,
       branches: [branch, opts.altBranch].filter((b): b is string => !!b && !branchesBefore.has(b)),
     });
-    // A record this attempt made goes with them, and its ports with it; one it found is kept, broken, for heal.
-    if (!existing) await dropRecord(repoRoot, name);
+    // A record this attempt made goes with them, and its ports with it; one it found is kept, broken, for heal, and so
+    // is one whose tree stays on a held machine.
+    if (!existing && !(kept && freshWorktree && fs.existsSync(worktreePath))) await dropRecord(repoRoot, name);
     else setState(repoRoot, name, "broken");
     throw err;
   }
@@ -766,9 +783,11 @@ async function launchWorkspaceChrome(
   resourceIndex: number,
 ): Promise<ChromeBinding> {
   const { base, range } = manifest.browser.cdpPort;
+  const own = ownPortBlock();
   // Try indices resourceIndex..resourceIndex+9 to find a free CDP port.
-  let chosenPort = -1;
-  for (let i = resourceIndex; i < resourceIndex + 10; i++) {
+  // A shared machine's users keep to their own ports, which no other user can reach.
+  let chosenPort = own ? await freePort(own) : -1;
+  for (let i = resourceIndex; chosenPort < 0 && i < resourceIndex + 10; i++) {
     const candidate = base + i * range;
     if (await isPortFree(candidate)) {
       chosenPort = candidate;
@@ -868,23 +887,22 @@ async function recreateSeededWorktree(repoRoot: string, name: string, branch: st
  * daemon's timer: a synchronous `git worktree add` on a repo this size freezes
  * delivery, injection and the heartbeat for the seconds it runs (ct-49540).
  */
-async function createGitWorktree(repoRoot: string, name: string, branch: string, startPoint?: string, altBranch?: string): Promise<{ path: string; branch: string }> {
-  const worktreeDir = path.join(repoRoot, WORKTREES_DIR);
-  const worktreePath = path.join(worktreeDir, name);
-  await fs.promises.mkdir(worktreeDir, { recursive: true });
+async function createGitWorktree(repoRoot: string, name: string, branch: string, startPoint?: string, altBranch?: string): Promise<{ path: string; branch: string; made: boolean }> {
+  const worktreePath = path.join(repoRoot, WORKTREES_DIR, name);
+  makeWorktreesDir(repoRoot);
 
   if (startPoint) {
     if (fs.existsSync(worktreePath)) throw new Error(`worktree directory ${worktreePath} already exists`);
     const add = (b: string) => withWorktreeAdd(repoRoot, () => execFileToFile("git", ["worktree", "add", "--no-track", "-b", b, worktreePath, startPoint], { cwd: repoRoot }));
     try {
       await add(branch);
-      return { path: worktreePath, branch };
+      return { path: worktreePath, branch, made: true };
     } catch (err) {
       const { all, line } = gitFailure(err);
       if (!altBranch || !/already exists|cannot lock ref/i.test(all)) throw new Error(`git worktree add -b ${branch}: ${line}`);
       try {
         await add(altBranch);
-        return { path: worktreePath, branch: altBranch };
+        return { path: worktreePath, branch: altBranch, made: true };
       } catch (err2) {
         throw new Error(`git worktree add -b ${altBranch}: ${firstStderrLine(err2)}`);
       }
@@ -894,7 +912,7 @@ async function createGitWorktree(repoRoot: string, name: string, branch: string,
   if (fs.existsSync(worktreePath)) {
     // Made before, unless a killed `git worktree add` left the folder without its .git link (worktreeLegacy.ts ownCheckout).
     if (!ownCheckout(worktreePath)) throw new Error(halfMadeWorktree(worktreePath, name));
-    return { path: worktreePath, branch };
+    return { path: worktreePath, branch, made: false };
   }
 
   // Try create-new-branch path first; fall back to attaching to existing branch.
@@ -904,5 +922,5 @@ async function createGitWorktree(repoRoot: string, name: string, branch: string,
     // Branch may already exist (e.g., from a previous broken attempt).
     await withWorktreeAdd(repoRoot, () => execFileToFile("git", ["worktree", "add", worktreePath, branch], { cwd: repoRoot }));
   }
-  return { path: worktreePath, branch };
+  return { path: worktreePath, branch, made: true };
 }

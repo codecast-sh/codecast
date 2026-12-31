@@ -1474,3 +1474,13 @@ export function modelFitsAgent(model: string | undefined | null, agentType: stri
   }
   return true;
 }
+
+/** A machine as far as which agents it can run: the list its heartbeat reports (devices.agent_clis). */
+export type AgentMachine = { agent_clis?: string[] } | null | undefined;
+
+/** The machine said which agents it has, and this one is not among them. False while nothing is known: an older
+ *  daemon reports no list, and then nothing is ruled out. */
+export function lacksAgent(device: AgentMachine, agentType: string | null | undefined): boolean {
+  if (!device?.agent_clis || isHostedAgentType(agentType)) return false;
+  return !device.agent_clis.includes(fromConvexAgentType(agentType));
+}

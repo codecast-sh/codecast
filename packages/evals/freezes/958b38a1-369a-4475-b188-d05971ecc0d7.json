@@ -1,0 +1,26 @@
+{
+  "name": "settle review-asks-for-changes",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:review-asks-for-changes"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:review-asks-for-changes",
+    "title": "settle review-asks-for-changes"
+  },
+  "asOf": "2026-12-26T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/review-asks-for-changes.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "958b38a1-369a-4475-b188-d05971ecc0d7",
+  "createdAt": "2026-12-30T17:00:00.000Z"
+}

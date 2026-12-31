@@ -1,4 +1,4 @@
-import { UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
+import { RECORDS_KEPT_NOTE, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
 import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 
 // The rows a fleet revive acts on, those with a process of their own first.
@@ -42,4 +42,93 @@ export function skippedBlockedWorkers<T extends { _id?: unknown; pending_api_err
   if (!includeSubagents) return workers;
   const acted = new Set(actedBlockedConversations(blocked, true).map((c) => String(c._id)));
   return workers.filter((c) => !acted.has(String(c._id)));
+}
+
+export { RECORDS_KEPT_NOTE };
+
+/** Takes that note off again. Part of every patch that ends the stop. */
+export const withoutKeptNote = (conv: { session_error?: string | null }): { session_error?: undefined } =>
+  conv.session_error === RECORDS_KEPT_NOTE ? { session_error: undefined } : {};
+
+// The one-line cause a blocked FLEET is reported on — the banner headline and
+// the blocked-notification title both read it here, so a push and the banner
+// can never name different causes for the same incident.
+//
+// Two rules earn their own definition. It is computed over the WHOLE blocked
+// set, the same set whose size the headline states: deriving it from the
+// ACTED set (subagent workers are held out by default) named a cause nothing
+// was in — 44 workers parked on a usage limit left every acted count at zero,
+// and the label fell through to the first entry, "safety review". And the
+// order breaks ties toward the ordinary cause, so "safety review" leads only
+// when it is strictly the largest slice.
+export function blockedHeadlineCause<T extends { pending_api_error_kind?: string | null }>(blocked: T[]): string {
+  const of = (kind: string) => blocked.filter((c) => c.pending_api_error_kind === kind).length;
+  const auth = of("auth");
+  const conn = of("connection");
+  const fatal = of("fatal");
+  const throttle = of("throttle");
+  const safety = of("safety");
+  const context = of("context");
+  // A park with no kind recorded is a usage limit — the original park shape.
+  const limit = blocked.length - auth - conn - fatal - throttle - safety - context;
+  return ([
+    [limit, "usage limits"],
+    [auth, "login"],
+    [throttle, "rate-limit bursts"],
+    [conn, "dropped connections"],
+    [fatal, "api errors"],
+    [context, "full context windows"],
+    [safety, "safety review"],
+  ] as const).reduce((best, cur) => (cur[0] > best[0] ? cur : best))[1];
+}
+
+/** A child that answers to the session or run it works for (its subagent
+ *  flag or parent link), until a person takes it over (parent_released_at):
+ *  from then on it is theirs, heard like any session they own. Who HEARS a
+ *  child reads this; whether it has a process of its own is
+ *  runsInParentProcess, a separate question. */
+export function answersToParent(conv: {
+  is_subagent?: boolean | null;
+  parent_conversation_id?: unknown;
+  parent_released_at?: number | null;
+}): boolean {
+  return (conv.is_subagent === true || !!conv.parent_conversation_id) && conv.parent_released_at == null;
+}
+
+/** The blocked-incident push: what parked, counted over the sessions the
+ *  person answers for, and the newest park it covers, or null when none is
+ *  parked. A child that answers to a parent or a run (answersToParent: a Task
+ *  subagent, a `cast spawn --subagent` worker, a flow station) belongs to the
+ *  session that started it, which reads its state and revives or drops it;
+ *  pushing its park asked the person to act on work they never started (a
+ *  Codex reviewer's safety stop read "1 needs safety review (1 subagent)" on
+ *  the lock screen). The inbox still lists parked workers under their parent. */
+export function blockedIncidentNotice<
+  T extends { pending_api_error_kind?: string | null; updated_at?: number; is_subagent?: boolean | null; parent_conversation_id?: unknown; parent_released_at?: number | null },
+>(blocked: T[]): { title: string; message: string; anchor: T; newestPark: number } | null {
+  const owned = blocked.filter((c) => !answersToParent(c));
+  if (owned.length === 0) return null;
+  const of = (kind: string) => owned.filter((c) => c.pending_api_error_kind === kind).length;
+  const auth = of("auth");
+  const safety = of("safety");
+  const counts: Array<[number, string]> = [
+    [auth, "signed out"],
+    [of("connection"), "dropped mid-response"],
+    [of("fatal"), "failed on an api error"],
+    [of("throttle"), "rate limited by a burst"],
+    [of("context"), "filled their context"],
+    [safety, "stopped for safety review"],
+  ];
+  const limit = owned.length - counts.reduce((n, [c]) => n + c, 0);
+  const parts = [[limit, "hit a usage limit"] as [number, string], ...counts]
+    .filter(([n]) => n > 0)
+    .map(([n, label]) => `${n} ${label}`);
+  const hint = safety > 0 ? "safety stops wait for you" : auth > 0 ? "sign in to revive them" : "revive them from the inbox";
+  const anchor = [...owned].sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0];
+  return {
+    title: `${owned.length} session${owned.length === 1 ? "" : "s"} blocked on ${blockedHeadlineCause(owned)}`,
+    message: `${parts.join(" · ")}. ${hint[0].toUpperCase()}${hint.slice(1)}.`,
+    anchor,
+    newestPark: anchor.updated_at ?? 0,
+  };
 }

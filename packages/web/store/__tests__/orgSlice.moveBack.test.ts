@@ -17,7 +17,7 @@ const withFailover = (): OrgTree => {
   return t;
 };
 const run = (data: OrgSliceData, ...args: any[]): OrgSliceData => runAs("moveOrgRoleBack", data, ...args);
-const runAs = (name: "moveOrgRoleBack" | "keepOrgRoleHere", data: OrgSliceData, ...args: any[]): OrgSliceData => {
+const runAs = (name: "moveOrgRoleBack" | "keepOrgRoleHere" | "moveOrgRoleNow", data: OrgSliceData, ...args: any[]): OrgSliceData => {
   const slice = createOrgSlice();
   return mutate(data, (draft) => { (slice[name] as any).call(draft, ...args); });
 };
@@ -65,5 +65,31 @@ describe("keep here", () => {
     const notices = dropRejectedOrgIntent(store(own), "keepOrgRoleHere", [ROLE]);
     expect(own).toEqual([st.orgIntents[0].id]);
     expect(notices[0]).toBe("Keeping @" + roleOf(withFailover()).handle + " on cloud-1 was refused.");
+  });
+});
+
+describe("move now", () => {
+  const KEPT: RoleFailover = { ...FAILOVER, to: undefined, cross_user: undefined, kept: true, next: { device_id: "cloud-1", label: "cloud-1", user_id: "fixture-user-me" } };
+  const withKept = (): OrgTree => { const t = withFailover(); roleOf(t).failover = JSON.parse(JSON.stringify(KEPT)); return t; };
+
+  it("clears the held line at once, settles on the move's line, and a refusal puts it back", () => {
+    const st = runAs("moveOrgRoleNow", { orgTree: withKept(), orgIntents: [] }, ROLE, "cloud-1");
+    expect(roleOf(st.orgTree).failover).toBeUndefined();
+    expect(roleOf(mergeOrgTree(withKept(), st.orgIntents).tree).failover).toBeUndefined();
+    const moved = withKept();
+    roleOf(moved).failover = { ...FAILOVER, at: 2000 };
+    const settled = mergeOrgTree(moved, st.orgIntents);
+    expect(settled.intents).toHaveLength(0);
+    expect(roleOf(settled.tree).failover?.at).toBe(2000);
+    const reverted: string[] = [];
+    const notices = dropRejectedOrgIntent({ orgIntents: st.orgIntents, dropOrgIntent: () => {}, revertOrgIntent: (id) => reverted.push(id) }, "moveOrgRoleNow", [ROLE, "cloud-1"]);
+    expect(reverted).toEqual([st.orgIntents[0].id]);
+    expect(notices[0]).toBe(`Moving @${roleOf(withKept()).handle} to cloud-1 was refused.`);
+  });
+
+  it("does nothing for a role with no machine to go to", () => {
+    const t = withKept();
+    delete roleOf(t).failover!.next;
+    expect(runAs("moveOrgRoleNow", { orgTree: t, orgIntents: [] }, ROLE, "cloud-1").orgIntents).toHaveLength(0);
   });
 });

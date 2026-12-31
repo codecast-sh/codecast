@@ -4,7 +4,7 @@
 // fails when this list and what it registers differ.
 import type { HttpRouter } from "convex/server";
 import type { LazyRoute } from "./lazyHttp";
-import { GITHUB_CONNECT_CALLBACK_PATH } from "./httpPaths";
+import { GITHUB_CONNECT_CALLBACK_PATH, SIGN_IN_KEYS_PATH } from "./httpPaths";
 
 const cli = (path: string): LazyRoute[] => [
   { path, method: "POST" },
@@ -21,16 +21,18 @@ export const LAZY_ROUTE_GROUPS = {
     routes: [
       { path: "/.well-known/openid-configuration", method: "GET" },
       { path: "/.well-known/jwks.json", method: "GET" },
+      { path: SIGN_IN_KEYS_PATH, method: "GET" },
       { pathPrefix: "/api/auth/signin/", method: "GET" },
       { pathPrefix: "/api/auth/callback/", method: "GET" },
       { pathPrefix: "/api/auth/callback/", method: "POST" },
       { path: GITHUB_CONNECT_CALLBACK_PATH, method: "GET" },
     ],
     load: async () => {
-      const { auth } = await import("../auth");
+      const { auth, signInKeys } = await import("../auth");
       const { githubConnectCallback } = await import("./githubConnect");
       return (router) => {
         auth.addHttpRoutes(router);
+        router.route({ path: SIGN_IN_KEYS_PATH, method: "GET", handler: signInKeys });
         router.route({ path: GITHUB_CONNECT_CALLBACK_PATH, method: "GET", handler: githubConnectCallback });
       };
     },

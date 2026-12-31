@@ -8,14 +8,14 @@
 
 import { v } from "convex/values";
 import { resendTransportForBrand, senderAddress } from "@platform/email";
-import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "../_generated/api";
-import { internalAction, mutation } from "../functions";
+import { internalAction, internalMutation, mutation } from "../functions";
 import { BRAND, type RenderedEmail } from "./render";
 import {
   emailChanged,
   passkeyAdded,
   passwordChanged,
+  signInAdded,
   teamInvite,
   welcome,
 } from "./templates";
@@ -99,6 +99,17 @@ export const sendPasskeyAdded = internalAction({
   },
 });
 
+export const sendSignInAdded = internalAction({
+  args: { email: v.string(), provider: v.string(), added_at: v.number(), settings_url: v.string() },
+  handler: async (_ctx, args) => {
+    await deliver(
+      args.email,
+      signInAdded({ email: args.email, provider: args.provider, addedAt: args.added_at, settingsUrl: args.settings_url }),
+      "sign-in-added",
+    );
+  },
+});
+
 export const sendEmailChanged = internalAction({
   args: { old_email: v.string(), new_email: v.string(), changed_at: v.number(), settings_url: v.string() },
   handler: async (_ctx, args) => {
@@ -110,26 +121,28 @@ export const sendEmailChanged = internalAction({
   },
 });
 
-// ---------------------------------------------------------------------------
-// Client entry points
-// ---------------------------------------------------------------------------
-
 /**
- * Called by the reset-password page after a successful reset-verification.
- * Convex Auth's Password provider has no post-reset hook, so the client
- * reports completion; the mutation only ever emails the AUTHENTICATED user's
- * own address, so the worst a malicious caller can do is notify themselves.
+ * A password was just reset: mail the security notice to the person's own
+ * address. auth.ts runs this inside the sign-in action that stored the new
+ * password, so the notice does not depend on what the client does next.
  */
-export const notifyPasswordChanged = mutation({
-  args: {},
-  handler: async (ctx) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const user = await ctx.db.get(userId);
+export const passwordWasReset = internalMutation({
+  args: { user_id: v.id("users") },
+  handler: async (ctx, args) => {
+    const user = await ctx.db.get(args.user_id);
     if (!user?.email) return;
     await ctx.scheduler.runAfter(0, internal.emails.send.sendPasswordChanged, {
       email: user.email,
       changed_at: Date.now(),
     });
   },
+});
+
+/**
+ * Tabs opened before the notice moved to the server still call this after a
+ * reset. It does nothing, because passwordWasReset has already mailed them.
+ */
+export const notifyPasswordChanged = mutation({
+  args: {},
+  handler: async () => {},
 });

@@ -9,7 +9,7 @@ import { frameRef } from "@codecast/shared/artifacts/board";
 import { EntityIdPill } from "../EntityIdPill";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { useEntityResolution } from "../../lib/entityDisplay";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { BoardFrameContext } from "../../lib/boards/frameContext";
 import type { BoardEl } from "./boardTypes";
 
@@ -18,7 +18,7 @@ function FrameChip({ refId, title }: { refId: string; title: string }) {
   const { docId } = useContext(BoardFrameContext);
   const r = useEntityResolution(refId);
   const fromCall = r.entity?.from_call ? String(r.entity.from_call) : null;
-  const { data: call } = useQueryNoThrow(api.transcripts.webGetCallRef, fromCall && docId ? { ref: fromCall } : "skip");
+  const { data: call } = useStoredQuery(api.transcripts.webGetCallRef, fromCall && docId ? { ref: fromCall } : "skip");
   if (r.served && !r.entity) return <>{title || refId}</>;
   const isNew = !!docId && (call as { board?: string | null } | null | undefined)?.board === docId;
   return (

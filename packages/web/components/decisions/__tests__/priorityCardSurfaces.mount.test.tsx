@@ -125,7 +125,7 @@ test("the Answered feed draws a card's record, not its options, and opens the ca
   const { container, unmount } = await mount(<AnsweredFeed rows={[answered]} />);
   const record = container.querySelector("[data-answered-feed-priority-card]") as HTMLAnchorElement;
   expect(record.textContent).toContain(`Accepted 3 of ${card.changes.length}`);
-  expect(record.getAttribute("href")).toBe("/decisions/sd-9001");
+  expect(record.getAttribute("href")).toBe("/decisions/sd-9001?in=queue");
   expect(container.querySelector("[data-answered-feed-options]")).toBeNull();
   expect(container.querySelector("[data-answered-feed-session]")).toBeNull();
   expect(container.textContent).not.toContain("Host session title");
@@ -147,7 +147,7 @@ test("a list row that cannot join a selection draws no checkbox", async () => {
 });
 
 test("a card's page pager is a phone target: no key caps on a narrow or touch screen", async () => {
-  const step: any = { pos: { at: 0, prev: null, next: "sd-2" }, total: 2, go: () => {} };
+  const step: any = { scope: { kind: "queue" }, pos: { at: 0, prev: null, next: "sd-2" }, total: 2, go: () => {} };
   const touch = await mount(<DecisionPager step={step} touch />);
   expect([...touch.container.querySelectorAll("kbd")].every((k) => k.parentElement!.className === KEYS_ONLY)).toBe(true);
   expect(touch.container.querySelector("button")!.className).toContain("max-[520px]:min-h-11");

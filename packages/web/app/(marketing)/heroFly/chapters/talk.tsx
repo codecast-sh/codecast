@@ -45,7 +45,7 @@ export function ApiSide({ now }: PartProps) {
       </FilmGrow>
       <FilmGrow at={TALK_AT.replyReceived}>
         <div {...fly("pairA/talk.reply")}>
-          <SessionMessageBlock from={SESSIONS.ui.shortId} body={REPLY} timestamp={now - 2_000} />
+          <SessionMessageBlock from={SESSIONS.ui.shortId} body={REPLY} timestamp={now - 2_000} defaultOpen />
         </div>
       </FilmGrow>
       <FilmGrow at={TALK_AT.prompt}>
@@ -80,7 +80,7 @@ export function UiSide({ now }: PartProps) {
     <div className={`px-3 pb-1 ${NARROW_CARDS}`}>
       <FilmGrow at={TALK_AT.received}>
         <div {...fly("pairB/talk.received")}>
-          <SessionMessageBlock from={SESSIONS.api.shortId} body={MESSAGE} timestamp={now - 40_000} />
+          <SessionMessageBlock from={SESSIONS.api.shortId} body={MESSAGE} timestamp={now - 40_000} defaultOpen />
         </div>
       </FilmGrow>
       <FilmGrow at={TALK_AT.reply}>
@@ -137,7 +137,7 @@ export function ForkFeed({ now }: PartProps) {
 export function EnvelopeFlyer({ now }: PartProps) {
   return (
     <div className={`w-[500px] -translate-x-1/2 -translate-y-1/2 rounded-md bg-sol-bg p-1 shadow-[0_18px_40px_-12px_rgba(0,43,54,0.45)] ${NARROW_CARDS}`}>
-      <SessionMessageBlock from={SESSIONS.api.shortId} body={MESSAGE} timestamp={now - 1_000} />
+      <SessionMessageBlock from={SESSIONS.api.shortId} body={MESSAGE} timestamp={now - 1_000} defaultOpen />
     </div>
   );
 }
@@ -145,7 +145,7 @@ export function EnvelopeFlyer({ now }: PartProps) {
 export function EnvelopeBackFlyer({ now }: PartProps) {
   return (
     <div className={`w-[500px] -translate-x-1/2 -translate-y-1/2 rounded-md bg-sol-bg p-1 shadow-[0_18px_40px_-12px_rgba(0,43,54,0.45)] ${NARROW_CARDS}`}>
-      <SessionMessageBlock from={SESSIONS.ui.shortId} body={REPLY} timestamp={now - 1_000} />
+      <SessionMessageBlock from={SESSIONS.ui.shortId} body={REPLY} timestamp={now - 1_000} defaultOpen />
     </div>
   );
 }

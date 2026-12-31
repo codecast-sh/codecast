@@ -164,7 +164,7 @@ describe("precheck gate", () => {
 
   it("a server without firing stamps derives the source from the schedule, never the old row", async () => {
     const task = injectTask("exit 1", { project_path: dir, last_run_source: "manual" });
-    const { scheduler, calls } = makeScheduler([task], { claimResult: () => ({ status: "running" }) });
+    const { scheduler, calls } = makeScheduler([task], { claimResult: ({ last_run_source: _old, ...t }) => ({ ...t, status: "running" }) });
     await scheduler.poll();
     expect(calls.skipped[0].source).toBe("recurring");
     expect(calls.injected).toEqual([]);

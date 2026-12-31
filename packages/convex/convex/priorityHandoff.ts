@@ -5,9 +5,9 @@
 // row's triage), and each open task assigned to the passer is assigned to the
 // teammate. A teammate's own Start on it, a role's session, a session the
 // teammate cannot read (a private one) and a task someone else holds stay
-// where they are. Its own session runs as its owner, so it
-// ends and the teammate's starts (prioritySessions endSessionForPass,
-// passedSession); its corrections and notes go with it. The teammate is told
+// where they are. Its orchestrator runs as its owner, so it
+// ends (prioritySessions endSessionForPass), and the teammate starts one of
+// their own if they want it, told by a note (notePassed); its corrections and notes go with it. The teammate is told
 // once, not once per session and task, by a notice that opens the priority.
 
 import { v } from "convex/values";
@@ -26,7 +26,7 @@ import { listSessionOwnerIds, listSessionTeamOwnerIds } from "./sessionOwners";
 import { performReparentSession } from "./sessionOwnership";
 import { checkConversationAccess } from "./privacy";
 import { handTask, resolveAssigneeToUserId } from "./tasks";
-import { endSessionForPass, passedSession } from "./prioritySessions";
+import { endSessionForPass, notePassed } from "./prioritySessions";
 import { type Ctx, type Priority, type Result, echo, owned } from "./priorityRead";
 
 const self = (internal as any).priorityHandoff;
@@ -118,7 +118,7 @@ export async function doPass(ctx: Ctx & { scheduler: any }, viewer: Id<"users">,
   await moveAll(ctx, "priority_corrections", p, async (c) => (String(c.user_id) === String(viewer) ? { user_id: taker._id } : null));
   await moveAll(ctx, "priority_notes", p, async (n) => ({ owner: taker._id, ...((await quotable(ctx, n, taker._id)) ? {} : { source_line: undefined }) }));
   await moveAll(ctx, "priority_progress", p, async () => ({ owner: taker._id }));
-  await passedSession(ctx, p._id, from);
+  await notePassed(ctx, p._id, from);
 
   await ctx.scheduler.runAfter(0, self.passTasks, {
     priority_id: p._id, from: viewer, to: taker._id,

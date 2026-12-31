@@ -244,6 +244,15 @@ describe("channel authorization", () => {
       .toBe(true);
   });
 
+  // A link can open a room of a team this client has never loaded; the page
+  // needs its team to open that workspace.
+  test("a room's page names its channel to a member only", async () => {
+    const ctx = context(ALICE);
+    const mine = await call(listMessages, ctx, { channel_id: CHANNEL });
+    expect(mine.channel).toMatchObject({ _id: CHANNEL, team_id: TEAM });
+    expect((await call(listMessages, as(ctx, OUTSIDER), { channel_id: CHANNEL })).channel).toBeUndefined();
+  });
+
   test("a non-member reads no thread, no rail and no search", async () => {
     const ctx = context(ALICE);
     const root = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "internal" });
@@ -926,10 +935,10 @@ describe("searchMessages", () => {
     const ctx = context(ALICE);
     const sent = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "revival call booked" });
     const row = ctx.db._tables.chat_messages.find((r: any) => r._id === sent.message_id);
-    row.external_author = { name: "Faith Woods", avatar_url: "https://a/f.png" };
+    row.external_author = { name: "Greta Holme", avatar_url: "https://a/f.png" };
     row.external = { provider: "slack", user: "U123" };
     const [hit] = (await call(searchMessages, ctx, { team_id: TEAM, q: "revival" })).results;
-    expect(hit.external_author?.name).toBe("Faith Woods");
+    expect(hit.external_author?.name).toBe("Greta Holme");
     expect(hit.external?.user).toBe("U123");
   });
 

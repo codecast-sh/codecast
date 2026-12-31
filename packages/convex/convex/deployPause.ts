@@ -1,7 +1,6 @@
 // Production paused (docs/architecture/deploys.md DP17): one record per repository saying who paused it, why, and
 // what ends it. While one stands nothing is sent to the repository's targets. Pausing and lifting are a permission
-// of their own, separate from any deploy grant: team admins, members an admin granted it, and a role holding the
-// pause authority (the Release Captain).
+// of their own, separate from any deploy grant: team admins and members an admin granted it.
 
 import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
@@ -12,24 +11,14 @@ import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
 import { repositoryArg } from "./deployTargetsState";
 import { deployTeamFor } from "./changesDeploy";
-import { roleForSession } from "./orgRoles";
 import { resolveAssigneeToUserId } from "./tasks";
 import { cancelForPause } from "./deployDispatch";
 import { PAUSE_HOLDERS, type DeployPauseView } from "@codecast/shared/contracts/deployPause";
-import { holdsPauseAuthority } from "./lib/releaseCaptain";
 
 export type PauseHolder = Doc<"deploy_pauses">["by"];
 
-/**
- * Who is pausing, as the pause records them, or null when they hold no pause: the role the calling session speaks for
- * when it holds the pause authority, else a team admin or a member an admin granted it.
- */
-export async function pauseHolderOf(ctx: any, userId: Id<"users">, teamId: Id<"teams">, fromSession?: string): Promise<PauseHolder | null> {
-  const role = fromSession ? await roleForSession(ctx, userId, fromSession).catch(() => null) : null;
-  if (role) {
-    const row: Doc<"org_roles"> | null = await ctx.db.get(role.role_id);
-    if (row && String(row.team_id) === String(teamId) && holdsPauseAuthority(row, Date.now())) return { kind: "role", name: row.name, user_id: userId, role_id: row._id };
-  }
+/** The authenticated person's pause permission; a session's role grants no production authority. */
+export async function pauseHolderOf(ctx: any, userId: Id<"users">, teamId: Id<"teams">, _fromSession?: string): Promise<PauseHolder | null> {
   const m = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId)).first();
   if (!m || (m.role !== "admin" && !m.production_pause)) return null;
   const user = await ctx.db.get(userId);
@@ -53,10 +42,11 @@ export async function activePauseOf(ctx: any, workspace: string, repository: str
 /** The pause as every reader shows it. */
 export async function pauseViewOf(ctx: any, p: Doc<"deploy_pauses">): Promise<DeployPauseView> {
   const task = p.until ? await ctx.db.get(p.until.task_id) : null;
-  const sooner = `${p.by.name} or the Release Captain`;
+  const person = p.by.kind === "role" ? await ctx.db.get(p.by.user_id) : null;
+  const sooner = p.by.kind === "role" ? (person ? personNameFor(person, null) : "the person who paused") : p.by.name;
   return {
     repository: p.repository,
-    by: p.by.name,
+    by: sooner,
     reason: p.reason,
     at: p.created_at,
     lifts: p.until
@@ -83,10 +73,9 @@ export async function pauseCore(ctx: any, by: PauseHolder, args: { workspace: st
   return (await ctx.db.get(id))!;
 }
 
-/** Whether `by` may lift `p`: whoever paused it, or the Release Captain (a role holding the pause authority). */
+/** Only the authorized person who paused may lift, including pauses recorded under their former role. */
 export function mayLift(p: Doc<"deploy_pauses">, by: PauseHolder): boolean {
-  if (by.kind === "role") return true;
-  return p.by.kind === "person" && String(p.by.user_id) === String(by.user_id);
+  return by.kind === "person" && String(p.by.user_id) === String(by.user_id);
 }
 
 /** Lift a pause, and run the auto-deploy check now: what it held goes at once, not at the cron's next pass. */
@@ -126,13 +115,13 @@ export async function pauseFor(ctx: any, userId: Id<"users">, args: ScopeArgs & 
   return { ...(await pauseViewOf(ctx, p)), cancelled };
 }
 
-/** Lift a repository's pause as the caller: whoever paused it, or the Release Captain. */
+/** Lift a repository's pause as the authorized person who paused it. */
 export async function liftFor(ctx: any, userId: Id<"users">, args: ScopeArgs): Promise<{ lifted: boolean; repository: string }> {
   const s = await scopeOf(ctx, userId, args);
   const by = await requirePauseHolder(ctx, userId, s.team_id, args.from_session);
   const p = await activePauseOf(ctx, s.workspace, s.repository);
   if (!p) return { lifted: false, repository: s.repository };
-  if (!mayLift(p, by)) throw new Error(`${p.by.name} paused production; they or the Release Captain lift it`);
+  if (!mayLift(p, by)) throw new Error(`${p.by.name} paused production; only they can lift it`);
   await liftCore(ctx, p, by.name);
   return { lifted: true, repository: s.repository };
 }

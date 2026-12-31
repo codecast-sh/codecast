@@ -1,3 +1,5 @@
+import { runDeviceFor } from "./placedChange.js";
+import { spawnSync } from "node:child_process";
 // cast flow run --device (ct-98920): which machine a run goes to, and how its
 // change gets there. Real git: an origin, the asking machine's clone and the
 // run machine's clone; the run machine's `cast ws` is a stand-in that makes a
@@ -7,11 +9,13 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, repoKeyMatches, type CastRun } from "./placedChange";
+import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, pushDenied, repoKeyMatches, standInDevice, unfitForRuns, type CastRun, type RunDevice } from "./placedChange";
 import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowChangeFile";
 import { refreezeSessionChange } from "./flowChange";
 import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
 import { lineRunDir } from "./runner";
+import { madeTree } from "../workspace/madeTree";
+import { runCopyRecord } from "./runOwnCopy";
 
 const ORIGIN = "git@github.com:codecast-sh/codecast.git";
 
@@ -32,6 +36,32 @@ describe("flowDeviceChoice", () => {
     expect(repoKeyMatches("codecast-sh/codecast", "github.com/codecast-sh/codecast")).toBe(true);
     expect(repoKeyMatches("https://github.com/codecast-sh/codecast.git", "github.com/codecast-sh/codecast")).toBe(true);
     expect(repoKeyMatches("sh/codecast", "github.com/codecast-sh/codecast")).toBe(false);
+  });
+});
+
+describe("a default machine that cannot take the run", () => {
+  const REPO = "github.com/codecast-sh/codecast";
+  const box = (id: string, o: Partial<RunDevice> & { fetch_ok?: boolean } = {}): RunDevice => ({ device_id: id, online: true, git_plane: [{ root: `/home/${id}/codecast`, origin: ORIGIN, fetch_ok: o.fetch_ok ?? true }], ...o });
+  const run = (id: string, status: string, root = `/home/${id}/codecast`) => ({ runner_device: id, status, project_path: root });
+
+  test("offline, frozen for records, kept for CI, off, or failing to fetch is unfit; another job's reservation is not", () => {
+    expect(unfitForRuns(box("a", { online: false }), REPO)).toContain("offline");
+    for (const reserved_for of ["records, until lifted", "ci: pool", "off: blocked"]) expect(unfitForRuns(box("a", { reserved_for }), REPO)).toContain(reserved_for);
+    expect(unfitForRuns(box("a", { fetch_ok: false }), REPO)).toContain("cannot fetch");
+    expect(unfitForRuns(box("a"), REPO)).toBeNull();
+    expect(unfitForRuns(box("a", { reserved_for: "codecast runs" }), REPO)).toBeNull();
+  });
+
+  test("the stand-in has finished a run in its checkout of the repository, and the fewest going", () => {
+    const devices = [box("frozen", { reserved_for: "records" }), box("busy"), box("free"), box("unproven"), box("other-repo"), box("kept", { reserved_for: "Union line" })];
+    const runs = [
+      run("frozen", "completed"), run("kept", "completed"), run("unproven", "failed"), run("other-repo", "completed", "/home/other-repo/union"),
+      run("busy", "completed"), run("busy", "running"), run("busy", "running"),
+      run("free", "completed", "/home/free/codecast/.codecast/worktrees/x"), run("free", "running"),
+    ];
+    expect(standInDevice(devices, runs, REPO)?.device_id).toBe("free");
+    expect(standInDevice(devices.filter((d) => d.device_id !== "free"), runs, REPO)?.device_id).toBe("busy");
+    expect(standInDevice([devices[0], devices[3]], runs, REPO)).toBeNull();
   });
 });
 
@@ -57,8 +87,9 @@ function fakeCast(worktrees: string): CastRun {
     const dir = path.join(worktrees, args[2] ?? "");
     if (args[1] === "path") return { code: 0, out: fs.existsSync(dir) ? dir : "", err: "" };
     if (args[1] === "acquire") {
-      if (!fs.existsSync(dir)) git(cwd, "worktree", "add", "-q", dir, args[4]);
-      return { code: 0, out: JSON.stringify({ path: dir }), err: "" };
+      const created = !fs.existsSync(dir);
+      if (created) git(cwd, "worktree", "add", "-q", dir, args[4]);
+      return { code: 0, out: JSON.stringify({ path: dir, created, ...(created ? { made: madeTree(dir) } : {}) }), err: "" };
     }
     return { code: 1, out: "", err: `unexpected cast ${args.join(" ")}` };
   };
@@ -94,6 +125,8 @@ describe("a change placed on another machine", () => {
     expect(readFrozenChange(runDir)).toMatchObject({ tip, pushed: true, session: "jx70y3y" });
     const wt = path.join(worktrees, change.worktree);
     expect(fs.readFileSync(path.join(wt, "a.ts"), "utf-8")).toBe("two\n");
+    // The run made this worktree, so it is marked as the run's own (runOwnCopy.ts).
+    expect(JSON.parse(fs.readFileSync(runCopyRecord(box, "run1"), "utf-8"))).toMatchObject({ run: "run1", tree: wt });
 
     // The subject freezes its fix on the laptop with cast flow refreeze, which never touches the shared tree, and pushes
     // (the commit below stands in for that freeze); the run fetches, never freezes the box's tree.
@@ -114,7 +147,9 @@ describe("a change placed on another machine", () => {
     fs.writeFileSync(path.join(laptop, "a.ts"), "four\n");
     git(laptop, "commit", "-q", "--amend", "-am", "the fix, again");
     expect(pushChangeBranch(laptop, change)).toBeNull();
-    const again = await preparePlacedChange(box, runDir, change, fakeCast(worktrees));
+    const again = await preparePlacedChange(box, runDir, change, fakeCast(worktrees), "run2");
+    // It found the worktree there, so it is not run2's to remove.
+    expect(fs.existsSync(runCopyRecord(box, "run2"))).toBe(false);
     expect(again.tip).toBe(git(laptop, "rev-parse", "HEAD"));
     expect(git(wt, "rev-parse", "HEAD")).toBe(again.tip);
     expect(fs.readFileSync(path.join(wt, "a.ts"), "utf-8")).toBe("four\n");
@@ -266,6 +301,29 @@ describe("a change placed on another machine", () => {
     expect((await preparePlacedChange(box, runDir, change, cast)).tip).toBe(tip);
   });
 
+  test("a machine origin takes no push from fails the start of a change that lands, before any review", async () => {
+    const box = path.join(sandbox, "box");
+    const origin = git(box, "remote", "get-url", "origin");
+    git(box, "checkout", "-q", "-B", "no-push", "main");
+    fs.writeFileSync(path.join(box, "np.ts"), "np\n");
+    git(box, "add", "np.ts");
+    git(box, "commit", "-q", "-m", "np");
+    git(box, "push", "-q", "origin", "no-push");
+    git(box, "checkout", "-q", "--detach");
+    const tip = git(box, "rev-parse", "no-push");
+    const denied = path.join(sandbox, "denied.sh");
+    const says = (words: string) => { fs.writeFileSync(denied, `#!/bin/sh\necho '${words}' >&2\nexit 1\n`, { mode: 0o755 }); git(box, "config", "remote.origin.receivepack", denied); };
+    const change: FrozenChange = { source: "branch", base: git(box, "rev-parse", "main"), tip, branch: "no-push", worktree: "np", paths: ["np.ts"], shared: [], held: [], pushed: true, lands: true };
+    expect(pushDenied(box, "no-push", tip)).toBeNull();
+    says("ERROR: Permission to acme/app denied to deploy key");
+    await expect(preparePlacedChange(box, path.join(sandbox, "rd4"), change, fakeCast(sandbox))).rejects.toThrow(/cannot push to origin.*denied to deploy key/);
+    // An origin that did not answer says nothing about access.
+    says("ssh: connect to host example.com port 22: Connection timed out");
+    expect(pushDenied(box, "no-push", tip)).toBeNull();
+    git(box, "config", "--unset", "remote.origin.receivepack");
+    expect(git(box, "remote", "get-url", "origin")).toBe(origin);
+  });
+
   test("a worktree the run's machine cannot make fails the run with why", async () => {
     const box = path.join(sandbox, "box");
     const change: FrozenChange = { source: "branch", base: "x", tip: "x", branch: "main", worktree: "no-room", paths: [], shared: [], held: [], pushed: true };
@@ -281,5 +339,30 @@ describe("a change placed on another machine", () => {
     const change: FrozenChange = { source: "branch", base: "x", tip: "x", branch: "nowhere", worktree: "w", paths: [], shared: [], held: [], pushed: true };
     await expect(preparePlacedChange(box, path.join(sandbox, "rd"), change, fakeCast(sandbox))).rejects.toThrow(/Could not fetch nowhere from origin/);
     await expect(preparePlacedChange("/no/such/checkout", path.join(sandbox, "rd"), change, fakeCast(sandbox))).rejects.toThrow(/not on this machine/);
+  });
+});
+
+describe("a run nobody named a machine for", () => {
+  const repo = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "any-")); spawnSync("git", ["init", "-q", d]); spawnSync("git", ["-C", d, "remote", "add", "origin", ORIGIN]); return d; };
+  const place = (config: any, explicit: string | undefined, foreground: boolean, answer: unknown) => {
+    const asked: any[] = [];
+    return runDeviceFor(explicit, config, repo(), foreground, async () => [], async (ask) => { asked.push(ask); if (answer instanceof Error) throw answer; return answer; }).then((to) => ({ to, asked }));
+  };
+
+  test("goes to a machine codecast picks, when one can take it", async () => {
+    const { to, asked } = await place(undefined, undefined, false, { project_path: "/src/x" });
+    expect(to).toMatchObject({ device_id: "any" });
+    expect(asked).toEqual(["github.com/codecast-sh/codecast"]);
+  });
+
+  test("runs here when none can, or the server cannot say", async () => {
+    expect((await place(undefined, undefined, false, { refusal: "no machine" })).to).toBeNull();
+    expect((await place(undefined, undefined, false, new Error("down"))).to).toBeNull();
+  });
+
+  test("stays here, unasked, when told to: in the foreground, by --device or by the setting", async () => {
+    for (const [config, explicit, foreground] of [[undefined, undefined, true], [undefined, "here", false], [{ device: "here" }, undefined, false], [{ devices: { "codecast-sh/codecast": "here" } }, undefined, false]] as const) {
+      expect(await place(config, explicit, foreground, { project_path: "/src/x" })).toEqual({ to: null, asked: [] });
+    }
   });
 });

@@ -9,12 +9,17 @@
 import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import { spawnSync } from "../proc.js";
-import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import { writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
+import { isCiReservation, isRecordsReservation, normalizeGitOrigin } from "@codecast/shared/contracts";
+import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
+import { runLiveVia, type RunLive } from "./liveRuns.js";
 import type { RunHands } from "../lineTrialBranch.js";
+import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
+import { compareVersions } from "@platform/cli-kit/update";
 
 /** The words that keep a run on the asking machine, whatever default is set. */
 const HERE = new Set(["here", "local", "this"]);
+/** The placement codecast makes itself (convex lib/anyMachine.ts). */
+export const ANY_MACHINE = "any";
 
 export type FlowDeviceConfig = { device?: string; devices?: Record<string, string> };
 
@@ -41,6 +46,41 @@ export function repoKeyMatches(key: string, repo: string): boolean {
 export function originOf(dir: string): string | null {
   const r = spawnSync("git", ["-C", dir, "remote", "get-url", "origin"], { encoding: "utf-8" });
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+}
+
+/** The origin a placement is asked with: only the repository's name when codecast picks, since the run keeps it. */
+export const placeOrigin = (dir: string, device: string): string | undefined => {
+  const origin = originOf(dir);
+  return (origin && device === ANY_MACHINE ? normalizeGitOrigin(origin) : origin) ?? undefined;
+};
+
+/** What choosing a machine reads of a `devices.listDevices` row. */
+export type RunDevice = {
+  device_id: string; label?: string | null; display_name?: string | null; hostname?: string | null; online?: boolean; reserved_for?: string | null; cli_version?: string | null;
+  git_plane?: ReadonlyArray<{ root: string; origin?: string | null; fetch_ok?: boolean }> | null;
+};
+const deviceName = (d: RunDevice) => d.display_name || d.label || d.hostname || d.device_id.slice(0, 8);
+const checkoutsOf = (d: RunDevice, repo: string) => (d.git_plane ?? []).filter((c) => !!c.origin && normalizeGitOrigin(c.origin) === repo);
+
+/** Why no run of `repo` can start on this machine now, or null. */
+export function unfitForRuns(d: RunDevice, repo: string): string | null {
+  if (d.online === false) return "is offline";
+  if (isRecordsReservation(d) || isCiReservation(d) || /^off(:|$)/i.test(d.reserved_for?.trim() ?? "")) return `is reserved (${d.reserved_for})`;
+  const checkouts = checkoutsOf(d, repo);
+  return checkouts.length && checkouts.every((c) => c.fetch_ok === false) ? `cannot fetch ${repo}` : null;
+}
+
+/**
+ * The machine that stands in for a default that cannot take the run: open to any work, and with a completed run in its
+ * checkout of `repo` among the recent `runs`, which proves it can fetch, push and start the agents. Of several, the
+ * one with the fewest runs going.
+ */
+export function standInDevice<D extends RunDevice>(devices: readonly D[], runs: ReadonlyArray<{ status: string; runner_device?: string | null; project_path?: string | null }>, repo: string): D | null {
+  const at = (d: D, status: string) => runs.filter((r) => r.status === status && r.runner_device === d.device_id
+    && checkoutsOf(d, repo).some((c) => r.project_path === c.root || r.project_path?.startsWith(`${c.root}/`))).length;
+  return devices
+    .filter((d) => !d.reserved_for && !unfitForRuns(d, repo) && at(d, "completed") > 0)
+    .sort((a, b) => at(a, "running") - at(b, "running") || at(b, "completed") - at(a, "completed"))[0] ?? null;
 }
 
 const behindOriginWords = (branch: string) =>
@@ -103,7 +143,7 @@ export type CastRun = (args: string[], cwd: string) => Promise<{ code: number; o
  * Throws with why, which the run fails with; a flow that lands the branch (`placed.lands`) fails here on one with
  * nothing main lacks. Only a run's first start comes here: one resumed after its change landed never asks.
  */
-export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string, opts: { task?: string; hands?: RunHands; claim?: ClaimBranch } = {}): Promise<FrozenChange> {
+export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string, opts: { ref?: string; hands?: RunHands; claim?: ClaimBranch } = {}): Promise<FrozenChange> {
   if (!fs.existsSync(projectPath)) throw new Error(`The run's checkout ${projectPath} is not on this machine`);
   const { fetchBranch, nothingBeyondMain, UnpushedCommitsError } = await import("./originBranch.js");
   const { writeFrozenChange, acquireFailureWords, acquireStoppedWords } = await loadHelpers();
@@ -116,6 +156,8 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     const dirty = spawnSync("git", ["-C", earlier, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf-8" }).stdout.trim();
     if (dirty) throw new Error(`The run's worktree ${earlier} holds uncommitted work from an earlier run; finish or clear it before running this change again`);
   }
+  // Whether that tree may be set aside is asked before the branch is claimed or fetched, so a refusal leaves both alone.
+  if (earlier) await (await import("./freezeChecks.js")).checkEarlierTree(placed.worktree, earlier, placed.branch, [placed.tip], opts.ref ?? placed.worktree, projectPath, opts.hands);
   // The branch is this run's alone on this machine too, as `cast flow run` makes it on the asking one: a clean worktree
   // an ended run left holding it here is released, anything else refuses with why (runBranch.ts claimRunBranch). The
   // asking machine claimed only its own trees, so an earlier run's tree here failed the start (jx74kqazb:515).
@@ -128,20 +170,35 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     if (err instanceof UnpushedCommitsError) throw err;
     throw new Error(`Could not fetch ${placed.branch} from origin into ${projectPath}: ${err instanceof Error ? err.message.trim().split("\n").pop() : err}`);
   }
+  const noPush = placed.lands ? pushDenied(projectPath, placed.branch, tip) : null;
+  if (noPush) throw new Error(`This machine cannot push to origin, so the change could not land from here (${noPush}).`);
   const nothing = placed.lands ? await nothingBeyondMain(projectPath, placed.branch, tip) : null;
   if (nothing) throw new Error(nothing);
   // Origin held this tip: without that on record, the first fix sent back had the whole frozen change replayed onto it
   // as the worktree's own work (flowChange.ts branchCarry, ct-116871).
   const change: FrozenChange = { ...placed, tip, remote_tip: tip, pushed: true, ...(runId ? { run: runId } : {}) };
   const { putChangeInWorktree } = await import("./flowChange.js");
-  await putChangeInWorktree(projectPath, change.worktree, earlier, change, opts.task ?? change.worktree, async () => {
+  await putChangeInWorktree(projectPath, change.worktree, earlier, change, opts.ref ?? change.worktree, async () => {
     // No port: no station of a change runs a dev server of its own, and `cast dev` takes a free one if asked (ct-101923).
     const ws = await cast(["ws", "acquire", change.worktree, "--branch", change.branch, "--skip-pool", "--no-ports", "--json"], projectPath);
     if (ws.stopped) throw new Error(acquireStoppedWords(change.worktree, ws.stopped));
     if (ws.code !== 0) throw new Error(acquireFailureWords(change.worktree, ws.out, ws.err));
+    const { madeCopy, markRunCopy } = await import("./runOwnCopy.js");
+    markRunCopy(projectPath, runId, madeCopy(ws.out));
   }, opts.hands);
   writeFrozenChange(runDir, change);
   return change;
+}
+
+/**
+ * Origin's refusal of a push from this machine, or null. Only a refusal of access counts: a slow or unreachable origin
+ * says nothing. A machine that could fetch and not push ran the whole review before Land found out (ct-121766).
+ */
+export function pushDenied(top: string, branch: string, tip: string): string | null {
+  const r = spawnSync("git", ["-C", top, ...GIT_PUSH, "--dry-run", "--no-verify", "--quiet", "origin", `+${tip}:refs/heads/${branch}`], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  // git's "correct access rights" line also ends a push that never reached origin.
+  if (r.status === 0 || r.error || /could not resolve|timed out|connection (refused|reset|closed)|network is unreachable/i.test(r.stderr ?? "")) return null;
+  return (r.stderr ?? "").split("\n").find((l) => /permission .*denied|denied to|read[- ]only|access denied|correct access rights|authentication failed|could not read username|returned error: 40[13]/i.test(l))?.trim() ?? null;
 }
 
 async function loadHelpers() {
@@ -150,46 +207,75 @@ async function loadHelpers() {
   return { writeFrozenChange, acquireFailureWords: acquireFailureLine, acquireStoppedWords: acquireStoppedLine };
 }
 
+/** Whether a machine's CLI finds a run by its change, and so can hold one with no task (changes.md CH15). */
+export const knowsChanges = (version: string | null | undefined): boolean => !!version && compareVersions(version, CHANGE_MIN_CLI) >= 0;
+
 /**
  * The one machine of the caller's that `name` names (a device id prefix, label or hostname), with whether it is
  * online; exits listing the candidates when it names none or several, and says so when it names a teammate's machine.
  */
-export async function resolveOwnDevice(name: string, what = "--device"): Promise<{ device_id: string; name: string; online: boolean }> {
+export async function resolveOwnDevice(name: string, what = "--device"): Promise<{ device_id: string; name: string; online: boolean; knows_changes: boolean; row: RunDevice; devices: RunDevice[] }> {
   const { convexClient } = await import("../remote/cli.js");
   const { pickOwnDevice } = await import("../migrate/pickDevice.js");
   const { client, token, api } = await convexClient();
   const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
   const d: any = await pickOwnDevice(devices, name, what, () => client.query(api.devices.listAgentBoxes, { api_token: token }));
-  return { device_id: d.device_id, name: d.display_name || d.label || d.hostname || d.device_id.slice(0, 8), online: d.online !== false };
+  return { device_id: d.device_id, name: deviceName(d), online: d.online !== false, knows_changes: knowsChanges(d.cli_version), row: d, devices };
 }
 
 /**
  * `cast flow refreeze <run>`, run by the subject session in its own checkout: its edits frozen again onto the placed
- * run's branch, cut the way the run's change was cut (freezeSessionChange: a commit on the checkout's HEAD, with the
- * shared tree, its index and HEAD untouched), and the branch pushed for the run's machine to fetch.
+ * run's branch, cut the way a run here cuts them (refreezeOwnChange: what the last freeze held, and what the session
+ * wrote since the fix's brief went out at `since`, named by --only or not), and the branch pushed for the run's machine
+ * to fetch. The shared tree, its index and HEAD stay untouched. The last freeze is the one recorded here, since the
+ * run's row keeps the change it started with. A change main already holds pushes nothing and throws: its earlier freeze
+ * sent again would have the run go on with what it held before the fix.
  */
-export async function refreezePlacedChange(top: string, placed: FrozenChange): Promise<FrozenChange> {
+export async function refreezePlacedChange(top: string, placed: FrozenChange, since?: number, placedLive?: RunLive): Promise<FrozenChange> {
   if (placed.source !== "session") throw new Error(`This run's change is branch ${placed.branch}: commit the fix there and push it`);
-  const { freezeSessionChange } = await import("./flowChange.js");
-  const change = await freezeSessionChange(top, placed.conversation ?? placed.session!, { branch: placed.branch, worktree: placed.worktree, title: placed.title ?? null, only: placed.only ?? null });
+  const { refreezeOwnChange } = await import("./flowChange.js");
+  const { lineRunsRoot } = await import("./runDirs.js");
+  const runDir = `${lineRunsRoot(top)}/${placed.worktree}`;
+  const last = readPlacedChange(runDir);
+  const change = await refreezeOwnChange(top, runDir, last?.branch === placed.branch ? last : placed, undefined, since, placedLive);
+  if (change.landed) throw new Error(`This change is already on main at ${change.landed.slice(0, 10)}, so nothing was sent and the run still holds the version from before. It has nothing left to land: end it with \`cast workflow cancel ${placed.run ?? "<run>"} --reason "already on main"\``);
   const refused = pushChangeBranch(top, change);
   if (refused) throw new Error(refused);
-  return { ...change, pushed: true };
+  // The branch's new tip is this run's own freeze: the next `cast flow run` here takes it as such (runBranch.ts).
+  const sent: FrozenChange = { ...change, pushed: true, ...(placed.run ? { run: placed.run } : {}) };
+  writePlacedChange(runDir, sent);
+  return sent;
 }
 
 /**
- * The machine `cast flow run` places the run on, or null to run here: --device, else the configured default. Exits
- * with why when the machine is offline, or when --foreground (which runs here) meets a placement.
+ * The machine `cast flow run` places the run on, or null to run here: --device, else the configured default, else, when
+ * that default cannot take a run (unfitForRuns), one that can (standInDevice). A machine named with --device is never
+ * swapped. With none named or configured, any machine codecast picks (`anywhere` asks whether one can take this graph), and
+ * here when none can. Exits with why when no machine can, or when --foreground (which runs here) meets a placement.
  */
-export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground?: boolean): Promise<{ device_id: string; name: string; from: string } | null> {
-  const choice = flowDeviceChoice(explicit, config, originOf(top));
-  if (!choice) return null;
-  const target = await resolveOwnDevice(choice.name, choice.from);
+export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground: boolean | undefined, recentRuns: () => Promise<any[]>, anywhere?: (origin: string) => Promise<any>): Promise<{ device_id: string; name: string; from: string; knows_changes: boolean } | null> {
+  const origin = originOf(top);
+  const choice = flowDeviceChoice(explicit, config, origin);
+  if (!choice) {
+    if (!anywhere || foreground || !origin || explicit !== undefined || config?.device || Object.keys(config?.devices ?? {}).some((k) => repoKeyMatches(k, normalizeGitOrigin(origin) ?? ""))) return null;
+    const repo = normalizeGitOrigin(origin);
+    const place = repo ? await anywhere(repo).catch(() => null) : null;
+    return place?.project_path ? { device_id: ANY_MACHINE, name: "codecast's machines", from: "picked by codecast", knows_changes: true } : null;
+  }
+  let target = await resolveOwnDevice(choice.name, choice.from);
+  const repo = origin ? normalizeGitOrigin(origin) : null;
+  const unfit = explicit === undefined && repo ? unfitForRuns(target.row, repo) : null;
+  if (unfit) {
+    const other = standInDevice(target.devices, await recentRuns(), repo!);
+    if (!other) { console.error(`${target.name} (${choice.from}) ${unfit}, and no other machine of yours has finished a run of ${repo} lately: name one with --device, or run with --device here`); process.exit(1); }
+    console.error(`${target.name} (${choice.from}) ${unfit}, so this runs on ${deviceName(other)}`);
+    target = { ...target, device_id: other.device_id, name: deviceName(other), online: true, knows_changes: knowsChanges(other.cli_version), row: other };
+  }
   const { deviceId } = await import("../remote/device.js");
   if (target.device_id === deviceId()) return null;
   if (foreground) { console.error(`--foreground runs here, and ${choice.from} places the run on ${target.name}: pass --device here to run it here`); process.exit(1); }
   if (!target.online) { console.error(`${target.name} is offline, so the run cannot start there (${choice.from}): bring its daemon back, or run with --device here`); process.exit(1); }
-  return { device_id: target.device_id, name: target.name, from: choice.from };
+  return { device_id: target.device_id, name: target.name, from: choice.from, knows_changes: target.knows_changes };
 }
 
 /** The change sent to the run's machine: its branch pushed to origin, and the change left in a file `cast workflow run --change` reads. Exits with why a push is refused. */
@@ -201,18 +287,18 @@ export function handOffPlacedChange(top: string, runDir: string, change: FrozenC
 }
 
 /** `cast flow refreeze <run>`: this session's edits frozen again onto a placed run's branch and pushed (refreezePlacedChange). */
-export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (route: string, body: Record<string, any>) => Promise<any>): Promise<void> {
+export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (route: string, body: Record<string, any>, opts?: { throwOnError?: boolean }) => Promise<any>): Promise<void> {
   const top = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
   if (!top) { console.error("cast flow refreeze works inside the git checkout the session's edits are in"); process.exit(1); }
   const got = await cliPost("/cli/workflow-runs/get", { run_id: runId }).catch((err: Error) => ({ error: err.message }));
   const placed = got?.run?.placed_change;
   if (!placed) { console.error(got?.error ? `Could not read run ${runId}: ${got.error}` : `Run ${runId} was not placed on another machine: it freezes the session's edits again on its own`); process.exit(1); }
   try {
-    const change = await refreezePlacedChange(top, placed);
-    // The branch's new tip is this run's own freeze: the next `cast flow run` here takes it as such (runBranch.ts).
-    const { lineRunsRoot } = await import("./runDirs.js");
-    writePlacedChange(`${lineRunsRoot(top)}/${change.worktree}`, change);
+    // The station waiting on the fix started when its brief went out.
+    const at = got.run.node_statuses?.find((n: any) => n.node_id === got.run.current_node_id)?.started_at;
+    const change = await refreezePlacedChange(top, { ...placed, run: runId }, typeof at === "number" ? at : undefined, runLiveVia(cliPost));
     console.log(`✓ ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} frozen at ${change.tip.slice(0, 10)} on ${change.branch} and pushed; end your turn and the run fetches it`);
+    for (const h of change.held) console.log(`  held out: ${h.path} (${h.why})`);
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);

@@ -10,10 +10,11 @@ import * as path from "node:path";
 import { registerFlowCommands, type FlowDeps } from "./flowCommand";
 import { pushChangeBranch, pushRefusalOf } from "./workflow/placedChange";
 import { deviceId } from "./remote/device";
-import { checkFlowStart } from "./flowStartChecks";
+import { askAnywhere, checkFlowStart } from "./flowStartChecks";
 import { parseWorkflowSource } from "./workflow/parser";
 import { lineRunsRoot } from "./workflow/runDirs";
 import { claimCheckoutRun } from "./workflow/checkoutRunHold";
+import { headRef, readHead } from "./snapshotRefs.js";
 
 setDefaultTimeout(60_000);
 
@@ -118,10 +119,18 @@ async function run(w: World, ...args: string[]): Promise<Ran> {
 const indexes = (root: string) => git(root, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9)).filter((t) => fs.existsSync(t))
   .map((t) => createHash("sha256").update(fs.readFileSync(git(t, "rev-parse", "--path-format=absolute", "--git-path", "index"))).digest("hex"));
 
+/** The ref on this checkout's snapshot chain, when it stands where the chain's own file says; any other ref counts as a change. */
+const chainRef = (root: string) => {
+  const ref = headRef(path.join(root, ".git"));
+  const head = readHead(path.join(root, ".git", "codecast"));
+  return head && git(root, "for-each-ref", "--format=%(objectname)", ref) === head.sha ? ref : "";
+};
+
 /** Everything a dry run must leave alone: refs, worktrees with their branches, and the files under .git/codecast, but for
- *  the scratch index a read of the uncommitted files keeps there (wipSnapshot.ts). */
+ *  what a read of the uncommitted files keeps: its snapshot chain's files there (treeSnapshot.ts) and the one ref on
+ *  that chain's head, which keeps git from clearing it away (snapshotRefs.ts). */
 const state = (root: string, origin: string) => JSON.stringify([
-  git(root, "for-each-ref"), indexes(root), git(root, "worktree", "list", "--porcelain"), git(origin, "for-each-ref"),
+  git(root, "for-each-ref").split("\n").filter((l) => !l.endsWith(`\t${chainRef(root)}`)).join("\n"), indexes(root), git(root, "worktree", "list", "--porcelain"), git(origin, "for-each-ref"),
   fs.existsSync(path.join(root, ".git", "codecast")) ? fs.readdirSync(path.join(root, ".git", "codecast"), { recursive: true }).map(String).filter((f) => !f.startsWith("wip.")).sort() : [],
   fs.existsSync(path.join(root, ".git", "worktrees")) ? fs.readdirSync(path.join(root, ".git", "worktrees")).sort() : [],
 ]);
@@ -194,6 +203,26 @@ describe("cast flow run --dry-run refuses what the real start refuses", () => {
     const tree = runTree(r.root, "ship-now-ct-7");
     fs.writeFileSync(path.join(tree, "a.txt"), "left over\n");
     await bothRefuse(r, { cwd: r.root, tasks: { "ct-7": { short_id: "ct-7" } } }, ["--task", "ct-7", "--branch", "feature"], "holds uncommitted work from an earlier run");
+  });
+
+  // ct-119251: the start committed a worktree's whole uncommitted state onto its branch, then refused over this list.
+  test("an earlier run's worktree on another branch is on the never-touch list, or holds files the task's sessions did not write", async () => {
+    const r = repo();
+    git(r.root, "branch", "second", "feature");
+    const tree = runTree(r.root, "ship-now-ct-7");
+    fs.writeFileSync(path.join(tree, "a.txt"), "somebody's\n");
+    fs.writeFileSync(path.join(tree, "saved.txt"), "somebody's\n");
+    git(tree, "add", "a.txt");
+    const w = { cwd: r.root, tasks: { "ct-7": { short_id: "ct-7" } } };
+    await bothRefuse(r, w, ["--task", "ct-7", "--branch", "second"], "2 uncommitted files that no session of ct-7 alone is known to have written (a.txt, saved.txt)");
+    expect(git(tree, "status", "--porcelain")).toBe("M  a.txt\n?? saved.txt");
+    process.env.CODECAST_DIR = mkdtemp();
+    fs.writeFileSync(path.join(process.env.CODECAST_DIR, "host-trees.json"), JSON.stringify({ hold: { paths: [tree] } }));
+    await bothRefuse(r, w, ["--task", "ct-7", "--branch", "second"], "on this host's never-touch list");
+    // On the change's own branch too, where a start would reset it.
+    git(tree, "reset", "-q", "--hard");
+    fs.rmSync(path.join(tree, "saved.txt"));
+    await bothRefuse(r, w, ["--task", "ct-7", "--branch", "feature"], "on this host's never-touch list");
   });
 
   test("the caller stands in the run's own earlier worktree, which stays on its branch", async () => {
@@ -367,4 +396,19 @@ describe("a run placed on another machine", () => {
   test("goes on when the server would place it", async () => {
     expect((await start(repo(), { project_path: "/src/b" })).unchecked.join()).toContain("Linux B's own checkout");
   });
+});
+
+// Codecast picks the machine with the graph the run starts on: a machine that lacks one of its agents is no place for
+// it, and the run then stays where it was started (runDeviceFor).
+test("the question whether any machine can take a run names the agents its graph starts", async () => {
+  const r = repo();
+  const graph = parseWorkflowSource(fs.readFileSync(path.join(r.root, ".codecast", "flows", "ship-now.cast"), "utf-8"), r.root);
+  const lands = { ...graph, takes: ["branch"], kind: "line" } as typeof graph;
+  const asked: any[] = [];
+  const cliPost = async (_route: string, body: any) => { asked.push(body); return { refusal: "no machine" }; };
+  expect(await askAnywhere(lands, r.root, "github.com/a/b", { cliPost })).toEqual({ refusal: "no machine" });
+  expect(asked[0]).toMatchObject({ place_device: "any", place_origin: "github.com/a/b" });
+  expect(asked[0].nodes.some((n: any) => n.type === "agent" || n.type === "prompt")).toBe(true);
+  expect(await askAnywhere({ ...graph, takes: [], kind: undefined, shipped: undefined } as typeof graph, r.root, "github.com/a/b", { cliPost })).toBeNull();
+  expect(asked).toHaveLength(1);
 });

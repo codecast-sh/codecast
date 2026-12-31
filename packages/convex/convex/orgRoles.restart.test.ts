@@ -309,7 +309,7 @@ describe("cast role restart --fresh", () => {
     const role = await lead(ctx);
     const anchorId = tables.org_roles[0].anchor_id;
     tables.pending_messages.push({ _id: "pm_fenced", conversation_id: "mine", from_user_id: ME, owner_user_id: ME, content: "x", status: "pending", created_at: 1, retry_count: 0, delivery_protocol_version: 1, delivery_id: "d1", conversation_sequence: 1, execution_epoch: 1 });
-    await expect(performRestartRole(ctx, ME as any, { role_id: String(role._id), fresh: true })).rejects.toThrow("1 queued message that cannot move");
+    await expect(performRestartRole(ctx, ME as any, { role_id: String(role._id), fresh: true })).rejects.toThrow("1 undelivered message that cannot move");
     expect(tables.anchors.find((a) => a._id === anchorId)!.status).not.toBe("decommissioned");
     expect(tables.pending_messages.find((p) => p._id === "pm_fenced")!.conversation_id).toBe("mine");
   });

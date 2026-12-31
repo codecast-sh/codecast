@@ -58,7 +58,7 @@ export function assignIssues(groups: OpsGroup[], owner: OwnerOption, sources: Ma
     filed++;
     const projectId = sources.get(g.source_id)?.project_id;
     void st
-      .createTask({ title: `[${g.short_id}] ${g.title}`.slice(0, 200), description: `Problem from ${g.short_id}.`, assignee: owner.key, ...(projectId ? { project_id: projectId } : {}) })
+      .createTask({ title: g.title.slice(0, 200), description: `Problem from ${g.short_id}.`, assignee: owner.key, ...(projectId ? { project_id: projectId } : {}) })
       .then((res: any) => {
         const id = res?.id ?? res?._id;
         if (id) useInboxStore.getState().setOpsGroupTask(g._id, String(id));

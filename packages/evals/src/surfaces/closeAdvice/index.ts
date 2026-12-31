@@ -49,7 +49,7 @@ export const NO_SESSION_CAPTURE = 'close-advice freezes come from moment files; 
 /** Convex orders an index by its fields, then by creation; the gather reads messages newest first by timestamp. */
 const ORDER_KEY: Record<string, string> = { messages: 'timestamp' };
 
-/** A read-only db over the frozen documents: the get/query/withIndex/eq/order/first/take/collect the gather calls. It throws on a table or id the moment neither holds nor declares uncaptured. */
+/** A read-only db over the frozen documents: the get/query/withIndex/eq/order/first/take/collect the gather calls, and a query read row by row. It throws on a table or id the moment neither holds nor declares uncaptured. */
 export function frozenDb(snap: Pick<CloseAdviceSnap, 'docs' | 'uncaptured'>) {
   const { docs } = snap;
   const all = Object.values(docs).flat();
@@ -85,6 +85,7 @@ export function frozenDb(snap: Pick<CloseAdviceSnap, 'docs' | 'uncaptured'>) {
         first: async () => rows()[0] ?? null,
         take: async (n: number) => rows().slice(0, n),
         collect: async () => rows(),
+        async *[Symbol.asyncIterator]() { yield* rows(); },
       };
       return chain;
     },

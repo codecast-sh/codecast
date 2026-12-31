@@ -6,9 +6,9 @@ import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query } from "./functions";
 import { verifyApiToken } from "./apiTokens";
-import { runNameOf, spawnerToTell, tellSpawner } from "./lib/runSpawnerTell";
+import { noteOnRun, runRefOf } from "./lib/runNotes";
+import { changeSessionToTell, runNameOf, spawnerToTell, tellSpawner } from "./lib/runSpawnerTell";
 import { emitNotification } from "./notificationRouter";
-import { insertTaskComment } from "./tasks";
 
 const args = { api_token: v.string(), device_ids: v.array(v.string()) };
 
@@ -32,8 +32,9 @@ export const runningFlows = query({
 });
 
 /**
- * Tell the owner of each run on the machine that it was restarted: a note on the run's task, which reaches them, and a
- * message to the session that started it. A run with no task whose starting session cannot be told notifies them itself.
+ * Tell the owner of each run on the machine that it was restarted: a note on the run's change and its task, which
+ * reaches them, and a message to the session that started it, else to the one that wrote its change. A run with no task
+ * and no session to tell notifies them itself.
  */
 export const tellRunOwners = mutation({
   args: { ...args, machine: v.string(), impaired_since: v.optional(v.number()) },
@@ -45,10 +46,10 @@ export const tellRunOwners = mutation({
       const task = run.task_id ? await ctx.db.get(run.task_id) : null;
       const name = await runNameOf(ctx, run, task);
       const happened = `${input.machine} stopped answering while ${name} was running there, so codecast restarted it.${down} Any step the run was working on was cut off. Once the machine is back its daemon resumes the run`;
-      const text = `${happened}; if it does not move, look at it with \`cast workflow show ${task?.short_id ?? run._id}\`.`;
-      if (task) await insertTaskComment(ctx, task._id, { author: "codecast", comment_type: "note", text }, undefined, { tokenOwner: run.user_id, run: { name, owner: run.user_id, ownerOnly: true } });
-      const spawner = await spawnerToTell(ctx, run);
-      const told = !!spawner && await tellSpawner(ctx, run, spawner, { name, text, clientId: `run:${run._id}:reboot:${now}` });
+      const text = `${happened}; if it does not move, look at it with \`cast workflow show ${await runRefOf(ctx, run)}\`.`;
+      await noteOnRun(ctx, run, { kind: "note", author: "codecast", text, copy: true, notify: { tokenOwner: run.user_id, run: { name, owner: run.user_id, ownerOnly: true } } });
+      const hears = (await spawnerToTell(ctx, run)) ?? (await changeSessionToTell(ctx, run));
+      const told = !!hears && await tellSpawner(ctx, run, hears, { name, text, clientId: `run:${run._id}:reboot:${now}` });
       if (task || told) continue;
       await emitNotification(ctx, {
         event_type: "daemon_down",

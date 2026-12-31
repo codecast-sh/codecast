@@ -1,4 +1,6 @@
-import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
+import { scheduleAskCheck, waitStampsPatch, writeLateDialogClose } from "./lib/terminalDialog";
+import { isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
+import { earlySummaryPatch } from "./lib/conversationRead";
 import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, reviveForWrite } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
@@ -30,8 +32,12 @@ import { checkConversationAccess, isConversationOwner, teamVisibleConvTeam } fro
 import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
-import { canSendProductMessage, markPendingDelivered } from "./pendingMessages";
+import { canSendProductMessage, failBypassedInjectedMessages } from "./pendingMessages";
+import { withoutResumeLines } from "./pendingMessageWrites";
+import { suggestedSends } from "./teamSuggestions";
+import { isOwnRow, legacyEchoRows, pendingRowsForEcho, settleEchoedPending, settleEchoesOn, stampedEchoRows } from "./lib/echoSettle";
 import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
+import { pinReopenedPatch } from "./lib/pinReopened";
 import { personTurnAnswersPinPatch, personTurnStampPatch, isPersonCommand, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
 import { recordUsageDays, type UsageTurn } from "./lib/usageDaily";
 import { validateCommandId } from "./localFirstCommands";
@@ -47,13 +53,15 @@ import {
 } from "./smallViewContracts";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { isCurrentBlock } from "./ccAccountsShared";
+import { withoutKeptNote } from "./lib/blockedWorkers";
 import { safetyBlockPatch } from "./conversationSafety";
 import { stripContextTags, navPromptField, navPromptPatch } from "./userMessagesFilter";
-import { dropMirroredMessage } from "./searchMirror";
+import { dropMirroredMessage, updateMirroredMessage } from "./searchMirror";
+import { forgetNarrative, retractFromNarrative, rewritesWords } from "./lib/sessionNarrativeTrigger";
 import { countMatches, drawnText, parseSearchTerms } from "@codecast/shared/search";
 import { listConversationPages, materializeConversationPages } from "./lib/conversationPages";
 import { batchHasLoopEvent, deriveLoopState } from "./loopState";
-import { nextAgentStatusOnAddMessages, classifyApiErrorBanner, apiErrorBatchAction, nextPendingApiError, parkWalk, liftsPark, isBannerTurn, NEEDS_INPUT_AUQ_CHECK_DELAY_MS } from "./inboxFilters";
+import { nextAgentStatusOnAddMessages, classifyApiErrorBanner, apiErrorBatchAction, nextPendingApiError, parkWalk, liftsPark, isBannerTurn } from "./inboxFilters";
 import { markAnsweredReviewNotes } from "./lib/reviewAnswered";
 import { relayDecisionReplyIfAsked } from "./lib/decisionReplyRelay";
 import { extractFileChanges, extractCommitHashFromContent, extractCommitBranchFromContent, hasFileChangeToolCall, type FileChange, type FileChangeBody, type FileChangeRef } from "./fileChanges/extractor";
@@ -259,18 +267,23 @@ export const getMessageCoverageV2 = query({
         .first();
       return message ? { commandId, status: message.status, merged: !!message.merged_into } : null;
     }));
+    // Waiting for the session's owner instead (teamSuggestions.ts): no turn of
+    // this id will come, and the suggestion shows the words, so the bubble goes.
+    const missing = String(conversation.user_id) === String(userId) ? [] : commandIds.filter((id, index) => !matches[index] && !deliveries.some(d => d?.commandId === id));
+    const suggested = missing.length ? await suggestedSends(ctx, userId, args.conversation_id, missing) : null;
+    const parked = missing.filter((id) => suggested!.has(id));
     const settled = deliveries.filter(message => message?.status === "delivered" || message?.status === "cancelled")
-      .map(message => message!.commandId);
+      .map(message => message!.commandId).concat(parked);
     // Cancelled outright (not folded into another row's turn): no echo will
     // ever come, so the sender's bubble goes rather than waiting for one.
     const cancelled = deliveries.filter(message => message?.status === "cancelled" && !message.merged)
-      .map(message => message!.commandId);
+      .map(message => message!.commandId).concat(parked);
     const failed = deliveries.filter(message => message?.status === "failed" || message?.status === "undeliverable")
       .map(message => message!.commandId);
     // Neither a transcript row nor a queue row: the server never received
     // this send. The client decides whether it is still on its way (its
     // outbox holds it) or was lost.
-    const unknown = commandIds.filter((id, index) => !matches[index] && !deliveries.some(d => d?.commandId === id));
+    const unknown = commandIds.filter((id, index) => !matches[index] && !parked.includes(id) && !deliveries.some(d => d?.commandId === id));
     // Command-id coverage, not a revision-covered row set — outside grantedView.
     return {
       ...identity,
@@ -653,10 +666,10 @@ export const getFileChangeBodies = query({
 // problem the diff viewer had with file changes, same answer: write one small
 // row per image at ingest, then read the list back independent of pagination.
 
-/** Server-side trust gate for markdown images in prose: our own storage origin
- *  only, matching latestImagePreviewUrl. The web also trusts its own web origin
- *  — a superset — so an image dropped here is one the client's own window
- *  extraction can still add back through the merge. */
+/** Markdown images in prose count only from our own storage origin, matching latestImagePreviewUrl.
+ *  The web also trusts its own origin, so the client's window extraction can still add those back in
+ *  the merge. A closed picture lives there and is never listed here: these rows also feed task
+ *  evidence, stories and mail, where nobody's sign-in is checked. */
 function isTrustedMarkdownImageSrc(src: string): boolean {
   const origin = trustedImageOrigin();
   if (!origin) return false;
@@ -859,90 +872,7 @@ export const backfillConversationImagesPage = internalMutation({
 });
 
 export { DELIVERED_ECHO_ADOPTION_WINDOW_MS, findEchoedPendingMessage, imageEchoMatchesPending, injectedImageRefs, injectedImageStorageIds, pendingImageStorageIds, resolveEchoImages };
-
-// The pending rows a transcript echo can adopt: every send queued for this
-// conversation, matched by findEchoedPendingMessage against the redacted echo.
-export async function pendingRowsForEcho(ctx: { db: any }, conversationId: Id<"conversations">): Promise<Doc<"pending_messages">[]> {
-  return await ctx.db
-    .query("pending_messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
-    .collect();
-}
-
-// The echo's ack, once findEchoedPendingMessage paired a transcript user turn
-// with the send it delivered. The echo is durable proof the agent received it,
-// so the row turns "delivered" here, atomic with the message write, so the ack
-// cannot be missed by a side channel and the 120s stuck reset stops
-// re-injecting it (delivered is terminal). Tying the row to its message keeps
-// a later identical send from re-adopting it (the delivered tier of the match
-// keys off echo_message_id); a row already tied keeps its first message.
-// Every adoption path (addMessage, and addMessages' insert and duplicate row)
-// goes through here.
-export async function settleEchoedPending(
-  ctx: { db: any },
-  pending: Doc<"pending_messages">,
-  messageId: Id<"messages">,
-): Promise<void> {
-  await markPendingDelivered(ctx, pending);
-  if (!pending.echo_message_id) await ctx.db.patch(pending._id, { echo_message_id: messageId });
-}
-
-// The pending rows a stamped turn names, read by id, each taken by one turn
-// of the batch. A row of another conversation the same person owns is one
-// the daemon delivered here on its behalf (a plan parent's message handed to
-// its child): it settles, but its client id and sender stay with its own
-// conversation (settleEchoesOn), so only this conversation's rows can be the
-// turn's primary.
-export async function stampedEchoRows(
-  ctx: { db: any },
-  conversation: { _id: Id<"conversations">; user_id: Id<"users"> },
-  deliveryIds: readonly string[] | undefined,
-  consumed: ReadonlySet<Id<"pending_messages">>,
-): Promise<Doc<"pending_messages">[]> {
-  const rows: Doc<"pending_messages">[] = [];
-  for (const raw of deliveryIds ?? []) {
-    const id = ctx.db.normalizeId("pending_messages", raw);
-    if (!id || consumed.has(id) || rows.some((r) => r._id === id)) continue;
-    const row = await ctx.db.get(id);
-    if (!row) continue;
-    if (String(row.conversation_id) === String(conversation._id)) rows.push(row);
-    else if (String(row.owner_user_id ?? row.from_user_id) === String(conversation.user_id)) rows.push(row);
-  }
-  return rows;
-}
-
-/** Whether a stamped row belongs to the conversation its echo landed in. */
-const isOwnRow = (row: Doc<"pending_messages">, conversationId: Id<"conversations">) =>
-  String(row.conversation_id) === String(conversationId);
-
-// A legacy batch's echo, paired by its words (see MessageBatch.echo_ids).
-function legacyEchoRows(
-  pendingMsgs: readonly Doc<"pending_messages">[],
-  content: string | undefined,
-  timestamp: number,
-  consumed: ReadonlySet<Id<"pending_messages">>,
-): Doc<"pending_messages">[] {
-  const row = pendingMsgs.length ? findEchoedPendingMessage(pendingMsgs, content, timestamp, consumed) : undefined;
-  return row ? [row] : [];
-}
-
-// Settle every delivery a turn echoes on the message that holds it. The
-// message takes the sender and client id of the first delivery no other
-// message took, only when it has none of its own.
-async function settleEchoesOn(
-  ctx: { db: any },
-  message: Doc<"messages">,
-  echoed: readonly Doc<"pending_messages">[],
-  primary: Doc<"pending_messages"> | undefined,
-): Promise<void> {
-  if (primary) {
-    const patch: Record<string, unknown> = {};
-    if (!message.client_id && primary.client_id) patch.client_id = primary.client_id;
-    if (!message.from_user_id && primary.from_user_id) patch.from_user_id = primary.from_user_id;
-    if (Object.keys(patch).length) await ctx.db.patch(message._id, patch);
-  }
-  for (const row of echoed) await settleEchoedPending(ctx, row, message._id);
-}
+export { pendingRowsForEcho, settleEchoedPending, stampedEchoRows };
 
 // A person typing into a team session's own terminal answers it too: their
 // words arrive here, not through a send, and the rest of the team's alerts
@@ -1146,9 +1076,12 @@ export const addMessage = mutation({
         });
         if (patch) {
           await ctx.db.patch(existing._id, patch);
+          await updateMirroredMessage(ctx, existing, patch);
           // Same backfill watermark rule as addMessages: an edit far behind
           // the head is invisible to the live tail — bump the revision.
-          if (existing.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS) {
+          const behindHead = existing.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS;
+          if (rewritesWords(existing, patch, behindHead)) await forgetNarrative(ctx, args.conversation_id, existing.timestamp);
+          if (behindHead) {
             await ctx.db.patch(args.conversation_id, {
               transcript_revision: (conversation.transcript_revision ?? 0) + 1,
             });
@@ -1180,7 +1113,7 @@ export const addMessage = mutation({
           .order("desc")
           .take(5);
         const dup = findDuplicateUserRow(
-          recentMessages,
+          await withoutResumeLines(ctx, recentMessages, msgTimestamp),
           { content: safeContent, timestamp: msgTimestamp, tool_results: args.tool_results, images: args.images },
           redactSecrets,
         );
@@ -1233,7 +1166,12 @@ export const addMessage = mutation({
       covers_until: args.covers_until,
       ...navPromptField({ role: args.role, content: contentToStore, tool_results: safeToolResults, images, subtype: args.subtype }),
     });
-    if (matchingPending) await settleEchoedPending(ctx, matchingPending, messageId);
+    if (matchingPending) {
+      await settleEchoedPending(ctx, matchingPending, messageId);
+      if (isOwnRow(matchingPending, args.conversation_id)) {
+        await failBypassedInjectedMessages(ctx, args.conversation_id, matchingPending.created_at);
+      }
+    }
     const sendMsg = { _id: messageId, role: args.role, content: contentToStore, tool_results: safeToolResults, from_user_id: fromUserIdToStore, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: args.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
     const opener = turnOpener(conversation, sendMsg);
@@ -1276,8 +1214,9 @@ export const addMessage = mutation({
       updated_at: Math.max(conversation.updated_at, msgTimestamp),
       last_message_role: args.role,
       // An escalated wait ends with the next message (owners model).
-      ...endedEscalationPatch(conversation, newMessageCount - supersededBanners),
+      ...(await waitStampsPatch(ctx, conversation, newMessageCount - supersededBanners, [args])),
     };
+    Object.assign(convPatch, earlySummaryPatch(conversation.early_summary, { _id: messageId, timestamp: msgTimestamp, covers_until: args.covers_until }));
     stampFirstPrompt(conversation, [{ role: args.role, content: safeContent, tool_results: args.tool_results }], convPatch);
     await answerTeamSessionFromTranscript(ctx, conversation, opener);
     await rollUpUsage(ctx, conversation, [{ usage: args.usage, api_message_id: args.api_message_id, inserted: true, model: args.model, timestamp: msgTimestamp }], convPatch, now);
@@ -1307,6 +1246,7 @@ export const addMessage = mutation({
     if ((conversation.pending_api_error_at ?? undefined) !== nextBannerAt) {
       convPatch.pending_api_error_at = nextBannerAt;
     }
+    if (!nextPending) Object.assign(convPatch, withoutKeptNote(conversation));
     Object.assign(convPatch, limitResetsPatch(
       conversation,
       [{ role: args.role, content: contentToStore, timestamp: msgTimestamp }],
@@ -1329,6 +1269,7 @@ export const addMessage = mutation({
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
     const turnKind = pinTurnKind(sendMsg);
     Object.assign(convPatch, turnOpenerPatch(conversation, opener, turnKind ? msgTimestamp : null));
+    Object.assign(convPatch, await pinReopenedPatch(ctx, conversation, turnKind ? msgTimestamp : null));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, turnKind === "person" ? msgTimestamp : null));
     Object.assign(convPatch, personTurnStampPatch(conversation, turnKind === "person" || answeredAsk || isPersonCommand(sendMsg) ? msgTimestamp : null));
     if (args.role === "user" && contentToStore?.trim() && !isCompactionSummaryMessage(contentToStore)) {
@@ -1378,9 +1319,7 @@ export const addMessage = mutation({
     // Same open-poll trigger as addMessages (the retry-queue drain delivers
     // through this singular path).
     if (args.role === "assistant" && !isExpiredTemporary(conversation) && args.tool_calls?.some((tc) => tc.name === "AskUserQuestion")) {
-      await ctx.scheduler.runAfter(NEEDS_INPUT_AUQ_CHECK_DELAY_MS, internal.notifications.checkNeedsInput, {
-        conversation_id: args.conversation_id,
-      });
+      await scheduleAskCheck(ctx, args.conversation_id);
     }
 
     await maybeScheduleTitleGeneration(ctx, conversation, newMessageCount - 1, newMessageCount);
@@ -1457,15 +1396,16 @@ export async function supersedeApiErrorBanners(
     .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversationId))
     .order("desc")
     .take(12);
-  let deleted = 0;
+  const removed: Array<{ timestamp: number }> = [];
   for (const r of recent) {
     if (r.timestamp < beforeTs && isBannerTurn(r) && classifyApiErrorBanner(r.content) !== "safety") {
       await ctx.db.delete(r._id);
       await dropMirroredMessage(ctx, r._id);
-      deleted++;
+      removed.push(r);
     }
   }
-  return deleted;
+  await retractFromNarrative(ctx, conversationId, removed);
+  return removed.length;
 }
 
 export const messageValidator = v.object({
@@ -1770,8 +1710,12 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     };
   }
 
+  const lateClose = await writeLateDialogClose(ctx, conversation, messages);
+  if (lateClose) return lateClose;
+
   const ids: Id<"messages">[] = [];
   let insertedCount = 0;
+  let earlySummary: ReturnType<typeof earlySummaryPatch> = {};
   // The newest turn opener in this batch (conversations.last_turn_origin/by).
   let lastTurnOpener: TurnOpener | null = null;
   let lastTurnAt: number | null = null;
@@ -1784,7 +1728,11 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   // the usage rollup: a resync must never count a turn twice.
   const insertedIndexes = new Set<number>();
   let oldRowEdits = 0;
+  let rewrittenSince = Infinity;
   let lastUserContentStored: string | undefined;
+  // Track the newest own pending row settled by echo in this batch so we can
+  // fail any earlier paste-verified "injected" row it bypassed.
+  let maxEchoedCreatedAt: number | undefined;
 
   // Collect pending_messages ONCE per batch instead of once per user message.
   // This was the dominant per-message read amplifier on the write hot-path —
@@ -1821,7 +1769,14 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     // The delivery the turn takes its sender, client id and words from: one
     // no other message took first, so a client id never lands on two rows.
     const matchingPending = echoed.find((row) => !row.echo_message_id && isOwnRow(row, args.conversation_id));
-    const consumeEchoed = () => { for (const row of echoed) consumedPendingIds.add(row._id); };
+    const consumeEchoed = () => {
+      for (const row of echoed) {
+        consumedPendingIds.add(row._id);
+        if (isOwnRow(row, args.conversation_id)) {
+          maxEchoedCreatedAt = maxEchoedCreatedAt === undefined ? row.created_at : Math.max(maxEchoedCreatedAt, row.created_at);
+        }
+      }
+    };
 
     if (msg.message_uuid) {
       const existing = await ctx.db
@@ -1852,12 +1807,15 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
         const written = finalUsage ? { ...(patch ?? {}), usage: finalUsage } : patch;
         if (written) {
           await ctx.db.patch(existing._id, written);
+          await updateMirroredMessage(ctx, existing, written);
           // An edit far behind the conversation head is a backfill (resync
           // after resume/fork), invisible to the client's live tail
           // subscription — count it so the watermark bumps below. The margin
           // keeps ordinary streaming patches (which target the newest row)
           // from bumping the conversation doc on every flush.
-          if (existing.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS) {
+          const behindHead = existing.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS;
+          if (rewritesWords(existing, written, behindHead)) rewrittenSince = Math.min(rewrittenSince, existing.timestamp);
+          if (behindHead) {
             oldRowEdits++;
           }
         }
@@ -1895,7 +1853,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
           .order("desc")
           .take(5);
         const dup = findDuplicateUserRow(
-          recentMessages,
+          args.echo_ids && echoed.length ? recentMessages : await withoutResumeLines(ctx, recentMessages, msgTimestamp),
           { content: safeContent, timestamp: msgTimestamp, tool_results: msg.tool_results, images: msg.images },
           redactSecrets,
         );
@@ -1913,6 +1871,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
           }
           if (Object.keys(patch).length > 0) {
             await ctx.db.patch(dup._id, { ...patch, ...navPromptPatch(dup, patch) });
+            await updateMirroredMessage(ctx, dup, patch);
           }
           consumeEchoed();
           if (echoed.length) await settleEchoesOn(ctx, dup, echoed, matchingPending);
@@ -1962,6 +1921,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       ...navPromptField({ role: msg.role, content: contentToStore, tool_results: safeToolResults, images, subtype: msg.subtype }),
     });
     for (const row of echoed) await settleEchoedPending(ctx, row, messageId);
+    earlySummary = { ...earlySummary, ...earlySummaryPatch(earlySummary.early_summary ?? conversation.early_summary, { _id: messageId, timestamp: msgTimestamp, covers_until: msg.covers_until }) };
     if (hosted) await storeHostedReplay(ctx, args.conversation_id, messageId, msg, { thinking: safeThinking, tool_calls: safeToolCalls });
     ids.push(messageId);
     insertedCount++;
@@ -1983,9 +1943,15 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     if (msg.role === "user" && !isCompactionSummaryMessage(contentToStore)) lastUserContentStored = contentToStore;
   }
 
+  if (maxEchoedCreatedAt !== undefined) {
+    await failBypassedInjectedMessages(ctx, args.conversation_id, maxEchoedCreatedAt);
+  }
+
   // Each row's usage, and whether this batch is its first write (inserted, or
   // a hosted streamed row's final write): the one input both rollups below read.
   const usageRows = args.messages.map((m: any, i: number) => ({ usage: m.usage, api_message_id: m.api_message_id, inserted: insertedIndexes.has(i), model: m.model, timestamp: m.timestamp }));
+  if (rewrittenSince < Infinity) await forgetNarrative(ctx, args.conversation_id, rewrittenSince);
+
   if (insertedCount > 0) {
     const newMessageCount = conversation.message_count + insertedCount;
     const lastMsg = args.messages[args.messages.length - 1];
@@ -2029,7 +1995,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       updated_at: Math.max(conversation.updated_at, maxMsgTs || Date.now()),
       last_message_role: lastMsg.role,
       // An escalated wait ends with the next message (owners model).
-      ...endedEscalationPatch(conversation, newMessageCount - supersededBanners),
+      ...(await waitStampsPatch(ctx, conversation, newMessageCount - supersededBanners, args.messages)),
     };
     stampFirstPrompt(conversation, args.messages, convPatch);
     await answerTeamSessionFromTranscript(ctx, conversation, lastTurnOpener);
@@ -2069,6 +2035,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     if ((conversation.pending_api_error_at ?? undefined) !== nextBannerAt) {
       convPatch.pending_api_error_at = nextBannerAt;
     }
+    if (!nextPending) Object.assign(convPatch, withoutKeptNote(conversation));
     Object.assign(convPatch, limitResetsPatch(conversation, args.messages, {
       pending: nextPending,
       liftedAt: maxRealTurnTs,
@@ -2087,8 +2054,10 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     }
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
     Object.assign(convPatch, turnOpenerPatch(conversation, lastTurnOpener, lastTurnAt));
+    Object.assign(convPatch, await pinReopenedPatch(ctx, conversation, lastTurnAt));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, lastPersonTurnAt));
     Object.assign(convPatch, personTurnStampPatch(conversation, Math.max(lastPersonTurnAt ?? 0, lastAskAnswerAt) || null));
+    Object.assign(convPatch, earlySummary);
     const userMsgs = args.messages.filter((m) => m.role === "user");
     if (userMsgs.length > 0) {
       // A compaction's summary is no one's message: the card keeps the last
@@ -2187,9 +2156,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     !isExpiredTemporary(conversation) &&
     newestBatchMsg.tool_calls?.some((tc) => tc.name === "AskUserQuestion")
   ) {
-    await ctx.scheduler.runAfter(NEEDS_INPUT_AUQ_CHECK_DELAY_MS, internal.notifications.checkNeedsInput, {
-      conversation_id: args.conversation_id,
-    });
+    await scheduleAskCheck(ctx, args.conversation_id);
   }
 
   return { inserted: insertedCount, ids };
@@ -2322,6 +2289,7 @@ export const deleteMessagesByUuid = mutation({
     }
 
     if (deleted > 0) {
+      await forgetNarrative(ctx, args.conversation_id);
       await ctx.db.patch(args.conversation_id, {
         message_count: Math.max(0, conversation.message_count - deleted),
       });

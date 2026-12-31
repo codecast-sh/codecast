@@ -40,17 +40,20 @@ function seed() {
 beforeEach(() => { _resetUndoStacks(); posted.length = 0; setGestureChannelFactory(factory); seed(); });
 afterEach(() => { setGestureChannelFactory(null); });
 
-for (const verb of ["killSession", "stashSession"] as const) {
+// What another device changes after the undo, a field the gesture would clear:
+// a kill clears a pin, a stash keeps the pin and clears a snooze.
+const PINNED = { is_pinned: true, inbox_pinned_at: 5 };
+const SNOOZED = { inbox_snoozed_until: Date.now() + 3_600_000 };
+for (const [verb, changed] of [["killSession", PINNED], ["stashSession", SNOOZED]] as const) {
   test(`a refused ${verb} redo tells no sibling window anything`, () => {
     s()[verb](ID);
     expect(performUndo()).toBe(true);
-    // Another device pins the row after the undo.
-    s().syncTable("sessions", [row({ updated_at: 2, is_pinned: true, inbox_pinned_at: 5 })], { isDelta: true });
-    expect(s().sessions[ID].is_pinned).toBe(true);
+    s().syncTable("sessions", [row({ updated_at: 2, ...changed })], { isDelta: true });
+    expect(s().sessions[ID]).toMatchObject(changed);
     const before = posted.length;
     performRedo();
     expect(getUndoHistory().redoOrder.length + getUndoHistory().items.length).toBeGreaterThan(0);
-    expect(s().sessions[ID].is_pinned).toBe(true);
+    expect(s().sessions[ID]).toMatchObject(changed);
     expect(s().sessions[ID].inbox_dismissed_at ?? null).toBeNull();
     expect(s().sessions[ID].inbox_stashed_at ?? null).toBeNull();
     expect(posted.slice(before).filter((m) => m.kind === "hide" || m.kind === "pin")).toEqual([]);

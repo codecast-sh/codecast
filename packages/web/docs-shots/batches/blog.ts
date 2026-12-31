@@ -1,9 +1,42 @@
 // Images for blog posts, drawn over the same Acme world as the docs images.
+import { CONVERSATIONS } from "../../lib/acmeWorld/conversations";
 import type { Shot } from "../manifest";
 
 const SWITCH = "[data-team-record-huddles] [role=switch]";
 
+const READ_REPLY = "#msg-hero-bk-m4";
+
 export const BLOG_SHOTS: Shot[] = [
+  {
+    name: "blog/hear-a-reply/setting",
+    route: "/inbox",
+    viewport: { width: 1280, height: 820 },
+    steps: [
+      { js: "__inboxStore.getState().setReadAloud(true); __inboxStore.getState().openSettingsModal('voice')" },
+      { wait: "[role=switch][aria-label='Read aloud']" },
+      { js: `document.querySelector("[role=switch][aria-label='Read aloud']").scrollIntoView({ block: "center" })` },
+      { sleep: 700 },
+    ],
+    frame: "window",
+    out: "public/blog/hear-a-reply/setting.webp",
+  },
+  // The clip it plays is a minute of silence (lib/acmeWorld/readAloud.ts).
+  {
+    name: "blog/hear-a-reply/reading",
+    route: `/conversation/${CONVERSATIONS.backoff._id}`,
+    viewport: { width: 1280, height: 820 },
+    steps: [
+      { js: "__inboxStore.getState().closeSettingsModal(); __inboxStore.getState().setReadAloud(true)" },
+      { wait: READ_REPLY },
+      { hover: READ_REPLY },
+      { click: `${READ_REPLY} button[aria-label='Read aloud']` },
+      { wait: "[data-cc-read-aloud=playing]" },
+      { hover: READ_REPLY },
+      { sleep: 700 },
+    ],
+    frame: "window",
+    out: "public/blog/hear-a-reply/reading.webp",
+  },
   {
     name: "blog/record-every-huddle/setting",
     route: "/inbox",

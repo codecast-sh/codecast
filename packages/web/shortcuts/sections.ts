@@ -9,7 +9,7 @@ export const HELP_SECTIONS: { when: string | undefined; label: string; accent: s
   { when: "diff", label: "Diff", accent: "bg-sol-green" },
   { when: "list", label: "List", accent: "bg-sol-orange" },
   { when: "threads", label: "Threads", accent: "bg-sol-cyan" },
-  { when: "changes", label: "Changes", accent: "bg-sol-green" },
+  { when: "changes", label: "Daily edition", accent: "bg-sol-green" },
   { when: "priorities", label: "Priorities", accent: "bg-sol-blue" },
   { when: "evals", label: "Evals", accent: "bg-sol-violet" },
   { when: "tasks", label: "Tasks", accent: "bg-sol-red" },

@@ -23,6 +23,7 @@ async function seed() {
     teams: [{ _id: TEAM, name: "Acme" }, { _id: OTHER, name: "Other" }],
     repo_sources: [{ _id: "rs1", repository: "acme/app", team_id: TEAM }],
     github_app_installations: [],
+    devices: [{ _id: "d1", user_id: ME, device_id: "ana-mac" }, { _id: "d2", user_id: "user_bo", device_id: "bo-box" }],
     pipelines: [] as any[],
   } as Record<string, any[]>;
 }
@@ -85,6 +86,15 @@ describe("pipelines", () => {
     const newer = await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, ...PIPE, head_sha: "c".repeat(40), head_at: 2_000 });
     expect(newer.changed).toBe(true);
     expect(tables.pipelines[0].head_sha).toBe("c".repeat(40));
+  });
+
+  test("a publish names the publisher's own machine, and no commit time ahead of the server's clock", async () => {
+    const tables = await seed();
+    const ctx = ctxFor(tables);
+    await expect((publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, ...PIPE, device_id: "bo-box" })).rejects.toThrow("Publish from a machine signed in as you");
+    expect(tables.pipelines).toHaveLength(0);
+    await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, ...PIPE, head_at: Date.now() * 2 });
+    expect(tables.pipelines[0].head_at).toBeLessThanOrEqual(Date.now());
   });
 
   test("the checkout's root and the default branch's recent commits ride along, capped", async () => {

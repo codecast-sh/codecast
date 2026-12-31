@@ -7,9 +7,10 @@
  *   }
  *
  * `hold` is the never-touch list. A path covers the tree or folder it names, everything under it, and every folder it
- * stands in (removing that would remove it too); `host` covers the machine. It wins over every way codecast removes a
- * worktree, a clean one and a forced `cast ws destroy` included: each asks here before it changes anything, and the
- * rename into the trash and the trash's delete ask again (trash.ts).
+ * stands in (removing that would remove it too); `host` covers the machine, its logs, run folders and session files
+ * included (recordHold.ts). It wins over every way codecast removes a worktree, a clean one and a forced
+ * `cast ws destroy` included: each asks here before it changes anything, and the rename into the trash and the trash's
+ * delete ask again (trash.ts).
  *
  * `archive` lets the host disk sweep record and remove old trees that hold leftover work (worktreeArchive.ts). With no
  * file it is off and nothing is held. A file that cannot be read, or holds a key or value this does not know, holds
@@ -96,18 +97,62 @@ function spellings(p: string): string[] {
 /** `p` with the symlinks of whatever part of it exists resolved, so two ways to write one path compare equal. */
 export const realSpelling = (p: string): string => spellings(p).at(-1)!;
 
+const unreadableReason = (why: string) => `this host's never-touch list cannot be read (${treePolicyFile()}: ${why})`;
+const hostReason = (why: string) => `on this host's never-touch list: ${why}`;
+
+/** Why the whole host is held, or null: `hold.host`, or a list that cannot be read. */
+export function hostHeldReason(): string | null {
+  const policy = readTreePolicy();
+  if ("unreadable" in policy) return unreadableReason(policy.unreadable);
+  return policy.hold.host ? hostReason(policy.hold.host) : null;
+}
+
 /**
  * Why nothing may touch `target`, a tree or folder, or null when the never-touch list does not cover it. `ownFiles`: the
  * caller writes only files of `target` itself, so a held tree standing inside it does not count.
  */
 export function heldReason(target: string, ownFiles = false): string | null {
+  return heldAmong([target], ownFiles);
+}
+
+/** heldReason for the first of `targets` the list covers, the list read once. */
+export function heldAmong(targets: readonly string[], ownFiles = false): string | null {
   const policy = readTreePolicy();
-  if ("unreadable" in policy) return `this host's never-touch list cannot be read (${treePolicyFile()}: ${policy.unreadable})`;
-  if (policy.hold.host) return `on this host's never-touch list: ${policy.hold.host}`;
+  if ("unreadable" in policy) return unreadableReason(policy.unreadable);
+  if (policy.hold.host) return hostReason(policy.hold.host);
+  return heldByPath(policy, targets, ownFiles);
+}
+
+/**
+ * For a run's own copy (ownCopy.ts), the one exception to a hold on the whole host: why `target` stays all the same, or
+ * null when the host is held as a whole and nothing else in the list covers it.
+ */
+export function heldBesidesHost(target: string): string | null {
+  const policy = readTreePolicy();
+  if ("unreadable" in policy) return unreadableReason(policy.unreadable);
+  return policy.hold.host ? heldByPath(policy, [target], false) : "this host is not held as a whole";
+}
+
+/**
+ * For work that leaves `target` standing, as a run's reset of its own earlier tree: why the list covers this tree itself,
+ * or null. A hold on the whole host alone does not count, since nothing is released or removed.
+ */
+export function heldItself(target: string): string | null {
+  const policy = readTreePolicy();
+  return "unreadable" in policy ? unreadableReason(policy.unreadable) : heldByPath(policy, [target], false);
+}
+
+function heldByPath(policy: TreePolicy, targets: readonly string[], ownFiles: boolean): string | null {
   if (!policy.hold.paths.length) return null;
-  const at = spellings(target);
+  const at = targets.flatMap(spellings);
   const hit = policy.hold.paths.find((h) => spellings(h.path).some((held) => at.some((t) => within(t, held) || (!ownFiles && within(held, t)))));
   return hit ? `on this host's never-touch list${hit.reason ? `: ${hit.reason}` : ""}` : null;
+}
+
+/** Is the whole host held, or its list unreadable? A held path alone does not count. */
+export function wholeHostHeld(): boolean {
+  const policy = readTreePolicy();
+  return "unreadable" in policy || !!policy.hold.host;
 }
 
 /** Throw when `target` is held, before anything of it changes. */

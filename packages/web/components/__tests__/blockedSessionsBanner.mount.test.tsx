@@ -28,7 +28,7 @@ test("one Continue reflects selections across machines and changing the account 
     launch_profile: "current", active_email: "current@example.com",
     profiles: ["current", "ashley"].map(name => ({
       name, email: name + "@example.com",
-      usage: { fetched_at: now, weekly: { percent: name === "current" ? 100 : 30, resets_at: now + 3600000 } },
+      usage: { fetched_at: now, session: { percent: name === "current" ? 81 : 0, resets_at: name === "current" ? now - 1000 : now + 3600000 }, weekly: { percent: name === "current" ? 100 : 30, resets_at: now + 3600000 } },
     })),
   }));
   const blocked = ["Mac", "Mac", "Linux"].map((owner_device_id, i) => ({
@@ -49,6 +49,9 @@ test("one Continue reflects selections across machines and changing the account 
       </ConvexProvider>,
     ));
     expect(host.querySelectorAll("[data-blocked-lane]").length).toBe(2);
+    const lane = host.querySelector("[data-blocked-lane]")!;
+    expect(lane.textContent).toContain("5h 0%");
+    expect(lane.textContent).toContain("Week 30%");
     expect(buttons("Continue ").map(b => b.textContent)).toEqual(["Continue 3"]);
     await act(async () => buttons("Show list")[0].click());
     await act(async () => host.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
@@ -57,6 +60,9 @@ test("one Continue reflects selections across machines and changing the account 
     await act(async () => buttons("currentashley")[0].click());
     await act(async () => buttons("Stay on")[0].click());
     expect(buttons("currentashley")).toHaveLength(1);
+    expect(lane.textContent).toContain("Week 100%");
+    expect(lane.textContent).not.toContain("81%");
+    expect(lane.textContent).not.toContain("5h 0%");
     expect(buttons("Continue ")[0].textContent).toBe("Continue 1");
   } finally {
     await act(async () => root.unmount());
@@ -66,7 +72,7 @@ test("one Continue reflects selections across machines and changing the account 
   }
 }, 60_000);
 
-async function withBanner(devices: object[], blocked: object[], body: (host: HTMLElement) => Promise<void> | void) {
+async function withBanner(devices: object[], blocked: object[], body: (host: HTMLElement) => Promise<void> | void, forced = true) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -76,7 +82,7 @@ async function withBanner(devices: object[], blocked: object[], body: (host: HTM
   try {
     await act(async () => root.render(
       <ConvexProvider client={client}>
-        <BlockedSessionsBanner blocked={blocked as any} forced />
+        <BlockedSessionsBanner blocked={blocked as any} forced={forced} />
       </ConvexProvider>,
     ));
     await body(host);
@@ -120,6 +126,205 @@ test("pressing Continue sends each machine's sessions to the account chosen for 
     const press = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Continue 3")!;
     await act(async () => press.click());
     expect(sent.map((a) => [a.email, a.conversation_ids]).sort()).toEqual([["ashley@example.com", ["m1", "m2"]], ["bea@example.com", ["l1"]]]);
+  });
+}, 60_000);
+
+test("a recommended switch asks only for an account its machine can still use, and offers no staying on a refused one", async () => {
+  const MIN = 60_000;
+  const now = Date.now();
+  const asking = (spareReadMinutesAgo: number, refused = true) => {
+    const mac = machine("Mac", "spare");
+    const [current, spare] = mac.profiles;
+    return {
+      ...mac, auto_switch: true, ask_first: true,
+      profiles: [current, { ...spare, usage: { ...spare.usage, fetched_at: now - spareReadMinutesAgo * MIN } }],
+      auto_switch_state: {
+        ...(refused ? { exhausted_at: now - 5 * MIN } : {}),
+        last_decision: { at: now - 6 * MIN, kind: "propose", from_email: "current@example.com", target_name: "spare", target_email: "spare@example.com", target_percent: 30, parked_count: 1 },
+      },
+    };
+  };
+  const button = (host: HTMLElement, label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+
+  // Read before recovery was refused by every account: nothing to recommend, so one session opens no banner.
+  await withBanner([asking(20)], [parked("m1", "Mac")], (host) => { expect(host.querySelector("[data-blocked-banner]")).toBeNull(); }, false);
+  await withBanner([asking(20)], [parked("m1", "Mac")], (host) => {
+    expect(host.querySelector("[data-blocked-lane=wait]")).not.toBeNull();
+    expect(host.textContent).not.toContain("Switch accounts?");
+  });
+
+  // Read since, with room: it is asked for, and the account that refused is not one to stay on.
+  await withBanner([asking(0)], [parked("m1", "Mac")], async (host) => {
+    expect(host.textContent).toContain("Switch accounts?");
+    expect(button(host, "stay on")).toBeUndefined();
+    const sent: any[] = [];
+    useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+    await act(async () => button(host, "Continue 1")!.click());
+    expect(sent.map((a) => a.email)).toEqual(["spare@example.com"]);
+  }, false);
+
+  // Nothing stopped on the Mac that asks: its switch would not bring the host's session back.
+  const host = { ...machine("Host", "other"), is_remote: true };
+  await withBanner([asking(0), host], [parked("h1", "Host")], (el) => { expect(el.querySelector("[data-blocked-banner]")).toBeNull(); }, false);
+
+  // Without a refusal, staying is still the person's to choose.
+  await withBanner([asking(0, false)], [parked("m1", "Mac")], async (host) => {
+    await act(async () => button(host, "stay on")!.click());
+    expect(button(host, "use spare@example.com")).toBeDefined();
+  }, false);
+}, 60_000);
+
+test("a recommended switch moves only the machine that recommends it, in any order and beside a machine with the same accounts", async () => {
+  const now = Date.now();
+  const pair = (label: string, current: number, third: number) => ({
+    ...machine(label, "spare"),
+    profiles: Object.entries({ current, spare: 30, third }).map(([name, percent]) => ({
+      name, email: name + "@example.com", usage: { fetched_at: now, weekly: { percent, resets_at: now + 3600000 } },
+    })),
+  });
+  const asks = (d: ReturnType<typeof pair>) => ({
+    ...d, auto_switch: true, ask_first: true,
+    auto_switch_state: { last_decision: { at: now - 60_000, kind: "propose", from_email: "current@example.com", target_name: "spare", target_email: "spare@example.com", target_percent: 30, parked_count: 1 } },
+  });
+  const cases = [
+    // The machines read the third account differently, so they never shared a row.
+    { mac: asks(pair("Mac", 100, 75)), host: pair("Host", 100, 100), stop: "limit" },
+    { mac: asks(pair("Mac", 100, 75)), host: { ...pair("Host", 100, 100), is_remote: true }, stop: "limit" },
+    // The same accounts, readings and stops: only the recommendation tells them apart.
+    { mac: asks(pair("Mac", 40, 75)), host: pair("Host", 40, 75), stop: "connection" },
+  ];
+  for (const { mac, host, stop } of cases) for (const hostFirst of [true, false]) {
+    const rows = [parked("h1", "Host", { pending_api_error_kind: "connection" }), parked("m1", "Mac", { pending_api_error_kind: stop })];
+    const order = <T,>(list: T[]) => (hostFirst ? list : [...list].reverse());
+    await withBanner(order([host, mac] as object[]), order(rows), async (el) => {
+      const button = (label: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!;
+      const sent: any[] = [];
+      useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+      await act(async () => button("Continue 2").click());
+      expect(sent.flatMap((a) => a.conversation_ids.map((id: string) => [id, a.email])).sort()).toEqual([["h1", undefined], ["m1", "spare@example.com"]]);
+    });
+    // Staying put is the recommending machine's choice too, and leaves the other where it was.
+    await withBanner(order([host, mac] as object[]), order(rows), async (el) => {
+      const button = (label: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!;
+      await act(async () => button("stay on").click());
+      const sent: any[] = [];
+      useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+      await act(async () => button("Continue 2").click());
+      expect(sent.flatMap((a) => a.conversation_ids.map((id: string) => [id, a.email])).sort()).toEqual([["h1", undefined], ["m1", undefined]]);
+    });
+  }
+}, 60_000);
+
+test("a full context is compacted only where its machine's account can take the /compact", async () => {
+  const now = Date.now();
+  const full = ["c1", "c2"].map((id) => parked(id, "Mac", { pending_api_error_kind: "context" }));
+  const mac = machine("Mac", "spare");
+  const buttons = (host: HTMLElement) => [...host.querySelectorAll("button")].map((b) => b.textContent);
+  const signedOut = { ...mac, fleet_store: undefined, launch_profile: undefined, active_email: undefined, profiles: [{ ...mac.profiles[1], login_expired_at: now - 1000 }] };
+  await withBanner([signedOut], full, (host) => {
+    expect(buttons(host).filter((label) => label?.startsWith("Compact"))).toEqual([]);
+    expect(host.textContent).toContain("Sign in as spare@example.com");
+  });
+  await withBanner([mac], full, (host) => { expect(buttons(host)).toContain("Compact 2"); });
+  await withBanner([{ ...mac, auto_switch_state: { exhausted_at: now - 1000 }, profiles: mac.profiles.map((p) => ({ ...p, usage: { ...p.usage, fetched_at: now - 60_000 } })) }], full, (host) => {
+    expect(buttons(host).filter((label) => label?.startsWith("Compact"))).toEqual([]);
+    expect(buttons(host).some((label) => label?.startsWith("Clear"))).toBe(true);
+  });
+}, 60_000);
+
+test("an account picked for two machines stays picked on both when a reading on one of them splits their row", async () => {
+  const now = Date.now();
+  const mac = (label: string, three: number) => ({
+    ...machine(label, "one"),
+    profiles: Object.entries({ current: 100, one: 10, two: 20, three }).map(([name, percent]) => ({
+      name, email: name + "@example.com", usage: { fetched_at: now, weekly: { percent, resets_at: now + 3600000 } },
+    })),
+  });
+  await withBanner([mac("A", 40), mac("B", 40)], [parked("a1", "A"), parked("b1", "B")], async (host) => {
+    const button = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!;
+    expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(1);
+    await act(async () => button("currentone").click());
+    await act(async () => button("two").click());
+    await act(async () => useInboxStore.setState(accounts([mac("A", 40), mac("B", 100)])));
+    expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(2);
+    const sent: any[] = [];
+    useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 2, command_ids: ["c"], unreachable: 0 }; }) as any });
+    await act(async () => button("Continue 2").click());
+    expect(sent.flatMap((a) => a.conversation_ids.map((id: string) => [id, a.email])).sort()).toEqual([["a1", "two@example.com"], ["b1", "two@example.com"]]);
+  });
+}, 60_000);
+
+test("a session signed out on another Mac continues on an account that Mac holds, not by signing in on this one", async () => {
+  const now = Date.now();
+  const laptop = { ...machine("Laptop", "ashley"), active_email: "laptop@example.com" };
+  const token = { stored_at: now, expires_at: now + 86_400_000 };
+  const rented = {
+    label: "Rented", device_id: "Rented", online: true, is_remote: false,
+    profiles: [{ name: "pool-bea", email: "bea@example.com", setup_token: token, usage: { fetched_at: now, weekly: { percent: 33, resets_at: now + 3600000 } } }],
+  };
+  await withBanner([laptop, rented], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], async (host) => {
+    expect(host.textContent).not.toContain("Sign in as");
+    const sent: any[] = [];
+    useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+    await act(async () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Continue 1")!.click());
+    expect(sent.map((a) => [a.email, a.conversation_ids])).toEqual([["bea@example.com", ["s1"]]]);
+  });
+  // With no account to use there, the sign-in is for that Mac and never names the laptop's login.
+  await withBanner([laptop, { ...rented, profiles: [] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).toContain("Sign in as");
+    expect(host.textContent).not.toContain("laptop@example.com");
+  });
+  // Its login died with room left and its only other account is spent: the sign-in, and the spent account by name.
+  const dead = { name: "me", email: "me@example.com", login_expired_at: now - 1000, usage: { fetched_at: now, weekly: { percent: 10, resets_at: now + 3600000 } } };
+  const spentCopy = { ...rented.profiles[0], usage: { fetched_at: now, weekly: { percent: 100, resets_at: now + 3600000 } } };
+  await withBanner([laptop, { ...rented, active_email: "me@example.com", profiles: [dead, spentCopy] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).toContain("Sign in as me@example.com");
+    expect(host.textContent).toContain("bea used up");
+    expect(host.textContent).not.toContain("me used up");
+    expect(host.querySelector("[data-blocked-lane=wait]")?.textContent).toContain("Week 100%");
+  });
+  // The same Mac after /logout names no account of its own, and signing in still helps.
+  await withBanner([laptop, { ...rented, profiles: [dead, { ...spentCopy, pool_share_id: "s1" }] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).toContain("Sign in as me@example.com");
+    expect(host.textContent).toContain("bea used up");
+  });
+  // Other sessions stopped on something else, there or on another machine: that lane still has only the sign-in.
+  const loggedOut = { ...rented, profiles: [dead, { ...spentCopy, pool_share_id: "s1" }] };
+  const onLogin = parked("s1", "Rented", { pending_api_error_kind: "auth" });
+  const mixes = [
+    [onLogin, parked("s2", "Rented", { pending_api_error_kind: "limit" })],
+    [onLogin, parked("s2", "Rented", { pending_api_error_kind: "connection" })],
+    [onLogin, parked("s2", "Laptop", { pending_api_error_kind: "limit" })],
+    [parked("s2", "Rented", { pending_api_error_kind: "limit" })],
+  ];
+  for (const mix of mixes) {
+    await withBanner([laptop, loggedOut], mix, (host) => {
+      expect(host.textContent).toContain("Sign in as me@example.com");
+      // It promises a restart only when a session stopped on login.
+      expect(host.textContent!.includes("restarts the signed-out session")).toBe(mix.includes(onLogin));
+    });
+  }
+  // A Mac that is signed out itself takes over an offline one's session: the sign-in is on the Mac that runs it.
+  for (const kind of ["auth", "limit"]) {
+    await withBanner([{ ...loggedOut, label: "Laptop", device_id: "Laptop" }, { ...rented, online: false }], [parked("s1", "Rented", { pending_api_error_kind: kind })], (host) => {
+      expect(host.textContent).toContain("Sign in as me@example.com");
+    });
+  }
+  // Signed out of its only account, which has room: nothing to continue on, whatever stopped the sessions.
+  await withBanner([{ ...laptop, active_email: "me@example.com", launch_profile: undefined, fleet_store: undefined, profiles: [dead] }], [parked("s1", "Laptop", { pending_api_error_kind: "auth" }), parked("s2", "Laptop", { pending_api_error_kind: "limit" })], (host) => {
+    expect(host.textContent).toContain("Sign in as me@example.com");
+    expect(host.textContent).toContain("Signed out");
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent?.startsWith("Continue"))).toBe(false);
+  });
+  // Its config still names another saved login, a spent one: the sign-in is for the one with room.
+  const spentLogin = { ...dead, name: "x", email: "x@example.com", usage: spentCopy.usage };
+  await withBanner([laptop, { ...rented, active_email: "x@example.com", profiles: [dead, spentLogin, { ...spentCopy, pool_share_id: "s1" }] }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).toContain("Sign in as me@example.com");
+    expect(host.textContent).not.toContain("Sign in as x@example.com");
+  });
+  // With that Mac offline, signing in on the laptop would not bring its login back.
+  await withBanner([laptop, { ...rented, online: false }], [parked("s1", "Rented", { pending_api_error_kind: "auth" })], (host) => {
+    expect(host.textContent).not.toContain("Sign in as");
   });
 }, 60_000);
 
@@ -173,6 +378,46 @@ test("sessions still queued when their continue stamp expires read as working ev
     useInboxStore.setState(before, true);
     host.remove();
     void client.close();
+  }
+}, 60_000);
+
+test("Continue with every row ticked leaves a trigger's pinned run and takes its painted continue back", async () => {
+  await withBanner([machine("Mac", "ashley")], [parked("free", "Mac"), parked("held", "Mac")], async (host) => {
+    const sent: any[] = [];
+    const taken: string[] = [];
+    const { removeOptimisticMessage } = useInboxStore.getState();
+    useInboxStore.setState({
+      requestAccountSwitch: (async (_id: string, args: any) => {
+        sent.push(args);
+        return { conversations: 1, command_ids: ["c"], unreachable: 0, left_pinned: 1, left_pinned_ids: ["held"] };
+      }) as any,
+      removeOptimisticMessage: ((id: string) => { taken.push(id); }) as any,
+    });
+    try {
+      await act(async () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Continue 2")!.click());
+      expect(sent.map((a) => a.leave_pinned)).toEqual([true]);
+      expect(taken).toEqual(["held"]);
+    } finally {
+      useInboxStore.setState({ removeOptimisticMessage });
+    }
+  });
+}, 60_000);
+
+test("a row the person picked, or the only one there is, is named by the press and may move", async () => {
+  for (const rows of [["one", "two"], ["alone"]]) {
+    await withBanner([machine("Mac", "ashley")], rows.map((id) => parked(id, "Mac")), async (host) => {
+      const sent: any[] = [];
+      useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+      const button = (label: string) => Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.startsWith(label))!;
+      if (rows.length > 1) {
+        await act(async () => button("Show list").click());
+        await act(async () => host.querySelector<HTMLInputElement>('input[aria-label="Include this session in the restart"]')!.click());
+      }
+      await act(async () => button("Continue").click());
+      expect(sent).toHaveLength(1);
+      expect(sent[0].conversation_ids).toHaveLength(1);
+      expect(sent[0].leave_pinned).toBeUndefined();
+    });
   }
 }, 60_000);
 
@@ -448,4 +693,53 @@ test("a single full-context session alongside limit blocks has a checkbox so it 
     host.remove();
     void client.close();
   }
+}, 60_000);
+
+test("Dismiss puts the banner away for good, a later outage included, and the header pill still opens it", async () => {
+  const { clientState } = useInboxStore.getState();
+  useInboxStore.setState({ clientState: { ...clientState, dismissed: {} } });
+  const button = (host: HTMLElement, label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+  const devices = [machine("Mac", "ashley")];
+  const outage = (at: number) => [0, 1, 2].map((i) => parked(`d${at}${i}`, "Mac", { pending_api_error_at: at }));
+  try {
+    await withBanner(devices, outage(Date.now()), async (host) => {
+      await act(async () => button(host, "Dismiss")!.click());
+      expect(host.querySelector("[data-blocked-banner]")).toBeNull();
+    }, false);
+    // Two days on, past any snooze, with new sessions stopped.
+    const realNow = Date.now;
+    const later = realNow() + 48 * 3_600_000;
+    Date.now = () => later;
+    try {
+      await withBanner(devices, outage(later), (host) => { expect(host.querySelector("[data-blocked-banner]")).toBeNull(); }, false);
+      await withBanner(devices, outage(later), async (host) => {
+        expect(host.querySelector("[data-blocked-banner]")).not.toBeNull();
+        await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Open this by itself when sessions stop']")!.click());
+      });
+      await withBanner(devices, outage(later), (host) => { expect(host.querySelector("[data-blocked-banner]")).not.toBeNull(); }, false);
+    } finally { Date.now = realNow; }
+  } finally { useInboxStore.setState({ clientState }); }
+}, 60_000);
+
+test("Fix everything reviews first, then switches a spent Codex session to Claude and tells it to continue", async () => {
+  const now = Date.now();
+  const mac = { ...machine("Mac", "ashley"), codex_accounts: { active_email: "cx@example.com", profiles: [{ name: "cx", email: "cx@example.com", usage: { fetched_at: now, weekly: { percent: 100, resets_at: now + 3_600_000 } } }] } };
+  const id = "c".repeat(32);
+  const { convCommand, sendMessage, sessions } = useInboxStore.getState();
+  const calls: any[] = [];
+  const row = parked(id, "Mac", { agent_type: "codex" });
+  useInboxStore.setState({
+    sessions: { [id]: row } as any,
+    convCommand: (async (conv: string, command: string, args: any) => { calls.push([command, conv, args.agent_type]); return {}; }) as any,
+    sendMessage: ((conv: string, text: string) => { calls.push(["send", conv, text]); }) as any,
+  });
+  try {
+    await withBanner([mac], [row], async (host) => {
+      expect(host.querySelector("[data-blocked-lane=wait]")).not.toBeNull();
+      await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Fix everything")!.click());
+      expect(calls).toEqual([]);
+      await act(async () => document.querySelector<HTMLButtonElement>("[data-switch-confirm]")!.click());
+      expect(calls).toEqual([["switchSessionAgent", id, "claude_code"], ["send", id, "continue"]]);
+    });
+  } finally { useInboxStore.setState({ convCommand, sendMessage, sessions }); }
 }, 60_000);

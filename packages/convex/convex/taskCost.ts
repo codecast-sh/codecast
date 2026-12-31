@@ -5,6 +5,7 @@ import { scopeArgs } from "./lib/ingestScopeArgs";
 import { scopeOf } from "./lib/ingestScope";
 import { canAccessProject } from "./lib/access";
 import { childConversations, newSessionPrice, priceRun, priceSession } from "./lib/sessionCost";
+import { runsOfTask } from "./lib/changeTasks";
 
 type Ctx = { db: any };
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -27,7 +28,7 @@ export async function taskCost(ctx: Ctx, task: Doc<"tasks">) {
     await priceSession(ctx, await ctx.db.get(id), seen, priced);
     for (const child of await childConversations(ctx, id)) await priceSession(ctx, child, seen, priced);
   }
-  const runs: Doc<"workflow_runs">[] = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).collect();
+  const runs = await runsOfTask(ctx, task._id);
   let callUsd = 0;
   for (const run of runs) {
     await priceRun(ctx, run, seen, priced);

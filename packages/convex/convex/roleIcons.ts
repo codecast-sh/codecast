@@ -28,6 +28,8 @@ import {
 } from "@codecast/shared/contracts/roleIcon";
 import { ROLE_ICON_EXAMPLES } from "@codecast/shared/contracts/roleIconExamples";
 import { roleCharterOf } from "./lib/roleCharter";
+import { NOBODY, type RoleDocViewer } from "./lib/roleDocs";
+import { ownFileUrl, storageUrl } from "./lib/storageUrl";
 
 type Ctx = { db: any; storage?: any };
 
@@ -93,15 +95,15 @@ export const setIcon = mutation({
 });
 
 
-/** Everything a drawer needs for one role, model or agent. */
-async function iconBriefOf(ctx: Ctx, role: any, hint?: string): Promise<IconBrief> {
+/** Everything a drawer needs for one role, model or agent, with the charter as `viewer` may read it. */
+async function iconBriefOf(ctx: Ctx, role: any, viewer: RoleDocViewer, hint?: string): Promise<IconBrief> {
   const siblings = await siblingIcons(ctx, role);
   const own = normalizeConcept(role.name);
   return {
     role_id: String(role._id),
     title: role.name,
     handle: role.handle,
-    charter: (await roleCharterOf(ctx, role)) || undefined,
+    charter: (await roleCharterOf(ctx, role, viewer)) || undefined,
     hint: hint?.trim() || undefined,
     siblings: siblings.map((s) => ({ title: s.role.name, handle: s.role.handle, icon: s.icon })),
     // The house examples, minus one titled like this role, so a drawer never copies an answer.
@@ -119,7 +121,7 @@ export const brief = query({
     if (!userId) return null;
     const role = await resolveRoleRef(ctx, args.role_id);
     if (!role || !(await userCanAccessRole(ctx, userId, role))) return null;
-    const b = await iconBriefOf(ctx, role);
+    const b = await iconBriefOf(ctx, role, userId);
     const icon = isRoleIcon(role.icon) ? role.icon : null;
     return {
       role_id: String(role._id),
@@ -128,7 +130,7 @@ export const brief = query({
       name: role.name,
       icon,
       svg: icon ? roleIconSvg(icon) : null,
-      preview_url: role.icon_preview_id ? await ctx.storage.getUrl(role.icon_preview_id) : null,
+      preview_url: await storageUrl(ctx, role.icon_preview_id),
       language: ROLE_ICON_LANGUAGE,
       charter: b.charter ?? null,
       accent: b.accent,
@@ -191,7 +193,7 @@ export const generationBrief = internalQuery({
       if (!role) throw new Error("Role not found");
     }
     if (role.status === "retired") throw new Error("That role is retired");
-    return iconBriefOf(ctx, role, args.hint);
+    return iconBriefOf(ctx, role, NOBODY, args.hint);
   },
 });
 
@@ -231,7 +233,7 @@ export function deploymentAsk(ctx: any, scratch: Id<"_storage">[], gate: VendorG
     if (req.image) {
       const id: Id<"_storage"> = await ctx.storage.store(new Blob([req.image as BlobPart], { type: "image/png" }));
       scratch.push(id);
-      const url = await ctx.storage.getUrl(id);
+      const url = await ownFileUrl(ctx, id);
       if (url) images = [{ label: "Contact sheet", url }];
     }
     const r = await callModelMetered({ model: ICON_MODEL, system: req.system, prompt: req.prompt, max_tokens: req.max_tokens, images, label: req.label, timeout_ms: req.timeout_ms, gate });
@@ -257,7 +259,7 @@ async function runGeneration(ctx: any, brief: IconBrief, only_if_missing: boolea
     const saved: SaveOutcome = await ctx.runMutation(internal.roleIcons.saveGenerated, { role_id: brief.role_id as Id<"org_roles">, icon: result.icon, preview_id, only_if_missing });
     if (saved.status !== "saved") return saved;
     scratch.splice(scratch.indexOf(preview_id), 1);
-    return { status: "saved", generated: { icon: saved.icon, svg: roleIconSvg(saved.icon), concept: saved.icon.concept, rationale: result.rationale, preview_url: await ctx.storage.getUrl(preview_id), cost_usd, calls: result.calls } };
+    return { status: "saved", generated: { icon: saved.icon, svg: roleIconSvg(saved.icon), concept: saved.icon.concept, rationale: result.rationale, preview_url: await ownFileUrl(ctx, preview_id), cost_usd, calls: result.calls } };
   } finally {
     for (const id of scratch) await ctx.storage.delete(id).catch(() => {});
   }

@@ -47,7 +47,7 @@ export function DeployHoverContent({ deploy: d, href, onOpen, showOpen }: { depl
   const startedBy = typeof d.started_by === "string" ? d.started_by : d.started_by?.name;
   const facts = [d.target, d.repository].filter(Boolean) as string[];
   // A deploy the line sent lists what it carried; one from the Deploys page's feed lists the tasks its commits named.
-  const carried: string[] = (d.carries ?? []).map((c: any) => c.task_short_id).filter(Boolean);
+  const carried: string[] = (d.carries ?? []).map((c: any) => c.change_short_id ?? c.task_short_id).filter(Boolean);
   const fixes = d.carries?.length ?? d.tasks?.length ?? 0;
   const refs = carried.length ? carried : (d.tasks ?? []).map((t: any) => t.short_id).filter(Boolean);
   const run = actionsRunKey(d.url) || /^https:\/\/github\.com\//i.test(d.url ?? "") ? d.url : null;

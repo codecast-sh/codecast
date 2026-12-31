@@ -35,6 +35,15 @@ export function task(over: Record<string, any> = {}) {
   };
 }
 
+/** A flow the team keeps in its library, its current version saved by `by`. */
+export function libraryFlow(slug: string, nodes: any[], by = HOST) {
+  const id = `workflows_${slug}_library`;
+  return {
+    workflow: { _id: id, user_id: by, name: slug, slug, nodes, edges: [], workspace: `team:${TEAM}`, team_id: TEAM, runs_from: "library", updated_at: 1 },
+    version: { _id: `workflow_versions_${slug}`, workflow_id: id, graph_hash: slug, nodes: [], changed: [], by, at: 1, snapshot: { name: slug, source: "", nodes, edges: [], file: `${slug}.cast`, files: [] } },
+  };
+}
+
 export function fixtures(o: Overrides = {}) {
   const db = makeFakeDb({
     users: [

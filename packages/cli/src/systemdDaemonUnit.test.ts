@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
-  autostartDisabledByEnv, daemonUnitFor, ensureKeepSessionsDropIn, isTemplateInstance,
+  autostartDisabledByEnv, ensureKeepSessionsDropIn,
   restartUserDaemonUnit, supervisedBySystemdUnit, systemdRestartArgs, userDaemonUnit,
   userUnit, userUnitInCharge, userUnitRestarts,
 } from "./systemdDaemonUnit";
+import { daemonUnitFor, isTemplateInstance } from "./systemdUnits";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";

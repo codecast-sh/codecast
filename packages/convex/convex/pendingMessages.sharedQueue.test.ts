@@ -142,11 +142,11 @@ describe("send together from a collaborator", () => {
   });
 });
 
-describe("queue for later", () => {
+describe("a message held by a stop and send", () => {
   test("waits through other sends and goes in, in queue order, when the turn ends", async () => {
     const { ctx, tables } = world([]);
     const conv = tables.conversations[0];
-    await enqueuePendingMessage(ctx as any, conv, "uAnn" as any, { content: "after this, run the tests", client_id: "q1", human: true, queue: true });
+    await enqueuePendingMessage(ctx as any, conv, "uAnn" as any, { content: "do this instead", client_id: "q1", human: true, until_stopped: true });
     await performSessionSend(ctx as any, "uBob" as any, { to: "jxc1", body: "stop, wrong file", direct: true });
     const queued = tables.pending_messages.find((r) => r.client_id === "q1")!;
     expect(queued.status).toBe("held");

@@ -13,7 +13,7 @@ const impact = { repos: 2, sessions: 112, first: NOW - 100 * 86_400_000, last: N
 function render(props: Partial<Parameters<typeof ShareImpactBand>[0]> = {}) {
   return renderToStaticMarkup(
     <ShareImpactBand
-      teamName="Littlebird"
+      teamName="Meadowlark"
       memberCount={4}
       visibility="full"
       selectedNames={["codecast", "mail"]}
@@ -28,7 +28,7 @@ function render(props: Partial<Parameters<typeof ShareImpactBand>[0]> = {}) {
 describe("ShareImpactBand", () => {
   test("says who sees how much of what, and how many sessions", () => {
     const html = render();
-    expect(html).toContain("Littlebird");
+    expect(html).toContain("Meadowlark");
     expect(html).toContain("3 teammates");
     expect(html).toContain("the whole conversation");
     expect(html).toContain("codecast and mail");

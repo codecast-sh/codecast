@@ -19,6 +19,10 @@ export type WorkerRow = {
   standing_role_id?: unknown;
   agent_team_name?: string;
   message_count?: number;
+  // The terminal's own dialog it shows, and who was told (lib/dialogPeople).
+  dialog_count?: number;
+  dialog_key?: string;
+  dialog_route?: "people" | "agent";
   // The hide stamps a machine report reads to leave a closed worker alone (shared isClosedSession).
   inbox_dismissed_at?: number;
   inbox_closed_at?: number;
@@ -31,6 +35,9 @@ export type WorkerRow = {
   thread_state_msg_count?: number;
   hand_wake_notified_key?: string;
   reported_to_parent_at?: number;
+  has_pending_messages?: boolean;
+  last_user_message_at?: number;
+  worker_return?: "ended" | "done";
 };
 
 // A role's hand is a worker like any other: it reports to the session that
@@ -39,6 +46,15 @@ export type WorkerRow = {
 export function isSpawnedWorker(c: WorkerRow): boolean {
   return c.is_subagent === true && !!c.parent_conversation_id && !c.agent_task_id && !c.is_workflow_sub &&
     !c.standing_role_id && !c.agent_team_name;
+}
+
+/** How hand_wake_notified_key begins for a worker whose machine refused its start (lib/refusedStart.ts). Once the parent
+ *  has been told, "0:" stands before it. */
+export const REFUSED_START_KEY = "start-refused:";
+
+/** Whether a worker's refused start may still run: its machine, or a person, can start it for as long as its brief is queued. */
+export function refusedStartPending(w: WorkerRow): boolean {
+  return !w.message_count && !!w.has_pending_messages && (w.hand_wake_notified_key ?? "").replace(/^0:/, "").startsWith(REFUSED_START_KEY);
 }
 
 export async function scheduleWorkerSettle(ctx: any, conversationId: Id<"conversations">, statusTs: number): Promise<void> {

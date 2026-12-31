@@ -121,6 +121,16 @@ describe("subscribe and check", () => {
     }
   });
 
+  test("a sign-in another session's card finished wakes this one, which is told to check its own account first", async () => {
+    const r = rig(page({ handoff: "waiting" }));
+    const out = await subscribeToPage(r.deps, { handoff: "test-id", signIn: "codecast.sh" }, r.opts);
+    if (!("sub" in out)) throw new Error("expected a subscription");
+    expect(r.calls[0]!.stdin).toMatch(/sign-in to codecast\.sh[^]*check that it is signed in, as the account you need[^]*hand the sign-in off again/);
+    expect((await check(browserSource(r.deps), out.sub.id, { cast: r.cast })).code).toBe(1);
+    r.set({ handoff: "answered" });
+    expect((await check(browserSource(r.deps), out.sub.id, { cast: r.cast })).code).toBe(0);
+  });
+
   test("arms a trigger bound to the session, with the browser's precheck and wake prompt", async () => {
     const r = rig(page({ url: "https://accounts.google.com/signin" }));
     const out = await subscribeToPage(r.deps, { signedIn: true }, { ...r.opts, note: "export the report" });

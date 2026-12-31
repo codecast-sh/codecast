@@ -53,7 +53,7 @@ describe("the delivery path asks before its last-resort resume", () => {
     const cleanupAt = body.indexOf("Process is dead, clean up stale registry");
     expect(cleanupAt).toBeGreaterThan(-1);
     expect(body.indexOf("rememberDeadClaim(sessionId, reg)")).toBeGreaterThan(-1);
-    expect(body.indexOf("rememberDeadClaim(sessionId, reg)")).toBeLessThan(body.indexOf("fs.unlinkSync(registryFile)", cleanupAt));
+    expect(body.indexOf("rememberDeadClaim(sessionId, reg)")).toBeLessThan(body.indexOf("dropRecordFile(registryFile", cleanupAt));
   });
 
   test("the hand-host wait is checked before the tmux auto-resume", () => {

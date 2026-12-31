@@ -811,13 +811,14 @@ describe("closes outside tasks.ts", () => {
   test("an issue deleted on the provider releases the tasks its twin blocked", async () => {
     const { ctx, tables } = await makeCtx({
       tasks: [
-        task("ct-1", { blocks: ["ct-2"], external: { provider: "linear", id: "issue_1", identifier: "LIN-1", url: "", synced_at: 1, remote_updated_at: 1 } }),
+        task("ct-1", { blocks: ["ct-2"], external: { provider: "linear", id: "issue_1", identifier: "LIN-1", url: "", synced_at: 1, remote_updated_at: 1, source_id: "source_1" } }),
         task("ct-2", { blocked_by: ["ct-1"], assignee: "u_bob" }),
       ],
+      issue_sync_sources: [{ _id: "source_1", provider: "linear", kind: "linear_team", external_id: "team_lin", user_id: USER, workspace: `user:${USER}`, status: "active", auto_spawn: false, push_new_tasks: false }],
     });
     ctx.db.normalizeId ??= (_t: string, id: string) => id;
     const issue = normalizeLinearIssue({ id: "issue_1", identifier: "LIN-1", title: "Task ct-1", trashed: true });
-    await (applyRemote as any)._handler(ctx, { issue });
+    await (applyRemote as any)._handler(ctx, { source_id: "source_1", issue });
     expect(row(tables, "ct-1").status).toBe("dropped");
     expect(comments(tables, "ct-2")).toEqual(["note: Unblocked: ct-1 dropped"]);
     expect(tables.notifications.map((n) => n.recipient_user_id)).toEqual(["u_bob"]);

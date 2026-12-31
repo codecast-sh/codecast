@@ -30,6 +30,8 @@ export const settingsZhCN: Record<string, string> = {
   "Dictation into any box, hearing replies read aloud, and recognizing your voice in recordings": "任意输入框语音听写、朗读回复与录音中的声纹识别",
   "Read aloud": "朗读",
   "Press the speaker at the top right of a reply to hear it.": "点击回复右上角的喇叭即可朗读。",
+  "Read new replies": "朗读新回复",
+  "Reads a finished reply in the open conversation.": "在当前打开的对话中朗读已完成的回复。",
   "Stop reading": "停止朗读",
   "Reading aloud": "正在朗读",
   "Loading voice": "正在加载语音",
@@ -197,8 +199,19 @@ export const settingsZhCN: Record<string, string> = {
   "Claim": "认领",
   "Could not claim username": "无法认领该用户名",
 
+  // Change runs (Settings > Daemon)
+  "Change runs": "变更运行",
+  "A change run typechecks, tests and reviews its change on one machine.": "每次变更运行都会在一台设备上对变更进行类型检查、测试和审查。",
+  "Checked at once": "同时检查数",
+  "A run sent here is refused as it starts, with the machines that take one.": "发到此设备的运行会在启动时被拒绝，并列出可接收的设备。",
+  "Further runs wait in line, and each run's page shows its place.": "其余运行会排队等候，每次运行的页面会显示其排队位置。",
+
   // Telemetry opt-out (Settings > Profile > Privacy)
   "Privacy": "隐私",
   "Turn off telemetry": "关闭遥测",
   "Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on.": "会删除你已存储的回放、错误报告和守护进程日志。同步、心跳以及产品正常运行所需的一切仍会保持开启。",
+
+  // A machine whose OpenCode store this codecast cannot read (Settings > Devices)
+  "Can't read this OpenCode version, update codecast": "无法读取此 OpenCode 版本，请更新 codecast",
+  "Can't read this OpenCode version yet": "暂时无法读取此 OpenCode 版本",
 };

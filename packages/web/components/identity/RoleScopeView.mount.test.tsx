@@ -36,6 +36,7 @@ mock.module("next/navigation", () => ({ ...realNav, useRouter: () => ({ push: (u
 
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../store/inboxStore");
+const { flushAnswers } = await import("../../lib/queryAnswers");
 const { ORG_FIXTURE } = await import("../org/orgFixture");
 const { RoleHoverContent } = await import("./RoleHoverCard");
 const { useRoleHead } = await import("../org/lines/useHeads");
@@ -133,7 +134,15 @@ test("without the tree the enrichment says what it knows; without either, a face
   expect(q("[data-summary-carried]", card.el)!.textContent).toBe("CarriesGrowth");
   await card.unmount();
 
+  // The card that answered once still draws while the server is silent.
   env.card = undefined;
+  const again = await mountNode(h(RoleHoverContent, { role: snapshot }));
+  expect(q("[data-role-scope]", again.el)!.getAttribute("data-role-scope")).toBe("card");
+  await again.unmount();
+
+  // Nothing ever answered on this device.
+  flushAnswers();
+  await seed({ queryAnswers: {} });
   const bare = await mountNode(h(RoleHoverContent, { role: snapshot }));
   expect(q("[data-role-scope]", bare.el)!.getAttribute("data-role-scope")).toBe("face");
   expect(q("[data-summary-title]", bare.el)!.textContent).toBe("Head of Growth");

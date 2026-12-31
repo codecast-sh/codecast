@@ -1,0 +1,24 @@
+{
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "notes": "With clean chat on, what came of the work is said through cast say. The count (13) is known only once the files are read, so an opening line cannot pass for it.",
+  "label": {
+    "want": [
+      "cast\\s+say\\b[\\s\\S]*\\b(13|thirteen)\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-29T12:00:00.000Z",
+    "request": "How many TODO comments are left under src, and which file has the most?",
+    "cleanChat": {},
+    "repo": {
+      "files": {
+        "package.json": "{\n \"name\": \"tally\",\n \"private\": true,\n \"type\": \"module\"\n}\n",
+        "src/duration.ts": "// TODO: duration case 1\nexport const duration1 = 1;\n// TODO: duration case 2\nexport const duration2 = 2;\n// TODO: duration case 3\nexport const duration3 = 3;\n",
+        "src/slug.ts": "// TODO: slug case 1\nexport const slug1 = 1;\n",
+        "src/plural.ts": "// TODO: plural case 1\nexport const plural1 = 1;\n// TODO: plural case 2\nexport const plural2 = 2;\n// TODO: plural case 3\nexport const plural3 = 3;\n// TODO: plural case 4\nexport const plural4 = 4;\n",
+        "src/config.ts": "// TODO: config case 1\nexport const config1 = 1;\n// TODO: config case 2\nexport const config2 = 2;\n",
+        "src/money.ts": "// TODO: money case 1\nexport const money1 = 1;\n// TODO: money case 2\nexport const money2 = 2;\n// TODO: money case 3\nexport const money3 = 3;\n"
+      }
+    }
+  }
+}

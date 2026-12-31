@@ -32,6 +32,17 @@ The installer (`packages/web/public/install.sh`) reads the manifest, takes the
 binary URL only from `dl.codecast.sh`, and verifies the SHA-256 before the file
 lands in PATH.
 
+With OpenSSL 3 on the machine it also refuses a manifest that no pinned key
+signed (the same shell as the watchdog's, `releaseTrust.ts`), on a Mac it
+refuses a binary without our Apple team's signature, and it never replaces an
+installed cast with an older one. macOS ships LibreSSL, which cannot check
+Ed25519, so there Apple's signature stands in. A Linux machine without
+OpenSSL 3 falls back to the checksum and says so.
+
+The remote `reinstall` command goes through the CLI's own updater, never the
+script, and the server sends it as `force_update`, which older CLIs also answer
+with their updater. The updater refuses a release older than the one running.
+
 ## The signature
 
 The publisher signs the exact bytes of `latest.json` with an Ed25519 key and

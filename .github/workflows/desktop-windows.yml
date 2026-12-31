@@ -16,6 +16,15 @@ on:
       - "packages/electron/**"
       - "platform/packages/desktop/**"
       - ".github/workflows/desktop-windows.yml"
+  # A pull request can come from a fork, whose code this runs: the job takes no
+  # secret and the token only reads. Signing (below) must never be added here
+  # for this event, and it stays pull_request, never pull_request_target.
+  pull_request:
+    branches: [main]
+    paths:
+      - "packages/electron/**"
+      - "platform/packages/desktop/**"
+      - ".github/workflows/desktop-windows.yml"
 
 concurrency:
   group: desktop-windows-${{ github.ref }}
@@ -30,6 +39,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-bun
 

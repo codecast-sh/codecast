@@ -6,7 +6,7 @@
 import { priceFor, usageCost } from "@platform/agent/meter";
 import { replyText, type MessagesRequest } from "@platform/assistant/messages";
 import { CHEAP_MODEL, sendsThinkingOff } from "@codecast/shared/contracts/modelOptions";
-import { vendorRefusalFor, type VendorGate } from "./vendorGuard";
+import { OutOfTime, VENDOR_CALL_MS, vendorRefusalFor, withinLimit, type VendorGate } from "./vendorGuard";
 
 // sendsThinkingOff: whether prod posts this model with thinking off; the evals
 // read the same rule to know which surfaces their replay cannot match.
@@ -31,6 +31,14 @@ export function wireModel(model: string): string {
   if (model === STRONG_MODEL) return process.env.CODECAST_STRONG_MODEL || STRONG_MODEL;
   return model;
 }
+
+/** The longest one model call may take, its OpenRouter retry included, unless its caller names another limit. */
+export const MODEL_CALL_MS = VENDOR_CALL_MS;
+/** The longest a scheduled job may spend on model calls: while it waits it holds one of the few slots every other scheduled job needs. */
+export const MODEL_JOB_MS = 90_000;
+
+/** The limit for a call starting now in a job that ends at `job_ends_at`. */
+export const modelCallMs = (job_ends_at: number): number => Math.max(1, Math.min(MODEL_CALL_MS, job_ends_at - Date.now()));
 
 export interface ModelUsage {
   input_tokens: number;
@@ -123,13 +131,16 @@ async function anthropicRefusal(auth: AnthropicAuth): Promise<string | null> {
  * POST one request to the Messages API: the one fetch every server site goes
  * through. Returns the raw response so a site that reads the status or the
  * usage can; null when the key is missing or the content's team may not send
- * to Anthropic.
+ * to Anthropic. A call on the deployment's key throws once `timeout_ms` passes
+ * (MODEL_CALL_MS when it names none), or sooner when the caller's `signal`
+ * fires; one on a caller's own key (the evals) waits as long as it takes.
  */
-export async function postMessages(req: SurfaceRequest, opts: AnthropicAuth & { signal?: AbortSignal }): Promise<Response | null> {
+export async function postMessages(req: SurfaceRequest, opts: AnthropicAuth & { signal?: AbortSignal; timeout_ms?: number }): Promise<Response | null> {
   const apiKey = "apiKey" in opts ? opts.apiKey : process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
   if (await anthropicRefusal(opts)) return null;
-  return sendMessages(req, apiKey, "gate" in opts ? opts.gate : null, opts.signal);
+  if (!("gate" in opts)) return sendMessages(req, apiKey, null, opts.signal);
+  return withinLimit(opts.timeout_ms ?? MODEL_CALL_MS, (signal) => sendMessages(req, apiKey, opts.gate, signal), opts.signal);
 }
 
 /**
@@ -142,6 +153,7 @@ export async function postMessages(req: SurfaceRequest, opts: AnthropicAuth & { 
  * itself.
  */
 async function sendMessages(req: SurfaceRequest, apiKey: string, gate: VendorGate | null, signal?: AbortSignal): Promise<Response> {
+  stopIfAborted(signal);
   const response = await fetch(`${anthropicBaseUrl()}/v1/messages`, {
     method: "POST",
     signal,
@@ -158,6 +170,7 @@ async function sendMessages(req: SurfaceRequest, apiKey: string, gate: VendorGat
   if (blocked) return kept();
   console.warn(`Anthropic refused (${response.status}: ${refusal.slice(0, 160)}); retrying through OpenRouter`);
   try {
+    stopIfAborted(signal);
     const fallback = await fetch("https://openrouter.ai/api/v1/messages", {
       method: "POST",
       signal,
@@ -177,6 +190,12 @@ async function sendMessages(req: SurfaceRequest, apiKey: string, gate: VendorGat
     console.error("OpenRouter fallback failed:", error);
     return kept();
   }
+}
+
+/** The Convex runtime's fetch ends on an abort that happens while it runs and
+ *  ignores one that came before, so a request is never started on a spent signal. */
+function stopIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error("the model call ran out of time before it was sent");
 }
 
 /**
@@ -236,6 +255,9 @@ export function forwardMessages(path: string, headers: Headers, body: ArrayBuffe
 // Message Batches: the same request bodies, run asynchronously at half the
 // price. For passes over many rows where nothing waits on the answer.
 
+/** A batch request carries every prompt of its pass, and its results every reply. */
+const BATCH_CALL_MS = 180_000;
+
 const apiHeaders = (apiKey: string) => ({ "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" });
 
 export interface BatchState {
@@ -251,11 +273,12 @@ export async function createBatch(gate: VendorGate, requests: Array<{ custom_id:
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set on this deployment");
   const refusal = await anthropicRefusal({ gate });
   if (refusal) throw new Error(refusal);
-  const response = await fetch(`${anthropicBaseUrl()}/v1/messages/batches`, {
+  const response = await withinLimit(BATCH_CALL_MS, (signal) => fetch(`${anthropicBaseUrl()}/v1/messages/batches`, {
     method: "POST",
+    signal,
     headers: apiHeaders(apiKey),
     body: JSON.stringify({ requests: requests.map((r) => ({ custom_id: r.custom_id, params: anthropicBody(r.req) })) }),
-  });
+  }));
   if (!response.ok) throw new Error(`batch create answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
   return response.json();
 }
@@ -263,7 +286,7 @@ export async function createBatch(gate: VendorGate, requests: Array<{ custom_id:
 export async function getBatch(id: string): Promise<BatchState> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set on this deployment");
-  const response = await fetch(`${anthropicBaseUrl()}/v1/messages/batches/${encodeURIComponent(id)}`, { headers: apiHeaders(apiKey) });
+  const response = await withinLimit(MODEL_CALL_MS, (signal) => fetch(`${anthropicBaseUrl()}/v1/messages/batches/${encodeURIComponent(id)}`, { signal, headers: apiHeaders(apiKey) }));
   if (!response.ok) throw new Error(`batch read answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
   return response.json();
 }
@@ -282,7 +305,8 @@ export async function batchResults(state: BatchState): Promise<BatchResult[]> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set on this deployment");
   if (!state.results_url) return [];
-  const response = await fetch(state.results_url, { headers: apiHeaders(apiKey) });
+  const url = state.results_url;
+  const response = await withinLimit(BATCH_CALL_MS, (signal) => fetch(url, { signal, headers: apiHeaders(apiKey) }));
   if (!response.ok) throw new Error(`batch results answered ${response.status}`);
   const out: BatchResult[] = [];
   for (const line of (await response.text()).split("\n")) {
@@ -307,7 +331,7 @@ type CallArgs = Omit<SurfaceRequest, "model"> & {
   label: string;
   /** Whose content this call sends (lib/vendorGuard). */
   gate: VendorGate;
-  /** Give up after this long, so a stalled call cannot outlive its caller. */
+  /** Give up after this long (MODEL_CALL_MS when absent), so a stalled call cannot outlive its caller. */
   timeout_ms?: number;
 };
 
@@ -326,10 +350,8 @@ export async function callModelMetered(args: CallArgs): Promise<MeteredCall> {
   if (!apiKey) return { reply: null, usage: null };
   const refusal = await anthropicRefusal({ gate: args.gate });
   if (refusal) return { reply: null, usage: null, error: refusal };
-  const abort = new AbortController();
-  const timer = args.timeout_ms ? setTimeout(() => abort.abort(), args.timeout_ms) : undefined;
   try {
-    const response = await sendMessages(
+    const response = await withinLimit(args.timeout_ms ?? MODEL_CALL_MS, (signal) => sendMessages(
       {
         model: args.model ?? CHEAP_MODEL,
         system: args.system,
@@ -342,8 +364,8 @@ export async function callModelMetered(args: CallArgs): Promise<MeteredCall> {
       },
       apiKey,
       args.gate,
-      abort.signal,
-    );
+      signal,
+    ));
     if (!response.ok) {
       const body = await response.text();
       console.error(`${args.label} API error:`, response.status, body.slice(0, 300));
@@ -366,9 +388,7 @@ export async function callModelMetered(args: CallArgs): Promise<MeteredCall> {
     return { reply: { text, usage, stop_reason: data.stop_reason ?? null }, usage };
   } catch (error) {
     console.error(`${args.label} failed:`, error);
-    return { reply: null, usage: null, error: abort.signal.aborted ? "the model call timed out" : "the model call failed", transient: true };
-  } finally {
-    if (timer) clearTimeout(timer);
+    return { reply: null, usage: null, error: error instanceof OutOfTime ? "the model call timed out" : "the model call failed", transient: true };
   }
 }
 

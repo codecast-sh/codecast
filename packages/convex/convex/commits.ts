@@ -1,12 +1,13 @@
 import { mutation, query, internalAction, internalQuery, internalMutation } from "./functions";
 import { v } from "convex/values";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { Id } from "./_generated/dataModel";
 import { internal, api } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canAccessConversation, canAccessCommit, makePermanent, temporaryRowOf } from "./lib/access";
 import { isConversationTeamVisible } from "./privacy";
 import { markCommitDirty } from "./lib/changesDirty";
+import { PAGE_BYTES, finderWithin } from "./lib/commitRows";
 import { verifyApiToken } from "./apiTokens";
 import { extractRepoFromRemoteUrl, normalizeRepository } from "@codecast/shared/contracts";
 import { commitCarriesDiffs } from "@codecast/shared/contracts/commitDiffs";
@@ -78,7 +79,7 @@ export const addCommit = mutation({
         if (conversation.team_id && await isConversationTeamVisible(ctx, conversation)) {
           await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
             team_id: conversation.team_id,
-            actor_user_id: conversation.user_id,
+            actor_user_id: userId,
             event_type: "commit_pushed" as const,
             title: args.message.split('\n')[0],
             description: args.repository,
@@ -92,10 +93,12 @@ export const addCommit = mutation({
           });
         }
 
-        await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
-          conversation_id: args.conversation_id,
-          reason: "commit",
-        });
+        if (!(await ctx.runQuery(internal.jobLag.optionalWorkSkipped, {}))) {
+          await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
+            conversation_id: args.conversation_id,
+            reason: "commit",
+          });
+        }
       }
     }
 
@@ -139,11 +142,12 @@ export const linkCommitToSession = mutation({
       throw new Error("No access to that conversation");
     }
 
-    const commit = await ctx.db
-      .query("commits")
-      .withIndex("by_sha", (q) => q.eq("sha", args.commit_sha))
-      .first();
-
+    // Linking a commit lets the session's readers read it, so the caller must
+    // already read it. One they cannot read answers like one that is not there.
+    const commit = await finderWithin(PAGE_BYTES)(
+      ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", args.commit_sha)),
+      (c) => canAccessCommit(ctx, userId, c),
+    );
     if (!commit) {
       throw new Error(`Commit with sha ${args.commit_sha} not found`);
     }

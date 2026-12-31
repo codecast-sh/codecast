@@ -1,6 +1,6 @@
-// Calls a finding names by id ("Call 94373d15-a72c-4fd2-84c1-3bf5d900e5ac (Oct 9 14:02Z, Eric S)"), read as the
+// Calls a finding names by id ("Call 0a1b2c3d-0000-4000-8000-000000000001 (Oct 9 14:02Z, Nils S)"), read as the
 // connected app's call view (contracts/productView.ts, `union:call/<id>`) so the finding's reader can open the call
-// itself rather than show a raw id. A Slack message ts a finder notes in passing ("(slack msg 1791554755.009459)")
+// itself rather than show a raw id. A Slack message ts a finder notes in passing ("(slack msg 1791000000.000200)")
 // names nothing a reader can open, so it is left out of the words. Pure.
 import type { ProductViewRef } from "@codecast/shared/contracts/productView";
 

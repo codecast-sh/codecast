@@ -21,7 +21,7 @@ const restoreGlobals = replaceGlobals({ ...domClasses, window: dom.window, docum
 // Loaded once the DOM is in place, as the browser would have it.
 const { createRoot } = await import("react-dom/client");
 const { CloudAgentLink, CloudAgentProblemDetail, useCloudAgentProblemText } = await import("./index");
-const { cloudAgentMachineOf } = await import("./machine");
+const { cloudAgentMachineOf, machineName } = await import("./machine");
 afterAll(() => {
   closeDomWindow(dom);
   restoreGlobals();
@@ -121,4 +121,11 @@ test("a session's header asks only about the computer of yours that drives it: n
   expect(cloudAgentMachineOf(roster, "mine", "session")).toBe(mine);
   // Where you would connect (a dialog, the composer), your own stands in.
   expect(cloudAgentMachineOf(roster, "theirs", "picked")).toBe(mine);
+});
+
+test("a machine goes by the name its owner gave it, as on the Devices page", () => {
+  const mac = { device_id: "mine", label: "macOS - MacBook-Pro-9", platform: "darwin" } as unknown as Device;
+  expect(machineName({ ...mac, display_name: "Main Mac" } as Device)).toBe("Main Mac");
+  expect(machineName(mac)).toBe("MacBook-Pro-9");
+  expect(machineName(null)).toBe("your computer");
 });

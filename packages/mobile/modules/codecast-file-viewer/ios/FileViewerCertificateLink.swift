@@ -22,7 +22,8 @@ enum FileViewerCertificateLink {
                 case "rejected": return .certRejected
                 default: return nil
                 }
-            }
+            },
+            armed: { ClientCertChallenge.isArmed(url: $0) }
         )
     }
 }

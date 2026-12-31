@@ -12,6 +12,7 @@ import { PLAN_ANSWER_ONLY_FROM_PLAN } from "@codecast/shared/contracts/planRevie
 import { canAccessConversation, canAccessPlan } from "./access";
 import { insertPlanVersion, versionWithHash } from "./docBody";
 import { sha256Hex } from "./hash";
+import { readDecisionDoc } from "./limitedDoc";
 import { PLAN_FILE_MAX_BYTES, PLAN_NOTE_MAX_CHARS, PLAN_NOTE_QUOTE_MAX_CHARS, planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
 
 type Ctx = { db: any };
@@ -197,12 +198,19 @@ export async function mayReadRounds(ctx: Ctx, userId: Id<"users">, planId: Id<"p
  * Whether `userId` reads a round's TEXT. The round is the session's (mayReadRounds) and the text it points at is a version row of
  * the plan, read by the plan's readers (canAccessPlan, as docs.planVersions reads it). Both must hold: where the two
  * disagree the stricter one wins, so neither a session reader the plan hides from nor a plan reader the session hides from
- * gets the words through a round.
+ * gets the words through a round. A limit on the document closes both ways in (roundDocOpen).
  */
 export async function mayReadRoundText(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">): Promise<boolean> {
   if (!(await mayReadRounds(ctx, userId, planId))) return false;
   const plan = await ctx.db.get(planId);
-  return !!plan && (await canAccessPlan(ctx as any, userId, plan));
+  return !!plan && (await canAccessPlan(ctx as any, userId, plan)) && (await roundDocOpen(ctx, userId, planId));
+}
+
+/** Whether a limit on the plan's document leaves its words readable to `userId` (lib/limitedDoc): a round and the quote of a note are that document's text. The document is the one the latest round's version belongs to. */
+export async function roundDocOpen(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">): Promise<boolean> {
+  const latest = await latestRound(ctx, planId);
+  const version: Doc<"plan_versions"> | null = latest ? await ctx.db.get(latest.version_id) : null;
+  return !version || (await readDecisionDoc(ctx, version, userId)).state !== "closed";
 }
 
 /** The plan review cards of a plan, open or settled, oldest round first. */
@@ -238,7 +246,7 @@ export async function planLook(ctx: Ctx, planId: Id<"plans">): Promise<PlanLook 
 
 /**
  * What a plan's page draws for a plan that lives in a file while an agent waits on it or revises it (planUnderRevision):
- * the latest round's own text and its hash, for whoever reads the session, whether or not they read the doc. What the
+ * the latest round's own text and its hash, for whoever reads the session, whether or not they read the doc, unless it is limited. What the
  * person reads is then the text the card asks about, and Approve names that text's hash. Once nobody revises it
  * (approved, taken back, ended) the plan is ordinary and its doc is what it draws, so an edit shows. Null then, and for
  * any other doc.

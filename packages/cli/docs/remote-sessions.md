@@ -146,7 +146,7 @@ running >1h, re-push with `cast remote push`.
 
 The other agent logins travel the same way, as one **agent-auth bundle** per
 host (`remote/agentAuth.ts`; applied by the python3 receiver in
-`remote/agentAuthReceiver.py.ts`, run as `umask 077; python3 -c …` with the
+`remote/agentAuthReceiver.py.ts`, run as `umask 077; python3 -B -c …` with the
 JSON on stdin — one ssh round trip): codex `~/.codex/auth.json`, grok
 `~/.grok/auth.json`, gemini `~/.gemini/oauth_creds.json` + `google_accounts.json`,
 opencode `~/.local/share/opencode/auth.json`, pi `~/.pi/agent/auth.json`, and
@@ -156,8 +156,10 @@ refresh rotates the refresh token, so an expired blob would orphan the laptop
 copy) or an API-key login; gemini only with a `refresh_token` (Google does
 not rotate it; `expiry_date` is the hourly access token); grok with any scope
 entry that has a `key` (an `expires`/`expires_at` is honoured when present);
-opencode/pi per entry, expired `oauth` entries dropped. A file the laptop no
-longer has is deleted on the host only when this same laptop pushed it (the
+opencode/pi per entry, expired `oauth` entries dropped. A login the laptop no
+longer has is deleted on the host once it was gone for 24 hours without a break
+or the person confirmed it (`cast hosts sign-out <login>`), so a file missing for
+a moment signs nobody out, and only when this same laptop pushed it (the
 host's `~/.codecast/agent-auth-origin.json` records the pushing device per
 path; another laptop's file or a host-local login stays); a present file the
 gate refuses is skipped and logged, the host keeps its copy. The env slice is an allow-list
@@ -165,14 +167,15 @@ gate refuses is skipped and logged, the host keeps its copy. The env slice is an
 proxies, `CLAUDE_CONFIG_DIR`, codecast's own vars, and any value that is a
 path, loopback or contains the laptop home; it is merged read-modify-write into
 the host's `settings.json` with a manifest (`~/.codecast/mirrored-claude-env.json`)
-so removals propagate, and the file goes 0600 once it carries a mirrored key.
+so that a key gone by the same rule goes there too, and the file goes 0600 once it carries a mirrored key.
 
 Host rules: the receiver refuses (exit 3, nothing written) when the bundle's
 `user_id` differs from the host's `~/.codecast/config.json` (the stamp
 `~/.codecast/agent-auth-origin.json` decides only when that file has no
 user); a host `~/.codex/auth.json` with a newer `last_refresh` is kept
-(`kept: codex host-fresher` — run `codex login` on the laptop to re-own the
-grant); the host's codex profile snapshots are removed whenever codex auth is
+(`kept: codex host-fresher`). Leave it at that: a new Codex sign-in on the laptop
+first ends the login already in use, and so signs out every machine that has it.
+The host's codex profile snapshots are removed whenever codex auth is
 carried or removed; `[projects."<path>"] trust_level = "trusted"` is
 appended to `~/.codex/config.toml` for the repo checkout (worktrees under it
 inherit trust) and for a moved session's directory (`cast remote move`).

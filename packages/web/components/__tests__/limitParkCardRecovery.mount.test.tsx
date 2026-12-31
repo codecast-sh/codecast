@@ -24,6 +24,8 @@ mock.module("../../hooks/useLimitRecovery", () => ({
 
 const { createRoot } = await import("react-dom/client");
 const { LimitParkCard } = await import("../LimitParkCard");
+const { useInboxStore } = await import("../../store/inboxStore");
+const { RECORDS_KEPT_NOTE } = await import("@codecast/shared/contracts");
 
 const mutations: Array<{ name: string; args: any }> = [];
 const client = {
@@ -59,4 +61,26 @@ test("a parked card with recovery off offers the mode picker and writes the pers
   await act(async () => { option!.click(); });
   expect(mutations.at(-1)).toEqual({ name: "accountSwitch:setRecoveryMode", args: { mode: "resume" } });
   await act(() => root.unmount());
+});
+
+test("auto-switch promises no move on a machine kept for its records", async () => {
+  const before = useInboxStore.getState().sessions;
+  Object.assign(device, { auto_switch: true, is_remote: true });
+  try {
+    for (const [session_error, says] of [[undefined, "moving this session"], [RECORDS_KEPT_NOTE, "Parked until you continue it."]] as const) {
+      useInboxStore.setState({ sessions: { c1: { _id: "c1", session_error } } as any });
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      await act(() => root.render(
+        <ConvexProvider client={client}><MemoryRouter>
+          <LimitParkCard message="You've hit your weekly limit · resets 7am (UTC)" timestamp={now - 60_000} conversationId="c1" live />
+        </MemoryRouter></ConvexProvider>,
+      ));
+      expect(host.textContent).toContain(says);
+      await act(() => root.unmount());
+    }
+  } finally {
+    Object.assign(device, { auto_switch: false, is_remote: false });
+    useInboxStore.setState({ sessions: before });
+  }
 });

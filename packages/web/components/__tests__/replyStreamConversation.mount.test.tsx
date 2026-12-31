@@ -414,3 +414,12 @@ test("with the flag off the feeder never subscribes", async () => {
   expect(mutated).not.toContain("replyStreamLease:watch");
   await v.unmount();
 });
+
+test("a session stopped on a thinking-only message still offers Continue", async () => {
+  seed(false);
+  useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [CONV]: { ...s.sessions[CONV], is_idle: true, agent_status: "stopped", thread_state: null, thread_state_status: null } } }) as any);
+  useInboxStore.getState().mergeMessages(CONV, [{ _id: id(4), conversation_id: CONV, role: "assistant", content: "", thinking: "Next I should check the tests.", timestamp: T + 4_000, model: "claude-opus-4" }] as any, "append");
+  const v = await mount();
+  expect([...v.host.querySelectorAll("button")].filter((b) => b.textContent === "Continue").length).toBe(1);
+  await v.unmount();
+});

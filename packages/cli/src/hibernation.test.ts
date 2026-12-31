@@ -503,6 +503,16 @@ describe("SDK-hosted sessions park on their own bar", () => {
     // The pane pass runs the same policy unchanged, so the SDK bar parks no pane.
     expect(selectHibernationCandidates([recent, done, unread], shipped).picked).toEqual([]);
   });
+  test("a backlog of 340 silent hosts gets a bounded batch without raising the pane limit", () => {
+    const policy = hibernationPolicyFor({}, null, NOW);
+    const hosts = Array.from({ length: 340 }, (_, i) => candidate({
+      sessionId: String(i), transcriptIdleMs: DEFAULT_SDK_IDLE_PARK_MS,
+    }));
+    const { picked, skips } = selectHibernationCandidates(hosts, sdkHibernationPolicy(policy)!);
+    expect(picked).toHaveLength(32);
+    expect(skips).toHaveLength(308);
+    expect(policy.maxPerPass).toBe(5);
+  });
   test("every gate still holds: an SDK session mid-turn, waiting or just resumed is never picked", () => {
     const sdk = sdkHibernationPolicy(hibernationPolicyFor({}, null, NOW))!;
     const silent = { transcriptIdleMs: 86_400_000 };

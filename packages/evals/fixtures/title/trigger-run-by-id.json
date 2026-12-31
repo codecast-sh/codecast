@@ -1,0 +1,11 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic a follow-up on several ids",
+ "snapshot": {
+  "mode": "trigger",
+  "trigger": {
+   "prompt": "sd-45 was answered: ship the short invoice email. See that ct-4420 and ct-4421 carry the new wording, then send ten test invoices and compare them with the approved text. Report on ct-4420.",
+   "scheduleLine": "every 1440 minutes"
+  }
+ }
+}

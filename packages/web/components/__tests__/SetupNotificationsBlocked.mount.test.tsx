@@ -41,9 +41,10 @@ function Checklist() {
   const { readiness } = useOsPermission("notifications");
   const steps = setupSteps({
     connected: true,
-    team: null,
-    agentFeatures: { on: 6, total: 6 },
+    teams: [],
+    agentFeatures: { on: 6, declined: 0, total: 6 },
     notifications: readiness,
+    notifiedElsewhere: false,
     desktopOffered: false,
   });
   return <SetupChecklist steps={steps} team={null} done={steps.filter((s) => s.done).length} total={steps.length} />;

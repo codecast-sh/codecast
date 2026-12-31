@@ -16,6 +16,7 @@
 // bridge identity with an `external_author` snapshot of their name and face.
 // The bot never speaks as itself into chat, and the bridge never speaks into
 // Slack.
+import { slackBotToken, slackInstall, slackPersonToken } from "./lib/sealedPlaces";
 import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -23,6 +24,7 @@ import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { isTeamAdmin, isTeamMember } from "./privacy";
+import { dmLinkToken, dmOwnerFor, linkMayFlow, pauseDmsOf, takeUpDmLink, tokenStands, userTokenFor } from "./lib/slackPersonalAccess";
 import { canAccessChannel } from "./chatAccess";
 import { recordHuddleMessage } from "./lib/slackHuddles";
 import {
@@ -31,7 +33,7 @@ import {
   chatFail,
   findByClientId,
   loadChannel,
-  mayManageChannel,
+  appMayChangePeople, mayManageChannel,
   maybeWakeAnchor,
   patchChat,
   postChatMessage,
@@ -63,6 +65,7 @@ import {
   slackEventMessage,
   isMirrorableMessage,
   systemNoticeLine,
+  slackEntityUrl,
 } from "./lib/slackText";
 import {
   APP_REMOVED_ERROR,
@@ -74,9 +77,10 @@ import {
   outboundSkipReason,
   slackLinkForChannel,
 } from "./lib/slackOutbound";
-import {
-  type BackfillWindow, DIRECTION_FLOW, DIRECTION_SENTENCE, LINK_DEFAULTS, mergeLinkOptions, nextSlackMembers, slackMemberWriter, tokenCanReact, tokenHasScope } from "./lib/slackMirror";
+export { backfillSinceTs } from "./lib/slackMirror";
+import { backfillSinceTs, type BackfillWindow, DIRECTION_FLOW, DIRECTION_SENTENCE, LINK_DEFAULTS, mergeLinkOptions, nextSlackMembers, slackMemberWriter, tokenCanReact, tokenHasScope } from "./lib/slackMirror";
 import { BOT_SCOPES, USER_SCOPES, tokenCanPost, tokenHasDmScopes, webBaseUrl } from "./lib/slackOAuth";
+import { storageUrl } from "./lib/storageUrl";
 
 type ReadCtx = Pick<QueryCtx, "db"> | Pick<MutationCtx, "db">;
 type Link = Doc<"slack_channel_links">;
@@ -158,19 +162,7 @@ const optionsValidator = v.object({
 const backfillValidator = v.union(
   v.literal("none"), v.literal("1d"), v.literal("7d"), v.literal("30d"), v.literal("90d"), v.literal("all"),
 );
-const BACKFILL_MS: Record<string, number> = {
-  "1d": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000, "90d": 90 * 86_400_000,
-};
-/** The Slack ts floor for a window: now for none, "0" for all. Slack's
- *  history call rejects oldest=0, so a zero floor means "send no oldest". */
-export function backfillSinceTs(window: BackfillWindow, now = Date.now()): string {
-  if (window === "all") return "0";
-  const sinceMs = window === "none" ? now : now - BACKFILL_MS[window];
-  return (sinceMs / 1000).toFixed(6);
-}
-
 // ── Slack Web API ────────────────────────────────────────────────────────────
-
 function slackTsToMs(ts: string): number {
   const n = Number(ts);
   return Number.isFinite(n) ? Math.round(n * 1000) : Date.now();
@@ -207,24 +199,14 @@ async function linkByWorkspaceChannel(ctx: ReadCtx, workspace: string, channel: 
     .first();
 }
 
-// The person's own Slack token for this installation, if they connected their
-// account. Used only to see and open the private channels they are in.
-export async function userTokenFor(ctx: ReadCtx, installationId: Id<"slack_installations">, userId: Id<"users">): Promise<Doc<"slack_user_tokens"> | null> {
-  return await ctx.db
-    .query("slack_user_tokens")
-    .withIndex("by_installation_user", (q: any) => q.eq("installation_id", installationId).eq("user_id", userId))
-    .first();
-}
-
 // A channel is read and written as the app. A direct message is the owner's:
-// only their token can see it, so the install handed to the mirror code
-// carries their token in the app's place. One substitution, every reader.
+// only their token can see it, and only while their direct messages are on, so
+// the install handed to the mirror code carries it in the app's place. One
+// substitution, every reader.
 async function installForLink(ctx: ReadCtx, link: Link, install: Install): Promise<Install | null> {
-  if (link.kind !== "dm") return install;
-  if (!link.owner_user_id) return null;
-  const token = await userTokenFor(ctx, install._id, link.owner_user_id);
-  if (!token) return null;
-  return { ...install, bot_token: token.token };
+  if (link.kind !== "dm") return slackInstall(install);
+  const token = await dmLinkToken(ctx, link, install._id);
+  return token && { ...install, bot_token: token.token };
 }
 
 async function slackUserRow(ctx: ReadCtx, workspace: string, user: string): Promise<Doc<"slack_users"> | null> {
@@ -422,7 +404,7 @@ export const resolveLinkAuth = internalQuery({
       ok: true as const,
       user_id: userId,
       team_id: channel.team_id,
-      bot_token: install.bot_token,
+      bot_token: slackBotToken(install),
       bot_user_id: install.bot_user_id,
       user_token: (await userTokenFor(ctx, install._id, userId))?.token ?? null,
       workspace_id: install.workspace_id,
@@ -699,6 +681,9 @@ export const updateLink = mutation({
       }
     }
     if (typeof args.paused === "boolean") {
+      if (!args.paused && !(await linkMayFlow(ctx, link))) {
+        chatFail("INVALID", "The person this conversation was mirrored through no longer has their Slack direct messages on. It carries on when someone in it turns theirs on");
+      }
       patch.paused = args.paused;
       if (!args.paused) {
         patch.last_error = undefined;
@@ -867,7 +852,7 @@ export const teamSlackContext = internalQuery({
     }
     return {
       ok: true as const,
-      bot_token: install.bot_token,
+      bot_token: slackBotToken(install),
       bot_user_id: install.bot_user_id,
       user_token: (await userTokenFor(ctx, install._id, userId))?.token ?? null,
       workspace_id: install.workspace_id,
@@ -886,10 +871,12 @@ export const postNotice = internalAction({
     });
   },
 });
-
 export const installationById = internalQuery({
   args: { id: v.id("slack_installations") },
-  handler: async (ctx, args) => await ctx.db.get(args.id),
+  handler: async (ctx, args) => {
+    const install = await ctx.db.get(args.id);
+    return install && slackInstall(install);
+  },
 });
 
 // ── Inbound: ingest ──────────────────────────────────────────────────────────
@@ -953,9 +940,10 @@ export const ingestEvent = internalMutation({
           .query("slack_user_tokens")
           .withIndex("by_installation_user", (q: any) => q.eq("installation_id", install._id))
           .collect();
-        for (const t of tokens) {
-          if (type === "app_uninstalled" || revokedPeople.includes(t.slack_user_id)) await ctx.db.delete(t._id);
-        }
+        const gone = tokens.filter((t) => type === "app_uninstalled" || revokedPeople.includes(t.slack_user_id));
+        for (const t of gone) await ctx.db.delete(t._id);
+        // With the app gone every link pauses below.
+        if (type === "tokens_revoked") await pauseDmsOf(ctx, install._id, gone.map((t) => t.user_id));
       }
       if (type === "tokens_revoked" && !botRevoked) return { status: "tokens_revoked" as const };
       if (install) {
@@ -970,10 +958,9 @@ export const ingestEvent = internalMutation({
       }
       return { status: "uninstalled" as const };
     }
-
     const channelId = eventChannelId(event);
     if (!channelId) return { status: "no_link" as const };
-    const link = await linkByWorkspaceChannel(ctx, args.workspace, channelId);
+    let link = await linkByWorkspaceChannel(ctx, args.workspace, channelId);
     if (!link) {
       // A direct message with no room yet: if one of the people it was
       // delivered for has their DMs on, the room is made and the event
@@ -1016,7 +1003,8 @@ export const ingestEvent = internalMutation({
       return { status: "paused" as const };
     }
     if (type === "channel_unarchive") {
-      await ctx.db.patch(link._id, { paused: false, last_error: undefined, last_error_at: undefined, updated_at: Date.now() });
+      const flows = await linkMayFlow(ctx, link);
+      await ctx.db.patch(link._id, { paused: !flows, ...(flows ? { last_error: undefined, last_error_at: undefined } : {}), updated_at: Date.now() });
       return { status: "resumed" as const };
     }
     // The mention event is a duplicate of the message event in a mirrored
@@ -1025,8 +1013,12 @@ export const ingestEvent = internalMutation({
     // A huddle's message and its edits are kept as the huddle (who is in it,
     // its thread) for the desktop recorder's notice; they are not lines.
     if (type === "message" && (await recordHuddleMessage(ctx, link, event))) return { status: "huddle" as const };
+    // A direct message nobody carries passes to someone this line was delivered for, if their DMs are on.
+    if (type === "message" && !(await linkMayFlow(ctx, link))) {
+      const next = await dmOwnerFor(ctx, args.workspace, args.authed_users ?? []);
+      if (next && (await takeUpDmLink(ctx, link, next))) link = (await ctx.db.get(link._id))!;
+    }
     if (!linkReceivesInbound(link)) return { status: "skipped" as const };
-
     let kind = type;
     if (type === "message") {
       if (!HANDLED_MESSAGE_SUBTYPES.has(event.subtype)) return { status: "skipped" as const };
@@ -1059,21 +1051,6 @@ export const ingestEvent = internalMutation({
 // goes out as the author (pushContext).
 
 const DM_SCAN_PAGE = 100;
-
-/** Among the users a user event was delivered for, one whose DMs are on. */
-async function dmOwnerFor(ctx: ReadCtx, workspace: string, authedUsers: string[]): Promise<Doc<"slack_user_tokens"> | null> {
-  if (authedUsers.length === 0) return null;
-  const install = await ctx.db
-    .query("slack_installations")
-    .withIndex("by_workspace", (q: any) => q.eq("workspace_id", workspace))
-    .first();
-  if (!install) return null;
-  const tokens = await ctx.db
-    .query("slack_user_tokens")
-    .withIndex("by_installation_user", (q: any) => q.eq("installation_id", install._id))
-    .collect();
-  return tokens.find((t) => t.dm_sync?.enabled && authedUsers.includes(t.slack_user_id)) ?? null;
-}
 
 /** The identity a Slack person speaks through in a DM room: the mapped
  *  teammate, else their own shadow user (minted once). */
@@ -1131,7 +1108,7 @@ export const setDmSync = mutation({
     });
     const mine = (await ctx.db.query("slack_channel_links").withIndex("by_team", (q: any) => q.eq("team_id", args.team_id)).collect())
       .filter((l) => l.kind === "dm" && l.owner_user_id?.toString() === userId.toString() && l.workspace_id === install.workspace_id);
-    for (const l of mine) await ctx.db.patch(l._id, { paused: !args.enabled, updated_at: now });
+    for (const l of mine) await ctx.db.patch(l._id, { paused: !args.enabled, ...(args.enabled ? { last_error: undefined, last_error_at: undefined } : {}), updated_at: now });
     if (args.enabled) await ctx.scheduler.runAfter(0, internal.slackSync.scanDms, { token_id: token._id });
     return { ok: true, enabled: args.enabled, window };
   },
@@ -1141,13 +1118,12 @@ export const dmScanContext = internalQuery({
   args: { token_id: v.id("slack_user_tokens") },
   handler: async (ctx, args) => {
     const token = await ctx.db.get(args.token_id);
-    if (!token) return null;
+    if (!token || !(await tokenStands(ctx, token))) return null;
     const install = await ctx.db.get(token.installation_id);
     if (!install) return null;
-    return { token, install };
+    return { token: { ...token, token: slackPersonToken(token) }, install: slackInstall(install) };
   },
 });
-
 export const patchDmScan = internalMutation({
   args: {
     token_id: v.id("slack_user_tokens"),
@@ -1232,12 +1208,12 @@ export const commitDmLink = internalMutation({
   },
   handler: async (ctx, args) => {
     const token = await ctx.db.get(args.token_id);
-    if (!token) return null;
+    if (!token?.dm_sync?.enabled || !(await tokenStands(ctx, token))) return null;
     const install = await ctx.db.get(token.installation_id);
     if (!install?.team_id) return null;
     const existing = await linkByWorkspaceChannel(ctx, install.workspace_id, args.slack_channel_id);
     if (existing) {
-      if (existing.paused && token.dm_sync?.enabled) await ctx.db.patch(existing._id, { paused: false, updated_at: Date.now() });
+      await takeUpDmLink(ctx, existing, token);
       return { link_id: existing._id, chat_channel_id: existing.chat_channel_id, created: false };
     }
     const identities: Id<"users">[] = [token.user_id];
@@ -1293,6 +1269,19 @@ export const adoptDm = internalAction({
     await ctx.runMutation(internal.slackSync.ingestEvent, {
       event_id: args.event_id, workspace: install.workspace_id, event: args.event, authed_users: [token.slack_user_id],
     });
+  },
+});
+
+// Conversations whose owner left, offered to one who stayed. Slack answers for a DM only to someone in it, so their own token is the proof.
+export const takeUpDms = internalAction({
+  args: { token_id: v.id("slack_user_tokens"), slack_channel_ids: v.array(v.string()) },
+  handler: async (ctx, args): Promise<void> => {
+    const c = await ctx.runQuery(internal.slackSync.dmScanContext, { token_id: args.token_id });
+    if (!c?.token.dm_sync?.enabled) return;
+    for (const channel of args.slack_channel_ids) {
+      if (!(await slackApi(c.token.token, "conversations.info", { channel })).ok) continue;
+      await ctx.runMutation(internal.slackSync.commitDmLink, { token_id: args.token_id, slack_channel_id: channel, member_slack_ids: [], since_ts: backfillSinceTs("none"), window: "none" });
+    }
   },
 });
 
@@ -1955,10 +1944,9 @@ export const channelFileRepairContext = internalQuery({
     if (!install) return null;
     const links = (await ctx.db.query("slack_channel_links").withIndex("by_installation", (q: any) => q.eq("installation_id", install._id)).collect())
       .filter((l) => l.kind !== "dm" && l.options.files);
-    return { install, link_ids: links.map((l) => l._id) };
+    return { install: slackInstall(install), link_ids: links.map((l) => l._id) };
   },
 });
-
 // One page of a mirrored conversation's history: the inbound lines still
 // holding a Slack file link where an attachment should be.
 export const fileRepairPage = internalQuery({
@@ -2284,10 +2272,11 @@ export const processEvent = internalAction({
 });
 
 export const pauseLink = internalMutation({
-  args: { link_id: v.id("slack_channel_links"), error: v.string() },
+  // owner_user_id: whose token failed. A direct message someone else has taken up meanwhile goes on.
+  args: { link_id: v.id("slack_channel_links"), error: v.string(), owner_user_id: v.optional(v.id("users")) },
   handler: async (ctx, args) => {
     const link = await ctx.db.get(args.link_id);
-    if (!link) return;
+    if (!link || (args.owner_user_id && args.owner_user_id !== link.owner_user_id)) return;
     await ctx.db.patch(link._id, { paused: true, last_error: args.error, last_error_at: Date.now(), updated_at: Date.now() });
   },
 });
@@ -2347,7 +2336,7 @@ export const memberActionAuth = internalQuery({
     const userToken = await userTokenFor(ctx, install._id, userId);
     const writer = slackMemberWriter({
       isPrivate: !!link.slack_channel_private,
-      botScopes: install.scopes,
+      botScopes: (await appMayChangePeople(ctx, userId, channel, link)) ? install.scopes : null,
       userScopes: userToken?.scopes,
     });
     return {
@@ -2355,8 +2344,8 @@ export const memberActionAuth = internalQuery({
       link_id: link._id,
       slack_channel_id: link.slack_channel_id,
       members_at: link.slack_members_at ?? null,
-      install,
-      writer_token: writer === "bot" ? install.bot_token : writer === "user" ? userToken!.token : null,
+      install: slackInstall(install),
+      writer_token: writer === "bot" ? slackBotToken(install) : writer === "user" ? userToken!.token : null,
     };
   },
 });
@@ -2777,7 +2766,7 @@ async function backfillRun(
       await ctx.runMutation(internal.slackSync.patchBackfill, {
         link_id: link._id, fetched: args.fetched ?? 0, skipped: args.skipped ?? 0, status: "failed", error: `Slack: ${resp.error}`,
       });
-      await ctx.runMutation(internal.slackSync.pauseLink, { link_id: link._id, error: `Backfill failed: ${resp.error}` });
+      await ctx.runMutation(internal.slackSync.pauseLink, { link_id: link._id, error: `Backfill failed: ${resp.error}`, owner_user_id: link.owner_user_id });
       return;
     }
     const messages: any[] = [...(resp.messages ?? [])]
@@ -2928,6 +2917,8 @@ export const pushContext = internalQuery({
     // Never for an agent's line. A session or the anchor writing in somebody's
     // room must not appear in Slack as that person typing; those keep going as
     // the app, named "… (agent)", which is the whole point of that naming.
+    install = slackInstall(install);
+    const appToken = install.bot_token;
     let asPerson = false;
     const byHand = !isAgentLine(message);
     const token = byHand ? await userTokenFor(ctx, install._id, message.user_id) : null;
@@ -2941,7 +2932,6 @@ export const pushContext = internalQuery({
       // must not borrow the person's account, so it stays here.
       return null;
     }
-    const appToken = (await ctx.db.get(link.installation_id))!.bot_token;
     const root = message.thread_root_id ? await ctx.db.get(message.thread_root_id) : null;
     // Mentions written in the line, mapped to Slack people where we know them.
     const handleToSlack: Record<string, string> = {};
@@ -2981,7 +2971,7 @@ export const pushContext = internalQuery({
     }
     const attachmentUrls: Array<{ url: string; name: string | null; mime: string | null }> = [];
     for (const a of message.attachments ?? []) {
-      const url = await ctx.storage.getUrl(a.storage_id);
+      const url = await storageUrl(ctx, a.storage_id);
       if (url) attachmentUrls.push({ url, name: a.name ?? null, mime: a.mime ?? null });
     }
     return {
@@ -3008,12 +2998,7 @@ function outboundResolver(handleToSlack: Record<string, string>) {
   const base = webBaseUrl();
   return {
     handleToSlackUser: (handle: string) => handleToSlack[handle] ?? null,
-    entityUrl: (id: string) => {
-      if (id.startsWith("ct-")) return `${base}/tasks/${id}`;
-      if (id.startsWith("pl-")) return `${base}/plans/${id}`;
-      if (id.startsWith("tr-")) return `${base}/triggers/${id}`;
-      return null;
-    },
+    entityUrl: (id: string) => slackEntityUrl(id, base),
   };
 }
 

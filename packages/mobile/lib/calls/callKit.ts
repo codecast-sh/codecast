@@ -16,10 +16,11 @@
 // - Decline / system end → declineInvite or leaveCall.
 // - Ring settled elsewhere (answered on web, caller hung up, TTL) → we
 //   reportCallEnded so the lock-screen UI goes away. The signal is the bridge's
-//   own calls.ringLive watch on the invite, held for as long as the ring is up,
-//   independent of any screen being mounted and of sign-in, over a socket the
-//   ring proves and replaces if iOS killed it (the module's own
-//   incomingCallTimeout, set to the invite TTL, is the backstop).
+//   own calls.ringLive check on the invite, held for as long as the ring is up,
+//   independent of any screen being mounted and of sign-in: a live watch over
+//   the app's socket, and a plain HTTPS read beside it for when that socket is
+//   dead or held by sign-in (the module's own incomingCallTimeout, set to the
+//   invite TTL, is the backstop).
 // - Mute from the system UI (lock screen / CarPlay) → setMuted. Ours → CallKit
 //   setMuted, so the system UI never lies.
 //
@@ -27,8 +28,9 @@
 // a JS bundle newer than the binary degrades to the notification ring.
 import { AppState } from "react-native";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { convex } from "../convex";
-import { parseCallRingPush } from "@codecast/shared/contracts";
+import { ConvexHttpClient } from "convex/browser";
+import { convex, CONVEX_URL } from "../convex";
+import { CALL_INVITE_TTL_MS, parseCallRingPush } from "@codecast/shared/contracts";
 import { captureError } from "../analytics";
 import { nativeModulePresent } from "../optionalNative";
 import { nudgeSocket } from "../socketNudge";
@@ -145,6 +147,11 @@ function setActive(next: Active | null): void {
 // rang its full TTL after the call was answered on web. So the ring proves the
 // socket with its own watch (a new invite id, which no cache holds) and
 // replaces it when the answer does not come.
+//
+// Sign-in can hold that socket too: Convex pauses it while a token is read and
+// stops it while one is refreshed, and a cold launch does both, so the watch
+// hears nothing for as long as that takes. The HTTPS reads (pollRing) depend on
+// neither the socket nor sign-in, and whichever hears first ends the ring.
 function watchRing(ring: Active): void {
   const watch = convex.watchQuery(api.calls.ringLive, { invite_id: ring.inviteId });
   const current = (): boolean | undefined => {
@@ -163,12 +170,42 @@ function watchRing(ring: Active): void {
     if (live === false) void endCallKitRingIfStale(ring.ckId);
   };
   const unsubscribe = watch.onUpdate(read);
+  const stopPoll = pollRing(ring);
   stopRingWatch = () => {
     proven = true;
     unsubscribe();
+    stopPoll();
   };
   read();
   nudgeSocket(() => () => proven);
+}
+
+const RING_POLL_MS = 1_500;
+const RING_POLL_MAX_MS = CALL_INVITE_TTL_MS + 5_000;
+
+// Reads calls.ringLive over HTTPS until the ring ends. The next read is timed
+// from the last one's start, so a request that never returns holds up nothing.
+// A failed read says nothing about the ring.
+function pollRing(ring: Active): () => void {
+  const http = new ConvexHttpClient(CONVEX_URL);
+  const until = Date.now() + RING_POLL_MAX_MS;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tick = () => {
+    if (stopped || Date.now() > until) return;
+    timer = setTimeout(tick, RING_POLL_MS);
+    http.query(api.calls.ringLive, { invite_id: ring.inviteId }).then(
+      (live) => {
+        if (!stopped && live === false) void endCallKitRingIfStale(ring.ckId);
+      },
+      () => {},
+    );
+  };
+  tick();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }
 
 // ── outbound: our state → CallKit ─────────────────────────────────────────

@@ -24,6 +24,8 @@ export type FilterableMessage = {
   subtype?: string;
   timestamp: number;
   images?: Array<{ media_type: string; storage_id?: string; data?: string; tool_use_id?: string }>;
+  /** "program": something other than a person put this in the session's queue. */
+  queued?: string;
 };
 
 export type FilteredUserMessage = {
@@ -34,6 +36,7 @@ export type FilteredUserMessage = {
   role: "user";
   content: string;
   timestamp: number;
+  queued?: string;
 };
 
 // Synthetic truncation notice the CLI injects into imported sessions for the
@@ -148,6 +151,7 @@ export function toNavigatorRow(m: FilterableMessage, whole = false): FilteredUse
       images: m.images.filter(image => !image.tool_use_id && image.storage_id).map(image => ({ media_type: image.media_type, storage_id: image.storage_id! })),
     } : {}),
     timestamp: m.timestamp,
+    ...(m.queued === "program" ? { queued: m.queued } : {}),
   };
 }
 

@@ -197,7 +197,7 @@ describe("Modern header", () => {
 });
 
 describe("Modern composer", () => {
-  test("the docked composer names its parts, so Modern can lay out the field's footer and the status line under it", () => {
+  test("the docked composer names its parts, so Modern can lay out the field and the status row above it", () => {
     const shell = draw(
       <ComposerShell meta="Working · 2:13" metaEnd={<button data-session-control-trigger="composer">Opus</button>}>
         <ComposerTextRow send={<ComposerSendButton canSubmit={false} />}>
@@ -210,20 +210,26 @@ describe("Modern composer", () => {
     const stack = shell.querySelector('[data-cc-composer-stack="dock"]')!;
     expect(stack.querySelector("[data-cc-composer-meta] [data-cc-composer-controls] [data-session-control-trigger]")).not.toBeNull();
     expect(stack.querySelector('form [data-cc-composer-box="dock"] [data-cc-composer-send] [data-cc-send]')).not.toBeNull();
+    // The status row comes before the field, never inside it.
+    const meta = stack.querySelector("[data-cc-composer-meta]")!;
+    expect(meta.compareDocumentPosition(stack.querySelector("form")!) & 4).toBe(4);
     // Send is the filled accent disc in Modern, dimmed until there is text.
     const send = stack.querySelector("[data-cc-send]")!;
     expect(send.className).toContain("modern:bg-sol-cyan");
     expect(send.className).toContain("modern:opacity-35");
   });
 
-  test("the status line sits in the field's footer, holding no room under the field", () => {
+  test("the status row stays in the flow above the field, as in the other styles", () => {
     const css = readFileSync(join(import.meta.dir, "..", "..", "..", "app", "globals.css"), "utf8");
     // No Modern rule pads the docked frame: a band under the field would sit
     // empty while idle, or move the field each time the status comes and goes.
     expect(css).not.toMatch(/\.modern-style \[data-cc-composer-frame="dock"\][^{]*\{[^}]*padding/);
     const meta = css.match(/\.modern-style \[data-cc-composer-stack="dock"\] > \[data-cc-composer-meta\] \{([^}]*)\}/)?.[1] ?? "";
-    expect(meta).toContain("position: absolute;");
-    expect(meta).toContain("bottom: 7px;");
+    // Its height is reserved whether or not there is a status.
+    expect(meta).toContain("min-height: 24px;");
+    expect(meta).not.toContain("position:");
+    const controls = css.match(/\.modern-style \[data-cc-composer-stack="dock"\] \[data-cc-composer-controls\] \{([^}]*)\}/)?.[1] ?? "";
+    expect(controls).not.toMatch(/order:|position:/);
   });
 
   test("a bare, inline or hero composer is not the docked one", () => {
@@ -282,7 +288,7 @@ describe("Modern row words", () => {
   test("the transcript's height cache keys Modern apart, so a style switch never reuses heights", () => {
     const view = readFileSync(join(import.meta.dir, "..", "..", "ConversationView.tsx"), "utf8");
     expect(view).toContain('${modernStyle ? ":m" : ""}');
-    expect(view).toMatch(/\[feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, expandedGroups, modernStyle\]/);
+    expect(view).toMatch(/\[feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, gitRuns, passRuns, expandedGroups, modernStyle\]/);
   });
 
   test("the files-changed chip sits in the header row, never floating over the feed", () => {
@@ -512,12 +518,17 @@ describe("Modern blocks a person reads", () => {
     expect(draw(<SystemBlock subtype="plan" content={plan} timestamp={1} />, "classic").querySelector("[data-cc-row]")).toBeNull();
   });
 
-  test("a message from another session is a header row over its body on the tinted panel", () => {
-    const host = draw(<SessionMessageBlock from="unknown" name="iOS perf" body="Parser cost is **under 2ms**." timestamp={1} />, "modern");
-    const row = host.querySelector('[data-cc-row="message"]')!;
-    expect(text(row.querySelector("[data-cc-row-head] [data-cc-row-verb]"))).toBe("Message from");
-    expect(text(row.querySelector("[data-cc-row-text]"))).toBe("iOS perf");
-    expect(row.querySelector("[data-cc-prose]")!.closest("[class*='modern:bg-']")).not.toBeNull();
+  test("a message from another session is a row like the rest, and opens to its body in place of its summary", () => {
+    const body = "Parser cost is **under 2ms**. The rest is layout.";
+    const closed = draw(<SessionMessageBlock from="unknown" name="iOS perf" body={body} timestamp={1} />, "modern").querySelector('[data-cc-row="message"]')!;
+    expect(closed.querySelector("[data-cc-row-icon]")!.getAttribute("aria-label")).toBe("Message from");
+    expect(text(closed.querySelector("[data-quiet-line]"))).toBe("iOS perfParser cost is under 2ms. The rest is layout.");
+    expect(text(closed.querySelector("[data-message-gist]"))).toBe("Parser cost is under 2ms. The rest is layout.");
+    expect(closed.querySelector("[data-cc-prose]")).toBeNull();
+    const row = draw(<SessionMessageBlock from="unknown" name="iOS perf" body={body} timestamp={1} defaultOpen />, "modern").querySelector('[data-cc-row="message"]')!;
+    expect(row.hasAttribute("data-open")).toBe(true);
+    expect(row.querySelector("[data-quiet-row-body] [data-cc-prose]")).not.toBeNull();
+    expect(row.querySelector("[class*='modern:bg-']")).toBeNull();
   });
 });
 

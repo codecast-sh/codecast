@@ -16,6 +16,8 @@ export type ConversationProjectInfo = {
   project_path?: string | null;
   git_root?: string | null;
   git_remote_url?: string | null;
+  /** The server knows the repository as this person's own (convex lib/ownRemote.ts). */
+  git_remote_own?: boolean;
 };
 
 // Does the conversation name a project at all? A blank quick-create records

@@ -29,7 +29,7 @@ describe("the leak check", () => {
     expect(lessonLeaks("Send the report to ops@example.org before the weekly run.", [])).toEqual(["email", "url"]);
     expect(lessonLeaks("The guide should link https://search.google.com/search-console directly.", [])).toEqual(["url"]);
     expect(lessonLeaks("The landing page at shopfront.io was never crawled.", [])).toEqual(["url"]);
-    for (const id of ["ct-4102", "tr-42", "doc:k17abc", "jx7c6zk", "LIN-482", "#1284", "a3f9c2d47b10e6f2", "0f8fad5b-d9cb-469f-a165-70867728950e"]) expect(lessonLeaks(`The run for ${id} stalled on a missing credential.`, [])).toEqual(["id"]);
+    for (const id of ["ct-4102", "chg-7", "tr-42", "doc:k17abc", "jx7c6zk", "LIN-482", "#1284", "a3f9c2d47b10e6f2", "0f8fad5b-d9cb-469f-a165-70867728950e"]) expect(lessonLeaks(`The run for ${id} stalled on a missing credential.`, [])).toEqual(["id"]);
     expect(lessonLeaks('The person said "stop posting drafts before I have read them" twice.', [])).toEqual(["quote"]);
     expect(lessonLeaks("> never post without review\nThe charter should require review.", [])).toEqual(["quote"]);
     expect(lessonLeaks("Use this:\n```\ncurl -X POST\n```", [])).toEqual(["code"]);

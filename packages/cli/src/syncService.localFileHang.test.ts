@@ -29,7 +29,7 @@ describe("local file reads inside a transcript pass", () => {
   it("a sent file whose read never returns leaves the pass and its lock free", async () => {
     const dir = await mkdtemp(join(tmpdir(), "stuck-read-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
-    const path = join(dir, "littlebird-agent-icon.png");
+    const path = join(dir, "meadowlark-agent-icon.png");
     await writeFile(path, "png bytes");
 
     const realReadFile = fsPromises.readFile;
@@ -44,13 +44,13 @@ describe("local file reads inside a transcript pass", () => {
     let uploads = 0;
     (sync as any).uploadBytes = async () => { uploads++; return "sid"; };
     const pass = (toolUseId: string) => serializeTranscript("ingest-session:stuck-read", async () => {
-      const messages = [{ files: [{ localPath: path, name: "littlebird-agent-icon.png", toolUseId }] }];
+      const messages = [{ files: [{ localPath: path, name: "meadowlark-agent-icon.png", toolUseId }] }];
       await sync.offloadFiles(messages);
       return messages[0].files[0];
     }, { timeoutMs: 2_000 });
 
     const first = await pass("t1");
-    expect(first).toMatchObject({ name: "littlebird-agent-icon.png", error: "unreadable" });
+    expect(first).toMatchObject({ name: "meadowlark-agent-icon.png", error: "unreadable" });
     expect(first).not.toHaveProperty("storageId");
 
     // The next pass gets the lock at once and does not queue a second read

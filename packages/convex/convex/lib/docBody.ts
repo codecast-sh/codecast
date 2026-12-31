@@ -5,6 +5,7 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { packSnapshotContent } from "./docSnapshot";
 import { canAccessDoc, canAccessPlan, nameOutside, resolveSessionConversation } from "./access";
 import { resolveActor } from "./actor";
+import { limitLeavesOpen } from "./limitedDoc";
 
 // ── Whole-body writes ───────────────────────────────────────────────────────
 // A doc's text lives in two places: `content` (markdown) and the collab
@@ -343,7 +344,11 @@ export async function readPlanVersions(ctx: QueryCtx, userId: Id<"users">, ref: 
   if (ref.plan_id) {
     const plan = await ctx.db.get(ref.plan_id);
     if (!plan || !(await canAccessPlan(ctx, userId, plan))) return [];
-    return await ctx.db.query("plan_versions").withIndex("by_plan_called", (q) => q.eq("plan_id", ref.plan_id)).order("desc").take(limit);
+    const rows = await ctx.db.query("plan_versions").withIndex("by_plan_called", (q) => q.eq("plan_id", ref.plan_id)).order("desc").take(limit);
+    // A doc limited to its owner closes every text it held, though the plan stays open to its own readers.
+    const open = new Map<string, boolean>();
+    for (const id of new Set(rows.map((row) => row.doc_id))) { const doc = await ctx.db.get(id); open.set(String(id), !doc || (await limitLeavesOpen(ctx, doc, userId))); }
+    return rows.filter((row) => open.get(String(row.doc_id)));
   }
   if (!ref.doc_id) return [];
   const doc = await ctx.db.get(ref.doc_id);

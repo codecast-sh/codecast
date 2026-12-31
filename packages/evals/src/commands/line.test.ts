@@ -101,7 +101,7 @@ describe('pinMissingImports: a tool file reading a workspace package', () => {
 
 describe('checkArgs', () => {
   test("a line base run: the surfaces, the batch and the line's numbers, never the cadence state", () => {
-    expect(checkArgs(['settle', 'title'], 'b1', { reps: 2, model: 'm', budget: 1.5, dry: true, notes: 'line base run' })).toEqual(['check', 'settle', 'title', '--batch', 'b1', '--no-state', '--reps', '2', '--model', 'm', '--budget', '1.5', '--dry', '--notes', 'line base run']);
+    expect(checkArgs(['settle', 'title'], 'b1', { reps: 2, model: 'm', budget: 1.5, parallel: 2, dry: true, notes: 'line base run' })).toEqual(['check', 'settle', 'title', '--batch', 'b1', '--no-state', '--reps', '2', '--model', 'm', '--budget', '1.5', '--parallel', '2', '--dry', '--notes', 'line base run']);
   });
 
   test('a bisect probe: its freezes, the bisect cadence, the stop file and the time left', () => {

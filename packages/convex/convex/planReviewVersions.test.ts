@@ -179,6 +179,27 @@ describe("who reads a round's text: the session's readers who also read the plan
     expect(await read(w, w.asAda, one.plan_id)).not.toBeNull();
   });
 
+  test("a plan document limited to its owner is closed through its rounds and through the quotes of its notes", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.writeNotes(w.asAda, one.plan_id, [w.note(one.plan_id, 1, "ada-1", "Say why")]);
+    await w.answer(w.asAda, one.id, "changes");
+    const notes = async (as: typeof w.asAda) => (await as.query(api.reviewNotes.planReviewState, { plan_id: one.plan_id }))?.notes.map((n: any) => n.body);
+    const drawn = async (as: typeof w.asAda) => (await as.query(api.plans.webGet, { id: one.plan_id })) as any;
+    expect(await notes(w.asBea)).toEqual(["Say why"]);
+    expect((await drawn(w.asBea)).doc_round_hash).toBe(one.hash);
+    await w.asAda.mutation(api.docLimits.limit, { id: (await w.rows("docs"))[0]._id, confirm: true });
+    // The plan and its session stay the team's: only the limit closes the text.
+    expect(await drawn(w.asBea)).not.toBeNull();
+    expect(await read(w, w.asBea, one.plan_id)).toBeNull();
+    expect(await notes(w.asBea)).toEqual([]);
+    expect((await drawn(w.asBea)).doc_round_hash).toBeUndefined();
+    expect(JSON.stringify(await drawn(w.asBea))).not.toContain("Do one.");
+    expect(await read(w, w.asAda, one.plan_id)).toMatchObject({ text: text("one") });
+    expect(await notes(w.asAda)).toEqual(["Say why"]);
+    expect((await drawn(w.asAda)).doc_round_hash).toBe(one.hash);
+  });
+
   test("a share link viewer and a stranger read nothing", async () => {
     const w = await world();
     const one = await w.ask(text("one"));

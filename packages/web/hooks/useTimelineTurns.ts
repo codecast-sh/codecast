@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { isHiddenSystemNotice } from "../lib/conversationProcessor";
+import { systemRowDraws, userRowDraws } from "../lib/rowDraws";
 import { isRecoveryContinueClientId } from "@codecast/shared/contracts";
 import { foldNudgeRuns, nudgeLabel, type NudgeRow } from "../components/sessionMessage";
 import { FOLD_KEPT_USER_KINDS, isHiddenStubMessage, stripSystemTags } from "../components/conversation/classify";
@@ -7,6 +7,7 @@ import type { Message, TimelineItem } from "../components/conversation/types";
 import { classifyUserRows, pairCommandExpansions } from "../lib/userRowKinds";
 import { buildCleanThread } from "../lib/cleanThread";
 import { buildTurnAggregates } from "../lib/turnAggregates";
+import { buildPassRuns, NO_PASS_RUNS } from "../lib/passRuns";
 import type { ConversationData } from "../components/conversation/types";
 
 export { foldMachineMove } from "../lib/userRowKinds";
@@ -24,6 +25,13 @@ export function useTimelineTurns({ messages, conversation, hasMoreAbove, timelin
   const userMsgKindMap = useMemo(
     () => classifyUserRows(timeline, messages, { agentType: conversation?.agent_type, parentConversationId: conversation?.parent_conversation_id, hasMoreAbove }),
     [timeline, messages, conversation?.agent_type, conversation?.parent_conversation_id, hasMoreAbove],
+  );
+
+  // Turns a machine opened that the agent passed on, each run folded to one
+  // line. A clean thread draws no machine turn at all.
+  const passRuns = useMemo(
+    () => foldWorkingTurns ? NO_PASS_RUNS : buildPassRuns(timeline, (id) => userMsgKindMap.get(id), messages),
+    [timeline, messages, userMsgKindMap, foldWorkingTurns],
   );
 
   // Aggregation for the condensed/compact feeds. Built once per timeline; O(n).
@@ -45,8 +53,8 @@ export function useTimelineTurns({ messages, conversation, hasMoreAbove, timelin
   // COMPACT works at TURN granularity (one collapsed card per assistant run), so
   // we also track each message's turn key, first/last message, and stats.
   const turnAggregates = useMemo(
-    () => buildTurnAggregates({ timeline, messages, userKindOf: (id) => userMsgKindMap.get(id)?.kind, messageAuthors, hasMoreBelow }),
-    [timeline, messages, userMsgKindMap, messageAuthors, hasMoreBelow],
+    () => buildTurnAggregates({ timeline, messages, userKindOf: (id) => userMsgKindMap.get(id)?.kind, messageAuthors, hasMoreBelow, passedHeadOf: passRuns.headOf }),
+    [timeline, messages, userMsgKindMap, messageAuthors, hasMoreBelow, passRuns],
   );
 
   // Fold mode's agent rows: what it said, and the cards waiting on the person.
@@ -56,31 +64,45 @@ export function useTimelineTurns({ messages, conversation, hasMoreAbove, timelin
 
   const commandExpansionMap = useMemo(() => pairCommandExpansions(timeline, userMsgKindMap), [timeline, userMsgKindMap]);
 
+  // Rows that draw nothing in any feed style. The nudge runs here and the git
+  // runs in ConversationView both reach across them.
+  const hiddenRows = useMemo(() => {
+    const HIDDEN_USER_KINDS = new Set(['tool_results_only', 'compaction_prompt', 'noise', 'empty', 'poll_response', 'task_prompt']);
+    const hidden = new Set<string>();
+    for (const item of timeline) {
+      if (item.type !== 'message') continue;
+      const msg = item.data as Message;
+      if (msg.role === 'system') {
+        if (!systemRowDraws(msg.content ?? '', msg.subtype)) hidden.add(msg._id);
+      } else if (msg.role === 'user') {
+        const known = userMsgKindMap.get(msg._id) ?? { kind: 'normal' as const };
+        const kind = known.kind;
+        if (HIDDEN_USER_KINDS.has(kind) || !userRowDraws(msg, known, conversation?.agent_type) || commandExpansionMap.consumed.has(msg._id) || (foldWorkingTurns && !FOLD_KEPT_USER_KINDS.has(kind))) hidden.add(msg._id);
+      } else {
+        const empty = !msg.content?.trim() && !msg.tool_calls?.length && !msg.images?.length && !msg.thinking?.trim();
+        if (empty || isHiddenStubMessage(msg)) hidden.add(msg._id);
+      }
+    }
+    return hidden;
+  }, [timeline, userMsgKindMap, commandExpansionMap, foldWorkingTurns, conversation?.agent_type]);
+
   // Bare nudges ("continue") render as one compact line, and a run of the same
   // nudge folds into its first row with a count. Rows that render nothing sit
   // between two nudges without breaking the run. A nudge still pending or
   // queued keeps the full bubble, so its delivery state stays visible.
   const nudgeRuns = useMemo(() => {
-    const HIDDEN_USER_KINDS = new Set(['tool_results_only', 'compaction_prompt', 'noise', 'empty', 'poll_response', 'task_prompt']);
     const rows: NudgeRow[] = timeline.map((item) => {
       if (item.type !== 'message') return { id: String(item.data._id), nudge: null };
       const msg = item.data as Message;
-      if (msg.role === 'system') return { id: msg._id, nudge: null, invisible: isHiddenSystemNotice(msg.content, msg.subtype) };
-      if (msg.role === 'user') {
-        const kind = userMsgKindMap.get(msg._id)?.kind ?? 'normal';
-        // A recovery's continue renders as its own line and never folds with the person's.
-        const isNudge = kind === 'normal' && !msg._isOptimistic && !msg._isQueued && !msg.images?.length && !isRecoveryContinueClientId(msg.client_id);
-        return {
-          id: msg._id,
-          nudge: isNudge ? nudgeLabel(msg.content) : null,
-          invisible: HIDDEN_USER_KINDS.has(kind) || commandExpansionMap.consumed.has(msg._id) || (foldWorkingTurns && !FOLD_KEPT_USER_KINDS.has(kind)),
-        };
-      }
-      const empty = !msg.content?.trim() && !msg.tool_calls?.length && !msg.images?.length && !msg.thinking?.trim();
-      return { id: msg._id, nudge: null, invisible: empty || isHiddenStubMessage(msg) };
+      const invisible = hiddenRows.has(msg._id);
+      if (msg.role !== 'user') return { id: msg._id, nudge: null, invisible };
+      const kind = userMsgKindMap.get(msg._id)?.kind ?? 'normal';
+      // A recovery's continue renders as its own line and never folds with the person's.
+      const isNudge = kind === 'normal' && !msg._isOptimistic && !msg._isQueued && !msg.images?.length && !isRecoveryContinueClientId(msg.client_id);
+      return { id: msg._id, nudge: isNudge ? nudgeLabel(msg.content) : null, invisible };
     });
     return foldNudgeRuns(rows);
-  }, [timeline, userMsgKindMap, commandExpansionMap, foldWorkingTurns]);
+  }, [timeline, userMsgKindMap, hiddenRows]);
 
   const isWaitingForResponse = useMemo(() => {
     if (!conversation || conversation.status !== "active" || timeline.length === 0 || hasMoreBelow) return false;
@@ -104,5 +126,5 @@ export function useTimelineTurns({ messages, conversation, hasMoreAbove, timelin
     return !!(hasThinkingContent && !hasVisibleContent);
   }, [conversation, timeline, hasMoreBelow]);
 
-  return { userMsgKindMap, turnAggregates, cleanRows: cleanThread?.rows ?? null, awaitingReplyTo: cleanThread?.awaitingReplyTo ?? null, commandExpansionMap, nudgeRuns, isThinking, isWaitingForResponse };
+  return { userMsgKindMap, turnAggregates, cleanRows: cleanThread?.rows ?? null, awaitingReplyTo: cleanThread?.awaitingReplyTo ?? null, commandExpansionMap, hiddenRows, nudgeRuns, passRuns, isThinking, isWaitingForResponse };
 }

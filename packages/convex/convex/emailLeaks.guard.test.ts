@@ -506,8 +506,7 @@ test("what reached another person, another person's machine or a connected produ
     "http.ts:(top level)", // /cli/search and /cli/feed answer with what the namer gives the caller
     "lib/recoveryRecord.ts:recoveryDecision", // the switch notice names the logins to the device's owner only
     "lineTrial.ts:trialQuota", // the trial's login goes to the person who turned the trial on only
-    "orgProposals.ts:get", // the author is named through the namer
-    "orgProposals.ts:readProposal",
+    "orgProposals.ts:enrichAuthor", // the author is named through the namer
     "conversations.ts:searchForCLI", // the rows /cli/search answers with carry no owner_email or author_email
     "conversations.ts:feedForCLI",
     "chat.ts:listPeople", // a hider's handle is built from their name and the end of their id, never the part before the @

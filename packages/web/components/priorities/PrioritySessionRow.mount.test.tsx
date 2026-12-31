@@ -20,6 +20,7 @@ await seedViewer();
 const { act } = (await import("react")) as any;
 const { EVERYONE_PATH, HISTORY, block, itemIds, mount, row, sess, task, seedNeedsYou } = await import("../../test-helpers/prioritiesList");
 const { PrioritiesView } = await import("./PrioritiesPage");
+const { useInboxStore } = await import("../../store/inboxStore");
 
 const SESSION = fixtureId("prises");
 const DONE_WHEN = "Changes deploy with no one watching";
@@ -163,10 +164,39 @@ test("before a goal is agreed, a row whose only item is its own sleeping session
   }
 }, 30_000);
 
-test("a priority no session runs draws no goal line", async () => {
+test("with none started, the owner's goal line is Start orchestrator: it opens a composer on it and starts nothing", async () => {
   const page = await mount(view());
   try {
-    expect(block(page.container, "pri-2").querySelector("[data-goal-line]")).toBeNull();
+    const b = block(page.container, "pri-2");
+    expect(b.querySelector("[data-goal-line]")).toBeNull();
+    const start = b.querySelector('button[data-act="start-orchestrator"]') as HTMLButtonElement;
+    expect(start.textContent).toBe("Start orchestrator");
+    const before = Object.keys(useInboxStore.getState().sessions).length;
+    await act(async () => { start.click(); });
+    const [compose] = useInboxStore.getState().composes;
+    expect([compose.mode, compose.initialQuery, compose.context]).toEqual(["dock", undefined, { agentType: "claude_code", launch: { model: "opus" }, start: { priority: "pri-2", orchestrator: true } }]);
+    expect(Object.keys(useInboxStore.getState().sessions)).toHaveLength(before);
+  } finally {
+    useInboxStore.setState({ composes: [] } as any);
+    await page.unmount();
+  }
+}, 30_000);
+
+test("a kept goal with none started keeps its line, its hover offering the start; a closed one's opens it and never offers one", async () => {
+  const rows = [
+    row(4, "Calibrate priorities", 1, [task("ct-401", "Flow for feedback", "open", "high")], { done_when: DONE_WHEN }),
+    row(5, "Huddle summon", 2, [task("ct-501", "Ring", "open", "high")], { session_id: SESSION }),
+    row(6, "Shipped", null, [task("ct-601", "Done", "done", "high")], { mine: false, user_id: fixtureId("mate"), owner: "Sam Mate" }),
+  ];
+  const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />, EVERYONE_PATH);
+  try {
+    const kept = block(page.container, "pri-4");
+    expect(kept.querySelector("[data-goal-line]")!.textContent).toBe(DONE_WHEN);
+    expect(kept.querySelector('[data-goal-actions] [data-act="start-orchestrator"]')).not.toBeNull();
+    const closed = block(page.container, "pri-5");
+    expect(closed.querySelector('[data-goal-actions] [data-act="discuss"]')!.getAttribute("href")).toContain(`/conversation/${SESSION}`);
+    expect(closed.querySelector('[data-act="start-orchestrator"]')).toBeNull();
+    expect(block(page.container, "pri-6").querySelector('[data-act="start-orchestrator"], [data-goal-line]')).toBeNull();
   } finally {
     await page.unmount();
   }

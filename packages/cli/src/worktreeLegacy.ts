@@ -6,6 +6,7 @@ import * as os from "os";
 import * as path from "path";
 import { execFileSync, execSync, spawn } from "./proc.js";
 import { worktreeDiskRefusal } from "./diskFull.js";
+import { makeWorktreesDir } from "./workspace/worktreesDir.js";
 
 /**
  * Run a command with stderr in a temp file rather than a pipe, and stdout
@@ -135,7 +136,7 @@ export function createWorktreeLegacy(repoRoot: string, name: string, log: (messa
   const full = worktreeDiskRefusal(repoRoot);
   if (full) return { error: full };
 
-  fs.mkdirSync(worktreeDir, { recursive: true });
+  makeWorktreesDir(repoRoot);
 
   // Retry loop to handle concurrent git lock contention
   let created = false;
@@ -199,7 +200,7 @@ function copySetupFiles(mainRoot: string, worktreePath: string): void {
       const destDir = path.dirname(dest);
       fs.mkdirSync(destDir, { recursive: true });
       if (fs.statSync(src).isDirectory()) {
-        execSync(`cp -r ${JSON.stringify(src)} ${JSON.stringify(dest)}`, { stdio: "ignore" });
+        fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
       } else {
         fs.copyFileSync(src, dest);
       }

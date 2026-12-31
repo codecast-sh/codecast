@@ -10,8 +10,9 @@ import { useAuthActions, useAuthToken } from '@convex-dev/auth/react';
 import { ConvexProviderWithAuth, useConvexAuth, useMutation, useQuery } from 'convex/react';
 import { getDevicePushToken } from './devicePushToken';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { clearProtectedInboxMemory, useInboxStore } from '@codecast/web/store/inboxStore';
+import { clearProtectedInboxMemory, rebootPersistence, useInboxStore } from '@codecast/web/store/inboxStore';
 import { purgeLocalCache } from '@codecast/web/store/idbCache';
+import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { parseAccessIdentity } from './cachePrincipal';
 import { openPrincipalDispatchOutbox } from './dispatchOutbox';
 import * as SplashScreen from 'expo-splash-screen';
@@ -100,6 +101,7 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
   // the disk cache's owner once the anchor is read, replaced when a clear
   // installs a new owner.
   const memoryPrincipal = useRef<string | null | undefined>(undefined);
+  const heldThisLaunch = useRef(false);
   const [outboxReadySubject, setOutboxReadySubject] = useState<string | null>(null);
   const [outboxFailure, setOutboxFailure] = useState<{
     subject: string;
@@ -114,6 +116,12 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
   if (memoryPrincipal.current === undefined && bootPrincipal !== undefined) {
     memoryPrincipal.current = bootPrincipal;
   }
+  // Launched with nobody signed in, the store was served nothing: even the
+  // account this phone last held reads its cache again when it signs in.
+  if (trustedPrincipalId) heldThisLaunch.current = true;
+  if (bootPrincipal !== undefined && !isLoading && !accessIdentity && !heldThisLaunch.current) {
+    memoryPrincipal.current = null;
+  }
   // Clear on PRINCIPAL change only. The old subject-keyed clear fired on every
   // boot's null → subject transition and wiped the cache SQLite hydration had
   // just loaded — the bug that made the phone boot server-first.
@@ -123,8 +131,13 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     // The disk copy belongs to whoever held the store before. The clear above
     // unbound write-through, so nothing of theirs lands after this delete;
     // the new principal's own typed messages stay.
+    // Then persistence starts again for the new principal. Until it has, the
+    // store reads as still loading, and an account with no sessions sat on
+    // placeholder rows until the app was relaunched.
     void purgeLocalCache({ keepPendingInputFor: trustedPrincipalId }).catch((error) => {
       console.error('[auth] failed to purge the previous account\'s cache', error);
+    }).then(() => {
+      if (memoryPrincipal.current === trustedPrincipalId) rebootPersistence({ outbox: false });
     });
   }
   if (lastTrustedSubject.current !== trustedSubject) {
@@ -366,6 +379,14 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     if (pushToken) await clearPushToken({ push_token: pushToken }).catch(() => {});
     await convexSignOut();
   }, [convexSignOut, clearPushToken]);
+
+  // The server knows this sign-in but not its account: the account was deleted,
+  // or removed when its person connected another one, here or on the web. Asked
+  // only once the user row is missing.
+  const { data: ended } = useQueryNoThrow(api.accountEmail.signInEnded, isAuthenticated && currentUser === null ? {} : 'skip');
+  useEffect(() => {
+    if (ended === true) void signOut();
+  }, [ended, signOut]);
 
   const enableBiometric = useCallback(async () => {
     await SecureStore.setItemAsync(BIOMETRIC_ENABLED_KEY, 'true');

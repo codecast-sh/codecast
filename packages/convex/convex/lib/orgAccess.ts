@@ -16,8 +16,9 @@ export type ScopedSeat = {
   team_id?: Id<"teams">;
 } | null;
 
-// The grant: the host, the personal owner, or a member of the seat's team whose
-// membership row `teamRoleAllows` accepts.
+// The grant. A personal seat: its host or its owner. A team's seat: a member of
+// the team who hosts it or whose membership row `teamRoleAllows` accepts. A host
+// who left the team holds nothing on its seats.
 export async function roleGrants(
   ctx: { db: any },
   userId: Id<"users">,
@@ -25,18 +26,16 @@ export async function roleGrants(
   teamRoleAllows: (m: any) => boolean,
 ): Promise<boolean> {
   if (!seat) return false;
-  if (seat.host_user_id === userId) return true;
-  if (seat.scope_user_id && seat.scope_user_id === userId) return true;
-  if (seat.team_id) {
-    const m = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_user_team", (q: any) =>
-        q.eq("user_id", userId).eq("team_id", seat.team_id),
-      )
-      .first();
-    if (m && teamRoleAllows(m)) return true;
-  }
-  return false;
+  const isHost = !!seat.host_user_id && String(seat.host_user_id) === String(userId);
+  if (seat.scope_user_id && String(seat.scope_user_id) === String(userId)) return true;
+  if (!seat.team_id) return isHost;
+  const m = await ctx.db
+    .query("team_memberships")
+    .withIndex("by_user_team", (q: any) =>
+      q.eq("user_id", userId).eq("team_id", seat.team_id),
+    )
+    .first();
+  return !!m && (isHost || teamRoleAllows(m));
 }
 
 // See / use: any member of the seat's team.
@@ -153,6 +152,17 @@ async function rowsByExactHandle(ctx: { db: any }, boundary: { team_id?: any; sc
 
 export async function liveRoleByHandle(ctx: { db: any }, boundary: { team_id?: any; scope_user_id?: any }, handle: string): Promise<any | null> {
   return (await liveRolesByHandle(ctx, boundary, handle))[0] ?? null;
+}
+
+/** Who answers for the shipping machinery, first live one wins: @release where a team keeps one, else the leads of
+ *  engineering, the line and infrastructure. A team that ended its @release still has its breakages handed to someone. */
+export const MACHINERY_HANDLES = ["release", "eng", "line", "infra"] as const;
+export async function machineryRole(ctx: { db: any }, boundary: { team_id?: any; scope_user_id?: any }): Promise<any | null> {
+  for (const handle of MACHINERY_HANDLES) {
+    const role = await liveRoleByHandle(ctx, boundary, handle);
+    if (role) return role;
+  }
+  return null;
 }
 
 /** The role a handle names to a READER: the live one, else the most recently

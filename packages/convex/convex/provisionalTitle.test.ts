@@ -5,6 +5,7 @@ import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { provisionalTitle } from "./lib/provisionalTitle";
+import { spawnSessionCore } from "./spawn";
 
 setDefaultTimeout(60_000);
 
@@ -62,6 +63,15 @@ describe("a spawned session", () => {
     const { row, spawn } = await world();
     const { conversation_id } = await spawn({ prompt: "[Workflow harness — user request] step 2 of 4\n  Review the store change for leaks" });
     expect((await row(conversation_id)).title).toBe("Review the store change for leaks");
+  });
+
+  test("a handoff is named by the session it continues, not its document's id heading", async () => {
+    const { t, user, row } = await world();
+    const id = await t.run(async (ctx: any) => {
+      const from = await ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", session_id: "src", short_id: "jx7srcx", title: "Photo library organization", status: "active", started_at: 1, updated_at: 1, message_count: 4 } as any);
+      return (await spawnSessionCore(ctx, user, { handoffFrom: await ctx.db.get(from), projectPath: "/tmp/x", prompt: "# Handed off from jx7srcx: Photo library organization\n\nRan on Claude." })).conversationId;
+    });
+    expect((await row(id)).title).toBe("Photo library organization");
   });
 
   test("a fire-and-forget start is named by the request, not the guidance appended to it", async () => {

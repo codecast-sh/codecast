@@ -11,7 +11,7 @@ export { DICTATION_CALL_BUSY, DICTATION_RECORDING_BUSY } from "./crossWindow";
 
 type ConvexAction = { action: (fn: any, args: any) => Promise<any> };
 
-/** The caret menu's choice on this device; null is Auto. */
+/** The language picked in Settings › Voice on this device; null is Auto. */
 const LANGUAGE_KEY = "codecast.dictation.language";
 
 export function readDictationLanguage(): string | null {

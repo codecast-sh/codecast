@@ -93,7 +93,7 @@ const TAIL_BYTES = 256 * 1024;
  */
 export const CACHE_VERSION = 7;
 /** Pinned hash of the attribution rules (attributeCacheRules.test.ts). */
-export const CACHE_RULES_HASH = "2654400da06fc300";
+export const CACHE_RULES_HASH = "b6717c23cfe010d8";
 
 export function isMidTurn(s: Pick<SessionEdits, "status">): boolean {
   return !!s.status && MID_TURN.has(s.status);

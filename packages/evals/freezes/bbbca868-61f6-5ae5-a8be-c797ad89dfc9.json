@@ -1,0 +1,26 @@
+{
+  "name": "title reviewer-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:reviewer-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:reviewer-by-id",
+    "title": "title reviewer-by-id"
+  },
+  "asOf": "2026-01-15T15:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/reviewer-by-id.json"
+  },
+  "judge": "the title says this is a review and names annual plan refunds, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "bbbca868-61f6-5ae5-a8be-c797ad89dfc9",
+  "createdAt": "2026-12-31T01:00:00.000Z"
+}

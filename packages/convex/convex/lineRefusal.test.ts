@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HOST, MATE, NOW, ROLE, STANDING, fixtures } from "./orgLine.testkit";
+import { HOST, MATE, NOW, ROLE, STANDING, fixtures, libraryFlow } from "./orgLine.testkit";
 import { hashToken } from "./apiTokens";
 import { sweepCore } from "./orgLine";
 import { createFromCli } from "./workflow_runs";
@@ -14,10 +14,14 @@ describe("a run its asking machine cannot run", () => {
   const working = (device: string, count: number) => Array.from({ length: count }, (_, n) => ({ _id: `workflow_runs_${device}${n}`, user_id: HOST, status: "running", org_role_id: ROLE, task_id: `tasks_${device}${n}`, runner_device: device, node_statuses: [] }));
   const needsOne = " It needs a line machine because 6962 has no Claude sign-in, which onefix needs (`claude auth login` there).";
 
+  const nodes = [{ id: "build", label: "Build", shape: "box", type: "agent" }];
+  const published = libraryFlow("onefix", nodes);
+
   const ask = async (devices: any[], o: { task?: any; runs?: any[]; role?: any; standing?: any; extra?: Record<string, any[]> } = {}) => {
     const f = fixtures({ task: { short_id: "ct-1", ...o.task }, role: o.role, extra: {
       devices: [asker, ...devices], workflow_runs: o.runs ?? [],
-      workflows: [{ _id: "workflows_onefix", user_id: MATE, name: "onefix", slug: "onefix", nodes: [{ id: "build", label: "Build", shape: "box", type: "agent" }], edges: [] }],
+      workflows: [{ _id: "workflows_onefix", user_id: MATE, name: "onefix", slug: "onefix", nodes, edges: [] }, published.workflow],
+      workflow_versions: [published.version],
       api_tokens: [{ _id: "api_tokens_1", user_id: MATE, token_hash: await hashToken("t") }],
       ...o.extra,
     } });
@@ -31,6 +35,23 @@ describe("a run its asking machine cannot run", () => {
     expect(tables.daemon_commands).toHaveLength(0);
     return said;
   };
+
+  test("a line machine runs the version the team keeps, never the copy the teammate brings", async () => {
+    const own = { _id: "workflows_onefix", user_id: MATE, name: "onefix", slug: "onefix", nodes, edges: [] };
+    const only = "a line machine runs only a flow the team keeps in its library, saved there by an admin.";
+    const lent = await ask([laptop, machine("h1", 4)]);
+    const out = await lent.run();
+    expect(lent.tables.workflow_runs.find((r) => r._id === out.run_id)).toMatchObject({ user_id: HOST, runner_device: "h1", workflow_id: published.workflow._id, flow_versions: [{ workflow_id: published.workflow._id, version_id: published.version._id }] });
+    // The team keeps none: the copy is the teammate's to run on a machine of their own.
+    expect(await refusal([laptop, machine("h1", 4)], { extra: { workflows: [own], workflow_versions: [] } })).toBe(`ct-1 did not start: onefix is your own copy, and ${only}`);
+    // Putting it in the library themself does not make it the team's word.
+    const mine = libraryFlow("onefix", nodes, MATE);
+    expect(await refusal([laptop, machine("h1", 4)], { extra: { workflows: [mine.workflow], workflow_versions: [mine.version] } })).toBe(`ct-1 did not start: the current version of onefix was saved by someone who is not an admin, and ${only}`);
+    // Nor does a segment of theirs that an admin's flow pins.
+    const segment = libraryFlow("check", nodes, MATE);
+    const pins = { ...published.version, segments: [{ slug: "check", workflow_id: segment.workflow._id, version_id: segment.version._id }] };
+    expect(await refusal([laptop, machine("h1", 4)], { extra: { workflows: [own, published.workflow, segment.workflow], workflow_versions: [pins, segment.version] } })).toContain("the current version of check was saved by someone who is not an admin");
+  });
 
   test("in no project: the refusal says so and how to file it, though a machine has room", async () => {
     expect(await refusal([laptop, machine("h1", 4)], { task: { project_id: undefined } })).toBe(

@@ -6,13 +6,16 @@ import type { Id } from "./_generated/dataModel";
 import { MOD_SECRET_NAME_RE, type ModManifest } from "@codecast/shared/contracts/mods";
 import { encryptRefreshToken } from "./googleOAuth";
 import { connectionKey, decryptUnderConnectionKeys } from "./tokenConnectors";
+import { modSecretPlace } from "./lib/sealedPlaces";
+import { openOr, sealOr, type KeyCtx, type Place } from "./lib/sealed";
+import { orKeyServiceError } from "./lib/keyService";
 import { tokenUser } from "./modLocal";
 
 /**
  * A mod's secrets (manifest `secrets`, shared/contracts/mods.ts ModSecret):
  * keys its requests need, set by the author and never sent to a browser. The
- * value is stored encrypted under the deployment's connection key with its own
- * derivation, so a ciphertext from here never decrypts as anything else's.
+ * value is stored sealed for its mod and name (lib/sealed.ts), so a ciphertext
+ * from here never opens as anything else's.
  * modServer.ts attaches one to a fetch bound for an origin it declares. The
  * mod row's `secrets_set` says which are set and when, for the Mods page.
  */
@@ -20,10 +23,12 @@ import { tokenUser } from "./modLocal";
 export const MOD_SECRET_HKDF_INFO = "codecast-mod-secret-v1";
 const MAX_SECRET = 8_000;
 
-const deploymentKey = () => connectionKey("Mod secrets");
+async function encryptModSecret(ctx: KeyCtx, value: string, place: Place): Promise<string> {
+  return sealOr(ctx, value, place, () => encryptRefreshToken(value, connectionKey("Mod secrets"), MOD_SECRET_HKDF_INFO));
+}
 
-export async function decryptModSecret(enc: string): Promise<string | null> {
-  return decryptUnderConnectionKeys(enc, deploymentKey(), MOD_SECRET_HKDF_INFO);
+export async function decryptModSecret(enc: string, place: Place): Promise<string | null> {
+  return openOr(enc, place, () => decryptUnderConnectionKeys(enc, MOD_SECRET_HKDF_INFO));
 }
 
 /** The author's mod by id or name, with the secret declared in its manifest; a refusal names what is wrong. */
@@ -68,7 +73,8 @@ async function setSecret(ctx: any, userId: Id<"users">, target: { mod_id?: Id<"m
   if ("error" in got) return got;
   const trimmed = value.trim();
   if (trimmed.length > MAX_SECRET) return { error: `a secret holds at most ${MAX_SECRET / 1000} KB` };
-  const value_enc = trimmed ? await encryptRefreshToken(trimmed, deploymentKey(), MOD_SECRET_HKDF_INFO) : undefined;
+  const value_enc = trimmed ? await orKeyServiceError(() => encryptModSecret(ctx, trimmed, modSecretPlace(String(got.mod_id), secret))) : undefined;
+  if (typeof value_enc === "object") return value_enc;
   await ctx.runMutation(internal.modSecrets.storeSecret, { mod_id: got.mod_id, user_id: userId, name: secret, value_enc });
   return { ok: true, cleared: !trimmed };
 }

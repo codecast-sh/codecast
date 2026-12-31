@@ -19,6 +19,7 @@ import type { Id } from "./_generated/dataModel";
 import { forgetVoice } from "./lib/voiceForget";
 import { budgetWindows, centroid, cleanWindows, cosine, ENROLL_SECONDS, MATCH_THRESHOLD, VOICE_ENGINE } from "./lib/voiceMatch";
 import { embedWindows } from "./lib/speechWorker";
+import { storageUrl } from "./lib/storageUrl";
 
 /** Samples kept per person and engine; the oldest go first past this. */
 export const MAX_SAMPLES_PER_ENGINE = 50;
@@ -279,7 +280,7 @@ export const forEnrollment = internalQuery({
       .withIndex("by_user_engine", (q) => q.eq("user_id", args.user_id).eq("engine", VOICE_ENGINE))
       .collect();
     return {
-      audio_url: await ctx.storage.getUrl(t.recording_storage_id),
+      audio_url: await storageUrl(ctx, t.recording_storage_id),
       enabled: user?.voice_id_enabled === true,
       turns: segs.map((s) => ({ key: s.speaker_id, start: s.t0 / 1000, end: s.t1 / 1000 })),
       existing: rows.flatMap((r) => (r.vector?.length ? [r.vector] : [])),

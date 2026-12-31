@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parseManifestText } from "../workspace/manifest.js";
-import { checkoutFlowArgs, runCheckoutCommand, steerPlan } from "./shipCheckoutCli.js";
+import { checkoutLease, checkoutFlowArgs, runCheckoutCommand, steerPlan } from "./shipCheckoutCli.js";
 import { shipKeyRefusal } from "./shipCheckout.js";
 import { defaultMessage, type ShipGroup, type ShipPlan } from "./shipCheckout.js";
 
@@ -146,3 +146,23 @@ describe("[ship] flow: a pass runs through a flow", () => {
     expect(records).toEqual([]);
   });
 });
+
+for (const missing of [false, true]) {
+  test(`checkout lease passes through ownership assertions (old server=${missing})`, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ship-lease-cli-"));
+    execFileSync("git", ["init", "-q", root]);
+    execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/example/repo.git"]);
+    const ops: string[] = [], logs: string[] = [], losses: string[] = [];
+    const lease = await checkoutLease(root, async (_, b) => {
+      ops.push(String(b.op));
+      if (missing) throw new Error("This server has no /cli/repo-lease route");
+      return b.op === "renew" ? { held: false, holder: "another ship" } : { held: true };
+    }, line => logs.push(line), why => losses.push(why));
+    try {
+      expect(await lease.assertHeld()).toBe(missing);
+      expect(losses.length).toBe(missing ? 0 : 1);
+      if (missing) expect(logs.join(" ")).toContain("warning: this server has no lease");
+    } finally { await lease.release(); }
+    expect(ops).toEqual(missing ? ["take"] : ["take", "renew", "release"]);
+  });
+}

@@ -10,11 +10,12 @@ import { useCallback, useMemo } from "react";
 import { PanelRight, Wrench } from "lucide-react";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { summaryCount } from "../../lib/threadCards";
+import { readAloudSourceOf } from "../../lib/cleanThread";
 import { threadStateView } from "../../lib/threadState";
 import { useConversationMessages, type Message } from "../../hooks/useConversationMessages";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
-import { classifyUserMessage, stripSystemTags } from "./classify";
-import type { Message as ConvMessage, UserMessageKind } from "./types";
+import { shownContent } from "./classify";
+import { toRows, type SessionRow } from "../../lib/sessionInlineRows";
 import { AssistantBlock, UserPrompt } from "./blocks/turnBlocks";
 import { SessionMessageBlock } from "./blocks/systemBlocks";
 import { openConversationBeside } from "../../hooks/useOpenLinkedSession";
@@ -29,51 +30,10 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import "../threads/threads.css";
 import "../chat/chat.css";
 
-// One message as the card shows it, through the conversation view's own
-// classifier and blocks (components/conversation): a person's words are the
-// same blue UserPrompt bubble, another session's send the same
-// SessionMessageBlock, the agent's text the same AssistantBlock with its
-// collapse and fullscreen controls. Rows the conversation draws as chrome
-// (commands, dividers, notifications) stay out of the card; a run of
-// tool-only turns folds into one count.
-type SessionRow =
-  | { key: string; role: "user"; msg: ConvMessage; kind: UserMessageKind }
-  | { key: string; role: "assistant"; msg?: ConvMessage; tools: number; first: boolean };
-
-function toRows(messages: Message[], agentType?: string): SessionRow[] {
-  const rows: SessionRow[] = [];
-  let prev: ConvMessage | null = null;
-  for (const raw of messages) {
-    const m = raw as ConvMessage;
-    const immediatePrev = prev;
-    prev = m;
-    const key = m._id;
-    if (m.role === "user") {
-      const kind = classifyUserMessage(m, agentType, immediatePrev);
-      if (kind.kind === "normal" || kind.kind === "direct_user" || kind.kind === "decision_answer" || kind.kind === "session_message") {
-        rows.push({ key, role: "user", msg: m, kind });
-      }
-    } else if (m.role === "assistant") {
-      const hasText = !!stripSystemTags(m.content ?? "").trim();
-      const tools = m.tool_calls?.length ?? 0;
-      if (!hasText && !tools) continue;
-      const last = rows[rows.length - 1];
-      // "12 tool calls" reads as work done; twelve bare rows would push the
-      // text out of the window.
-      if (!hasText && last && last.role === "assistant" && !last.msg) {
-        last.tools += tools;
-        continue;
-      }
-      rows.push({ key, role: "assistant", msg: hasText ? m : undefined, tools, first: !last || last.role !== "assistant" });
-    }
-  }
-  return rows;
-}
-
 function SessionUserRow({ row, conversationId }: { row: Extract<SessionRow, { role: "user" }>; conversationId: string }) {
   const { msg, kind } = row;
   if (kind.kind === "session_message") {
-    return <SessionMessageBlock variant={kind.variant === "agent" ? "agent" : "session"} from={kind.from} name={kind.name} body={kind.body} timestamp={msg.timestamp} intent={kind.intent} />;
+    return <SessionMessageBlock variant={kind.variant === "agent" ? "agent" : "session"} from={kind.from} name={kind.name} body={kind.body} timestamp={msg.timestamp} intent={kind.intent} messageId={msg._id} conversationId={conversationId} />;
   }
   const decision = kind.kind === "decision_answer" ? kind.decision : undefined;
   return (
@@ -107,8 +67,8 @@ function SessionRows({ rows, agentType, conversationId }: { rows: SessionRow[]; 
           <div key={row.key} className="th-session-assistant">
             {row.msg ? (
               <AssistantBlock
-                content={row.msg.content}
-                storedContent={row.msg.content}
+                content={shownContent(row.msg)}
+                storedContent={readAloudSourceOf(row.msg, undefined)}
                 timestamp={row.msg.timestamp}
                 images={row.msg.images}
                 messageId={row.msg._id}
