@@ -99,7 +99,7 @@ export default function TriggerScreen() {
     cadence,
     schedule: t.schedule_type,
     intervalMs: t.interval_ms ?? null,
-    agent: t.agent_type || t.agent_definition ? triggerAgentLabel({ ...t, cc_account: undefined, claude_profile: undefined }) : null,
+    agent: t.agent_type || t.agent_definition ? triggerAgentLabel(t, { pin: false }) : null,
     pin: pinText ?? null,
     project: projectName ?? null,
     applies: t.mode === 'apply',
@@ -209,7 +209,7 @@ export default function TriggerScreen() {
               </RNView>
             ) : <RNText style={styles.vitalValue}>never</RNText>}
           </Vital>
-          <Vital label="Where" sub={t.agent_type || t.agent_definition ? `agent: ${triggerAgentLabel({ ...t, cc_account: undefined, claude_profile: undefined })}` : undefined}>
+          <Vital label="Where" sub={t.agent_type || t.agent_definition ? `agent: ${triggerAgentLabel(t, { pin: false })}` : undefined}>
             <RNText style={[styles.vitalValue, projectName && styles.mono]} numberOfLines={1}>{projectName ?? (t.hosted_home ? 'Assistant' : 'none')}</RNText>
           </Vital>
           {pinText ? (

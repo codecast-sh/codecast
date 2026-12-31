@@ -1,22 +1,26 @@
 // What the trigger form can judge before it closes: the shared rule (`triggerRefusalOf`) over what the form is about to
 // save, worded for a person. A copy is judged with the definition it runs as, when this window holds it. An edit's is the
 // server's to judge, and the form shows that reason when it comes (see the awaited save in page.tsx).
-import { TRIGGER_CLIENT_SUPPORT, type TriggerDefinitionLimits, triggerClientOf, triggerRefusalOf } from "@codecast/shared/contracts/triggerAgent";
+import { TRIGGER_CLIENT_SUPPORT, type TriggerDefinitionLimits, type TriggerPins, triggerClientOf, triggerRefusalOf } from "@codecast/shared/contracts/triggerAgent";
 import type { TriggerRunValues } from "./triggerFormFields";
 
-export interface TriggerPin { cc_account?: string; claude_profile?: string }
+export interface TriggerPin { cc_account?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string }
+/** Every field a pin lives in. The form can set the first two (the picker lists Claude accounts and provider profiles), and
+ *  carries the others untouched: an OpenCode profile set from the command line is shown, kept through an edit of
+ *  anything else, and comes off only when the person picks the machine's login. */
+const PIN_KEYS = ["cc_account", "claude_profile", "codex_profile", "opencode_profile"] as const;
 
 /** The pin a stored or copied trigger carries, as the form shows it. Names reach only the trigger's owner. */
-export function pinOf(t: { cc_account?: string | null; claude_profile?: string | null } | undefined): TriggerPin {
-  return { ...(t?.cc_account ? { cc_account: t.cc_account } : {}), ...(t?.claude_profile ? { claude_profile: t.claude_profile } : {}) };
+export function pinOf(t: TriggerPins | undefined): TriggerPin {
+  return Object.fromEntries(PIN_KEYS.filter((k) => t?.[k]).map((k) => [k, t![k]]));
 }
 
-export const samePin = (a: TriggerPin, b: TriggerPin): boolean => a.cc_account === b.cc_account && a.claude_profile === b.claude_profile;
+export const samePin = (a: TriggerPin, b: TriggerPin): boolean => PIN_KEYS.every((k) => a[k] === b[k]);
 
 /** What an edit sends of the pin: each name that changed, "" for one that comes off. */
 export function pinEdit(before: TriggerPin, after: TriggerPin): Partial<Record<keyof TriggerPin, string>> {
   const out: Partial<Record<keyof TriggerPin, string>> = {};
-  for (const k of ["cc_account", "claude_profile"] as const) if (before[k] !== after[k]) out[k] = after[k] ?? "";
+  for (const k of PIN_KEYS) if (before[k] !== after[k]) out[k] = after[k] ?? "";
   return out;
 }
 

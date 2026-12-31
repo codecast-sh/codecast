@@ -10,7 +10,7 @@ import { whichBin } from "./proc.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { providerKeySourcePrefix } from "./providerKeyLaunch.js";
 import { RUN_PROMPT_PLACEHOLDER } from "./triggerRunFiles.js";
-import { resolveRunAccount, type PinDeps, type TriggerRunAccount } from "./triggerPins.js";
+import { resolveRunAccount, resolveRunProfile, type PinDeps, type TriggerRunAccount } from "./triggerPins.js";
 
 /** What a run launches: a Claude or Codex run keeps its own flags, and every other client runs its headless form
  *  from the client table, the way `cast exec` does. */
@@ -49,7 +49,8 @@ export function buildRunLaunch(
   // A pin or a read-only run the client cannot honor stops the run here, as it stopped the add, and the reason goes on
   // the trigger's log (the caller fails the run with it). The stored value goes in as typed: only the agent stored as
   // exactly "codex" with mode propose has always run unfenced and keeps going (see TriggerAgentChoice.existing).
-  const refusal = triggerAgentRefusal({ agent_type: task.agent_type && named ? task.agent_type : client, storedAgent: task.agent_type, mode: task.mode, cc_account: task.cc_account, claude_profile: task.claude_profile, existing: true, definition });
+  // Every pin the row holds goes in, so one of another client (a Codex profile, which no pane can carry) stops the run here.
+  const refusal = triggerAgentRefusal({ agent_type: task.agent_type && named ? task.agent_type : client, storedAgent: task.agent_type, mode: task.mode, cc_account: task.cc_account, claude_profile: task.claude_profile, codex_profile: task.codex_profile, opencode_profile: task.opencode_profile, existing: true, definition });
   if (refusal) throw new Error(refusal);
   // The one Codex run armed read-only that keeps going has always run without the fence. Said on the log each firing.
   if (client === "codex" && task.mode === "propose") { // only the legacy row gets here: the refusal above took every other
@@ -168,7 +169,8 @@ export interface PreparedRunLaunch {
   scriptKind: "claude" | "codex" | "print";
   /** What the run launches on: the pin's account, or the fleet's when the trigger pins none (claude only). */
   account: TriggerRunAccount;
-  /** Sourcing the managed provider keys the way a daemon session does, for opencode and pi: "" for the rest. */
+  /** What the run sources first, for opencode and pi: the managed provider keys the way a daemon session does, or for an
+   *  opencode run pinned to a profile the profile's own env file instead (a profile never meets the machine's keys). "" for the rest. */
   providerKeyPrefix: string;
 }
 
@@ -188,6 +190,13 @@ export async function prepareRunLaunch(
   if (launch.agent === "claude") account = await resolveRunAccount(task, warn, deps.pins);
   else if (scriptKind === "print" && !(deps.which ?? ((bin: string) => whichBin(bin, agentSpawnPath())))(launch.agentBin)) {
     throw new Error(`${launch.agentBin} is not installed on this machine, so the ${launch.agent} run did not start`);
+  }
+  // An opencode run pinned to a profile launches as a session under it does (opencodeProfileLaunch): its env file is
+  // sourced first and the argv carries the profile's model and `--standalone`, so it never meets the machine's OpenCode login.
+  const profile = launch.agent === "opencode" ? await resolveRunProfile(task, deps.pins) : undefined;
+  if (profile) {
+    launch.extraAgentArgs = profile.args(launch.extraAgentArgs);
+    return { launch, scriptKind, account: { prefix: "", pinned: profile.pinned }, providerKeyPrefix: profile.prefix };
   }
   // A run of opencode or pi reads the keys codecast manages for them from a 0600 file, as a session the daemon starts does.
   const providerKeyPrefix = scriptKind === "print" ? (deps.providerKeys ?? ((client) => providerKeySourcePrefix(client, defaultConfigDir())))(launch.agent) : "";

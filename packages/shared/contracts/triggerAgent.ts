@@ -3,13 +3,16 @@
 // with no person at it, so a client that cannot honor a choice must say so when the trigger is armed,
 // never fail at 3 am. PURE isomorphic data: no Node or DOM APIs.
 import type { LocalAgentClientId } from "./agentClients";
+import { isCodexProfileId } from "./codexProfile";
+import { isOpencodeProfileId } from "./opencodeProfile";
 
 export interface TriggerClientSupport {
   /** A read-only run (`--safe`) is fenced: write tools removed, state-changing commands denied. */
   readOnlyFence: boolean;
   /** A saved Claude account (`--account`) can carry the run. */
   account: boolean;
-  /** A Claude provider profile (`--profile`) can carry the run. */
+  /** A provider profile (`--profile`) can carry the run: a Claude provider profile or an OpenCode profile, which the run's
+   *  launch puts the client under. Codex has profiles too, but only in their own app-server (see TriggerProfileKind). */
   profile: boolean;
   /** The run's session id is assigned before it starts, so it links to the trigger from its first second,
    *  `cast send` from inside it names a session, and a run parked at a usage limit resumes it. */
@@ -29,7 +32,7 @@ export const TRIGGER_CLIENT_SUPPORT: Record<LocalAgentClientId, TriggerClientSup
   codex: NONE,
   cursor: NONE,
   gemini: NONE,
-  opencode: NONE,
+  opencode: { ...NONE, profile: true },
   pi: { ...NONE, definitionTools: true, definitionPrompt: true },
   grok: { ...NONE, definitionPrompt: true },
   muse: NONE,
@@ -51,11 +54,51 @@ export function triggerClientOf(agentType: string | null | undefined): LocalAgen
 
 export const triggerClientNames = (): string[] => Object.keys(TRIGGER_CLIENT_SUPPORT);
 
+/** The kinds of profile a trigger can name, each the field of one client on the row. `--profile` is one flag: which kind
+ *  it sets follows the client the trigger runs. Claude and OpenCode runs launch under theirs. A Codex profile runs only in
+ *  its own Codex app-server, and a trigger's run is a terminal pane, which would start codex on the machine's own login,
+ *  so no codex run can be pinned (`profile_pane`) until a run can start there. */
+export type TriggerProfileKind = "claude" | "codex" | "opencode";
+export const TRIGGER_PROFILE_FIELD = { claude: "claude_profile", codex: "codex_profile", opencode: "opencode_profile" } as const;
+export type TriggerProfileField = (typeof TRIGGER_PROFILE_FIELD)[TriggerProfileKind];
+export const TRIGGER_PROFILE_FIELDS: readonly TriggerProfileField[] = Object.values(TRIGGER_PROFILE_FIELD);
+const PROFILE_KINDS: readonly string[] = Object.keys(TRIGGER_PROFILE_FIELD);
+const PROFILE_KIND_NAME: Record<TriggerProfileKind, string> = { claude: "Claude provider", codex: "Codex", opencode: "OpenCode" };
+
+/** Every pin a trigger row can hold: an account, or one profile. */
+export interface TriggerPins {
+  cc_account?: string | null;
+  claude_profile?: string | null;
+  codex_profile?: string | null;
+  opencode_profile?: string | null;
+}
+
+/** The kind of profile a client takes, or undefined for a client with no profiles. */
+export const triggerProfileKindOf = (client: LocalAgentClientId | null): TriggerProfileKind | undefined => (client && PROFILE_KINDS.includes(client) ? (client as TriggerProfileKind) : undefined);
+
+/** The field `--profile` sets on a trigger that runs this agent (`agent_type` as stored or typed, after the definition's
+ *  client is applied). A client with no profiles gets claude's, so the refusal says what a profile is for. */
+export const triggerProfileFieldOf = (agentType: string | null | undefined): TriggerProfileField => TRIGGER_PROFILE_FIELD[triggerProfileKindOf(triggerClientOf(agentType)) ?? "claude"];
+
+/** The profiles a row holds, in the order claude, codex, opencode. */
+export const triggerProfilesOf = (t: TriggerPins): { kind: TriggerProfileKind; field: TriggerProfileField; id: string }[] =>
+  (Object.keys(TRIGGER_PROFILE_FIELD) as TriggerProfileKind[]).flatMap((kind) => {
+    const id = t[TRIGGER_PROFILE_FIELD[kind]];
+    return id ? [{ kind, field: TRIGGER_PROFILE_FIELD[kind], id }] : [];
+  });
+
+/** Whether a row holds any pin: an account or a profile of any kind. */
+export const triggerHasPin = (t: TriggerPins): boolean => !!t.cc_account || triggerProfilesOf(t).length > 0;
+
+/** Whether a row holds a profile an older daemon (one that knows the Claude pins only) would ignore: it would start the
+ *  run on the machine's own login. */
+export const triggerHasNewProfile = (t: TriggerPins): boolean => !!t.codex_profile || !!t.opencode_profile;
+
 /** Whether a run on this client needs a daemon that knows the client table and the pins: Claude and Codex are
  *  what every daemon launches. */
-export function triggerNeedsNewDaemon(task: { agent_type?: string | null; cc_account?: string | null; claude_profile?: string | null }): boolean {
+export function triggerNeedsNewDaemon(task: { agent_type?: string | null } & TriggerPins): boolean {
   const client = triggerClientOf(task.agent_type);
-  return !!task.cc_account || !!task.claude_profile || (client !== null && client !== "claude" && client !== "codex");
+  return triggerHasPin(task) || (client !== null && client !== "claude" && client !== "codex");
 }
 
 /** Whether a trigger's runs are turns of a session that is already there (bound with --for, a role's seat, a project's main
@@ -64,12 +107,10 @@ export function triggerRunsInSession(t: { originating_conversation_id?: unknown;
   return !!t.originating_conversation_id || !!t.role_id || (!!t.project_id && !t.project_spawn);
 }
 
-export interface TriggerAgentChoice {
+export interface TriggerAgentChoice extends TriggerPins {
   agent_type?: string | null;
   /** "propose" is read-only. */
   mode?: string | null;
-  cc_account?: string | null;
-  claude_profile?: string | null;
   /** The trigger already exists. Only one stored run keeps going unfenced: a row that ITSELF stores the agent as exactly
    *  `codex` (`storedAgent`, as the row holds it: not `Codex`, which ran as claude and was fenced, and not a client a
    *  definition names) whose `mode` is propose, so it was read-only when it was armed and has always run without the
@@ -98,7 +139,7 @@ const ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
 /** What is wrong with a choice, as a kind each surface words itself. `cli` is the sentence for the command line (it
  *  names `--account`, `cast accounts ls`); `plain` is the same thing for an app, naming no flag or command. */
 export type TriggerRefusalKind =
-  | "unknown_agent" | "two_pins" | "account_client" | "account_name" | "profile_client" | "profile_name"
+  | "unknown_agent" | "two_pins" | "account_client" | "account_name" | "profile_client" | "profile_pane" | "profile_name"
   | "read_only_client" | "definition_read_only" | "tools_client" | "denylist_client";
 export interface TriggerRefusal { kind: TriggerRefusalKind; cli: string; plain: string }
 
@@ -110,20 +151,46 @@ export function triggerRefusalOf(choice: TriggerAgentChoice): TriggerRefusal | n
     return { kind: "unknown_agent", cli: `Unknown agent "${choice.agent_type}". Use one of: ${list}`, plain: `"${choice.agent_type}" is not an agent a trigger can run. Use one of: ${list}` };
   }
   const support = TRIGGER_CLIENT_SUPPORT[client];
-  if (choice.cc_account && choice.claude_profile) {
+  const profiles = triggerProfilesOf(choice);
+  if (choice.cc_account && profiles.length) {
     return {
       kind: "two_pins",
       cli: "A Claude account and a provider profile are two ways to pick who runs it: pass one of --account and --profile",
       plain: "A Claude account and a provider profile are two ways to pick who runs it. Keep one",
     };
   }
+  if (profiles.length > 1) {
+    return {
+      kind: "two_pins",
+      cli: 'A trigger runs under one profile, and this one holds profiles of two clients: clear the one that does not match the agent with --profile "", or set the right one',
+      plain: "A trigger runs under one profile, and this one holds profiles of two agents. Keep the one that matches the agent",
+    };
+  }
   if (choice.cc_account) {
     if (!support.account) return { kind: "account_client", cli: `${client} runs take no Claude account: --account is for claude runs`, plain: `${client} runs take no Claude account. Remove the account, or run it as claude` };
     if (!ACCOUNT_NAME_RE.test(choice.cc_account)) return { kind: "account_name", cli: `"${choice.cc_account}" is not an account name: see cast accounts ls`, plain: `"${choice.cc_account}" is not an account name` };
   }
-  if (choice.claude_profile) {
-    if (!support.profile) return { kind: "profile_client", cli: `${client} runs take no Claude provider profile: --profile is for claude runs`, plain: `${client} runs take no Claude provider profile. Remove the profile, or run it as claude` };
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(choice.claude_profile)) return { kind: "profile_name", cli: `"${choice.claude_profile}" is not a profile id: see cast profiles ls`, plain: `"${choice.claude_profile}" is not a profile id` };
+  const profile = profiles[0];
+  if (profile) {
+    const name = PROFILE_KIND_NAME[profile.kind];
+    if (triggerProfileKindOf(client) !== profile.kind) {
+      // The profile of another client stays on the row when only the agent changes: say what to do with it.
+      const instead = TRIGGER_CLIENT_SUPPORT[profile.kind as LocalAgentClientId].profile ? `, or run it as ${profile.kind}` : "";
+      return {
+        kind: "profile_client",
+        cli: `${client} runs take no ${name} profile: it is for ${profile.kind} runs. Remove it with --profile ""${instead}`,
+        plain: `${client} runs take no ${name} profile. Remove the profile${instead}`,
+      };
+    }
+    if (!support.profile) {
+      return {
+        kind: "profile_pane",
+        cli: `a ${client} trigger cannot run under a ${name} profile yet: a Codex profile runs only in its own Codex app-server, and a trigger's run is a terminal pane, which would start codex on this machine's own login. Remove the profile, or run it as claude or opencode`,
+        plain: `A ${client} trigger cannot run under a ${name} profile yet: it runs only in its own app-server, and a trigger's run would start on this machine's own login. Remove the profile, or run it as claude or opencode`,
+      };
+    }
+    const ok = profile.kind === "claude" ? /^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile.id) : profile.kind === "codex" ? isCodexProfileId(profile.id) : isOpencodeProfileId(profile.id);
+    if (!ok) return { kind: "profile_name", cli: `"${profile.id}" is not a profile id${profile.kind === "opencode" ? ": see cast opencode profile list" : ""}`, plain: `"${profile.id}" is not a profile id` };
   }
   const def = choice.definition;
   const defName = def?.name ? ` "${def.name}"` : "";
@@ -185,17 +252,18 @@ export function triggerAgentNotes(choice: { agent_type?: string | null; agent_de
 }
 
 /** The pin a trigger's runs launch on, as a short phrase: "account work", "profile claude-go", or undefined. */
-export function triggerPinLabel(t: { cc_account?: string | null; claude_profile?: string | null }): string | undefined {
-  return t.cc_account ? `account ${t.cc_account}` : t.claude_profile ? `profile ${t.claude_profile}` : undefined;
+export function triggerPinLabel(t: TriggerPins): string | undefined {
+  const profile = triggerProfilesOf(t)[0];
+  return t.cc_account ? `account ${t.cc_account}` : profile ? `profile ${profile.id}` : undefined;
 }
 
 /** The agent a trigger's spawned runs start, for a row or a line: the client and its model, the definition that
  *  picks it when the trigger names none, and the pin. "claude/default", "opencode/default", "as scout/default". */
-export function triggerAgentLabel(t: { agent_type?: string | null; model?: string | null; agent_definition?: string | null; cc_account?: string | null; claude_profile?: string | null }): string {
+export function triggerAgentLabel(t: { agent_type?: string | null; model?: string | null; agent_definition?: string | null } & TriggerPins, opts: { pin?: boolean } = {}): string {
   // A hosted row (agent_type "codecast") has no local client, model or pin: its type is the whole label.
   if (t.agent_type && triggerClientOf(t.agent_type) === null) return t.agent_type;
   const agent = t.agent_type || (t.agent_definition ? `as ${t.agent_definition}` : "claude");
-  const pin = triggerPinLabel(t);
+  const pin = opts.pin === false ? undefined : triggerPinLabel(t); // a surface that names the pin on a line of its own leaves it out here
   return `${agent}/${t.model || "default"}${pin ? ` (${pin})` : ""}`;
 }
 
@@ -209,12 +277,12 @@ export const isPinFailure = (summary: string): boolean => summary.includes(PIN_N
 /** A run's summary as someone other than the trigger's owner reads it. Which account or profile it is pinned to, and what
  *  others the owner saved, is theirs to know. A failure of the pin says only that it was not available. Any other summary
  *  keeps its words and its outcome, with the pin's name taken out where it stands as a word of its own. */
-export function runSummaryForOthers(summary: string | null | undefined, run: { cc_account?: string | null; claude_profile?: string | null; last_run_failed?: boolean | null } = {}): string | undefined {
+export function runSummaryForOthers(summary: string | null | undefined, run: TriggerPins & { last_run_failed?: boolean | null } = {}): string | undefined {
   if (!summary) return summary ?? undefined;
   if (run.last_run_failed !== false && isPinFailure(summary)) {
     return "Failed: the run was not started because the account or profile this trigger is pinned to was not available. Only the trigger's owner sees which";
   }
-  const names = [run.cc_account, run.claude_profile].filter((n): n is string => !!n).map((n) => n.replace(/[^\w]/g, "\\$&"));
+  const names = [run.cc_account, ...triggerProfilesOf(run).map((p) => p.id)].filter((n): n is string => !!n).map((n) => n.replace(/[^\w]/g, "\\$&"));
   const listed = summary.replace(/ ?\(saved: [^)]*\)/g, "");
   return names.length ? listed.replace(new RegExp(`(?<![\\w.-])(?:${names.join("|")})(?![\\w-]|\\.\\w)`, "gi"), "[hidden]") : listed;
 }
