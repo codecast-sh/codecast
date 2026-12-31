@@ -1250,5 +1250,6 @@ change is (`lib/deploys/track.ts stationOfChange`); height says how it does:
 stuck above the rail, moving on it under its session, on hold below. Not sent
 holds open changes and pull requests that no Ship run carries. A count on top
 dims everything else. A press opens a change beside the rail, and a target
-opens its board (DP12). Below 1080px of room the stations stack in the same
+opens its board (DP12). A merge line folds past the next eight to land (ten in the
+list). Below 1080px of room the stations stack in the same
 order.
