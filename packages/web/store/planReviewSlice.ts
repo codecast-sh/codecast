@@ -22,7 +22,7 @@ export function createPlanReviewSlice(get: () => any): PlanReviewActions {
       // The route the press was made on goes with it as its result, so a press that waits in the outbox keeps the fact of the moment it was made (convex lib/answerRoute.ts).
       paintPlanAnswer(this, decisionId, verdict, isAgentDrivenTab() ? String(this.currentUser?._id ?? "") : undefined);
       return answerRoute();
-    }) as PlanReviewActions["answerPlanReview"],
+    }) as unknown as PlanReviewActions["answerPlanReview"],
     unpaintPlanAnswer: sync(function (this: any, decisionId: string, landed?: boolean) {
       // Once the server has answered the call, a paint whose lock is gone was replaced by the server's own row: nothing to take off.
       if (!landed || this.pending[`sessionDecisions:${decisionId}:status`]) paintPlanAnswer(this, decisionId, null);
