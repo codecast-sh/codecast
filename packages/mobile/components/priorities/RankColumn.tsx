@@ -6,10 +6,11 @@
 import { StyleSheet, View as RNView } from 'react-native';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import { Text as RNText } from '@/components/Themed';
-import { CHROME_FONT_CAP, themedStyles } from '@/constants/Theme';
+import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { mixColor } from '@/lib/solColor';
 
 export function RankColumn({ row }: { row: Pick<PriorityRow, 'short_id' | 'status' | 'rank'> }) {
+  useTheme();
   return (
     <RNView style={styles.rankColumn}>
       {row.status === 'active' && row.rank != null && (

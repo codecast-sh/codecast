@@ -4,11 +4,12 @@
 import { StyleSheet, TouchableOpacity } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Text } from '@/components/Themed';
-import { Spacing, themedStyles } from '@/constants/Theme';
+import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useDecisionOwner } from '@codecast/web/hooks/useDecisionThread';
 
 export function DecisionThread({ decisionId, conversationId }: { decisionId: string; conversationId?: string }) {
+  useTheme();
   const router = useRouter();
   // The server names the owner (decisionOwner), which is not always the session that asked.
   const { ready, owner } = useDecisionOwner(decisionId);

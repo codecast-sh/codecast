@@ -20,7 +20,7 @@ mock.module('react-native', () => ({
   },
 }));
 const THEME = { textMuted: '#666' };
-mock.module('@/constants/Theme', () => ({ themedStyles: (build: (t: typeof THEME) => unknown) => build(THEME) }));
+mock.module('@/constants/Theme', () => ({ themedStyles: (build: (t: typeof THEME) => unknown) => build(THEME), useTheme: () => THEME }));
 
 let TestRenderer: typeof import('react-test-renderer');
 let RecapPulse: typeof import('./RecapPulse').RecapPulse;

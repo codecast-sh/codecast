@@ -10,12 +10,13 @@ import { useT } from '@codecast/web/hooks/useI18n';
 import { isPass } from '@codecast/web/lib/changes/page';
 import type { CodeChangeView } from '@codecast/web/lib/changes/record';
 import { Text as RNText } from '@/components/Themed';
-import { CHROME_FONT_CAP, Spacing, themedStyles } from '@/constants/Theme';
+import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { codeFont } from '@/constants/fonts';
 import { FileDiffCards } from '@/components/CastDiff';
 import { MarkdownContent } from '@/components/MarkdownRenderer';
 
 export function ChangeGuideSteps({ change }: { change: CodeChangeView }) {
+  useTheme();
   const task = isPass(change) ? null : change.task_id;
   useSyncTaskEvidence(task);
   const guide = useTaskEvidence(task)?.change_guide;
@@ -32,6 +33,7 @@ export function ChangeGuideSteps({ change }: { change: CodeChangeView }) {
 const oneRange = (place: string) => place.replace(/-(\d+)$/, '\u2060-\u2060$1');
 
 function Step({ step, n }: { step: ChangeGuideStep; n: number }) {
+  useTheme();
   const t = useT();
   const files = useMemo(() => (step.hunk ? [{ path: step.file, hunks: parsePatch(step.hunk).hunks }] : []), [step.file, step.hunk]);
   return (

@@ -7,11 +7,12 @@ import { useClosedPicture } from '@codecast/web/hooks/useClosedPicture';
 import { ClosedPictureBox } from '@/components/ClosedPicture';
 import { ImageGallery } from '@/components/ImageGallery';
 import { RecordingMask } from '@/components/RecordingMask';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 
 const same = (uri: string) => uri;
 
 export default function ClosedPictureScreen() {
+  useTheme();
   const { token } = useLocalSearchParams<{ token: string }>();
   const { picture, retry } = useClosedPicture(token || null);
   const [zoomed, setZoomed] = useState(false);
