@@ -107,6 +107,15 @@ export const setOptionalWorkSkip = mutation({
   },
 });
 
+/** Staff only: starts or stops recording changes, or Land refusing a head no review covers, at once and with no deploy (docs/architecture/changes.md CH15). */
+export const setChangeSwitch = mutation({
+  args: { which: v.union(v.literal("minting"), v.literal("enforce")), on: v.boolean(), api_token: v.string() },
+  handler: async (ctx, args): Promise<{ which: "minting" | "enforce"; on: boolean }> => {
+    await setSystemConfig(ctx, `change_${args.which}`, args.on ? "on" : "off", args.api_token);
+    return { which: args.which, on: args.on };
+  },
+});
+
 // The API level this deployment serves. The phone app compares it against the
 // level it needs, so a client newer than its server can say "this server needs
 // an update" instead of breaking screens. Bump it when a change ships functions

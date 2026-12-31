@@ -948,6 +948,9 @@ Each stage starts when its entry holds and can be undone by the means named.
   accepts `change_id`. When a switch is not enough, push the fix and run
   `packages/convex/deploy.sh` from a tree holding origin/main.
 
+Platform staff turn a switch with `cast change switch minting on` (or `enforce`,
+or `off`), which holds for every team from the next start on, with no deploy.
+
 ## CH16. Names
 
 Anything two layers share is named here. Convex ids are written `Id<"table">`;

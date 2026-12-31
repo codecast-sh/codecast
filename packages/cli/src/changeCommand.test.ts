@@ -132,6 +132,13 @@ describe("the verbs", () => {
     expect((await change(["drop", "chg-7"], () => ({ short_id: "chg-7", dropped: false, pull_request: null }))).code).toBe(1);
   });
 
+  test("switch asks for one of the two by name, on or off", async () => {
+    expect((await change(["switch", "minting", "on"], () => ({ which: "minting", on: true }))).sent).toEqual([["code-changes/switch", { which: "minting", on: true }]]);
+    expect(said).toEqual(["ok minting is on"]);
+    const none = await change(["switch", "minting", "maybe"]);
+    expect([none.code, none.sent]).toEqual([1, []]);
+  });
+
   test("a server's refusal is printed in its own words", async () => {
     const r = await change(["show", "chg-7"], () => { throw new Error("Change not found: chg-7"); });
     expect([r.code, said]).toEqual([1, ["Error: Change not found: chg-7"]]);
