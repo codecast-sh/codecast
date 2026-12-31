@@ -18,7 +18,7 @@ import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { createStackCore } from "./decisionStacks";
 import { projectLeadRole } from "./lib/orgAccess";
 import { CARD_GATE_NODE_ID, costParts, lineRunOutcome, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { STRANDED_PENDING_MS, tookPastStart } from "@codecast/shared/contracts/runStart";
+import { strandedPending, tookPastStart } from "@codecast/shared/contracts/runStart";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { owedBy } from "@codecast/shared/changeLifecycle";
 import { landingSince, type ShippingRun, type ShippingRuns, type ShippingShipper } from "@codecast/shared/contracts/deployTargets";
@@ -1697,17 +1697,32 @@ export const liveRunsForDevice = mutation({
   },
 });
 
+// The machine that took a pending run is still making its worktree. It leaves the row's updated_at alone, which says when
+// the machine took the run. Asked by the run's owner, like every report of its machine.
+export const reportPreparing = mutation({
+  args: { api_token: v.string(), run_id: v.id("workflow_runs") },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token, false);
+    if (!auth) return { error: "Unauthorized" };
+    const run = await ctx.db.get(args.run_id);
+    if (!run || run.user_id !== auth.userId) return { error: "Not found" };
+    if (run.status === "pending") await ctx.db.patch(run._id, { preparing_at: Date.now() });
+    return { ok: true };
+  },
+});
+
 // A pending run is waiting for a machine to start it. Once a daemon has taken
 // its run_workflow command, a runner claims it once the run's worktree stands,
-// which may wait its turn there; one still pending past that wait
-// (STRANDED_PENDING_MS, counted from when the daemon took the command) has no
-// runner and never will (its pane died before the runner claimed it, or a
-// second launch of the same command killed the first). Left alone it sat
-// pending for hours: off the Failed list, holding a live-run slot. It fails here, named, as its machine's death, which resumes it
-// (machineDeaths.ts). A run no machine has taken yet (offline) stays pending.
+// which may wait its turn there and says so meanwhile (reportPreparing). One
+// whose machine fell silent (strandedPending) has no runner and never will
+// (its pane died before the runner claimed it, or a second launch of the same
+// command killed the first). Left alone it sat pending for hours: off the
+// Failed list, holding a live-run slot. It fails here, named, as its machine's
+// death, which resumes it (machineDeaths.ts). A run no machine has taken yet
+// (offline) stays pending.
 export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, now: number): Promise<string[]> {
   const stale = (await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(200))
-    .filter((r: any) => now - r.updated_at > STRANDED_PENDING_MS);
+    .filter((r: any) => strandedPending(r, r.updated_at, now));
   const failed: string[] = [];
   for (const run of stale) {
     if (!(await runnerLeft(ctx, run)) && (await moveStart(ctx, run, now, { silent: true, queue: (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }) }))) continue;
@@ -1717,7 +1732,7 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
     if (!commands.length) continue;
     // A command can wait minutes for its daemon, and the machine's time starts when the daemon takes it.
     const since = Math.max(run.updated_at, ...commands.map((c) => c.executed_at));
-    if (now - since <= STRANDED_PENDING_MS) continue;
+    if (!strandedPending(run, since, now)) continue;
     await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - since) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
     await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: run._id });
     await scheduleFailedTell(ctx, run._id, now);
