@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import { _resetChildAuqProbeCacheForTests, buildAskingParents, computeInboxSessions, computeSessionsLiveness, sessionMapsFromManagedRows } from "./conversations";
-import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET } from "./lib/livePoolBudget";
+import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, sampledReadSizes } from "./lib/livePoolBudget";
 import { INBOX_WINDOW_CAPS, shouldShowInInbox } from "../../shared/contracts/inboxProjection";
 import { AGENT_IDLE_GRACE_MS } from "../../shared/contracts/agentStatus";
 
@@ -526,5 +526,27 @@ describe("buildAskingParents probes only children that could be asking", () => {
     const { asking, liftUntil } = await buildAskingParents({ db }, new Map([["P", [child]]]), maps as any, now);
     expect([...asking]).toEqual(["P"]);
     expect(liftUntil("P")).toBe(statusAt + AGENT_IDLE_GRACE_MS);
+  });
+});
+
+describe("the sampled read sizes", () => {
+  test("a sampled run answers the same as a plain one and logs sizes, never a value", async () => {
+    const fixture = light();
+    const db = makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) });
+    const logged: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((line: string) => { logged.push(line); });
+    try {
+      const plain = await computeInboxSessions({ db } as any, ME as any, WEB);
+      const sizes = sampledReadSizes({ db } as any, "listInboxSessions", true, 0);
+      const sampled = await computeInboxSessions(sizes.ctx as any, ME as any, WEB);
+      sizes.log();
+      expect(sampled.sessions).toEqual(plain.sessions);
+    } finally { log.mockRestore(); }
+    expect(logged.length).toBe(1);
+    const { reads, conversation_fields_kb } = JSON.parse(logged[0].replace("readSizes ", ""));
+    const recent = reads.find(([k]: [string]) => k === "conversations.by_user_plain_updated");
+    expect(recent[1]).toBeGreaterThan(0);
+    expect(conversation_fields_kb.map(([k]: [string]) => k)).toContain("title");
+    expect(logged[0]).not.toContain("Session 1");
   });
 });
