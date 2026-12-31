@@ -6,7 +6,7 @@ import { closeSyntheticPrompt, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILU
 import * as interactivePrompt from "./interactivePrompt.js";
 import { stopWatch } from "./resumeClaim.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
-import { CLAUDE_KEEP_BYPASS_OPTION, claudeOfferKeepOption, isClaudeAutoDefaultOffer } from "./claudeOffers.js";
+import { CLAUDE_KEEP_BYPASS_OPTION, offerKeepOption, isClaudeAutoDefaultOffer } from "./agentOffers.js";
 import { isClaudeOnboardingScreen } from "./tmuxPaneState.js";
 
 // Claude Code's offer to make auto mode the default, found already open on a
@@ -36,17 +36,18 @@ async function check(screen: string, opts: { target: string; frozen?: boolean; a
     }
     const key = args.at(-1)!;
     keys.push(key);
-    const at = lines.findIndex((line) => line.startsWith("  ❯ "));
-    if (key === "Enter") { picked.push(lines[at].slice(4).trim()); lines = ["❯ "]; }
+    const at = lines.findIndex((line) => /^(?:  ❯|›) /.test(line));
+    const cursor = lines[at].match(/^(?:  ❯|›) /)![0];
+    if (key === "Enter") { picked.push(lines[at].slice(cursor.length).trim()); lines = ["❯ "]; }
     else if (!opts.frozen) {
       const to = at + (key === "Down" ? 1 : -1);
-      lines[at] = lines[at].replace("  ❯ ", "    ");
-      lines[to] = lines[to].replace(/^ {4}/, "  ❯ ");
+      lines[at] = " ".repeat(cursor.length) + lines[at].slice(cursor.length);
+      lines[to] = cursor + lines[to].slice(cursor.length);
     }
     return { stdout: "", stderr: "" };
   };
   const deps: Record<string, unknown> = {
-    ...interactivePrompt, tmuxExec, claudeOfferKeepOption, selectRowHasLabel, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES,
+    ...interactivePrompt, tmuxExec, offerKeepOption, selectRowHasLabel, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES,
     selectHighlightedOption, pendingInteractivePrompts: new Map(), lastEmittedSyntheticPrompt: new Map(), permissionRecordPending: new Set(),
     findSessionFile: () => null, primeOpenTaskScan: async () => {}, reconcileStatusFromPane: () => {}, log: () => {},
     isAgentLoginScreen: () => false, isClaudeOnboardingScreen, isClaudeBypassWarning: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
@@ -94,10 +95,36 @@ test.each([["no footer", compactNotice], ["a footer", `${compactNotice}\n  enter
 });
 
 test("an autocompact notice is an offer only on its own title, with a row that keeps the size", () => {
-  expect(claudeOfferKeepOption(compactNotice)).toBe("Keep 1M");
-  expect(claudeOfferKeepOption(compactNotice.replace("Autocompact now defaults to 400k tokens", "Which size should we use?"))).toBeNull();
-  expect(claudeOfferKeepOption(compactNotice.replace("    Keep 1M\n", ""))).toBeNull();
-  expect(claudeOfferKeepOption(`${compactNotice}\n❯ \n  ⏵⏵ bypass permissions on`)).toBeNull();
+  expect(offerKeepOption(compactNotice)).toBe("Keep 1M");
+  expect(offerKeepOption(compactNotice.replace("Autocompact now defaults to 400k tokens", "Which size should we use?"))).toBeNull();
+  expect(offerKeepOption(compactNotice.replace("    Keep 1M\n", ""))).toBeNull();
+  expect(offerKeepOption(`${compactNotice}\n❯ \n  ⏵⏵ bypass permissions on`)).toBeNull();
+});
+
+// Rebuilt from the cards the daemon posted for nine runs on 2026-12-31: the limit
+// notice was the card's header, the two lines its question, the rows its options.
+const rateLimitMenu = `■ You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Jan 6th, 2027 1:43 AM.
+
+  Approaching rate limits
+  Switch to gpt-6-luna for lower credit usage?
+
+› 1. Switch to gpt-6-luna                  Fast and affordable agentic coding model.
+  2. Keep current model
+  3. Keep current model (never show again)  Hide future rate limit reminders about switching models.
+
+  Press enter to confirm or esc to go back
+`;
+
+test("Codex's lower credit model menu is answered Keep current model, with no card", async () => {
+  expect(await check(rateLimitMenu, { target: "codex-limit" })).toEqual({
+    keys: ["Down", "Enter"], picked: ["2. Keep current model"], statuses: [], closed: ["Keep current model"], cards: [], order: [],
+  });
+});
+
+test("a Codex menu is the credit offer only on its own words, with the row that changes nothing", () => {
+  expect(offerKeepOption(rateLimitMenu)).toBe("Keep current model");
+  expect(offerKeepOption(rateLimitMenu.replace("Approaching rate limits\n", "Which model should the job use?\n"))).toBeNull();
+  expect(offerKeepOption(rateLimitMenu.replace("  2. Keep current model\n", "").replace("  3.", "  2."))).toBeNull();
 });
 
 test("checks that race for one pane answer it once", async () => {

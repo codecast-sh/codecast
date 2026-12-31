@@ -9,7 +9,7 @@ import * as interactivePrompt from "./interactivePrompt.js";
 import { shellQuote, spawnHarness, waitFor } from "./test-helpers/messagingHarness.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { CLAUDE_BYPASS_WARNING_PANE } from "./test-helpers/trustDialogFrames.js";
-import { claudeOfferKeepOption } from "./claudeOffers.js";
+import { offerKeepOption } from "./agentOffers.js";
 import { isClaudeBypassWarning, isClaudeOnboardingScreen } from "./tmuxPaneState.js";
 
 // The warning only a bypass-mode launch draws. Launch answers it, so delivery
@@ -97,7 +97,7 @@ test.each(panes)("%s: a resumed session showing the warning is answered, not hel
 test.each([...panes, ["ordinary question", question]])("%s: only a real question becomes a card", async (shape, pane) => {
   let reachedCard = false;
   const check = lift(functionBlock(daemon, "checkForInteractivePrompt").text, {
-    ...interactivePrompt, claudeOfferKeepOption, isClaudeBypassWarning, pendingInteractivePrompts: new Map(), findSessionFile: () => null,
+    ...interactivePrompt, offerKeepOption, isClaudeBypassWarning, pendingInteractivePrompts: new Map(), findSessionFile: () => null,
     primeOpenTaskScan: async () => {}, tmuxExec: async () => ({ stdout: pane }), reconcileStatusFromPane: () => {}, log: () => {},
     // The first check after the launch dialogs: reaching it means a card was next.
     permissionRecordPending: { has: () => (reachedCard = true) },
