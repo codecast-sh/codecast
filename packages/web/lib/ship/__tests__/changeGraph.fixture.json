@@ -402,7 +402,7 @@
       "type": "command",
       "segment": "deploy",
       "segment_flow": "deploy",
-      "timeout": 90900
+      "timeout": 695700
     },
     {
       "id": "deploy__live",
@@ -425,6 +425,15 @@
     {
       "id": "deploy__stuck",
       "label": "Deploy stuck",
+      "shape": "Msquare",
+      "type": "exit",
+      "segment": "deploy",
+      "segment_flow": "deploy",
+      "stop": "$deploy__wait.output"
+    },
+    {
+      "id": "deploy__paused",
+      "label": "Still paused",
       "shape": "Msquare",
       "type": "exit",
       "segment": "deploy",
@@ -599,7 +608,7 @@
       "type": "command",
       "segment": "direct_deploy",
       "segment_flow": "deploy",
-      "timeout": 90900
+      "timeout": 695700
     },
     {
       "id": "direct_deploy__live",
@@ -622,6 +631,15 @@
     {
       "id": "direct_deploy__stuck",
       "label": "Deploy stuck",
+      "shape": "Msquare",
+      "type": "exit",
+      "segment": "direct_deploy",
+      "segment_flow": "deploy",
+      "stop": "$direct_deploy__wait.output"
+    },
+    {
+      "id": "direct_deploy__paused",
+      "label": "Still paused",
       "shape": "Msquare",
       "type": "exit",
       "segment": "direct_deploy",
@@ -1096,8 +1114,13 @@
     },
     {
       "from": "deploy__wait",
+      "to": "deploy__paused",
+      "condition": "outcome = failure and deploy__wait.exit_code = 6"
+    },
+    {
+      "from": "deploy__wait",
       "to": "deploy__failed",
-      "condition": "outcome = failure and deploy__wait.exit_code != 4 and deploy__wait.exit_code != 5"
+      "condition": "outcome = failure and deploy__wait.exit_code != 4 and deploy__wait.exit_code != 5 and deploy__wait.exit_code != 6"
     },
     {
       "from": "direct_check__passed",
@@ -1311,8 +1334,13 @@
     },
     {
       "from": "direct_deploy__wait",
+      "to": "direct_deploy__paused",
+      "condition": "outcome = failure and direct_deploy__wait.exit_code = 6"
+    },
+    {
+      "from": "direct_deploy__wait",
       "to": "direct_deploy__failed",
-      "condition": "outcome = failure and direct_deploy__wait.exit_code != 4 and direct_deploy__wait.exit_code != 5"
+      "condition": "outcome = failure and direct_deploy__wait.exit_code != 4 and direct_deploy__wait.exit_code != 5 and direct_deploy__wait.exit_code != 6"
     }
   ]
 }
