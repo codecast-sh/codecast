@@ -32,22 +32,37 @@ export async function readerMachines(ctx: { db: any }, userId: Doc<"users">["_id
   return out;
 }
 
-/** Whether a machine has `p`'s folder at the same place under a home folder of its own (~/src/app). */
-function sameUnderHome(p: string, root: string): boolean {
-  const [at, home] = [pathHome(p), pathHome(root)];
-  return !!at && !!home && root !== home && pathUnderRoot(p.slice(at.length), root.slice(home.length));
+type Asker = Pick<Doc<"conversations">, "owner_device_id" | "git_root" | "project_path" | "git_remote_url">;
+
+/** Where a card's readers start: the machine, and the asker's folder as it is there. */
+export type ReaderPlace = { device: Doc<"devices">; projectPath?: string; gitRoot?: string };
+
+/** `p` on a machine that has its folder at the same place under a home folder of its own (~/src/app), or null. */
+function underOwnHome(p: string | undefined, device: Doc<"devices">): string | null {
+  const at = p && pathHome(p);
+  if (!at) return null;
+  const rest = p.slice(at.length);
+  for (const root of device.local_project_roots ?? []) {
+    const home = pathHome(root);
+    if (home && root !== home && pathUnderRoot(rest, root.slice(home.length))) return home + rest;
+  }
+  return null;
 }
 
-/** The machine for one card's readers: the asker's own, else the one with the most room that has the folder, else one
- *  that has the asker's repository at the same place under its home, where its daemon finds it by `git_remote_url`
- *  (resolveLocalProjectPath). One whose account reports no reading comes after every one known to have room. Null:
- *  none, so the card waits. */
-export function pickReaderMachine(machines: readonly ReaderMachine[], asker: Pick<Doc<"conversations">, "owner_device_id" | "git_root" | "project_path" | "git_remote_url">): Doc<"devices"> | null {
+/** Where one card's readers start: the asker's own machine, else the one with the most room that has the folder, else one
+ *  that has the asker's repository at the same place under its own home. That one is given the path it has there: a
+ *  laptop's path aimed at a cloud host parks the reader until a laptop prepares the host (cloudPlacementFor), and a
+ *  worktree it lacks is found by `git_remote_url` (the daemon's resolveLocalProjectPath). Any machine known to have room
+ *  comes before every one whose account reports no reading. Null: none, so the card waits. */
+export function pickReaderMachine(machines: readonly ReaderMachine[], asker: Asker): ReaderPlace | null {
   const paths = [asker.git_root, asker.project_path].filter((p): p is string => !!p);
-  const home = (m: ReaderMachine) => m.device.device_id === asker.owner_device_id;
-  const holds = (m: ReaderMachine, at: (p: string, root: string) => boolean) => (m.device.local_project_roots ?? []).some((r) => paths.some((p) => at(p, r)));
-  const exact = (m: ReaderMachine) => home(m) || (paths.length ? holds(m, pathUnderRoot) : !m.device.is_remote);
-  const fits = machines.filter((m) => exact(m) || (!!asker.git_remote_url && holds(m, sameUnderHome)));
-  const rank = (m: ReaderMachine) => (m.used === null ? 1000 : m.used) - (home(m) ? 200 : 0) + (exact(m) ? 0 : 200);
-  return [...fits].sort((a, b) => rank(a) - rank(b) || b.device.last_seen - a.device.last_seen)[0]?.device ?? null;
+  const places = machines.flatMap(({ device, used }) => {
+    const home = device.device_id === asker.owner_device_id;
+    const room = used === null ? 1000 : used;
+    const exact = home || (paths.length ? (device.local_project_roots ?? []).some((r) => paths.some((p) => pathUnderRoot(p, r))) : !device.is_remote);
+    if (exact) return [{ rank: room - (home ? 200 : 0), place: { device, projectPath: asker.project_path, gitRoot: asker.git_root } }];
+    const [projectPath, gitRoot] = asker.git_remote_url ? [underOwnHome(asker.project_path, device), underOwnHome(asker.git_root, device)] : [null, null];
+    return projectPath || gitRoot ? [{ rank: room + 200, place: { device, projectPath: projectPath ?? undefined, gitRoot: gitRoot ?? undefined } }] : [];
+  });
+  return places.sort((a, b) => a.rank - b.rank || b.place.device.last_seen - a.place.device.last_seen)[0]?.place ?? null;
 }
