@@ -7,6 +7,7 @@ import type { ChangeList } from "../../hooks/useChangeList";
 import type { useOlderChanges } from "../../hooks/useOlderChanges";
 import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { saidCount } from "../../lib/changes/listGroups";
 import { ChangeListRow } from "./ChangeListRow";
 
 export type ListGroup = ChangeList["groups"][number];
@@ -57,7 +58,8 @@ export function OpenGroup({ group, ...rest }: Drawn) {
   const [limit, setLimit] = useState(SLICE);
   const hidden = group.changes.length - limit;
   if (!group.changes.length) return null;
-  return <Group group={group} {...rest} open={open} onFold={() => setOpen(!open)} count={String(group.changes.length)} limit={limit} foot={hidden > 0 ? <More hidden={hidden} onPress={() => setLimit(limit + SLICE)} /> : null} />;
+  const said = saidCount(group, rest.list.reading);
+  return <Group group={group} {...rest} open={open} onFold={() => setOpen(!open)} count={said ? String(said) : null} limit={limit} foot={hidden > 0 ? <More hidden={hidden} onPress={() => setLimit(limit + SLICE)} /> : null} />;
 }
 
 export type Older = ReturnType<typeof useOlderChanges>;

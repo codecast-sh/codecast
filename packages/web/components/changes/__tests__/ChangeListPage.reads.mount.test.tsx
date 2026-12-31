@@ -134,6 +134,8 @@ test("a cached pull request its repository no longer lists as open is not drawn"
   expect(drawn()).toEqual(["acme/app pr:7"]);
   expect(reading()).toEqual(["acme/app pr:7"]);
   expect(text()).not.toContain("ready to land");
+  // Nor is it counted under a heading.
+  expect($$(".chl-count")).toHaveLength(0);
   await close();
   cache();
   answers["pull_requests:getPRsForTimeline"] = [{ ...pull(8, { state: "closed", merged_at: NOW - 40 * DAY, closed_at: NOW - 40 * DAY }), _creationTime: 1 }];
