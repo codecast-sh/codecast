@@ -1,7 +1,7 @@
 // Two rules of the stuck card sweep (cardRescue.ts): a card nobody touched for days is checked by its asker first, and a
 // reader the server starts goes to a machine whose Claude account has room (lib/readerMachine.ts).
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { STALE_ASKER_MS, STALE_MS } from "./cardRescue";
+import { STALE_ASKER_MS, STALE_LAST_MS, STALE_MS } from "./cardRescue";
 import { api, claude, DEAD, endWorlds, HOUR, type Opts, TOKEN, world } from "./cardRescue.testkit";
 import { PRIVATE_LOCK } from "./privacy";
 
@@ -10,6 +10,17 @@ afterEach(endWorlds);
 
 const OLD = () => Date.now() - STALE_MS - 7 * 24 * HOUR;
 const old = (opts: Opts = {}) => world({ reader: DEAD, ...opts, card: { created_at: OLD(), updated_at: OLD(), ...opts.card } });
+/** Dates the question back, as if it had been asked `ms` earlier. */
+const askedEarlier = async (w: any, ms: number) => {
+  const r = (await w.get(w.card)).read_rescue;
+  await w.patch(w.card, { read_rescue: { ...r, stale: { ...r.stale, at: r.stale.at - ms } } });
+};
+/** Its person has it now, marked as not passed, and no reader was started for it. */
+const shownUnread = async (w: any, before: unknown, why: string) => {
+  const card = await w.get(w.card);
+  expect([card.status, card.unpassed?.why]).toEqual(["pending", why]);
+  expect(card.readers).toEqual(before);
+};
 const seats = async (w: any) => (await w.get(w.card)).readers;
 const revised: Array<[string, string]> = [["cold", "revise"], ["record", "revise"]];
 
@@ -59,8 +70,7 @@ test("an old card whose asker is gone asks the role, as a task; closed with the 
 test("an asker still there that does nothing for a day hands the question to the role", async () => {
   const w = await old({ role: true });
   await w.step();
-  const r = (await w.get(w.card)).read_rescue;
-  await w.patch(w.card, { read_rescue: { ...r, stale: { ...r.stale, at: r.stale.at - STALE_ASKER_MS } } });
+  await askedEarlier(w, STALE_ASKER_MS);
   expect(await w.step()).toBe("stale");
   expect((await w.get(w.card)).read_rescue.stale.to).toBe("role");
 });
@@ -76,6 +86,49 @@ test("with neither asker nor role an old card is listed once on its task, quoted
     expect(said[0]).toContain("sd-1");
     expect(said[0].includes("Ship change 1?")).toBe(quoted);
   }
+});
+
+test("a listed card nobody answers for goes to its person after a day, with no new readers", async () => {
+  for (const [checks, why] of [[undefined, "unread"], [revised, "refused"]] as const) {
+    const w = await old({ asker: DEAD, checks: checks as any });
+    const before = await seats(w);
+    expect(await w.step()).toBe("stale");
+    await askedEarlier(w, STALE_LAST_MS - HOUR);
+    expect(await w.step()).toBe("wait");
+    await askedEarlier(w, HOUR);
+    expect(await w.step()).toBe("show");
+    await shownUnread(w, before, why);
+  }
+});
+
+test("with no asker, role or task an old card goes to its person at once", async () => {
+  for (const [checks, why] of [[undefined, "unread"], [revised, "refused"]] as const) {
+    const w = await old({ asker: DEAD, checks: checks as any, card: { task_id: undefined } });
+    const before = await seats(w);
+    expect(await w.step()).toBe("show");
+    await shownUnread(w, before, why);
+  }
+});
+
+test("a role that leaves its task open for a day does not hold the card", async () => {
+  const w = await old({ role: true, asker: DEAD });
+  const before = await seats(w);
+  expect(await w.step()).toBe("stale");
+  await askedEarlier(w, STALE_LAST_MS);
+  expect(await w.step()).toBe("show");
+  await shownUnread(w, before, "unread");
+});
+
+test("a question that could not be filed holds nothing: the next pass shows the card", async () => {
+  const w = await old({ role: true, asker: DEAD });
+  const before = await seats(w);
+  // A team its account has left takes no task from it.
+  await w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("team_memberships").collect()) await ctx.db.delete(m._id); });
+  expect(await w.step()).toBe("stale");
+  expect((await w.all("tasks")).some((t) => t.labels?.includes("stuck-card"))).toBe(false);
+  expect((await w.get(w.card)).read_rescue.stale.at).toBe(0);
+  expect(await w.step()).toBe("show");
+  await shownUnread(w, before, "unread");
 });
 
 test("a reader still at work on an old card is left alone", async () => {

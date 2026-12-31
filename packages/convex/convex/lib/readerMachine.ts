@@ -2,10 +2,11 @@
 // Claude login stops before it reads a word and uses up a try, so a machine is taken for its account first.
 import { isReservedMachine, limitWindows, livePercent, pathUnderRoot } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
-import { poolUsageOverlay } from "../accountPool";
+import { PoolReads, poolUsageOverlay } from "../accountPool";
 import { claudeSignedOut, isFleetProfile, profileCanRun } from "../ccAccountsShared";
 import { isNearUsageLimit } from "../ccSwitchAhead";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
+import { spendCapsOf } from "./spendCaps";
 
 /** An online machine that takes work, and how much of its Claude account's fullest limit is used. `used` is null when the
  *  machine reports no reading. */
@@ -15,6 +16,8 @@ export type ReaderMachine = { device: Doc<"devices">; used: number | null };
  *  a limit. */
 export async function readerMachines(ctx: { db: any }, userId: Doc<"users">["_id"], now: number): Promise<ReaderMachine[]> {
   const devices: Doc<"devices">[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  // Read once for all of them.
+  const [caps, reads] = [await spendCapsOf(ctx, userId, now), new PoolReads(ctx as any)];
   const out: ReaderMachine[] = [];
   for (const device of devices) {
     if (now - device.last_seen >= DEVICE_ONLINE_MS || isReservedMachine(device, devices)) continue;
@@ -22,7 +25,7 @@ export async function readerMachines(ctx: { db: any }, userId: Doc<"users">["_id
     if (claudeSignedOut(accounts, now)) continue;
     const runsOn = accounts?.profiles.find((p) => isFleetProfile(p, accounts, now));
     // A pooled login's meter and standing are its holder's; one no longer shared comes back as nothing.
-    const [profile] = runsOn ? await poolUsageOverlay(ctx as any, userId, [runsOn]) : [];
+    const [profile] = runsOn ? await poolUsageOverlay(ctx as any, userId, [runsOn], caps, reads) : [];
     if (runsOn && (!profile || !profileCanRun(profile, now) || isNearUsageLimit(profile.usage, now))) continue;
     out.push({ device, used: profile?.usage ? Math.max(0, ...limitWindows(profile.usage).map((w) => livePercent(w, now))) : null });
   }
