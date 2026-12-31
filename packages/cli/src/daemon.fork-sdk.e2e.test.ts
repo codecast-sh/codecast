@@ -5,8 +5,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { hibernationConcurrencyForTests as h, setClaudeSdkBackendForTests, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
+import { ELSEWHERE_NOTICE, FALLBACK_NOTICE, KEPT_NOTICE, sayForkNotices } from "./claudeSdk/forkNotice.js";
+import { executeRemoteCommandForTests as runCommand, hibernationConcurrencyForTests as h, resumeOrRepair, setClaudeSdkBackendForTests, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
 import type { Config } from "./config/types.js";
+import { dropResumeInFlight } from "./resumeClaim.js";
 import type { SyncService } from "./syncService.js";
 import type { ClaudeSdkBackend } from "./claudeSdk/backend.js";
 import type { SdkLaunchSpec } from "./claudeSdk/options.js";
@@ -50,13 +52,15 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
   function backend(o: { parents?: string[]; gate?: Promise<void>; fail?: boolean; failAfterHost?: boolean; stubborn?: boolean } = {}) {
     const bound = new Map<string, string>();
     let started: Promise<unknown> | undefined;
-    const calls = { start: [] as SdkLaunchSpec[], deliver: [] as Array<[string, string, string]>, stop: [] as Array<[string, unknown]> };
+    const calls = { start: [] as SdkLaunchSpec[], accounts: [] as Array<string | undefined>, deliver: [] as Array<[string, string, string]>, stop: [] as Array<[string, unknown]> };
     const stub = strictStub<ClaudeSdkBackend>("backend", {
       owns: (c) => bound.has(c),
       conversationForSession: (s) => (o.parents?.includes(s) ? "parentConv" : [...bound].find(([, session]) => session === s)?.[0]),
       sessionFor: (c) => bound.get(c),
-      start: (c, spec) => {
+      specFor: () => undefined,
+      start: (c, spec, account) => {
         calls.start.push(spec);
+        calls.accounts.push(account);
         bound.set(c, spec.sessionId);
         started = (async () => {
           await o.gate;
@@ -450,5 +454,179 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     expect(await resume(id, "conv-moved", "")).toBe(true);
     expect(b.calls.start).toHaveLength(1);
     await waitFor(() => launches().length === 1, { timeoutMs: 15_000, label: "the tmux launch" });
+  }, TIMEOUT);
+
+  /** A sync service that answers the pin and records what is written on the session. */
+  function account(pin: { cc_account: string | null; cc_account_auto?: boolean } | null, row?: { cc_account: string | null }) {
+    const written: Array<[string, string | undefined, unknown]> = [];
+    const impl = {
+      pinForResume: async () => pin,
+      getProjectInfo: async () => (row ? { ...row, effort: null } : undefined),
+      // The notice is a line in the conversation; an error on the session (setSessionError) would mark a healthy fork failed.
+      addMessages: async (p: { conversationId: string; messages: Array<{ messageUuid: string; role: string; subtype: string; content: string }> }) => {
+        for (const m of p.messages) { expect([m.role, m.subtype, m.messageUuid]).toEqual(["system", "informational", `codecast-notice:fork:${p.conversationId}`]); written.push([p.conversationId, m.content, undefined]); }
+        return { inserted: 1, ids: [] };
+      },
+      setSessionError: async () => { throw new Error("a notice is no session error"); },
+    };
+    setSyncServiceForTests(new Proxy(impl, { get: (t, k) => (k in t ? (t as never)[k] : typeof k === "symbol" || k === "then" ? undefined : async () => undefined) }) as unknown as SyncService);
+    return written;
+  }
+
+  test("a fork whose pinned account this machine cannot launch says so on the session, once", async () => {
+    const id = crypto.randomUUID();
+    writeTranscript(id);
+    const b = backend({ parents: [PARENT] });
+    const written = account({ cc_account: "work" });
+    await forkCommand("conv-acct-gone", id, { fork_account: "kept" });
+    expect(await resume(id, "conv-acct-gone", "")).toBe(true);
+    expect(b.calls.start).toHaveLength(1);
+    // Carried to the host as the pin the row holds.
+    expect(b.calls.accounts).toEqual(["work"]);
+    expect(written).toHaveLength(1);
+    expect(written[0]![0]).toBe("conv-acct-gone");
+    expect(written[0]![1]).toBe(KEPT_NOTICE);
+    expect(written[0]![1]).not.toContain("work");
+    // The server's own resume when the copy completes says nothing more.
+    await forkCommand("conv-acct-gone", id, { fork_account: "kept" });
+    expect(await resume(id, "conv-acct-gone", "")).toBe(true);
+    expect(written).toHaveLength(1);
+  }, TIMEOUT);
+
+  test("a fork whose account could not travel says so, in tmux as well", async () => {
+    const id = crypto.randomUUID();
+    writeTranscript(id);
+    writeTranscript(PARENT, "the parent");
+    backend();
+    const written = account({ cc_account: null });
+    await forkCommand("conv-acct-elsewhere", id, { fork_account: "elsewhere" });
+    expect(await resume(id, "conv-acct-elsewhere", "")).toBe(true);
+    await waitFor(() => launches().length === 1, { timeoutMs: 15_000, label: "the tmux launch" });
+    expect(written.map(([c]) => c)).toEqual(["conv-acct-elsewhere"]);
+    expect(written[0]![1]).toBe(ELSEWHERE_NOTICE);
+    fs.rmSync(path.join(projectDir, `${PARENT}.jsonl`), { force: true });
+  }, TIMEOUT);
+
+  test("a fork with no word about an account, or of a pin the machine chose, says nothing", async () => {
+    for (const [conv, over, pin] of [["conv-acct-none", {}, { cc_account: "work" }], ["conv-acct-auto", { fork_account: "kept" }, { cc_account: "work", cc_account_auto: true }]] as const) {
+      const id = crypto.randomUUID();
+      writeTranscript(id);
+      backend({ parents: [PARENT] });
+      const written = account(pin);
+      await forkCommand(conv, id, over);
+      expect(await resume(id, conv, "")).toBe(true);
+      expect(written).toEqual([]);
+    }
+  }, TIMEOUT);
+
+  test("a host that does not come up says why on the session, as a manual switch does", async () => {
+    const forked = earlierFork();
+    backend({ parents: [PARENT], fail: true });
+    const written = account({ cc_account: null });
+    await forkCommand("conv-why", forked);
+    expect(await resume(forked, "conv-why", "")).toBe(true);
+    await waitFor(() => launches().length === 1, { timeoutMs: 15_000, label: "the tmux launch" });
+    expect(written).toHaveLength(1);
+    expect(written[0]![1]).toBe(FALLBACK_NOTICE);
+  }, TIMEOUT);
+
+  test("the host is started on the account the row names when the pin lookup fails", async () => {
+    const id = crypto.randomUUID();
+    writeTranscript(id);
+    const b = backend({ parents: [PARENT] });
+    account(null, { cc_account: "work" });
+    await forkCommand("conv-row-pin", id);
+    expect(await resume(id, "conv-row-pin", "")).toBe(true);
+    expect(b.calls.accounts).toEqual(["work"]);
+  }, TIMEOUT);
+
+  /** The fork command as resume_session runs it: the resume, and the repair when that did not resume. */
+  const command = (sessionId: string, conversationId: string, first: () => Promise<boolean>) =>
+    resumeOrRepair(sessionId, first, () => h.repairAndResumeSession(sessionId, "", {}, cwd, conversationId, undefined, { userInitiated: true } as never));
+
+  test("the repair step does not bring back a fork that was killed while its host started", async () => {
+    const forked = earlierFork();
+    const gate = Promise.withResolvers<void>();
+    const b = backend({ parents: [PARENT], gate: gate.promise });
+    await forkCommand("conv-repair", forked);
+    const outcome = command(forked, "conv-repair", () => resume(forked, "conv-repair", ""));
+    await pollUntil(() => b.calls.start.length > 0, "the host start");
+    // The kill: it clears the resume's tracking and stops what runs.
+    dropResumeInFlight(forked);
+    gate.resolve();
+    expect(await outcome).toBe("cancelled");
+    expect(b.calls.start).toHaveLength(1);
+    expect(b.bound.size).toBe(0);
+    expect(launches()).toHaveLength(0);
+  }, TIMEOUT);
+
+  test("the repair step does not bring back a tmux fork that was killed before its pane opened", async () => {
+    const forked = earlierFork();
+    writeTranscript(PARENT, "the parent");
+    const b = backend();
+    await forkCommand("conv-repair-tmux", forked);
+    const outcome = command(forked, "conv-repair-tmux", () => resume(forked, "conv-repair-tmux", ""));
+    // The kill clears the resume's tracking: it ends without a pane.
+    dropResumeInFlight(forked);
+    expect(await outcome).toBe("cancelled");
+    expect(b.calls.start).toHaveLength(0);
+    expect(launches()).toHaveLength(0);
+    fs.rmSync(path.join(projectDir, `${PARENT}.jsonl`), { force: true });
+  }, TIMEOUT);
+
+  test("a restart after the kill resumes the fork again", async () => {
+    const id = crypto.randomUUID();
+    writeTranscript(id);
+    const b = backend({ parents: [PARENT] });
+    await forkCommand("conv-restart-after-kill", id);
+    const killed = command(id, "conv-restart-after-kill", () => resume(id, "conv-restart-after-kill", ""));
+    dropResumeInFlight(id);
+    expect(await killed).toBe("cancelled");
+    expect(await command(id, "conv-restart-after-kill", () => resume(id, "conv-restart-after-kill", ""))).toBe("resumed");
+    expect(b.calls.start).toHaveLength(1);
+  }, TIMEOUT);
+
+  test("a host that stayed up after its start threw leaves no word that the fork runs in the terminal", async () => {
+    const id = crypto.randomUUID();
+    writeTranscript(id);
+    const b = backend({ parents: [PARENT], failAfterHost: true, stubborn: true });
+    const written = account({ cc_account: null });
+    await forkCommand("conv-stale-note", id);
+    expect(await resume(id, "conv-stale-note", "")).toBe(false);
+    expect(b.bound.size).toBe(1);
+    // The fork does not run in the terminal, so a notice step reached now has nothing to say about one.
+    const said: string[] = [];
+    await sayForkNotices(true, "conv-stale-note", { server: { addMessages: async (p: { messages: Array<{ content: string }> }) => { said.push(...p.messages.map((m) => m.content)); return { inserted: 1, ids: [] }; } } as never, log: () => {} });
+    expect(said).toEqual([]);
+    // A later resume finds the host and uses it.
+    expect(await resume(id, "conv-stale-note", "")).toBe(true);
+    expect(launches()).toHaveLength(0);
+    expect(written).toEqual([]);
+  }, TIMEOUT);
+
+  /** The kill the server sends, through the daemon's own command: kill_session, with the session id the conversation holds when it is sent. */
+  const kill = (conversationId: string, sessionId: string | undefined) =>
+    runCommand(`kill-${process.pid}-${++commands}`, "kill_session", { site_url: `http://127.0.0.1:${exportServer!.port}`, auth_token: "t" } as Config, JSON.stringify({ conversation_id: conversationId, ...(sessionId ? { session_id: sessionId } : {}) }));
+
+  test("a kill_session that comes after the resume changed the fork's session id ends the fork, and no pane opens", async () => {
+    const forked = earlierFork();
+    const gate = Promise.withResolvers<void>();
+    const b = backend({ parents: [PARENT], gate: gate.promise });
+    await forkCommand("conv-kill-real", forked);
+    // The conversation cache holds the fork under the id the server created it with (the daemon writes it when it binds the conversation).
+    const cacheFile = path.join(process.env.CODECAST_DIR!, "conversations.json");
+    fs.writeFileSync(cacheFile, JSON.stringify({ [forked]: "conv-kill-real" }));
+    const outcome = command(forked, "conv-kill-real", () => resume(forked, "conv-kill-real", ""));
+    await pollUntil(() => b.calls.start.length > 0, "the host start");
+    // The rebuild changed the id: the host runs under the new one, the resume is tracked under the old.
+    const changed = uuidIn(b.calls.start);
+    expect(changed).not.toBe(forked);
+    sessions.add(changed);
+    await kill("conv-kill-real", changed);
+    gate.resolve();
+    expect(await outcome).toBe("cancelled");
+    expect(b.bound.size).toBe(0);
+    expect(launches()).toHaveLength(0);
+    fs.rmSync(cacheFile, { force: true });
   }, TIMEOUT);
 });

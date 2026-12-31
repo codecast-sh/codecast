@@ -1,5 +1,5 @@
 import { scheduleAskCheck, waitStampsPatch, writeLateDialogClose } from "./lib/terminalDialog";
-import { isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
+import { isCompactionSummaryMessage, isHostedAgentType, isSessionNoticeUuid, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
 import { earlySummaryPatch } from "./lib/conversationRead";
 import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, reviveForWrite } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
@@ -1954,13 +1954,14 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
 
   if (insertedCount > 0) {
     const newMessageCount = conversation.message_count + insertedCount;
-    const lastMsg = args.messages[args.messages.length - 1];
+    const turnMsgs = args.messages.filter((m: any) => !isSessionNoticeUuid(m.message_uuid)); // a session notice is no turn: it moves neither the last role nor the clock
+    const lastMsg = turnMsgs[turnMsgs.length - 1];
     // Use the actual max message timestamp instead of Date.now(): for live
     // sync these match, but for historical backfill (sync_mode=all dredging
     // up months-old JSONLs) Date.now() would falsely mark every old session
     // as just-active and pollute the inbox's "needs input" / "working"
     // buckets. Math.max guards against clock skew or out-of-order batches.
-    const maxMsgTs = args.messages.reduce((max, m) => Math.max(max, m.timestamp || 0), 0);
+    const maxMsgTs = turnMsgs.reduce((max, m) => Math.max(max, m.timestamp || 0), 0);
 
     // --- Supersede transient Claude Code API/auth-error banners ---
     // The CLI rewinds these out of its transcript on a successful retry, but
@@ -1992,10 +1993,10 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
 
     const convPatch: Record<string, unknown> = {
       message_count: newMessageCount - supersededBanners,
-      updated_at: Math.max(conversation.updated_at, maxMsgTs || Date.now()),
-      last_message_role: lastMsg.role,
+      updated_at: turnMsgs.length ? Math.max(conversation.updated_at, maxMsgTs || Date.now()) : conversation.updated_at,
+      ...(lastMsg ? { last_message_role: lastMsg.role } : {}),
       // An escalated wait ends with the next message (owners model).
-      ...(await waitStampsPatch(ctx, conversation, newMessageCount - supersededBanners, args.messages)),
+      ...(await waitStampsPatch(ctx, conversation, newMessageCount - supersededBanners, turnMsgs)),
     };
     stampFirstPrompt(conversation, args.messages, convPatch);
     await answerTeamSessionFromTranscript(ctx, conversation, lastTurnOpener);

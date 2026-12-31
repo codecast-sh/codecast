@@ -105,10 +105,15 @@ export function stopWatch(sessionId: string): () => boolean {
   return () => stopsOf.get(sessionId) !== before;
 }
 
-/** A sweep's end: a resume in flight is not joined, and launches nothing. A sweep counts itself first too, or a resume waiting on the one it kills wakes uncounted. */
-export function dropResumeInFlight(sessionId: string): void {
+/** A resume that settled is no longer in flight. */
+export function forgetResumeInFlight(sessionId: string): void {
   resumeInFlight.delete(sessionId);
   resumeInFlightStarted.delete(sessionId);
+}
+
+/** A sweep's end: a resume in flight is not joined, and launches nothing. A sweep counts itself first too, or a resume waiting on the one it kills wakes uncounted. */
+export function dropResumeInFlight(sessionId: string): void {
+  forgetResumeInFlight(sessionId);
   noteResumeStopped(sessionId);
 }
 
