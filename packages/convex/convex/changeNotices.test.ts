@@ -6,7 +6,9 @@ import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import { hashToken } from "./apiTokens";
 import { onDeployStatus } from "./deploys";
+import { carrierFor } from "./lib/changeCarrier";
 import { changeOfPullFor } from "./lib/changeNotice";
+import { noticeCardWaiting } from "./lineNotices";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
@@ -72,6 +74,18 @@ describe("a run's notices", () => {
     expect(await w.notes("card_waiting")).toEqual([expect.objectContaining({ message: "has a change card waiting on your answer: Say why 4 (chg-4)", link: `/decisions/${decision_short_id}`, read: false })]);
     await w.t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status: "dropped" });
     expect((await w.notes("card_waiting")).every((n) => n.read)).toBe(true);
+  });
+
+  test("a card on a run whose task only carries it still reaches the person it waits on, whether or not they may read the change", async () => {
+    const w = await world();
+    const change = await w.change(4);
+    const made = (await w.t.run((ctx: any) => ctx.db.get(change).then((c: any) => carrierFor(ctx, c, T0)))) as any;
+    expect(made.ephemeral).toBe(true);
+    await ask(w.t, await w.run({ change_id: change, task_id: made._id }));
+    expect(await w.notes("card_waiting")).toEqual([expect.objectContaining({ recipient_user_id: w.ids.owner, message: "has a change card waiting on your answer: Say why 4 (chg-4)", read: false })]);
+    await w.t.run((ctx: any) => noticeCardWaiting(ctx, made, w.ids.outsider, "sd-9", "A headline", { change_id: change }));
+    const theirs = (await w.notes("card_waiting")).filter((n) => n.recipient_user_id === w.ids.outsider);
+    expect(theirs).toEqual([expect.objectContaining({ message: `has a change card waiting on your answer: A headline (${made.short_id})`, link: "/decisions/sd-9" })]);
   });
 
   test("with no record the card leads with its headline", async () => {
