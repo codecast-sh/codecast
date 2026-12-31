@@ -245,6 +245,16 @@ test("Continue sends once from a stopped session and defers to questions and pen
       });
       if (!(patch as any).settle_ask?.stalled) expect(host.textContent).toBe("");
     }
+    // Its process went to sleep or left no status: the verdict alone says it only needs telling to go on.
+    for (const agent_status of ["idle", "hibernated", null]) {
+      for (const settle_ask of [undefined, { stalled: true, text: "Tell it to run the build" }]) {
+        await act(async () => {
+          useInboxStore.setState({ sessions: { [ID]: { ...row, agent_status, settle_ask, settle_verdict: settle_ask ? "needs_input" : undefined } } } as any);
+          placeInboxRows(useInboxStore.getState() as any, { now: NOW });
+        });
+        expect([agent_status, host.textContent]).toEqual([agent_status, settle_ask ? "Continue" : ""]);
+      }
+    }
     const button = host.querySelector("button")!;
     expect(button?.textContent).toBe("Continue");
     await act(async () => { button.click(); button.click(); });

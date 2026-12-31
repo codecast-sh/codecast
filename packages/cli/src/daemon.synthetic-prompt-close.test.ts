@@ -120,7 +120,7 @@ describe("a card its daemon did not live to close", () => {
       syncServiceRef: stubSync(calls), readConversationCache: () => ({ [SID]: CONV }),
       pendingInteractivePrompts: pending, lastEmittedSyntheticPrompt, retireGonePrompt, closeSyntheticPrompt,
       findSessionFile: () => null, primeOpenTaskScan: async () => {}, reconcileStatusFromPane: () => {},
-      isAgentLoginScreen: () => false, isClaudeOnboardingScreen: () => false, isClaudeAutoDefaultOffer: () => false, isClaudeBypassWarning: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
+      isAgentLoginScreen: () => false, isClaudeOnboardingScreen: () => false, claudeOfferKeepOption: () => null, isClaudeBypassWarning: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
       usageLimitMenuBanner: () => null, spendLimitDialogBanner: () => null, permissionRecordPending: new Map(),
       sessionHasPendingAskUserQuestion: () => asksInTranscript, autoDenyDeadline: () => null,
       nextSyntheticPromptUuid, interactivePromptMessageUuid: () => UUID, sessionPromptAnchor: () => "",

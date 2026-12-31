@@ -6,7 +6,8 @@ import { closeSyntheticPrompt, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILU
 import * as interactivePrompt from "./interactivePrompt.js";
 import { stopWatch } from "./resumeClaim.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
-import { CLAUDE_KEEP_BYPASS_OPTION, isClaudeAutoDefaultOffer, isClaudeOnboardingScreen } from "./tmuxPaneState.js";
+import { CLAUDE_KEEP_BYPASS_OPTION, claudeOfferKeepOption, isClaudeAutoDefaultOffer } from "./claudeOffers.js";
+import { isClaudeOnboardingScreen } from "./tmuxPaneState.js";
 
 // Claude Code's offer to make auto mode the default, found already open on a
 // pane (claudeOnboarding.ts declines it before a launch), and the status a
@@ -45,7 +46,7 @@ async function check(screen: string, opts: { target: string; frozen?: boolean; a
     return { stdout: "", stderr: "" };
   };
   const deps: Record<string, unknown> = {
-    ...interactivePrompt, tmuxExec, isClaudeAutoDefaultOffer, CLAUDE_KEEP_BYPASS_OPTION, selectRowHasLabel, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES,
+    ...interactivePrompt, tmuxExec, claudeOfferKeepOption, selectRowHasLabel, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES,
     selectHighlightedOption, pendingInteractivePrompts: new Map(), lastEmittedSyntheticPrompt: new Map(), permissionRecordPending: new Set(),
     findSessionFile: () => null, primeOpenTaskScan: async () => {}, reconcileStatusFromPane: () => {}, log: () => {},
     isAgentLoginScreen: () => false, isClaudeOnboardingScreen, isClaudeBypassWarning: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
@@ -71,6 +72,32 @@ test("an offer already open is answered No, keep bypass permissions, with no car
   expect(await check(offer, { target: "open" })).toEqual({
     keys: ["Down", "Enter"], picked: [CLAUDE_KEEP_BYPASS_OPTION], statuses: [], closed: [CLAUDE_KEEP_BYPASS_OPTION], cards: [], order: [],
   });
+});
+
+// Rebuilt from the card the daemon posted for it on 2026-12-31 (Claude Code
+// 2.1.358): the title, body and rows are that card's, the frame is the offer's above.
+const compactNotice = `${"─".repeat(142)}
+  Autocompact now defaults to 400k tokens
+
+  Auto will now compact near 400k tokens instead of 1M. Quality should stay the same for most tasks at lower usage and cost, especially on long
+  sessions. You can change your model's compaction threshold at any time with /autocompact.
+
+  ❯ Apply (all models)
+    Apply (Opus 5.6 only)
+    Keep 1M
+`;
+
+test.each([["no footer", compactNotice], ["a footer", `${compactNotice}\n  enter to confirm · esc to decline\n`]])("the smaller autocompact default is answered Keep 1M, with no card (%s)", async (name, screen) => {
+  expect(await check(screen, { target: `compact ${name}` })).toEqual({
+    keys: ["Down", "Down", "Enter"], picked: ["Keep 1M"], statuses: [], closed: ["Keep 1M"], cards: [], order: [],
+  });
+});
+
+test("an autocompact notice is an offer only on its own title, with a row that keeps the size", () => {
+  expect(claudeOfferKeepOption(compactNotice)).toBe("Keep 1M");
+  expect(claudeOfferKeepOption(compactNotice.replace("Autocompact now defaults to 400k tokens", "Which size should we use?"))).toBeNull();
+  expect(claudeOfferKeepOption(compactNotice.replace("    Keep 1M\n", ""))).toBeNull();
+  expect(claudeOfferKeepOption(`${compactNotice}\n❯ \n  ⏵⏵ bypass permissions on`)).toBeNull();
 });
 
 test("checks that race for one pane answer it once", async () => {
