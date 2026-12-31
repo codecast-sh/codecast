@@ -10,6 +10,8 @@ export type TriggerEdit = {
   /** "" takes the pin off (the server's rule), as it does for the command line. */
   cc_account?: string;
   claude_profile?: string;
+  codex_profile?: string;
+  opencode_profile?: string;
   project_path?: string;
   schedule_type?: "once" | "recurring" | "event";
   interval_ms?: number;
@@ -30,6 +32,8 @@ export function applyTriggerEdit(draft: { agentTasks: Record<string, any>; forei
   if (fields.agent_type !== undefined) t.agent_type = fields.agent_type || "claude";
   if (fields.cc_account !== undefined) t.cc_account = fields.cc_account || undefined;
   if (fields.claude_profile !== undefined) t.claude_profile = fields.claude_profile || undefined;
+  if (fields.codex_profile !== undefined) t.codex_profile = fields.codex_profile || undefined;
+  if (fields.opencode_profile !== undefined) t.opencode_profile = fields.opencode_profile || undefined;
   if (fields.project_path !== undefined) t.project_path = fields.project_path || undefined;
   if (fields.schedule_type === "recurring" && fields.interval_ms) {
     t.schedule_type = "recurring";

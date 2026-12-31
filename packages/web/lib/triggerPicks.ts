@@ -3,7 +3,7 @@
 // per machine, so the choices are the union of what the machines report, each with the machines that lack it. A pin the
 // trigger already holds stays a choice even when no machine reports it now. PURE: no store or DOM.
 import { AGENT_LAUNCH_OPTIONS } from "@codecast/shared/contracts";
-import { TRIGGER_CLIENT_SUPPORT } from "@codecast/shared/contracts/triggerAgent";
+import { TRIGGER_CLIENT_SUPPORT, triggerClientOf, triggerProfileKindOf } from "@codecast/shared/contracts/triggerAgent";
 import { claudeProfilesWithLooks, launchableClaudeProfiles, type ClaudeProfileLooks } from "@codecast/shared/contracts/claudeProfileLook";
 import type { DeviceClaudeProfileInventory } from "@codecast/shared/contracts/modelOptions";
 import type { TriggerPin } from "../app/triggers/triggerFormCheck";
@@ -14,10 +14,10 @@ export function triggerAgentOptions(): Array<{ id: string; label: string }> {
   return AGENT_LAUNCH_OPTIONS.filter((o) => Object.prototype.hasOwnProperty.call(TRIGGER_CLIENT_SUPPORT, o.id)).map((o) => ({ id: o.id, label: o.label }));
 }
 
-/** Whether a run on this agent can take an account or a profile at all. */
+/** Whether the form can pick an account or a profile for a run on this agent: the picker lists Claude's. An OpenCode
+ *  profile is set with `cast trigger add --profile` and the form only shows and keeps it (a picker for it is its own change). */
 export function agentTakesPin(agent: string): boolean {
-  const support = (TRIGGER_CLIENT_SUPPORT as Record<string, { account: boolean; profile: boolean } | undefined>)[agent];
-  return !!support && (support.account || support.profile);
+  return triggerProfileKindOf(triggerClientOf(agent)) === "claude";
 }
 
 /** One account or profile the form can pick. `missingOn` are the machines that report the kind of pin and lack this

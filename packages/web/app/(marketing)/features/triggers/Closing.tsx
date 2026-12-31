@@ -28,6 +28,7 @@ const REFERENCE: { group: string; rows: Ref[] }[] = [
       { cmd: "--thread", does: "Post each run's result into this conversation, without waking it." },
       { cmd: "--safe", does: "Read-only spawned runs: write tools removed, state-changing commands blocked." },
       { cmd: "--agent · --model · --as", does: <>Claude or Codex, a pinned model, or a saved agent definition for spawned runs.</> },
+      { cmd: "--account · --profile", does: <>Pick who pays for spawned runs: a saved Claude account, or a profile of the agent the trigger runs (a Claude provider profile, or an OpenCode profile). A machine without it fails the run, which never starts on another login. Codex runs cannot take a profile yet.</> },
       { cmd: "--project · --max-runtime", does: <>Working directory; kill cap (default <C>10m</C>).</> },
     ],
   },

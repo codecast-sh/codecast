@@ -60,8 +60,11 @@ export type TaskRow = {
   model?: string;
   agent_definition?: string;
   cc_account?: string;
+  /** One profile at most, of the client the trigger runs (a Claude provider profile or an OpenCode profile). */
   claude_profile?: string;
-  /** Set instead of the two names above on a trigger someone else owns and has pinned. */
+  codex_profile?: string;
+  opencode_profile?: string;
+  /** Set instead of the names above on a trigger someone else owns and has pinned. */
   pinned?: boolean;
   schedule_type: "once" | "recurring" | "event";
   run_at?: number;
