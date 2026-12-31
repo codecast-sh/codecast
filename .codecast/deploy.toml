@@ -62,12 +62,13 @@ ship = "convex"
 live = "marker"                       # deploy.sh and the ship record each deploy
 policy = "release"
 
-# Railway builds every push to main and posts a commit status per deploy.
+# Railway builds every push to main and posts a commit status per deploy. patches/ rewrites the sign-in library
+# this bundles, as the phone app and the backend do.
 [[target]]
 name = "web"
 ci_workflow = "runner:codecast-ci"
 runs = "push"
-when = ["packages/web/**", "packages/shared/**", "platform/**"]
+when = ["packages/web/**", "packages/shared/**", "platform/**", "patches/**"]
 live = "github-status:codecast - web"
 
 # Sent by the server the moment a CLI commit lands on main (auto, start = "merge"), so every change that
@@ -121,7 +122,7 @@ name = "mobile"
 # desktop stay on their publisher. A nonempty list shares cli-finalize's primary across all three.
 standby = []
 ci_workflow = "runner:codecast-ci"
-when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform/**"]
+when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform/**", "patches/**"]
 # Not web's or shared's __tests__/ and __fixtures__/: web code imports some (evals views, previews), and those
 # reach shared's exported fixtures.
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "packages/mobile/**/__tests__/**", "packages/mobile/**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]

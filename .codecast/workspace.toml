@@ -108,6 +108,6 @@ stage = "before_push"
 # landing CI passed this very commit (CAST_LANDING_CI_SHA).
 [[ship.deploy]]
 name = "convex"
-when = ["packages/convex/**", "packages/shared/**", "platform/**"]
+when = ["packages/convex/**", "packages/shared/**", "platform/**", "patches/**"]
 run = "packages/convex/deploy.sh"
 stage = "before_push"
