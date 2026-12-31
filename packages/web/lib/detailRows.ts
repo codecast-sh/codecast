@@ -57,6 +57,8 @@ type Row = Record<string, any>;
 // `commitCi` holds one commit's CI (our runner's verdicts with their jobs and
 // failing tests, and GitHub's runs beside them) for each CI mark or page a
 // window showed, pinned by its reader (hooks/useCommitCi).
+// `planRounds` holds the text of an earlier round of a plan under review (up to 200 KB), one row for a round a plan's
+// Changes view compared against, pinned while it is on screen (hooks/usePlanRoundText).
 // `trackerFields` holds the fields a synced task's tracker has that a task does not (a few short values
 // each), for each task a surface opened, pinned by its reader (hooks/useTrackerFields).
 // `priorityDetails` holds what only priorities.show returns for a priority a
@@ -72,14 +74,14 @@ type Row = Record<string, any>;
 // `codeChangeDetails` holds what only codeChanges.get returns for a change a
 // page or a pill opened (lib/changes/record), pinned by its reader
 // (hooks/useCodeChanges).
-export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 40, deployReach: 300, runGraphs: 40, deployDetails: 50, deployLines: 100, priorityDetails: 50, priorityShips: 20, commitCi: 200, trackerFields: 300, cleanThreads: 60, queryAnswers: 600, codeChangeDetails: 60 } as const;
+export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 40, deployReach: 300, runGraphs: 40, deployDetails: 50, deployLines: 100, priorityDetails: 50, priorityShips: 20, commitCi: 200, trackerFields: 300, cleanThreads: 60, queryAnswers: 600, codeChangeDetails: 60, planRounds: 24 } as const;
 export type DetailKey = keyof typeof DETAIL_ROW_CAPS;
 export const isDetailKey = (key: string): key is DetailKey => Object.prototype.hasOwnProperty.call(DETAIL_ROW_CAPS, key);
 
 // What is on screen in this window: each mounted reader of a detail row pins
 // it (useTaskComments, usePullRequestDetail, useSyncTaskThreads), and a
 // pinned row is never evicted, whatever the cap and whichever window asked.
-const pins: Record<DetailKey, Map<string, number>> = { taskComments: new Map(), pullRequestDetails: new Map(), deployReach: new Map(), runGraphs: new Map(), deployDetails: new Map(), deployLines: new Map(), priorityDetails: new Map(), priorityShips: new Map(), commitCi: new Map(), trackerFields: new Map(), cleanThreads: new Map(), queryAnswers: new Map(), codeChangeDetails: new Map() };
+const pins: Record<DetailKey, Map<string, number>> = { taskComments: new Map(), pullRequestDetails: new Map(), deployReach: new Map(), runGraphs: new Map(), deployDetails: new Map(), deployLines: new Map(), priorityDetails: new Map(), priorityShips: new Map(), commitCi: new Map(), trackerFields: new Map(), cleanThreads: new Map(), queryAnswers: new Map(), codeChangeDetails: new Map(), planRounds: new Map() };
 
 /** Hold these rows while a surface shows them. Returns the release. */
 export function pinDetailRows(key: DetailKey, ids: readonly string[]): () => void {

@@ -134,6 +134,8 @@ export const DATA_SCOPE = {
   teamDeploys: "workspace",
   deployReach: "entity",
   commitCi: "entity",
+  planRounds: "entity",
+  planSentNotes: "entity",
   cleanThreads: "entity",
   deployDetails: "entity",
   deployLines: "entity",
