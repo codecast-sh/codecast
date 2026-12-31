@@ -390,6 +390,9 @@ only a report naming the current machine or authenticated by its bound
 token can change the deploy. The server ignores unidentified exits even
 after the standby picks up its command. A publish without
 the key keeps the list; `standby = []` clears it.
+When the command expired unread (five minutes) and neither a standby nor a
+`fallback_workflow` can take the send, the same sweep asks the target's own
+machine again once it is back online (`askAgain`).
 The deploy goes back to requested with no run, its note says where it moved
 and why, and nothing is filed as a failure. With no standby left, it fails as
 before. Union's production sends failed ten times in a day on one busy Mac,
