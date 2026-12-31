@@ -1,3 +1,4 @@
+import { overviewValue } from "./lib/sessionOverview";
 import { changeApprovalRecordValidator } from "./lib/changeApprovalRecordValidator";
 import { callNotesValidator } from "./lib/callNotesShape";
 import { permissionRemovalValidator } from "./lib/permissionRemoval";
@@ -1261,6 +1262,9 @@ export default defineSchema({
     // hand's role (org-roles-standing.md T3), or a spawned worker's parent
     // (workerSettle.ts), so one settle tells once, not once per check.
     hand_wake_notified_key: v.optional(v.string()),
+    // The ask last texted to this session's person (channels/textRail), so a
+    // pin rewritten around it is not texted again; cleared once they answer.
+    texted_ask: v.optional(v.string()),
     // Under the session_owners team feature: when the session's current wait
     // reached its people (server time), because its agent owner (its role, or
     // the session it works for) could not be told or passed it up; the
@@ -2499,6 +2503,9 @@ export default defineSchema({
     conversation_id: v.id("conversations"),
     story: v.optional(v.string()),
     summary: v.optional(v.string()),
+    overview: v.optional(overviewValue),
+    overview_attempt: v.optional(v.number()),
+    overview_attempt_revision: v.optional(v.number()),
     story_message_count: v.optional(v.number()),
     summary_message_count: v.optional(v.number()),
     // Legacy field from the first (per-conversation single-summary) design.

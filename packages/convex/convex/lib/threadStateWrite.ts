@@ -46,6 +46,9 @@ export async function performSetThreadState(
     // earlier station's report.
     thread_state_result: result ?? undefined,
     thread_state_result_at: result ? at : undefined,
+    // A person's answer takes the pin down, so a pin written where none stands
+    // starts over: the same ask after it is asked again, and texts again.
+    ...(!conv.thread_state && conv.texted_ask ? { texted_ask: undefined } : {}),
   });
   // The pin keeps only the latest; this keeps the trail the priorities pass reads,
   // one row per change of words, status or what it says it serves (an agent
@@ -88,9 +91,10 @@ export async function performSetThreadState(
     await ctx.scheduler?.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
   }
   // A person's own session newly declaring blocked texts them, if they paired
-  // a phone with blocked sessions on (lib/textRail). A role's sessions reach
-  // the role first, as above, and a worker reaches its parent, so neither
-  // texts anybody from here.
+  // a phone with blocked sessions on (lib/textRail). The flush writes the words
+  // and drops an ask already texted (channels/textRail). A role's sessions
+  // reach the role first, as above, and a worker reaches its parent, so
+  // neither texts anybody from here.
   else if (status === "blocked" && changed && !conv.inbox_killed_at && !conv.parent_conversation_id) {
     const personId = (conv.owner_user_id ?? conv.user_id) as Id<"users">;
     const person = await ctx.db.get(personId);
@@ -98,7 +102,7 @@ export async function performSetThreadState(
     if (person && !(await focusHolds(ctx, person, conv))) {
       await stageTextAlert(ctx, personId, {
         kind: "blocked",
-        body: `${conv.title?.trim() || "A session"} is blocked: ${text}`,
+        body: text,
         conversation_id: conv._id,
       });
     }
