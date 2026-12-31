@@ -173,6 +173,18 @@ describe("credential files that stay on the laptop", () => {
     } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });
 
+  test("a pull by name refuses a setup file, or a folder with one, of a project that leaves settings out", async () => {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sync-setup-")));
+    try {
+      const root = path.join(home, "src/app");
+      fs.mkdirSync(path.join(root, "config"), { recursive: true });
+      fs.writeFileSync(path.join(root, "config/dev.settings"), "PAY_KEY=v\n");
+      const deps = { jobs: {} as any, hostFor: () => ({ user: "u", address: "host.invalid", homeDir: "/home/u" }) as any, scopeFor: () => ({ always: ["config/**"], setup: ["config/dev.settings"] }), isProjectRoot: async () => true, home };
+      const pull = (p: string) => handleSyncRequest({ op: "pull", conversation_id: "c", host_device_id: "d", remote_cwd: "/w", local_root: root, paths: [p] }, deps);
+      for (const p of ["config/dev.settings", "config"]) await expect(pull(p)).rejects.toThrow("config/dev.settings stays on the laptop");
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  });
+
   // A folder that is sent whole, a folder a move would skip, a linked parent, a nested repository, and a named folder.
   test("no pull or diff reaches one another way, and what holds none still goes", async () => {
     const [NAMED] = LEFT_BEHIND_BY_DEFAULT as [string];

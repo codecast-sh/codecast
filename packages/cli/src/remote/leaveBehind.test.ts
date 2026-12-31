@@ -263,6 +263,48 @@ describe("a session's move", () => {
   });
 });
 
+describe("settings a project leaves out of its copies", () => {
+  const SETUP = "PAY_KEY=LISTEDVALUE\nPORT=3000\n";
+  const listed = (root: string) => {
+    write(root, ".codecast/workspace.toml", `[setup]\ncopy = [".env", "config/dev.settings"]\n`);
+    write(root, ".codecast/leave-out", "PAY_KEY\n");
+    write(root, "main.txt", "main\n");
+    for (const f of [".env", "config/dev.settings"]) write(root, f, SETUP);
+  };
+  const whole = (root: string) => [".env", "config/dev.settings"].map((f) => fs.readFileSync(path.join(root, f), "utf-8"));
+
+  test("a repository's setup files go trimmed, ignored by git or not, and the whole ones are still here after the way home", async () => {
+    const repo = path.join(home, "src", "paid");
+    git(home, "init", "-q", repo);
+    write(repo, ".gitignore", ".env\n");
+    listed(repo);
+    git(repo, "add", ".gitignore", ".codecast", "main.txt");
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one");
+    const brought = await pushPath(host, repo);
+    expect(brought.error).toBeUndefined();
+    const there = path.join(hostHome, "src/paid");
+    for (const text of whole(there)) expect(text).toEndWith("PORT=3000\n");
+    expect(hostFilesHolding("LISTEDVALUE")).toEqual([]);
+    write(there, "main.txt", "from the host\n");
+    expect(await pullPath(host, brought)).toBeNull();
+    expect(fs.readFileSync(path.join(repo, "main.txt"), "utf-8")).toBe("from the host\n");
+    expect(whole(repo)).toEqual([SETUP, SETUP]);
+  });
+
+  test("the same for a plain folder, though the host's copies are newer", async () => {
+    const folder = path.join(home, "stuff");
+    listed(folder);
+    const brought = await pushPath(host, folder);
+    expect(brought.error).toBeUndefined();
+    const there = path.join(hostHome, "stuff");
+    for (const text of whole(there)) expect(text).toEndWith("PORT=3000\n");
+    expect(hostFilesHolding("LISTEDVALUE")).toEqual([]);
+    for (const f of [".env", "config/dev.settings", "main.txt"]) fs.utimesSync(path.join(there, f), new Date(), new Date(Date.now() + 60_000));
+    expect(await pullPath(host, brought)).toBeNull();
+    expect(whole(folder)).toEqual([SETUP, SETUP]);
+  });
+});
+
 describe("a brought path", () => {
   test("a repository, a repository with no commit, and packages/convex by itself all leave them", async () => {
     const repo = checkout();

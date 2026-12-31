@@ -21,7 +21,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ManifestError, readManifestFile } from "./manifest.js";
+import { detectProject } from "./detect.js";
+import { ManifestError, parseManifest, readManifestFile } from "./manifest.js";
 import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
 
 /** A copy entry names a file inside the repository and nothing else. */
@@ -77,8 +78,18 @@ export function manifestCopyEntries(root: string, failMessage = INVALID_MANIFEST
   }
 }
 
+/** The copy entries the project wrote down itself: `[setup] copy` in its workspace manifest, else its .wt-setup-files. None when both are absent and copyFiles only guessed. */
+export function namedCopyEntries(root: string): string[] {
+  const setup = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup;
+  // A written list is the whole answer, `copy = []` (copy none) included; only a missing key falls to .wt-setup-files.
+  if (setup?.copyWritten) return setup.copy;
+  const named = setup?.copy ?? [];
+  if (named.length) return named;
+  return fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
+}
+
 /** What a project that declares nothing to copy most likely needs. */
-const SETUP_COPY_FALLBACK: readonly string[] = [".env", ".env.local", ".env.development", ".env.production"];
+export const SETUP_COPY_FALLBACK: readonly string[] = [".env", ".env.local", ".env.development", ".env.production"];
 
 /**
  * The copy list for a route that guesses when a project says nothing. A list the project wrote is never guessed

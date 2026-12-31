@@ -662,6 +662,26 @@ describe("agent config staging", () => {
     expect(fs.readFileSync(process.env.CLOUD_TEST_LOG!, "utf8")).not.toContain(secret.trim());
   }, 60_000);
 
+  test.each([1, 10])("a cloud start leaves out the settings the project lists, in %i staged files and in the seed", async (count) => {
+    for (const repo of [laptop, remote]) gitInit(repo);
+    write(laptop, ".codecast/workspace.toml", '[setup]\ncopy = [".env", "config"]\n');
+    write(laptop, ".codecast/leave-out", "PAY_KEY\n");
+    commit(laptop, "app.txt", "app\n");
+    const files = [".env", ...Array.from({ length: count }, (_, n) => `config/dev.${n}`)];
+    for (const rel of files) write(laptop, rel, "PAY_KEY=value-one\nPORT=3000\n");
+    write(laptop, ".claude/settings.local.json", JSON.stringify({ env: { PAY_KEY: "value-one", PORT: "3000" } }));
+    write(laptop, "config/stuck", "run --env PAY_KEY=value-one\n");
+    const seed = await planLaptopSeed(laptop);
+    expect(git(laptop, "ls-tree", "-r", "--name-only", seed.snapshot!).split("\n")).not.toContain("config/dev.0");
+    const said: string[] = [];
+    const inputRoot = stageCloudInputs(host, laptop, remote, "cloud-1", { seed, warn: (m) => said.push(m) });
+    expect(fs.existsSync(path.join(inputRoot, "config/stuck"))).toBe(false);
+    expect(said).toContain("config/stuck is not copied: line 1 has a name on the leave-out list where its value cannot be taken out safely");
+    for (const rel of files) expect(fs.readFileSync(path.join(inputRoot, rel), "utf8")).toMatch(/^# Left out of this copy by the project's setup: PAY_KEY\. .*\nPORT=3000\n$/);
+    expect(JSON.parse(fs.readFileSync(path.join(inputRoot, ".claude/settings.local.json"), "utf8"))).toEqual({ env: { PORT: "3000" } });
+    expect(fs.readFileSync(process.env.CLOUD_TEST_LOG!, "utf8")).not.toContain("value-one");
+  }, 60_000);
+
   test("stages .claude/settings.local.json scrubbed + remapped and CLAUDE.local.md remapped, 0600, under the inputs dir", () => {
     gitInit(laptop);
     gitInit(remote);

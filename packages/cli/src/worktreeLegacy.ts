@@ -2,6 +2,8 @@
 // no workspace.toml): add the worktree under .codecast/worktrees, retrying git's
 // lock contention, and copy the setup files a checkout needs.
 import { MANIFEST_REL_PATH, readManifestFile } from "./workspace/manifest.js";
+import { copySetupEntry } from "./workspace/copy.js";
+import { leftOutNames } from "./workspace/leftOut.js";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -202,6 +204,7 @@ function copySetupFiles(mainRoot: string, worktreePath: string, log: (msg: strin
     ? fs.readFileSync(configFile, "utf-8").split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#"))
     : [".env", ".env.local"]);
 
+  const names = leftOutNames(mainRoot);
   for (const pattern of patterns) {
     const src = path.join(mainRoot, pattern);
     const dest = path.join(worktreePath, pattern);
@@ -209,7 +212,9 @@ function copySetupFiles(mainRoot: string, worktreePath: string, log: (msg: strin
     try {
       const destDir = path.dirname(dest);
       fs.mkdirSync(destDir, { recursive: true });
-      if (fs.statSync(src).isDirectory()) {
+      if (names.length) {
+        copySetupEntry(src, dest, pattern, names, 0, (held) => log(`[WORKTREE] ${held.message}`));
+      } else if (fs.statSync(src).isDirectory()) {
         fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
       } else {
         fs.copyFileSync(src, dest);
