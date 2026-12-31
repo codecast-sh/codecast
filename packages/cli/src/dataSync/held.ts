@@ -30,8 +30,12 @@ export interface HeldApi {
   heldTotals(): Promise<{ entries: number; bytes: number }>;
   heldPage(cursor: string | null): Promise<{ rows: HeldRow[]; cursor: string | null }>;
   heldFile(id: string): Promise<{ folder: string; rel: string; sha256: string; mtime: number; url: string | null }>;
+  holdState(): Promise<{ on: boolean; switches: HoldSwitch[] }>;
   download(url: string): Promise<Buffer>;
 }
+
+/** One switch of the hold. "reservation": it came on by itself, because a machine was kept for its records. */
+export interface HoldSwitch { on: boolean; at: number; how: "hand" | "reservation"; device: string | null; reason: string | null }
 
 /** An entry's id as the list prints it; more of it when that names two. */
 const SHORT = 8;
@@ -63,6 +67,9 @@ export async function resolveHeld(api: HeldApi, ids: string[]): Promise<HeldRow[
   return [...new Map(found.map((r) => [r.id, r])).values()];
 }
 
+/** A file name may hold control characters; the terminal must not act on them. */
+const forTerminal = (line: string) => line.replace(/[\x00-\x1f\x7f-\x9f]/g, "?");
+
 /** Local time, to the minute. */
 const day = (ms: number) => new Date(ms).toLocaleString("sv-SE").slice(0, 16);
 
@@ -78,12 +85,15 @@ export function heldNotes(r: HeldRow): string[] {
   return notes;
 }
 
+export function switchLine(s: HoldSwitch): string {
+  const who = s.how === "reservation" ? "a machine is kept for its records" : `by hand, from ${s.device ?? "unknown"}`;
+  return forTerminal(`${day(s.at)}  ${s.on ? "on " : "off"}  ${who}${s.reason ? `: ${s.reason}` : ""}`);
+}
+
 export function heldLine(r: HeldRow): string {
   const machine = r.device_label ?? r.device_id?.slice(0, 8) ?? "unknown machine";
   const notes = heldNotes(r);
-  const line = [r.id.slice(0, SHORT), r.kind.padEnd(8), day(r.at), (r.kind === "deleted" ? "" : formatBytes(r.size)).padStart(5), `~/${r.folder}/${r.rel}`, `(${[machine, ...notes].join("; ")})`].join("  ");
-  // A file name may hold control characters; the terminal must not act on them.
-  return line.replace(/[\x00-\x1f\x7f-\x9f]/g, "?");
+  return forTerminal([r.id.slice(0, SHORT), r.kind.padEnd(8), day(r.at), (r.kind === "deleted" ? "" : formatBytes(r.size)).padStart(5), `~/${r.folder}/${r.rel}`, `(${[machine, ...notes].join("; ")})`].join("  "));
 }
 
 /**
@@ -139,5 +149,16 @@ export function registerHeldCommands(cmd: Command, o: { api: () => HeldApi; stat
       const rows = await resolveHeld(api, ids);
       if (opts.output && rows.length > 1) throw new Error("--output takes a single entry");
       for (const r of rows) console.log(await fetchHeld(api, r, o.stateDir(), opts.output));
+    });
+
+  cmd
+    .command("hold")
+    .description("Whether your shared folders pass on only new files right now, and every time that was switched")
+    .option("--json", "Machine-readable output")
+    .action(async (opts: { json?: boolean }) => {
+      const state = await o.api().holdState();
+      if (opts.json) return console.log(JSON.stringify(state, null, 2));
+      console.log(state.on ? "On: only new files are passed on; deletions and changes go on the held list (cast datasync held)." : "Off: new files, changes and deletions are passed on.");
+      for (const s of state.switches) console.log(switchLine(s));
     });
 }
