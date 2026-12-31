@@ -876,7 +876,9 @@ workspace of the task the person named, else the session's, else the folder's
 rule. Reading is one equality on that key, for the owner as for anyone. Its runs,
 notes, findings, cards and signals carry the same key; a card is also read by the
 people it asks. A run's log is private when the change is, and what its station
-sessions said is as private as the session that started it: the change shows how each
+sessions said is as private as the session that started it, or as the task's own
+sessions, whether or not the run has a change (`startedPrivately` in
+`workflow_runs.ts` locks the log as it is made, and every station copies it): the change shows how each
 station ended and not its words. A link to something private is an id that names nothing,
 so the page can say that there is one.
 
