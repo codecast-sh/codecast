@@ -51,6 +51,22 @@ test("a usage limit preserves an automatic wait but never hides access or a ques
     settle_ask: { need: "decision", text: "Which date?" } }, false, 7).work_state).toBe("needs_input");
 });
 
+// jx70msm6 (2026-12-31): its scheduled run hit a Codex limit that resets days later, and it had never pinned.
+test("a limit stop nobody pinned rests on the wake that stands", () => {
+  const row = {
+    _id: "unpinned", updated_at: 5, message_count: 4, is_idle: true, agent_status: "idle",
+    pending_api_error: true, pending_api_error_kind: "limit", armed_trigger_kind: "standing" as const,
+    last_turn_at: 5, last_turn_origin: "machine" as const, settle_verdict: "machine_wait", settle_verdict_at: 6,
+  };
+  const state = (patch: Record<string, unknown> = {}) => placeProjectableRow({ ...row, ...patch } as typeof row, false, 7).work_state;
+  expect(state()).toBe("dormant");
+  expect(state({ armed_trigger_kind: "none" })).toBe("needs_input");
+  expect(state({ last_turn_origin: "person" })).toBe("needs_input");
+  expect(state({ settle_verdict_at: 4 })).toBe("needs_input");
+  expect(state({ settle_verdict: "needs_input", settle_ask: { need: "decision", text: "Which date?" } })).toBe("needs_input");
+  expect(state({ pending_api_error_kind: "auth" })).toBe("needs_input");
+});
+
 test("a queued machine turn leaves an unanswered request visible until the person replies", () => {
   const row = {
     _id: "queued", updated_at: 5, message_count: 4, is_idle: false, agent_status: "hibernated",
