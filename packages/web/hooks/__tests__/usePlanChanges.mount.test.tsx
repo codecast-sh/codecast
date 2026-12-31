@@ -32,6 +32,8 @@ const { useInboxStore } = await import("../../store/inboxStore");
 const { usePlanChanges } = await import("../usePlanChanges");
 const { comparisonStats, OPEN_COMPARE_CHARS, MAX_COMPARE_CHARS, DOC_PLAN_READING } = await import("../../lib/planChanges");
 const { useSyncPlanReview } = await import("../useSyncPlanReview");
+const { planUnits } = await import("../../lib/planUnits");
+const { stripTitleHeading } = await import("@codecast/shared/docs");
 
 const PLAN = "p57aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER = "p57cccccccccccccccccccccccccccccc";
@@ -277,4 +279,24 @@ test("an edit in a plan whose line ends also changed is the one change, and the 
   await act(() => { seen!.toggle(); });
   expect(seen!.view?.title).toBeNull();
   await m.unmount();
+});
+
+// The marks are placed by unit number: a comparison with one unit fewer than the page draws marks nothing. DocumentDetailLayout
+// draws stripTitleHeading of the text as it is saved.
+test("a plan saved with CRLF is compared in the units the docs page draws, with its title taken off", async () => {
+  reading = DOC_PLAN_READING;
+  const crlf = (md: string) => md.replace(/\n/g, "\r\n");
+  for (const front of ["", "---\nowner: ops\n---\n"]) {
+    current = crlf(`${front}${CRLF_PLAN}`.replace("npm test", "npm run test"));
+    answers["round:2"] = { round: 2, text: crlf(`${front}${CRLF_PLAN}`), hash: "h2" };
+    useInboxStore.setState({ planRounds: {} } as any);
+    const m = await mount();
+    expect(seen).toMatchObject({ state: "ready", counts: { added: 0, changed: 1, removed: 0 } });
+    await act(() => { seen!.toggle(); });
+    expect(seen!.view!.title).toBeNull();
+    const drawn = planUnits(stripTitleHeading(current));
+    expect(drawn.some((u) => u.kind === "heading" && u.text === "Ship the beta")).toBe(false);
+    expect(seen!.view!.diff.units.length).toBe(drawn.length);
+    await m.unmount();
+  }
 });
