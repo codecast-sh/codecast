@@ -15,7 +15,7 @@ import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/
 import { cleanChatCarry } from "@codecast/shared/contracts/cleanChat";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { isOwnRemote, peopleOf } from "./lib/ownRemote";
-import { isOlderCopy, writesFromMachineLeft } from "./lib/moveOrder";
+import { dropMoveWait, isOlderCopy, writesFromMachineLeft } from "./lib/moveOrder";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
 import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
@@ -14328,8 +14328,9 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // so an already-hidden child whose worker came back gets torn down again
     // rather than skipped — the group comes down as one unit.
     await cascadeHideToNestedChildren(ctx, conv, { inbox_dismissed_at: Date.now() }, { forceKill: true, cause: opts?.cause ?? "killSession", by: opts?.by, spare: opts?.spare });
-    // A killed session waiting in the work queue never starts.
+    // A killed session waiting in the work queue, or for the machine it left, never starts.
     await leaveStartQueue(ctx, conv);
+    await dropMoveWait(ctx, conv._id);
     if (!conv.persistent) await subagentEnded(ctx, conv, "killed");
   }
   return { existed: !!conv, canceled_schedules: canceledSchedules, canceled_messages: canceledMessages };

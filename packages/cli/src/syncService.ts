@@ -2575,8 +2575,8 @@ export class SyncService {
   }
 
   /** A session moved here cannot be brought up: it goes back to the machine it left, if that is up. Its name, or null. */
-  async handBackMove(conversationId: string): Promise<string | null> {
-    const res = await this.mutate("sessionArrival:handBack" as any, { conversation_id: conversationId, device_id: deviceId(), api_token: this.apiToken }).catch(() => null);
+  async handBackMove(conversationId: string, commandId: string): Promise<string | null> {
+    const res = await this.mutate("sessionArrival:handBack" as any, { conversation_id: conversationId, device_id: deviceId(), command_id: commandId, api_token: this.apiToken }).catch(() => null);
     return (res as any)?.handed_back ? (res as any).to ?? "the machine it left" : null;
   }
 

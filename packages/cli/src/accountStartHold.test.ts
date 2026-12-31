@@ -236,7 +236,7 @@ describe("a restart of a spawn refused for its account", () => {
   test("a session moved here that cannot be resumed goes back, and no blank one starts in its place", async () => {
     const d = await daemon({ handsBackTo: "old-box" });
     await d.resume("cmd-1", { moved: true }, false);
-    expect(d.handBacks).toEqual([conv]);
+    expect(d.handBacks).toEqual([`${conv} for cmd-1`]);
     expect(d.panes).toEqual([]);
     expect(d.reports.at(-1)).toEqual({ id: "cmd-1", error: "Could not resume the session here, so it went back to old-box" });
     expect(d.restarting.size).toBe(0);
@@ -245,7 +245,7 @@ describe("a restart of a spawn refused for its account", () => {
   test("with the machine it left gone, a moved session starts here", async () => {
     const d = await daemon();
     await d.resume("cmd-1", { moved: true }, false);
-    expect(d.handBacks).toEqual([conv]);
+    expect(d.handBacks).toEqual([`${conv} for cmd-1`]);
     expect(d.panes).toEqual([repo]);
   });
 });

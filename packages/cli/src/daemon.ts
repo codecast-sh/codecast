@@ -9552,7 +9552,7 @@ async function executeRemoteCommand(
               break;
             }
             // Moved here and not to be brought up: back to the machine it left, whose copy is the whole session, never a blank one.
-            const handedTo = parsed.moved === true ? await syncServiceRef?.handBackMove(conversationId) : null;
+            const handedTo = parsed.moved === true ? await syncServiceRef?.handBackMove(conversationId, commandId) : null;
             if (handedTo) {
               restartingSessionIds.delete(sessionId);
               error = `Could not resume the session here, so it went back to ${handedTo}`;

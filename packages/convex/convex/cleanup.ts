@@ -11,6 +11,7 @@ import { cancelQueuedMessagesOnKill } from "./pendingMessages";
 import { cancelQueuedMachineMessages } from "./lib/cancelMessages";
 import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue } from "./lib/startQueue";
+import { dropMoveWait } from "./lib/moveOrder";
 import { classifyHideTransition, cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
 import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
 import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
@@ -357,6 +358,7 @@ export async function applyHideTransition(
     // and strands the client's copy of the session (2026-10-01).
     teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), `${opts?.cause ?? "hide"}:reap`);
     await leaveStartQueue(ctx, doc);
+    if (doc) await dropMoveWait(ctx, doc._id);
     if (doc && patch.inbox_dismissed_at) await ctx.db.patch(doc._id, { stop_record: recordStop(doc, { at: patch.inbox_dismissed_at, cause: opts?.cause ?? "hide", by: opts?.by }) });
     await subagentEnded(ctx, doc, "killed");
   } else if (action === "kill") {
@@ -366,8 +368,9 @@ export async function applyHideTransition(
     // duplicate command. A kill the daemon already executed leaves no pending
     // row, so the re-kill that matters — the resurrection case — always inserts.
     teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), opts?.cause ?? "hide", { keepWorkspace: opts?.close });
-    // A killed or closed session waiting in the work queue never starts.
+    // A killed or closed session waiting in the work queue, or for the machine it left, never starts.
     await leaveStartQueue(ctx, doc);
+    if (doc) await dropMoveWait(ctx, doc._id);
     // A persistent anchor never auto-completes on a dismiss/kill — it goes
     // dormant, not retired (only decommissionAnchor clears `persistent`).
     // inbox_killed_at records when the session was FIRST killed: a forced
