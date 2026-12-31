@@ -61,6 +61,16 @@ export type ComposeInstance = {
   stubId?: string;
 };
 
+/** A session's no-memory mark on its row (InboxSession). */
+export type NoMemoryFields = {
+  /** Runs without memory (docs/architecture/no-memory.md): set at birth and never turned off. A new-session stub holds the
+   *  composer's switch here (setStubNoMemory), and the create asks for it (createOptionsFromStub). */
+  no_memory?: boolean;
+};
+
+/** The No memory switch rides every create made from the stub and changes nothing about who sees the session. */
+export const noMemoryStart = (stub: NoMemoryFields | null | undefined): { no_memory?: true } => (stub?.no_memory === true ? { no_memory: true } : {});
+
 export type ComposeSliceState = {
   composes: ComposeInstance[];
   composeNonce: number;
