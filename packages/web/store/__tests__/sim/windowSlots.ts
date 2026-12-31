@@ -72,6 +72,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "lib/workflowRun.ts:WIRING": CONSTANT,
   "store/inboxStore.ts:_placedVersion": { shared: "a change counter only mounted subscribers read (useSyncExternalStore); the sim mounts no React" },
   "store/inboxStore.ts:_placedNotifyQueued": "transient",
+  "lib/planReviewPress.ts:awaited": { shared: "the plan answers a mounted plan bar waits for; the sim mounts no React" },
   // The restart-queue readings (reviveStampsOf), one deep and checked against their inputs on every read.
   "store/inboxOverlays.ts:queueMemo": { shared: "a pure function of the account rows it is keyed by, by reference, so a window with other rows misses it" },
   "store/inboxOverlays.ts:stampsMemo": { shared: "a pure function of the window's own stamps, by reference, and the queued ids its rows leave, so another window's stamps miss it" },

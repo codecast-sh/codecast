@@ -2,6 +2,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { COMPOSER_KEEPS, cleanFrameLabel, decisionAnswerLabel, formatDecisionAnswer, formatUserMessage, neutralizeFrameTags, parseDecisionAnswer, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { unconfirmedNote } from "@codecast/shared/contracts/decisionForm";
+import { PLAN_ANSWER_ONLY_FROM_PLAN } from "@codecast/shared/contracts/planReview";
 import type { AccessLevel } from "./privacy";
 import { NEUTRAL_TEAMMATE, personNamer, publicPersonName, type Namer } from "./lib/personNaming";
 
@@ -82,6 +83,9 @@ async function withAnswerNotes(ctx: { db: any }, conversationId: Id<"conversatio
   const said = parseDecisionAnswer(content);
   const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
   const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
+  // A plan review's card is answered by answerPlanReview alone, which names the round and brings the notes. A message that
+  // answers it (an older app's, or any send) would tell the agent "approved" with neither, and from a person nobody asked.
+  if (row?.plan_review && String(row.conversation_id) === String(conversationId)) throw new Error(PLAN_ANSWER_ONLY_FROM_PLAN);
   if (!row || String(row.conversation_id) !== String(conversationId)) return content;
   const current = said!.answer === decisionAnswerLabel(row, row)?.trim();
   return [content, ...(await answerNotes(ctx, current ? row : { ...row, answer_unconfirmed: undefined }))].join("\n\n");

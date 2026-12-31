@@ -43,7 +43,7 @@ const paragraphs = (content: string) => <>{content.split("\n\n").map((p, i) => <
 
 test("a quote card reads moved, then outdated, as its block moves and goes", async () => {
   const item = { id: "q1", messageId: "doc:d1", blockIndex: 1, quote: "Old writes stop after the sweep is clean.", body: "why wait?", createdAt: 1 };
-  useInboxStore.setState({ reviewComments: { "doc:d1": [item] } });
+  useInboxStore.setState({ reviewComments: { "doc:d1": [item] }, currentUser: { _id: "u1", name: "Mia Cole" } } as never);
 
   const host = document.createElement("div");
   host.style.overflowY = "auto";
@@ -59,6 +59,9 @@ test("a quote card reads moved, then outdated, as its block moves and goes", asy
 
     await render("# Plan\n\nA new caveat paragraph.\n\nOld writes stop after the sweep is clean.\n\nThen we retire the table.");
     expect(state()).toBe("moved");
+    // The author stands where a name goes, and what happened to the text comes after the note.
+    const lines = [...host.querySelectorAll("[data-review-comment='q1'] .cc-comment-main > div")].map((el) => el.textContent);
+    expect(lines.slice(0, 3)).toEqual(["Mia Cole", "why wait?", "Quoted text moved"]);
 
     await render("# Plan\n\nA new caveat paragraph.\n\nThen we retire the table.");
     expect(state()).toBe("outdated");
@@ -66,6 +69,6 @@ test("a quote card reads moved, then outdated, as its block moves and goes", asy
     expect(useInboxStore.getState().reviewComments["doc:d1"]).toEqual([item]);
   } finally {
     await act(() => root.unmount());
-    useInboxStore.setState({ reviewComments: {} });
+    useInboxStore.setState({ reviewComments: {}, currentUser: null } as never);
   }
 });

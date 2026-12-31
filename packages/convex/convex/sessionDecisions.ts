@@ -37,7 +37,7 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, markedHops, markedPass, ownedDecision, passGivesAnswer, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, markedHops, markedPass, ownedDecision, passGivesAnswer, planReviewRefusal, resolvedSummary, runAsksThrough, sameReviewCard, userMayRead } from "./lib/decisionAccess";
 import { actingDelegate, activeGrantFor, answeringGrant, grantScopes, heldToAnswer, leadAnswersChangeCard, onlyHears } from "./lib/stackAuthority";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateAnswerOf, gateMirror, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
@@ -84,7 +84,8 @@ import { settlePersonWaitCard } from "./lib/personWait";
 import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from "./lib/superseded";
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
-import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
+import { personMayResolve, takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
+import { PLAN_CARD_NOT_EDITED } from "@codecast/shared/contracts/planReview";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
@@ -763,7 +764,7 @@ export { answerLabel, normalizeVerdict, verdictOfRow, type Verdict };
 // Vault's Ask first reads that (secretApprovalRefusal). texted: a text from
 // the person's own number (channels/linqInbound.ts), which counts for a Ship
 // (lib/decisionAccess answeredInPerson) and for nothing that asks a sign-in.
-export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean; presence?: string };
+export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean; presence?: string; plan_review?: boolean };
 export const HOSTED_ANSWER_REFUSED = "Only the owner can answer a hosted assistant's question";
 
 // A hosted conversation's question is its consent gate
@@ -797,7 +798,7 @@ async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy)
 // signed-in person's, whose Approve takes a passkey (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
 export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index" | "answer_text">): Promise<string | null> {
-  return refusalOnRoute(by, async (by) => (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, carriedByAgent(by) ? AGENT_TAB_REFUSED : null, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await landingShipRefusal(ctx, row, by, verdict)));
+  return refusalOnRoute(by, async (by) => (await hostedAnswerRefusal(ctx, row, by)) ?? planReviewRefusal(row, by, verdict) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, carriedByAgent(by) ? AGENT_TAB_REFUSED : null, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await landingShipRefusal(ctx, row, by, verdict)));
 }
 // The one place a decision is resolved, for every path (web resolve, CLI
 // answer, a role under a grant, a stack auto default, a dismissal). First
@@ -1072,14 +1073,9 @@ export function guardClientResolution(doc: { status?: string; blocking?: boolean
   return RESOLUTION_FIELDS.some((f) => f in safe) ? {} : safe;
 }
 
-// Whether a signed-in person may resolve this row from the web: anyone in its
-// people set (asked_user_ids), or the legacy owner.
-export function personMayResolve(row: { user_id: any; asked_user_ids?: any[] }, userId: any): boolean {
-  if (row.asked_user_ids !== undefined) {
-    return row.asked_user_ids.some((id) => id.toString() === userId.toString());
-  }
-  return row.user_id?.toString() === userId.toString();
-}
+// Whether a signed-in person may resolve this row from the web: the shared rule (shared/contracts/decisionChecking), which
+// the plan page judges its buttons by as well.
+export { personMayResolve };
 
 export async function setInboxStatus(ctx: Ctx, decisionId: Id<"session_decisions">, status: "pending" | "done") {
   const rows = await ctx.db
@@ -1144,6 +1140,7 @@ export type AskArgs = {
   /** Where `run` runs (`cast decide --run --on`): `laptop`, or a machine's label, name or id (runDeviceFor). Absent: the asking session's machine. */
   run_on?: string;
   blocking?: boolean;
+  plan_review?: { plan_id: Id<"plans">; round: number; hash: string };
   /** A pointer card: answering resolves it and delivers nothing into the
    *  asking session (a staffing proposal's queue card, org-staffing.md S4). */
   silent?: boolean;
@@ -1278,7 +1275,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // to one and left the other paused on a card it no longer held. A session's own re-ask (no run named) still updates
   // its open card, a run's station re-asking the card its gate took up included.
   const otherRuns = (r: DecisionRow) => !!args.workflow_run_id && !!r.workflow_run_id && String(r.workflow_run_id) !== String(args.workflow_run_id);
-  const existing = args.distinct ? undefined : openRows.find((r) => r.question === args.question && !otherRuns(r));
+  const existing = args.distinct ? undefined : openRows.find((r) => r.question === args.question && !otherRuns(r) && sameReviewCard(r.plan_review, args.plan_review));
   const vault = existing ? await vaultFiled(ctx, existing._id) : null;
   if (vault) return { error: `${vault} cannot be asked again: it is open as ${existing!.short_id}` };
   // Who may answer (D1): the run's own asks take the flow's category; a card a session of the run posts, or one a gate
@@ -1298,7 +1295,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     : null;
   if (named && "error" in named) return named;
   // A run request is the session's people's alone, like a named card: no role hears it and no area owner takes it.
-  const addressed = named ?? (parsedRun ? { people: routed.people } : null);
+  const addressed = named ?? (parsedRun || args.plan_review ? { people: routed.people } : null);
   // An addressed card (--to) is the named people's alone: the ladder does not
   // hear it and nobody else is asked.
   const { role, ladder, people: routedPeople, hears } = addressed
@@ -1405,6 +1402,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     ...(run_pages ? { run_pages } : {}),
     card: args.card,
     ...(run ? { run } : {}),
+    ...(args.plan_review ? { plan_review: args.plan_review } : {}),
     blocking: args.blocking ?? true,
     silent: args.silent || undefined,
     ...(trialProject ? { trial: true } : {}),
@@ -1564,6 +1562,8 @@ export const edit = mutation({
     }
     const vault = await vaultFiled(ctx, row._id);
     if (vault) return { error: `${vault} cannot be edited` };
+    // A plan's card is its round: the plan file is edited and `cast plan review <file>` asked again, which opens the next round.
+    if (row.plan_review) return { error: PLAN_CARD_NOT_EDITED };
     // The person approves exactly the command on the card, so a run request is withdrawn and asked again, never rewritten.
     if (row.run) return { error: "A --run decision cannot be edited: cancel it and ask again with the new command" };
     const closed = row.workflow_run_id ? null : await closedTaskRefusal(ctx, args.task); if (closed) return { error: closed };

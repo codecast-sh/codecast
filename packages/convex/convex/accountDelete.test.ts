@@ -7,6 +7,7 @@ import { purgeAccountPass } from "./accountDelete";
 
 const ME = "u".repeat(31) + "m";
 const MATE = "u".repeat(31) + "t";
+const note = (_id: string, author_id: string, conversation_id: string) => ({ _id, author_id, conversation_id, plan_id: "plan1", round: 1, client_id: _id, quote: "", body: "b", block_index: 0, created_at: 1, updated_at: 1 });
 
 describe("purgeAccountPass", () => {
   test("an account too big for one pass is deleted over several, access first and the user row last", async () => {
@@ -35,6 +36,9 @@ describe("purgeAccountPass", () => {
       session_recaps: [{ _id: "sr1", user_id: ME, conversation_id: "mateconv", created_at: 1 }, { _id: "sr2", user_id: MATE, conversation_id: "mateconv", created_at: 1 }],
       channel_messages: [{ _id: "cm1", user_id: ME, created_at: 1 }, { _id: "cm2", user_id: MATE, created_at: 1 }],
       // Every text of my plans goes with my account; a teammate's stays.
+      // My notes on a teammate's plan go with my account, sent or not; their notes on it stay, and so does the round.
+      plan_notes: [note("pn1", ME, "mateconv"), { ...note("pn2", ME, "mateconv"), sent_at: 5 }, note("pn3", MATE, "mateconv")],
+      plan_rounds: [{ _id: "pr1", plan_id: "plan1", conversation_id: "mateconv", round: 1, created_at: 1 }],
       plan_versions: [{ _id: "pv1", user_id: ME, doc_id: "doc1", kind: "agent", called_at: 1 }, { _id: "pv2", user_id: ME, doc_id: "doc1", kind: "edit", called_at: 2 }, { _id: "pv3", user_id: MATE, doc_id: "doc2", kind: "agent", called_at: 1 }],
     });
     const purged: string[] = [];
@@ -63,6 +67,8 @@ describe("purgeAccountPass", () => {
     expect(rows("phone_links").map((r: any) => r._id)).toEqual(["pl2"]);
     expect(rows("channel_messages").map((r: any) => r._id)).toEqual(["cm2"]);
     expect(rows("plan_versions").map((r: any) => r._id)).toEqual(["pv3"]);
+    expect(rows("plan_notes").map((r: any) => r._id)).toEqual(["pn3"]);
+    expect(rows("plan_rounds").map((r: any) => r._id)).toEqual(["pr1"]);
     expect(rows("authAccounts")).toEqual([]);
     expect(rows("users").map((r: any) => r._id)).toEqual([MATE]);
   });

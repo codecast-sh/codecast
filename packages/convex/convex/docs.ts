@@ -1,4 +1,5 @@
 import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText, neutralizeFrameTags } from "@codecast/shared/contracts";
+import { recordPlanModeRound, shownRound } from "./lib/planReview";
 import { refuseArtifactBodyWrite, requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { ARTIFACT_SPECS, isArtifactDocType } from "@codecast/shared/artifacts";
 import { makeFunctionReference } from "convex/server";
@@ -43,7 +44,7 @@ import {
   makePermanent,
   nameOutside,
 } from "./lib/access";
-import { planReadersReadDoc } from "./lib/planDoc";
+import { generatePlanShortId, planReadersReadDoc } from "./lib/planDoc";
 import { publicPersonName } from "./lib/personNaming";
 import { notFound } from "./lib/auth";
 import { claimShareToken } from "./lib/shareToken";
@@ -57,13 +58,6 @@ import { publicPersonLabel } from "./lib/personLabel";
 import { emailFor, teamViewer } from "./lib/personNaming";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessDoc };
-
-function generatePlanShortId(): string {
-  const chars = "0123456789abcdefghijklmnopqrstuvwxyz";
-  let id = "pl-";
-  for (let i = 0; i < 4; i++) id += chars[Math.floor(Math.random() * chars.length)];
-  return id;
-}
 
 /**
  * The repository folder name a doc's path belongs to: the checkout of a known
@@ -430,6 +424,8 @@ export const create = mutation({
           plan_short_id = (await syncDocToPlanEntity(ctx, existing._id, content, auth.userId, userTeamId, existing.project_id, existing.conversation_id)) ?? plan_short_id;
         }
         if (call) await insertPlanVersion(ctx, { userId: auth.userId, docId: existing._id, planId: (await ctx.db.get(existing._id))?.plan_id, conversationId: conversation_id, sessionId: args.conversation_id, ...call, content });
+        // The round points at the version row this save wrote (or keeps the text as an edit row when no call named one), so it comes last.
+        if (!late && (args.source || existing.source) === "plan_mode") await recordPlanModeRound(ctx, existing._id, content);
         return { id: existing._id, updated: true, revision, plan_short_id, ...(late ? { shown: false } : {}) };
       }
       // The plan was made and its doc is gone: a person removed it, and no version makes a second plan.
@@ -462,6 +458,7 @@ export const create = mutation({
       plan_short_id = await syncDocToPlanEntity(ctx, id, args.content, auth.userId, team_id, project_id, conversation_id);
     }
     if (call) await insertPlanVersion(ctx, { userId: auth.userId, docId: id, planId: (await ctx.db.get(id))?.plan_id, conversationId: conversation_id, sessionId: args.conversation_id, ...call, content });
+    if (args.source === "plan_mode") await recordPlanModeRound(ctx, id, content);
 
     return { id, updated: false, plan_short_id, revision: docRevision(content, 0) };
   },
@@ -1272,7 +1269,9 @@ export const webGet = query({
       }
     }
 
-    return mapWebDocDetail({ doc, relatedConversations, activePlan });
+    // A plan's document under review draws the round the agent waits on, as the plan's own page does (lib/planReview shownRound).
+    const shown = doc.plan_id ? await shownRound(ctx, userId, doc.plan_id, doc) : null;
+    return mapWebDocDetail({ doc: shown ? { ...doc, content: shown.text } : doc, relatedConversations, activePlan });
   },
 });
 

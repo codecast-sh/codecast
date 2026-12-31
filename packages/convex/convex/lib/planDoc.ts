@@ -84,3 +84,11 @@ export function planReadersReadDoc(plan: any, doc: any): boolean {
 export function requirePlanDocWorkspace(plan: any, doc: any) {
   if (!inPlanDocWorkspace(plan, doc)) requireSameWorkspace(doc, workspaceForResource(plan), "plan doc");
 }
+
+/** The short id of a plan made from a doc. */
+export function generatePlanShortId(): string {
+  const chars = "0123456789abcdefghijklmnopqrstuvwxyz";
+  let id = "pl-";
+  for (let i = 0; i < 4; i++) id += chars[Math.floor(Math.random() * chars.length)];
+  return id;
+}

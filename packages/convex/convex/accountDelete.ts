@@ -49,6 +49,8 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["suggestion_outcomes", "by_user_created", "user_id"],
   // The texts of their plans, agent versions and what they typed into a plan doc.
   ["plan_versions", "by_user", "user_id"],
+  // The notes they wrote on a plan, on a teammate's session too (the owner's go with the session, plan_rounds with it).
+  ["plan_notes", "by_author_client", "author_id"],
   ["notifications", "by_recipient", "recipient_user_id"],
   // The ids their conversations left, kept so a daemon is never told to erase a kept session's files: nothing reads them once the account is gone.
   // Their deleted_sessions rows stay: they are the record that something was deleted.

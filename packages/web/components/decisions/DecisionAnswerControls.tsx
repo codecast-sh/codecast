@@ -15,6 +15,7 @@ import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
 import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, heldForWords, leadingBox, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
 import { ChangeCardAnswer, answerKeyAllowed, cardAnswerIndexes } from "./ChangeCardView";
 import { PassDecision } from "./PassDecision";
+import { PlanCardOpen } from "./PlanCardOpen";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { useHeldOption } from "../../lib/agentTabGuard";
 import { useApproveGate } from "../../lib/passkeyPresence";
@@ -38,6 +39,8 @@ import { approvalOptionsAsShown } from "@codecast/shared/contracts/assistant";
 /** `caption: false` leaves out the card's "X recommended: why" line where the surface already leads with the recommendation. */
 type AnswerControlsProps = Parameters<typeof GenericAnswerControls>[0] & { record?: string; describe?: boolean; caption?: boolean };
 export function DecisionAnswerControls(props: AnswerControlsProps) {
+  // A plan review's card is answered on the plan's page: here it offers Open, never its options (PlanCardOpen).
+  if (props.decision.plan_review) return <PlanCardOpen decision={props.decision} onDismiss={props.onDismiss} size={props.size} />;
   const indexes = cardAnswerIndexes(props.decision);
   if (indexes) return <ChangeCardAnswer decision={props.decision} indexes={indexes} onAnswer={props.onAnswer} onDismiss={props.onDismiss} keys={props.keys} keyScope={props.keyScope} size={props.size} record={props.record} describe={props.describe} caption={props.caption} snooze={props.snooze} />;
   const { record: _record, describe: _describe, caption: _caption, ...rest } = props;

@@ -304,20 +304,29 @@ export async function isLatePlanVersion(ctx: QueryCtx, docId: Id<"docs">, called
   return !!newest && newest.called_at >= calledAt;
 }
 
+/** The doc's newest version with exactly this text. By index: a doc can hold more text over its versions than one call may read. */
+export async function versionWithHash(ctx: QueryCtx, docId: Id<"docs">, hash: string): Promise<Doc<"plan_versions"> | null> {
+  return await ctx.db.query("plan_versions").withIndex("by_doc_hash", (q) => q.eq("doc_id", docId).eq("hash", hash)).order("desc").first();
+}
+
 /** The doc's text, kept as a row when no row holds it: a person typed it, or an older CLI saved it. Call before replacing it. */
 export async function keepEditedText(ctx: MutationCtx, doc: Doc<"docs">, plan_id: Id<"plans"> | undefined): Promise<void> {
   const text = doc.content ?? "";
   if (!text) return;
   const hash = await sha256Hex(text);
-  const held = await ctx.db.query("plan_versions").withIndex("by_doc_called", (q) => q.eq("doc_id", doc._id)).order("desc").filter((q) => q.eq(q.field("hash"), hash)).first();
-  if (held) return;
+  if (await versionWithHash(ctx, doc._id, hash)) return;
   await ctx.db.insert("plan_versions", { user_id: doc.user_id, doc_id: doc._id, plan_id, kind: "edit", called_at: doc.updated_at ?? doc.created_at, content: text, hash, created_at: Date.now() });
 }
 
-export async function insertPlanVersion(ctx: MutationCtx, row: { userId: Id<"users">; docId: Id<"docs">; planId?: Id<"plans">; conversationId?: Id<"conversations">; sessionId?: string; toolUseId: string; calledAt: number; content: string }): Promise<void> {
-  await ctx.db.insert("plan_versions", {
+/**
+ * Write one version row. An agent version carries its tool call (`toolUseId`); the text of a file asked for review has no
+ * call, and text an older CLI saved is an `edit` row (kind), as keepEditedText keeps it. The review rounds point at the row
+ * this returns (lib/planReview versionOfRound).
+ */
+export async function insertPlanVersion(ctx: MutationCtx, row: { userId: Id<"users">; docId: Id<"docs">; planId?: Id<"plans">; conversationId?: Id<"conversations">; sessionId?: string; toolUseId?: string; calledAt: number; content: string; kind?: "agent" | "edit" }): Promise<Id<"plan_versions">> {
+  return await ctx.db.insert("plan_versions", {
     user_id: row.userId, doc_id: row.docId, plan_id: row.planId, conversation_id: row.conversationId, session_id: row.sessionId,
-    kind: "agent", tool_use_id: row.toolUseId, called_at: row.calledAt, content: row.content, hash: await sha256Hex(row.content), created_at: Date.now(),
+    kind: row.kind ?? "agent", ...(row.toolUseId ? { tool_use_id: row.toolUseId } : {}), called_at: row.calledAt, content: row.content, hash: await sha256Hex(row.content), created_at: Date.now(),
   });
 }
 
