@@ -47,7 +47,7 @@ export type RepoChangeRows = {
   records?: ChangeRecords;
 };
 
-export type ChangeWriterLink = { conversation_id: string | null; title: string | null; state: ChangeWriter["state"]; href: string | null };
+export type ChangeWriterLink = { conversation_id: string | null; short_id?: string; title: string | null; state: ChangeWriter["state"]; href: string | null };
 
 export type ChangeLinks = {
   /** Where the chip opens: the change's own page, else the pull request, else the branch's compare page, else the commit; null for a pass. */

@@ -174,7 +174,7 @@ const byRef = new Map(CHANGES.flatMap((c) => [[c.short_id, c], [c._id, c]] as co
 const rowOf = (c: CodeChangeDetail): CodeChangeRow => splitCodeChange(c, undefined, NOW).row;
 const iOf = (c: CodeChangeDetail) => CHANGES.indexOf(c);
 /** Where the listed ones stand, as the server's one read says it: an open one's newest run, a recent landing's reach. */
-const STANDING = CHANGES.flatMap((c): CodeChangeStanding[] => (c.landed_at ? (NOW - c.landed_at < 7 * DAY ? [{ change_id: c._id, reach: c.reach, reach_read: c.reach_read, deploys: c.deploys }] : []) : c.closed_at ? [] : [{ change_id: c._id, run: c.runs[0] ?? null, ...(c.runs.length || c.pr_number || !c.started_at ? {} : { writers: c.writers }) }]));
+const STANDING = CHANGES.flatMap((c): CodeChangeStanding[] => (c.landed_at ? (NOW - c.landed_at < 7 * DAY ? [{ change_id: c._id, writers: c.writers, reach: c.reach, reach_read: c.reach_read, deploys: c.deploys }] : []) : c.closed_at ? [] : [{ change_id: c._id, writers: c.writers, run: c.runs[0] ?? null }]));
 
 /** What the list pages back to: changes that shipped or closed weeks ago. */
 const EARLIER = ["Email a receipt in the customer's language", "Let an owner download a year of invoices", "Hide test payments from the monthly total", "Say which card a refund goes back to", "Keep a filter when the page reloads", "Show the exchange rate on foreign invoices", "Merge two customers into one", "Send a reminder three days before an invoice is due", "Search invoices by amount", "Add a note to a refund"]

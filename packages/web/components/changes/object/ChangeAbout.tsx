@@ -96,7 +96,7 @@ function Owner({ id, name }: { id: string; name: string }) {
   return <span className="cho-fact" data-change-owner><OwnerAvatar name={name} image={image} /><span>{name}</span></span>;
 }
 
-/** A session that wrote it: its mark and state, and its name where that is not the change's own. */
+/** A session it came from: its mark, its state and its name, or its id where the change has the same name. */
 function Writer({ writer: w, title }: { writer: Judged<CodeChangeWriter>; title: string }) {
   const t = useT();
   if (isPrivateLink(w)) return <span className="cho-fact" data-change-writer="unseen"><Session aria-hidden />{t("Private session")}</span>;
@@ -106,7 +106,7 @@ function Writer({ writer: w, title }: { writer: Judged<CodeChangeWriter>; title:
     <span className="cho-fact" data-change-writer={w.conversation_id}>
       <Link href={`/conversation/${w.conversation_id}`} className="cho-writer" title={name} aria-label={same ? t("Its session, {name}", { name }) : undefined}>
         <span className="cho-writer-mark"><Session aria-hidden /><i className="cho-dot" data-state={w.state} aria-hidden /></span>
-        {same ? null : <span className="cho-cut">{name}</span>}
+        <span className="cho-cut">{same ? w.short_id ?? name : name}</span>
       </Link>
     </span>
   );

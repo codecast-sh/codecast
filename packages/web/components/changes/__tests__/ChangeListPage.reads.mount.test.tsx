@@ -265,6 +265,18 @@ const checkout = (sessions: Record<string, unknown>[]) => ({
   level: { state: "level", levelled_at: null },
 });
 
+test("a change's row names the session it came from, which opens it, in place of its branch; one nobody here may read leaves the branch", async () => {
+  const from = { conversation_id: "jx7abcd".padEnd(32, "0"), short_id: "jx7abcde", title: "Dates", state: "idle", paths: [], path_count: 0, created_at: NOW };
+  const [named, same, hidden] = [1, 2, 3].map((n) => ({ ...landed(n, n), branch: `codecast/b-${n}` }));
+  answers["codeChanges:list"] = [named, same, hidden];
+  answers["codeChanges:standing"] = [{ ...stands(named, "live"), writers: [from] }, { ...stands(same, "live"), writers: [{ ...from, title: same.title }] }, { ...stands(hidden, "live"), writers: [{ private: true }] }];
+  await open();
+  await waitFor(() => !reading().length);
+  const said = (id: string) => [of(id).querySelector("[data-change-session]")?.textContent, of(id).querySelector(".chl-branch")?.textContent];
+  expect([named, same, hidden].map((c) => said(c.short_id))).toEqual([["Dates", undefined], ["jx7abcde", undefined], [undefined, "codecast/b-3"]]);
+  expect(of(named.short_id).querySelector("[data-change-session]")!.getAttribute("href")).toBe(`/conversation/${from.conversation_id}`);
+});
+
 test("a shared checkout opens the session at it last and names it; with none the reader can open, it is no link", async () => {
   const [older, latest] = ["sesa", "sesb"].map((x) => x.padEnd(32, "0"));
   useInboxStore.setState({ conversations: { [older]: { _id: older, title: "Older work" }, [latest]: { _id: latest, title: "Latest work" } } } as any);

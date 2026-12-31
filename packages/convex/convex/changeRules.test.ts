@@ -777,7 +777,7 @@ describe("a Drop, a note and a list answer for the change alone", () => {
     const read = (who: any) => w.as(who).query(api.codeChanges.standing, { workspace: w.teamKey });
     const rows = new Map((await read(w.bob)).map((r) => [r.change_id, r]));
     expect(rows.get(String(change.change_id))).toMatchObject({ run: { _id: run_id } });
-    expect(rows.get(waiting.change_id)).toEqual({ change_id: waiting.change_id, run: null });
+    expect(rows.get(waiting.change_id)).toEqual({ change_id: waiting.change_id, writers: [], run: null });
     // Started and with no run yet: who is on it, and no file.
     await w.run((db) => db.patch(waiting.change_id as any, { started_at: 1 }));
     await w.run(async (db) => db.insert("code_change_writers", { change_id: waiting.change_id as any, workspace: w.teamKey, conversation_id: await db.insert("conversations", { user_id: w.ann, team_id: w.team, agent_type: "claude_code", session_id: "hers", started_at: 1, updated_at: 1, message_count: 1, status: "active", is_private: true }), paths: ["a.ts"], path_count: 1, created_at: 1 } as any));

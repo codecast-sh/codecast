@@ -24,7 +24,7 @@
 .chl-mine svg, .chl-clear svg { width: 13px; height: 13px; }
 :is(.chl-mine, .chl-clear):hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-text-dim) 10%, transparent); }
 .chl-mine[aria-pressed="true"] { color: var(--sol-text); font-weight: 600; background: color-mix(in srgb, var(--sol-text-dim) 18%, transparent); }
-:is(.chl-mine, .chl-clear, .chl-fold, .chl-more, .chl-task, .chl-note button):focus-visible { outline: 2px solid var(--sol-blue); outline-offset: 1px; }
+:is(.chl-mine, .chl-clear, .chl-fold, .chl-more, .chl-task, .chl-writer, .chl-note button):focus-visible { outline: 2px solid var(--sol-blue); outline-offset: 1px; }
 
 /* A group. */
 .chl-group { --chl: var(--sol-text-muted); min-width: 0; }
@@ -69,9 +69,10 @@ a.chl-title::after { content: ""; position: absolute; inset: 0; }
 .chl-branch, .chl-place { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chl-branch { font-family: var(--font-mono); }
 .chl-sha { flex: none; font-family: var(--font-mono); }
-.chl-writer { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.chl-writer > i { display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 999px; vertical-align: 1px; background: color-mix(in srgb, var(--sol-text-dim) 60%, transparent); }
-.chl-writer[data-state="working"] > i { background: var(--sol-yellow); }
+.chl-writer { position: relative; z-index: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: inherit; text-decoration: none; }
+.chl-writer:hover { color: var(--sol-text); text-decoration: underline; text-underline-offset: 2px; }
+.chl-writer > svg { display: inline-block; width: 11px; height: 11px; margin-right: 4px; vertical-align: -1px; }
+.chl-writer[data-state="working"] > svg { color: var(--sol-yellow); }
 .chl-state { grid-area: state; display: flex; min-width: 0; max-width: 100%; font-size: var(--fs-ui); }
 .chl-now { position: relative; z-index: 1; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; text-decoration: none; }
 .chl-face { grid-area: face; display: inline-flex; }

@@ -139,8 +139,8 @@ export type CodeChangeDetail = CodeChangeRow & {
 
 /**
  * Where a listed change stands, which its row does not say (`codeChanges.standing`): an open one's newest run, null when it
- * has none, or how far a recent landing got. One no run and no pull request has taken out yet says who is on it, without
- * the files. A part left out was not read.
+ * has none, or how far a recent landing got. Each says the sessions it came from, without their files. A part left out
+ * was not read.
  */
 export type CodeChangeStanding = { change_id: string; run?: CodeChangeRun | PrivateRun | null } & Partial<Pick<CodeChangeDetail, "reach" | "reach_read" | "deploys" | "writers">>;
 

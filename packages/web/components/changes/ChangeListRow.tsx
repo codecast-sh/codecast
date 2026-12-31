@@ -12,6 +12,7 @@ import { useChangeReach } from "../../hooks/useRepoChanges";
 import { nowTicks, vehicleName } from "../../lib/changes/lifecycle";
 import { changeHref, changeTitle, readableWriters, rowTime, type ChangeTaskRef } from "../../lib/changes/listGroups";
 import { changeRowOf } from "../../lib/changes/rows";
+import { TYPE_ICON } from "../../lib/entityCardAccent";
 import { VEHICLE_GLYPH } from "../../lib/changes/vehicleGlyph";
 import { formatRelativeTimeFor } from "../../lib/conversationFormat";
 import { OwnerAvatar } from "../OwnersBadge";
@@ -21,21 +22,26 @@ import { ChangeChip, ChangeJourney } from "./ChangeChip";
 import { ChangeHoverContent } from "./ChangeHoverContent";
 import "./changeList.css";
 
+const Session = TYPE_ICON.session;
+
 function Journey({ change }: { change: RepoChange }) {
   if (change.record) return <ChangeHoverContent change={change.record} />;
   const row = changeRowOf(change);
   return <ChangeJourney lifecycle={change.lifecycle} links={row.links} writers={row.writers} />;
 }
 
-/** Who is at uncommitted work, as the boards say it: the session last at it, and how many more. One nobody here may read only counts. */
-function Writers({ change }: { change: RepoChange }) {
+/** The sessions it came from: the one at it last, which opens, and how many more. Uncommitted work nobody here may read only counts them. */
+function Writers({ change, title }: { change: RepoChange; title: string }) {
   const t = useT();
   const first = readableWriters(change)[0];
   const rest = change.writers.length - (first ? 1 : 0);
+  // One named as the change is goes by its id.
+  const name = first && (first.title!.trim().toLowerCase() === title.trim().toLowerCase() ? first.short_id ?? first.conversation_id?.slice(0, 7) ?? first.title : first.title);
+  const loose = change.lifecycle.vehicle.kind === "pass" && !change.record;
   return (
     <>
-      {first ? <span className="chl-writer" data-state={first.state} title={first.title!}><i aria-hidden />{first.title}</span> : null}
-      {rest ? <span className="chl-num">{first ? `+${rest}` : t("{count, plural, one {# session} other {# sessions}}", { count: rest })}</span> : null}
+      {first ? <Link href={first.href!} className="chl-writer" data-state={first.state} title={first.title!} aria-label={t("Its session, {name}", { name: first.title! })} data-change-session><Session aria-hidden />{name}</Link> : null}
+      {rest && (first || loose) ? <span className="chl-num">{first ? `+${rest}` : t("{count, plural, one {# session} other {# sessions}}", { count: rest })}</span> : null}
     </>
   );
 }
@@ -45,14 +51,16 @@ function Where({ change, title, repository }: { change: RepoChange; title: strin
   const { branch, pr, shas } = change.refs;
   const { kind } = change.lifecycle.vehicle;
   const code = branch ?? (kind === "pass" ? change.where ?? vehicleName(change.lifecycle.vehicle) : null);
+  // The session it came from says more than its branch, whose name is most often the title again.
+  const from = readableWriters(change).length > 0;
   const sha = kind === "commit" && !change.record ? shas[0]?.slice(0, 7) : null;
   return (
     <>
       {repository && change.repository ? <span className="chl-repo">{change.repository.split("/").pop()}</span> : null}
-      {code && code !== title ? <span className={branch ? "chl-branch" : "chl-place"} title={code}>{code}</span> : null}
+      {code && code !== title && !(branch && from) ? <span className={branch ? "chl-branch" : "chl-place"} title={code}>{code}</span> : null}
       {sha && sha !== title ? <span className="chl-sha">{sha}</span> : null}
       {pr && title !== `#${pr}` ? <span className="chl-num">#{pr}</span> : null}
-      {kind === "pass" && !change.record ? <Writers change={change} /> : null}
+      <Writers change={change} title={title} />
     </>
   );
 }
