@@ -897,8 +897,8 @@ export const CLIENT_SYNC_REGISTRY = {
   // typed store slot and the feed-leakage guard all derive from it.
 
   // Triggers (agent_tasks). A snapshot sync (absence = deleted) by default; the
-  // feeders pass isDelta when webList's answer is partial (a recent tail, or a
-  // history cut at FINISHED_HISTORY_CAP). localFirst: the pause/resume/run-now/
+  // web feeder (a recent tail) and the triggers page's history read pass
+  // isDelta. localFirst: the pause/resume/run-now/
   // cancel gestures flip status on the draft and ride named dispatch side
   // effects to the real mutations.
   agentTasks: {
