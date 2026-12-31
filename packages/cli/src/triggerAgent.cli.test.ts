@@ -30,7 +30,7 @@ async function cast(args: string[]) {
         sent.push({ path: url.pathname, body: await req.json() });
         return Response.json({ success: true, changed: ['cc_account'] });
       }
-      if (url.pathname === '/cli/tasks/list') return Response.json([ROW, { ...ROW, _id: 'x2', short_id: 'tr-8', agent_type: 'opencode', cc_account: undefined, model: undefined }]);
+      if (url.pathname === '/cli/tasks/list') return Response.json([ROW, { ...ROW, _id: 'x2', short_id: 'tr-8', agent_type: 'opencode', cc_account: undefined, opencode_profile: 'go', model: undefined }]);
       if (url.pathname === '/cli/tasks/resolve') return Response.json({ task: ROW });
       return Response.json({ error: `unexpected ${url.pathname}` }, { status: 404 });
     },
@@ -111,15 +111,28 @@ test('trigger update and add warn when this machine lacks the account or profile
   const added = await add('--profile', 'ghost-profile');
   expect(added.code).toBe(0);
   expect(added.err).toContain('warning: Claude provider profile "ghost-profile" is not on this machine');
-  expect(added.sent[0].body.claude_profile).toBe('ghost-profile');
+  expect(added.sent[0].body.profile).toBe('ghost-profile'); // which kind it is follows the agent: the backend decides
+  expect('claude_profile' in added.sent[0].body).toBe(false);
   const cleared = await cast(['update', TASK_ID, '--profile', '']);
   expect(cleared.err).not.toContain('warning');
+});
+
+test('trigger update sends --profile as the profile of the agent the trigger runs, and refuses what that agent cannot take before asking the backend', async () => {
+  const set = await cast(['update', TASK_ID, '--agent', 'opencode', '--profile', 'go']);
+  expect(set.code).toBe(0);
+  expect(set.sent[0].body).toMatchObject({ agent_type: 'opencode', profile: 'go' });
+  const cleared = await cast(['update', TASK_ID, '--profile', '']);
+  expect(cleared.sent[0].body.profile).toBe('');
+  const codex = await cast(['update', TASK_ID, '--agent', 'codex', '--profile', 'work']);
+  expect(codex.code).toBe(1);
+  expect(codex.err).toContain('cannot run under a Codex profile yet');
+  expect(codex.sent).toEqual([]);
 });
 
 test('trigger ls and show say the agent and its pin', async () => {
   const ls = await cast(['ls', '--all']);
   expect(ls.out).toContain('claude/opus (account work)');
-  expect(ls.out).toContain('opencode/default');
+  expect(ls.out).toContain('opencode/default (profile go)');
   const show = await cast(['show', TASK_ID]);
   expect(show.out).toContain('claude/opus (account work)');
 });

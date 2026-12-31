@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { LOCAL_AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { RUN_PROMPT_PLACEHOLDER, buildRunScript } from "./triggerRunFiles.js";
 import { buildRunLaunch, prepareRunLaunch } from "./triggerRunLaunch.js";
-import { TriggerPinError, resolveRunAccount, type PinDeps } from "./triggerPins.js";
+import { TriggerPinError, resolveRunAccount, resolveRunProfile, type PinDeps } from "./triggerPins.js";
 import { requireSourced, sourceFilePrefix } from "./providerKeyLaunch.js";
 
 const task = (extra: Record<string, unknown> = {}) => ({
@@ -259,5 +259,91 @@ describe("prepareRunLaunch", () => {
       pins: pins({ accountPrefix: (() => { throw new Error("asked"); }) as any }),
     });
     expect(ready.scriptKind).toBe("codex");
+  });
+});
+
+describe("a run pinned to an OpenCode profile", () => {
+  const warn = () => {};
+  const which = () => "/bin/opencode";
+  const profile = (over: Partial<PinDeps> = {}): PinDeps => pins({
+    opencodeLaunch: async (id) => ({ prefix: `. '/cfg/opencode-profile-${id}.sh' && `, args: (args) => [...args, "--standalone"] }),
+    ...over,
+  });
+  const named = (name: string, message = "boom") => Object.assign(new Error(message), { name });
+
+  it("launches as a session under the profile does: its env file first, the profile's argv, never the machine's keys", async () => {
+    const ready = await prepareRunLaunch(task({ agent_type: "opencode", opencode_profile: "go", model: "anthropic/claude-sonnet-4" }), {} as any, undefined, warn, {
+      which, pins: profile(), providerKeys: () => ". /keys/agent-provider-env.sh 2>/dev/null || true; ",
+    });
+    expect(ready.providerKeyPrefix).toBe(". '/cfg/opencode-profile-go.sh' && ");
+    expect(ready.providerKeyPrefix).not.toContain("agent-provider-env");
+    expect(ready.account).toEqual({ prefix: "", pinned: "profile go" });
+    expect(ready.launch.extraAgentArgs.at(-1)).toBe("--standalone");
+    expect(ready.launch.extraAgentArgs).toContain("anthropic/claude-sonnet-4"); // the trigger's own model still rides
+    const script = buildRunScript({ agentType: "print", agentBin: ready.launch.agentBin, extraAgentArgs: ready.launch.extraAgentArgs, promptFile: "/tmp/p.txt", scriptFile: "/tmp/s.sh", providerKeyPrefix: ready.providerKeyPrefix });
+    expect(script).toContain(". '/cfg/opencode-profile-go.sh' && opencode ");
+  });
+
+  it("does not touch the profile launch for a run that pins none", async () => {
+    const ready = await prepareRunLaunch(task({ agent_type: "opencode" }), {} as any, undefined, warn, {
+      which, pins: profile({ opencodeLaunch: async () => { throw new Error("asked"); } }), providerKeys: () => "KEYS; ",
+    });
+    expect(ready.providerKeyPrefix).toBe("KEYS; ");
+    expect(ready.account.pinned).toBeUndefined();
+  });
+
+  it("fails a profile the machine no longer has, with who pays in the message, and starts nothing on the machine's login", async () => {
+    const err = await prepareRunLaunch(task({ agent_type: "opencode", opencode_profile: "go" }), {} as any, undefined, warn, {
+      which, pins: profile({ opencodeLaunch: async () => { throw named("OpencodeProfileUnavailableError"); } }),
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(TriggerPinError);
+    expect(err.message).toContain('OpenCode profile "go" is not on this machine');
+    expect(err.message).toContain("a pin is a choice about who pays");
+  });
+
+  it("fails a machine that cannot launch profiles (OpenCode too old or missing) and any other launch failure, each as a pin failure", async () => {
+    const refused = await resolveRunProfile({ opencode_profile: "go" }, { opencodeLaunch: async () => { throw named("OpencodeProfileRefusedError", "This OpenCode is version 1. Profiles need OpenCode v2."); } }).catch((e) => e);
+    expect(refused).toBeInstanceOf(TriggerPinError);
+    expect(refused.message).toContain("Profiles need OpenCode v2");
+    expect(refused.message).toContain("who pays");
+    const other = await resolveRunProfile({ opencode_profile: "go" }, { opencodeLaunch: async () => { throw new Error("EACCES /home/x/secret/path"); } }).catch((e) => e);
+    expect(other).toBeInstanceOf(TriggerPinError);
+    expect(other.message).not.toContain("/home/x");
+  });
+
+  it("fails a launch that comes back with no env file to source, which would be the machine's own login", async () => {
+    const err = await resolveRunProfile({ opencode_profile: "go" }, { opencodeLaunch: async () => ({ prefix: "", args: (a) => a }) }).catch((e) => e);
+    expect(err).toBeInstanceOf(TriggerPinError);
+    expect(err.message).toContain("no launch file");
+  });
+
+  it("reads the disk through the real launch, and a machine with no such profile fails the run", async () => {
+    const err = await resolveRunProfile({ opencode_profile: "pin-test-absent" }).catch((e) => e);
+    expect(err).toBeInstanceOf(TriggerPinError);
+    expect(err.message).toContain('"pin-test-absent" is not on this machine');
+  });
+
+  it("answers nothing for a trigger that pins no profile", async () => {
+    expect(await resolveRunProfile({})).toBeUndefined();
+  });
+});
+
+describe("a run that no pane can carry under its profile", () => {
+  const warn = () => {};
+
+  it("stops a codex run pinned to a Codex profile before anything is launched, and never asks for an account", async () => {
+    const err = await prepareRunLaunch(task({ agent_type: "codex", codex_profile: "work" }), {} as any, undefined, warn, {
+      pins: pins({ accountPrefix: (() => { throw new Error("asked"); }) as any }),
+    }).catch((e) => e);
+    expect(err.message).toContain("machine's own login");
+    expect(() => buildRunLaunch(task({ agent_type: "codex", codex_profile: "work" }), {} as any)).toThrow(/Codex app-server/);
+    // An unpinned codex run launches as it always did.
+    expect(buildRunLaunch(task({ agent_type: "codex" }), {} as any).agent).toBe("codex");
+  });
+
+  it("stops a claude run that holds a profile of another client, and an opencode run that holds Claude's", () => {
+    expect(() => buildRunLaunch(task({ agent_type: "claude", opencode_profile: "go" }), {} as any)).toThrow(/claude runs take no OpenCode profile/);
+    expect(() => buildRunLaunch(task({ agent_type: "opencode", claude_profile: "claude-go" }), {} as any)).toThrow(/take no Claude provider profile/);
+    expect(() => buildRunLaunch(task({ agent_type: "cursor", opencode_profile: "go" }), {} as any)).toThrow(/cursor runs take no OpenCode profile/);
   });
 });

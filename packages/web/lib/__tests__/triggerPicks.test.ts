@@ -68,3 +68,8 @@ test("a pooled account the trigger holds is on the machine that carries it, and 
   expect(shared.missingOn).toEqual(["Srv"]);
   expect(out.accounts.find((c) => c.name === "work")!.missingOn).toEqual(["Mac"]);
 });
+
+test("the form picks a pin only for claude: an OpenCode run takes a profile the form shows and keeps but cannot pick", () => {
+  expect(agentTakesPin("opencode")).toBe(false);
+  expect(agentTakesPin("codex")).toBe(false);
+});

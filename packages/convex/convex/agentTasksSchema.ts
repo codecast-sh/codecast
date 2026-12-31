@@ -50,8 +50,12 @@ export const agentTaskTables = {
     // `cast trigger add --account <name>`: the saved Claude account a SPAWNED run launches on. A pin the machine no
     // longer has fails the run; it never falls back to the fleet account or the active login. Absent = the fleet's.
     cc_account: v.optional(v.string()),
-    // `cast trigger add --profile <id>`: the Claude provider profile a SPAWNED run launches under (same rule).
+    // `cast trigger add --profile <id>`: the profile a SPAWNED run launches under (same rule). Which field holds it follows
+    // the agent the trigger runs: a Claude provider profile, or an OpenCode profile. A Codex profile cannot carry a run yet
+    // (a trigger's run is a pane, a Codex profile lives in its app-server): codex_profile is the field, and always refused.
     claude_profile: v.optional(v.string()),
+    codex_profile: v.optional(v.string()),
+    opencode_profile: v.optional(v.string()),
     // Device that created the task (CLI `cast trigger add`). When set, only
     // that device's scheduler may claim it. Absent on web-created/legacy tasks,
     // which fall back to checkout-existence eligibility.
@@ -295,6 +299,8 @@ export const agentTaskTables = {
       model: v.optional(v.string()),
       cc_account: v.optional(v.string()),
       claude_profile: v.optional(v.string()),
+      codex_profile: v.optional(v.string()),
+      opencode_profile: v.optional(v.string()),
       project_path: v.optional(v.string()),
       max_runtime_ms: v.optional(v.number()),
       watch: v.optional(v.boolean()),

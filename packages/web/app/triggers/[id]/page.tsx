@@ -283,7 +283,7 @@ export default function TriggerDetailPage() {
     cadence: describeTaskCadence(t),
     schedule: t.schedule_type,
     intervalMs: t.interval_ms ?? null,
-    agent: t.agent_type || t.agent_definition ? triggerAgentLabel({ ...t, cc_account: undefined, claude_profile: undefined }) : null,
+    agent: t.agent_type || t.agent_definition ? triggerAgentLabel(t, { pin: false }) : null,
     pin: triggerPinLabel(t) ?? (t.pinned ? "Pinned by its owner" : null),
     project: projectName ?? null,
     applies: t.mode === "apply",
@@ -612,7 +612,7 @@ export default function TriggerDetailPage() {
               </StatCell>
               <StatCell
                 label="Where"
-                sub={t.agent_type || t.agent_definition ? `agent: ${triggerAgentLabel({ ...t, cc_account: undefined, claude_profile: undefined })}` : undefined}
+                sub={t.agent_type || t.agent_definition ? `agent: ${triggerAgentLabel(t, { pin: false })}` : undefined}
               >
                 {projectName ? (
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs">

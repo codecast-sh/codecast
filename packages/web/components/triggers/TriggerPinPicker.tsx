@@ -1,5 +1,6 @@
 "use client";
 
+import { triggerPinLabel, triggerProfilesOf } from "@codecast/shared/contracts/triggerAgent";
 import { useT } from "../../hooks/useI18n";
 import { useTriggerPinChoices } from "../../hooks/useTriggerPinChoices";
 import { SelectBox } from "../ui/select-box";
@@ -9,7 +10,12 @@ import type { TriggerPin } from "../../app/triggers/triggerFormCheck";
 const ACCOUNT = "account:";
 const PROFILE = "profile:";
 
-const valueOf = (pin: TriggerPin) => (pin.cc_account ? ACCOUNT + pin.cc_account : pin.claude_profile ? PROFILE + pin.claude_profile : "");
+/** A profile of another client (an OpenCode profile) the trigger holds: the form lists none of them, so it shows the one held
+ *  as a choice of its own and keeps it until the person picks something else. */
+const HELD_OTHER = "held:other";
+const heldOther = (pin: TriggerPin) => (triggerProfilesOf(pin).some((p) => p.kind !== "claude") ? triggerPinLabel(pin) : undefined);
+
+const valueOf = (pin: TriggerPin) => (pin.cc_account ? ACCOUNT + pin.cc_account : pin.claude_profile ? PROFILE + pin.claude_profile : heldOther(pin) ? HELD_OTHER : "");
 const pinOfValue = (value: string): TriggerPin => (value.startsWith(ACCOUNT) ? { cc_account: value.slice(ACCOUNT.length) } : value.startsWith(PROFILE) ? { claude_profile: value.slice(PROFILE.length) } : {});
 
 /** Who pays for a trigger's runs: the machine's own login, one of the Claude accounts, or one of the provider profiles.
@@ -32,11 +38,12 @@ export function TriggerPinPicker({ value, held, onChange }: { value: TriggerPin;
         aria-label={t("Runs on")}
         title={full}
         value={valueOf(value)}
-        onChange={(e) => onChange(pinOfValue(e.target.value))}
+        onChange={(e) => onChange(e.target.value === HELD_OTHER ? value : pinOfValue(e.target.value))}
         wrapperClassName="min-w-0 max-w-full"
         className="min-w-0 truncate py-2"
       >
         <option value="">{t("The machine's login")}</option>
+        {heldOther(value) && <option value={HELD_OTHER}>{heldOther(value)}</option>}
         {accounts.length > 0 && (
           <optgroup label={t("Claude accounts")}>
             {accounts.map((c) => <option key={c.name} value={ACCOUNT + c.name}>{optionText(c)}</option>)}

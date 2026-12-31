@@ -162,13 +162,13 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const liveSource = useTrackedStore([(s) => (source?._id ? s.agentTasks[source._id] : undefined)]).agentTasks[source?._id];
   const pinBefore = pinOf(isEdit ? source : liveSource ?? source); // names reach only the trigger's owner: a teammate's row says "pinned" and no more
   const inSession = isEdit && triggerRunsInSession(editTask); // a copy runs in sessions of its own
-  // An agent that takes no pin sends none, and an edit takes off the one the trigger holds. A row stored with both stays as it is until its agent or pin is touched.
-  const takesPin = !hostedRoutine && (agentTakesPin(agent) || (isEdit && !!triggerPinLabel(pinBefore) && agent === init.agent));
+  // An agent the form can pick no pin for sends none, and an edit takes off the one the trigger holds unless the agent is the one that pin is for (an OpenCode profile stays, shown, until the person picks another choice). A row stored with both stays as it is until its agent or pin is touched.
+  const takesPin = !hostedRoutine && (agentTakesPin(agent) || (!!triggerPinLabel(pinBefore) && agent === init.agent));
   const pin = takesPin ? pickedPin ?? pinBefore : {};
   const pinLost = !isEdit && takesPin && !triggerPinLabel(pin) && seedTask?.pinned === true; // a teammate's trigger arrives with no names
   const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: pin }, { isEdit, storedAgent: editTask?.agent_type, definition });
   // What the server refused is that agent, mode and pin together: a change to any of them takes its sentence away.
-  const choice = JSON.stringify([agent, mode, pin.cc_account, pin.claude_profile]);
+  const choice = JSON.stringify([agent, mode, pin.cc_account, pin.claude_profile, pin.codex_profile, pin.opencode_profile]);
   const serverReason = refusedBy?.choice === choice ? refusedBy.reason : "";
   // A mail example only once mail is connected (lane.ts firstAsks' rule).
   const mailAbilities = useLaneMailAbilities();
@@ -234,7 +234,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
         const row = state.agentTasks[editTask._id] ?? state.foreignTriggers[editTask._id];
         if (!isTriggerEditable((row ?? editTask).status)) { toast.error("Can't edit — it may be running or finished"); return; }
         // A definition's limits on the client are the server's to judge: what they refuse is awaited, so the form stays open with its text.
-        if (editTask.agent_definition && ["agent_type", "mode", "cc_account", "claude_profile"].some((k) => k in args)) {
+        if (editTask.agent_definition && ["agent_type", "mode", "cc_account", "claude_profile", "codex_profile", "opencode_profile"].some((k) => k in args)) {
           // A write parked while offline is still on its way, so only a refusal keeps the form open.
           await gestureToastOnceSaved(t("Saved"), () => state.editTriggerChecked(editTask._id, args).catch((e: unknown) => { if (isRefusedDispatchError(e)) throw e; }));
         } else gestureToast("Saved", () => state.editTrigger(editTask._id, args));
