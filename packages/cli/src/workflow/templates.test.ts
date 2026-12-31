@@ -134,6 +134,8 @@ describe("line.cast template", () => {
       "change_session", "change_files",
       // The station running, as the graph names it (runNodeLoop).
       "station_id",
+      // The change flow's review and Check: rebase.sh reads whether they ran, and a flow without them leaves both unset.
+      "direct_review.outcome", "direct_check__verify.outcome",
     ]);
     const nodeVar = /^(\w+)\.(output|outcome|json(\.\w+)*)$/;
     const texts = [graph.stack!, ...[...graph.nodes.values()].flatMap((n) => [n.prompt, n.script, n.doc, n.card])].filter(Boolean) as string[];
@@ -457,7 +459,8 @@ describe("prototype.cast template", () => {
       expect(prompt).toMatch(/cast state --status done|cast task handoff/);
       expect(prompt).not.toContain("—");
     }
-    const known = new Set(["task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(runRefVars({}, {}, "/")), ...Object.keys(EMPTY_VARS)]);
+    // The change flow's review and Check: rebase.sh reads whether they ran, and a flow without them leaves both unset.
+    const known = new Set(["direct_review.outcome", "direct_check__verify.outcome", "task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(runRefVars({}, {}, "/")), ...Object.keys(EMPTY_VARS)]);
     const texts = [...graph.nodes.values()].flatMap((n) => [n.prompt, n.script, n.doc, n.card]).filter(Boolean) as string[];
     const unknown = new Set<string>();
     for (const text of texts) {
