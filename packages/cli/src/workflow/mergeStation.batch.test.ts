@@ -6,7 +6,7 @@ import { pollUntil } from "../test-helpers/pollUntil.js";
 import { spawnSync } from "../proc.js";
 import { T, setup } from "./mergeStation.testkit";
 import { defaultExec, type Exec } from "../lineMerge";
-import { BATCH_MAX, withRunTrailer } from "./landBatch";
+import { BATCH_MAX, carryCommits, withRunTrailer } from "./landBatch";
 import { MATE_HOLDER, RUN, fast, holderClone, line, mate, mateLands, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 
 // The waiting half of Land as a merge queue (landBatch.ts): a `cast ship land` that waits in line leaves its head on
@@ -225,6 +225,51 @@ describe("cast ship land waiting in line", () => {
       s.git(s.work, "fetch", "-q", "origin");
       expect(s.git(s.work, "rev-parse", `${r.line}~2`)).toBe(h.top);
       expect(subjects(s, `${h.top}..${r.line}`)[0]).toBe("run_2: two.txt");
+    } finally { s.done(); }
+  }, T);
+
+  test("the holder is past CI with a batch that carries a landing still in line: that one is not stacked twice, and the change behind lands on its pass", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n"), h = holderTests(s);
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]);
+      const dir = holderClone(s);
+      s.git(dir, "fetch", "-q", "origin", h.top, two.sha);
+      const batch = carryCommits(defaultExec, dir, h.top, [two.sha], "run_2");
+      if (!("tip" in batch)) throw new Error("run_2 could not be carried");
+      // CI has answered, so land/run_h is gone, and the before-merge deploy runs.
+      s.git(dir, "push", "-q", "origin", `${batch.tip}:refs/heads/land-top/run_h`);
+      s.git(dir, "push", "-q", "origin", "--delete", "land/run_h");
+      let landed = false, waits = 0;
+      const w = whileInLine(s, () => (w.asked.length && w.seen.at(-1)!.ci === "answered" ? held() : inLine), () => "success");
+      s.answers["/cli/repo-lease/history"] = () => (landed ? { repository: "o/r", holder: null, waiting: [two.place], grants: [] } : inTrain(s, head, [two.place], h.note));
+      const take = s.answers["/cli/repo-lease"]!;
+      s.answers["/cli/repo-lease"] = (body) => {
+        const r = take(body);
+        if (r.held && body.op === "take" && !landed) { landed = true; s.git(dir, "push", "-q", "origin", `${batch.tip}:main`); }
+        return r;
+      };
+      const r = await s.land(head, { ...w.args, landingCi: { sleep: () => { waits++; return Bun.sleep(5); } } });
+      expect(r.code).toBe(0);
+      expect(w.asked).toEqual([r.line]);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(s.git(s.work, "rev-parse", `${r.line}~1`)).toBe(batch.tip);
+      expect(s.originMain()).toBe(r.line);
+      expect(waits).toBeLessThan(3);
+    } finally { s.done(); }
+  }, T);
+
+  test("a red on top of others names what it sits on", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n"), h = holderTests(s);
+      const w = whileInLine(s, () => inLine, (sha) => (sha === h.top ? "success" : "failure"));
+      const show = s.answers["/cli/ci/show"]!;
+      s.answers["/cli/ci/show"] = (b) => (b.sha === h.top ? { requests: [{ run_kind: "landing", status: "completed", conclusion: "success" }] } : show(b));
+      s.answers["/cli/repo-lease/history"] = () => inTrain(s, head, [], h.note);
+      const r = await s.land(head, w.args);
+      expect(r.code).toBe(7);
+      expect(r.line).toContain(`(${head.slice(0, 10)}) on top of the landings ahead of it in line (${h.top.slice(0, 10)})`);
     } finally { s.done(); }
   }, T);
 
@@ -574,6 +619,45 @@ describe("cast ship land holding the lease: a batch", () => {
       s.git(s.work, "fetch", "-q", "origin");
       expect(subjects(s, `${before}..origin/main`).at(-1)).toBe("run_2: two.txt");
       expect(subjects(s, `${before}..origin/main`)).not.toContain("run_3: three.txt");
+    } finally { s.done(); }
+  }, T);
+
+  test("the holder names the commit it lands from before CI until its turn ends, with a CI run or on a pass it had", async () => {
+    for (const passedBefore of [false, true]) {
+      const s = setup();
+      try {
+        const head = s.branch("feature.txt", "new\n"), two = mate(s, "run_2", [["two.txt", "two\n"]]);
+        const named: string[] = [];
+        const top = () => onOrigin(s, `refs/heads/land-top/${RUN}`);
+        const p = line(s, [two.place], "success", () => named.push(top()));
+        if (passedBefore) s.answers["/cli/ci/show"] = () => ({ requests: [{ run_kind: "landing", status: "completed", conclusion: "success" }] });
+        const exec: Exec = (cmd, a, cwd, env) => { if (cmd === "git" && a.includes("push") && a.some((x) => x.endsWith(":main") || x.endsWith(":refs/heads/main"))) named.push(top()); return defaultExec(cmd, a, cwd, env); };
+        expect((await s.land(head, { ...fast, exec })).code).toBe(0);
+        expect(p.asks.length).toBe(passedBefore ? 0 : 1);
+        expect(named.length).toBeGreaterThan(passedBefore ? 0 : 1);
+        expect(new Set(named)).toEqual(new Set([s.originMain()]));
+        expect(top()).toBe("");
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("a landing on main already that has not looked yet is not stacked again", async () => {
+    const s = setup();
+    try {
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]), three = mate(s, "run_3", [["three.txt", "three\n"]]);
+      const dir = holderClone(s);
+      s.write(dir, "other.txt", "other\n"); s.git(dir, "add", "other.txt"); s.git(dir, "commit", "-q", "-m", "other");
+      s.git(dir, "fetch", "-q", "origin", two.sha);
+      const on = carryCommits(defaultExec, dir, s.git(dir, "rev-parse", "HEAD"), [two.sha], "run_2");
+      if (!("tip" in on)) throw new Error("run_2 could not be carried");
+      const head = s.branch("feature.txt", "new\n");
+      s.git(dir, "push", "-q", "origin", `${on.tip}:main`);
+      line(s, [two.place, three.place]);
+      expect((await s.land(head, fast)).code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin");
+      const landed = subjects(s, `${on.tip}..origin/main`);
+      expect(landed.length).toBe(2);
+      expect(landed[1]).toBe("run_3: three.txt");
     } finally { s.done(); }
   }, T);
 

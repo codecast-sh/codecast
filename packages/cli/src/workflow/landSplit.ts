@@ -16,7 +16,7 @@ import os from "node:os";
 import * as path from "node:path";
 import { contentsHeld, undoneChanges, type Exec } from "../lineMerge.js";
 import { failingJobs, failureLabels, greenLength, landingCi, landingRequest, ownPass, passed, readGate, redBrief, shareFailure, type Gate, type LandingCiArgs, type Probe, type Show, type Split } from "./landingCi";
-import { batchMates, batchNames, forgetMates, makeBatch, redBranch, runName, stackMates, type Mate, type StackedMate } from "./landBatch";
+import { batchMates, batchNames, forgetMates, makeBatch, nameTop, redBranch, runName, stackMates, type Mate, type StackedMate } from "./landBatch";
 import { noteCommand } from "./runNoteCmd";
 import { quickJudge, type QuickRed, type QuickStep } from "./quickTests";
 
@@ -99,21 +99,26 @@ async function judgeOnce(o: Parameters<typeof judgeLanding>[0]): Promise<{ code:
   const batch = o.batching && o.gate?.on && o.repository ? { ...o, repository: o.repository, undone, quick } : null;
   const mates = batch ? await batchMates(batch) : [];
   const proven = batch ? await provenStack({ ...batch, mates, runner: o.gate!.name }) : null;
-  if (proven && proven !== "running") { forgetMates(o.exec, o.at, mates); return proven; }
-  const alone = proven === "running" || !mates.length || (mates.length < WORTH_A_RUN && await ownPass({ ...batch!, runner: o.gate!.name }));
+  const names = (top: string) => { if (batch) nameTop(o.exec, o.at, o.runId, top, o.log); };
+  if (proven && "top" in proven) { forgetMates(o.exec, o.at, mates); names(proven.top); return proven; }
+  const running = !!proven && "running" in proven, ready = proven && "stacked" in proven ? proven.stacked : undefined;
+  const alone = running || !mates.length || (mates.length < WORTH_A_RUN && await ownPass({ ...batch!, runner: o.gate!.name }));
   if (alone) forgetMates(o.exec, o.at, mates);
-  const made = alone ? single : await makeBatch({ ...batch!, mates });
+  const made = alone ? single : await makeBatch({ ...batch!, mates, ready });
   if ("own" in made) return ownRed(made.own);
   if ("failed" in made) return { code: 2, line: made.failed };
   // With nothing stacked the quick tests have not seen the change yet.
-  const own = made.stacked.length || proven === "running" ? null : await quick?.(o.tip);
+  const own = made.stacked.length || running ? null : await quick?.(o.tip);
   if (own) return ownRed(own);
+  names(made.top);
   const prefixes = made.stacked.length ? [o.tip, ...made.stacked.slice(0, -1).map((b) => b.commit)] : undefined;
   const red = await landingCi({ repository: o.repository, runId: o.runId, tip: made.top, ...(o.unmarked ? { unmarked: o.unmarked } : {}), ...(o.gate ? { gate: o.gate } : {}),
     ...(prefixes ? { prefixes } : {}), onto: o.onto, at: o.at, post: o.post, exec: o.exec, log: o.log, taskId: o.task, ...o.ci });
   if (!red) return made;
   if ("code" in red) return red;
-  return blameBatch({ ...o, repository: o.repository!, stacked: made.stacked, split: red.split });
+  const kept = await blameBatch({ ...o, repository: o.repository!, stacked: made.stacked, split: red.split });
+  if ("top" in kept) names(kept.top);
+  return kept;
 }
 
 /** How many waiting landings make a batch worth its CI run to a holder CI has passed already. With fewer it lands alone
@@ -122,21 +127,21 @@ const WORTH_A_RUN = 4;
 
 /**
  * The longest stack of the holder and its mates CI has passed already, tested while they waited (trainCi.ts): it lands
- * with no quick test and no CI run. "running": none is, and CI still runs on the holder's own tip, which its turn waits
- * for rather than asking anew; the landings behind it are tested on top of that commit. Null: the turn judges the
+ * with no quick test and no CI run. `running`: none is, and CI still runs on the holder's own tip, which its turn waits
+ * for rather than asking anew; the landings behind it are tested on top of that commit. `stacked` alone: the turn judges that
  * batch itself, as it does with a line long enough to be worth a run where only the holder's own tip passed.
  */
-async function provenStack(o: Parameters<typeof judgeLanding>[0] & { repository: string; mates: Mate[]; runner: string | null; undone: (base: string, landing: string, head: string) => string[] }): Promise<Kept | "running" | null> {
-  const { stacked } = o.mates.length ? await stackMates({ ...o, top: o.tip, quick: null, log: () => {}, keepRefs: true }) : { stacked: [] };
+async function provenStack(o: Parameters<typeof judgeLanding>[0] & { repository: string; mates: Mate[]; runner: string | null; undone: (base: string, landing: string, head: string) => string[] }): Promise<Kept | { running: true } | { stacked: StackedMate[] }> {
+  const { stacked } = o.mates.length ? await stackMates({ ...o, top: o.tip, quick: null, keepRefs: true }) : { stacked: [] };
   const show = (sha: string): Promise<Show> => o.post("/cli/ci/show", { repository: o.repository, sha }).catch(() => ({}));
   const shows = await Promise.all([o.tip, ...stacked.map((b) => b.commit)].map(show));
   let n = shows.map((r) => passed(r, o.runner)).lastIndexOf(true);
   if (n < 0 && o.unmarked && passed(await show(o.unmarked), o.runner)) n = 0;
-  if (n < 0) { const status = landingRequest(shows[0])?.status; return status && status !== "completed" ? "running" : null; }
-  if (n === 0 && o.mates.length >= WORTH_A_RUN) return null;
+  if (n < 0) { const status = landingRequest(shows[0])?.status; return status && status !== "completed" ? { running: true } : { stacked }; }
+  if (n === 0 && o.mates.length >= WORTH_A_RUN) return { stacked };
   const carried = stacked.slice(0, n), top = carried.at(-1)?.commit ?? o.tip;
   const names = n ? batchNames(o.runId, o.task, carried) : "";
-  if (n && o.exec("git", ["checkout", "-q", "--detach", top], o.at).status !== 0) return null;
+  if (n && o.exec("git", ["checkout", "-q", "--detach", top], o.at).status !== 0) return { stacked };
   o.log(`CI already passed ${short(top)} while it waited in line, so it lands with no run of its own${n ? `: ${names}` : ""}`);
   return { top, stacked: carried, names };
 }
