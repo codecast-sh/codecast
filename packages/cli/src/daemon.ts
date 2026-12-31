@@ -493,7 +493,7 @@ import { darwinExecStrings } from "./darwinProcess.js";
 import { createPsSnapshots, mayBeAgent, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
 import { followsCredentialStore, onDefaultTmuxSocket, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxSessionEnvUpdates, tmuxSessionKeyOf, withoutSessionIds } from "./processEnv.js";
 import { lastPermissionMode, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
-import { dropGreySuggestion } from "./greySuggestion.js"; import { claudeOfferKeepOption } from "./claudeOffers.js"; import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
+import { dropGreySuggestion } from "./greySuggestion.js"; import { offerKeepOption } from "./agentOffers.js"; import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
   fetchExport,
   hasResumableMessages,
@@ -16262,10 +16262,10 @@ async function checkForInteractivePrompt(
       log(`Session ${sessionId.slice(0, 8)} is at the bypass-permissions warning; no card`);
       return "other";
     }
-    // Claude Code's offers to change its own settings: the standing answer is
-    // the row that keeps what the session runs with. Each read before a key
+    // An agent's offer to change its own settings: the standing answer is the
+    // row that keeps what the session runs with. Each read before a key
     // must still show the offer. A highlight that keeps refusing gets a card.
-    const keep = claudeOfferKeepOption(paneContent);
+    const keep = offerKeepOption(paneContent);
     if (keep) {
       // A pane older than this daemon may carry a card the last one posted.
       const earlierCard = await tmuxSessionCreatedAtMs(tmuxTarget) < daemonStartedAt
@@ -16274,9 +16274,9 @@ async function checkForInteractivePrompt(
       // heartbeat and a held delivery can all be here at once.
       const answered = await withTmuxLock(tmuxTarget, async () => {
         const { stdout: now } = await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxTarget, "-S", "-30"]);
-        if (claudeOfferKeepOption(now) !== keep) return null;
+        if (offerKeepOption(now) !== keep) return null;
         return selectHighlightedOption(tmuxTarget, (line) => selectRowHasLabel(line, keep),
-          "a Claude Code settings offer", tmuxExec, (text) => (claudeOfferKeepOption(text) === keep ? text.split("\n") : []));
+          "an agent's settings offer", tmuxExec, (text) => (offerKeepOption(text) === keep ? text.split("\n") : []));
       });
       if (answered) await closeSyntheticPrompt(sessionId, conversationId, syncService, keep, earlierCard);
       if (answered !== false || highlightFailureCount(tmuxTarget) < HIGHLIGHT_HOLD_AFTER_FAILURES) return "other";
@@ -17546,10 +17546,10 @@ export function planHighlightStep(lines: string[], isTarget: (line: string) => b
   const delta = targetIdx - cursorIdx;
   return { action: "move", key: delta > 0 ? "Down" : "Up", times: Math.abs(delta) };
 }
-// A select list row names this label: the cursor glyph and a right-hand
-// description column are chrome around it.
+// A select list row names this label: the cursor glyph, the row's number and a
+// right-hand description column are chrome around it.
 export function selectRowHasLabel(line: string, label: string): boolean {
-  return line.replace(/^\s*[❯›>]?\s*/, "").split(/\s{3,}/)[0].trim() === label.trim();
+  return line.replace(/^\s*[❯›>]?\s*(?:\d+[.)]\s+)?/, "").split(/\s{3,}/)[0].trim() === label.trim();
 }
 async function paneInUnvouchedClone(target: string, exec: typeof tmuxExec): Promise<boolean> {
   try {
