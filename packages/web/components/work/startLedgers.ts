@@ -14,7 +14,7 @@ type TriggerFacts = {
   schedule: "once" | "recurring" | "event" | string | undefined;
   intervalMs?: number | null;
   agent?: string | null;
-  /** Whose account or profile pays, when the trigger carries a pin ("account work"). */
+  /** Whose account or profile pays ("account work"), or the machine's login. */
   pin?: string | null;
   /** The definition it runs as, with what that holds it to ("scout, read-only"). */
   definition?: string | null;
