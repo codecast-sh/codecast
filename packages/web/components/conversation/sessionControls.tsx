@@ -53,14 +53,14 @@ import { useInboxStore, isConvexId, convBucketMap, type BucketItem, resolveCloud
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { withoutUndo } from "../../store/undoStack";
 import { getLabelColor } from "../../lib/labelColors";
-import { browseProjectOrder, frequentProjectChips } from "../../lib/recentProjectPaths";
+import { browseProjectOrder, folderTeam, frequentProjectChips } from "../../lib/recentProjectPaths";
 import { ChevronDown, Search } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { useHostLoads } from "../../hooks/useHostLoads";
 import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
 import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
-import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
+import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick, pickInForce } from "../../lib/machinePicker";
 import { commitProjectSwitch } from "../../lib/projectSwitch";
 import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, machineSwitchDropsClaudeProfile, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
@@ -206,14 +206,15 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const roster = useSessionMachines();
   const recentProjects = useNewSessionProjects({ machines: roster });
   const folder = storeSession?.project_path || storeSession?.git_root || conversation.git_root || conversation.project_path;
-  const project = folder && recentProjects.find(p => p.path === folder);
-  const sessionTeam = project ? project.team_id : storeSession?.team_id;
-  const devices = useMemo(() => teamMachines(roster, sessionTeam, [storeSession?.owner_device_id]), [roster, sessionTeam, storeSession?.owner_device_id]);
-  // listDevices comes back sorted by last_seen; chips hold still instead.
-  const machineChips = useMemo(() => [...devices].sort(compareMachineChips), [devices]);
+  const listedTeam = folderTeam(recentProjects, folder);
+  const sessionTeam = listedTeam === undefined ? storeSession?.team_id : listedTeam;
   // A machine chosen on purpose for this stub (by its launcher, or a chip click
   // before a remount) holds over the defaults; a defaulted stamp does not.
-  const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(() => initialMachinePick(storeSession));
+  const [pick, setPick] = useState(() => ({ id: initialMachinePick(storeSession), pool: !!storeSession?.picked_pool }));
+  const pickedDeviceId = pickInForce(pick, storeSession);
+  const devices = useMemo(() => teamMachines(roster, sessionTeam, [storeSession?.owner_device_id, pickedDeviceId]), [roster, sessionTeam, storeSession?.owner_device_id, pickedDeviceId]);
+  // listDevices comes back sorted by last_seen; chips hold still instead.
+  const machineChips = useMemo(() => [...devices].sort(compareMachineChips), [devices]);
   // Machine picker rests as a single pill showing where the session will run;
   // clicking it unfolds the full chip row for an explicit pick.
   const [machinesOpen, setMachinesOpen] = useState(false);
@@ -503,7 +504,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       handleSwitch(route.path);
       return;
     }
-    setPickedDeviceId(route.deviceId);
+    setPick({ id: route.deviceId, pool: false });
     setSessionTargetDevice(stubId, route.deviceId, { picked: true });
     handleSwitch(route.path, undefined, route.deviceId);
   }, [machineChips, machineOpts, selectedDeviceId, handleSwitch, setSessionTargetDevice, stubId]);
@@ -540,7 +541,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // The DROPDOWN is the standing choice: every transition goes through the
     // pure helpers so cloudMode === isCloudHost(picked) holds by construction.
     const next = machineSelectionAfterPick(d);
-    setPickedDeviceId(next.pickedDeviceId);
+    setPick({ id: next.pickedDeviceId, pool: pool && !!d.routing_pool });
     setSessionTargetDevice(stubId, next.pickedDeviceId, { picked: true, pool: pool ? d.routing_pool : undefined });
     // Remember the choice: it becomes the picker's default for subsequent NEW
     // sessions, which is what makes "explicit every time" cost one click total
@@ -552,7 +553,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // but the label/tooltip shouldn't show a path the machine doesn't have). A
     // cloud host is never remapped to its own roots: the laptop path is the
     // evidence the placement predicate needs. No folder yet → machine only.
-    const remapped = currentProject ? projectPathOnPick(d, currentProject) : null;
+    // A pool keeps the folder too: the project list says whose team it is, and
+    // the session may go to another member than this one.
+    const remapped = currentProject && !pool ? projectPathOnPick(d, currentProject) : null;
     handleSwitch(remapped, undefined, d.device_id);
   }, [currentProject, handleSwitch, updateClientUI, setSessionTargetDevice, stubId]);
 
@@ -564,7 +567,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const toggleCloudMode = useCallback(() => {
     const next = machineSelectionAfterCloudToggle(machineChips, machineOpts, !cloudMode);
     if (next.pickedDeviceId === null && !cloudMode) return;
-    setPickedDeviceId(next.pickedDeviceId);
+    setPick({ id: next.pickedDeviceId, pool: false });
     setSessionTargetDevice(stubId, next.pickedDeviceId, { picked: true });
     handleSwitch(currentPath ?? null, undefined, next.pickedDeviceId);
   }, [cloudMode, machineChips, machineOpts, currentPath, handleSwitch, setSessionTargetDevice, stubId]);

@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { FAKE_BOX, installFakeNamespace } from "../test-helpers/fakeNamespace";
-import { chooseCloudHost, CloudHostFull, headroomFromProbe, sizeFor, tooSmallFor, type Headroom, type HostChoiceDeps } from "./hostHeadroom";
+import { policiesInScope, chooseCloudHost, CloudHostFull, headroomFromProbe, sizeFor, tooSmallFor, type Headroom, type HostChoiceDeps } from "./hostHeadroom";
 import { placementStays } from "./cli";
 import { defaultHostOf, writeHosts, type CloudHost } from "../browser/cloudHost";
 
@@ -319,4 +319,12 @@ test("the autoscale cap is per pool: another pool's added hosts leave it free, a
   const pick = (otherPools: string[]) => chooseCloudHost("full", () => {}, { fallback: true, autoscale, eligible: new Set(["dev-full"]), otherPools: new Set(otherPools) }, deps(roster, { full: { fit: false, why: "busy" } }, []));
   expect(pick(["dev-extra"]).launch?.like.id).toBe("full");
   expect(() => pick([])).toThrow("already added 1 of 1");
+});
+
+test("a session outside a pool never launches from the pool's template, so the pool's cap holds", () => {
+  const policies = [{ device_id: "dev-pooled" }, { device_id: "dev-free" }];
+  // On a host in no pool, of the pool's team: the pool's hosts are eligible, and in another pool than the session.
+  expect(policiesInScope(policies, { eligible: new Set(["dev-pooled", "dev-free"]), otherPools: new Set(["dev-pooled"]) })).toEqual([{ device_id: "dev-free" }]);
+  expect(policiesInScope(policies, { eligible: new Set(["dev-pooled"]), otherPools: new Set() })).toEqual([{ device_id: "dev-pooled" }]);
+  expect(policiesInScope(policies, {})).toEqual(policies);
 });

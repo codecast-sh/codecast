@@ -109,6 +109,15 @@ function placementDeps(): HostChoiceDeps {
   };
 }
 
+/**
+ * The autoscale policies a session may launch under. A pool's template serves
+ * its own pool alone: a session outside it may use the pool's awake hosts, but
+ * a host launched for it would be filed in no pool and pass the pool's cap.
+ */
+export function policiesInScope<P extends { device_id: string }>(policies: P[], scope: { eligible?: ReadonlySet<string>; otherPools?: ReadonlySet<string> }): P[] {
+  return policies.filter((p) => (!scope.eligible || scope.eligible.has(p.device_id)) && !scope.otherPools?.has(p.device_id));
+}
+
 /** Autoscale as the laptop applies it: the template to copy, how many hosts it may add, at what size. */
 export interface AutoscalePlan {
   template: CloudHost;
