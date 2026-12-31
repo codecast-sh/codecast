@@ -1201,7 +1201,7 @@ export const releaseDeadParentChildren = internalMutation({
 // needing the person. A block the session keeps pinned over later turns is the same ask and
 // is not told again, so it is looked at again. `once` is the catch-up pass's
 // look (settleCatchUp.ts), which books no other.
-export async function performRaiseHeldAsk(ctx: any, args: { conversation_id: Id<"conversations">; episode: string; once?: boolean }): Promise<"raised" | "later" | "over"> {
+export async function performRaiseHeldAsk(ctx: any, args: { conversation_id: Id<"conversations">; episode?: string; once?: boolean }): Promise<"raised" | "later" | "over"> {
   const conv = await ctx.db.get(args.conversation_id);
   if (!conv || conv.inbox_killed_at || isClosedSession(conv) || conv.hand_wake_notified_key !== args.episode) return "over";
   const blocked = conv.thread_state_status === "blocked";
@@ -1219,7 +1219,7 @@ export async function performRaiseHeldAsk(ctx: any, args: { conversation_id: Id<
 }
 
 export const raiseHeldAsk = internalMutation({
-  args: { conversation_id: v.id("conversations"), episode: v.string(), once: v.optional(v.boolean()) },
+  args: { conversation_id: v.id("conversations"), episode: v.optional(v.string()), once: v.optional(v.boolean()) },
   handler: (ctx, args) => performRaiseHeldAsk(ctx, args),
 });
 

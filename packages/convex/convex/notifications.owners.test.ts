@@ -57,6 +57,18 @@ describe("agent owners answer a session's waits", () => {
     expect([answered.conv.wait_up_at, plain.conv.wait_up_at, answered.booked.length + plain.booked.length]).toEqual([undefined, undefined, 0]);
   });
 
+  test("a session with a card open to a colleague still brings its people what its pin asks of them", async () => {
+    const { ctx, tables } = roleWorld(true);
+    (tables.session_decisions ??= []).push({ _id: "d1", conversation_id: "conv1", status: "pending", question: "Change the support page?" });
+    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+    const conv = tables.conversations[0];
+    // The card is the one ask the role hears of, so nothing says it was told of the pin.
+    expect(conv.hand_wake_notified_key).toBeUndefined();
+    Object.assign(conv, { thread_state: "Four answers to come\nYou: may the invoice reply go out", thread_state_status: "blocked" });
+    expect(await performRaiseHeldAsk(ctx as any, { conversation_id: "conv1" as any, once: true })).toBe("raised");
+    expect(conv.wait_up_at).toBeGreaterThanOrEqual(now);
+  });
+
   test("a held ask goes to its people though a machine's turn came after its pin; the catch-up look books no other", async () => {
     const asked = async (patch: Rec, messages: Rec[] = []) => {
       const { ctx, tables } = roleWorld(true);
