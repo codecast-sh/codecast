@@ -20,7 +20,7 @@ import { SwitchReview } from "./consequential/ConsequentialSwitch";
 import Link from "next/link";
 import { Check, Hourglass, Loader2, RefreshCw, TimerReset, Zap } from "lucide-react";
 import { exhaustionBannerCopy, isExhaustionCurrent, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { accountDisplayName, describeDecision, pendingProposal, formatAgo, standingLabel } from "@codecast/shared/contracts";
+import { accountDisplayName, describeDecision, pendingProposal, formatAgo, RECORDS_KEPT_NOTE, standingLabel } from "@codecast/shared/contracts";
 import { useLimitRecovery } from "../hooks/useLimitRecovery";
 import { useInboxStore } from "../store/inboxStore";
 import { DISPATCH_REFUSED, latestSessionCommand, switchPending } from "../lib/sessionCommands";
@@ -69,6 +69,10 @@ export function LimitParkCard({
     const row = conversationId ? s.sessions[conversationId] : undefined;
     return codex ? row?.codex_account : row?.cc_account;
   });
+
+  // On a machine kept for its records nothing resumes by itself, whatever the
+  // person's recovery mode (convex lib/recordsHold.ts).
+  const keptForRecords = useInboxStore((s) => !!conversationId && s.sessions[conversationId]?.session_error === RECORDS_KEPT_NOTE);
 
   const profiles: Profile[] = (codex ? device?.codex_accounts?.profiles : device?.profiles) ?? [];
   // Only one model's week is spent ("Fable limit"). That week is per account:
@@ -142,6 +146,8 @@ export function LimitParkCard({
   let nextIcon = <Hourglass className="h-3 w-3 shrink-0" />;
   if (!live) {
     next = "The session continued after this.";
+  } else if (keptForRecords) {
+    next = "Parked until you continue it.";
   } else if (resetPassed) {
     next = "The window is open again and nothing resumed the session — continue it.";
   } else if (otherModelLabel && canSwitch) {
