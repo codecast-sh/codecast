@@ -39,6 +39,7 @@ export const SESSION_WORD_READS: Record<string, number> = {
   "idleSummary": 2,
   "lib/agentOwnerWaits": 2,
   "lib/attachJudge": 1,
+  "lib/cardUntil": 1,
   "lib/castPlayer": 7,
   "lib/changeApprovalCards": 2,
   "lib/changeApprovalReads": 1,
