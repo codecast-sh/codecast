@@ -207,7 +207,7 @@ test("a held session that finished by itself is left alone", async () => {
 test("a switched session is owed a continue on a limit banner or an open turn, and nothing once it answered", async () => {
   const { readFileSync } = await import("node:fs");
   const { functionBlock } = await import("./test-helpers/sourceRegion.js");
-  const { classifyTranscriptTail, jsonlTailApiError, readFileTailSync } = await import("./daemon.js");
+  const { tailTurnFinished, readFileTailSync } = await import("./daemon.js");
   const source = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
   const code = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, "switchParkOf").text);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "switch-park-"));
@@ -221,8 +221,8 @@ test("a switched session is owed a continue on a limit banner or an open turn, a
   };
   try {
     for (const [id, text] of Object.entries(transcripts)) fs.writeFileSync(path.join(dir, `${id}.jsonl`), text + "\n");
-    const parkOf = new Function("fs", "findSessionFile", "readFileTailSync", "jsonlTailApiError", "classifyTranscriptTail", "buildReverseConversationCache", "readConversationCache", `${code}; return switchParkOf;`)(
-      fs, (id: string) => (transcripts[id] ? { path: path.join(dir, `${id}.jsonl`) } : null), readFileTailSync, jsonlTailApiError, classifyTranscriptTail, () => ({}), () => ({}),
+    const parkOf = new Function("fs", "findSessionFile", "readFileTailSync", "tailTurnFinished", "buildReverseConversationCache", "readConversationCache", `${code}; return switchParkOf;`)(
+      fs, (id: string) => (transcripts[id] ? { path: path.join(dir, `${id}.jsonl`) } : null), readFileTailSync, tailTurnFinished, () => ({}), () => ({}),
     ) as (conv: string, session?: string) => SwitchPark;
     expect(parkOf("c1", "banner")).toMatchObject({ owed: true });
     expect(parkOf("c2", "dialog")).toMatchObject({ owed: true });

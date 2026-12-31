@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as interactivePrompt from "./interactivePrompt.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { closedSyntheticPrompts, keepSyntheticPrompts, lastEmittedSyntheticPrompt, LedgerMap, nextSyntheticPromptUuid, retireGonePrompt } from "./syntheticPromptLedger.js";
-import { closeSyntheticPrompt } from "./daemon.js";
+import { closeSyntheticPrompt, jsonlTailEndsWithLimitBanner, tailTurnFinished } from "./daemon.js";
 
 // Regression coverage for the eternal open question (2026-08-21, "Product
 // aggregation super page"): a scraped TUI menu (a /model confirmation) has no
@@ -101,7 +102,7 @@ describe("a card its daemon did not live to close", () => {
   const QUESTION = "Ship the change?\n❯ 1. Deploy\n  2. Deny\nEnter to select · Esc to cancel";
   const IDLE = "All done.\n\n❯ \n";
 
-  function restarted(asksInTranscript = false) {
+  function restarted(asksInTranscript = false, more: Record<string, unknown> = {}) {
     lastEmittedSyntheticPrompt.set(SID, UUID);
     const calls: Added[] = [];
     const pending = new Map<string, any>();
@@ -124,7 +125,7 @@ describe("a card its daemon did not live to close", () => {
       usageLimitMenuBanner: () => null, spendLimitDialogBanner: () => null, permissionRecordPending: new Map(),
       sessionHasPendingAskUserQuestion: () => asksInTranscript, autoDenyDeadline: () => null,
       nextSyntheticPromptUuid, interactivePromptMessageUuid: () => UUID, sessionPromptAnchor: () => "",
-      lastSentAgentStatus: new Map(), sendAgentStatus: () => {},
+      lastSentAgentStatus: new Map(), sendAgentStatus: () => {}, ...more,
     };
     const check = new Function(...Object.keys(deps), `${code}; return heartbeatHealthCheck;`)(...Object.values(deps)) as (id: string) => Promise<void>;
     return {
@@ -172,6 +173,27 @@ describe("a card its daemon did not live to close", () => {
     expect(d.closed()).toEqual([]);
     await d.beat(IDLE, 1);
     expect(d.closed()).toEqual([`${UUID}-closed`]);
+  });
+
+  // jx728q3w, 2026-12-31: a session finished three days earlier showed Claude Code's limit dialog over a background
+  // compaction. Its hourly banner moved the whole machine to another account four times.
+  test("a limit dialog is reported as a park only while the session's turn is open", async () => {
+    const LIMIT = "What do you want to do?\n❯ 1. Stop and wait for limit to reset\n  2. Wait here, then continue automatically shortly\n  3. Switch to usage credits\nenter to confirm · esc to cancel";
+    const prompt = JSON.stringify({ type: "user", message: { role: "user", content: "run the paid test" } });
+    const answer = JSON.stringify({ type: "assistant", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "The paid test passed." }] } });
+    let transcript = `${prompt}\n${answer}\n`;
+    const d = restarted(false, {
+      usageLimitMenuBanner: interactivePrompt.usageLimitMenuBanner, createHash, jsonlTailEndsWithLimitBanner, tailTurnFinished,
+      findSessionJsonlPath: () => "transcript", readFileTailSync: () => transcript,
+      addOwnMessages: (sync: any, params: Added) => sync.addMessages(params),
+    });
+    for (const seconds of [0, 60, 3600]) await d.beat(LIMIT, seconds);
+    expect(d.calls).toEqual([]);
+    // A message clears the dialog and opens a turn, which the limit stops within the same hour.
+    await d.beat(IDLE, 91);
+    transcript += `${prompt}\n`;
+    for (const seconds of [60, 60]) await d.beat(LIMIT, seconds);
+    expect(d.calls.flatMap((c) => c.messages.map((m) => m.content))).toEqual(["You've hit your usage limit · parked at the usage limit dialog"]);
   });
 
   test("a close the server never got is tried again under the same id", async () => {
