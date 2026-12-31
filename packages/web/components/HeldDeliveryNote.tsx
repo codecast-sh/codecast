@@ -2,8 +2,10 @@ import type { ReactNode } from "react";
 import { describeHold } from "@codecast/shared/contracts";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { useConversationOwnerDevice } from "../hooks/useConversationOwnerDevice";
+import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useDaemonHealth } from "../hooks/useDaemonHealth";
 import { useT } from "../hooks/useI18n";
+import { sendIsHeld } from "../store/inboxOverlays";
 import { useInboxStore } from "../store/inboxStore";
 import { useRosterDevice } from "./DeviceBadge";
 import { HoldFixButton } from "./HoldFixButton";
@@ -38,7 +40,9 @@ export function HeldDeliveryNote({
   const device = useRosterDevice(ownerDeviceId);
   const health = useDaemonHealth(ownerDeviceId);
   const agentType = useInboxStore((s) => (conversationId ? (s.sessions[conversationId] ?? s.conversations[conversationId])?.agent_type : undefined));
-  const hold = describeHold(reason);
+  const now = useCoarseNow(30_000);
+  const stalled = useInboxStore((s) => !!conversationId && sendIsHeld(s.sessions[conversationId], now));
+  const hold = describeHold(reason, stalled);
   const label = hold.onMachine && device ? t("{cause} on {machine}", { cause: hold.label, machine: deviceDisplayName(device) }) : hold.label;
   const note = (
     <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-held" title={reason}>
