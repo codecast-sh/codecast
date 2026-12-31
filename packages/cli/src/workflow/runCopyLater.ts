@@ -191,11 +191,16 @@ export async function tryDueCopies(log: (line: string) => void, start: (run: str
 
 async function tryInChild(run: string): Promise<string> {
   const [{ spawn }, { selfExecArgv }] = await Promise.all([import("../proc.js"), import("../selfExec.js")]);
-  const child = spawn("nice", ["-n", "19", ...selfExecArgv("workflow", "run-daemon", run, "--own-copy")], { detached: true, cwd: "/", stdio: ["ignore", "pipe", "ignore"], env: process.env });
+  // A file and not a pipe: one word on a pipe whose daemon is gone could end the try in the middle of a removal.
+  const errFile = path.join(notesDir(), "last-try.err");
+  const errFd = fs.openSync(errFile, "w", 0o600);
+  const child = spawn("nice", ["-n", "19", ...selfExecArgv("workflow", "run-daemon", run, "--own-copy")], { detached: true, cwd: "/", stdio: ["ignore", "pipe", errFd], env: process.env });
+  fs.closeSync(errFd);
   let out = "";
   child.stdout?.on("data", (d) => { out = (out + d).slice(-2000); });
+  const last = (text: string) => text.trim().split("\n").pop();
   return new Promise((resolve, reject) => {
     child.on("error", reject);
-    child.on("close", (code) => resolve(out.trim().split("\n").pop() || `${run}: the try ended with ${code} and said nothing`));
+    child.on("close", (code) => resolve(last(out) || `${run}: the try ended with ${code} and said ${last(fs.readFileSync(errFile, "utf-8").slice(-2000)) || "nothing"}`));
   });
 }
