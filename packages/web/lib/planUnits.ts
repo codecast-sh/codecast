@@ -188,20 +188,27 @@ const draft = (kind: PlanUnitKind, node: Nodes, ctx: Ctx, extra: Draft["extra"] 
  * unit before it. The footnotes the page draws at the end are one unit.
  */
 export function planUnits(md: string): PlanUnit[] {
-  const tree = parseMarkdown(md);
+  // A line end is no part of what the page draws: a plan saved with CRLF and the same plan with LF are the same plan (a code block keeps its line ends in its text).
+  const tree = parseMarkdown(md.includes("\r") ? md.replace(/\r\n?/g, "\n") : md);
   const ctx: Ctx = { ...refsOf(tree), order: [] };
   const drafts: Draft[] = [];
   let leading: string[] = [];
+  // The block before this one, bar the definitions the page does not draw: a numbered list straight after another one counts on from nothing.
+  let before: Nodes | null = null;
   for (const node of tree.children as Nodes[]) {
     if (node.type === "definition" || node.type === "footnoteDefinition") continue;
     const first = drafts.length;
+    const after = before;
+    before = node;
     if (node.type === "html") {
       const text = squash(node.value);
       if (drafts.length) drafts[drafts.length - 1].html.push(text); else leading.push(`${text}${HIDDEN}before`);
       continue;
     }
     if (node.type === "list") {
-      for (const item of node.children) drafts.push({ ...draft("item", item, ctx, { list: node.ordered ? "ol" : "ul", ...(node.ordered ? { numbering: String(node.start ?? 1) } : {}) }), html: [] });
+      // `1. 2. 3. 4.` that becomes `1. 2. 1) 2)` draws 1 2 1 2: the second list starts over, so its items are marked as that.
+      const restart = node.ordered && after?.type === "list" && after.ordered ? "+" : "";
+      for (const item of node.children) drafts.push({ ...draft("item", item, ctx, { list: node.ordered ? "ol" : "ul", ...(node.ordered ? { numbering: `${node.start ?? 1}${restart}` } : {}) }), html: [] });
     } else if (node.type === "table") {
       const d = draft("table", node, ctx);
       d.raw = node.children.map((row) => row.children.map((cell) => squash(walk(cell, ctx, blank(), ""))).join(" | ")).join("\n");
