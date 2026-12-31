@@ -190,9 +190,11 @@ export const agentTaskTables = {
     // Set by agentTasks.parkRunAtLimit, consumed by the claim.
     parked_run_session_uuid: v.optional(v.string()),
     // When the block that parked the run stood (blockedAt of its conversation), kept beside the session id until the firing
-    // ends or is replaced. The trigger stands aside for a run only on a message in that conversation newer than this
-    // (parkedRunLook), and recovery leaves a resumed run to it only while it is set (heldByTrigger). A row parked before
-    // this field has none, and its trigger takes the run as it always did.
+    // ends or is replaced. A firing given back with the parked run kept moves it to then (givenBackPark), so the frame the
+    // firing typed is older. The trigger stands aside for a run only on a user-role message in that conversation newer than
+    // this (parkedRunLook, wentOnAfterPark), Run now drops the park on the same evidence, and recovery leaves a resumed run
+    // to its trigger after the first beat only while it is set (heldByTrigger). A row parked before this field has none,
+    // and its trigger takes the run as it always did.
     parked_run_at: v.optional(v.number()),
     // Denormalized newest precheck skip, same role as last_run_* above: the
     // trigger rows and `cast trigger log` read one row, not the skip history.

@@ -9,6 +9,8 @@ import { api, internal } from "./_generated/api";
 import { pinModelLimitParks } from "./lib/modelLimitPins";
 import { heldByTrigger, listBlockedConversations } from "./lib/recoveryParks";
 import { CONTINUED_BY_RECOVERY, LOOK_AGAIN_MS } from "./lib/roleRouteUp";
+import { RESUME_TEXT } from "./pendingMessageWrites";
+import { enqueuePendingMessage } from "./pendingMessages";
 import { H, T0, TOKEN, pinWorld, profile, taskOf } from "./pinWorld.testkit";
 
 setDefaultTimeout(60_000);
@@ -246,17 +248,37 @@ describe.each(kinds)("%s: the run went on without the trigger, and works", (kind
     expect((await p.w.row(p.id)).status).toBe("scheduled");
   });
 
-  test("run now while it works starts nothing, and the firing still ends when the run does", async () => {
+  test("run now while it works is a new firing: the parked run is left to whoever drives it, and counted", async () => {
     const p = await parked(kind);
     await wentOn(p);
     expect(await p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id })).toBe(true);
-    expect(await claim(p.w, p.id)).toBeNull();
-    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD, requested_run_source: "manual" });
-    await wentOn(p, "stopped");
-    expect(await claim(p.w, p.id)).toBeNull();
     const row = await p.w.row(p.id);
-    expect(row).toMatchObject({ status: "completed", run_count: 1 });
-    expect(row.requested_run_source).toBeUndefined();
+    expect(row).toMatchObject({ status: "scheduled", run_count: 1, requested_run_source: "manual" });
+    expect(row.parked_run_session_uuid).toBeUndefined();
+    expect(row.parked_run_at).toBeUndefined();
+    const claimed = await claim(p.w, p.id);
+    expect(claimed).not.toBeNull();
+    expect(claimed.parked_run_session_uuid).toBeUndefined(); // a fresh run, not the one that works on
+    expect(await p.w.row(p.conv)).toMatchObject({ pending_api_error: false });
+  });
+
+  test("run now after the run went on and finished starts a new firing too, with its focus", async () => {
+    const p = await parked(kind);
+    await wentOn(p, "stopped");
+    expect(await p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id, focus: "goal_tree" })).toBe(true);
+    const row = await p.w.row(p.id);
+    expect(row).toMatchObject({ run_count: 1, requested_run_focus: "goal_tree" });
+    expect(row.parked_run_session_uuid).toBeUndefined();
+    expect(await claim(p.w, p.id)).not.toBeNull();
+  });
+
+  test("run now when the run went on and met its limit again resumes it at once, as on main", async () => {
+    const p = await parked(kind);
+    await wentOn(p);
+    await limitAgain(p);
+    await p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id });
+    expect(await p.w.row(p.id)).toMatchObject({ parked_run_session_uuid: THREAD, run_count: 0 });
+    expect(await claim(p.w, p.id)).not.toBeNull();
   });
 
   test("a person who paused the trigger and resumed it meanwhile gets the same look", async () => {
@@ -573,4 +595,132 @@ describe("a run recovery owns is not held during the trigger's next slot", () =>
     const listed = await p.w.t.run(async (ctx: any) => (await listBlockedConversations(ctx, p.w.ids.user, false, false, null)).uncapped.map((c: any) => String(c._id)));
     expect(listed).toContain(String(p.conv));
   });
+});
+
+describe("the trigger's own resume is not proof that the run went on", () => {
+  const frame = async (p: Pick<Parked, "w" | "conv">, status = "stopped", at = Date.now() - 1000) => { await wentOn(p, status as any, at); };
+  const lapse = async (p: Pick<Parked, "w" | "id">) => { await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 })); await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {}); };
+  const again = async (p: Pick<Parked, "w" | "id">) => { await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: Date.now() - 1 })); return claim(p.w, p.id, { daemon_id: "d2" }); };
+
+  for (const [name, task] of [["one-off", {}], ["repeating", { schedule_type: "recurring", interval_ms: H }]] as const) {
+    test(`${name}: the frame syncs, the daemon dies before the first beat, and the next claim takes the run`, async () => {
+      const p = await parked("claude", { mode: "off", task });
+      expect(await claim(p.w, p.id)).not.toBeNull();
+      await frame(p);
+      await lapse(p);
+      expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD });
+      expect((await p.w.row(p.id)).parked_run_at).toBeGreaterThan(Date.now() - 5000);
+      expect(await again(p)).not.toBeNull();
+      expect(await p.w.row(p.id)).toMatchObject({ status: "running", run_count: 0 });
+    });
+  }
+
+  test("a launch that fails after the frame landed is taken again", async () => {
+    const p = await parked("claude", { mode: "off" });
+    await claim(p.w, p.id);
+    await frame(p);
+    await p.w.t.mutation(api.agentTasks.failTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", error: "tmux is not installed" });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD });
+    expect(await again(p)).not.toBeNull();
+  });
+
+  test("a firing a stopping daemon hands back is taken again", async () => {
+    const p = await parked("claude", { mode: "off" });
+    const claimed = await claim(p.w, p.id);
+    await frame(p);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.conv, { agent_task_id: undefined }));
+    expect(await p.w.t.mutation(api.agentTasks.handBackFirings, { api_token: TOKEN, daemon_id: "d1", firings: [{ task_id: p.id, claimed_at: claimed.firing_claimed_at }] })).toBe(1);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD });
+    expect(await again(p)).not.toBeNull();
+  });
+
+  test("a run that lives on after only the daemon restarted is not started a second time", async () => {
+    const p = await parked("claude", { mode: "off" });
+    await claim(p.w, p.id);
+    await frame(p, "working");
+    await lapse(p);
+    await wentOn(p, "working", Date.now() + 2000); // the run goes on: its next user row is after the give-back
+    expect(await again(p)).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD, run_count: 0 });
+    await wentOn(p, "stopped", Date.now() + 3000);
+    await p.w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("managed_sessions").first())._id, { agent_status_updated_at: Date.now() + 4000 })); // it stopped after that row
+    expect(await again(p)).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1 });
+  });
+});
+
+describe.each(kinds)("%s: a message already handed to the agent is not one that has not landed", (kind) => {
+  const typed = (p: Pick<Parked, "w" | "conv">, o: { content?: string; ageMs?: number; verifiedAgoMs?: number } = {}) => p.w.t.run(async (ctx: any) => {
+    const id = await enqueuePendingMessage(ctx, await ctx.db.get(p.conv), p.w.ids.user, { content: o.content ?? RESUME_TEXT, client_id: "typed-1" });
+    await ctx.db.patch(id, { status: "injected", created_at: Date.now() - (o.ageMs ?? 0), ...(o.verifiedAgoMs !== undefined ? { paste_verified_at: Date.now() - o.verifiedAgoMs } : {}) });
+    return id;
+  });
+
+  test("a fresh injected continue holds the claim and is left alone, and its echo is the run going on", async () => {
+    const p = await parked(kind, { mode: "off" });
+    const id = await typed(p);
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect((await p.w.row(id)).status).toBe("injected");
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD });
+    await p.w.t.run((ctx: any) => ctx.db.patch(id, { status: "delivered" }));
+    await wentOn(p);
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect((await p.w.row(p.id)).last_run_summary).toContain("still running");
+  });
+
+  test("so is a person's own message just pasted into the parked session", async () => {
+    const p = await parked(kind, { mode: "off" });
+    await typed(p, { content: "please carry on with the second part" });
+    expect(await claim(p.w, p.id)).toBeNull();
+  });
+
+  test("one that was never echoed is taken once the healer would act on it, and withdrawn", async () => {
+    const p = await parked(kind, { mode: "off" });
+    const id = await typed(p, { ageMs: 3 * 60_000 });
+    expect(await claim(p.w, p.id)).not.toBeNull();
+    expect((await p.w.row(id)).status).toBe("cancelled");
+    const person = await parked(kind, { mode: "off" });
+    const own = await typed(person, { content: "carry on", ageMs: 3 * 60_000 });
+    expect(await claim(person.w, person.id)).not.toBeNull();
+    expect((await person.w.row(own)).status).toBe("injected"); // a person's own text is the healer's, not ours to cancel
+  });
+
+  test("a paste verified moments ago holds the claim however old the row is", async () => {
+    const p = await parked(kind, { mode: "off" });
+    await typed(p, { ageMs: 60 * 60_000, verifiedAgoMs: 10_000 });
+    expect(await claim(p.w, p.id)).toBeNull();
+  });
+});
+
+describe.each(kinds)("%s: an old stop is not the end of a run that went on", (kind) => {
+  const stampStop = (p: Pick<Parked, "w">, at: number) => p.w.t.run(async (ctx: any) => { const m = await ctx.db.query("managed_sessions").first(); await ctx.db.patch(m._id, { agent_status: "stopped", agent_status_updated_at: at }); });
+
+  test("a stop older than the message that went on says nothing: the trigger waits, and a newer one ends the firing", async () => {
+    const p = await parked(kind, { mode: "off" });
+    await wentOn(p, "working", Date.now() - 1000);
+    await stampStop(p, Date.now() - 60_000); // the old process's stop, not yet overwritten by the restarted session's status
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect((await p.w.row(p.id)).status).toBe("scheduled");
+    await stampStop(p, Date.now());
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1 });
+  });
+});
+
+test("recovery's command is found among more than 200 newer-or-older ones: the newest are read first", async () => {
+  const { w, id, conv } = await parked("claude", { mode: "off" });
+  await w.t.run(async (ctx: any) => {
+    for (let i = 0; i < 205; i++) await ctx.db.insert("daemon_commands", { user_id: w.ids.user, command: "switch_account", args: JSON.stringify({ conversation_ids: ["other"], cause: "x" }), created_at: Date.now() - 10_000, executed_at: Date.now() - 10_000, target_device_id: "dev" });
+    await ctx.db.insert("daemon_commands", { user_id: w.ids.user, command: "switch_account", args: JSON.stringify({ conversation_ids: [String(conv)], cause: "x" }), created_at: Date.now() - 1000, executed_at: Date.now() - 500, target_device_id: "dev" });
+  });
+  expect(await claim(w, id)).toBeNull();
+});
+
+test("... and so are the ones still waiting for their machine", async () => {
+  const { w, id, conv } = await parked("claude", { mode: "off" });
+  await w.t.run(async (ctx: any) => {
+    for (let i = 0; i < 205; i++) await ctx.db.insert("daemon_commands", { user_id: w.ids.user, command: "switch_account", args: JSON.stringify({ conversation_ids: ["other"], cause: "x" }), created_at: Date.now() - 10_000, target_device_id: "dev" });
+    await ctx.db.insert("daemon_commands", { user_id: w.ids.user, command: "switch_account", args: JSON.stringify({ conversation_ids: [String(conv)], cause: "x" }), created_at: Date.now() - 1000, target_device_id: "dev" });
+  });
+  expect(await claim(w, id)).toBeNull();
 });
