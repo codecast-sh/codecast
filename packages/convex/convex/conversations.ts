@@ -8298,6 +8298,8 @@ const INBOX_WINDOW_CAP = INBOX_WINDOW_CAPS.recent;
 // candidates the owner window (INBOX_WINDOW_CAP) missed. One db call; owner
 // rows are small, so the bound is on documents read, well inside a query's.
 const INBOX_OWNER_LOOKUP_CAP = 2000;
+// How many of those candidates are read one by one before the range is.
+const INBOX_OWNER_ROW_READS = 150;
 // Pinned rows are a deliberate, bounded set (INBOX_PINNED_CAP, inboxProjection.ts):
 // the window reads newest-first so the newest pins win, and the pin writers
 // refuse past the cap so the limit is enforced where the user can see it.
@@ -9493,13 +9495,8 @@ export async function scanInboxConversations(
   // make every conversation heartbeat fan out and patch all of its owner rows),
   // so hydrate here and apply the same recency/status window as the main scan.
   //
-  // The same range read further (INBOX_OWNER_LOOKUP_CAP) answers "is this row
-  // mine?" for every candidate the window missed, in one db call: past the
-  // window's cap, a per-row owner read for each candidate and child put a
-  // full account past Convex's limits (ct-73243). Rows past the window are
-  // never admitted on that account; they only answer the lookup.
-  let ownerLookupRows: any[] = [];
-  let ownerLookupComplete = false;
+  // "Is this row mine?" for a candidate the window missed is ownerRowFor's.
+  let ownerWindowComplete = false;
   // Live team sessions (the team owns them): read alongside the person rows,
   // a window of their own. A team past its window is recovered by id below.
   const teamOwnersP = noWindows ? Promise.resolve({ rows: [] as any[], truncated: false, truncatedTeamIds: [] as string[] }) : userMembershipsMemo(ctx, userId).then((ms) => teamOwnerRowsForUser(ctx, userId, INBOX_WINDOW_CAP, ms));
@@ -9508,18 +9505,16 @@ export async function scanInboxConversations(
     .query("session_owners")
     .withIndex("by_user", (q: any) => q.eq("user_id", userId))
     .order("desc")
-    .take(INBOX_OWNER_LOOKUP_CAP + 1)
+    .take(INBOX_WINDOW_CAP + 1)
     .then(async (rows: any[]) => {
-      ownerLookupComplete = rows.length <= INBOX_OWNER_LOOKUP_CAP;
-      ownerLookupRows = rows.slice(0, INBOX_OWNER_LOOKUP_CAP);
-      if (rows.length > INBOX_WINDOW_CAP) truncated.add("owned");
+      ownerWindowComplete = rows.length <= INBOX_WINDOW_CAP;
+      if (!ownerWindowComplete) truncated.add("owned");
       const team = await teamOwnersP;
       overflowedTeams = new Set(team.truncatedTeamIds);
       if (team.truncated) truncated.add("owned");
       const window = rows.slice(0, INBOX_WINDOW_CAP);
       const seen = new Set(window.map((r: any) => String(r.conversation_id)));
       for (const r of team.rows) if (!seen.has(String(r.conversation_id))) window.push(r);
-      ownerLookupRows.push(...team.rows);
       return window;
     });
   // The five window scans are independent — issue them in ONE batched round
@@ -9618,31 +9613,43 @@ export async function scanInboxConversations(
   const myOwnerRowById = new Map<string, any>(
     ownerRows.map((r: any) => [r.conversation_id.toString(), r])
   );
-  // The owner window holds my newest INBOX_WINDOW_CAP owner rows, and the
-  // lookup range my newest INBOX_OWNER_LOOKUP_CAP. While the lookup range is
-  // complete, absence from it is the answer; once it overflowed, absence
-  // proves nothing, and a row it missed is read by id (the read byIds and the
-  // floor make), so one row reads one owner row whichever feeder served it.
-  const ownerLookupById = new Map<string, any>(
-    ownerLookupRows.map((r: any) => [r.conversation_id.toString(), r])
-  );
+  // The owner window holds my newest INBOX_WINDOW_CAP owner rows. While it is
+  // complete, absence from it is the answer; once it overflowed, a row it
+  // missed is read by id, so one row reads one owner row whichever feeder
+  // served it. A full account can hold more owned rows than one execution may
+  // read one by one (ct-73243): past INBOX_OWNER_ROW_READS the older owner rows
+  // are read as one range instead, once. That range is up to 2,000 documents
+  // read in order, so an account that needs few of them never pays for it.
+  let ownerRowReads = 0;
+  let olderOwnerRows: Promise<{ byId: Map<string, any>; complete: boolean }> | null = null;
+  const readOlderOwnerRows = () => (olderOwnerRows ??= ctx.db
+    .query("session_owners")
+    .withIndex("by_user", (q: any) => q.eq("user_id", userId))
+    .order("desc")
+    .take(INBOX_OWNER_LOOKUP_CAP + 1)
+    .then((rows: any[]) => ({
+      byId: new Map<string, any>(rows.map((r: any) => [r.conversation_id.toString(), r])),
+      complete: rows.length <= INBOX_OWNER_LOOKUP_CAP,
+    })));
+  const readOwnerRow = async (conv: any, pastTeamWindow: boolean): Promise<any | null> => {
+    if (!opts.namedOnly && !pastTeamWindow && ++ownerRowReads > INBOX_OWNER_ROW_READS) {
+      const older = await readOlderOwnerRows();
+      const row = older.byId.get(conv._id.toString());
+      if (row || older.complete) return row ?? null;
+    }
+    return sessionOwnerRow(ctx, conv._id, userId, conv);
+  };
   const ownerLookups = new Map<string, Promise<any | null>>();
   const ownerRowFor = (conv: any): Promise<any | null> => {
     const idStr = conv._id.toString();
     const held = myOwnerRowById.get(idStr);
     if (held) return Promise.resolve(held);
-    const looked = ownerLookupById.get(idStr);
-    if (looked) {
-      ownedByMeIds.add(idStr);
-      myOwnerRowById.set(idStr, looked);
-      return Promise.resolve(looked);
-    }
     // A team session of a team whose live window overflowed: recover it by id
     // (it has no owner_user_id, so the rule below would skip it).
     // A named lookup reads no team window, so every team session it meets pays the read.
     const pastTeamWindow = !conv.owner_user_id && !!conv.team_owner_team_id && (!!opts.namedOnly || overflowedTeams.has(String(conv.team_owner_team_id)));
     // An empty owner range proves nothing when it was never read.
-    if (ownerLookupComplete && !opts.namedOnly && !pastTeamWindow) return Promise.resolve(null);
+    if (ownerWindowComplete && !opts.namedOnly && !pastTeamWindow) return Promise.resolve(null);
     // A conversation with no owner_user_id has no owner rows at all: the
     // cache names the primary owner whenever one exists (every owner-row
     // writer resyncs it through syncPrimaryOwnerCache). Only a row with an
@@ -9652,7 +9659,7 @@ export async function scanInboxConversations(
     if (!conv.owner_user_id && !pastTeamWindow) return Promise.resolve(null);
     let hit = ownerLookups.get(idStr);
     if (!hit) {
-      hit = sessionOwnerRow(ctx, conv._id, userId, conv).then((row: any) => {
+      hit = readOwnerRow(conv, pastTeamWindow).then((row: any) => {
         if (row) { ownedByMeIds.add(idStr); myOwnerRowById.set(idStr, row); }
         return row ?? null;
       });
