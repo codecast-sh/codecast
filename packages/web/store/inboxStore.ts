@@ -17491,7 +17491,7 @@ function writeHydrationCosts(costs: Record<string, number>): void {
 }
 
 // -- IndexedDB cache: wire patch-driven writes + hydrate on load --
-async function hydrateInboxCacheFromIDB(bindOutbox: boolean): Promise<boolean> {
+async function hydrateInboxCacheFromIDB(bindOutbox: boolean, opened: { early: boolean }): Promise<boolean> {
   if (!PERSISTENCE_AVAILABLE) return false;
   // A clear during this hydration (an account boundary) moves the epoch; from
   // then on every step here is a no-op and the store stays as the clear left it.
@@ -17701,7 +17701,8 @@ async function hydrateInboxCacheFromIDB(bindOutbox: boolean): Promise<boolean> {
     if (ownId && !st.lastFocusedConversationId) {
       useInboxStore.setState({ lastFocusedConversationId: ownId });
     }
-    if (!st.currentSessionId) {
+    // A window that opened before its disk answered is in use by now: nothing takes its view.
+    if (!st.currentSessionId && !opened.early) {
       // A fresh open onto the feed home goes to the new-session page
       // (DashboardLayout opens it) rather than back to the last conversation.
       // Decided from the address the window opened on: by now the tab shell
@@ -17821,9 +17822,24 @@ export function whenCacheHydrated(): Promise<void> {
   return cacheHydration;
 }
 
+/**
+ * How long the boot loader waits for the disk. A read behind another window's open write waits as long as that window
+ * keeps it, and one that stopped running keeps it for ever: every window opened after it stayed on the loader (Dec 31).
+ * Past this the app opens on live data, as it does when the disk fails, and what the disk holds joins it when it comes.
+ */
+const DISK_WAIT_MS = 8_000;
+
 function bootPersistence(bindOutbox = true): void {
   if (PERSISTENCE_AVAILABLE) {
-    cacheHydration = hydrateInboxCacheFromIDB(bindOutbox).then(() => {}, (error) => {
+    const opened = { early: false };
+    const epoch = hydrationEpoch;
+    const wait = setTimeout(() => {
+      if (epoch !== hydrationEpoch || useInboxStore.getState().clientStateInitialized) return;
+      opened.early = true;
+      console.warn("[store] the disk cache has not answered; opening on live data");
+      useInboxStore.setState({ clientStateInitialized: true });
+    }, DISK_WAIT_MS);
+    cacheHydration = hydrateInboxCacheFromIDB(bindOutbox, opened).finally(() => clearTimeout(wait)).then(() => {}, (error) => {
       console.error("[store] IDB hydration failed; continuing with live-only state", error);
       setHydrating(false);
       useInboxStore.setState({ clientStateInitialized: true, draftsHydrated: true });
