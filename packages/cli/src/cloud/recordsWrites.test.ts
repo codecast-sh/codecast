@@ -38,7 +38,7 @@ describe("the one question", () => {
     ordinary();
     const row = (reserved_for?: string) => async () => [{ device_id: "dev-1", reserved_for }];
     expect(await writesRefused(base, offline)).toBeUndefined();
-    expect(await writesRefused(base, row("records: x"))).toBe("i-1 is left as it is: it is kept for its records (records: x): only the sign-ins it already has are renewed there");
+    expect(await writesRefused(base, row("records: x"))).toBe("i-1 is left as it is: it is kept for its records (records: x): only the Claude and Codex logins it already has are renewed there");
     expect(await writesRefused(base, offline)).toContain("records: x");
     expect(await writesRefused(base, row("line slots"))).toBeUndefined();
   });

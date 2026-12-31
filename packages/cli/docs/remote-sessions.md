@@ -146,7 +146,7 @@ running >1h, re-push with `cast remote push`.
 
 The other agent logins travel the same way, as one **agent-auth bundle** per
 host (`remote/agentAuth.ts`; applied by the python3 receiver in
-`remote/agentAuthReceiver.py.ts`, run as `umask 077; python3 -c …` with the
+`remote/agentAuthReceiver.py.ts`, run as `umask 077; python3 -B -c …` with the
 JSON on stdin — one ssh round trip): codex `~/.codex/auth.json`, grok
 `~/.grok/auth.json`, gemini `~/.gemini/oauth_creds.json` + `google_accounts.json`,
 opencode `~/.local/share/opencode/auth.json`, pi `~/.pi/agent/auth.json`, and
