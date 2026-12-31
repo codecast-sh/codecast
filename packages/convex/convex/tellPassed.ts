@@ -23,9 +23,9 @@ export function passedText(card: Card, task: Doc<"tasks"> | null, asker: Doc<"co
   return [
     `The time to answer ${handle}${quote ? ` ("${card.question}")` : ""}${task ? ` on ${task.short_id}` : ""} has passed: ${untilTime(until.at, "UTC")}. Nobody has answered. The card is still open and now says so.${who}`,
     quote && until.then ? `It said this happens without an answer: "${until.then}"` : "",
-    `Before acting, run \`cast decide show ${handle}\` and check that this card is still open and its current answer-by time has passed. A later edit or answer may have made this wake obsolete. The time passing is not an answer: nobody chose anything. If it still applies, do one of these now:`,
+    `Before acting, run \`cast decide show ${handle}\`. If the card is no longer open, or its current answer-by time is later than the one above, somebody has dealt with it since this message was sent: leave the card as it is. Otherwise the time passing is not an answer, since nobody chose anything, and one of these is yours to do now:`,
     card.run
-      ? `- Still needed: withdraw it with \`${cancel}\`. The run stops; start a new request from a live session if it is still needed, since a card that runs a command cannot be edited.`
+      ? `- Still needed: a card that runs a command cannot be edited, so withdraw it with \`${cancel}\` and ask again from this session: \`cast decide "<question>" --run "<command>" --until "<new time> :: <what happens without an answer>"\`.${card.workflow_run_id ? " Withdrawing it stops the flow run that waits on it." : ""}`
       : `- Only the time was wrong: \`${edit} --until "<new time>"\`. The card stays in the queue.\n- What an answer can still do has changed: rewrite the card with \`${edit}\` and a new \`--until\`. Changed words are read again before the person sees them.`,
     `- It no longer needs an answer: \`${cancel}\`.`,
   ].filter(Boolean).join("\n");
