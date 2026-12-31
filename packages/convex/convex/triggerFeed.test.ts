@@ -52,8 +52,13 @@ test("a caller with no identity is refused, never told the list is empty", async
 // A write that skips the stamp is invisible to every open window.
 test("each raw write to a trigger stamps touched_at, or changes nothing a window shows", () => {
   const unseen = [/lease_expires_at/, /hosted_home: stamp/];
-  const source = readFileSync(`${import.meta.dir}/agentTasks.ts`, "utf8");
-  const writes = source.split("ctx.db.patch(").slice(1).map((s) => s.slice(0, 520).split("});")[0]!).filter((s) => /^(task\._id|t\._id|args\.task_id)/.test(s));
+  // The files that patch a trigger's row themselves, and the names they hold it by.
+  const rows: Record<string, RegExp> = { agentTasks: /^(task\._id|t\._id|args\.task_id)/, orgRoles: /^routine\._id/, orgAgenda: /^found\._id/ };
+  const writes = Object.entries(rows).flatMap(([file, held]) => {
+    const own = readFileSync(`${import.meta.dir}/${file}.ts`, "utf8").split("ctx.db.patch(").slice(1).map((s) => s.slice(0, 520).split("});")[0]!).filter((s) => held.test(s));
+    expect(own.length, `${file}.ts patches no trigger by these names any more`).toBeGreaterThan(0);
+    return own;
+  });
   expect(writes.length).toBeGreaterThan(4);
   expect(writes.filter((w) => !w.includes("touched_at") && !unseen.some((u) => u.test(w)))).toEqual([]);
 });

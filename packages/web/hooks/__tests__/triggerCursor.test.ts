@@ -1,7 +1,7 @@
 // The trigger feed reads the roster once, then follows what was touched since.
-import { beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
-import { applyTriggerChanges, cursorAfter, startTriggerFeed } from "../useSyncTriggers";
+import { applyTriggerChanges, askForRoster, cursorAfter } from "../useSyncTriggers";
 
 const MIN = 60_000;
 const T = 1_798_686_000_000; // a round ten minutes
@@ -15,6 +15,8 @@ function fakeConvex(answers: Record<string, any> = {}) {
 }
 
 // Each test is another account's window: the epoch moves, so the cursor starts over.
+const leaves: Array<() => void> = [];
+afterEach(() => { for (const leave of leaves.splice(0)) leave(); });
 beforeEach(() => useInboxStore.setState((s: any) => ({ agentTasks: {}, pending: {}, syncLogFloorEpoch: s.syncLogFloorEpoch + 1 })));
 
 it("rounds the cursor down to ten minutes, two minutes behind the newest touch", () => {
@@ -28,8 +30,10 @@ it("reads the roster once however many surfaces ask, and checks the armed rows i
   let reads = 0;
   const read = { query: async () => { reads++; return [row(1, "scheduled", T)]; } };
   const { client, asked } = fakeConvex();
-  await Promise.all([1, 2, 3].map(() => startTriggerFeed(read, client, () => true)));
-  await startTriggerFeed(read, client, () => true);
+  const ask = () => leaves.push(askForRoster({ read, convex: client, current: () => true }));
+  for (let i = 0; i < 3; i++) ask();
+  await flush();
+  ask();
   await flush();
   expect(reads).toBe(1);
   expect(asked).toEqual([id(2)]);
@@ -41,11 +45,23 @@ it("files nothing read while the sign-in was lost, and tries again", async () =>
   const { client, asked } = fakeConvex();
   let signedIn = false;
   const read = { query: async () => (signedIn ? [row(1), row(2)] : []) };
-  await startTriggerFeed(read, client, () => signedIn, 5);
+  leaves.push(askForRoster({ read, convex: client, current: () => signedIn }, 5));
+  await flush();
   expect([Object.keys(tasks()), asked]).toEqual([[id(1)], []]);
   signedIn = true;
   await flush(30);
   expect(Object.keys(tasks()).sort()).toEqual([id(1), id(2)]);
+});
+
+it("a retry goes on for a surface still mounted when the first one left with its sign-in lost", async () => {
+  const { client } = fakeConvex();
+  const read = { query: async () => [row(1)] };
+  const leave = askForRoster({ read, convex: client, current: () => false }, 5);
+  await flush();
+  leave();
+  leaves.push(askForRoster({ read, convex: client, current: () => true }, 5));
+  await flush(30);
+  expect(Object.keys(tasks())).toEqual([id(1)]);
 });
 
 it("a departed trigger is checked by id once, and dropped only when the server has none", async () => {

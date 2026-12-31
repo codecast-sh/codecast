@@ -118,7 +118,8 @@ export const mergeDuplicateUser = internalMutation({
           } else if (table === "local_view_heads") {
             await mergeLocalViewHead(ctx, row as any, args.to_user_id);
           } else {
-            await ctx.db.patch(row._id, { [field]: args.to_user_id } as any);
+            // A trigger is stamped, so the receiving account's open windows hear of it (triggerFeed.webListChanged).
+            await ctx.db.patch(row._id, { [field]: args.to_user_id, ...(table === "agent_tasks" ? { touched_at: Date.now() } : {}) } as any);
           }
         }
       }

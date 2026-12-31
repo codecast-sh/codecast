@@ -100,31 +100,46 @@ function moveCursor(since: number): void {
 const ROSTER_RETRY_MS = 15_000;
 let rosterRead: number | null = null;
 
-/** Read the roster once for this account and set the cursor from it. Every
- *  surface that lists triggers asks, and the first one reads. `current` says
- *  whether the caller's sign-in still stands: a stranger is answered with an
- *  empty roster, which is not this account's. A failed read is tried again. */
-export async function startTriggerFeed(read: OneShotReader, convex: OneShotReader, current: () => boolean, retryMs = ROSTER_RETRY_MS): Promise<void> {
+/** A mounted surface that lists triggers and has no roster yet. `current` says
+ *  whether its sign-in still stands: a stranger is answered with an empty
+ *  roster, which is not this account's. */
+export type RosterAsker = { read: OneShotReader; convex: OneShotReader; current: () => boolean };
+const rosterAskers = new Set<RosterAsker>();
+const latestAsker = () => [...rosterAskers].at(-1);
+
+/** Ask for this account's roster. Every surface asks and one read answers them
+ *  all. Returns the asker's leave, for its unmount: a read or a retry goes on
+ *  for whoever is still mounted, since one that left never learns that the
+ *  sign-in came back. */
+export function askForRoster(asker: RosterAsker, retryMs = ROSTER_RETRY_MS): () => void {
+  rosterAskers.add(asker);
+  void readRoster(retryMs);
+  return () => { rosterAskers.delete(asker); };
+}
+
+async function readRoster(retryMs: number): Promise<void> {
   const epoch = accountEpoch();
-  if (currentCursor() !== null || rosterRead === epoch) return;
+  const asker = latestAsker();
+  if (!asker || currentCursor() !== null || rosterRead === epoch) return;
   rosterRead = epoch;
   let rows: any = null;
   try {
-    rows = await read.query(api.agentTasks.webList, ROSTER_ARGS);
+    rows = await asker.read.query(api.agentTasks.webList, ROSTER_ARGS);
   } catch (err) {
     console.warn("[useSyncTriggers] roster read failed", err);
   }
   if (accountEpoch() !== epoch) return;
-  if (!Array.isArray(rows) || !current()) {
+  const mounted = latestAsker();
+  if (!Array.isArray(rows) || !mounted?.current()) {
     setTimeout(() => {
       if (rosterRead === epoch) rosterRead = null;
-      if (accountEpoch() === epoch) void startTriggerFeed(read, convex, current, retryMs);
+      void readRoster(retryMs);
     }, retryMs);
     return;
   }
   rosterRead = null;
   useInboxStore.getState().syncTable("agentTasks", rows, { isDelta: true });
-  verifyMissingArmed(convex, rows);
+  verifyMissingArmed(mounted.convex, rows);
   moveCursor(cursorAfter(rows));
 }
 
@@ -159,7 +174,7 @@ export function useSyncTriggers(enabled = true) {
   const wantsRoster = enabled && !snapshotArgs && settled && since === null;
   // eslint-disable-next-line no-restricted-syntax -- one-shot roster read; the changed-rows feed below is the live path
   useEffect(() => {
-    if (wantsRoster) void startTriggerFeed(reader, convex, () => !lostRef.current);
+    if (wantsRoster) return askForRoster({ read: reader, convex, current: () => !lostRef.current });
   }, [wantsRoster, epoch, reader, convex]);
   const changes = useMemo(() => ({
     syncOpts: { isDelta: true },
