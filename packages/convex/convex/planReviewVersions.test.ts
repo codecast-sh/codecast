@@ -200,6 +200,29 @@ describe("who reads a round's text: the session's readers who also read the plan
     expect((await drawn(w.asAda)).doc_round_hash).toBe(one.hash);
   });
 
+  test("a plan pointed at a second document stays closed when the first one is limited: its older rounds are that one's text", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.writeNotes(w.asAda, one.plan_id, [w.note(one.plan_id, 1, "ada-1", "Say why")]);
+    await w.answer(w.asAda, one.id, "changes");
+    const first = (await w.rows("docs"))[0];
+    const second = await w.t.run(async (ctx) => {
+      const { _id, _creationTime, plan_id, source_file, ...rest } = first;
+      return await ctx.db.insert("docs", { ...rest, source_file: "exitplan/conv-1/", content: text("zero") } as any);
+    });
+    await w.t.mutation(api.plans.update, { api_token: TOKEN, short_id: one.plan, doc_id: String(second) } as any);
+    await save(w, text("two"), { tool_use_id: "toolu_2", called_at: 2000 });
+    // The second document's save joined the plan, so the latest round is its text and the first round the other one's.
+    expect((await w.rounds()).map((r) => [r.round, r.text])).toEqual([[1, text("one")], [2, text("two")]]);
+    expect(String((await w.rows("docs")).find((d) => String(d._id) === String(second)).plan_id)).toBe(String(one.plan_id));
+    const round = (as: typeof w.asAda, n: number) => as.query(api.reviewNotes.planRoundOf, { plan_id: one.plan_id, round: n });
+    const notes = async (as: typeof w.asAda) => (await as.query(api.reviewNotes.planReviewState, { plan_id: one.plan_id }))?.notes.map((n: any) => n.quote);
+    expect([(await round(w.asBea, 1))?.text, await notes(w.asBea)]).toEqual([text("one"), ["Do one."]]);
+    await w.asAda.mutation(api.docLimits.limit, { id: first._id, confirm: true });
+    expect([await round(w.asBea, 1), await round(w.asBea, 2), await notes(w.asBea)]).toEqual([null, null, []]);
+    expect([(await round(w.asAda, 1))?.text, (await round(w.asAda, 2))?.text, await notes(w.asAda)]).toEqual([text("one"), text("two"), ["Do one."]]);
+  });
+
   test("a share link viewer and a stranger read nothing", async () => {
     const w = await world();
     const one = await w.ask(text("one"));

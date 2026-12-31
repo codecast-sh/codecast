@@ -12,7 +12,7 @@ import { PLAN_ANSWER_ONLY_FROM_PLAN } from "@codecast/shared/contracts/planRevie
 import { canAccessConversation, canAccessPlan } from "./access";
 import { insertPlanVersion, versionWithHash } from "./docBody";
 import { sha256Hex } from "./hash";
-import { readDecisionDoc } from "./limitedDoc";
+import { limitLeavesOpen } from "./limitedDoc";
 import { PLAN_FILE_MAX_BYTES, PLAN_NOTE_MAX_CHARS, PLAN_NOTE_QUOTE_MAX_CHARS, planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
 
 type Ctx = { db: any };
@@ -198,7 +198,7 @@ export async function mayReadRounds(ctx: Ctx, userId: Id<"users">, planId: Id<"p
  * Whether `userId` reads a round's TEXT. The round is the session's (mayReadRounds) and the text it points at is a version row of
  * the plan, read by the plan's readers (canAccessPlan, as docs.planVersions reads it). Both must hold: where the two
  * disagree the stricter one wins, so neither a session reader the plan hides from nor a plan reader the session hides from
- * gets the words through a round. A limit on the document closes both ways in (roundDocOpen).
+ * gets the words through a round. A limit on a document of the plan closes both ways in (roundDocOpen).
  */
 export async function mayReadRoundText(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">): Promise<boolean> {
   if (!(await mayReadRounds(ctx, userId, planId))) return false;
@@ -206,11 +206,11 @@ export async function mayReadRoundText(ctx: Ctx, userId: Id<"users">, planId: Id
   return !!plan && (await canAccessPlan(ctx as any, userId, plan)) && (await roundDocOpen(ctx, userId, planId));
 }
 
-/** Whether a limit on the plan's document leaves its words readable to `userId` (lib/limitedDoc): a round and the quote of a note are that document's text. The document is the one the latest round's version belongs to. */
+/** Whether a limit leaves the plan's words readable to `userId` (lib/limitedDoc): a round and the quote of a note are a document's text. A plan can have several documents (`cast plan update --doc` points it at another), and any of its rounds may be an older one's, so one that is closed closes them all. */
 export async function roundDocOpen(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">): Promise<boolean> {
-  const latest = await latestRound(ctx, planId);
-  const version: Doc<"plan_versions"> | null = latest ? await ctx.db.get(latest.version_id) : null;
-  return !version || (await readDecisionDoc(ctx, version, userId)).state !== "closed";
+  const docs: Doc<"docs">[] = await ctx.db.query("docs").withIndex("by_plan_id", (q: any) => q.eq("plan_id", planId)).collect();
+  for (const doc of docs) if (!(await limitLeavesOpen(ctx, doc, userId))) return false;
+  return true;
 }
 
 /** The plan review cards of a plan, open or settled, oldest round first. */
