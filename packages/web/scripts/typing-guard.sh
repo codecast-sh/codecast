@@ -28,6 +28,7 @@ bun test --isolate --timeout 120000 \
   components/__tests__/transcriptRowsNoLayers.guard.test.ts \
   hooks/__tests__/useConvexSync.typingDefer.mount.test.tsx \
   lib/__tests__/inputQuiet.test.ts \
-  lib/__tests__/holdTextareaTextNode.mount.test.tsx
+  lib/__tests__/holdTextareaTextNode.mount.test.tsx \
+  components/__tests__/planOverviewFieldBudget.mount.test.tsx
 cd "$root/platform/packages/keys"
 bun test src/dispatch.test.ts

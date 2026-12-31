@@ -14,14 +14,16 @@ export function AnchorPlacementChip({ placement }: { placement?: AnchorPlacement
   return <OutdatedTag title="The code this comment was written on is no longer in the file" />;
 }
 
-/** The same chip for a note on prose (shared/comments/proseAnchor.ts): "moved"
- *  when its block moved, OUTDATED when the block is gone or cannot be told
- *  apart from a copy of it. */
-export function ProsePlacementChip({ placement }: { placement?: ProsePlacement | null }) {
-  const label = prosePlacementLabel(placement ?? null);
-  if (label === "moved") return <span className="text-meta text-sol-text-dim" data-anchor-state="moved">moved</span>;
-  if (label !== "outdated") return null;
-  return <OutdatedTag title="The text this note was written on is no longer here" />;
+/** The same for a note on prose (shared/comments/proseAnchor.ts), as a line under the note: its block moved, or
+ *  the text is gone or cannot be told apart from a copy of it. In words that cannot be read as the author's name. */
+export function ProsePlacementLine({ placement }: { placement?: ProsePlacement | null }) {
+  const state = prosePlacementLabel(placement ?? null);
+  if (!state) return null;
+  return (
+    <div className={`text-meta ${state === "moved" ? "text-sol-text-dim" : "text-sol-yellow"}`} data-anchor-state={state}>
+      {state === "moved" ? "Quoted text moved" : "Quoted text changed"}
+    </div>
+  );
 }
 
 function OutdatedTag({ title }: { title: string }) {

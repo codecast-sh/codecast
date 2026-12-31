@@ -42,3 +42,11 @@ export function takesAnswerFrom(
   if (d.status !== "checking" || !userId) return false;
   return (d.asked_user_ids ?? [d.user_id]).some((id) => String(id) === String(userId));
 }
+
+/** Whether a signed-in person may resolve this card: anyone in its people set (asked_user_ids), else the legacy owner. The one
+ *  rule the server judges an answer by and a screen shows its buttons by, so a button is never offered that the server turns away. */
+export function personMayResolve(row: { user_id?: unknown; asked_user_ids?: ReadonlyArray<unknown> }, userId: unknown): boolean {
+  if (!userId) return false;
+  if (row.asked_user_ids !== undefined) return row.asked_user_ids.some((id) => String(id) === String(userId));
+  return String(row.user_id ?? "") === String(userId);
+}

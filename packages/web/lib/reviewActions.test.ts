@@ -72,10 +72,10 @@ describe("a send that leaves a plan's notes", () => {
     expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["p1"]);
   });
 
-  test("without `leave` the web composer takes a plan's notes along, as it always did", () => {
+  test("without `leave` the web composer leaves a plan's notes too: they wait for their card, as on the phone", () => {
     seed([plan]);
-    expect(attachReviewToMessage(CONV, "typed")).toBe("> plan line\n\nwrong\n\ntyped");
-    expect(useInboxStore.getState().reviewComments[CONV]).toBeUndefined();
+    expect(attachReviewToMessage(CONV, "typed")).toBe("typed");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["p1"]);
   });
 });
 
@@ -547,6 +547,36 @@ describe("proposal answers in the batch", () => {
     refuse("p-1", "Uncaught ConvexError: Only an admin can answer a proposal\n at handler");
     expect(sentLines()[1]).toBe("Correction: my answers on op-1 above were refused and nothing was applied (Only an admin can answer a proposal). Treat them as not given.");
     useInboxStore.setState({ pendingMessages: {}, lastDispatchFailure: null } as any);
+  });
+});
+
+// A waiting plan's notes (planNotesKey) sit in the conversation's batch under their own message key, and belong to
+// the plan's card: the composer neither counts, shows nor sends them, as on the phone (mobile messageComments).
+describe("a plan's notes wait for their card", () => {
+  const planNote = (id: string): PendingComment => ({ id, messageId: "m9#plan", blockIndex: 2, quote: "Step two", body: "split it", createdAt: 9 });
+
+  test("a plain send takes the message's quotes and leaves the plan's notes where they are", () => {
+    seed([mk("1", 0, "q1", "n1"), planNote("p1")]);
+    expect(attachReviewToMessage(CONV, "typed")).toBe("> q1\n\nn1\n\ntyped");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["p1"]);
+  });
+
+  test("a batch of only plan notes sends nothing and keeps them", () => {
+    seed([planNote("p1")]);
+    expect(attachReviewToMessage(CONV, "hello")).toBe("hello");
+    expect(takeReviewBatch(CONV)).toBe("");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["p1"]);
+  });
+
+  test("the composer counts only what its next send carries", () => {
+    expect(batchSendWords([planNote("p1")])).toMatchObject({ quotes: 0, head: null });
+    expect(batchSendWords([mk("1", 0, "q", ""), planNote("p1")]).quotes).toBe(1);
+  });
+
+  test("the card's own Request changes takes them, and the batch is then clear", () => {
+    seed([mk("1", 0, "q1", "n1"), planNote("p1")]);
+    expect(takeReviewBatch(CONV, "m9#plan")).toContain("split it");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["1"]);
   });
 });
 

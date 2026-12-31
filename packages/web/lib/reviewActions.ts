@@ -5,6 +5,7 @@
 
 import { useInboxStore } from "../store/inboxStore";
 import { toBlockquote, formatPendingComments, sortPendingComments, pinNumbers, isProposalAnswer, type PendingComment, type PendingProposalAnswer, type QuotedImage, type QuotedPage, type ReviewVerdict } from "./quoteFormat";
+import { isPlanNote } from "./planReview";
 import type { ImageMarker } from "./markedImage";
 import { proposalRepliesText, type OrgProposalReply, type OrgReplyItem, type OrgReplyVerdict } from "@codecast/shared/contracts/orgProposal";
 import { humanizeConvexError } from "@codecast/shared/contracts";
@@ -97,8 +98,8 @@ export function quoteToComposer(text: string, populate: PopulateFn): void {
 // `unmarked`: the quoted pictures go as they are, with no markers drawn on them
 // (the phone has no canvas to draw them), so each note names its spot by where
 // it sits on the picture rather than by a marker's number.
-// `leave`: comments this send does not take and does not clear (the phone leaves a
-// plan's notes for its own card to send; the web's composer takes them, as before).
+// `leave`: comments this send does not take and does not clear. A plan's notes are always left, here and on the
+// phone: they wait for the plan's own card, whose Request changes takes them (takeReviewBatch with its key).
 export type SendPictures = { composer?: readonly ComposerPicture[]; firstQuoted?: number; unmarked?: boolean; leave?: (c: PendingComment) => boolean };
 
 export function takeReviewBatch(conversationId: string, messageId?: string, pictures?: SendPictures): string {
@@ -119,9 +120,11 @@ export function peekReviewBatch(conversationId: string, messageId: string): stri
 function takeBatch(conversationId: string, messageId: string | undefined, pictures: SendPictures | undefined, sending: boolean, keep = false): { text: string; quoteIds: string[] } {
   const s = useInboxStore.getState();
   const answers = messageId ? "" : takeProposalAnswers(conversationId, { sentIn: conversationId });
+  // A plan's notes belong to its card: a send of the whole batch never takes them.
+  const left = (c: PendingComment): boolean => !messageId && (isPlanNote(c) || !!pictures?.leave?.(c));
   const taken = sortPendingComments(s
     .getReviewComments(conversationId)
-    .filter((c) => !isProposalAnswer(c) && !pictures?.leave?.(c) && (c.body.trim() || c.quote.trim() || c.image) && (!messageId || c.messageId === messageId)));
+    .filter((c) => !isProposalAnswer(c) && !left(c) && (c.body.trim() || c.quote.trim() || c.image) && (!messageId || c.messageId === messageId)));
   const composer = pictures?.composer ?? [];
   const firstQuoted = pictures?.firstQuoted;
   const attached = firstQuoted ? attachedImageIds(taken.filter((c) => !c.image || composerPictureIndex(composer, c.image) < 0)) : [];
@@ -139,9 +142,9 @@ function takeBatch(conversationId: string, messageId: string | undefined, pictur
   const sent = new Set(quoteIds);
   if (messageId) {
     taken.forEach((c) => s.removeReviewComment(conversationId, c.id, sent.has(c.id)));
-  } else if (pictures?.leave) {
+  } else if (s.getReviewComments(conversationId).some(left)) {
     // Everything but what is left goes, as a whole clear would take it.
-    s.getReviewComments(conversationId).filter((c) => !pictures.leave!(c)).forEach((c) => s.removeReviewComment(conversationId, c.id, sent.has(c.id)));
+    s.getReviewComments(conversationId).filter((c) => !left(c)).forEach((c) => s.removeReviewComment(conversationId, c.id, sent.has(c.id)));
     s.setReviewTarget(null);
     s.setReviewEditingId(null);
   } else {
@@ -277,6 +280,7 @@ export function batchSendWords(comments: readonly PendingComment[]): BatchSendWo
   let answers = 0;
   let quotes = 0;
   for (const c of comments) {
+    if (isPlanNote(c)) continue;
     if (!isProposalAnswer(c)) quotes += 1;
     else if (c.proposal.verdict === "approve") applies += c.proposal.change_ids.length;
     else if (!blankNote({ verdict: c.proposal.verdict, text: c.body })) answers += 1;

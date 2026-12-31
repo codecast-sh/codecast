@@ -38,6 +38,7 @@ export const planVersionTables = {
     .index("by_user_tool", ["user_id", "tool_use_id"])
     .index("by_user", ["user_id"])
     .index("by_doc_called", ["doc_id", "called_at"])
+    .index("by_doc_hash", ["doc_id", "hash", "called_at"])
     .index("by_plan_called", ["plan_id", "called_at"])
     .index("by_conversation_called", ["conversation_id", "called_at"]),
 };
