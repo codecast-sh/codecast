@@ -526,8 +526,8 @@ async function releaseHolders(ctx: any, conv: any, holders: Holder[], deviceId: 
 }
 
 /** Close a waiting command that no machine must run any more. */
-async function cancelWaiting(ctx: any, command: any, why: string): Promise<void> {
-  if (command?.waits_for_device && !command.executed_at) await ctx.db.patch(command._id, { executed_at: Date.now(), error: why });
+async function closeWaiting(ctx: any, command: any, error: string | undefined): Promise<void> {
+  if (command?.waits_for_device && !command.executed_at) await ctx.db.patch(command._id, { executed_at: Date.now(), error });
 }
 
 /**
@@ -556,7 +556,7 @@ export async function noteHeldStart(
   const device = target ?? conv.owner_device_id;
   // A fresh start takes the place of one still held: what held that one is still to be told.
   const prior = conv.held_start && conv.held_start !== command._id ? await ctx.db.get(conv.held_start) : null;
-  await cancelWaiting(ctx, prior, "superseded");
+  await closeWaiting(ctx, prior, "superseded");
   const holders = oneEach([...(args.held_on ?? []), ...(prior ? holdersOf(prior, conv.owner_device_id) : [])]);
   if (kept) {
     // As the machine saved it: with what the start it takes the place of says and it does not.
@@ -574,7 +574,7 @@ export async function registerOnDevice(ctx: any, conversationId: any, deviceId: 
   const conv = await ctx.db.get(conversationId);
   const start = conv?.held_start ? await ctx.db.get(conv.held_start) : null;
   if (start) {
-    await cancelWaiting(ctx, start, "superseded");
+    await closeWaiting(ctx, start, start.target_device_id === deviceId ? undefined : "superseded");
     await releaseHolders(ctx, conv, holdersOf(start, conv.owner_device_id), deviceId);
   }
   await ctx.db.patch(conversationId, { owner_device_id: deviceId, session_error: undefined, held_start: undefined });
@@ -590,7 +590,7 @@ export async function sendHeldStart(
   if (!start?.args) return null;
   const args = JSON.parse(start.args);
   const held_on = holdersOf(start, conv.owner_device_id);
-  await cancelWaiting(ctx, start, "superseded");
+  await closeWaiting(ctx, start, "superseded");
   const id = await ctx.db.insert("daemon_commands", {
     user_id: opts.userId,
     command: "start_session" as const,
@@ -616,7 +616,7 @@ export async function dropHeldStart(ctx: any, conv: any): Promise<void> {
   if (!conv.held_start) return;
   const start = await ctx.db.get(conv.held_start);
   const holders = start ? holdersOf(start, conv.owner_device_id) : [];
-  await cancelWaiting(ctx, start, "superseded");
+  await closeWaiting(ctx, start, "superseded");
   const owner = conv.owner_device_id;
   if (!holders.some((holder) => holder.device_id === owner)) holders.push({ device_id: owner, user_id: conv.user_id });
   for (const holder of holders) {

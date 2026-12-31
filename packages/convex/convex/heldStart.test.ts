@@ -284,8 +284,8 @@ describe("the other ways a held session is deleted", () => {
 
 describe("who still holds a copy", () => {
   const drops = async (sent: (command: string) => Promise<any[]>) => (await sent("drop_start")).map((c: any) => c.device);
-  const register = (t: any, conv: Id<"conversations">) =>
-    t.mutation(api.managedSessions.registerManagedSession, { api_token: presentToken("secret", "old"), session_id: "sess1", pid: 1, conversation_id: conv, device_id: "new" });
+  const register = (t: any, conv: Id<"conversations">, device_id: string) =>
+    t.mutation(api.managedSessions.registerManagedSession, { api_token: presentToken("secret", "old"), session_id: "sess1", pid: 1, conversation_id: conv, device_id });
 
   test("the normal delete kills every machine with one, however late", async () => {
     const { conv, me, as, held, move, sent, pending } = await setup();
@@ -326,14 +326,29 @@ describe("who still holds a copy", () => {
     expect((await pending("new")).map((c: any) => c.command)).toEqual(["kill_session"]);
   });
 
-  test("a session registering before its start is reported drops them", async () => {
+  test("registration on the destination closes the waiting start and drops the old copy", async () => {
     const { t, conv, held, move, sent, run, latest } = await setup();
     await held();
     await move();
     const id = await latest();
-    await register(t, conv);
+    await register(t, conv, "new");
+    const start = await run((ctx) => ctx.db.get(id));
+    expect(start.executed_at).toBeGreaterThan(0);
+    expect(start.error).toBeUndefined();
     expect(await drops(sent)).toEqual(["old"]);
-    expect((await run((ctx) => ctx.db.get(id))).error).toBe("superseded");
+  });
+
+  test("registration elsewhere supersedes the start waiting on the offline destination", async () => {
+    const { t, conv, held, move, row, run, latest } = await setup();
+    await held();
+    await move();
+    const id = await latest();
+    later(3 * 60_000);
+    await register(t, conv, "old");
+    expect((await row()).owner_device_id).toBe("old");
+    const start = await run((ctx) => ctx.db.get(id));
+    expect(start.executed_at).toBeGreaterThan(0);
+    expect(start.error).toBe("superseded");
   });
 });
 
