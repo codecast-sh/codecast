@@ -274,6 +274,18 @@ export async function reportSendPhase(ctx: MutationCtx, d: Doc<"deploys">, args:
 }
 
 /**
+ * Ask a deploy's own machine once more, when its command expired there unread and nothing else can take the send. A
+ * command lives five minutes, so a machine back after longer never saw it: dp-10408 (Dec 31) sat at requested, its
+ * machine online again, until the target's deadline.
+ */
+async function askAgain(ctx: any, d: Doc<"deploys">, expired: Doc<"daemon_commands">, now: number): Promise<boolean> {
+  if (expired.error !== "expired_ttl" || !expired.args || !d.device_id || !(await runsForWorkspace(ctx, expired.user_id, d.workspace))) return false;
+  const command = await enqueueConfigCommand(ctx, expired.user_id, "line_deploy", expired.args, d.device_id);
+  await ctx.db.patch(d._id, { send_command: command, updated_at: now });
+  return true;
+}
+
+/**
  * Give a standby the first chance at an offline or unclaimed send. A running send needs proof
  * that its command must claim publication. A Linux finalize always needs the server's manifest.
  */
@@ -282,7 +294,7 @@ export const sweepUnclaimedSends = internalMutation({
   handler: async (ctx) => {
     const now = Date.now();
     const moved: string[] = [];
-    const targets = (await ctx.db.query("deploy_targets").take(2000)).filter((t) => (t.fallback_workflow || t.standby?.some((s) => s.device_id) || (t.name === "cli-finalize" && t.deadline)) && !t.retired_at);
+    const targets = (await ctx.db.query("deploy_targets").take(2000)).filter((t) => (t.runs === "here" || t.fallback_workflow || t.standby?.some((s) => s.device_id) || (t.name === "cli-finalize" && t.deadline)) && !t.retired_at);
     for (const t of targets) {
       const recent = await ctx.db
         .query("deploys")
@@ -320,6 +332,8 @@ export const sweepUnclaimedSends = internalMutation({
         else if (fallback) {
           await fallBackToGithub(ctx, d, t, command, why, now);
           moved.push(`${d.short_id} to GitHub`);
+        } else if (!begun && !offline && !d.finalize_parent && (await askAgain(ctx, d, command, now))) {
+          moved.push(`${d.short_id} to ${name} again`);
         }
       }
     }

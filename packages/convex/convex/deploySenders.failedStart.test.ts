@@ -82,3 +82,31 @@ describe("a machine that takes a send and cannot start it", () => {
     }
   });
 });
+
+// dp-10408, Dec 31: the mobile sender was cut off for two hours and its command expired unread.
+test("a send that expired unread is asked of its machine again once it is back, when nothing else can take it", async () => {
+  const { fallback_workflow: _f, ...plain } = CLI;
+  const expired = { executed_at: Date.now(), error: "expired_ttl" };
+  for (const [seen, command, deploy, again] of [
+    [0, expired, {}, true],
+    [60 * 60_000, expired, {}, false],
+    [0, { executed_at: Date.now() }, {}, false],
+    [0, {}, {}, false],
+    [0, expired, { status: "running", entered: "send" }, false],
+    [0, expired, { status: "cancelled" }, false],
+  ] as const) {
+    const w = await world({ target: plain, macSeen: Date.now() - seen });
+    await w.patchCommand(command);
+    await w.patchDeploy({ created_at: Date.now() - 60 * 60_000, ...deploy });
+    const first = await w.command();
+    expect(await w.sweep()).toEqual({ moved: again ? ["dp-1 to Mac - main-mac again"] : [] });
+    const commands = await w.t.run((ctx) => ctx.db.query("daemon_commands").collect());
+    expect(commands.length).toBe(again ? 2 : 1);
+    if (!again) continue;
+    expect(commands[1]).toMatchObject({ command: "line_deploy", args: first!.args, target_device_id: MAC });
+    expect(commands[1]!.executed_at).toBeUndefined();
+    expect(await w.dp()).toMatchObject({ status: "requested", send_command: commands[1]!._id });
+    // The new one is on its way: the next sweep asks nothing more.
+    expect(await w.sweep()).toEqual({ moved: [] });
+  }
+});
