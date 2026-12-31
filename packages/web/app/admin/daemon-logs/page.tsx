@@ -7,7 +7,8 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import type { FunctionReturnType } from "convex/server";
 import { AuthGuard } from "../../../components/AuthGuard";
-import { AdminTabs, TeamSeatsPanel } from "../../../components/admin/TeamSeatsPanel";
+import { BackfillTotalsPanel } from "../../../components/admin/BackfillTotalsPanel";
+import { AdminTabs, TeamSeatsPanel, type AdminTab } from "../../../components/admin/TeamSeatsPanel";
 import { toast } from "sonner";
 import { Button } from "../../../components/ui/button";
 
@@ -529,9 +530,10 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 function AdminDaemonLogs() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const adminTab: "logs" | "seats" = searchParams?.get("tab") === "seats" ? "seats" : "logs";
-  const setAdminTab = useCallback((next: "logs" | "seats") => {
-    router.replace(next === "seats" ? "/admin/daemon-logs?tab=seats" : "/admin/daemon-logs");
+  const tabParam = searchParams?.get("tab");
+  const adminTab: AdminTab = tabParam === "seats" || tabParam === "backfills" ? tabParam : "logs";
+  const setAdminTab = useCallback((next: AdminTab) => {
+    router.replace(next === "logs" ? "/admin/daemon-logs" : `/admin/daemon-logs?tab=${next}`);
   }, [router]);
   const [selectedUserId, setSelectedUserId] = useState<Id<"users"> | undefined>();
   const [levelFilter, setLevelFilter] = useState<LogLevel | "all">("all");
@@ -712,8 +714,8 @@ function AdminDaemonLogs() {
         )}
       </div>
 
-      {adminTab === "seats" ? (
-        <div className="flex-1 min-h-0 overflow-y-auto"><TeamSeatsPanel /></div>
+      {adminTab !== "logs" ? (
+        <div className="flex-1 min-h-0 overflow-y-auto">{adminTab === "seats" ? <TeamSeatsPanel /> : <BackfillTotalsPanel />}</div>
       ) : (
       /* Main grid: each column scrolls on its own inside the viewport */
       <div className="flex-1 min-h-0 w-full max-w-[1600px] mx-auto px-6 pb-6 grid grid-cols-[minmax(13rem,320px)_minmax(0,1fr)] gap-4">

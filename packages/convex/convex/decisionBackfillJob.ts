@@ -16,13 +16,18 @@
 // MAX_ATTEMPTS tries in a row at one page the run stops as "failed", keeping
 // its cursor. A done or failed run stays as it is, so it never starts twice.
 // While the backend's scheduled jobs run late (lib/optionalWork), it waits.
+//
+// staffTotals shows codecast staff the totals (/admin/daemon-logs?tab=backfills);
+// it reads the row and starts nothing.
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation } from "./functions";
+import { internalMutation, query } from "./functions";
 import { backfillPage } from "./decisionTeamBackfill";
 import { searchBackfillPage } from "./decisionSearchBackfill";
 import { skipsOptionalWork } from "./lib/optionalWork";
+import { isStaff } from "./lib/staff";
 
 /** The only value either step is ever called with. */
 const DRY_RUN = true;
@@ -129,5 +134,20 @@ export const page = internalMutation({
     }
     await ctx.db.patch(backfill._id, { search, status: "done", cursor: undefined, attempts: 0, updated_at: now, finished_at: now });
     console.log(JSON.stringify({ decisionSearchBackfill: { dryRun: DRY_RUN, ...search, afterTeamWrite: searchAfterTeamWrite(backfill.team) } }));
+  },
+});
+
+export type BackfillTotals = Pick<Run, "name" | "status" | "step" | "attempts" | "team" | "search" | "started_at" | "updated_at" | "finished_at">;
+
+/** The run's totals for codecast staff, with no cursor and no id; `run` is null before it starts. Null for everyone else. */
+export const staffTotals = query({
+  args: {},
+  handler: async (ctx): Promise<{ run: BackfillTotals | null; pagesNote: string } | null> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId || !isStaff(await ctx.db.get(userId))) return null;
+    const row: Run | null = await ctx.db.query("decision_backfill_runs").withIndex("by_name", (q) => q.eq("name", RUN_NAME)).first();
+    if (!row) return { run: null, pagesNote: PAGES_NOTE };
+    const { name, status, step, attempts, team, search, started_at, updated_at, finished_at } = row;
+    return { run: { name, status, step, attempts, team, search, started_at, updated_at, finished_at }, pagesNote: PAGES_NOTE };
   },
 });
