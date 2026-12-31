@@ -1079,6 +1079,7 @@ import type * as lib_userRepoIcons from "../lib/userRepoIcons.js";
 import type * as lib_userSend from "../lib/userSend.js";
 import type * as lib_username from "../lib/username.js";
 import type * as lib_vaultRoutes from "../lib/vaultRoutes.js";
+import type * as lib_vaultTrail from "../lib/vaultTrail.js";
 import type * as lib_vendorGuard from "../lib/vendorGuard.js";
 import type * as lib_viewWriters from "../lib/viewWriters.js";
 import type * as lib_viewerTriage from "../lib/viewerTriage.js";
@@ -2613,6 +2614,7 @@ declare const fullApi: ApiFromModules<{
   "lib/userSend": typeof lib_userSend;
   "lib/username": typeof lib_username;
   "lib/vaultRoutes": typeof lib_vaultRoutes;
+  "lib/vaultTrail": typeof lib_vaultTrail;
   "lib/vendorGuard": typeof lib_vendorGuard;
   "lib/viewWriters": typeof lib_viewWriters;
   "lib/viewerTriage": typeof lib_viewerTriage;
