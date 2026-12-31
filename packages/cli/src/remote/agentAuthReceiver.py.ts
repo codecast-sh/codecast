@@ -1,6 +1,6 @@
 /**
  * The host side of the agent auth push: a python3 program run on the remote
- * as `umask 077; python3 -c <script>` with the AgentAuthBundle JSON on stdin
+ * as `umask 077; python3 -B -c <script>` with the AgentAuthBundle JSON on stdin
  * (remote/agentAuth.ts). python3 is the runtime ensureRemoteClaudeReady
  * already relies on, on Linux and the Scaleway Macs; `-c` rather than a
  * heredoc because the heredoc would take the stdin the bundle needs.
