@@ -222,8 +222,11 @@ export interface MirrorForPrepareOptions {
  * The home mirror step of readyHostHome: ship this laptop's instruction
  * files and agent config to the host, stamp-gated. A refused or failed
  * initial mirror throws (the session must not start on a host whose agent
- * config is missing or stale); the outcome is also reported through the
- * caller's progress log. Returns a one-line summary.
+ * config is missing or half written); the outcome is also reported through the
+ * caller's progress log. A host that takes its settings from another of the
+ * person's machines, or whose pushes were paused, keeps what it has, as its
+ * logins do: nothing is written there and the session starts. Returns a
+ * one-line summary.
  */
 export async function mirrorForPrepare(
   host: RemoteHost,
@@ -243,6 +246,7 @@ export async function mirrorForPrepare(
     const hostEditsOnly = !r.pushed && !!r.result && !r.result.refused && !r.result.errors.length && r.result.host_edited.length > 0;
     if (r.skipped === "takes no home") line = `no instruction files or agent settings copied: ${r.reason}`;
     else if (r.skipped === "in step") line = `config mirror in step (${(r.hash ?? "").slice(0, 8)})`;
+    else if (r.reason === "other_device") line = `agent settings kept as they are on ${cloudId}: another machine of yours set them, so this one's were not sent`;
     else if (r.pushed || hostEditsOnly) {
       const extra = [
         r.result?.host_edited.length ? `${r.result.host_edited.length} host-edited kept (${r.result.host_edited.slice(0, 3).join(", ")}${r.result.host_edited.length > 3 ? ", …" : ""})` : "",
@@ -252,7 +256,6 @@ export async function mirrorForPrepare(
       line = `mirrored ${r.changed} changed config file(s) (${(r.hash ?? "").slice(0, 8)})${extra ? ` — ${extra}` : ""}`;
     } else {
       const hint = r.reason === "unprovisioned" ? ` — cast hosts provision ${cloudId}`
-        : r.reason === "other_device" ? " — cast hosts sync --take-over to take it over"
         : r.reason === "other_home" ? " — the bundle was built for a different home directory than the host's"
         : r.reason?.startsWith("host cast older") ? ` ${cloudId}` : "";
       throw new Error(`${r.reason ?? "incomplete mirror"}${hint}`);

@@ -267,6 +267,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // The cloud host to offer, if the user has one (offline included — a stopped
   // host is asleep, not gone).
   const cloudHost = useMemo(() => cloudHostOf(machineChips), [machineChips]);
+  const pickedPool = storeSession?.picked_device_id === selectedDeviceId ? storeSession?.picked_pool?.name : undefined;
   // "Run in the cloud" is DERIVED from the routed machine, never stored beside
   // it: two independent states (the pick and a flag) is what let the two drift
   // — a laptop-owned eager row rendering as "Cloud Linux" without being parked,
@@ -668,7 +669,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     <MachineChips
       loads={hostLoads}
       machines={machineChips}
-      selectedPool={storeSession?.picked_device_id === selectedDeviceId ? storeSession?.picked_pool?.name : undefined}
+      selectedPool={pickedPool}
       selectedDeviceId={selectedDeviceId}
       lacksProject={currentProject ? (d) => machineLacksProject(d, currentProject) : undefined}
       projectName={currentName}
@@ -684,7 +685,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
 
   const modeProps: SessionModeTogglesProps = {
     cloudAgent,
-    cloudHost,
+    // In the cloud, the machine or pool picked; the default host is only what turning it on would give.
+    cloudHost: cloudMode && routedMachine ? routedMachine : cloudHost,
+    cloudPool: cloudMode ? pickedPool : undefined,
     cloudMode,
     cloudToggleEnabled: cloudToggleAvailable(machineChips, cloudMode),
     cloudRefusal,
