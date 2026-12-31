@@ -1,0 +1,137 @@
+// Two rules of the stuck card sweep (cardRescue.ts): a card nobody touched for days is checked by its asker first, and a
+// reader the server starts goes to a machine whose Claude account has room (lib/readerMachine.ts).
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { STALE_ASKER_MS, STALE_MS } from "./cardRescue";
+import { api, claude, DEAD, endWorlds, HOUR, type Opts, TOKEN, world } from "./cardRescue.testkit";
+import { PRIVATE_LOCK } from "./privacy";
+
+setDefaultTimeout(60_000);
+afterEach(endWorlds);
+
+const OLD = () => Date.now() - STALE_MS - 7 * 24 * HOUR;
+const old = (opts: Opts = {}) => world({ reader: DEAD, ...opts, card: { created_at: OLD(), updated_at: OLD(), ...opts.card } });
+const seats = async (w: any) => (await w.get(w.card)).readers;
+const revised: Array<[string, string]> = [["cold", "revise"], ["record", "revise"]];
+
+test("an old card asks its asker whether it is still needed: once, with no reader started and no holder told", async () => {
+  for (const checks of [undefined, revised]) {
+    const w = await old({ role: true, checks });
+    const holder = await w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.ana, team_id: w.team, agent_type: "claude_code", session_id: "s-hold", short_id: "jx7hold", started_at: 1, updated_at: Date.now(), message_count: 1, status: "active", active_task_id: w.task } as any));
+    const before = await seats(w);
+    expect(await w.step()).toBe("stale");
+    for (let n = 0; n < 3; n++) expect(await w.step()).toBe("wait");
+    const lines = await w.sentTo(w.asker);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("has not moved for 10 days");
+    expect(lines[0]).toContain("cast decide cancel sd-1");
+    expect(lines[0]).toContain("cast decide check sd-1");
+    expect(await w.sentTo(holder)).toHaveLength(0);
+    expect(await seats(w)).toEqual(before);
+    expect((await w.get(w.card)).status).toBe("checking");
+  }
+});
+
+test("a card three days old or younger goes on as before", async () => {
+  const at = Date.now() - STALE_MS + HOUR;
+  const w = await world({ reader: DEAD, card: { created_at: at, updated_at: at } });
+  expect(await w.step()).toBe("start");
+});
+
+test("an old card its asker edited is a new one", async () => {
+  const w = await old();
+  await w.step();
+  expect((await w.t.mutation(api.sessionDecisions.edit, { api_token: TOKEN, decision_id: "sd-1", session_id: "s-ask0", question: "Ship it now?" })).error).toBeUndefined();
+  expect((await w.get(w.card)).read_rescue).toBeUndefined();
+  expect(await w.step()).not.toBe("stale");
+});
+
+test("an old card whose asker is gone asks the role, as a task; closed with the card unchanged, its readers start", async () => {
+  const w = await old({ role: true, asker: DEAD });
+  expect(await w.step()).toBe("stale");
+  const task = (await w.all("tasks")).find((t) => t.labels?.includes("stuck-card"));
+  expect(task.title).toContain("still needed");
+  expect(task.description).toContain("--session jx7ask0");
+  expect(await w.step()).toBe("wait");
+  await w.patch(task._id, { status: "done" });
+  expect(await w.step()).toBe("start");
+});
+
+test("an asker still there that does nothing for a day hands the question to the role", async () => {
+  const w = await old({ role: true });
+  await w.step();
+  const r = (await w.get(w.card)).read_rescue;
+  await w.patch(w.card, { read_rescue: { ...r, stale: { ...r.stale, at: r.stale.at - STALE_ASKER_MS } } });
+  expect(await w.step()).toBe("stale");
+  expect((await w.get(w.card)).read_rescue.stale.to).toBe("role");
+});
+
+test("with neither asker nor role an old card is listed once on its task, quoted only where all may read it", async () => {
+  for (const [lock, quoted] of [[{}, true], [PRIVATE_LOCK, false]] as const) {
+    const w = await old({ asker: { ...DEAD, team_visibility: "full", ...lock } });
+    await w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("team_memberships").collect()) await ctx.db.patch(m._id, { visibility: "full" }); });
+    expect(await w.step()).toBe("stale");
+    expect(await w.step()).toBe("wait");
+    const said = (await w.all("task_comments")).map((c) => String(c.text));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain("sd-1");
+    expect(said[0].includes("Ship change 1?")).toBe(quoted);
+  }
+});
+
+test("a reader still at work on an old card is left alone", async () => {
+  const w = await old({ reader: {} });
+  expect(await w.step()).toBe("wait");
+  expect(await w.sentTo(w.asker)).toHaveLength(0);
+});
+
+// ── A machine with room ──────────────────────────────────────────────────────
+
+const ROOT = "/repo";
+/** Machines beside the test kit's laptop, which `laptop` changes. */
+async function fleet(laptop: Record<string, unknown>, others: Array<Record<string, unknown>> = []) {
+  const w = await world({ reader: DEAD, asker: { project_path: ROOT, owner_device_id: "laptop" } });
+  await w.t.run(async (ctx: any) => {
+    const own = await ctx.db.query("devices").first();
+    await ctx.db.patch(own._id, laptop);
+    for (const d of others) await ctx.db.insert("devices", { user_id: w.ana, last_seen: own.last_seen, local_project_roots: [ROOT], ...d } as any);
+  });
+  const machines = async () => [...new Set((await Promise.all((await seats(w)).map((r: any) => w.get(r.conversation_id)))).map((c: any) => c.owner_device_id))];
+  return { ...w, machines };
+}
+
+test("readers start on the asker's machine while its account has room, however much another has", async () => {
+  const w = await fleet({ cc_accounts: claude(80) }, [{ device_id: "b", cc_accounts: claude(0) }]);
+  expect(await w.step()).toBe("start");
+  expect(await w.machines()).toEqual(["laptop"]);
+});
+
+test("with its account spent they start where the most room is, never on a reserved, signed out, offline or foreign machine", async () => {
+  const w = await fleet({ cc_accounts: claude(100) }, [
+    { device_id: "b", cc_accounts: claude(60) },
+    { device_id: "c", cc_accounts: claude(20) },
+    { device_id: "held", cc_accounts: claude(0), reserved_for: "records" },
+    { device_id: "out", cc_accounts: { profiles: [] } },
+    { device_id: "off", cc_accounts: claude(0), last_seen: 1 },
+    { device_id: "elsewhere", cc_accounts: claude(0), local_project_roots: ["/other"] },
+    { device_id: "silent" },
+  ]);
+  expect(await w.step()).toBe("start");
+  expect(await w.machines()).toEqual(["c"]);
+});
+
+test("a refused login has no room; one that reports no reading is the last choice", async () => {
+  const refused = claude(5);
+  const w = await fleet({ cc_accounts: { ...refused, profiles: [{ ...refused.profiles[0], login_expired_at: 1 }] } }, [{ device_id: "silent" }]);
+  expect(await w.step()).toBe("start");
+  expect(await w.machines()).toEqual(["silent"]);
+});
+
+test("with no room anywhere the card waits, uses no try, and starts once an account has room", async () => {
+  const w = await fleet({ cc_accounts: claude(99) });
+  const before = await w.get(w.card);
+  expect(await w.step()).toBe("wait");
+  expect((await w.sweep(true))[0].step).toContain("has room");
+  expect(await w.get(w.card)).toEqual(before);
+  await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("devices").first())._id, { cc_accounts: claude(3) }));
+  expect(await w.step()).toBe("start");
+});

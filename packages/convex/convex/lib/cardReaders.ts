@@ -25,7 +25,7 @@ export type ReaderVerdict = (typeof READER_VERDICTS)[number];
  *  started for the current one, checks their verdicts on it. prior_checks and check_reply are the last round's
  *  findings and the presenter's answer to them, handed to the next readers. held_delivery is who hears the card once
  *  it passes, computed when it was asked. read_rescue is what the sweep did about a read of this version that stalled
- *  (cardRescue.ts): the times it started readers, and the owner it last told. unpassed marks a card shown to its people
+ *  (cardRescue.ts): the times it started readers, the owner it last told, and whom it asked if an old card is still needed. unpassed marks a card shown to its people
  *  without its readers' pass. closed_pages are the open pages this card closed when it took them up, and whether its
  *  session was told (lib/cardPageClose.ts). read_limit_day is the UTC day its asker and lead were last told that a daily
  *  limit holds its readers back; an edit keeps it, so they hear it once a day. read_waits_until is when that limit resets,
@@ -43,6 +43,7 @@ export const cardReadFields = {
     starts: v.number(),
     started_at: v.optional(v.number()),
     told: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder"), v.literal("role")), id: v.string(), at: v.number() })),
+    stale: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("role"), v.literal("task")), id: v.string(), at: v.number() })),
   })),
   read_limit_day: v.optional(v.string()),
   read_waits_until: v.optional(v.number()),

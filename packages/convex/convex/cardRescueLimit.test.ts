@@ -1,5 +1,4 @@
-// Readers the sweep starts again count within the daily limit of the role whose session asked the card (cardRescue.ts), and
-// the server reports one dry run of the sweep on its task.
+// Readers the sweep starts again count within the daily limit of the role whose session asked the card (cardRescue.ts).
 import { afterEach, expect, setDefaultTimeout, setSystemTime, spyOn, test } from "bun:test";
 import { RESTART_AFTER_MS } from "./cardRescue";
 import { api, DEAD, HOUR, endWorlds, TOKEN, type Opts, world } from "./cardRescue.testkit";
@@ -301,7 +300,7 @@ test("the spawn is told when the role starts the readers, so the account that as
   }
 });
 
-// ── The one report of a dry run (reportOnce) ─────────────────────────────────
+// ── Who may read a card ──────────────────────────────────────────────────────
 
 /** Ana's sessions shared with the team in full, as a team that reads each other's work has them. */
 async function shared(w: any) {
@@ -311,71 +310,6 @@ async function shared(w: any) {
   });
   return w;
 }
-const report = (w: any, task = "ct-9") => w.t.mutation(api.cardRescue.reportOnce, { task }) as Promise<string>;
-const comments = async (w: any) => (await w.all("task_comments")).map((c: any) => String(c.text));
-/** Every row but the comments and the two clocks a comment moves on its task, and what is scheduled. */
-const everythingElse = async (w: any) => JSON.stringify([
-  ...await Promise.all(["session_decisions", "conversations", "pending_messages", "org_role_hands", "org_roles", "notifications", "decision_inbox", "push_ring", "agent_tasks", "task_history"].map((t) => w.all(t))),
-  (await w.all("tasks")).map(({ updated_at: _u, last_comment_at: _l, ...t }: any) => t),
-  // Any comment sends the sync log on its way.
-  (await w.t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect())).filter((f: any) => f.name !== "syncOutbox:drain"),
-]);
-
-test("the report is one comment over many runs, two at once included, and writes nothing else", async () => {
-  const w = await shared(await limited({ hands_per_day: 3 }, { cards: 2 }));
-  const before = await everythingElse(w);
-  expect((await Promise.all([report(w), report(w)])).sort()).toEqual(["already", "posted"]);
-  setSystemTime(new Date(NOON + DAY));
-  for (let n = 0; n < 3; n++) expect(await report(w)).toBe("already");
-  expect(await w.all("task_comments")).toMatchObject([{ task_id: w.task, author: "codecast", comment_type: "progress" }]);
-  expect(await everythingElse(w)).toBe(before);
-  // Someone quoting the report is not the report, whatever they are called.
-  const quoted = await shared(await limited({ hands_per_day: 3 }));
-  await quoted.t.run(async (ctx: any) => {
-    for (const by of [{ author: "Ana" }, { author: "codecast", author_user_id: quoted.ana }])
-      await ctx.db.insert("task_comments", { task_id: quoted.task, ...by, text: "Dry run of the stuck card sweep: when?", comment_type: "note", created_at: 1 } as any);
-  });
-  expect(await report(quoted)).toBe("posted");
-});
-
-test("the report lists what a pass at that moment does, with no word of a card, no name and no mention", async () => {
-  const w = await shared(await limited({ hands_per_day: 3 }, { cards: 4 }));
-  // The third is refused by a reader and goes back to its asker; the fourth is being read.
-  await w.patch(w.cards[2].card, { checks: ["cold", "record"].map((angle, i) => ({ angle, verdict: "revise", findings: "The fee is wrong.", at: NOON, conversation_id: w.cards[2].readers[i].conversation_id })) });
-  for (const r of w.cards[3].readers) await w.patch(r.conversation_id, { inbox_killed_at: undefined });
-  await report(w);
-  const [text] = await comments(w);
-  expect(text).toBe([
-    "Dry run of the stuck card sweep, 2026-12-14 12:00 UTC. Nothing was started, moved or sent.",
-    "| Card | Step | Sessions | Role | In this pass |\n|---|---|---|---|---|\n| sd-1 | start | 2 | release | yes |\n| sd-2 | wait: daily limit of release | 0 | release | yes |\n| sd-3 | tell asker | 0 | none | yes |\n| sd-4 | wait: being read | 0 | none | no |",
-    "Sessions this pass would start, per role: release 2.",
-    "Other cards, not listed: 0 would move, 0 sessions would start.",
-  ].join("\n\n"));
-  expect(text).not.toMatch(/@|Ship|fee|Ana|Release Captain/);
-  const listed = text.split("\n").filter((l: string) => l.startsWith("| sd-")).map((l: string) => l.split("|").slice(1, -1).map((x) => x.trim()));
-  const did = await w.pass();
-  expect(did.cards.map((c: any) => [c.card, c.step.replace("@", ""), String(c.sessions ?? 0), c.moved ? "yes" : "no"])).toEqual(listed.map((l: string[]) => [l[0], l[1], l[2], l[4]]));
-  expect(did.starts).toEqual({ "@release": 2 });
-  expect([await w.move(0), await w.move(1), await w.move(2), await w.move(3)]).toEqual(["start", "limit", "tell", "wait"]);
-});
-
-test("a private session's card, one shared as a summary and another team's are only in the report's totals, though routed to this team", async () => {
-  const w = await shared(await limited({}, { cards: 4 }));
-  await w.t.run(async (ctx: any) => {
-    const other = await ctx.db.insert("teams", { name: "Other", created_at: 1, invite_code: "y" } as any);
-    await ctx.db.patch(w.cards[0].asker, PRIVATE_LOCK);
-    await ctx.db.patch(w.cards[1].asker, { team_visibility: "summary" });
-    // Routed here by a stale stamp; its session is the other team's.
-    await ctx.db.patch(w.cards[2].asker, { team_id: other });
-  });
-  await report(w);
-  const [text] = await comments(w);
-  expect(text.match(/sd-\d+/g)).toEqual(["sd-4"]);
-  // The pass starts the two oldest, both unlisted; the listed one is due and has to wait for a later pass.
-  expect(text).toContain("| sd-4 | start | 2 | release | no |");
-  expect(text).toContain("Other cards, not listed: 2 would move, 4 sessions would start.");
-});
-
 test("a card is every member's when its session is shared in full, or the problem its run asks about is the team's", async () => {
   const w = await shared(await limited({}));
   const may = (asker: object, card: object = {}, task: object = {}) => w.t.run(async (ctx: any) => {
@@ -400,22 +334,10 @@ test("a card is every member's when its session is shared in full, or the proble
   expect(await may(PRIVATE_LOCK, { change_id: await changeIn(`team:${w.team}`) })).toBe(true);
 });
 
-test("no report without its task: missing, a person's own, or one short id in two workspaces", async () => {
-  const w = await shared(await limited({}));
-  const { _id, _creationTime, ...task } = await w.get(w.task);
-  expect(await report(w, "ct-404")).toBe("no task");
-  for (const workspace of [`user:${w.ana}`, undefined]) {
-    await w.patch(w.task, { workspace });
-    expect(await report(w)).toBe("no task");
-  }
-  await w.patch(w.task, { workspace: task.workspace });
-  await w.t.run((ctx: any) => ctx.db.insert("tasks", { ...task, team_id: undefined, workspace: `user:${w.ana}` }));
-  expect(await report(w)).toBe("no task");
-  expect(await comments(w)).toHaveLength(0);
-});
-
-test("the report is scheduled for its one task, and the sweep is not", async () => {
+test("the sweep is scheduled, and moves cards", async () => {
   const jobs = Object.values((await import("./crons")).default.crons) as any[];
-  expect(jobs.filter((j) => String(j.name).includes("cardRescue:"))).toMatchObject([{ args: [{ task: "ct-117624" }] }]);
-  expect(jobs.filter((j) => String(j.name).endsWith("cardRescue:reportOnce"))).toHaveLength(1);
+  const own = jobs.filter((j) => String(j.name).includes("cardRescue:"));
+  expect(own).toHaveLength(1);
+  expect(String(own[0].name)).toEndWith("cardRescue:sweep");
+  expect(own[0].args).toEqual([{}]);
 });

@@ -71,6 +71,8 @@ export async function world() {
     });
     return card;
   };
+  /** Olive's machine reports in, so readers the server starts have somewhere to run. */
+  const machineOnline = () => t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { last_seen: Date.now() }); });
   const serve = async (slug: string, query = "") => {
     const res = await t.fetch(`/cli/a/${slug}${query}`, { method: "GET" });
     return { status: res.status, text: await res.text(), cache: res.headers.get("Cache-Control") };
@@ -88,6 +90,6 @@ export async function world() {
     const { slug, owner_key } = await publish(conv);
     return { conv, slug, owner_key, ...(await ask(conv, { report_slug: slug, ...extra })) };
   };
-  return { t, ...ids, api_token, as, session, post, publish, ask, askedBefore, serve, opens, page, card };
+  return { t, ...ids, api_token, as, session, post, publish, ask, askedBefore, serve, machineOnline, opens, page, card };
 }
 export type World = Awaited<ReturnType<typeof world>>;

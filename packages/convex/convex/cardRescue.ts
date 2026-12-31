@@ -1,8 +1,11 @@
 // A card stuck with its readers (lib/cardReaders.ts). A `checking` card is in nobody's queue, so one whose readers
 // died, or whose asker ended before it could fix what they found, waited for ever: 28 cards on 2026-12-23, the oldest 9
 // days. This sweep moves each one, in this order:
+//   - a card untouched for days (STALE_MS) goes back to its asker, or the asker's role: is it still needed? No reader
+//     starts and nobody else hears of it until one of them has edited it, had it read again or withdrawn it;
 //   - a reader that can no longer give a verdict is replaced on the same version, three times at most, spaced out so a
-//     spent account or a sleeping machine has time to come back. One waiting on a person's answer keeps its seat for a
+//     sleeping machine has time to come back, on a machine whose Claude account has room (lib/readerMachine.ts); with
+//     none the card waits and no try is used. One waiting on a person's answer keeps its seat for a
 //     night, and then the card goes on without it. A start counts within the daily limit of the asker's role, like the
 //     asker's own; with no room for all it owes, none starts and no try is used: the card waits for midnight UTC, and
 //     its asker and that role's session are told so, once a day (holdAtLimit);
@@ -26,12 +29,11 @@ import { askerCanAct, limitWaitOver, openDecisions } from "./lib/cardReaders";
 import { everyMemberMayRead, teamMayRead } from "./lib/decisionAccess";
 import { liveRoleByHandle, machineryRole } from "./lib/orgAccess";
 import { utcDay } from "./lib/orgCaps";
-import { ownDevice } from "./lib/ownDevice";
+import { pickReaderMachine, type ReaderMachine, readerMachines } from "./lib/readerMachine";
 import { boundSessionsOf } from "./lib/taskOwner";
 import { runWorkflowOf } from "./lib/runGraph";
 import { killConversation } from "./conversations";
 import { findingsText, notPassedText, releaseToPeople } from "./decisionReaders";
-import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueuePendingMessage, reachableRole } from "./pendingMessages";
 import { gateStart, recordStart, roleOfStart, startRefusal } from "./lib/roleStart";
 import { spawnSessionCore } from "./spawn";
@@ -57,7 +59,11 @@ export const RESTART_AFTER_MS = [0, HOUR, 6 * HOUR] as const;
 /** How long each owner has to edit or withdraw the card before the next is told. */
 export const OWNER_WINDOW_MS = { asker: 2 * HOUR, holder: 2 * HOUR, role: 24 * HOUR } as const;
 /** The most cards moved in one pass, by what the move does. A start is up to two sessions; a limit tells up to two. */
-export const PER_PASS = { start: 2, limit: 5, tell: 3, show: 5 } as const;
+export const PER_PASS = { start: 2, limit: 5, stale: 3, tell: 3, show: 5 } as const;
+/** A card nobody touched for this long may ask about something settled since, so it is checked before anything else. */
+export const STALE_MS = 72 * HOUR;
+/** How long an asker still there has to act on that before its role is asked. */
+export const STALE_ASKER_MS = 24 * HOUR;
 const CARDS_READ = 200;
 
 type Owner = { to: "asker" | "holder"; session: Conv } | { to: "role"; role: Doc<"org_roles"> };
@@ -65,6 +71,8 @@ export type Step =
   | { kind: "wait"; why: string }
   | { kind: "start"; angles: ReaderAngle[]; role?: Doc<"org_roles">; refused?: string }
   | { kind: "limit"; role: Doc<"org_roles"> }
+  /** Asks whether an old card is still needed; without an owner it is listed on its task. */
+  | { kind: "stale"; owner: Exclude<Owner, { to: "holder" }> | null }
   | { kind: "tell"; owner: Owner }
   | { kind: "show"; why: "unread" | "refused" };
 
@@ -127,18 +135,51 @@ async function stillTheirs(ctx: any, card: Card, told: NonNullable<NonNullable<C
   return !!task && !isTerminalTaskStatus(task.status);
 }
 
-/** What one sweep holds across its cards: the sessions it already starts for each role, and each role's use today. */
-type Pass = { planned: Map<string, number>; reads: Map<string, Promise<number>> };
+/** What one sweep holds across its cards: the sessions it already starts for each role, each role's use today, and each
+ *  person's machines with room. */
+type Pass = { planned: Map<string, number>; reads: Map<string, Promise<number>>; machines: Map<string, Promise<ReaderMachine[]>> };
+
+const NO_ROOM = "no online machine's Claude account has room";
+
+/** The step of a card nobody touched for days, or null when it is newer, or its role closed the question with the card
+ *  as it was: then it goes on like any other. An edit or new readers (`updated_at`) start the days over. */
+async function staleStep(ctx: any, card: Card, now: number): Promise<Step | null> {
+  if (now - Math.max(card.created_at, card.updated_at ?? 0) <= STALE_MS) return null;
+  const asked = card.read_rescue?.stale;
+  if (asked?.to === "task") return { kind: "wait", why: "still needed? nobody is left to say" };
+  if (asked?.to === "role") {
+    const task: Doc<"tasks"> | null = await ctx.db.get(asked.id as Id<"tasks">);
+    return task && !isTerminalTaskStatus(task.status) ? { kind: "wait", why: "still needed? its role is asked" } : null;
+  }
+  const asker: Conv | null = await ctx.db.get(card.conversation_id);
+  if (asker && (await askerCanAct(ctx, card, asker))) {
+    if (!asked) return { kind: "stale", owner: { to: "asker", session: asker } };
+    if (now - asked.at < STALE_ASKER_MS) return { kind: "wait", why: "still needed? its asker is asked" };
+  }
+  const own = asker ? (await roleOfStart(ctx, asker))?.role : null;
+  const role = own && own.status !== "retired" ? own : await machineOwner(ctx, card);
+  return { kind: "stale", owner: role ? { to: "role", role } : null };
+}
+
+/** Where this card's readers start, or null when no machine has room. */
+async function machineFor(ctx: any, asker: Conv, now: number, pass?: Pass): Promise<Doc<"devices"> | null> {
+  const key = String(asker.user_id);
+  const machines = pass?.machines.get(key) ?? readerMachines(ctx, asker.user_id, now);
+  pass?.machines.set(key, machines);
+  return pickReaderMachine(await machines, asker);
+}
 
 /** A card's readers are due: whether the asker's role has room for all of them today. Any other refusal (the role is
  *  paused, retired or starts nothing on its own, or its whole daily limit is below what this card needs) has no reset
  *  time, so it stays a start: one the gate refuses, which uses a try like any start that fails. Judged on every pass, so
  *  the next try that is due starts once a person has changed it. */
-async function startStep(ctx: any, asker: Conv, angles: ReaderAngle[], pass?: Pass): Promise<Step> {
+async function startStep(ctx: any, asker: Conv, angles: ReaderAngle[], now: number, pass?: Pass): Promise<Step> {
   const role: Doc<"org_roles"> | undefined = (await roleOfStart(ctx, asker))?.role;
-  if (!role) return { kind: "start", angles };
+  if (!role) return (await machineFor(ctx, asker, now, pass)) ? { kind: "start", angles } : { kind: "wait", why: NO_ROOM };
   const refusal = await startRefusal(ctx, role, { count: angles.length, planned: pass?.planned.get(String(role._id)), reads: pass?.reads });
-  return refusal?.limit ? { kind: "limit", role } : { kind: "start", angles, role, ...(refusal ? { refused: refusal.message } : {}) };
+  if (refusal?.limit) return { kind: "limit", role };
+  if (!refusal && !(await machineFor(ctx, asker, now, pass))) return { kind: "wait", why: NO_ROOM };
+  return { kind: "start", angles, role, ...(refusal ? { refused: refusal.message } : {}) };
 }
 
 /** What moves a checking card on, or why it waits. */
@@ -148,25 +189,30 @@ export async function nextStep(ctx: any, card: Card, now: number, pass?: Pass): 
   const refused = checks.some((c) => c.verdict !== "pass");
   const owed = READER_ANGLES.filter((a) => !checks.some((c) => c.angle === a));
   const task: Doc<"tasks"> | null = card.task_id ? await ctx.db.get(card.task_id) : null;
+  const gone: ReaderAngle[] = [];
+  const states = new Set<string>();
   // A card on a closed task is not worth reading: whoever owns it takes it back.
-  if (owed.length && !(task && isTerminalTaskStatus(task.status))) {
-    const gone: ReaderAngle[] = [];
-    const states = new Set<string>();
+  const reads = owed.length > 0 && !(task && isTerminalTaskStatus(task.status));
+  if (reads) {
     for (const angle of owed) {
       const seat = (card.readers ?? []).find((r) => r.angle === angle);
       const state = seat ? await readerState(ctx, await ctx.db.get(seat.conversation_id), now) : now - Math.max(card.created_at, card.updated_at ?? 0) > READERS_NAMED_MS ? "gone" : "reading";
       states.add(state);
       if (state === "gone") gone.push(angle);
     }
-    const unanswered = states.has("unanswered");
-    if (unanswered ? states.has("reading") : !gone.length) return { kind: "wait", why: "being read" };
-    const asker: Conv | null = unanswered || rescue.starts >= RESTART_AFTER_MS.length ? null : await ctx.db.get(card.conversation_id);
+    if (states.has("unanswered") ? states.has("reading") : !gone.length) return { kind: "wait", why: "being read" };
+  }
+  const theirs = !!rescue.told && (await stillTheirs(ctx, card, rescue.told, now));
+  const stale = theirs ? null : await staleStep(ctx, card, now);
+  if (stale) return stale;
+  if (reads) {
+    const asker: Conv | null = states.has("unanswered") || rescue.starts >= RESTART_AFTER_MS.length ? null : await ctx.db.get(card.conversation_id);
     if (asker) {
-      return now - (rescue.started_at ?? 0) >= RESTART_AFTER_MS[rescue.starts] ? startStep(ctx, asker, gone, pass) : { kind: "wait", why: "its readers start again later" };
+      return now - (rescue.started_at ?? 0) >= RESTART_AFTER_MS[rescue.starts] ? startStep(ctx, asker, gone, now, pass) : { kind: "wait", why: "its readers start again later" };
     }
     if (!refused) return { kind: "show", why: "unread" };
   }
-  if (rescue.told && (await stillTheirs(ctx, card, rescue.told, now))) return { kind: "wait", why: `with its ${rescue.told.to}` };
+  if (rescue.told && theirs) return { kind: "wait", why: `with its ${rescue.told.to}` };
   const order = ["asker", "holder", "role"] as const;
   for (const to of order.slice(rescue.told ? order.indexOf(rescue.told.to) + 1 : 0)) {
     const owner = await ownerOf(ctx, card, to);
@@ -201,17 +247,16 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
   await ctx.db.patch(card._id, { read_rescue: { ...rescue, starts: rescue.starts + 1, started_at: now }, ...limitWaitOver(card) });
   const asker: Conv = await ctx.db.get(card.conversation_id);
   const start = await gateStart(ctx, asker, angles.length);
-  // The asker's machine has its checkout. Later tries go wherever the routing sends them, in case that machine is why.
-  const home = rescue.starts === 0 && asker.owner_device_id ? await ownDevice(ctx, asker.user_id, asker.owner_device_id) : null;
+  const machine = await machineFor(ctx, asker, now);
+  if (!machine) throw new Error(NO_ROOM);
   const seats = [...(card.readers ?? [])];
   for (const angle of angles) {
     const started = await spawnSessionCore(ctx, card.user_id, { refusalAsSessionError: true,
       projectPath: asker.project_path,
       gitRoot: asker.git_root,
       homeOk: true,
-      targetDeviceId: home && now - home.last_seen < DEVICE_ONLINE_MS ? home.device_id : null,
-      // The asker's machine is only the first place to try: a full one may hand the reader to another.
-      targetUnnamed: true,
+      // Binding: a machine that is busy keeps the reader waiting, since another's account may have no room.
+      targetDeviceId: machine.device_id,
       prompt: await briefFor(ctx, card, asker, angle),
       subagentFields: { parent_conversation_id: asker._id, is_subagent: true },
       spawnerConversationId: asker._id,
@@ -289,6 +334,48 @@ function ownerText(card: Card, asker: Conv | null, task: Doc<"tasks"> | null, qu
   ].filter(Boolean).join("\n\n");
 }
 
+/** Asks an old card's asker, or the asker's role as a task, whether it is still needed. With neither left it is listed on
+ *  the card's own task. Asked once per version. */
+async function askStillNeeded(ctx: any, card: Card, owner: Extract<Step, { kind: "stale" }>["owner"], now: number): Promise<void> {
+  const mark = (to: "asker" | "role" | "task", id: string) => ctx.db.patch(card._id, { read_rescue: { ...(card.read_rescue ?? { starts: 0 }), stale: { to, id, at: now } } });
+  const handle = card.short_id ?? String(card._id);
+  const asker: Conv | null = await ctx.db.get(card.conversation_id);
+  const from = asker?.short_id ?? String(card.conversation_id);
+  const task: Doc<"tasks"> | null = card.task_id ? await ctx.db.get(card.task_id) : null;
+  const days = Math.floor((now - Math.max(card.created_at, card.updated_at ?? 0)) / (24 * HOUR));
+  const other = owner?.to === "asker" ? "" : ` --session ${from}`;
+  const text = (quote: boolean) => [
+    `Card ${handle}${quote ? ` ("${card.question}")` : ""}${task ? ` on ${task.short_id} (${task.status})` : ""} has not moved for ${days} days. It never passed its readers, so nobody has been asked. What it asks may be settled by now: check it against main and its task before anyone reads it.`,
+    `- No longer needed: \`cast decide cancel ${handle}${owner?.to === "asker" ? "" : ' --note "<why>"'}\`.\n- Still needed: bring it up to date with \`cast decide edit ${handle}${other}\`. Changed words get fresh readers.${owner?.to === "asker" ? ` If every word still holds, have it read again: \`cast decide check ${handle}\`.` : ""}`,
+  ].join("\n\n");
+  if (owner?.to === "asker") {
+    await mark("asker", String(owner.session._id));
+    return void (await enqueuePendingMessage(ctx, owner.session, card.user_id, {
+      content: formatSessionMessage("unknown", `${text(true)}\n\nUntil you do one of these, no reader starts.`, { name: "codecast" }),
+      client_id: `stale-card:${card._id}:${card.check_version}`,
+      human: false,
+    }));
+  }
+  const quote = !card.team_id || (await teamMayRead(ctx, card));
+  if (owner) {
+    const made = await createTaskAs(ctx, card.user_id, {
+      title: quote ? `Is this decision card still needed: ${card.question.replace(/\s+/g, " ").trim().slice(0, 120)}` : `Is card ${handle} still needed? The session that asked it does not answer`,
+      description: `${text(quote)}\n\nThe session that asked it, ${from}, is gone or did not answer. Both commands run from a session on the account that asked it. If every word still holds, close this task with the card unchanged: its readers then start again.`,
+      task_type: "bug",
+      assignee: `@${owner.role.handle}`,
+      labels: ["stuck-card"],
+      ...(card.team_id ? { workspace: "team" as const, team_id: card.team_id } : { workspace: "personal" as const }),
+      client_key: `stale-card:${card._id}:${card.check_version}`,
+    }, { source: "agent" });
+    return void (await mark("role", String(made.id)));
+  }
+  await mark("task", String(task?._id ?? card._id));
+  // The task may be read by people the card is not for.
+  const shared = task?.workspace?.startsWith("team:") ? await everyMemberMayRead(ctx, card, task.workspace) : !card.team_id;
+  if (task) await insertTaskComment(ctx, task._id, { author: "codecast", text: `${text(shared)}\n\nThe session that asked it, ${from}, is gone, and no role answers for it.`, comment_type: "progress" });
+  else console.error(`[cardRescue] ${handle} is ${days} days old with no asker, role or task to ask about it`);
+}
+
 async function tellOwner(ctx: any, card: Card, owner: Owner, now: number): Promise<void> {
   const told = (id: string) => ctx.db.patch(card._id, { read_rescue: { ...(card.read_rescue ?? { starts: 0 }), told: { to: owner.to, id, at: now } } });
   const asker: Conv | null = await ctx.db.get(card.conversation_id);
@@ -332,11 +419,13 @@ export const move = internalMutation({
     try {
       if (step.kind === "start") await startReaders(ctx, card, step.angles, now);
       else if (step.kind === "limit") await holdAtLimit(ctx, card, step.role, now);
+      else if (step.kind === "stale") await askStillNeeded(ctx, card, step.owner, now);
       else if (step.kind === "tell") await tellOwner(ctx, card, step.owner, now);
       else if (step.kind === "show") await releaseToPeople(ctx, card, now, { why: step.why, at: now });
     } catch (e) {
       if (step.kind === "show") throw e;
       console.error(`[cardRescue] ${card.short_id} ${step.kind}: ${e instanceof Error ? e.message : String(e)}`);
+      if (step.kind === "stale" && step.owner?.to === "role") await ctx.db.patch(card._id, { read_rescue: { ...(card.read_rescue ?? { starts: 0 }), stale: { to: "task", id: String(card._id), at: now } } });
       if (step.kind === "tell" && step.owner.to === "role") await ctx.db.patch(card._id, { read_rescue: { ...(card.read_rescue ?? { starts: 0 }), told: { to: "role", id: String(card._id), at: 0 } } });
     }
     return step.kind;
@@ -348,6 +437,7 @@ function stepWords(step: Step): string {
   if (step.kind === "wait") return `wait: ${step.why}`;
   if (step.kind === "limit") return `wait: daily limit of @${step.role.handle}`;
   if (step.kind === "tell") return `tell ${step.owner.to}`;
+  if (step.kind === "stale") return step.owner ? `ask ${step.owner.to}: still needed?` : "list on its task: still needed?";
   return step.kind === "show" ? `show: ${step.why}` : "start";
 }
 
@@ -359,7 +449,7 @@ type Planned = { card: Card; step: Step; /** This pass moves it. */ picked: bool
 async function planPass(ctx: any, now: number, everyStart = false): Promise<Planned[]> {
   const cards: Card[] = await ctx.db.query("session_decisions").withIndex("by_status_created", (q: any) => q.eq("status", "checking")).take(CARDS_READ);
   const left: Record<string, number> = { ...PER_PASS };
-  const pass: Pass = { planned: new Map(), reads: new Map() };
+  const pass: Pass = { planned: new Map(), reads: new Map(), machines: new Map() };
   const out: Planned[] = [];
   for (const card of cards) {
     const step = await nextStep(ctx, card, now, pass);
@@ -405,40 +495,5 @@ export const sweep = internalMutation({
       })),
       starts: startsByRole(plan),
     };
-  },
-});
-
-const REPORT_HEAD = "Dry run of the stuck card sweep";
-
-/** Writes what a pass would do now as one comment on `task`, once: later runs find the comment and do nothing, and two at
- *  once conflict on the comments they read, so one of them runs again and finds it. The task has to be the only one of its
- *  short id in any workspace, and a team's. Lists, by id, the cards every member of that team may read; a pass covers
- *  every workspace, so all other cards are two totals. Handles go without their @, which would call on people. */
-export const reportOnce = internalMutation({
-  args: { task: v.string() },
-  handler: async (ctx, args): Promise<"posted" | "already" | "no task"> => {
-    const [task, second] = await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", args.task)).take(2);
-    const workspace = task?.workspace;
-    if (!task || second || !workspace?.startsWith("team:")) {
-      console.error(`[cardRescue] no report: ${args.task} is ${!task ? "missing" : second ? "ambiguous" : "not a team's"}`);
-      return "no task";
-    }
-    const comments = await ctx.db.query("task_comments").withIndex("by_task_id", (q) => q.eq("task_id", task._id)).collect();
-    if (comments.some((c) => c.author === "codecast" && !c.author_user_id && c.text.startsWith(REPORT_HEAD))) return "already";
-    const now = Date.now();
-    const listed: Planned[] = [];
-    const rest: Planned[] = [];
-    for (const p of await planPass(ctx, now)) ((await everyMemberMayRead(ctx, p.card, workspace)) ? listed : rest).push(p);
-    const rows = listed.map(({ card, step, picked }) =>
-      `| ${card.short_id ?? String(card._id)} | ${stepWords(step).replace("@", "")}${step.kind === "start" && step.refused ? " (refused)" : ""} | ${step.kind === "start" ? step.angles.length : 0} | ${roleOf(step)?.handle ?? "none"} | ${picked ? "yes" : "no"} |`);
-    const starts = Object.entries(startsByRole(listed)).map(([role, n]) => `${role.replace("@", "")} ${n}`).join(", ");
-    const text = [
-      `${REPORT_HEAD}, ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC. Nothing was started, moved or sent.`,
-      rows.length ? ["| Card | Step | Sessions | Role | In this pass |", "|---|---|---|---|---|", ...rows].join("\n") : "No card this team may read is with its readers.",
-      `Sessions this pass would start, per role: ${starts || "none"}.`,
-      `Other cards, not listed: ${rest.filter((p) => p.picked).length} would move, ${rest.reduce((n, p) => n + p.starts, 0)} sessions would start.`,
-    ].join("\n\n");
-    await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "progress" });
-    return "posted";
   },
 });

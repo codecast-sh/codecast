@@ -16,6 +16,9 @@ export async function endWorlds() {
   for (const t of backends.splice(0)) await t.finishAllScheduledFunctions?.(() => {}).catch?.(() => {});
 }
 
+/** A machine's Claude login with `percent` of its week used. */
+export const claude = (percent: number) => ({ active_email: "a@x.co", profiles: [{ name: "a", email: "a@x.co", usage: { fetched_at: 1, weekly: { percent } } }] });
+
 export type Opts = { asker?: Record<string, unknown>; reader?: Record<string, unknown>; card?: Record<string, unknown>; checks?: Array<[string, string]>; task?: Record<string, unknown>; cards?: number; paused?: boolean; role?: boolean };
 
 export async function world(opts: Opts = {}) {
@@ -27,6 +30,8 @@ export async function world(opts: Opts = {}) {
     const team = await ctx.db.insert("teams", { name: "Acme", created_at: now, invite_code: "x", features: { org: true } } as any);
     await ctx.db.insert("team_memberships", { user_id: ana, team_id: team, role: "admin", joined_at: now } as any);
     await ctx.db.insert("api_tokens", { user_id: ana, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now });
+    // Always online, with room on its Claude account, whatever a suite does to the clock.
+    await ctx.db.insert("devices", { user_id: ana, device_id: "laptop", last_seen: now + 400 * 24 * HOUR, local_project_roots: ["/repo"], cc_accounts: claude(10) } as any);
     const conv = (extra: Record<string, unknown>) => ctx.db.insert("conversations", { user_id: ana, team_id: team, agent_type: "claude_code", started_at: now, updated_at: now, message_count: 3, is_private: false, status: "active", project_path: "/repo", ...extra } as any);
     const log = await conv({ session_id: "s-log", short_id: "jx7runl", is_workflow_primary: true });
     const task = await ctx.db.insert("tasks", { short_id: "ct-9", title: "Fee", status: "in_review", task_type: "task", priority: "medium", source: "human", user_id: ana, team_id: team, workspace: `team:${team}`, created_at: now, updated_at: now, ...opts.task } as any);
