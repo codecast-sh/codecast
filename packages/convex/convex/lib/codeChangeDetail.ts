@@ -2,7 +2,7 @@
 // that row's own rule. A row the reader may not see is `{ private: true }`: that it exists, and nothing else.
 import type { Doc, Id } from "../_generated/dataModel";
 import type { CodeChangeCommit, CodeChangeDecision, CodeChangeDetail, CodeChangeFinding, CodeChangeLater, CodeChangeNote, CodeChangePull, CodeChangeReview, CodeChangeRun, CodeChangeSession, CodeChangeStanding, CodeChangeWriter, Judged, PrivateLink, PrivateRun } from "@codecast/shared/contracts/codeChange";
-import { owedBy } from "@codecast/shared/changeLifecycle";
+import { owedBy, stopWithoutWords } from "@codecast/shared/changeLifecycle";
 import { CODE_CHANGE_RUNS_MAX } from "@codecast/shared/contracts/codeChange";
 import { accessJudgeFor, canAccessCommit, canAccessConversation, canAccessPullRequest, workspaceGrantsAccess } from "./access";
 import { landedShas } from "./changeGate";
@@ -100,10 +100,10 @@ const RUN_FIELDS = [
 ] as const;
 const STATION_FIELDS = ["node_id", "status", "label", "outcome", "visits", "result_preview", "started_at", "completed_at", "session_id"] as const;
 
-/** Whether a reader hears what the sessions of a run's stations said: they are as private as the session that started it (CH14). */
+/** Whether a reader hears what the sessions of a run's stations said, in a station's result or in why the run stopped: they are as private as the session that started it (CH14). */
 async function hearsStations(run: Doc<"workflow_runs">, reader: Reader, session: SessionReader, leftOut?: LeftOut): Promise<boolean> {
   if (leftOut?.((await session(run.spawner_conversation_id))?.conv ?? {})) return false;
-  if (String(run.user_id) === String(reader) || !run.node_statuses?.some((n) => n.session_id && n.result_preview)) return true;
+  if (String(run.user_id) === String(reader) || !(run.fail_reason || run.node_statuses?.some((n) => n.session_id && n.result_preview))) return true;
   const from = await session(run.spawner_conversation_id);
   return !from || !("private" in from.link);
 }
@@ -113,7 +113,7 @@ export async function slimRun(ctx: Ctx, run: Doc<"workflow_runs">, hears = true)
   const card = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
   return {
     _id: String(run._id), user_id: String(run.user_id), ...(run.task_id ? { task_id: String(run.task_id) } : {}),
-    ...pick(run as any, RUN_FIELDS as readonly string[]),
+    ...pick((hears ? run : { ...run, fail_reason: stopWithoutWords(run.fail_reason) }) as any, RUN_FIELDS as readonly string[]),
     ...(card ? { gate_decision_id: String(card._id), gate_decision_status: card.status } : {}),
     ...(run.owed && run.owed_look_at ? { owed: { why: run.owed.why, by: owedBy(run)! } } : {}),
     ...(run.pr ? { pr: pick(run.pr, ["repository", "number", "first_head_sha", "head_sha"]) } : {}),

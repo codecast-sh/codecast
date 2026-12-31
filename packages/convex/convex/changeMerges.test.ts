@@ -47,11 +47,11 @@ describe("a merge codecast makes for a person, an agent or its app", () => {
     expect(await w.mark()).toBeGreaterThan(0);
   });
 
-  test("a mark the run's own station set is left as it is", async () => {
+  test("a mark the run's own station set is moved, and neither of the two takes it away", async () => {
     const w = await setUp();
     await w.run((db) => db.patch(w.runId, { landing_asked_at: 5 }));
     expect(await w.merge(() => ({ merged: false }))).toEqual({ merged: false });
-    expect(await w.mark()).toBe(5);
+    expect(await w.mark()).toBeGreaterThan(5);
   });
 
   test("a run that waits on a person's answer to a card that offers Ship is not merged around it", async () => {

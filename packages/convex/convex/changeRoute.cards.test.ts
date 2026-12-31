@@ -88,8 +88,9 @@ test("the last eligible answer must cover the landing when this run asked", asyn
   const words: Word[] = ["none", "waiting", "person", "token", "outside", "agent", "Revise"];
   for (const own of words) for (const other of words) for (const newer of [false, true]) for (const same of [false, true]) {
     const superseded = newer && (other === "person" || other === "Revise");
-    const allowed = own === "none" || (own !== "waiting" &&
-      (superseded ? other === "person" && same : own === "person"));
+    // A run that asked nobody lands on its own check and review, but not the commit a person sent back.
+    const allowed = own === "none" ? !(other === "Revise" && same) : own !== "waiting" &&
+      (superseded ? other === "person" && same : own === "person");
     const { refused } = await paired(own, other, newer, same);
     expect({ own, other, newer, same, allowed: refused === null }).toEqual({ own, other, newer, same, allowed });
   }

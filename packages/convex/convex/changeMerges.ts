@@ -7,6 +7,7 @@ import { barredFrom } from "./changeApprovals";
 import { internalMutation, internalQuery } from "./functions";
 import { awaitedAnswer, runBehindPull } from "./lib/changeGate";
 import type { MergeAsk } from "./lib/mergeAsked";
+import { prByNumber } from "./lib/gitRefs";
 import { runLive } from "./lib/runLive";
 import { shipAsked } from "./orgLineMerge";
 
@@ -18,7 +19,10 @@ import { shipAsked } from "./orgLineMerge";
 async function mergeQuestion(ctx: any, args: { repository: string; pr_number: number; head_sha?: string; pressed?: boolean }): Promise<{ run: Doc<"workflow_runs"> | null; refused: string | null }> {
   const pull = { repository: args.repository, number: args.pr_number };
   const run = await runBehindPull(ctx, pull);
-  return { run, refused: (await barredFrom(ctx, run, { head_sha: args.head_sha, pull })) ?? (await awaitedAnswer(ctx, run)) ?? (run && !args.pressed ? (await shipAsked(ctx, run, args.head_sha)).refused : null) };
+  const refused = (await barredFrom(ctx, run, { head_sha: args.head_sha, pull })) ?? (await awaitedAnswer(ctx, run));
+  if (refused || !run || args.pressed) return { run, refused };
+  const head = args.head_sha ?? (await prByNumber(ctx, pull.repository, pull.number))?.head_sha;
+  return { run, refused: (await shipAsked(ctx, run, head, { pull: true })).refused };
 }
 
 /** The question alone, for a merge GitHub is to make later (auto-merge). */
@@ -27,15 +31,19 @@ export const mayMerge = internalQuery({
   handler: async (ctx, args): Promise<string | null> => (await mergeQuestion(ctx, args)).refused,
 });
 
-/** The last question before a merge (lib/mergeAsked.ts): with no refusal, a live run is marked as landing, unless its own station marked it. */
+/**
+ * The last question before a merge (lib/mergeAsked.ts): with no refusal, a live run is marked as landing, whatever its own
+ * stations do meanwhile (`landing_carried`). A mark that stood already is moved and given to nobody, as Land's ask does.
+ */
 export const askMerge = internalMutation({
   args: { repository: v.string(), pr_number: v.number(), head_sha: v.string(), pressed: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<MergeAsk> => {
     const { run, refused } = await mergeQuestion(ctx, args);
-    if (refused || !run?.change_id || !runLive(run) || run.landing_asked_at) return { refused, mark: null };
-    const at = Date.now();
-    await ctx.db.patch(run._id, { landing_asked_at: at });
-    return { refused, mark: { run_id: run._id, at } };
+    if (refused || !run?.change_id || !runLive(run)) return { refused, mark: null };
+    const standing = run.landing_asked_at;
+    const at = Math.max(Date.now(), (standing ?? 0) + 1);
+    await ctx.db.patch(run._id, { landing_asked_at: at, landing_carried: true });
+    return { refused, mark: standing === undefined ? { run_id: run._id, at } : null };
   },
 });
 

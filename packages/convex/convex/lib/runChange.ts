@@ -38,7 +38,8 @@ async function changeOfStart(ctx: Ctx, userId: Id<"users">, says: RunChangeArgs,
     return change;
   }
   if (!says.find || !on.knows || !(await takesChange(ctx, on.graph))) return null;
-  return resolveChange(ctx, userId, says.find, now).then((r) => r.change, (error) => {
+  // The run's own repository, when the change's start names none: it decides whether its changes are recorded.
+  return resolveChange(ctx, userId, { ...says.find, repository: says.find.repository ?? says.repository }, now).then((r) => r.change, (error) => {
     if (isNotRecorded(error)) return null;
     throw error;
   });

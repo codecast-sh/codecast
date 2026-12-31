@@ -6,8 +6,8 @@
 // session asked with) passes it as the reader. Only what the run recorded is
 // claimed. Pure, with relative imports only.
 import { stationLeasePlace, type LeasePlace } from "../contracts/leasePlace";
-import { machineDeathOf, machineDeathWords } from "../contracts/lineWords";
-import { handedRole, handedUnmerged, mergeOffIn, mergeOffRole } from "../contracts/mergeOff";
+import { machineDeathOf, machineDeathPhrase, machineDeathWords } from "../contracts/lineWords";
+import { handedRole, handedUnmerged, MERGE_OFF, mergeOffIn, mergeOffRole } from "../contracts/mergeOff";
 import { canAnswer, deployHold, gateOpen, isFixStation, landedSha, LIVE_RUN_STATUSES, shipStageOfNode, whoWords, type GateDecision } from "../contracts/shipRun";
 import type { OwedBy } from "../contracts/codeChange";
 import type { ShipStage } from "../contracts/sessionActivity";
@@ -117,9 +117,18 @@ const stoppedBy = (reason: string | null | undefined): { who: string | null } | 
 };
 /** The stops whose words say nobody knows whether the push landed (personal.cast `unknown`, `unknown_cut`). */
 const LANDING_UNKNOWN = /^(?:Stopped: )?It is not known whether this run landed\b/;
+const DEPLOY_FAILED = /^Stopped: The deploy that carried/;
 /** A stop at a deploy that failed out there: the deploy segment's `failed`, a personal Ship's `deploy_failed`. */
 const deployFailed = (run: ChangeRunRow) =>
-  /^(deploy_failed|\w*deploy__failed)$/.test(run.current_node_id ?? "") || /^Stopped: The deploy that carried/.test(run.fail_reason ?? "");
+  /^(deploy_failed|\w*deploy__failed)$/.test(run.current_node_id ?? "") || DEPLOY_FAILED.test(run.fail_reason ?? "");
+
+/** How a run stopped, in the words codecast itself writes, for a reader who may not hear what its sessions said: the facts below read the same from it. Undefined when the reason is only theirs. */
+export function stopWithoutWords(reason: string | null | undefined): string | undefined {
+  const by = stoppedBy(reason);
+  if (by) return `Cancelled by user${by.who ? ` (${by.who === "a session" ? "session" : by.who})` : ""}`;
+  const said = LANDING_UNKNOWN.exec(reason ?? "") ?? MERGE_OFF.exec(reason ?? "") ?? DEPLOY_FAILED.exec(reason ?? "");
+  return said?.[0].trim() ?? machineDeathPhrase(reason) ?? undefined;
+}
 
 /**
  * Where a run holds its change; null when it says nothing of where the change is (a run that passed without landing

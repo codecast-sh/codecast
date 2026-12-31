@@ -336,7 +336,7 @@ export async function makeChange(ctx: Ctx, userId: Id<"users">, args: ResolveCha
     source: args.source,
     ...(who.repository ? { repository: who.repository } : {}),
     ...(branch ? { branch } : {}),
-    ...(branch && args.head_sha && /^[0-9a-f]{40}$/.test(args.head_sha) ? { head_sha: args.head_sha } : {}),
+    ...(branch && args.head_sha && /^[0-9a-f]{40}$/.test(args.head_sha) ? { head_sha: args.head_sha, head_at: now } : {}),
     ...(args.source === "checkout" ? { checkout_key: args.checkout_key } : {}),
     ...(who.conv ? { writer_conversation_id: who.conv._id } : {}),
     ...(who.asked ? { asked_by_conversation_id: who.asked._id } : {}),
