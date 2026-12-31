@@ -212,6 +212,31 @@ test("a folder that holds one here and is a file there stops the landing before 
   expect([read(local, "conf/.env"), read(local, "conf/x.txt")]).toEqual(["mine\n", "x\n"]);
 });
 
+test("so does a folder with anything else no snapshot carries, and what a machine makes again does not", async () => {
+  const state: SyncState = {};
+  const scope = { never: ["*.raw"] };
+  const tick = () => syncTick(local, state, side(scope), { ...opts, scope });
+  put(hostDir, "conf/x.txt", "x\n");
+  await tick();
+  fs.rmSync(path.join(hostDir, "conf"), { recursive: true });
+  put(hostDir, "conf", "a file\n");
+  put(local, "conf/take.raw", "only here\n");
+  await expect(tick()).rejects.toThrow("conf/take.raw, which stays on this one; nothing was changed");
+  fs.rmSync(path.join(local, "conf/take.raw"));
+  execFileSync("git", ["init", "-q", path.join(local, "conf/tool")]);
+  put(local, "conf/tool/notes.txt", "only here\n");
+  await expect(tick()).rejects.toThrow("conf/tool/, which stays on this one; nothing was changed");
+  expect([read(local, "conf/x.txt"), read(local, "conf/tool/notes.txt")]).toEqual(["x\n", "only here\n"]);
+  fs.rmSync(path.join(local, "conf/tool"), { recursive: true });
+  put(local, "conf/node_modules/a/index.js", "made\n");
+  put(local, "conf/server.pid", "1\n");
+  put(local, "conf/node_modules/a/.env", "mine\n");
+  await expect(tick()).rejects.toThrow("conf/node_modules/a/.env, which stays on this one; nothing was changed");
+  fs.rmSync(path.join(local, "conf/node_modules/a/.env"));
+  expect(await tick()).toMatchObject({ kind: "synced" });
+  expect(read(local, "conf")).toBe("a file\n");
+});
+
 test("one a pattern names travels both ways, and no push goes anywhere but the other machine", async () => {
   const named = [LOOSE, TRACKED, "deploy.pem", "app/prod.env"];
   const scope = { always: named };

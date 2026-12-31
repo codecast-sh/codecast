@@ -258,12 +258,15 @@ function agentFilesUnder(r, own) {
   return files;
 }
 
+// What a process leaves behind without content of its own.
+const EMPTY_RE = /(?:\.sock|\.pid|-shm)$/;
+
 // Whether a per-machine folder holds a file git does not track, by the project's patterns; what a process leaves
 // behind without content of its own is none. Throws when a folder cannot be read.
 function holdsData(r, indexed) {
   const st = fs.lstatSync(path.join(cwd, r), { throwIfNoEntry: false });
   if (!st || (!matches(always, r) && matches(never, r))) return false;
-  if (!st.isDirectory()) return (st.isFile() || st.isSymbolicLink()) && !indexed.has(r) && !/(?:\.sock|\.pid|-shm)$/.test(r);
+  if (!st.isDirectory()) return (st.isFile() || st.isSymbolicLink()) && !indexed.has(r) && !EMPTY_RE.test(r);
   return fs.readdirSync(path.join(cwd, r)).some((name) => holdsData(r + "/" + name, indexed));
 }
 
@@ -475,13 +478,18 @@ async function applyEdits(edits) {
   return touched;
 }
 
-// The first file under a folder that stays on this machine, or null.
-function staysInside(rel) {
+// What under a folder is only on this machine, or null: what had, the files of its last snapshot, lacks. Of what the
+// machine makes again only a file that stays on it counts, and what a process leaves behind without content never does.
+function staysInside(rel, had, rebuilt) {
   for (const e of fs.readdirSync(path.join(cwd, rel), { withFileTypes: true })) {
     const r = rel + "/" + e.name;
     if (heldOut(r) || isCredential(r)) return r;
-    const inside = e.isDirectory() ? staysInside(r) : null;
-    if (inside) return inside;
+    if (e.isDirectory()) {
+      const again = rebuilt || isRebuilt(r, e.name);
+      if (!again && (isBare(r) || fs.existsSync(path.join(cwd, r, ".git")))) return r + "/";
+      const inside = staysInside(r, had, again);
+      if (inside) return inside;
+    } else if (!rebuilt && !had.has(r) && e.name !== ".DS_Store" && !EMPTY_RE.test(r)) return r;
   }
   return null;
 }
@@ -520,7 +528,9 @@ async function land() {
   for (const e of edits) {
     if (e.status === "D") continue;
     let st; try { st = fs.lstatSync(path.join(cwd, e.path)); } catch { continue; }
-    const inside = st.isDirectory() && e.mode !== "160000" ? staysInside(e.path) : null;
+    if (!st.isDirectory() || e.mode === "160000") continue;
+    const had = new Set((await git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "--full-tree", req.expectTree, "--", e.path])).stdout.split("\0"));
+    const inside = fs.existsSync(path.join(cwd, e.path, ".git")) ? e.path + "/.git" : staysInside(e.path, had);
     if (inside) throw new Error(e.path + " is a file on the other machine and a folder here that holds " + inside + ", which stays on this one; nothing was changed");
   }
   const changed = await applyEdits(edits);
