@@ -205,7 +205,7 @@ import { queuedResumeFor } from "./lib/queuedResume";
 import { refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seatKill";
 import { stashedAtWithRide, stashedForViewer } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
-import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";
+import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds, sampledReadSizes } from "./lib/livePoolBudget";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -10225,12 +10225,14 @@ export const listInboxSessions = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return args.split ? splitInboxList({ sessions: [], hidden_count: 0, truncated: [] }) : { sessions: [], hidden_count: 0, truncated: [] };
-    const result = await computeInboxSessions(ctx, userId, {
+    const sizes = sampledReadSizes(ctx, "listInboxSessions");
+    const result = await computeInboxSessions(sizes.ctx, userId, {
       show_all: args.show_all,
       includeLiveness: args.include_liveness,
       fastFieldsInOverlay: args.fast_fields_in_overlay,
       splitHot: args.split,
     });
+    sizes.log();
     return args.split ? splitInboxList(result) : result;
   },
 });
@@ -11273,7 +11275,9 @@ export const sessionsLiveness = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return args.split ? splitInboxLiveness({ liveness: {} }) : { liveness: {} };
-    const result = await computeSessionsLiveness(ctx, userId);
+    const sizes = sampledReadSizes(ctx, "sessionsLiveness");
+    const result = await computeSessionsLiveness(sizes.ctx, userId);
+    sizes.log();
     return args.split ? splitInboxLiveness(result) : packLivenessResult(result);
   },
 });
