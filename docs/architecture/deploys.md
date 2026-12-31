@@ -728,6 +728,17 @@ apps' suites on them (commit_ci), and the commit statuses its github-status
 targets name (their deploys). A json reader records its target's live sha on
 its first read.
 
+Main is also read back without anyone asking (`mainReadback.ts`). When a
+target's live commit is not on main as codecast has it, or main's newest push
+is recorded only in part, the automatic check (`autoDeployTargetsCore`) sends
+nothing, says so in the target's `auto_held`, and reads the default branch from
+GitHub down to the first commit on record under the missing one. It fills every
+hole on the way and runs the check again. A repository is read at most once in
+10 minutes, and a commit GitHub does not list is not looked for again for 6
+hours. A commit read back goes between the commits on record around it in git's
+order (`placeBetween`), never at its own committer time alone: main's order is
+by push, and a push comes later than the commits it carries.
+
 ## DP15. A release: every target main moved past, in order
 
 A team ships main many times a day; each push leaves some targets behind

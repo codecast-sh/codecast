@@ -52,6 +52,8 @@ import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPaus
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import { liveReaderUrlRefusal, readLiveUrl } from "./lib/liveReaderUrl";
 import { getInstallationToken } from "./lib/githubAppToken";
+import { filesOf, gh, gitOrder, mainCommitOf, mainCommitValidator, mainSliceArgs, slicesOf, type MainCommit } from "./lib/mainHistory";
+import { missingFromMain, placedOf } from "./mainReadback";
 import { targetValidator } from "./deploySchema";
 
 // Where a published target runs, and which machines take a send it cannot.
@@ -325,7 +327,8 @@ export const forDeploy = query({
  * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
  * every older one, never a newer commit that passes after it; one that failed before it dispatched anything holds
  * nothing (lastTriedDeploy), and one that failed in its send command is sent once more (sentOnceMoreAt). Nothing is asked while the target's own last send on its machine
- * has not ended (targetSending), so a target's sends never pile up.
+ * has not ended (targetSending), so a target's sends never pile up. While main as codecast has it lacks the live commit,
+ * or part of its newest push, nothing is asked and main is read back from GitHub (mainReadback.ts).
  *
  * A target that starts at merge (`start = "merge"`) goes before its verdict: the newest waiting commit whose CI is
  * running, passed or not started yet (not failed, not infra) is sent at once (mergePick), and its send waits for the
@@ -342,7 +345,10 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     const s = await targetState(ctx, t);
     const bySha = canRedeploySha(t);
     const merge = t.start === "merge" && bySha;
-    if (s.open || !s.queue.known || !s.queue.commits) continue;
+    if (s.open) continue;
+    const missing = await missingFromMain(ctx, t.repository, s.queue);
+    if (missing) { out.push({ target: t.name, why: missing }); continue; }
+    if (!s.queue.commits) continue;
     const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
     const pick = merge ? (await mergePick(ctx, t, waiting)) ?? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha))
       : bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
@@ -541,11 +547,6 @@ export const pollLiveReaders = internalAction({
 
 // ── backfill: main's order, CI and GitHub deploy statuses (DP14) ─────────────
 
-async function gh(token: string, path: string): Promise<any | null> {
-  const res = await fetch(`https://api.github.com${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" } });
-  return res.ok ? await res.json() : null;
-}
-
 export const backfillTarget = internalQuery({
   args: { repository: v.string() },
   handler: async (ctx, args): Promise<{ team_id: Id<"teams">; contexts: string[] } | null> => {
@@ -563,12 +564,13 @@ export const backfillMainCommits = internalMutation({
     repository: v.string(),
     team_id: v.id("teams"),
     branch: v.string(),
-    commits: v.array(v.object({ sha: v.string(), message: v.string(), author_name: v.string(), author_email: v.string(), author_login: v.optional(v.string()), at: v.number(), files: v.optional(v.array(v.string())) })),
+    ...mainSliceArgs,
   },
-  handler: async (ctx, args) => upsertMainCommits(ctx, args),
+  handler: async (ctx, args) => {
+    const { inserted, ordered } = await upsertMainCommits(ctx, args);
+    return { inserted, ordered };
+  },
 });
-
-const mainCommitValidator = v.object({ sha: v.string(), message: v.string(), author_name: v.string(), author_email: v.string(), author_login: v.optional(v.string()), at: v.number(), files: v.optional(v.array(v.string())) });
 
 /**
  * Main's commits as a checkout reports them, for a repository no GitHub installation routes (a local bare remote,
@@ -582,7 +584,8 @@ export const reportMainCommits = mutation({
     await requireTeamMembership(ctx, userId, args.team_id);
     const repository = repositoryArg(args.repository);
     if (await resolveTeamForRepository(ctx, repository)) return { skipped: "GitHub reports this repository's commits" };
-    return await upsertMainCommits(ctx, { repository, team_id: args.team_id, branch: args.branch, commits: args.commits.slice(0, 300) });
+    const { inserted, ordered } = await upsertMainCommits(ctx, { repository, team_id: args.team_id, branch: args.branch, commits: args.commits.slice(0, 300) });
+    return { inserted, ordered };
   },
 });
 export const backfillCi = internalMutation({
@@ -630,29 +633,14 @@ export const backfill = internalAction({
       if (batch.length < 100) break;
     }
     // GitHub lists newest first along the branch; main's order is the reverse.
-    const ordered = listed.slice(0, want).reverse();
-    const commits = [];
-    for (const c of ordered) {
-      let files: string[] | undefined;
-      if (args.files !== false) {
-        const full = await gh(token, `/repos/${repository}/commits/${c.sha}`);
-        files = Array.isArray(full?.files) ? full.files.map((f: any) => String(f.filename)).slice(0, 300) : undefined;
-      }
-      const at = Date.parse(c.commit?.committer?.date ?? c.commit?.author?.date ?? "");
-      commits.push({
-        sha: c.sha,
-        message: String(c.commit?.message ?? ""),
-        author_name: String(c.commit?.author?.name ?? "Unknown"),
-        author_email: String(c.commit?.author?.email ?? ""),
-        ...(c.author?.login ? { author_login: c.author.login } : {}),
-        at: Number.isFinite(at) ? at : Date.now(),
-        ...(files ? { files } : {}),
-      });
-    }
+    const ordered = gitOrder(listed.slice(0, want));
+    const commits: MainCommit[] = [];
+    for (const c of ordered) commits.push(mainCommitOf(c, args.files === false ? undefined : await filesOf(token, repository, c.sha)));
+    const placed = await placedOf(ctx, repository, commits.map((c) => c.sha));
     let inserted = 0;
     let stamped = 0;
-    for (let i = 0; i < commits.length; i += 25) {
-      const r = await ctx.runMutation(internal.deployTargets.backfillMainCommits, { repository, team_id: target.team_id, branch, commits: commits.slice(i, i + 25) });
+    for (const slice of slicesOf(commits, placed)) {
+      const r = await ctx.runMutation(internal.deployTargets.backfillMainCommits, { repository, team_id: target.team_id, branch, ...slice });
       inserted += r.inserted;
       stamped += r.ordered;
     }

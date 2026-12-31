@@ -221,14 +221,15 @@ export async function mainPlaceOf(ctx: any, repository: string, before: string |
  * A push to the default branch orders its commits on main: each a millisecond
  * after the one before, from the push's time, each naming the push's head
  * (main_push), the commit its CI runs on. A commit already ordered keeps its
- * place (a redelivery, the same commit pushed again).
+ * place (a redelivery, the same commit pushed again). A caller that orders one page of a push names its head, and
+ * runs the automatic check itself once the whole push is in.
  */
-export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: number): Promise<number> {
+export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: number, page?: { head: string }): Promise<number> {
   let stamped = 0;
   let repository: string | undefined;
   let last = 0;
   const shas: string[] = [];
-  const head = commitIds.length ? (await ctx.db.get(commitIds[commitIds.length - 1]))?.sha : undefined;
+  const head = page ? page.head : commitIds.length ? (await ctx.db.get(commitIds[commitIds.length - 1]))?.sha : undefined;
   for (const [i, id] of commitIds.entries()) {
     const c = await ctx.db.get(id);
     if (!c || c.main_at != null) continue;
@@ -244,7 +245,7 @@ export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: n
     await ctx.scheduler.runAfter(0, internal.deploysBackfill.takeLateCommits, { repository, commits: commitIds });
   }
   // Main moved: a commit whose CI finished before its push was read goes now.
-  if (repository) await kickAutoDeploy(ctx, repository);
+  if (repository && !page) await kickAutoDeploy(ctx, repository);
   return stamped;
 }
 
