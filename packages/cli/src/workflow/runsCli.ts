@@ -42,6 +42,7 @@ export interface RunListRow {
   current_node_id?: string;
   current_node_label?: string;
   task_short_id?: string;
+  task_title?: string;
   /** The change the run carries, by its short id. */
   change_short_id?: string;
   change_title?: string;
@@ -135,7 +136,9 @@ export function gateAnswers(edges: ReadonlyArray<{ from: string; label?: string 
  *  is the run's place in its repository's lease line, shown on the station running now. */
 export function formatRunDetail(run: RunListRow, labels: Map<string, string> = new Map(), now: number = Date.now(), answers: Map<string, Map<string, string>> = new Map(), place: LeasePlace | null = null): string {
   const flow = runFlow(run);
-  const bound = [run.change_short_id, run.task_short_id].filter(Boolean).join(" for ") || run.plan_short_id;
+  // A task the server names but gives no title is only the carrier of the change's run: the change is what it is for.
+  const task = run.change_short_id && !run.task_title ? null : run.task_short_id;
+  const bound = [run.change_short_id, task].filter(Boolean).join(" for ") || run.plan_short_id;
   const lines = [`${c.bold}${flow}${c.reset}${bound ? ` ${bound}` : ""}  ${run.status}  ${fmt.muted(run._id)}`];
   const facts = [
     `started ${formatAge(now - run.created_at)}`,

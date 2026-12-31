@@ -169,7 +169,7 @@ describe("a start and its change", () => {
     const { run } = await start(w, "change");
     const { change_id, task_id } = await w.row(run);
     const carrier = await w.row(task_id);
-    expect(carrier).toMatchObject({ title: "Run of chg-1", carrier_of: change_id, workspace: w.teamKey, status: "in_progress" });
+    expect(carrier).toMatchObject({ title: "Run of chg-1", carrier_of: change_id, workspace: w.teamKey, status: "in_progress", ephemeral: true });
     expect((await w.row(change_id)).task_id).toBeUndefined();
     await land(w, run, SHA("b"));
     expect((await w.row(task_id)).status).toBe("in_progress");
