@@ -248,7 +248,7 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
   try {
     const { resolveManifest } = await import("./workspace/resolver.js");
     const { copyFiles } = await import("./workspace/copy.js");
-    const { treeStarters } = await import("./workspace/starter.js");
+    const { keptTreeStarters } = await import("./workspace/keptStarters.js");
     const manifest = resolveManifest(repo);
     const state = readState(repo, name);
     const sameSetup = !!state && JSON.stringify(state.manifest.setup) === JSON.stringify(manifest.setup);
@@ -286,7 +286,8 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
     fs.writeFileSync(headFile, `${at}\n`);
     for (const file of copyFiles(manifest, repo, treePath, { log: () => {}, overwrite: true }).held) console.error(file.message);
     // A kept tree was ready: a link a hook left at a starter path refuses the deploy (cast ws starter replaces it).
-    if (moved) treeStarters(manifest, repo, treePath, name, "refuse");
+    // One the step wrote itself is written again from this commit.
+    keptTreeStarters(manifest, repo, treePath, name, { moved, record: path.join(dir, `${name}.starters`) });
     const setUpAt = fs.existsSync(setupMark) ? fs.readFileSync(setupMark, "utf8").trim() : "";
     const changed = setUpAt ? await gitTry(repo, ["diff", "--name-only", setUpAt, at]) : null;
     let needsSetup = changed === null || changed.split("\n").some((f) => SETUP_INPUT.test(f.trim()));

@@ -191,6 +191,42 @@ describe("a kept deploy tree", () => {
   });
 });
 
+describe("a kept deploy tree whose tracked source changes", () => {
+  test("the next deploy writes the new text; a file changed there by hand stays", async () => {
+    const repo = fresh(makeRepo());
+    const deploy = async (sha: string) => {
+      const kept = await keptTree("web")(repo.root, sha);
+      await kept.release();
+      return kept.path;
+    };
+    const tree = await deploy(git(repo.root, "rev-parse", "HEAD"));
+    expect(read(tree, "app/.env")).toBe(STARTER_TEXT);
+    const second = "DATABASE_URL=postgresql://localhost/second\n";
+    expect(await deploy(commitFiles(repo.root, { "app/.env.worktree": second }))).toBe(tree);
+    expect(read(tree, "app/.env")).toBe(second);
+    const third = "DATABASE_URL=postgresql://localhost/third\n";
+    await deploy(commitFiles(repo.root, { "app/.env.worktree": third }));
+    expect(read(tree, "app/.env")).toBe(third);
+
+    fs.writeFileSync(path.join(tree, "app/.env"), "MINE=1\n");
+    await deploy(commitFiles(repo.root, { "app/.env.worktree": second }));
+    expect(read(tree, "app/.env")).toBe("MINE=1\n");
+  });
+});
+
+describe("attaching to a worktree whose own manifest is in the middle of an edit", () => {
+  test("goes on, names it and writes nothing", async () => {
+    const repo = fresh(makeRepo());
+    const tree = (await acquireWorkspace(repo.root, "w1", opts)).workspace.path;
+    fs.rmSync(path.join(tree, "app/.env"));
+    fs.appendFileSync(path.join(tree, ".codecast/workspace.toml"), "\n[setup\n");
+    const again = await acquireWorkspace(repo.root, "w1", opts);
+    expect(again.created).toBe(false);
+    expect(again.notices!.join("\n")).toContain("not written: any starter");
+    expect(fs.existsSync(path.join(tree, "app/.env"))).toBe(false);
+  });
+});
+
 describe("the daemon's create", () => {
   test("a repository with starters never takes the legacy route, whatever failed (no free port included)", async () => {
     const repo = fresh(makeRepo());
