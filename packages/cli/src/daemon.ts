@@ -29013,7 +29013,8 @@ export async function repairProjectPaths(syncService: SyncService, config: Confi
     }
     sent++;
     const result = await syncService.updateProjectPath(sessionId, projectPath, gitRoot, remote);
-    if (result?.known === false) nextConfirmed[sessionId] = unknownToServer(plan.key);
+    // An older id of a conversation held here has no row of its own: one answer settles it, as a match does.
+    if (result?.known === false && !knownConversations[sessionId]) nextConfirmed[sessionId] = unknownToServer(plan.key);
     else if (result && (result.known || result.updated || knownConversations[sessionId])) nextConfirmed[sessionId] = plan.key;
     // The transcripts not reached yet keep what an earlier boot learned of them.
     if (sent % PATH_REPAIRS_SAVE_EVERY === 0) persistProjectPathRepairs({ ...confirmed, ...nextConfirmed });
