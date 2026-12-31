@@ -10928,8 +10928,8 @@ async function stopWorktreePools(): Promise<void> {
  *
  * On a failure of the new path, we fall through to the legacy path so the
  * daemon never regresses below pre-integration capability, except where the
- * legacy copy would be wrong: a manifest that cannot be read makes no tree at
- * all, and a repository with [setup.starter] never takes the legacy route,
+ * legacy copy would be wrong: a repository with [setup.starter], or whose
+ * unreadable manifest speaks of starters, never takes the legacy route,
  * whatever failed (its copy knows nothing of starters).
  */
 async function createWorktree(

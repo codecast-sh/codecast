@@ -2,11 +2,11 @@
 // private files hold an invented address, and the checks that say a tree is
 // clean and the main checkout untouched. Nothing here opens a connection.
 
-import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { execFileSync } from "../proc.js";
 
 /** The private text: an invented address on a reserved domain. */
 export const PRIVATE = "postgresql://invented@db.example.invalid/none";

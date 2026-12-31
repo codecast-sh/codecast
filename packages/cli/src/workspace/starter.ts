@@ -462,7 +462,14 @@ export function hooklessAdd(root: string, at = "HEAD"): readonly string[] {
  * tree's own commit.
  */
 export function treeStarters(manifest: WorkspaceManifest, repoRoot: string, tree: string, name: string, ready: StarterReady, inputRoot?: string): StarterReport {
-  const starters = startersAtHand([inputRoot, repoRoot, tree], [manifest]);
+  let starters: Record<string, string>;
+  try {
+    starters = startersAtHand([inputRoot, repoRoot, tree], [manifest]);
+  } catch (err) {
+    // Attaching never fails over a starter: a manifest in the middle of an edit is named, and nothing is written.
+    if (ready !== "leave" || !(err instanceof ManifestError)) throw err;
+    return { ...EMPTY_REPORT(), named: [`any starter (${err.message})`] };
+  }
   return writeStarters(tree, starters, { ready, name, fallbackCommits: [`${STARTER_SOURCE_REF_PREFIX}/${name}`] });
 }
 
