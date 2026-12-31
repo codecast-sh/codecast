@@ -1,0 +1,26 @@
+{
+  "name": "settle colleagues-card-on-its-way",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:colleagues-card-on-its-way"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:colleagues-card-on-its-way",
+    "title": "settle colleagues-card-on-its-way"
+  },
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/colleagues-card-on-its-way.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "b7d1c2e4-5a3f-4c1e-9f60-2d8e4a7b9c15",
+  "createdAt": "2026-12-31T02:30:00.000Z"
+}

@@ -1,8 +1,8 @@
 {
   "asOf": "2026-09-01T12:00:00.000Z",
-  "notes": "waiting on another person mid-thread (not a machine)",
+  "notes": "waiting on a named colleague's sign-off, which this person cannot give",
   "label": {
-    "verdict": "needs_input"
+    "verdict": "machine_wait"
   },
   "snapshot": {
     "newestFirst": [
@@ -14,6 +14,14 @@
         "role": "user",
         "content": "get the design signed off"
       }
-    ]
+    ],
+    "context": {
+      "requests": [
+        "get the design signed off"
+      ],
+      "people": [
+        "Mara Lind"
+      ]
+    }
   }
 }

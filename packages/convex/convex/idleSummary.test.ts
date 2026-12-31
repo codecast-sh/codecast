@@ -11,7 +11,7 @@ import schema from "./schema";
 import { isNavigableUserMessage } from "./userMessagesFilter";
 import { slowModel } from "./lib/modelClock.testkit";
 import { captureFetch, goldenBody, recordGolden, loadGolden, type GoldenCase } from "./__golden__/golden.testkit";
-import { placedNeedsInput, buildSettlePrompt, parseSettleReply, parseSettleVerdict, settleRequest, settleRequests, shapeFinalMessage, shapeSettleTail, unansweredAsk, SETTLE_FINAL_HEAD_CHARS, SETTLE_FINAL_TAIL_CHARS, SETTLE_CONTEXT_CHARS, SETTLE_SCAN_ROWS, SETTLE_TAIL_MESSAGES } from "./idleSummary";
+import { placedNeedsInput, buildSettlePrompt, parseSettleReply, parseSettleVerdict, settleRequest, settleRequests, shapeFinalMessage, shapeSettleTail, unansweredAsk, SETTLE_WORDING, SETTLE_FINAL_HEAD_CHARS, SETTLE_FINAL_TAIL_CHARS, SETTLE_CONTEXT_CHARS, SETTLE_SCAN_ROWS, SETTLE_TAIL_MESSAGES } from "./idleSummary";
 
 // The settle classifier's pure half. What the model is asked, and how its
 // answer is read, must be stable: the settle eval (`./evals check settle`)
@@ -176,14 +176,14 @@ describe("buildSettlePrompt / parseSettleReply", () => {
   test("names the person, the ask they have not answered, and another agent's message", () => {
     const wake = shapeSettleTail([{ role: "assistant", content: "Noted, the build is green." }, { role: "user", content: '<session-message from="jx7abcd">green</session-message>' }]);
     const p = buildSettlePrompt(wake, { requests: [], people: ["Ada"], openAsk: "Choose blue or green for the sign" });
-    expect(p).toContain("The person is Ada.");
+    expect(p).toContain("The person is Ada:");
     expect(p).toContain("they have not written since\nChoose blue or green for the sign");
     expect(p).toContain("Another agent: <session-message");
     expect(p).not.toContain("User: ");
   });
 
   test("an ask stays open over a machine's turn, until its person writes", () => {
-    const row = { settle_verdict: "needs_input", settle_verdict_wording: 1, settle_verdict_at: 10, settle_ask: { need: "decision", text: "Pick one" }, last_turn_origin: "machine" } as const;
+    const row = { settle_verdict: "needs_input", settle_verdict_wording: SETTLE_WORDING, settle_verdict_at: 10, settle_ask: { need: "decision", text: "Pick one" }, last_turn_origin: "machine" } as const;
     expect(unansweredAsk(row)).toBe("Pick one");
     expect(unansweredAsk({ ...row, last_person_turn_at: 5 })).toBe("Pick one");
     expect(unansweredAsk({ ...row, last_person_turn_at: 11 })).toBeNull();
