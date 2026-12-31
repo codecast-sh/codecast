@@ -4,7 +4,8 @@ import { placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
 import { genProjectableRows, GEN_HOUR } from "@codecast/shared/contracts/__fixtures__/inboxProjectionGen";
 import { heartbeatBatch, reapStaleManagedSessions } from "../managedSessions";
 import { makeFakeDb } from "../testDb";
-import { isFinishedSession, PARK_RETIRE_MS } from "./parkedRetirement";
+import { PARK_RETIRE_MS } from "./parkedRetirement";
+import { isFinishedSession } from "./sessionSettle";
 
 const NOW = Date.now();
 const DONE = { thread_state_status: "done", last_message_role: "assistant" };

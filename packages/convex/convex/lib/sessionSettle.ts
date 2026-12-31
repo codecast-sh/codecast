@@ -4,8 +4,7 @@
 // session (workerSettle.ts, lib/waitingOn.ts).
 
 import type { Doc, Id } from "../_generated/dataModel";
-import { ACTIVE_AGENT_STATUSES, threadStateFreshness } from "@codecast/shared/contracts";
-import { isFinishedSession } from "./parkedRetirement";
+import { ACTIVE_AGENT_STATUSES, isClosedSession, isSettleVerdictCurrent, openDialogOf, ownerToldThisEpisode, threadStateFreshness, waitReachedPeople } from "@codecast/shared/contracts";
 
 type SettleRow = Pick<Doc<"conversations">, "thread_state" | "thread_state_status" | "thread_state_at" | "thread_state_msg_count" | "message_count">;
 
@@ -28,6 +27,28 @@ export function workerSettleWhy(w: Partial<SettleRow>, agentStatus: string | und
  *  settled while that stands (`cast send jxB "do X"` then waiting on jxB). */
 export function hasUnreadWork(conv: Pick<Doc<"conversations">, "has_pending_messages" | "last_user_message_at">, settledAt: number | undefined): boolean {
   return !!conv.has_pending_messages || (!!conv.last_user_message_at && !!settledAt && conv.last_user_message_at > settledAt);
+}
+
+/**
+ * The agent pinned done, or never pinned and its last turn is delivered: the session it reports to was told of it, or
+ * the settle classifier judged it done. Most one-off workers end without a pin: on 2026-12-31 they were three in four of
+ * an account's 4,700 live rows, all read by every inbox status run. Any other pin is the agent's word and stands.
+ */
+function delivered(conv: Doc<"conversations">): boolean {
+  if (conv.thread_state_status) return conv.thread_state_status === "done";
+  if (openDialogOf(conv) || waitReachedPeople(conv)) return false;
+  return ownerToldThisEpisode(conv) || (conv.settle_verdict === "done" && isSettleVerdictCurrent(conv));
+}
+
+/** The session is over and no wake is due that needs its row beating. */
+export function isFinishedSession(conv: Doc<"conversations">): boolean {
+  if (conv.inbox_killed_at || isClosedSession(conv)) return true;
+  return delivered(conv)
+    && (conv.parked_wake_kind ?? "none") === "none"
+    && !conv.has_pending_messages
+    && !conv.pending_api_error
+    && !conv.session_error
+    && conv.last_message_role !== "user";
 }
 
 /** workerSettleWhy over the session's own daemon status; a killed session has
