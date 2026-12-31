@@ -41,6 +41,7 @@ export const STATES: Record<string, State> = {
   "sent back by a reviewer on its pull request": { over: { pr_number: 12, pr: pull({ review_decision: "CHANGES_REQUESTED", checks_state: "success", checks: [{ name: "ci", status: "completed", conclusion: "success" }] }) }, now: "changes asked (orange)", open: "check", act: "pull", says: ["Open #12"] },
   "stopped at its checks": { over: { runs: [ended("Stopped: CI failed on this change")], writer: session }, now: "stopped (red)", open: "check", act: "attempt", says: ["Open the attempt"] },
   "stopped by a person": { over: { runs: [ended("Cancelled by user")] }, now: "stopped by someone (muted)", open: "check", act: "attempt" },
+  "given up by whoever drove its run": { over: { runs: [ended("Stopped: Not merged: dropped", { current_node_id: "dropped" })] }, now: "given up (muted)", open: "check", act: "attempt" },
   "landing unknown": { over: { runs: [at("land", { status: "failed", fail_reason: "Stopped: It is not known whether this run landed the change" })] }, now: "landing unknown (dim)", open: "land", act: "attempt" },
   "ready to land, with only a pull request": { over: { pr_number: 12, pr: pull({ review_decision: "APPROVED", checks: [{ name: "ci", status: "completed", conclusion: "success" }] }) }, now: "ready to land (blue)", open: "land" },
   "landed, and its deploy is going out": { over: { ...landed, reach: reach("going_out") }, now: "deploying (yellow)", open: "deploy", says: ["web", "dp-1"] },

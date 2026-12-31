@@ -2,6 +2,7 @@
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
 import { deviceDisplayName, isReservedDevice } from "@codecast/shared/contracts";
 import { roomOf } from "@codecast/shared/contracts/workQueue";
+import { endedGivenUp } from "@codecast/shared/changeLifecycle";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -135,4 +136,4 @@ export const personIsDue = (f: { now: number; since: number; told_at?: number; b
 /** Someone gave this run's change up: a person's stop, a cancel that said another change replaces it, or the driver's own
  *  "dropped" exit. */
 export const givenUp = (run: { cancel_then?: string | null; current_node_id?: string | null }): boolean =>
-  run.cancel_then === "person" || run.cancel_then === "replaced" || run.current_node_id?.split("__").pop() === "dropped";
+  run.cancel_then === "person" || run.cancel_then === "replaced" || endedGivenUp(run);
