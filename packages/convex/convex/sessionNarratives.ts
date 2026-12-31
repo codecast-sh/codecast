@@ -23,7 +23,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { canAccessConversation } from "./lib/access";
 import { bumpWindow } from "./ipRateLimit";
-import { keepsReady, narrativeDueAt, readNarrativeRow, toldInFull, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
+import { keepsReady, narrativeDueAt, overviewPutAway, readNarrativeRow, toldInFull, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { chapterNoteFields, narrativeFields, recordLineFields, skippedFields } from "./sessionNarrativesSchema";
 
@@ -121,6 +121,7 @@ export const refresh = internalMutation({
     if (!viewed && !keepsReady(conversation, row, Date.now())) return;
     if (!(await workspaceHasFeature(ctx, { team_id: conversation.team_id, user_id: conversation.user_id }, "session_overview"))) return;
     if (viewed) return void (await writeWhenDue(ctx, conversation, row));
+    if (await overviewPutAway(ctx, conversation.user_id)) return;
     await writeAhead(ctx, conversation, row);
   },
 });
