@@ -311,32 +311,40 @@ test("Codecast shares mobile's list only across its pinned Linux targets, each w
   expect(t.deploy_targets[2].standby).toBeUndefined();
 });
 
-test("the checked-in empty list keeps mobile and desktop on their publisher until a standby joins", async () => {
+test("the checked-in targets pair two release machines, each standing by for the other, whichever publishes last", async () => {
   const file = Bun.TOML.parse(readFileSync(new URL("../../../.codecast/deploy.toml", import.meta.url), "utf8")) as any;
   const workspace = Bun.TOML.parse(readFileSync(new URL("../../../.codecast/workspace.toml", import.meta.url), "utf8")) as any;
   const targets = parseDeployTargets(file, workspace.ship.deploy).filter(r => ["mobile", "desktop", "cli-finalize"].includes(r.name));
-  const mobile = targets.find(r => r.name === "mobile")!;
-  const primary = targets.find(r => r.name === "cli-finalize")!.machine!;
+  const phone = targets.find(r => r.name === "mobile")!.machine!;
+  const linux = targets.find(r => r.name === "cli-finalize")!.machine!;
+  expect(phone).not.toBe(linux);
+  for (const order of [[phone, linux], [linux, phone], [phone, linux, "cccc3333"]]) {
+    const t = await seed("admin");
+    t.devices.push(...[phone, linux, "cccc3333"].map((device_id, i) => ({ _id: `dev_${i}`, user_id: ME, device_id })));
+    const ctx = ctxFor(t);
+    for (const device_id of order) {
+      const sent = await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: "codecast-sh/codecast", device_id, root: "/" + device_id, targets });
+      expect(sent.refused).toBeUndefined();
+    }
+    expect(t.deploy_targets).toHaveLength(3);
+    for (const row of t.deploy_targets) {
+      const [own, other] = row.name === "cli-finalize" ? [linux, phone] : [phone, linux];
+      expect(row).toMatchObject({ device_id: own, root: "/" + own, standby: [{ machine: other, device_id: other, root: "/" + other }] });
+    }
+  }
+});
+
+test("with mobile's list empty and no pin, mobile and desktop follow their publisher", async () => {
   const t = await seed("admin");
-  t.devices.push({ _id: "dev_p", user_id: ME, device_id: primary }, { _id: "dev_s", user_id: ME, device_id: STANDBY });
+  t.devices.push({ _id: "dev_p", user_id: ME, device_id: PRIMARY }, { _id: "dev_s", user_id: ME, device_id: STANDBY });
   const ctx = ctxFor(t);
-  const send = (device_id: string) => (publish as any)._handler(ctx, {
-    api_token: TOKEN, team_id: TEAM, repository: "codecast-sh/codecast", device_id, root: "/" + device_id, targets,
-  });
-  // The same fixture covers the next one-line change without depending on the new machine's id.
-  expect(mobile.standby).toBeDefined();
-  if (mobile.standby?.length) mobile.standby = [];
-  expect((await send(primary)).refused).toBeUndefined();
-  expect((await send(STANDBY)).refused).toBeUndefined();
+  const { standby: _standby, machine: _machine, ...target } = PROD as any;
+  const targets = [{ ...target, name: "mobile", standby: [] }, { ...target, name: "desktop" }, { ...target, name: "cli-finalize", machine: PRIMARY }];
+  for (const device_id of [PRIMARY, STANDBY]) {
+    await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: "codecast-sh/codecast", device_id, root: "/" + device_id, targets });
+  }
   for (const row of t.deploy_targets) {
     expect(row.standby).toBeUndefined();
-    expect(row.device_id).toBe(row.name === "cli-finalize" ? primary : STANDBY);
-  }
-  mobile.standby = [STANDBY];
-  expect((await send(primary)).refused).toBeUndefined();
-  expect((await send(STANDBY)).refused).toBeUndefined();
-  for (const row of t.deploy_targets) {
-    expect(row.device_id).toBe(primary);
-    expect(row.standby).toEqual([{ machine: STANDBY, device_id: STANDBY, root: "/" + STANDBY }]);
+    expect(row.device_id).toBe(row.name === "cli-finalize" ? PRIMARY : STANDBY);
   }
 });

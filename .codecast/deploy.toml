@@ -102,13 +102,15 @@ deadline = "4h"
 # No finish: the server moves the team's floor to every release as it reads it from latest.json, whichever machine cut it
 # (teamCliFloor.forcePublishedRelease, deploys.md DP20).
 
-# Only the signing deploy supplies this job's manifest. The server shares mobile's standby list.
+# Only the signing deploy supplies this job's manifest.
 [[target]]
 name = "cli-finalize"
 # No file ships here directly. GitHub cuts finalize through their own workflow.
 unless = ["**"]
 deadline = "2h"
+# Codecast Worker 7 finalizes, and Codecast Worker 3 takes a job it cannot start.
 machine = "39fb0c61"
+standby = ["f110228e"]
 run = "bun scripts/cli-release-finalize.ts $sha"
 live = "marker"
 policy = "press"
@@ -118,9 +120,10 @@ policy = "press"
 # bundles shared and web code too, so those paths ship it.
 [[target]]
 name = "mobile"
-# Put the second release machine's device ID here after it signs in. Until then mobile and
-# desktop stay on their publisher. A nonempty list shares cli-finalize's primary across all three.
-standby = []
+# Codecast Worker 3 sends the phone and desktop releases, and Codecast Worker 7 takes one it cannot send. The pin
+# keeps them there whichever checkout publishes the targets. Desktop takes both keys from here (deployTargets.ts publish).
+machine = "f110228e"
+standby = ["39fb0c61"]
 ci_workflow = "runner:codecast-ci"
 when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform/**", "patches/**"]
 # Not web's or shared's __tests__/ and __fixtures__/: web code imports some (evals views, previews), and those
