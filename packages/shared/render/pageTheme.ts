@@ -132,3 +132,12 @@ export function injectPageTheme(html: string, tokens?: PageThemeTokens): string 
   if (doctype) return doctype[0] + `<head>${BOOTSTRAP}</head>` + html.slice(doctype[0].length);
   return BOOTSTRAP + html;
 }
+
+// A page carries the decision kit as it was when it was published. Until 2026-12-31 that copy could lay out a
+// timeline's labels forever (the kit's `place`), which holds a core and freezes whatever shares the page's process.
+const KIT_ENDLESS = /\bs = (dir < 0 \? box\.bottom - p\.top \+ GAP : p\.bottom - box\.top \+ GAP);\s*moved = true;/g;
+
+/** A published page with the endless loop taken out of its copy of the decision kit; any other page as it is. */
+export function mendDecisionKit(html: string): string {
+  return html.replace(KIT_ENDLESS, "var out = $1; if (out > s) { s = out; moved = true; }");
+}

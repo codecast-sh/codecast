@@ -41,7 +41,7 @@ import { appIconProblem, appIconSize, parsePageApp, type PageApp } from "@codeca
 import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
 import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageKeeps, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
-import { injectPageTheme } from "@codecast/shared/render";
+import { injectPageTheme, mendDecisionKit } from "@codecast/shared/render";
 import { sha256Hex, passwordMatches, storedPassword, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
 import { ownFileBlob, ownFileUrl } from "./lib/storageUrl";
 // ---------------------------------------------------------------------------
@@ -1535,7 +1535,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
   if (kind === "bundle") {
     html = injectBase(html, `./${keyedFolder(gate)}${doc.version < artifact.version ? `_v/${doc.version}/` : ""}`);
   }
-  if (kind !== "markdown") html = injectPageTheme(html);
+  if (kind !== "markdown") html = injectPageTheme(mendDecisionKit(html));
   html = addressMarkupPictures(html, pictureBase(doc.version), gateQuery);
   html = injectPlayer(html, apiBase);
   html = injectMotion(html, apiBase);

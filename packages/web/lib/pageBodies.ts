@@ -9,6 +9,7 @@
 // same away from their address (PAGE_KEEPS_META); any other is remembered as
 // an empty body, and framed where it is served.
 
+import { mendDecisionKit } from "../../shared/render/pageTheme";
 import { PAGE_KEEPS_META } from "../../shared/contracts/pageEdge";
 import { forgetConfirmed, isPageConfirmed, keepableVersion, whenPagesClose } from "./pageConfirmed";
 import { canvasPageUrl, pageFrameSrc } from "./publishedPageUrls";
@@ -81,7 +82,7 @@ export function keptDocument(body: string, src: string): string {
   const head = `<meta name="referrer" content="no-referrer"><base data-codecast-kept href="${attr(src)}">`;
   // First in the document, where no markup of the page's can swallow it; the parser opens the head for it.
   const doctype = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.exec(body)?.[0] ?? "";
-  const { page: rest, links } = fontsLater(body.slice(doctype.length));
+  const { page: rest, links } = fontsLater(mendDecisionKit(body.slice(doctype.length)));
   const page = doctype + head + DRAWN + links + rest;
   return `<!doctype html><html><head><meta charset="utf-8">${head}<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;border:0;width:100%;height:100%}</style></head><body><script>${RELAY}</script><iframe sandbox="${KEPT_PAGE_SANDBOX}" referrerpolicy="no-referrer" srcdoc="${attr(page)}"></iframe></body></html>`;
 }
