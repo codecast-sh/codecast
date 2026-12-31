@@ -5,6 +5,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, threadStateFreshness } from "@codecast/shared/contracts";
+import { isFinishedSession } from "./parkedRetirement";
 
 type SettleRow = Pick<Doc<"conversations">, "thread_state" | "thread_state_status" | "thread_state_at" | "thread_state_msg_count" | "message_count">;
 
@@ -30,12 +31,15 @@ export function hasUnreadWork(conv: Pick<Doc<"conversations">, "has_pending_mess
 }
 
 /** workerSettleWhy over the session's own daemon status; a killed session has
- *  stopped, and one with unread work has not settled. */
+ *  stopped, and one with unread work has not settled. A finished one lost its
+ *  row an hour after its park (parkedRetirement), and no settle is still to
+ *  come from it. */
 export async function sessionSettledWhy(ctx: { db: any }, conv: Doc<"conversations">, now: number): Promise<string | null> {
   if (conv.inbox_killed_at) return "stopped";
   const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
-  const why = workerSettleWhy(conv, session?.agent_status, now);
-  return why && hasUnreadWork(conv, session?.agent_status_updated_at) ? null : why;
+  if (!session) return isFinishedSession(conv) ? (conv.thread_state_status === "done" ? "done" : "ended") : null;
+  const why = workerSettleWhy(conv, session.agent_status, now);
+  return why && hasUnreadWork(conv, session.agent_status_updated_at) ? null : why;
 }
 
 const RUNNING_MS = 2 * 60_000;
