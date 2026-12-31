@@ -36,3 +36,18 @@ test("an overview whose words were deleted leaves the store when the round no lo
   expect(held()).toEqual([]);
   expect(asked).toEqual([[A]]);
 });
+
+test("nothing is asked for while the overview is put away, and it is once it is open again", async () => {
+  const B = "jx7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const session = { _id: B, team_id: "on", updated_at: Date.now(), message_count: 4, user_id: "me" };
+  const closed = (overview_open: boolean, message_count: number) =>
+    useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, overview_open } }, sessions: { [B]: { ...session, message_count } } }) as any);
+  const asked: string[][] = [];
+  const convex = { query: async () => [], mutation: async (_: unknown, args: { conversation_ids: string[] }) => { asked.push(args.conversation_ids); return null; } } as any;
+  closed(false, 4);
+  await overviewRound(convex);
+  expect(asked).toEqual([]);
+  closed(true, 5);
+  await overviewRound(convex);
+  expect(asked).toEqual([[B]]);
+});

@@ -1,6 +1,7 @@
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { overviewsToFetch, readAgainst, type AheadHeld, type AheadSession } from "../lib/overviewAhead";
+import { resolveOverviewOpen } from "../lib/uiPrefDefaults";
 import { isConvexId, useInboxStore } from "../store/inboxStore";
 import { overviewEnabled } from "../store/overviewRailStore";
 import { warmOrder } from "./inboxWarm";
@@ -43,7 +44,8 @@ export async function overviewRound(convex: Pick<ConvexReactClient, "query" | "m
   if (store.length) useInboxStore.getState().syncTable("sessionNarratives", store.map((r) => ({ ...r, _id: r.conversation_id })));
   dropNarratives(gone);
   const without = ids.filter((id) => !covers.get(id) && !held.get(id)!.asked);
-  if (!without.length) return;
+  // Someone who put the overview away is written none; these stay unasked for the day they open it again.
+  if (!without.length || !resolveOverviewOpen(st.clientState.ui)) return;
   for (const id of without) held.get(id)!.asked = true;
   await convex.mutation((api as any).sessionNarrativeAsk.prepare, { conversation_ids: without });
 }

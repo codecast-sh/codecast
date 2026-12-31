@@ -32,6 +32,12 @@ export function keepsReady(c: Followed, row: Written | null | undefined, now: nu
   return wrote > (row.covered_at ?? row.written_at) || now - row.written_at > READY_WAIT_MS;
 }
 
+/** Whether this person has put the overview away (their own setting, open unless they closed it: resolveOverviewOpen in web/lib/uiPrefDefaults.ts), so there is nothing to have ready for them. */
+export async function overviewPutAway(ctx: { db: any }, userId: Id<"users">): Promise<boolean> {
+  const state = await ctx.db.query("client_state").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).first();
+  return state?.ui?.overview_open === false;
+}
+
 /** When the overview should next be written (now or earlier: it is due), or null when nothing calls for it. */
 export function narrativeDueAt(s: { count: number; writtenCount?: number; writtenAt?: number; working: boolean; quietSince: number }): number | null {
   if (s.writtenAt === undefined || s.writtenCount === undefined) return s.count > 0 ? 0 : null;

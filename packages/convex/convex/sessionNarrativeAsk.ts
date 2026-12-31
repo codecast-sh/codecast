@@ -4,7 +4,7 @@
 import { v } from "convex/values";
 import { mutation } from "./functions";
 import { bumpWindow } from "./ipRateLimit";
-import { keepsReady, readNarrativeRow } from "./lib/sessionNarrativeTrigger";
+import { keepsReady, overviewPutAway, readNarrativeRow } from "./lib/sessionNarrativeTrigger";
 import { MANY, narrativeReader, newRow, writeAhead, writeWhenDue } from "./sessionNarratives";
 
 /** Writes one person's looking may start in an hour; turns ending in sessions they read are not counted. */
@@ -34,6 +34,7 @@ export const prepare = mutation({
     for (const id of args.conversation_ids.slice(0, MANY)) {
       const reader = await narrativeReader(ctx, id);
       if (!reader) continue;
+      if (await overviewPutAway(ctx, reader.userId)) return null;
       const row = await readNarrativeRow(ctx, id);
       if (keepsReady(reader.conversation, row, Date.now())) await writeAhead(ctx, reader.conversation, row);
     }

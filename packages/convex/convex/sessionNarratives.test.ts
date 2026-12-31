@@ -265,6 +265,33 @@ describe("session overview", () => {
     expect(prompts).toHaveLength(0);
   });
 
+  test("nothing is written ahead for a person who put the overview away; looking still writes it, and so does opening it again", async () => {
+    const s = await followed();
+    const ui = (overview_open?: boolean) => s.t.run(async (ctx) => {
+      const had = await ctx.db.query("client_state").first();
+      if (had) await ctx.db.patch(had._id, { ui: { overview_open } } as any);
+      else await ctx.db.insert("client_state", { user_id: s.owner, ui: { overview_open }, updated_at: 1 } as any);
+    });
+    await ui(false);
+    await s.refresh();
+    await s.prepare(s.owner);
+    expect(await s.row()).toBeNull();
+    // A teammate reading it beside its overview is not held back by the owner's setting.
+    await s.touch(s.mate);
+    await s.settled();
+    expect(prompts).toHaveLength(1);
+    await s.add([{ role: "user", content: "Make it red." }]);
+    await s.patchConv({ last_person_turn_at: Date.now() - 30_000 });
+    await s.patchRow({ viewed_at: 0, written_at: Date.now() - 60 * 60_000 });
+    await s.refresh();
+    expect((await s.row())?.status).toBe("ready");
+    expect(prompts).toHaveLength(1);
+    await ui(true);
+    await s.refresh();
+    await s.settled();
+    expect(prompts).toHaveLength(2);
+  });
+
   test("a turn still running is left to end before anything is written ahead", async () => {
     const s = await followed();
     const live = await s.t.run((ctx) => ctx.db.insert("managed_sessions", { session_id: "s1", user_id: s.owner, conversation_id: s.conv, pid: 1, started_at: S0, last_heartbeat: Date.now(), agent_status: "working" } as any));
