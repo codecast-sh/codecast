@@ -735,7 +735,11 @@ nothing, says so in the target's `auto_held`, and reads the default branch from
 GitHub down to the first commit on record under the missing one. It fills every
 hole on the way and runs the check again. A repository is read at most once in
 10 minutes, and a commit GitHub does not list is not looked for again for 6
-hours. A commit read back goes between the commits on record around it in git's
+hours.
+A target whose live commit is known still has main read back where one of its
+live deploys of the last seven days sits at a commit missing from main; that
+holds nothing back.
+A commit read back goes between the commits on record around it in git's
 order (`placeBetween`), never at its own committer time alone: main's order is
 by push, and a push comes later than the commits it carries.
 

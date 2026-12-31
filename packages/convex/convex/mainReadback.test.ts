@@ -6,7 +6,7 @@ import schema from "./schema";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { gitOrder, placeBetween, slicesOf } from "./lib/mainHistory";
-import { CANNOT_MS, PUSH_GRACE_MS, READ_EVERY_MS } from "./mainReadback";
+import { CANNOT_MS, PAST_MS, PUSH_GRACE_MS, READ_EVERY_MS } from "./mainReadback";
 import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(60_000);
@@ -104,6 +104,41 @@ test("88 lost commits dated before the main they were pushed onto go after it, a
   const sent = (await w.all("deploys")).find((d) => d.status !== "live");
   expect(sent).toMatchObject({ sha: sha(94), previous_sha: sha(93) });
   expect(sent.commits.map((c: any) => c.sha)).toEqual([sha(94)]);
+});
+
+test("a hole under a later deploy is filled too, and holds nothing back", async () => {
+  const w = await lostPush();
+  // A later push was recorded and went live, so the queue is known; the 88 are still on no deploy.
+  for (const n of [94, 95]) { await w.record(n, at("07:50:00") + n); await w.green(n); }
+  await w.live(94, "07:55:00", { previous_sha: sha(93) });
+  github([...lost88, { n: 94, time: "07:49:00" }, { n: 95, time: "07:49:30" }]);
+  expect(await w.check()).toEqual([{ target: "production", deploy: expect.any(String) }]);
+  expect(await w.asked()).toBe(1);
+  expect(await w.read(93)).toEqual({ filled: 88 });
+  expect(await w.order()).toEqual(range(1, 95));
+  // Filled: nothing more is asked.
+  setSystemTime(at("08:00:00") + READ_EVERY_MS + 1);
+  const before = await w.asked();
+  await w.check();
+  expect(await w.asked()).toBe(before);
+});
+
+test("a past deploy GitHub does not list is passed over for the next one, and one of last week is left alone", async () => {
+  const w = await lostPush();
+  await w.record(94, at("07:50:00"));
+  await w.live("feedface0", "07:40:00");
+  await w.live(94, "07:55:00");
+  github([...lost88, { n: 94, time: "07:49:00" }]);
+  await w.check();
+  expect((await w.all("main_readbacks")).map((r) => r.sha)).toEqual(["feedface0"]);
+  expect((await w.t.action(internal.mainReadback.read, { repository: REPO, sha: "feedface0" })).cannot).toContain("does not list it");
+  setSystemTime(at("08:00:00") + READ_EVERY_MS + 1);
+  await w.check();
+  expect((await w.all("main_readbacks")).map((r) => r.sha)).toEqual(["feedface0", sha(93)]);
+  const before = await w.asked();
+  setSystemTime(at("08:00:00") + PAST_MS);
+  await w.check();
+  expect(await w.asked()).toBe(before);
 });
 
 test("a push recorded after the lost one stays after it", async () => {
