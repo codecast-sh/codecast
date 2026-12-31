@@ -1,4 +1,4 @@
-import { SNIPPET_CATALOG, machineSettingValues, normalizeSubagentCaps } from "@codecast/shared/contracts";
+import { SNIPPET_CATALOG, normalizeSubagentCaps, reportedMachineValues } from "@codecast/shared/contracts";
 import type { DeviceSnippetSettings, MachineSettingValues } from "@codecast/shared/contracts";
 import type { Config } from "./config/types.js";
 import { machineCap } from "./machineCaps.js";
@@ -7,7 +7,7 @@ import { machineCap } from "./machineCaps.js";
 // local config, keyed by canonical slug (the web never sees the slug→config-key
 // mapping). Reported on every heartbeat so the Settings page mirrors what each
 // device actually has, and reflects a `cast install`/`--disable` within ~30s.
-export function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippetSettings & MachineSettingValues & { subagents_per_machine: number; change_checks_per_machine: number }) | undefined {
+export function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippetSettings & MachineSettingValues & { subagents_per_machine: number; change_checks_per_machine: number; no_memory_launch: true }) | undefined {
   if (!config) return undefined;
   const snippets: Record<string, boolean> = {};
   for (const s of SNIPPET_CATALOG) {
@@ -26,7 +26,7 @@ export function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippe
     // credit is even on the table (ct-49529). It only ever proposes: the redeem
     // handler re-reads the config before spending anything.
     codex_reset_credit_auto: config.codex_reset_credit_auto === true,
-    ...machineSettingValues(config as unknown as Record<string, unknown>),
+    ...reportedMachineValues(config as unknown as Record<string, unknown>),
     change_checks_per_machine: machineCap("change_checks"),
     subagents_per_machine: normalizeSubagentCaps(config.subagents).per_machine, // judges every worker counted on this machine, whoever spawned it
   };

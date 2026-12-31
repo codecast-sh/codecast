@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { settingsAfterSnippet, stableModeOf, machineSettingValues, rewindEnabled, isMachineSetting } from "./harnessHooks";
+import { settingsAfterSnippet, stableModeOf, machineSettingValues, reportedMachineValues, rewindEnabled, isMachineSetting } from "./harnessHooks";
 
 // The server mirrors this onto the device row and the web paints it before the
 // daemon reports, so the two can never disagree about one switch.
@@ -41,4 +41,9 @@ test("Rewind is opt-in on each machine and the heartbeat agrees with the switch"
   const off = settingsAfterSnippet(on, { snippet: "rewind", enabled: false });
   expect(rewindEnabled(off)).toBe(false);
   expect(machineSettingValues(off).wip_snapshots_enabled).toBe(false);
+});
+
+test("the heartbeat says the daemon can start a session without memory, and keeps the machine settings", () => {
+  expect(reportedMachineValues(undefined)).toEqual({ ...machineSettingValues(undefined), no_memory_launch: true });
+  expect(reportedMachineValues({ hooks_enabled: false }).hooks_enabled).toBe(false);
 });

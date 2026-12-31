@@ -8,7 +8,7 @@ import { cutDaemon } from "./cutDaemon.js";
 export const ACCOUNT_START_SESSION = "11111111-2222-4333-8444-555555555555";
 const SESSION = ACCOUNT_START_SESSION;
 
-export type AccountStartOpts = { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean; codexServer?: boolean; offline?: boolean; handsBackTo?: string };
+export type AccountStartOpts = { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean; codexServer?: boolean; offline?: boolean; handsBackTo?: string; projectInfo?: () => Promise<unknown> };
 
 /** A daemon for conversation `conv`, whose checkout is `repo`. */
 export async function accountStartDaemon({ conv, repo }: { conv: string; repo: string }, opts: AccountStartOpts = {}) {
@@ -80,8 +80,8 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
     typeIntoPane: async (_: string, text: string) => { await opts.typing?.(); typed.push(text); },
     syncServiceRef: {
       setSessionError: async (_: string, error: string) => { errors.push(error); },
-      // Both reads of the conversation's account fail: a launch that asks the server runs on the default login.
-      getProjectInfo: async () => { throw new Error("offline"); },
+      // Neither read says the conversation's account: a launch that asks the server runs on the default login, with memory.
+      getProjectInfo: async () => (opts.projectInfo ? opts.projectInfo() : { no_memory: false }),
       pinForResume: async () => { throw new Error("offline"); },
       getConversationOwnerInfo: async (_: string, o?: { strict?: boolean }) => { if (opts.offline && o?.strict) throw new Error("offline"); return { ownerDeviceId: "device-2" }; },
       handBackMove: async (id: string, commandId: string) => { handBacks.push(`${id} for ${commandId}`); return opts.handsBackTo ?? null; },

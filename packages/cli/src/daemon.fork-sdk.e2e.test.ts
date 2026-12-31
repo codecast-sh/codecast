@@ -86,7 +86,7 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     const impl = {
       getProjectInfo: async (_c: string, opts?: { strict?: boolean }) => {
         if (!!opts?.strict === (kind === "strict") && !held) { held = true; reached.resolve(); await release.promise; }
-        return undefined;
+        return null; // no row to read: a session with memory
       },
     };
     // Every other call a resume makes of the service answers nothing.
@@ -461,7 +461,7 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     const written: Array<[string, string | undefined, unknown]> = [];
     const impl = {
       pinForResume: async () => pin,
-      getProjectInfo: async () => (row ? { ...row, effort: null } : undefined),
+      getProjectInfo: async () => (row ? { ...row, effort: null } : null),
       // The notice is a line in the conversation; an error on the session (setSessionError) would mark a healthy fork failed.
       addMessages: async (p: { conversationId: string; messages: Array<{ messageUuid: string; role: string; subtype: string; content: string }> }) => {
         for (const m of p.messages) { expect([m.role, m.subtype, m.messageUuid]).toEqual(["system", "informational", `codecast-notice:fork:${p.conversationId}`]); written.push([p.conversationId, m.content, undefined]); }

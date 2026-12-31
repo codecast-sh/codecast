@@ -183,6 +183,17 @@ export function refuseAccountStart(id: string, args: Record<string, unknown>, co
 }
 
 /**
+ * Keep a start_session that could not go ahead for a reason that may pass (the no-memory flag could not be learned), as it
+ * was asked: a delivery runs it again, whole, once it can. Says why on the session, and returns the command's error.
+ */
+export function keepStart(id: string, args: Record<string, unknown>, conversationId: string | undefined, error: string, sync: SessionErrors): string {
+  if (!conversationId) return error;
+  recordAccountStart(conversationId, { id, args: JSON.stringify(args) });
+  sync?.setSessionError(conversationId, error).catch(() => {});
+  return error;
+}
+
+/**
  * A delivery or a restart found no session for `conversationId`. When its start was refused for an account, run that start again
  * and answer true once it is up, or throw the hold that keeps the message waiting. False: no start was refused. `killsBefore`:
  * accountStartKills as the delivery began. Nothing is awaited between that check and the replay a later kill can stop.

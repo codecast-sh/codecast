@@ -8,6 +8,7 @@ import { startLaunchdJob, startLaunchdJobAsync, stopLaunchdJob } from "./launchd
 import { tmuxSessionEnvUpdates } from "./processEnv.js";
 import { joinListings, ownServerSession, paneLogOf, readPaneExit, routeTmuxArgs, runRouted, runRoutedSync, sessionServerKey, sessionSocketName, splitServerFlags, tmuxCallWrites, tmuxSocketDir } from "./tmuxRoute.js";
 import { fleetInventory } from "./tmuxFleetInventory.js";
+import { scrubQuietLeak, scrubQuietLeakSync } from "./tmuxQuietEnv.js";
 
 const ENRICHED_PATH = TOOL_PATH;
 
@@ -114,7 +115,11 @@ export function runTmuxSync<T>(args: string[], env: TmuxEnv, exec: (argv: string
     startSessionServerSync(own, args, env, exec);
     return join([]);
   }
-  const run = (argv: string[]) => (startsTmuxServer(withoutGlobals(argv)) ? startTmuxGuardedSync(argv, exec) : exec(argv));
+  const run = (argv: string[]) => {
+    if (!startsTmuxServer(withoutGlobals(argv))) return exec(argv);
+    scrubQuietLeakSync(argv, (a) => stdoutText(exec(a)));
+    return startTmuxGuardedSync(argv, exec);
+  };
   const argvs = routeTmuxArgs(args, env);
   if (argvs.length === 1) {
     noteTmuxWrite(argvs[0], env);
@@ -266,7 +271,11 @@ export async function runTmux<T>(args: string[], env: TmuxEnv, exec: (argv: stri
     await startSessionServer(own, args, env, exec);
     return join([]);
   }
-  const run = (argv: string[]) => (startsTmuxServer(withoutGlobals(argv)) ? startTmuxGuarded(argv, exec) : exec(argv));
+  const run = async (argv: string[]) => {
+    if (!startsTmuxServer(withoutGlobals(argv))) return exec(argv);
+    await scrubQuietLeak(argv, async (a) => stdoutText(await exec(a)));
+    return startTmuxGuarded(argv, exec);
+  };
   const argvs = routeTmuxArgs(args, env);
   if (argvs.length === 1) {
     noteTmuxWrite(argvs[0], env);
@@ -528,8 +537,8 @@ export function tmuxExecSync(args: string[], opts?: { timeout?: number; encoding
     stdio: io as any,
     env: { ...process.env, PATH: ENRICHED_PATH },
   });
-  // The guard and the server start read the refusal off stderr, so a starter always pipes it.
-  const result = runTmuxSync(args, process.env, (argv) => exec(argv, startsTmuxServer(withoutGlobals(argv)) || ownServerSession(args) ? ["ignore", "pipe", "pipe"] : stdio), joinText);
+  // The guard and the server start read the refusal off stderr, so a starter always pipes it, and so does the look at a server's environment before it opens a pane (tmuxQuietEnv.ts).
+  const result = runTmuxSync(args, process.env, (argv) => exec(argv, startsTmuxServer(withoutGlobals(argv)) || withoutGlobals(argv)[0] === "show-environment" || ownServerSession(args) ? ["ignore", "pipe", "pipe"] : stdio), joinText);
   return typeof result === "string" ? result : "";
 }
 

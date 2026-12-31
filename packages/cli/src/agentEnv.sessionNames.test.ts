@@ -19,6 +19,13 @@ describe("what the daemon drops from its own environment", () => {
     expect(Object.keys(out).sort()).toEqual(["CODECAST_CLOUD", "CODECAST_LAUNCH_TOKEN", "HOME", "PATH"]);
   });
 
+  test("the flag and switches of a session without memory whose shell started the daemon", () => {
+    const from = { CODECAST_NO_MEMORY: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", GROK_MEMORY: "0", PATH: "/usr/bin" } as Record<string, string | undefined>;
+    expect(dropSessionNames(from)).toEqual({ PATH: "/usr/bin" });
+    // Without the flag the switch is the person's own setting.
+    expect(dropSessionNames({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" })).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
+  });
+
   test("after it the daemon's own calls name no session", () => {
     const out = dropSessionNames(env());
     expect(sessionIdFromEnv(out as NodeJS.ProcessEnv)).toBeNull();

@@ -6,6 +6,8 @@ import { TEMP_FILE_MODE, agentTempDir, sweptTempDir, writeAgentTempFile } from "
 import { tmuxRun } from "../tmux.js";
 import { withTmuxSession } from "../tmuxRoute.js";
 import { appendModelEffortFlags, formatPrintCommand } from "../launchCommand.js";
+import { inlineClaudeArgs } from "../noMemoryLaunch.js";
+import { NO_MEMORY_ENV, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
 import { argvOnLaunchAccount } from "../ccAccounts.js";
 
 export interface AgentHandle {
@@ -302,12 +304,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const log = logPath(opts.sessionName, sweptTempDir("agents"));
     const logFd = startLogOver(log, TEMP_FILE_MODE);
 
-    const child = spawn(...claudeArgv([
+    const child = spawn(...claudeArgv(inlineClaudeArgs([
       "-p", opts.prompt,
       "--model", opts.model,
       ...effortArgs("claude", opts.effort),
       "--permission-mode", "bypassPermissions",
-    ]), {
+    ])), {
       cwd: opts.workingDir,
       stdio: ["ignore", logFd, logFd],
       detached: true,
@@ -351,6 +353,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     childProcesses.delete(handle.id);
   }
+}
+
+/** The arguments of a Codex run. A workflow runner started from a session without memory has the flag in its env (daemon.ts launchWorkflowRun), and Codex takes its switches as options, not as env. */
+export function codexExecArgs(opts: SpawnOpts, caller: NodeJS.ProcessEnv = process.env): string[] {
+  return ["exec", opts.prompt, "-m", opts.model, ...effortArgs("codex", opts.effort), ...(caller[NO_MEMORY_ENV] === "1" ? noMemorySwitches("codex").args : [])];
 }
 
 export class CodexRuntime implements AgentRuntime {
@@ -364,11 +371,7 @@ export class CodexRuntime implements AgentRuntime {
     const log = logPath(opts.sessionName, sweptTempDir("agents"));
     const logFd = startLogOver(log, TEMP_FILE_MODE);
 
-    const child = spawn("codex", [
-      "exec", opts.prompt,
-      "-m", opts.model,
-      ...effortArgs("codex", opts.effort),
-    ], {
+    const child = spawn("codex", codexExecArgs(opts), {
       cwd: opts.workingDir,
       stdio: ["ignore", logFd, logFd],
       detached: true,
@@ -414,9 +417,15 @@ export class CodexRuntime implements AgentRuntime {
   }
 }
 
+/** A tmux pane starts from the tmux server's environment, not the runner's: a runner without memory hands its switches to the agent in the command. */
+export function tmuxPaneCommand(command: string, caller: NodeJS.ProcessEnv = process.env): string {
+  if (caller[NO_MEMORY_ENV] !== "1") return command;
+  return `env ${Object.entries(noMemorySwitches("claude").env).map(([k, v]) => `${k}=${v}`).join(" ")} ${command}`;
+}
+
 /** What an agent's pane runs. It goes through sh, and a task's model is anyone's to write: every argument is quoted. */
 export function paneCommand(opts: Pick<SpawnOpts, "model" | "effort">): string {
-  return formatPrintCommand(...claudeArgv(["--model", opts.model, ...effortArgs("claude", opts.effort), "--dangerously-skip-permissions"]));
+  return formatPrintCommand(...claudeArgv(inlineClaudeArgs(["--model", opts.model, ...effortArgs("claude", opts.effort), "--dangerously-skip-permissions"])));
 }
 
 export class TmuxRuntime implements AgentRuntime {
@@ -429,7 +438,7 @@ export class TmuxRuntime implements AgentRuntime {
   spawn(opts: SpawnOpts): AgentHandle {
     const promptFile = writeAgentTempFile("agents", `agent-prompt-${opts.sessionName}.md`, opts.prompt);
 
-    tmuxRun(["new-session", "-d", "-s", opts.sessionName, "-c", opts.workingDir, paneCommand(opts)]);
+    tmuxRun(["new-session", "-d", "-s", opts.sessionName, "-c", opts.workingDir, tmuxPaneCommand(paneCommand(opts))]);
 
     this.waitForReady(opts.sessionName);
 

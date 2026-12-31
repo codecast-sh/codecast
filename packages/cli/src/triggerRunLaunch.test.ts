@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { LOCAL_AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { RUN_PROMPT_PLACEHOLDER, buildRunScript } from "./triggerRunFiles.js";
-import { buildRunLaunch, prepareRunLaunch } from "./triggerRunLaunch.js";
+import { buildRunLaunch, prepareRunLaunch, runArgsWithMemory } from "./triggerRunLaunch.js";
+import { noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
 import { TriggerPinError, resolveRunAccount, resolveRunProfile, type PinDeps } from "./triggerPins.js";
 import { requireSourced, sourceFilePrefix } from "./providerKeyLaunch.js";
 
@@ -345,5 +346,22 @@ describe("a run that no pane can carry under its profile", () => {
     expect(() => buildRunLaunch(task({ agent_type: "claude", opencode_profile: "go" }), {} as any)).toThrow(/claude runs take no OpenCode profile/);
     expect(() => buildRunLaunch(task({ agent_type: "opencode", claude_profile: "claude-go" }), {} as any)).toThrow(/take no Claude provider profile/);
     expect(() => buildRunLaunch(task({ agent_type: "cursor", opencode_profile: "go" }), {} as any)).toThrow(/cursor runs take no OpenCode profile/);
+  });
+});
+
+describe("a run of a session without memory", () => {
+  it("takes its agent's options in front of the prompt, and the one line after an appended prompt", () => {
+    expect(runArgsWithMemory(["--x"], { args: [] })).toEqual(["--x"]);
+    expect(runArgsWithMemory(["--x", "--", "prompt"], { args: ["-c", "k=v"] })).toEqual(["--x", "-c", "k=v", "--", "prompt"]);
+    expect(runArgsWithMemory(["--append-system-prompt", "own"], { args: [], line: "LINE" })).toEqual(["--append-system-prompt", "own\n\nLINE"]);
+  });
+
+  it("starts a client with no switch of its own with the flag alone, before the prompt is read", () => {
+    const launch = buildRunLaunch(task({ agent_type: "opencode" }), {} as any);
+    const switches = noMemorySwitches("opencode");
+    expect(switches.args).toEqual([]);
+    const script = buildRunScript({ agentType: "print", agentBin: launch.agentBin, extraAgentArgs: runArgsWithMemory(launch.extraAgentArgs, switches), promptFile: "/tmp/p.txt", scriptFile: "/tmp/s.sh", env: switches.env }).split("\n");
+    expect(script).toContain("export CODECAST_NO_MEMORY='1'");
+    expect(script.indexOf("export CODECAST_NO_MEMORY='1'")).toBeLessThan(script.findIndex((l) => l.startsWith("run_prompt=")));
   });
 });
