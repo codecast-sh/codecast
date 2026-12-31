@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AGENT_CLIENTS } from "./agentClients";
-import { NO_MEMORY_COVERAGE, NO_MEMORY_ENV, NO_MEMORY_LINE, noMemorySwitches, projectWithoutMemory } from "./noMemoryLaunch";
+import { NO_MEMORY_COVERAGE, NO_MEMORY_ENV, NO_MEMORY_LINE, isNoMemoryRefusal, noMemoryRefusalText, noMemorySwitches, projectWithoutMemory } from "./noMemoryLaunch";
 import { projectContextBlock, type ProjectContext } from "./projectContext";
 
 const project: ProjectContext = {
@@ -70,5 +70,18 @@ describe("the project block of a session without memory", () => {
     expect(NO_MEMORY_LINE).toContain("without memory");
     expect(NO_MEMORY_LINE).toContain("cast search");
     expect(NO_MEMORY_LINE).toContain("refused");
+  });
+});
+
+describe("the refusal of a session without memory on a machine that cannot start one", () => {
+  test("it names the machine, and a machine with no name is \"That machine\"", () => {
+    expect(noMemoryRefusalText("Studio")).toStartWith("Studio cannot start a session without memory yet. If its Codecast is older");
+    expect(noMemoryRefusalText(undefined)).toStartWith("That machine cannot start a session without memory yet.");
+    expect(noMemoryRefusalText("")).toStartWith("That machine cannot");
+  });
+  test("the one test for it knows its own sentence, with or without the server's wrapping, and nothing else", () => {
+    expect(isNoMemoryRefusal(noMemoryRefusalText("Studio"))).toBe(true);
+    expect(isNoMemoryRefusal(`[Request ID: x] Server Error Uncaught Error: ${noMemoryRefusalText(undefined)} at handler (a.ts:1:1)`)).toBe(true);
+    for (const other of ["Pick a folder first", "Not authorized", "", undefined, null, 7]) expect(isNoMemoryRefusal(other)).toBe(false);
   });
 });
