@@ -44,7 +44,7 @@ export async function bindStart(ctx: Ctx, run: any, device: string | undefined, 
 }
 
 /** Whether a run has done nothing yet but start. */
-const onlyStarted = (run: { node_statuses?: ReadonlyArray<Station> | null }) => (run.node_statuses ?? []).every((n) => n.node_id === "start" || n.status === "pending");
+export const onlyStarted = (run: { node_statuses?: ReadonlyArray<Station> | null }) => (run.node_statuses ?? []).every((n) => n.node_id === "start" || n.status === "pending");
 
 /** How little a machine should be chosen: a start it failed lately, then strain, then the runs it already carries. */
 async function reluctance(ctx: Ctx, device: any, now: number): Promise<[number, number, number]> {

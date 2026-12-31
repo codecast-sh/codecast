@@ -71,7 +71,7 @@ import { changeOpen, requireChange } from "./lib/codeChangeRead";
 import { GATE_PRESENT_AGAIN, runLive } from "./lib/runLive";
 import { taskStillOf } from "./lib/changeTasks";
 import { landedSince } from "./lib/unlandedChange";
-import { changeWordsOf, graphForRunner, knowsChanges, reportRefusal, runStarted, startOfRun, type RunChangeArgs } from "./lib/runChange";
+import { changeWordsOf, graphForRunner, knowsChanges, moveRunBranch, reportRefusal, runStarted, startOfRun, type RunChangeArgs } from "./lib/runChange";
 import { runEndStatus, settleRunTask, settleRunWork } from "./lib/runTaskEnd";
 import { changeSourceValidator, resolveChangeArgs } from "./codeChangesSchema";
 import { isPriorityCard } from "./lib/priorityCardAccess";
@@ -1694,6 +1694,20 @@ export const liveRunsForDevice = mutation({
     }
     await tellOwed(ctx, auth.userId, Date.now());
     return { runs, failed: await failStrandedPendingRuns(ctx, auth.userId, Date.now()) };
+  },
+});
+
+// The machine that starts a run must keep a worktree holding the change's branch, so the run goes on from another (lib/runChange).
+export const moveBranch = mutation({
+  args: { api_token: v.string(), run_id: v.id("workflow_runs"), runner_device: v.optional(v.string()), branch: v.string() },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token, false);
+    if (!auth) return { error: "Unauthorized" };
+    const run = await ctx.db.get(args.run_id);
+    if (!run || run.user_id !== auth.userId) return { error: "Not found" };
+    if (movedOff(run, args.runner_device)) return { error: "the run moved to another machine" };
+    const refused = await moveRunBranch(ctx, run, args.branch, Date.now());
+    return refused ? { error: refused } : { ok: true };
   },
 });
 

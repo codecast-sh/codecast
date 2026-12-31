@@ -10,6 +10,7 @@ export function registerWorkflowRunRoutes(http: HttpRouter): void {
   registerCliRoute(http, "/cli/workflow-runs/get", async (ctx, body) => ctx.runMutation(api.workflow_runs.getForDaemon, body));
   registerCliRoute(http, "/cli/workflow-runs/progress", async (ctx, body) => ctx.runMutation(api.workflow_runs.updateProgress, body));
   registerCliRoute(http, "/cli/workflow-runs/preparing", async (ctx, body) => ctx.runMutation(api.workflow_runs.reportPreparing, body));
+  registerCliRoute(http, "/cli/workflow-runs/move-branch", async (ctx, body) => ctx.runMutation(api.workflow_runs.moveBranch, body));
   registerCliRoute(http, "/cli/workflow-runs/admit", async (ctx, body) => ctx.runMutation(api.workflow_runs.admitToStation, body));
   registerCliRoute(http, "/cli/workflow-runs/gate", async (ctx, body) => ctx.runMutation(api.workflow_runs.pauseAtGate, body));
   registerCliRoute(http, "/cli/workflow-runs/poll-gate", async (ctx, body) => ctx.runMutation(api.workflow_runs.pollGateResponse, body));

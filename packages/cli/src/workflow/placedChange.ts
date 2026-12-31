@@ -12,7 +12,7 @@ import { spawnSync } from "../proc.js";
 import { isCiReservation, isRecordsReservation, normalizeGitOrigin } from "@codecast/shared/contracts";
 import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
 import { runLiveVia, type RunLive } from "./liveRuns.js";
-import { nthRunName } from "./runNames.js";
+import { lineRunDir, nthRunName } from "./runNames.js";
 import type { RunHands } from "../lineTrialBranch.js";
 import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { compareVersions } from "@platform/cli-kit/update";
@@ -168,13 +168,13 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
   // checked out, and after that every difference between the old tip and the new one reads as uncommitted there.
   const earlierPath = (await cast(["ws", "path", placed.worktree], projectPath)).out.trim();
   const earlier = earlierPath && fs.existsSync(earlierPath) ? earlierPath : null;
+  // Whether that tree may be set aside is asked before the branch is claimed or fetched, so a refusal leaves both alone.
+  if (earlier) await (await import("./freezeChecks.js")).checkEarlierTree(placed.worktree, earlier, placed.branch, [placed.tip], opts.ref ?? placed.worktree, projectPath, opts.hands);
   // One on another branch (an earlier run's) keeps it there and is released (putChangeInWorktree).
   if (earlier && spawnSync("git", ["-C", earlier, "symbolic-ref", "--quiet", "--short", "HEAD"], { encoding: "utf-8" }).stdout.trim() === placed.branch) {
     const dirty = spawnSync("git", ["-C", earlier, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf-8" }).stdout.trim();
     if (dirty) throw new Error(`The run's worktree ${earlier} holds uncommitted work from an earlier run; finish or clear it before running this change again`);
   }
-  // Whether that tree may be set aside is asked before the branch is claimed or fetched, so a refusal leaves both alone.
-  if (earlier) await (await import("./freezeChecks.js")).checkEarlierTree(placed.worktree, earlier, placed.branch, [placed.tip], opts.ref ?? placed.worktree, projectPath, opts.hands);
   // The branch is this run's alone on this machine too, as `cast flow run` makes it on the asking one: a clean worktree
   // an ended run left holding it here is released, anything else refuses with why (runBranch.ts claimRunBranch). The
   // asking machine claimed only its own trees, so an earlier run's tree here failed the start (jx74kqazb:515).
@@ -205,6 +205,58 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
   }, opts.hands);
   writeFrozenChange(runDir, change);
   return change;
+}
+
+/**
+ * preparePlacedChange under a name this machine has free (runNameHere). Where a worktree that must stay holds the change's
+ * branch, the run goes on from the same commit on a branch of its own: `move` has the server put the change on it
+ * (changes.md rule 4). That worktree, its files and its branch are left as they are. Every restart on such a machine
+ * failed before (chg-5, Dec 31). Where the change cannot move, what is said is why the worktree stays, then why not.
+ */
+export async function startPlacedChange(projectPath: string, placed: FrozenChange, cast: CastRun, runId: string, opts: { ref?: string; hands?: RunHands; claim?: ClaimBranch; move: (branch: string) => Promise<void> }): Promise<FrozenChange> {
+  const { KeptTreeError } = await import("./freezeChecks.js");
+  const name = placed.worktree;
+  const start = async () => {
+    placed.worktree = await runNameHere(projectPath, name, placed.branch, cast);
+    return preparePlacedChange(projectPath, lineRunDir(projectPath, placed.worktree), placed, cast, runId, opts);
+  };
+  try {
+    return await start();
+  } catch (err) {
+    if (!(err instanceof KeptTreeError)) throw err;
+    const held = placed.branch;
+    try {
+      const own = pushOwnBranch(projectPath, held);
+      await opts.move(own);
+      placed.branch = own;
+    } catch (why) {
+      throw new Error(`${err.message}. The change could not go on from a branch of its own either: ${why instanceof Error ? why.message : why}`);
+    }
+    console.log(`${held} is held by a worktree that must stay, so this change goes on from the same commit on ${placed.branch}`);
+    return start();
+  }
+}
+
+/** Put origin's tip of `branch` on origin under the first numbered name (nthRunName) nothing else has, and return that name. The branch itself does not move, here or there. */
+function pushOwnBranch(projectPath: string, branch: string): string {
+  const git = (...args: string[]) => spawnSync("git", ["-C", projectPath, ...args], { encoding: "utf-8", timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const need = (what: string, r: ReturnType<typeof git>) => {
+    if (r.status !== 0) throw new Error(`${what} failed (${(r.stderr ?? "").trim().split("\n").pop() || "it ran out of time"})`);
+    return r.stdout;
+  };
+  const onOrigin = (name: string) => need(`Reading ${name} on origin`, git("ls-remote", "origin", `refs/heads/${name}`)).split(/\s/)[0];
+  const tip = onOrigin(branch);
+  if (!tip) throw new Error(`origin has no ${branch}`);
+  need(`Fetching ${branch}`, git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `refs/heads/${branch}`));
+  for (let n = 2; ; n++) {
+    const own = nthRunName(branch, n);
+    if (git("rev-parse", "--verify", "--quiet", `refs/heads/${own}`).status === 0) continue;
+    const there = onOrigin(own);
+    // At the same commit it is this start's own push, from a try that ended before the change moved.
+    if (there && there !== tip) continue;
+    if (!there) need(`Pushing ${own}`, git(...GIT_PUSH, "--no-verify", "--quiet", "origin", `${tip}:refs/heads/${own}`));
+    return own;
+  }
 }
 
 /**
