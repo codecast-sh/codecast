@@ -186,7 +186,8 @@ export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decis
     const open = (await reviewRows(ctx, review.plan_id, ["pending"])).find((r) => r.plan_review?.round === latest.round);
     return { refused: "superseded", error: `Round ${latest.round} replaced this one`, round: latest.round, ...(open ? { decision_id: open._id, short_id: open.short_id } : {}) };
   }
-  if (row.status !== "pending") return { already_resolved: true, status: row.status, sent: await sentAmong(ctx, userId, review.plan_id, a.notes) };
+  // What the card is now (status, and which answer when answered), so a press that arrives late says what really happened.
+  if (row.status !== "pending") return { already_resolved: true, status: row.status, ...(row.status === "answered" && row.answer_index !== undefined ? { answer_index: row.answer_index } : {}), sent: await sentAmong(ctx, userId, review.plan_id, a.notes) };
   // Who answers, and by which route (lib/answerRoute.ts): refused as any card's answer is, before a note is written.
   const verdict = { status: "answered" as const, answer_index: a.action === "approve" ? APPROVE : CHANGES };
   const by = { kind: "user" as const, id: String(userId), user_id: userId, signed_in: true, plan_review: true, ...(a.agent_tab ? { agent_tab: true } : {}) };
