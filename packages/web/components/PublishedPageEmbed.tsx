@@ -513,7 +513,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   const { theme, onLoad: onThemeLoad } = useFrameTheme(frameRef, { blend: true });
   const notes = usePageNotes(frameRef, slug, meta?.title || "Published page");
   // The page is shown the moment it is there: the frame's own load event, the
-  // page reporting its painted height, or a kept page saying it is drawn, whichever comes first. Neither waits
+  // page reporting its painted height, or a kept page saying it is drawn, whichever comes first. None waits
   // on a timer, which a background tab holds back for a minute; the theme rides
   // the address, so the first paint already matches. What loaded is the address
   // it loaded, so a frame started before the page's info was known shows only
