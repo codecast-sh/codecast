@@ -261,8 +261,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   // Landed or red while this run was not in line (an earlier visit that kept its place, a Land that pushed and died).
   // The place an earlier visit kept is given up first, or parked for the fix of a red one: no one behind waits on it.
   // So is one CI turned red while its review ran (earlyCi.ts): it goes back now, not after its wait.
-  const red = asked ? brief(await earlyRed({ repository: args.repository!, runId: args.runId, exec, at: args.cwd, into, post: args.post, early: asked, log })) : null;
-  const before = line?.check(true) ?? (red ? { red: red.line } : null);
+  const found = line?.check(true) ?? null;
+  const red = asked && !found ? brief(await earlyRed({ repository: args.repository!, runId: args.runId, exec, at: args.cwd, into, post: args.post, early: asked, log })) : null;
+  const before = found ?? (red ? { red: red.line } : null);
   if (before) {
     if (kept && args.repository) keepPlaceIn(tokenFile, await args.post("/cli/repo-lease", { repository: args.repository, op: "red" in before ? "park" : "release", token: kept, holder, run_id: args.runId }).then((r) => (r?.parked ? { token: kept } : null), () => null));
     line?.cleanup();
