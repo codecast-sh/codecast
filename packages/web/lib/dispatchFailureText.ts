@@ -1,4 +1,4 @@
-import { dispatchRefusalReason } from "./dispatchRefusal";
+import { dispatchActionWords, dispatchRefusalReason } from "./dispatchRefusal";
 
 /** What an action was refused, where that is not a session: dispatchRefusalReason reads every "Not authorized" as one. */
 const REFUSED_THING: Record<string, string> = {
@@ -14,11 +14,7 @@ const REFUSED_THING: Record<string, string> = {
 // DispatchFailureToast in src/providers.tsx, the phone's lib/dispatchFailureNotice).
 export function describeDispatchFailure(f: { action: string; args: unknown; message: string }): string {
   const command = f.action === "convCommand" && Array.isArray(f.args) ? String(f.args[1]) : f.action;
-  const label = command
-    .replace(/([A-Z])/g, " $1")
-    .toLowerCase()
-    .trim()
-    .replace(/^./, (c) => c.toUpperCase());
+  const label = dispatchActionWords(command);
   const friendly = dispatchRefusalReason(f.message);
   const thing = REFUSED_THING[f.action];
   return `${label} didn't go through — ${thing ? friendly.replace("access to that session", `access to that ${thing}`) : friendly}`;

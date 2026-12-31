@@ -864,7 +864,7 @@ export function QueuePageClient() {
         <ConversationPlaceholder id={pendingInjectId} />
       ) : unavailableId ? (
         <ConversationUnavailable
-          failed={missingRowFailed}
+          id={unavailableId} failed={missingRowFailed}
           actionLabel="Back to inbox"
           onAction={() => { setUnavailableId(null); handleBack(); }}
         />

@@ -41,7 +41,9 @@ import { getShareTokenScope, shareTokenArg } from "../lib/shareTokenScope";
 import { ReferenceScopeContext } from "../lib/entityDisplay";
 import { DecisionHomeSessionContext } from "../lib/decisionHomeSession";
 import { useRecordConversationOpen } from "../lib/accessLogOpen";
-import { BrowserPaneOfferChip } from "./browser/BrowserPaneOfferChip";
+import { useTemporaryComposerWords } from "../hooks/useTemporarySessions";
+import { SessionTitlePills } from "./temporary/SessionTitlePills";
+import { agentMustStop } from "./temporary/temporaryRules";
 import { SessionCanvasToggle } from "./conversation/SessionCanvasToggle";
 import { BrowserSessionContext } from "../hooks/useBrowserTabActions";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
@@ -68,7 +70,6 @@ import { MenuTarget, noteRowVerbActed, rowVerbIds } from "../lib/hoverTarget";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
 import { goalCanPause, goalCanResume, goalFrameLine, goalObjectiveProblem, goalMessageBody, parseGoalCommand, sessionGoalOf } from "@codecast/shared/contracts/sessionGoal";
-import { SessionGoalPill } from "./SessionGoalPill";
 import { ConsequentialSwitch, SwitchReview } from "./consequential/ConsequentialSwitch";
 import { sessionGoalLedger } from "../lib/sessionGoalLedger";
 import { isJumpReadyToScroll, shouldFollowStreaming, shouldLoadOlder, shouldLoadNewer, isUnrenderedBox, loadOlderNeedsNoRead, jumpRowForMessage, initialScrollEdge, settleTimelineItemAtOffset, cancelActiveItemSettle, releaseScrollTarget, shouldResumeFollow, READER_SCROLL_WINDOW_MS } from "./conversationScroll";
@@ -91,7 +92,7 @@ import { extractFileChanges } from "../lib/fileChangeExtractor";
 import { CommitCard } from "./CommitCard";
 import { PRCard } from "./PRCard";
 import { AnchorHeaderFact } from "./anchor/AnchorHeaderPill";
-import { SessionCallPill } from "./calls/SessionCallPill";
+import { SessionThreadState } from "./temporary/SessionThreadState";
 import { useSqueezeToFit } from "../hooks/useSqueezeToFit";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { useT } from "../hooks/useI18n";
@@ -4457,6 +4458,8 @@ const ConversationViewInner = (
   const [newSessionBelowSlot, setNewSessionBelowSlot] = useState<HTMLElement | null>(null);
   // The new-session page's send gate: a request to a role, or Ship it (hooks/useNewSessionGate).
   const { roleSend, gate: newSessionGate, placeholder: newSessionPlaceholder } = useNewSessionGate(conversation?._id, newSessionPage, (href) => codeRouter.push(href));
+  // An open session that expired and is not yet deleted: the composer says what sending does (it brings the session back, still temporary).
+  const expiredTemporaryWords = useTemporaryComposerWords(conversation?._id);
   const ownerComposerMounted = !!(showMessageInput && conversation && !runLogEnded && !permissionsHoldComposer && effectiveIsOwner);
   // The session control (model, effort, agent, fork, hand off) sits on the
   // composer's status row whenever that composer is up; the header strip
@@ -4485,7 +4488,7 @@ const ConversationViewInner = (
   ) : null;
   const goalPanel = conversation ? (
     <div data-cc-thread-state>
-      <SessionGoalPill conversationId={conversation._id.toString()} sessionTitle={conversation.title || "This session"} canSteer={effectiveIsOwner} />
+      <SessionThreadState conversationId={conversation._id.toString()} sessionTitle={conversation.title || "This session"} canSteer={effectiveIsOwner} />
       {goalReview && (
         <SwitchReview
           ledger={sessionGoalLedger({ objective: goalReview.objective, session: conversation.title || "This session", resume: goalReview.resume })}
@@ -4527,7 +4530,7 @@ const ConversationViewInner = (
         )}
         <CollabRequestBanner conversationId={conversation._id.toString()} />
         {composerNode}
-      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} goalNode={mate || onSendOverride ? undefined : goalPanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
+      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? expiredTemporaryWords ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} goalNode={mate || onSendOverride ? undefined : goalPanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
         <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />
       ) : undefined} branchMapNode={!mate && treePopoverOpen ? (
         <ForkMapBox
@@ -4647,10 +4650,7 @@ const ConversationViewInner = (
                 onRename={canAnnotate ? () => useInboxStore.setState({ renamingSessionId: conversation!._id }) : undefined}
               />
             )}
-        titlePills={conversation && !guest && <>
-            <SessionCallPill conversationId={conversation._id.toString()} />
-            <BrowserPaneOfferChip conversationId={conversation._id.toString()} />
-        </>}
+        titlePills={conversation && !guest && <SessionTitlePills conversationId={conversation._id.toString()} title={conversation.title || ""} messages={conversation.message_count ?? 0} agentRunning={agentMustStop(conversation.agent_type, headerTurnRunning || isActiveAgentStatus(managedSession?.agent_status as LiveAgentStatus | undefined))} />}
 
         // A hosted conversation says its state once, in the composer's status
         // line (HostedStatusLine) or its approval card, never as a header pill.
