@@ -1057,6 +1057,8 @@ function ownsDaemonInstallation(): boolean {
   return daemonLauncherMatchesCommand(fs.readFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, "utf-8"), executablePath, args);
 }
 
+const NO_NETWORK_SANDBOX = "This command runs in a sandbox without a network, where a daemon cannot work.";
+
 function ensureDaemonRunning(): void {
   // Whatever supervises the daemon also restarts it, version bounces included.
   if (autostartDisabledByEnv()) return;
@@ -1677,7 +1679,7 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   }
   // A container of one user may run its own daemon when asked to; without a network none can work.
   if (closedOff() === "network") {
-    console.error("This command runs in a sandbox without a network, where a daemon cannot work. Start it from a normal shell: cast start");
+    console.error(`${NO_NETWORK_SANDBOX} Start it from a normal shell: cast start`);
     process.exitCode = 1;
     return;
   }
@@ -5298,6 +5300,11 @@ program
       console.error(`${foreign} Nothing was restarted.`);
       process.exit(1);
     }
+    // Before the stop: startDaemon refuses here too, and by then the machine's daemon would be gone.
+    if (closedOff() === "network") {
+      console.error(`${NO_NETWORK_SANDBOX} Nothing was restarted. Run it from a normal shell: cast restart`);
+      process.exit(1);
+    }
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
     await saveTelemetryEnvChoice();
@@ -5352,6 +5359,10 @@ daemonCmd
     "copy of that file may have leaked. Open terminal panels reconnect on their next probe.\n" +
     "Start, stop and restart the daemon itself with cast start, cast stop and cast restart.")
   .action(async () => {
+    if (closedOff() === "network") {
+      console.error(`${NO_NETWORK_SANDBOX} The token was not replaced. Run it from a normal shell: cast daemon rotate-token`);
+      process.exit(1);
+    }
     // Imported lazily: no other cast command should pay for this module.
     const { rotateIdentityToken, identityFile } = await import("./loopbackIdentity.js");
     const rotated = rotateIdentityToken(CONFIG_DIR);

@@ -252,6 +252,26 @@ export function supervisedBySystemdUnit(
 }
 
 /**
+ * The system unit that should run this daemon but runs another process or none. supervisedBySystemdUnit cannot tell:
+ * every shell in a session the unit's daemon started inherits INVOCATION_ID. Null as well when systemd does not answer.
+ * The parent counts as the unit's process, for a unit whose ExecStart wraps the daemon in a shell.
+ */
+export function unitBesideDaemon(
+  unit: () => string | null = findSystemDaemonUnit,
+  mainPid: (unit: string) => string = (name) => spawnSync("systemctl", ["show", "-p", "MainPID", "--value", name], { encoding: "utf-8", timeout: 5_000 }).stdout ?? "",
+  own: number[] = [process.pid, process.ppid],
+): string | null {
+  const name = unit();
+  const main = name ? mainPid(name).trim() : "";
+  return /^\d+$/.test(main) && !own.includes(Number(main)) ? name : null;
+}
+
+/** Once the daemon beside `unit` has left: start the unit, or `daemon` again when this user may not. One of the two, never both. */
+export function unitTakesOver(unit: string, daemon: string[]): string[] {
+  return ["sh", "-c", 'sleep 1; sudo -n systemctl reset-failed "$0" 2>/dev/null; sudo -n systemctl start "$0" || exec "$@"', unit, ...daemon];
+}
+
+/**
  * A shared box's per-user unit runs while this file exists
  * (`ConditionPathExists=` on the service, `PathExists=` on its path unit):
  * the person starts and stops their own daemon by creating and removing a
