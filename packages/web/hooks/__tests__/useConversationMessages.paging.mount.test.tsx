@@ -21,8 +21,9 @@ const { realInboxStore, restoreInboxStoreAfterAll } = await import("../../compon
 mock.module("../../store/inboxStore", () => ({ ...realInboxStore, ensureHydrated: async () => false }));
 restoreInboxStoreAfterAll();
 const useInboxStore = realInboxStore.useInboxStore as typeof import("../../store/inboxStore").useInboxStore;
+let token = "first-reader";
 const authReal = { ...(await import("@convex-dev/auth/react")) };
-mock.module("@convex-dev/auth/react", () => ({ ...authReal, useAuthToken: () => "test-reader" }));
+mock.module("@convex-dev/auth/react", () => ({ ...authReal, useAuthToken: () => token }));
 
 // The conversation on the server: a row every 10 ms.
 const ROWS = Array.from({ length: 100 }, (_, i) => ({ _id: `m${i}`, role: "assistant", content: `m${i}`, timestamp: (i + 1) * 10 }));
@@ -43,11 +44,14 @@ function answer(name: string, args: any): any {
 const asked: string[] = [];
 let httpUp = true;
 let socketUp = false;
+// Set, an HTTP answer waits here until the test lets it land.
+let held: Array<() => void> | null = null;
 const read = (transport: "http" | "socket", fn: any, args: any): Promise<any> => {
   const name = getFunctionName(fn);
   const page = answer(name, args);
   if (page === undefined) return new Promise(() => {});
   asked.push(`${transport} ${name.split(":")[1]}`);
+  if (transport === "http" && held) return new Promise((resolve) => { held!.push(() => resolve(page)); });
   if (transport === "http") return httpUp ? Promise.resolve(page) : Promise.reject(new Error("fetch failed"));
   return socketUp ? Promise.resolve(page) : new Promise(() => {});
 };
@@ -60,6 +64,7 @@ const queryReal = { ...(await import("../useQueryNoThrow")) };
 mock.module("../useQueryNoThrow", () => ({ ...queryReal, useQueryNoThrow: () => ({ data: undefined }) }));
 
 const { useConversationMessages } = await import("../useConversationMessages");
+const { onAuthPrincipalChange } = await import("../../store/principalBoundary");
 const { createRoot } = await import("react-dom/client");
 const { act } = React;
 const CONV = "k57abcdefghijklmnopqrstuvwxyz012";
@@ -70,15 +75,14 @@ function Probe() {
 }
 const ids = () => (view.conversation?.messages ?? []).map((m: any) => m._id);
 const settle = (press: () => void) => act(async () => { press(); await new Promise((r) => setTimeout(r, 0)); });
-async function open(run: () => Promise<void>) {
+async function open(run: (render: () => Promise<void>) => Promise<void>) {
   const root = createRoot(document.getElementById("root")!);
-  await act(async () => { root.render(React.createElement(Probe)); });
-  try { await run(); } finally { await act(async () => root.unmount()); }
+  const render = () => act(async () => { root.render(React.createElement(Probe)); });
+  await render();
+  try { await run(render); } finally { await act(async () => root.unmount()); }
 }
 
-beforeEach(() => {
-  httpUp = true;
-  socketUp = false;
+function hold() {
   useInboxStore.setState({
     sessions: { [CONV]: { _id: CONV, message_count: 100, status: "active" } } as any,
     conversations: {},
@@ -86,6 +90,13 @@ beforeEach(() => {
     messages: { [CONV]: Array.from({ length: 200 }, (_, i) => ({ _id: `held${i}`, role: "assistant", content: "held", timestamp: 1001 + i })) } as any,
     pagination: { [CONV]: { hasMoreAbove: true } } as any,
   });
+}
+beforeEach(() => {
+  httpUp = true;
+  socketUp = false;
+  held = null;
+  token = "first-reader";
+  hold();
   asked.length = 0;
 });
 
@@ -121,5 +132,36 @@ test("a page HTTP could not read is asked for over the socket", async () => {
     await settle(() => view.loadOlder());
     expect(asked).toEqual(["http getAllMessages", "socket getAllMessages"]);
     expect(ids()[0]).toBe("m95");
+  });
+});
+
+const stored = () => (useInboxStore.getState().messages[CONV] ?? []).map((m: any) => m._id);
+
+test("a page read for an account the window has left is not filed in the next one's store", async () => {
+  for (const next of ["userB", null]) {
+    held = [];
+    await open(async () => {
+      await settle(() => view.loadOlder());
+      expect(asked).toEqual(["http getAllMessages"]);
+      await act(async () => { onAuthPrincipalChange({ previous: null, next } as any); });
+      expect(stored()).toEqual([]);
+      await settle(() => held!.forEach((land) => land()));
+      expect(stored()).toEqual([]);
+      expect(asked).toEqual(["http getAllMessages"]);
+    });
+    asked.length = 0;
+    hold();
+  }
+});
+
+test("a page still lands when the same account's sign-in renewed while it was read", async () => {
+  held = [];
+  await open(async (render) => {
+    await settle(() => view.loadOlder());
+    token = "renewed-reader";
+    await render();
+    await settle(() => held!.forEach((land) => land()));
+    expect(ids()[0]).toBe("m95");
+    expect(asked).toEqual(["http getAllMessages"]);
   });
 });
