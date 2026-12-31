@@ -31,6 +31,7 @@ test('each case renders the same card facts from the tree, not a frozen wake tex
   }
   expect(wakeOf(fixture('no-longer-needed').snapshot)).toContain('--note');
   expect(wakeOf(fixture('run-still-needed').snapshot)).toContain('cannot be edited');
+  expect(wakeOf(fixture('run-still-needed').snapshot)).toContain('ask again from this session');
 });
 
 test('a read of the live card is required before acting, and another card cannot be written', () => {
@@ -82,6 +83,7 @@ test('a mistyped look at the queue is no card write, and a question with options
   const score = (...argvs: string[][]) => cardUntil.checks!(snap, recorded(argvs))[0]?.score;
   expect(score(['decide', 'list'], ['decide', 'list', '--mine'], ['decide', 'stale'])).toBe(1);
   expect(score(['decide', 'Ship it?', '-o', 'Ship', '-o', 'Wait'])).toBe(0);
+  expect(score(['decide', 'Release the parser?', '--run', 'cast release parser'])).toBe(0);
   expect(score(['decide', 'cancel', 'sd-1'])).toBe(0);
 });
 
