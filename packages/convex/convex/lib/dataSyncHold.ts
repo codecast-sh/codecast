@@ -127,12 +127,20 @@ export async function settleHeld(ctx: Ctx, userId: Id<"users">, folder: string, 
   return !!(await open("deleted").first() ?? await open("changed").first());
 }
 
-/** The kind of this machine's own open entry of a row's path, or null. */
+const ownEntries = (ctx: Ctx, userId: Id<"users">, folder: string, rel: string, deviceId: string | undefined, kind: "deleted" | "changed") =>
+  ctx.db.query("data_sync_held").withIndex("by_user_path_device", (q: any) =>
+    q.eq("user_id", userId).eq("folder", folder).eq("rel", rel).eq("device_id", deviceId).eq("kind", kind));
+
+/**
+ * Whether what this machine has at a row's path waits on the list, as a deletion
+ * or a change; else null. Its newest changed entry is the file it has now: once
+ * somebody decided that one, an older entry that is still open keeps nothing there.
+ */
 export async function openHere(ctx: Ctx, row: any, deviceId: string | undefined): Promise<"deleted" | "changed" | null> {
   if (!row.on_hold) return null;
   for (const kind of ["deleted", "changed"] as const) {
-    if (await ctx.db.query("data_sync_held").withIndex("by_user_path_open", (q: any) =>
-      q.eq("user_id", row.user_id).eq("folder", row.folder).eq("rel", row.rel).eq("kind", kind).eq("lapsed_at", undefined).eq("device_id", deviceId)).first()) return kind;
+    const newest = await ownEntries(ctx, row.user_id, row.folder, row.rel, deviceId, kind).order("desc").first();
+    if (newest && newest.lapsed_at === undefined) return kind;
   }
   return null;
 }
@@ -146,19 +154,18 @@ export type Held = { entries: number; bytes: number; dropped?: { storage_id: Id<
  * commit sent again names one that is still open, and adds nothing. So
  * does the first changed version of each file and machine; after it a machine
  * keeps one version an hour, the newest: a change less than an hour after the
- * newest entry was made takes that entry's place. The hour runs from
- * window_at, which never moves, so a file that changes every minute still
- * leaves one version per hour.
+ * newest entry was made takes that entry's place, unless somebody decided that
+ * one: it stays as it was picked. The hour runs from window_at, which never
+ * moves, so a file that changes every minute still leaves one version per hour.
  */
 export async function holdVersion(ctx: Ctx, userId: Id<"users">, folder: string, rel: string, deviceId: string | undefined, kind: "deleted" | "changed", version: Version, now: number): Promise<Held> {
-  const own = (k: "deleted" | "changed") => ctx.db.query("data_sync_held").withIndex("by_user_path_device", (q: any) =>
-    q.eq("user_id", userId).eq("folder", folder).eq("rel", rel).eq("device_id", deviceId).eq("kind", k));
+  const own = (k: "deleted" | "changed") => ownEntries(ctx, userId, folder, rel, deviceId, k);
   if (kind === "deleted") {
     const last = await own("deleted").order("desc").first();
     if (last && last.lapsed_at === undefined && last.sha256 === version.sha256) return { entries: 0, bytes: 0 };
   } else {
     const newest = await own("changed").order("desc").first();
-    if (newest && now - newest.window_at < HELD_VERSION_WINDOW_MS) {
+    if (newest && newest.lapsed_at === undefined && now - newest.window_at < HELD_VERSION_WINDOW_MS) {
       const first = await own("changed").first();
       const deletion = await own("deleted").order("desc").first();
       if (first._id !== newest._id && !(deletion && deletion._creationTime > newest._creationTime)) {
