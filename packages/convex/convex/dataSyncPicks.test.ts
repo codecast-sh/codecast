@@ -93,6 +93,68 @@ describe("once it is off", () => {
     expect((await ana.told()).at(-1)).toMatchObject({ entity_type: "machine", entity_id: "b", message: "One of your machines caught up with your shared folders. 1 file there got the shared version, and the ones from there are set aside on it. 1 file deleted elsewhere went, with a copy set aside." });
   });
 
+  /** a changed x.txt twice during the hold, so it has two entries; the hold is over, b has compared and a has not. */
+  async function twice() {
+    const w = await level({ "x.txt": "one" });
+    for (const body of ["second", "third one"]) { w.a.write("x.txt", body, 3_000); await w.a.sync(); }
+    await w.ana.hold(false);
+    await w.b.sync();
+    const own = async () => (await w.ana.held()).filter((h) => h.kind === "changed" && h.device_id === "a").sort((x, y) => x._creationTime - y._creationTime);
+    const pick = async (n: number, take: "held" | "shared") => {
+      const id = (await own())[n]._id;
+      return await decide(w.b.held, (await heldRows(w.b.held, Infinity)).filter((r) => r.id === id), take, "why");
+    };
+    expect(await own()).toHaveLength(2);
+    return { ...w, own, pick };
+  }
+
+  for (const take of ["held", "shared"] as const) {
+    test(`work that comes after a decided entry (${take}) gets an entry of its own, which can be picked`, async () => {
+      const { a, b, own, pick, text } = await twice();
+      await pick(1, take);
+      const decided = (await own())[1];
+      expect(decided.decided_as).toBe(take);
+      a.write("x.txt", "newer work of a", 2_500);
+      await a.sync();
+      const after = await own();
+      expect(after).toHaveLength(3);
+      expect(after[1]).toEqual(decided);
+      expect(await text(decided.storage_id)).toBe("third one");
+      expect([after[2].sha256, after[2].lapsed_at, after[2].decided_as]).toEqual([sha("newer work of a"), undefined, undefined]);
+      expect(a.read("x.txt")).toBe("newer work of a");
+      expect((await pick(2, "held"))[0]).toEndWith("applied; the version it replaced is on the held list");
+      for (const m of [a, b, a]) await m.sync();
+      expect([a.read("x.txt"), b.read("x.txt")]).toEqual(["newer work of a", "newer work of a"]);
+    });
+  }
+
+  test("the same for a machine that has compared and sends an older file", async () => {
+    const { a, own, pick } = await twice();
+    await a.sync();
+    await pick(1, "held");
+    await a.sync();
+    a.write("x.txt", "an older file", 9_000);
+    await a.sync();
+    const after = await own();
+    expect(after.map((h) => [h.sha256, h.decided_as])).toEqual([[sha("second"), undefined], [sha("third one"), "held"], [sha("an older file"), undefined]]);
+  });
+
+  test("keeping the shared version against a machine's newest entry reaches it before it has compared, with an older entry still open", async () => {
+    const { a, b, own, pick } = await twice();
+    await pick(1, "shared");
+    for (const m of [a, b, a]) await m.sync();
+    expect([a.read("x.txt"), b.read("x.txt"), a.conflicts()]).toEqual(["one", "one", ["third one"]]);
+    expect((await own()).map((h) => h.lapsed_at === undefined)).toEqual([true, false]);
+  });
+
+  test("deciding an older entry leaves the machine's newest work there and open", async () => {
+    const { a, own, pick } = await twice();
+    await pick(0, "shared");
+    await a.sync();
+    expect(a.read("x.txt")).toBe("third one");
+    expect((await own()).map((h) => h.lapsed_at === undefined)).toEqual([false, true]);
+  });
+
   test("two entries of one file, somebody else's entry, a missing reason and a machine kept for its records are refused whole", async () => {
     const { t, a, b, ana, person, entry, off } = await picks();
     b.write("x.txt", "of b", 2_500);
