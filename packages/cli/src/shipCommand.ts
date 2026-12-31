@@ -228,6 +228,7 @@ A push that upstream rejected because it moved is replayed and retried on its ow
       process.on("uncaughtException", crashed);
       process.on("unhandledRejection", crashed);
       try {
+        await (await import("./memoryScope.js")).takeShipShare();
         const { landCommand } = await import("./workflow/mergeStation.js");
         const post = (p: string, body: Record<string, unknown>) => apiPost(deps, p, body, { exitOnError: false, timeoutMs: 300_000 });
         process.exit(await landCommand({ ...opts, cwd: process.cwd(), post }));

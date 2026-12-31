@@ -16,6 +16,7 @@ import { codecastPath } from "./codecastDir.js";
 import { liveDeployCheckout } from "./deployCheckout.js";
 import { claimPidFile, paneCommand, paneReplaceable, parseRunPane, pidFileClaim, readPaneExit, RUN_PANE_FORMAT, type RunPane } from "./workflow/runResume.js";
 import { cliFetch } from "./cliHttp.js";
+import { takeShipShare } from "./memoryScope.js";
 import { redactSecrets } from "./redact.js";
 import { SECRET_PAYLOAD_MAX } from "@codecast/shared/contracts/secrets";
 import { DEPLOY_OUTPUT_TAIL_MAX } from "@codecast/shared/contracts/deploys";
@@ -239,6 +240,7 @@ export async function hostClaimedDeploy(opts: {
   try {
     const echo = opts.echo ?? ((chunk: string) => { process.stdout.write(chunk); });
     log(`[LINE] Deploy ${deploy}: running in ${root} (pid ${process.pid})`);
+    await takeShipShare();
     const r = await runClaimedDeploy({
       deploy,
       run: (onOutput) => castChild(opts.cast, ["line", "deploy", "run", deploy], {
