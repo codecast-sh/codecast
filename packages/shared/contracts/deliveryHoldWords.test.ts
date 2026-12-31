@@ -14,6 +14,8 @@ describe("describeHold", () => {
     ["no grok session to resume on this machine; start the conversation again to send it", "Its session won't start", "restart"],
     ["waiting for a human answer in the terminal", "Its terminal is waiting for an answer", "answer"],
     [SDK_QUESTION_HOLD_REASON, "Its terminal is waiting for an answer", "answer"],
+    ["waiting for terminal input confirmation", "Its terminal hasn't taken it yet", null],
+    ["it runs only in its worktree session-sx7fm9, which a delivery cannot make; start the conversation again to send it", "Its worktree is missing", "restart"],
     ["waiting for the agent's turn to end: a slash command sent mid-turn would not run", "Waits for the turn to end", null],
     [unreachableTerminalHoldReason("Alacritty"), "Codecast can't type into Alacritty", null],
   ] as const)("%s", (reason, label, fix) => {

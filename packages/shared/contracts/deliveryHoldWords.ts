@@ -32,7 +32,10 @@ const RULES: Array<[RegExp, (m: RegExpMatchArray) => HoldWords]> = [
   [/run limit/i, () => words("Its host is about to restart", null)],
   [/turn to end|finish the running turn/i, () => words("Waits for the turn to end", null)],
   [/backend is switching|under way|copied session|parent to stop/i, () => words("Its session is still starting", null)],
-  [/human answer|dialog|first-run|screen Codecast can't read|input confirmation/i, () => words("Its terminal is waiting for an answer", "answer")],
+  // The daemon typed the message and has not seen it taken: a busy agent or a slow machine. It tries again by itself, and nobody is asked anything.
+  [/input confirmation/i, () => words("Its terminal hasn't taken it yet", null)],
+  [/runs only in its worktree/i, () => words("Its worktree is missing", "restart", true)],
+  [/human answer|dialog|first-run|screen Codecast can't read/i, () => words("Its terminal is waiting for an answer", "answer")],
   [/keeps failing|stops while it is starting|did not come up|session to resume on this machine/i, () => words("Its session won't start", "restart")],
 ];
 
