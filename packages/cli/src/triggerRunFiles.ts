@@ -74,6 +74,23 @@ export function writeRunFiles(taskId: string, prompt: string, run: Omit<Paramete
   return writeAgentTempFile(KIND, script, buildRunScript({ ...run, promptFile, scriptFile: path.join(dir, script) }), 0o700);
 }
 
+/** A run's prompt on its own, for a run that is no pane (codexTriggerRun): kept until its first message is queued, so a
+ *  restart in between can still send it. The files of a run that is over go as any run's do (removeRunFiles). */
+export function writeRunPrompt(taskId: string, prompt: string): void {
+  const { prompt: promptName } = names(taskId);
+  dropRecordFile(path.join(agentTempDir(KIND), promptName), "prompts");
+  writeAgentTempFile(KIND, promptName, prompt);
+}
+
+/** The prompt writeRunPrompt kept, or undefined when it is gone. */
+export function readRunPrompt(taskId: string): string | undefined {
+  try {
+    return fs.readFileSync(path.join(agentTempDir(KIND), names(taskId).prompt), "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 /** Remove the files of a run that did not start. */
 export function removeRunFiles(taskId: string): void {
   for (const name of Object.values(names(taskId))) {

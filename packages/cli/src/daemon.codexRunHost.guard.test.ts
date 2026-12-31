@@ -1,0 +1,29 @@
+import { describe, expect, test } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+
+// A trigger's run under a Codex profile starts in the profile's own app-server through the daemon's thread start. A
+// scheduler built without that host fails every such run (and the server hands such runs only to daemons that say they
+// start them), and a host that reads the machine's own login would start the run on the wrong account.
+describe("the daemon hosts a trigger's Codex profile run", () => {
+  const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
+  const sync = fs.readFileSync(path.join(import.meta.dir, "syncService.ts"), "utf8");
+
+  test("the scheduler is built with the host", () => {
+    const ctor = src.slice(src.indexOf("new TaskScheduler({"));
+    expect(ctor.slice(0, ctor.indexOf("});"))).toContain("codexRunHost: async () => codexRunHost(");
+  });
+
+  test("the host binds a run's conversation to its profile's server, and never reads the machine's login", () => {
+    const start = src.indexOf("function codexRunHost(");
+    const body = src.slice(start, src.indexOf("\n}\n", start));
+    expect(body).toContain("ready: readyCodexAppServer");
+    expect(body).toContain("serverOf: (id) => readyCodexAppServer(id)");
+    expect(body).not.toContain("codexAppServerInstance.threadStart");
+    expect(body).not.toContain("codexAccounts");
+  });
+
+  test("the poll and the claim say this daemon starts it", () => {
+    expect(sync.match(/codex_profile_runs: true/g)).toHaveLength(2);
+  });
+});

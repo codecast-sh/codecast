@@ -20666,6 +20666,12 @@ function codexThreadBindDeps(): import("./codexThreadStart.js").CodexThreadBindD
   return { log, register: registerAppServerConversation, sync: syncServiceRef ?? undefined, heartbeat: (id) => ensureManagedSessionHeartbeat(id), onFailure: logConvexFailure };
 }
 
+/** What a trigger's run under a Codex profile needs of this daemon (codexTriggerRun.ts): the shared thread start, the profile's server and its thread events. */
+function codexRunHost(config: Config | null): import("./codexTriggerRun.js").CodexRunHost {
+  if (!codexAppServerInstance) throw new Error("the Codex app-server is not available on this machine");
+  return { thread: codexThreadStartDeps(config), bind: codexThreadBindDeps(), log, ready: readyCodexAppServer, serverOf: (id) => readyCodexAppServer(id), events: codexAppServerInstance, live: (id) => appServerConversations.has(id) };
+}
+
 export function isSupersededAppServerSession(
   sessionId: string,
   conversationId = conversationCacheRef?.[sessionId],
@@ -31997,6 +32003,7 @@ async function main(): Promise<void> {
   const taskScheduler = taskSchedulerRef = new TaskScheduler({
     syncService, config, log,
     registerRun: async (run) => (await import("./triggerRunRegister.js")).triggerRunRegistrar({ syncService, config: () => activeConfig ?? config, gitInfo: getGitInfo, log })(run),
+    codexRunHost: async () => codexRunHost(activeConfig ?? config),
   });
   // A troubled boot holds the first poll back (bootPacing.ts); adoption of a
   // previous daemon's runs and their lease renewal are never held.

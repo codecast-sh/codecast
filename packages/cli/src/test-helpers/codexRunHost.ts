@@ -1,0 +1,73 @@
+// A fake daemon side for a trigger's Codex run (codexTriggerRun): the profile's server, the thread events and the
+// shared thread start, with every step written to one ordered log, so a test can say what came before what.
+import { EventEmitter } from "node:events";
+import type { CodexRunHost } from "../codexTriggerRun.js";
+
+export interface FakeCodexRunHost {
+  host: CodexRunHost;
+  /** Every step in the order it happened: `threadStart`, `ready conv`, `interrupt thread turn` and so on. */
+  steps: string[];
+  /** What `threadStart` was asked. */
+  starts: unknown[];
+  events: EventEmitter;
+  /** The conversations this daemon holds a live thread for. */
+  liveConversations: Set<string>;
+  /** Fails the thread start, or the profile's server. */
+  fail: { thread?: string; ready?: string; noServer?: boolean };
+  /** The turn events the thread of the run sends. */
+  turnStarted(threadId: string, turnId: string): void;
+  turnCompleted(threadId: string, turnId: string, status: string, message?: string): void;
+}
+
+export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRunHost {
+  const steps: string[] = [];
+  const starts: unknown[] = [];
+  const events = new EventEmitter();
+  const liveConversations = new Set<string>();
+  const fail: FakeCodexRunHost["fail"] = {};
+  const threadId = over.threadId ?? "thread-run-1";
+  const server = {
+    threadStart: async (params: unknown) => {
+      steps.push("threadStart");
+      starts.push(structuredClone(params));
+      if (fail.thread) throw new Error(fail.thread);
+      return { thread: { id: threadId } } as never;
+    },
+    turnInterrupt: async (thread: string, turn: string) => { steps.push(`interrupt ${thread} ${turn}`); },
+  };
+  const host: CodexRunHost = {
+    log: (line) => { steps.push(`log ${line}`); },
+    thread: {
+      log: () => {},
+      ready: async (conversationId) => {
+        if (fail.ready) throw new Error(fail.ready);
+        if (fail.noServer) return null;
+        steps.push(`thread-ready ${conversationId ?? "none"}`);
+        return server as never;
+      },
+      buildContext: async () => undefined,
+      startThenRecord: async (start, record) => { const r = await start(); record?.(); return r; },
+      recordContext: () => {},
+    },
+    bind: {
+      log: () => {},
+      register: (conversationId, thread) => { steps.push(`register ${conversationId} ${thread}`); liveConversations.add(conversationId); },
+      sync: undefined,
+      heartbeat: () => {},
+      onFailure: () => {},
+    },
+    ready: async (conversationId) => {
+      if (fail.noServer) return null;
+      steps.push(`ready ${conversationId ?? "none"}`);
+      return server as never;
+    },
+    serverOf: async () => server as never,
+    events: events as never,
+    live: (id) => liveConversations.has(id),
+  };
+  return {
+    host, steps, starts, events, liveConversations, fail,
+    turnStarted: (thread, turn) => { events.emit("turnStarted", thread, turn); },
+    turnCompleted: (thread, turn, status, message) => { events.emit("turnCompleted", thread, turn, [], status, message ? { message } : null); },
+  };
+}

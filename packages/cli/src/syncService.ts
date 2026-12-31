@@ -322,6 +322,8 @@ export interface CreateConversationParams {
   runsInParent?: boolean;
   // The trigger this transcript is a spawned run of (taskScheduler.triggerRunTaskId).
   agentTaskId?: string;
+  /** A Codex run's profile and model as its thread started under them (the trigger may be edited since). */
+  codexProfile?: string; codexProfileModel?: string;
   // Agent-team stamps from a teammate's JSONL (see parser.extractTeamInfo).
   agentTeamName?: string;
   agentName?: string;
@@ -1291,6 +1293,7 @@ export class SyncService {
           is_subagent: params.isSubagent || undefined,
           runs_in_parent: params.runsInParent,
           agent_task_id: params.agentTaskId,
+          codex_profile: params.codexProfile, codex_profile_model: params.codexProfileModel,
           agent_team_name: params.agentTeamName,
           agent_name: params.agentName,
           ...(params.fork ? { fork: { from: params.fork.from, at_uuid: params.fork.atUuid, copied: params.fork.copied, ...(params.fork.cutoff !== undefined ? { cutoff: params.fork.cutoff } : {}) } } : {}),
@@ -2836,7 +2839,7 @@ export class SyncService {
     if (!this.apiToken) return [];
     const result = await this.client.query(
       "agentTasks:getDueTasks" as any,
-      { api_token: this.apiToken, limit, run_pins: true, profile_pins: true }
+      { api_token: this.apiToken, limit, run_pins: true, profile_pins: true, codex_profile_runs: true }
     );
     return (result as any[]) || [];
   }
@@ -2848,8 +2851,9 @@ export class SyncService {
       "agentTasks:claimTask" as any,
       // run_pins: this daemon launches every client and honors a trigger's account pins; one without it is refused such a trigger.
       // profile_pins: and the profile pins of OpenCode and Codex runs, which a daemon that only knows run_pins would start on the machine's own login.
+      // codex_profile_runs: and it starts a Codex run in its profile's app-server, which one with profile_pins alone refuses.
       // device_id: a trigger moved to another machine since the poll is left due for that one.
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, device_id: deviceId(), run_pins: true, profile_pins: true, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, device_id: deviceId(), run_pins: true, profile_pins: true, codex_profile_runs: true, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
     );
   }
 

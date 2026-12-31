@@ -328,17 +328,49 @@ describe("a run pinned to an OpenCode profile", () => {
   });
 });
 
-describe("a run that no pane can carry under its profile", () => {
+describe("a run under a Codex profile", () => {
   const warn = () => {};
+  const profile = { id: "work", model: undefined, home: "/h/work", homeKind: "snapshot" } as any;
+  const deps = (over: Record<string, unknown> = {}) => ({ profile: async () => profile, models: async () => ["gpt-5.5-codex"], ...over });
 
-  it("stops a codex run pinned to a Codex profile before anything is launched, and never asks for an account", async () => {
-    const err = await prepareRunLaunch(task({ agent_type: "codex", codex_profile: "work" }), {} as any, undefined, warn, {
+  it("is not a pane: the launch carries the profile, the pane's rights and the model, and no account or key prefix", async () => {
+    const prepared = await prepareRunLaunch(task({ agent_type: "codex", codex_profile: "work", model: "gpt-5.5-codex" }), {} as any, undefined, warn, {
       pins: pins({ accountPrefix: (() => { throw new Error("asked"); }) as any }),
-    }).catch((e) => e);
-    expect(err.message).toContain("machine's own login");
-    expect(() => buildRunLaunch(task({ agent_type: "codex", codex_profile: "work" }), {} as any)).toThrow(/Codex app-server/);
-    // An unpinned codex run launches as it always did.
-    expect(buildRunLaunch(task({ agent_type: "codex" }), {} as any).agent).toBe("codex");
+      codexProfile: deps(),
+    });
+    expect(prepared.codexProfile).toMatchObject({ profile, pinned: "profile work", sandbox: "danger-full-access", approvalPolicy: "never", model: "gpt-5.5-codex" });
+    expect(prepared.account).toEqual({ prefix: "", pinned: "profile work" });
+    expect(prepared.providerKeyPrefix).toBe("");
+  });
+
+  it("an unpinned codex run launches as it always did, in a pane", async () => {
+    const prepared = await prepareRunLaunch(task({ agent_type: "codex" }), {} as any, undefined, warn, { codexProfile: { profile: async () => { throw new Error("asked"); } } });
+    expect(prepared.codexProfile).toBeUndefined();
+    expect(prepared.scriptKind).toBe("codex");
+  });
+
+  it("falls back on the profile's own model when the trigger names none", async () => {
+    const prepared = await prepareRunLaunch(task({ agent_type: "codex", codex_profile: "work" }), {} as any, undefined, warn, { codexProfile: deps({ profile: async () => ({ ...profile, model: "gpt-5.4" }) }) });
+    expect(prepared.codexProfile?.model).toBe("gpt-5.4");
+  });
+
+  it("stops a run whose profile this machine lacks, or lists no such model, before anything is launched", async () => {
+    const gone = Object.assign(new Error("gone"), { name: "CodexProfileUnavailableError" });
+    const missing = await prepareRunLaunch(task({ agent_type: "codex", codex_profile: "work" }), {} as any, undefined, warn, { codexProfile: deps({ profile: async () => { throw gone; } }) }).catch((e) => e);
+    expect(missing).toBeInstanceOf(TriggerPinError);
+    expect(missing.message).toContain('Codex profile "work" is not on this machine');
+    const model = await prepareRunLaunch(task({ agent_type: "codex", codex_profile: "work", model: "other" }), {} as any, undefined, warn, { codexProfile: deps() }).catch((e) => e);
+    expect(model).toBeInstanceOf(TriggerPinError);
+    expect(model.message).toContain('has no model "other"');
+    const unknown = await prepareRunLaunch(task({ agent_type: "codex", codex_profile: "work" }), {} as any, undefined, warn, { codexProfile: deps({ profile: async () => { throw new Error("disk"); } }) }).catch((e) => e);
+    expect(unknown).toBeInstanceOf(TriggerPinError);
+    expect(unknown.message).toContain("could not be checked");
+    expect(unknown.message).not.toContain("disk");
+  });
+
+  it("lets a profile that lists no models carry any model", async () => {
+    const prepared = await prepareRunLaunch(task({ agent_type: "codex", codex_profile: "work", model: "anything" }), {} as any, undefined, warn, { codexProfile: deps({ models: async () => [] }) });
+    expect(prepared.codexProfile?.model).toBe("anything");
   });
 
   it("stops a claude run that holds a profile of another client, and an opencode run that holds Claude's", () => {

@@ -6,7 +6,7 @@ import { beforeEach, afterEach } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { TaskScheduler } from "../taskScheduler.js";
+import { TaskScheduler, type TaskSchedulerConfig } from "../taskScheduler.js";
 
 export let dir: string;
 let savedRemoteEnv: string | undefined;
@@ -40,7 +40,7 @@ export interface MockCalls {
 
 export function makeScheduler(
   dueTasks: any[],
-  opts: { claimResult?: (task: any) => any; filing?: "stashed" | "killed" | null; frame?: string; runsFile?: string; definition?: (name: string) => Promise<unknown> } = {},
+  opts: { claimResult?: (task: any) => any; filing?: "stashed" | "killed" | null; frame?: string; runsFile?: string; definition?: (name: string) => Promise<unknown>; scheduler?: Pick<TaskSchedulerConfig, "registerRun" | "codexRunHost">; sync?: Record<string, unknown> } = {},
 ) {
   const calls: MockCalls = { claimed: [], failed: [], injected: [], completed: [], prompts: [], handedBack: [], skipped: [] };
   const byId = new Map(dueTasks.map((t) => [t._id, t]));
@@ -96,11 +96,13 @@ export function makeScheduler(
       return true;
     },
   };
+  Object.assign(syncService, opts.sync);
   const scheduler = new TaskScheduler({
     syncService: syncService as any,
     config: {},
     log: () => {},
     runsFile: opts.runsFile ?? path.join(dir, "trigger-runs.json"),
+    ...opts.scheduler,
   });
   return { scheduler: scheduler as any, calls, syncService };
 }

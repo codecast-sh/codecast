@@ -64,12 +64,12 @@ describe("a run that cannot launch as its trigger asks", () => {
     }
   });
 
-  it("fails a codex run pinned to a Codex profile instead of starting codex on the machine's login", async () => {
-    const task = { ...spawnTask("task-codex-profile", dir), agent_type: "codex", codex_profile: "work" };
+  it("fails a Codex profile the machine does not have, and starts no pane and no thread on the machine's own login", async () => {
+    const task = { ...spawnTask("task-codex-profile", dir), agent_type: "codex", codex_profile: "pin-test-absent" };
     const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
     await scheduler.poll();
     expect(calls.failed).toHaveLength(1);
-    expect(calls.failed[0].error).toContain("machine's own login");
+    expect(calls.failed[0].error).toContain('Codex profile "pin-test-absent" is not on this machine');
     expect(scheduler.running.size).toBe(0);
     expect(fs.existsSync(promptFile(task._id))).toBe(false);
   });

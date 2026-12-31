@@ -12,7 +12,7 @@ export interface TriggerClientSupport {
   /** A saved Claude account (`--account`) can carry the run. */
   account: boolean;
   /** A provider profile (`--profile`) can carry the run: a Claude provider profile or an OpenCode profile, which the run's
-   *  launch puts the client under. Codex has profiles too, but only in their own app-server (see TriggerProfileKind). */
+   *  launch puts the client under, or a Codex profile, whose run starts as a thread in the profile's own app-server. */
   profile: boolean;
   /** The run's session id is assigned before it starts, so it links to the trigger from its first second,
    *  `cast send` from inside it names a session, and a run parked at a usage limit resumes it. */
@@ -29,7 +29,7 @@ const NONE: TriggerClientSupport = {
 
 export const TRIGGER_CLIENT_SUPPORT: Record<LocalAgentClientId, TriggerClientSupport> = {
   claude: { readOnlyFence: true, account: true, profile: true, sessionIdUpFront: true, definitionTools: true, definitionPrompt: true },
-  codex: NONE,
+  codex: { ...NONE, profile: true },
   cursor: NONE,
   gemini: NONE,
   opencode: { ...NONE, profile: true },
@@ -56,8 +56,8 @@ export const triggerClientNames = (): string[] => Object.keys(TRIGGER_CLIENT_SUP
 
 /** The kinds of profile a trigger can name, each the field of one client on the row. `--profile` is one flag: which kind
  *  it sets follows the client the trigger runs. Claude and OpenCode runs launch under theirs. A Codex profile runs only in
- *  its own Codex app-server, and a trigger's run is a terminal pane, which would start codex on the machine's own login,
- *  so no codex run can be pinned (`profile_pane`) until a run can start there. */
+ *  its own Codex app-server, so a Codex run under one is a thread there, never a terminal pane, which would start codex on
+ *  the machine's own login. */
 export type TriggerProfileKind = "claude" | "codex" | "opencode";
 export const TRIGGER_PROFILE_FIELD = { claude: "claude_profile", codex: "codex_profile", opencode: "opencode_profile" } as const;
 export type TriggerProfileField = (typeof TRIGGER_PROFILE_FIELD)[TriggerProfileKind];
@@ -139,7 +139,7 @@ const ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
 /** What is wrong with a choice, as a kind each surface words itself. `cli` is the sentence for the command line (it
  *  names `--account`, `cast accounts ls`); `plain` is the same thing for an app, naming no flag or command. */
 export type TriggerRefusalKind =
-  | "unknown_agent" | "two_pins" | "account_client" | "account_name" | "profile_client" | "profile_pane" | "profile_name"
+  | "unknown_agent" | "two_pins" | "account_client" | "account_name" | "profile_client" | "profile_name"
   | "read_only_client" | "definition_read_only" | "tools_client" | "denylist_client";
 export interface TriggerRefusal { kind: TriggerRefusalKind; cli: string; plain: string }
 
@@ -182,13 +182,6 @@ export function triggerRefusalOf(choice: TriggerAgentChoice): TriggerRefusal | n
         plain: `${client} runs take no ${name} profile. Remove the profile${instead}`,
       };
     }
-    if (!support.profile) {
-      return {
-        kind: "profile_pane",
-        cli: `a ${client} trigger cannot run under a ${name} profile yet: a Codex profile runs only in its own Codex app-server, and a trigger's run is a terminal pane, which would start codex on this machine's own login. Remove the profile, or run it as claude or opencode`,
-        plain: `A ${client} trigger cannot run under a ${name} profile yet: it runs only in its own app-server, and a trigger's run would start on this machine's own login. Remove the profile, or run it as claude or opencode`,
-      };
-    }
     const ok = profile.kind === "claude" ? /^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile.id) : profile.kind === "codex" ? isCodexProfileId(profile.id) : isOpencodeProfileId(profile.id);
     if (!ok) return { kind: "profile_name", cli: `"${profile.id}" is not a profile id${profile.kind === "opencode" ? ": see cast opencode profile list" : ""}`, plain: `"${profile.id}" is not a profile id` };
   }
@@ -196,7 +189,9 @@ export function triggerRefusalOf(choice: TriggerAgentChoice): TriggerRefusal | n
   const defName = def?.name ? ` "${def.name}"` : "";
   const defReadOnly = def?.mode === "propose";
   const readOnly = choice.mode === "propose" || defReadOnly;
-  const legacyCodex = choice.existing === true && choice.storedAgent === "codex" && choice.mode === "propose" && !defReadOnly;
+  // A row armed read-only keeps its old unfenced run only while it has no Codex profile: a profile is a new way to run it, with
+  // full access like every Codex run, so the read-only refusal applies to it as to any new choice.
+  const legacyCodex = choice.existing === true && choice.storedAgent === "codex" && choice.mode === "propose" && !defReadOnly && !choice.codex_profile;
   if (readOnly && !support.readOnlyFence && !legacyCodex) {
     return defReadOnly
       ? {
