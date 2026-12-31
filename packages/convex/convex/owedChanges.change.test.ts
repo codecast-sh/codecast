@@ -87,6 +87,23 @@ describe("a change with no task", () => {
     expect(bell.message).toStartWith("Not live, and yours to decide: Faster search (chg-1).");
   });
 
+  test("is taken over in its own repository when nobody's folder says where", async () => {
+    const w = await world();
+    const chg = await w.change("one");
+    const device = (device_id: string, last_seen: number, root: string, origin: string) => w.run((db) => db.insert("devices", { user_id: w.ann, device_id, label: device_id, platform: "linux", last_seen, git_plane: [{ root, origin, origin_ok: true }] } as any));
+    await device("old", 1, "/old/app", `git@github.com:${REPO}.git`);
+    await device("new", 2, "/new/app", `https://github.com/${REPO}`);
+    await device("else", 3, "/new/other", "https://github.com/acme/other");
+    // It was written by a teammate's session, whose folders are on their machine.
+    const theirs = await w.other(w.bob, { project_path: "/bob/app", inbox_killed_at: 1 });
+    await w.run((db) => db.patch(chg, { writer_conversation_id: theirs, asked_by_conversation_id: undefined }));
+    const run = await w.start({ change_id: chg });
+    await w.goes(w.session);
+    await w.fail(run);
+    const taken = (await w.row(run)).owed.asked;
+    expect(await w.row(taken)).toMatchObject({ user_id: w.ann, project_path: "/new/app", git_remote_url: `https://github.com/${REPO}` });
+  });
+
   test("is owed no more once it landed or a person dropped it", async () => {
     for (const over of [{ landed_at: Date.now(), landed_sha: "a".repeat(40) }, { closed_at: Date.now() }]) {
       const w = await world();
