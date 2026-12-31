@@ -50,7 +50,7 @@ describe("cast vault get in a folder with another session", () => {
     const out = path.join(home, `run-${++runs}`);
     // The first shell exits at once, so no agent running this test is above the command.
     const p = Bun.spawn(["sh", "-c", '( "$@" >"$OUT.out" 2>"$OUT.err"; echo >"$OUT.done" ) &', "sh", process.execPath, path.join(import.meta.dir, "..", "index.ts"), "vault", "get", "stripe-test"], {
-      cwd, env: { PATH: process.env.PATH!, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_NO_AUTO_UPDATE: "1", OUT: out, ...env }, stdout: "ignore", stderr: "ignore",
+      cwd, env: { PATH: process.env.PATH!, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_NO_AUTO_UPDATE: "1", CODECAST_NO_AUTOSTART: "1", OUT: out, ...env }, stdout: "ignore", stderr: "ignore",
     });
     await p.exited;
     while (!fs.existsSync(`${out}.done`)) await Bun.sleep(50);
