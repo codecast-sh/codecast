@@ -135,6 +135,8 @@ describe("the verbs", () => {
   test("switch asks for one of the two by name, on or off", async () => {
     expect((await change(["switch", "minting", "on"], () => ({ which: "minting", on: true }))).sent).toEqual([["code-changes/switch", { which: "minting", on: true }]]);
     expect(said).toEqual(["ok minting is on"]);
+    expect((await change(["switch", "minting", "on", "--repo", "a/b", "--repo", "c/d"], () => ({ which: "minting", on: true, repositories: ["a/b", "c/d"] }))).sent[0]![1]).toEqual({ which: "minting", on: true, repositories: ["a/b", "c/d"] });
+    expect(said.at(-1)).toBe("ok minting is on for a/b, c/d");
     const none = await change(["switch", "minting", "maybe"]);
     expect([none.code, none.sent]).toEqual([1, []]);
   });

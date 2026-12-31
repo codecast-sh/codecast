@@ -10,7 +10,7 @@ import { carrierFor } from "./changeCarrier";
 import { holderOf, isCurrent, looseRunRefusal, overFor } from "./changeGate";
 import { branchRunRefusal, currentRunRefusal } from "./changeLock";
 import { changeOpen, changeRefusal, isDropped, requireChange, type CodeChange } from "./codeChangeRead";
-import { isNotRecorded, isOn, resolveChange, setTask, takeBranch, type ResolveChangeArgs } from "./codeChangeWrite";
+import { isNotRecorded, mints, resolveChange, setTask, takeBranch, type ResolveChangeArgs } from "./codeChangeWrite";
 import { normalizeRepository } from "./gitRefs";
 import { shipsChange, sourceOf, takesChange } from "./runGraph";
 import { machineToRun } from "./runMachine";
@@ -56,7 +56,7 @@ export async function startOfRun(ctx: Ctx, userId: Id<"users">, says: RunChangeA
   const fields = { ...(says.branch?.trim() ? { branch: branchOfRun({ branch: says.branch })! } : {}), ...(repository ? { repository } : {}) };
   const ships = !!change || (await shipsChange(ctx, on.graph));
   const at = branch ?? (change && changeOpen(change) ? change.branch : undefined);
-  const oneAtATime = async () => !!change || (await isOn(ctx, "change_minting")) || !!(await holderOf(ctx, repository!, at!));
+  const oneAtATime = async () => !!change || (await mints(ctx, repository)) || !!(await holderOf(ctx, repository!, at!));
   const busy = (change && (await currentRunRefusal(ctx, change))) ?? (ships && repository && at && (await oneAtATime()) ? await branchRunRefusal(ctx, repository, at) : null);
   if (busy) throw conflict(busy);
   if (!change) {

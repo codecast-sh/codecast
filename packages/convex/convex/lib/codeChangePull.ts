@@ -7,7 +7,7 @@ import { computeWorkspaceKey, resolveWorkspaceKey, workspaceGrantsAccess } from 
 import { branchOfRun, defaultBranchesOf, pullBranch } from "./changeBranch";
 import { holderOf, isCurrent, waitingOn } from "./changeGate";
 import { changeMayFollow, changeOfPull, changeOpen, type CodeChange } from "./codeChangeRead";
-import { isNotRecorded, isOn, makeChange } from "./codeChangeWrite";
+import { isNotRecorded, makeChange, mints } from "./codeChangeWrite";
 import { normalizeRepository, prByNumber } from "./gitRefs";
 import { shipsChange } from "./runGraph";
 
@@ -71,7 +71,7 @@ export async function changeForPull(ctx: Ctx, pull: Pull, author: Id<"users"> | 
   const held = holder && !holder.landed_at ? holder : branch ? await waitingOn(ctx, repository, branch, workspace) : null;
   if (held) return pull.state === "open" && (await changeMayFollow(ctx, held, pull)) ? numbered(ctx, held, repository, pull.number, now) : held;
   // Asked before the reads that only a new change needs: every open pull request GitHub describes comes through here.
-  if (!branch || pull.state !== "open" || !author || !(await isOn(ctx, "change_minting")) || !(await workspaceGrantsAccess(ctx, author, workspace)) || (await shippedLoose(ctx, repository, branch))) return null;
+  if (!branch || pull.state !== "open" || !author || !(await mints(ctx, repository)) || !(await workspaceGrantsAccess(ctx, author, workspace)) || (await shippedLoose(ctx, repository, branch))) return null;
   const conv: Doc<"conversations"> | null = pull.shepherd_conversation_id ? await ctx.db.get(pull.shepherd_conversation_id) : null;
   const ships = conv && (await isConversationOwner(ctx, author, conv)) && computeWorkspaceKey({ user_id: author }, conv) === workspace ? conv : null;
   const task: Doc<"tasks"> | null = pull.task_ids?.length === 1 ? await ctx.db.get(pull.task_ids[0]!) : null;

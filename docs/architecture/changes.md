@@ -313,7 +313,8 @@ Uncommitted edits, unnamed branches and a checkout nobody has shipped stay
 derived rows on the board with no id.
 
 **Rule 1. The switch.** `change_minting` decides one thing: whether a new change
-record may be made, `cast change create` included. A record that exists is found
+record may be made, `cast change create` included, in every repository or in the
+ones it names. A record that exists is found
 and finishes by these rules whatever the switch says later. Where no record
 exists, everything works as it did before changes.
 
@@ -937,7 +938,7 @@ Each stage starts when its entry holds and can be undone by the means named.
 | 1. Server | The tables, the rules and the new arguments, with minting off. Every run works as before changes. | `changeRules.test.ts` and the older run, approval and task suites pass | `deploy.sh` |
 | 2. Clients | Web and phone read changes, the page, the list, `/edition`. | stage 1 live | revert the web commit; republish the phone update |
 | 3. CLI | The release that knows changes. It gets none yet and ships as before. `CHANGE_MIN_CLI` is set to it. | stage 2 live | the previous CLI release |
-| 4. Minting | `change_minting` on. | every device that ran a flow in the last 14 days reports `CHANGE_MIN_CLI` or newer, and Union's own flow files ask again when a Ship does not cover the commit | `change_minting` off: no record is made, and the ones already made finish by the rules |
+| 4. Minting | `change_minting` on, a repository at a time: codecast's own first. | every device that ran a flow on that repository in the last 14 days reports `CHANGE_MIN_CLI` or newer, and Union's own flow files ask again when a Ship does not cover the commit | `change_minting` off: no record is made, and the ones already made finish by the rules |
 | 5. Enforcement | `change_enforce` on: Land refuses a head no review covers. Then the switch is deleted. | a week in which every `would refuse` line was right | `change_enforce` off |
 
 - A machine left behind at stage 4 ships as before, with no `chg-N`. If its branch
@@ -951,6 +952,7 @@ Each stage starts when its entry holds and can be undone by the means named.
 
 Platform staff turn a switch with `cast change switch minting on` (or `enforce`,
 or `off`), which holds for every team from the next start on, with no deploy.
+`--repo owner/name` records changes in that repository alone.
 
 ## CH16. Names
 
@@ -1028,7 +1030,8 @@ the author session), `user_id`, `kind`
 | `notifications` | `entity_type` accepts `"change"`, with the short id as `entity_id` | |
 
 **Switches** (`system_config` keys, `"on"` or `"off"`, off when absent):
-`change_minting` and `change_enforce` (CH15). The CLI floor is
+`change_minting`, which may name repositories instead (`owner/name,owner/name`),
+and `change_enforce` (CH15). The CLI floor is
 `CHANGE_MIN_CLI` in `packages/shared/contracts/codeChange.ts`: the first release
 that knows changes, 1.1.857.
 

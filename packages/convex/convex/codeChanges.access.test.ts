@@ -259,6 +259,11 @@ describe("the CLI's routes", () => {
     expect(await make("While on")).toBe(200);
     await post("switch", { which: "minting", on: false });
     expect(await make("After")).not.toBe(200);
+    expect(await post("switch", { which: "minting", on: true, repositories: ["Acme/App", "acme/api"] })).toEqual([200, { which: "minting", on: true, repositories: ["acme/app", "acme/api"] }]);
+    expect(await make("In one of them")).toBe(200);
+    await post("switch", { which: "minting", on: true, repositories: ["acme/other"] });
+    expect(await make("In none of them")).not.toBe(200);
+    for (const bad of [{ which: "enforce", on: true, repositories: ["acme/app"] }, { which: "minting", on: true, repositories: [] }, { which: "minting", on: true, repositories: ["on"] }]) expect((await post("switch", bad))[0]).not.toBe(200);
   });
 
   test("answer on their paths, with a status that says why a call was refused", async () => {
