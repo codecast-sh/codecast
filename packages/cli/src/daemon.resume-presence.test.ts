@@ -12,7 +12,7 @@ test("a failed or incomplete process snapshot cannot prove an agent exited", () 
 });
 
 test("one snapshot recognizes both agents and their starting runtime", () => {
-  for (const command of ["/bin/claude --resume example", "/usr/bin/bun main.ts _disclaimed"]) {
+  for (const command of ["/bin/claude --resume example", "/usr/bin/bun main.ts _disclaimed", "/bin/bash /opt/wrap/claude --resume example"]) {
     expect(panePresenceFromProcesses([10], [
       { pid: 10, ppid: 1, command: "bash" },
       { pid: 11, ppid: 10, command },

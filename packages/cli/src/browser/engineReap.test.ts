@@ -13,11 +13,17 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { closeSessionTab, closeTargetLater, detachSessionDaemon, ownerState, reapEngineOrphans, sessionEndpoint, sessionPinnedTabs, withEndedSession, type LiveOwners } from "./engineReap.js";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
-import { writeBridgeState } from "./bridge/host.js";
+import { readBridgeState, writeBridgeState } from "./bridge/host.js";
 import { FakeExtension, testBridgeHost } from "./bridge/host.testutil.js";
 import { targetIdOfTab } from "./bridge/protocol.js";
-import { engineSessionKey, engineStateDir, realSessionKey, withTabName } from "./engine.js";
+import { engineHome, engineSessionKey, engineStateDir, realSessionKey, withTabName } from "./engine.js";
+import { keptDir } from "../workspace/recordHold.js";
+import { treePolicyFile } from "../workspace/treePolicy.js";
 import { writeBoundTarget } from "./pinnedTab.js";
+import { CdpConnection } from "./cdp.js";
+import { ownTempFolder } from "../test-helpers/ownTempFolder.js";
+
+ownTempFolder();
 
 let dir: string;
 let prevEnv: string | undefined;
@@ -121,6 +127,27 @@ describe("reapEngineOrphans in real mode", () => {
     }
   });
 
+  test("on a held machine an ended session's files and folder go aside, and only its socket and pid file are deleted", async () => {
+    fs.writeFileSync(treePolicyFile(), JSON.stringify({ hold: { host: "records are being kept" } }));
+    const key = realSessionKey("env-gone");
+    for (const n of ["sock", "pid", "config", "log"]) fs.writeFileSync(path.join(stateDir, `${key}.${n}`), n === "pid" ? "" : "{}");
+    const folder = path.join(engineHome(), "sessions", key);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "refs.json"), "{}");
+    const copy = path.join(os.tmpdir(), "agent-browser-profile-old");
+    fs.mkdirSync(copy);
+    await reapEngineOrphans({ force: true, stateDir, keep: null, live: owners("exited") });
+    expect(files()).toEqual([]);
+    expect([copy, folder].map((d) => fs.existsSync(d))).toEqual([true, false]);
+    const kept = fs.readdirSync(keptDir("browser")).sort();
+    expect(kept.map((n) => n.replace(/\.\d{4}-.*$/, ""))).toEqual([key, `${key}.config`, `${key}.log`].sort());
+    expect(fs.existsSync(path.join(keptDir("browser"), kept.find((n) => n.startsWith(`${key}.2`))!, "refs.json"))).toBe(true);
+
+    fs.rmSync(treePolicyFile());
+    expect((await reapEngineOrphans({ force: true, stateDir, keep: null, live: owners("exited") })).tmpDirsRemoved).toBe(1);
+    expect(fs.existsSync(copy)).toBe(false);
+  });
+
   test.each(["env-busy", engineSessionKey("pane:%12")])("a live owner %s is left alone, files and tab", async (session) => {
     const { host, closes } = await bridgeWithTabs(7);
     try {
@@ -169,6 +196,50 @@ describe("reapEngineOrphans in real mode", () => {
       await host.close();
     }
   });
+
+  test("an ended session whose machine is offline loses its daemon at once and its tab when the machine is back", async () => {
+    const prev = { dir: process.env.AGENT_BROWSER_SOCKET_DIR, engine: process.env.CAST_BROWSER_ENGINE };
+    process.env.AGENT_BROWSER_SOCKET_DIR = stateDir;
+    const engine = path.join(dir, "fake-engine");
+    fs.writeFileSync(engine, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    process.env.CAST_BROWSER_ENGINE = engine;
+    const key = realSessionKey(withTabName("env-gone", "login", "host"));
+    const pid = Number(Bun.spawnSync(["sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"]).stdout.toString().trim());
+    const reap = () => reapEngineOrphans({ force: true, stateDir, keep: null, live: owners("exited") });
+    const { host, closes } = await bridgeWithTabs();
+    const hostChrome = (on: boolean) => writeBridgeState({ ...readBridgeState()!, hostChrome: on });
+    try {
+      hostChrome(true);
+      const conn = await CdpConnection.fromPort((await sessionEndpoint(key))!);
+      const { targetId } = await conn.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
+      conn.close();
+      writeBoundTarget(key, targetId, stateDir);
+      fs.writeFileSync(path.join(stateDir, `${key}.pid`), String(pid));
+
+      hostChrome(false);
+      const first = await reap();
+      expect(first.killed).toBe(1);
+      expect(first.cleaned).toEqual([]);
+      expect(files()).toEqual([`${key}.target`]);
+      for (let i = 0; i < 100 && Bun.spawnSync(["kill", "-0", String(pid)]).exitCode === 0; i++) await Bun.sleep(20);
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(closes()).toEqual([]);
+
+      hostChrome(true);
+      const second = await reap();
+      expect(second.closed).toEqual([key]);
+      expect(second.cleaned).toEqual([key]);
+      expect(closes().map(targetIdOfTab)).toEqual([targetId]);
+      expect(files()).toEqual([]);
+    } finally {
+      await host.close();
+      if (prev.dir === undefined) delete process.env.AGENT_BROWSER_SOCKET_DIR;
+      else process.env.AGENT_BROWSER_SOCKET_DIR = prev.dir;
+      if (prev.engine === undefined) delete process.env.CAST_BROWSER_ENGINE;
+      else process.env.CAST_BROWSER_ENGINE = prev.engine;
+      try { process.kill(pid, "SIGKILL"); } catch { /* reaped */ }
+    }
+  }, 15_000);
 
   test("keep protects both twins: the caller's clone key spares its dead -real session, and the reverse", async () => {
     const { host, closes } = await bridgeWithTabs(7, 8);

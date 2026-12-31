@@ -1,0 +1,76 @@
+/* What started a decision and where its flow stands (DecisionSource). The words
+   that set the work going are the largest thing after the question; each
+   later handoff hangs off one rail under them. The step is the whole flow as a track. A card among others (dsrc-card) draws the
+   same shapes one size down. Sizes follow the panel's own width. */
+.dsrc { container-type: inline-size; --face: 2.5rem; }
+.dsrc-card { --face: 2rem; padding: 0.85rem 0.95rem; border-radius: 0.6rem; background: color-mix(in srgb, var(--sol-violet) 7%, transparent); }
+.dsrc-head { margin: 0 0 0.85rem; font-size: 1.05rem; font-weight: 600; color: var(--sol-text); }
+.dsrc-head-next { margin-top: 1.75rem; }
+
+.dsrc-steps { list-style: none; margin: 0; padding: 0; }
+.dsrc-step { position: relative; display: grid; grid-template-columns: var(--face) minmax(0, 1fr); column-gap: 0.9rem; padding-bottom: 1.25rem; }
+.dsrc-step:last-child { padding-bottom: 0; }
+.dsrc-step:not(:last-child)::before { content: ""; position: absolute; left: calc(var(--face) / 2 - 1px); top: var(--face); bottom: 0; width: 2px; background: color-mix(in srgb, var(--sol-violet) 35%, transparent); }
+.dsrc-face { display: grid; place-items: center; width: var(--face); height: var(--face); border-radius: 999px; color: var(--sol-text-muted); background: var(--sol-bg-alt); overflow: hidden; }
+.dsrc-face[data-agent] { color: var(--sol-violet); background: color-mix(in srgb, var(--sol-violet) 16%, var(--sol-bg)); }
+.dsrc-face svg { width: 48%; height: 48%; }
+.dsrc-by { display: flex; flex-wrap: wrap; align-items: center; column-gap: 0.4rem; min-height: var(--face); font-size: 0.9rem; line-height: 1.35; color: var(--sol-text-muted); }
+.dsrc-by b { font-weight: 600; color: var(--sol-text); }
+.dsrc-what { min-width: 0; color: var(--sol-text); overflow-wrap: anywhere; }
+.dsrc-by time { color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.dsrc-open { display: inline-flex; align-items: center; gap: 0.15rem; margin-left: auto; color: var(--sol-blue); text-decoration: none; }
+.dsrc-open:hover { text-decoration: underline; }
+
+.dsrc-words { margin: 0.35rem 0 0; font-size: 0.95rem; line-height: 1.6; color: var(--sol-text); overflow-wrap: anywhere; }
+.dsrc-step[data-lead] .dsrc-words { padding: 1rem 1.2rem; border-radius: 0.7rem; background: color-mix(in srgb, var(--sol-violet) 10%, transparent); font-size: clamp(1.1rem, 0.85rem + 1.1cqi, 1.4rem); line-height: 1.5; }
+.dsrc-words :where(h1, h2, h3, h4) { font-size: 1em; font-weight: 600; margin: 0.8em 0 0.2em; }
+.dsrc-words :where(p, ul, ol) { margin: 0.45em 0; }
+.dsrc-words > :first-child, .dsrc-words > :first-child > :first-child { margin-top: 0; }
+.dsrc-words[data-folded] { max-height: 8.5rem; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, black 65%, transparent); mask-image: linear-gradient(to bottom, black 65%, transparent); }
+.dsrc-step[data-lead] .dsrc-words[data-folded] { max-height: 19rem; }
+.dsrc-all { margin-top: 0.35rem; padding: 0.2rem 0; font-size: 0.9rem; color: var(--sol-blue); }
+.dsrc-all:hover { text-decoration: underline; }
+.dsrc-note, .dsrc-none { margin: 0.35rem 0 0; font-size: 0.9rem; color: var(--sol-text-muted); }
+.dsrc-none { margin: 0 0 1rem; font-size: 1rem; }
+.dsrc-card .dsrc-step[data-lead] .dsrc-words { padding: 0; background: none; font-size: 1.05rem; line-height: 1.45; }
+.dsrc-card .dsrc-step[data-lead] .dsrc-words[data-folded] { max-height: 7.6rem; }
+
+.dsrc-now { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.7rem; }
+.dsrc-now-name { font-size: 1.35rem; font-weight: 600; line-height: 1.2; color: var(--sol-text); }
+.dsrc-now-state { font-size: 1rem; font-weight: 500; color: var(--sol-text-muted); }
+.dsrc-now-state[data-state="waiting"] { color: var(--sol-orange); }
+.dsrc-now-state[data-state="live"] { color: var(--sol-cyan); }
+.dsrc-now-state[data-state="failed"] { color: var(--sol-red); }
+.dsrc-run { display: inline-flex; align-items: center; gap: 0.35rem; margin-left: auto; font-size: 0.9rem; color: var(--sol-violet); text-decoration: none; }
+.dsrc-run:hover { text-decoration: underline; }
+.dsrc-track { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(5.2rem, 1fr)); row-gap: 0.9rem; margin: 1rem 0 0; padding: 0; }
+.dsrc-stop { --tone: var(--sol-green); position: relative; min-width: 0; font-size: 0.82rem; line-height: 1.25; color: var(--sol-text-muted); }
+.dsrc-stop[data-state="failed"] { --tone: var(--sol-red); }
+.dsrc-stop[data-state="live"] { --tone: var(--sol-cyan); }
+.dsrc-stop[data-state="waiting"] { --tone: var(--sol-orange); }
+.dsrc-stop[data-state="next"] { --tone: var(--sol-border); color: var(--sol-text-dim); }
+.dsrc-stop::before { content: ""; position: absolute; left: 0; right: 0; top: 0.65rem; height: 3px; background: var(--tone); opacity: 0.55; }
+.dsrc-stop > :is(a, span) { position: relative; display: block; padding-right: 0.5rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.dsrc-stop > a:hover { color: var(--sol-text); text-decoration: underline; }
+.dsrc-dot { display: grid; place-items: center; width: 1.4rem; height: 1.4rem; margin-bottom: 0.4rem; border-radius: 999px; border: 3px solid var(--sol-bg); background: var(--tone); color: var(--sol-bg); }
+.dsrc-dot svg { width: 0.75rem; height: 0.75rem; stroke-width: 3.5; }
+.dsrc-stop[data-here] { color: var(--sol-text); font-weight: 700; }
+.dsrc-stop[data-here] .dsrc-dot { box-shadow: 0 0 0 3px var(--tone); }
+.dsrc-next { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin-top: 1rem; font-size: 0.95rem; color: var(--sol-text-muted); }
+.dsrc-next b { padding: 0.2rem 0.65rem; border-radius: 0.4rem; font-weight: 600; color: var(--sol-text); background: var(--sol-bg-alt); }
+
+.dsrc-card .dsrc-steps + .dsrc-flow, .dsrc-card .lw-widget + .dsrc-flow { margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid color-mix(in srgb, var(--sol-violet) 22%, transparent); }
+.dsrc-card .dsrc-now-name { font-size: 1.1rem; }
+.dsrc-card .dsrc-now-state { font-size: 0.95rem; }
+/* On a narrow card the track is one line of dots, named on hover; a card with room names every station. */
+.dsrc-card .dsrc-track { display: flex; margin-top: 0.6rem; }
+.dsrc-card .dsrc-stop { flex: 1 1 0; }
+.dsrc-card .dsrc-stop > :is(a, span) > span { display: none; }
+.dsrc-card .dsrc-dot { width: 1.1rem; height: 1.1rem; margin: 0; }
+.dsrc-card .dsrc-stop::before { top: 0.45rem; }
+.dsrc-card .dsrc-next { margin-top: 0.6rem; font-size: 0.9rem; }
+@container (min-width: 48rem) {
+  .dsrc-card .dsrc-track { display: grid; }
+  .dsrc-card .dsrc-stop > :is(a, span) > span { display: inline; }
+  .dsrc-card .dsrc-dot { margin-bottom: 0.3rem; }
+}

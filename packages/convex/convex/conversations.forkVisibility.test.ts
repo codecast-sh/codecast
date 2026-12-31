@@ -56,6 +56,13 @@ describe("forkFromMessage visibility for a teammate's session", () => {
     expect(fork.is_private).toBe(true);
     expect(fork.team_id).toBeUndefined();
   });
+
+  test("a clean chat its owner turned on is not carried to the forker", async () => {
+    const db = fixture([]);
+    await db.patch("conv_parent", { clean_chat: true });
+    const r = await (forkFromMessage as any)._handler(ctx(db), { conversation_id: "conv_parent" });
+    expect((await db.get(r.conversation_id)).clean_chat).toBeUndefined();
+  });
 });
 
 // Fork (by share link) of the forker's OWN session keeps its sharing, the way
@@ -88,5 +95,13 @@ describe("forkConversation of your own session", () => {
     const id = await (forkConversation as any)._handler(ctx(db), { share_token: "tok" });
     const fork = await db.get(typeof id === "string" ? id : id.conversation_id ?? id._id);
     expect(fork.is_private).toBe(true);
+  });
+
+  test("a clean chat of yours forks as one, by link and from a message", async () => {
+    const db = fixture({ is_private: true, clean_chat: true });
+    const id = await (forkConversation as any)._handler(ctx(db), { share_token: "tok" });
+    expect((await db.get(typeof id === "string" ? id : id.conversation_id ?? id._id)).clean_chat).toBe(true);
+    const r = await (forkFromMessage as any)._handler(ctx(db), { conversation_id: "conv_parent" });
+    expect((await db.get(r.conversation_id)).clean_chat).toBe(true);
   });
 });

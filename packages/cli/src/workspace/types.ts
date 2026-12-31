@@ -54,6 +54,12 @@ export interface SetupSpec {
   generate: string[];
   /** Migrations / seed data (e.g., ["bun run db:migrate"]). */
   migrate: string[];
+  /**
+   * Set by the parser alone when the file writes a `copy` key, so a written `copy = []` (copy none) is kept apart
+   * from a missing key (detection's list). mergeManifests reads it and never passes it on, so a resolved manifest,
+   * and every record saved from one, has the same shape as before it existed.
+   */
+  copyWritten?: true;
 }
 
 /** Commands to run when workspace is destroyed. */
@@ -353,10 +359,10 @@ export interface Workspace {
   purpose?: WorkspacePurpose;
 }
 
-/** A tool's own workspace (the Merge station's scratch tree, a deploy target's kept tree): the process that made it and
- *  when. A workspace without one is a person's, whatever its name. */
+/** A tool's own workspace (a landing's place, and the Merge station's scratch trees and deploy targets' kept trees
+ *  made before it): the process that made it and when. A workspace without one is a person's, whatever its name. */
 export interface WorkspacePurpose {
-  kind: "merge-scratch" | "deploy-tree";
+  kind: "land-place" | "merge-scratch" | "deploy-tree";
   pid: number;
   started_at: number;
 }
@@ -379,10 +385,15 @@ export interface AcquireOptions {
   altBranch?: string;
   /** Marks the workspace as a tool's own (Workspace.purpose). */
   purpose?: WorkspacePurpose;
+  /** Made even while the disk is short of room (diskFull.ts): a tree a run already under way needs to finish (its
+   *  Merge station's rebase tree, a deploy's tree, its own tree put back). Every other new tree is refused then. */
+  despiteDiskHold?: boolean;
   /** Override resource index (default: auto-allocated). */
   resourceIndex?: number;
   /** Skip install/generate/migrate (assume already done). */
   skipSetup?: boolean;
+  /** Copy no env files in: the caller puts them there itself (a land place, workflow/landCopies.ts). */
+  skipCopy?: boolean;
   /** Skip running hooks. */
   skipHooks?: boolean;
   /**

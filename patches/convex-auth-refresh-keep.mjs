@@ -26,8 +26,7 @@
 // Idempotent: a file holding the current sentinel is skipped. A file holding
 // an earlier revision of this patch is rewritten to the current one.
 
-import { existsSync, readFileSync, writeFileSync, globSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { copies, rewriter } from "./convexAuthFiles.mjs";
 
 const CLIENT_SENTINEL = "codecastRefreshKeep:v3";
 
@@ -110,29 +109,16 @@ const EDITS = [
   { rel: "dist/react/index.js", sentinel: INDEX_SENTINEL, from: [INDEX_UPSTREAM], to: INDEX_CURRENT },
 ];
 
-const roots = [
-  "node_modules/@convex-dev/auth",
-  ...globSync("node_modules/.bun/@convex-dev+auth@*/node_modules/@convex-dev/auth"),
-  ...globSync("packages/*/node_modules/@convex-dev/auth"),
-  ...globSync("packages/*/node_modules/.bun/@convex-dev+auth@*/node_modules/@convex-dev/auth"),
-];
-const seen = new Set();
-for (const root of roots) {
-  for (const { rel, sentinel, from, to } of EDITS) {
-    const file = join(root, rel);
-    if (!existsSync(file)) continue;
-    const real = realpathSync(file);
-    if (seen.has(real)) continue;
-    seen.add(real);
-    const src = readFileSync(file, "utf8");
-    if (src.includes(sentinel)) continue;
-    const before = from.find((hunk) => src.includes(hunk));
-    if (!before) {
+const rewrite = rewriter("convex-auth-refresh-keep");
+for (const { rel, sentinel, from, to } of EDITS) {
+  for (const file of copies(rel)) {
+    rewrite(file, (src) => {
+      if (src.includes(sentinel)) return src;
+      const before = from.find((hunk) => src.includes(hunk));
+      if (before) return src.replace(before, to);
       console.error(`[convex-auth-refresh-keep] ${file}: refresh code not found; @convex-dev/auth changed, re-check ct-91563`);
       process.exitCode = 1;
-      continue;
-    }
-    writeFileSync(file, src.replace(before, to));
-    console.log(`[convex-auth-refresh-keep] Patched ${file}`);
+      return src;
+    });
   }
 }

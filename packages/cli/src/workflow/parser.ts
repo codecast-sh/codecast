@@ -4,12 +4,12 @@ import * as path from "path";
 import { createHash } from "crypto";
 import { conditionError } from "./condition";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
-import { SEGMENT_SEP, retiredFlowLine, segmentTopOf } from "@codecast/shared/contracts/flowPool";
+import { PRESENTER_SUBAGENT, SEGMENT_SEP, retiredFlowLine, segmentTopOf, subagentName } from "@codecast/shared/contracts/flowPool";
 import { Parser, tokenize, inlineRef, isStopExit, mentionsFailure, shapeOf, type Attr, type RawGraph, type ReadFile } from "./rawGraph";
 import { VARIANT_KEYS, applyOverrides, variantEdits, withGuides } from "./variantEdits";
 import { teamFlowFile } from "./teamFlowIndex";
 import { machineSlotProblem } from "../machineSlot.js";
-import { PRESENTER_SUBAGENT, subagentName } from "./subagents";
+import { ROUND_SLOT } from "../machineCaps.js";
 
 export type { ReadFile };
 const readDisk: ReadFile = (abs) => (fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf-8") : null);
@@ -166,9 +166,13 @@ export function parseWorkflowBase(src: string, dir?: string, file?: string, opts
   return parseWorkflowSource(found.src, found.dir, { ...opts, read }, found.file);
 }
 
+export function removedSteps(child: RawGraph): Set<string> {
+  return new Set([...child.nodes].filter(([, a]) => a.removed === true || a.removed === "true").map(([id]) => id));
+}
+
 /** `child` written on top of `base` (parseWorkflowSource names the rules). */
 function inherit(base: RawGraph, child: RawGraph, baseFile: string, here: string): RawGraph {
-  const removed = new Set([...child.nodes].filter(([, a]) => a.removed === true || a.removed === "true").map(([id]) => id));
+  const removed = removedSteps(child);
   for (const id of removed) if (!base.nodes.has(id)) throw new Error(`${here}: removes ${id}, which ${path.basename(baseFile)} does not have`);
   for (const id of child.fills?.keys() ?? []) {
     const b = base.nodes.get(id);
@@ -305,7 +309,7 @@ function shippedSlugOf(src: string, raw: RawGraph): string | null {
   return ownResults || readsPersonalFiles ? "personal" : null;
 }
 
-const STRING_FIELDS = ["prompt", "script", "doc", "card", "stop", "goal", "guide"];
+const STRING_FIELDS = ["prompt", "script", "doc", "card", "stop", "goal", "guide", "dry_run"];
 const ID_FIELDS = ["asker", "answerer", "retry_target", "no_slot", "resume", "subagent_of"];
 
 /**
@@ -379,6 +383,9 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
     const varRefs = new RegExp(`\\$(${alt})(?=\\.)`, "g");
     const condRefs = new RegExp(`(^|[^\\w.$])(${alt})(?=\\.)`, "g");
     const withParams = paramSubstitution(seg.attrs.params, attrs, `${raw.name}: ${id}'s`);
+    // A segment composed with its `dry_run` param set lands nothing: each step it becomes says so, its entry included.
+    const dry = withParams("$dry_run");
+    if (dry && dry !== "$dry_run") marks.dry_run = dry;
     const rewrite = (text: string) => withParams(alt ? text.replace(varRefs, (_m, sid: string) => `$${p}${sid}`) : text);
     const rewriteCondition = (c: string) => withParams(alt ? c.replace(condRefs, (_m, pre: string, sid: string) => `${pre}${p}${sid}`) : c);
     const out = edges.filter((e) => e.from === id);
@@ -416,7 +423,9 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
       nodes.set(`${p}${sid}`, copy);
     }
     // The node itself is the segment's entry: a step that passes straight on, named for the segment.
-    nodes.set(id, { shape: "diamond", label: segLabel, segment: id, segment_label: segLabel, ...marks, segment_entry: true, ...(slot ? { slot } : {}) });
+    // Its own graph's description says what the segment does, for a reader that draws the flow without parsing it.
+    const segDescription: Record<string, Attr> = seg.attrs.description ? { segment_description: withParams(String(seg.attrs.description)) } : {};
+    nodes.set(id, { shape: "diamond", label: segLabel, segment: id, segment_label: segLabel, ...marks, ...segDescription, segment_entry: true, ...(slot ? { slot } : {}) });
     // A free_visit names the station its edge spends no visit of, by the name the run gives it.
     for (const e of seg.edges) edges.push({ ...e, from: rename(e.from), to: rename(e.to), ...(e.condition ? { condition: rewriteCondition(e.condition) } : {}), ...(e.free_visit && inner.includes(e.free_visit) ? { free_visit: rename(e.free_visit) } : {}) });
   }
@@ -535,6 +544,13 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
     }
   }
 
+  // A gate writes to its asker (its card sent back, a second visit) and its answerer (each question typed), so a
+  // station whose session gets nothing after its brief can be neither.
+  for (const gate of graph.nodes.values()) for (const role of ["asker", "answerer"] as const) {
+    const named = gate.type === "human" && gate[role] ? graph.nodes.get(gate[role]!) : undefined;
+    if (named?.one_brief) errors.push(`${gate.id} [${role}="${named.id}"]: ${named.id} has one_brief=true, and a gate writes to its ${role} after the brief: name another station, or drop one_brief`);
+  }
+
   // A subagent is a helper its station's session starts, never a step: no route reaches it or leaves it, and it has
   // instructions of its own (the presenter may add none to the base it reads).
   for (const node of graph.nodes.values()) {
@@ -559,7 +575,7 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
       errors.push(`Command node '${node.id}' has no script attribute`);
     }
     if (node.machine_slot !== undefined) {
-      if (node.type !== "command") errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: only a command station (shape=parallelogram) takes a machine slot`);
+      if (node.type !== "command" && node.type !== "parallel_fanout") errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: only a command station (shape=parallelogram), or a fan-out (shape=component) for its whole round, takes a machine slot`);
       else {
         const problem = machineSlotProblem(node.machine_slot);
         if (problem) errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: ${problem}`);
@@ -568,7 +584,8 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
     // The name is the incident's key (convex flowStops.ts): one spelling, so two flows naming one breakage meet.
     if (typeof node.shared === "string" && !/^[a-z0-9_]+$/.test(node.shared)) errors.push(`${node.id} [shared="${node.shared}"]: name the breakage in lowercase letters, digits and _ (shared="main_red"), or shared=true for the exit's own id`);
     if (node.resume !== undefined && !node.stop) errors.push(`${node.id} [resume="${node.resume}"]: only a stop exit (stop=) says where a run stopped there resumes`);
-    if (node.no_slot !== undefined && node.machine_slot === undefined) errors.push(`${node.id} [no_slot="${node.no_slot}"]: only a station that takes a machine slot (machine_slot=) can end no_slot`);
+    if (node.no_slot !== undefined && (node.type === "parallel_fanout" || node.machine_slot === ROUND_SLOT)) errors.push(`${node.id} [no_slot="${node.no_slot}"]: a check round waits for its machine slot until it has one, so it never ends no_slot`);
+    else if (node.no_slot !== undefined && node.machine_slot === undefined) errors.push(`${node.id} [no_slot="${node.no_slot}"]: only a station that takes a machine slot (machine_slot=) can end no_slot`);
     if (node.type === "call" && !node.prompt) {
       errors.push(`Call node '${node.id}' has no prompt attribute`);
     }

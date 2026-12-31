@@ -7,7 +7,7 @@
 // classifies them exactly as ci.yml classifies a pull request, so the same
 // jobs gate on. Each gated job runs its ci.yml steps, except:
 // - typecheck: `cast check --changed-since <base>` (by name with --full),
-//   never a bare tsc. It also checks mobile, which CI does not.
+//   never a bare compiler.
 // - a package test step (REACHED_STEPS) runs, by default, the suite's test
 //   files that are changed; that import a changed file (test-reach.ts's import
 //   graph; only directly, for a hub file); that read a changed file by name;
@@ -54,8 +54,8 @@ import { LOCAL_AGENT_CLIENTS } from "../../packages/shared/contracts/agentClient
 import { jobFailures, type CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { alwaysRunFiles, SUITES } from "./always-run-tests";
 import { aloneVerdict, settledJobs, sortFlaky, suiteOf } from "./local-flaky";
-import { ADVISORY_JOBS, classifyChangedPaths, computerScope, injectionScope } from "./changed-path-scope";
-import { importClosure, jobTestFiles } from "./test-reach";
+import { classifyChangedPaths, injectionScope } from "./changed-path-scope";
+import { importClosure, jobTestFiles, repoPath } from "./test-reach";
 import { shard as byTime } from "./test-shards";
 import { baseContext, condition, expandMatrix, ExprError, interpolate, runnerOs, type ExprContext, type Matrix } from "../../packages/shared/contracts/ciWorkflow";
 
@@ -105,7 +105,7 @@ export function reachesDropped(job: string, step: string, changed: string[]): bo
   if (!files) drawn.set(key, (files = new Set(entries.flatMap((entry) => [...repoClosure(entry).keys()]))));
   return changed.some((p) => files.has(p));
 }
-/** CI's typecheck steps, which cast check stands in for in both modes: they run a bare tsc per program. */
+/** CI's typecheck steps, which cast check stands in for in both modes: they run a bare `bun check` per program. */
 export const CAST_CHECK_REPLACES = ["Typecheck"];
 /** The programs CI's typecheck matrix checks, which --full asks cast check for by name. */
 export const TYPECHECK_PROJECTS: string[] = matrixOf("typecheck").flatMap((entry) => String(entry.programs).split(/\s+/));
@@ -163,7 +163,7 @@ export const baseWords = (base: string) => (/^[0-9a-f]{10,40}$/i.test(base) ? ba
 
 /** ci.yml's code_paths outputs for these paths. */
 export function scopeFlags(changed: string[]): Record<string, boolean> {
-  return { ...classifyChangedPaths(changed).flags, run_test_injection: injectionScope(changed), run_test_computer: computerScope(changed) };
+  return { ...classifyChangedPaths(changed).flags, run_test_injection: injectionScope(changed) };
 }
 
 // ── which tests a change reaches ────────────────────────────────────────────
@@ -229,10 +229,10 @@ function preloadClosure(dir: string): Set<string> {
   const bunfig = join(ROOT, dir, "bunfig.toml");
   if (!existsSync(bunfig)) return new Set();
   const preload = (Bun.TOML.parse(readFileSync(bunfig, "utf8")) as any).test?.preload ?? [];
-  return new Set([preload].flat().flatMap((file: string) => [...importClosure(join(ROOT, dir, file)).keys()].map((f) => relative(ROOT, f))));
+  return new Set([preload].flat().flatMap((file: string) => [...importClosure(join(ROOT, dir, file)).keys()].map(repoPath)));
 }
 
-const repoClosure = (test: string) => new Map([...importClosure(join(ROOT, test))].map(([file, hops]) => [relative(ROOT, file), hops]));
+const repoClosure = (test: string) => new Map([...importClosure(join(ROOT, test))].map(([file, hops]) => [repoPath(file), hops]));
 const sources = new Map<string, string>();
 const repoSource = (test: string) => sources.get(test) ?? sources.set(test, readFileSync(join(ROOT, test), "utf8")).get(test)!;
 
@@ -324,7 +324,7 @@ function ciStep(job: string, step: any, temp: string, matrix: Matrix = {}): Step
 
 /** The jobs a run plans: ci.yml's, without the classifier, the verdict and the advisory lanes. */
 export function localJobs(workflow = WORKFLOW): string[] {
-  return Object.keys(workflow.jobs).filter((job) => job !== "code_paths" && job !== "verify" && !ADVISORY_JOBS.includes(job));
+  return Object.keys(workflow.jobs).filter((job) => job !== "code_paths" && job !== "verify");
 }
 
 /**
@@ -488,8 +488,8 @@ export function unjudged(job: string, what: string, why: string, output: string)
 const TSC_ERROR = /^(\S+?\.[cm]?[jt]sx?)\((\d+),\d+\): error (TS\d+): (.*)$/;
 
 /**
- * `cast check --json`'s answer per project: a type error is the change's (mobile's labeled local only, since
- * CI does not typecheck mobile), a project it could not check is the station's.
+ * `cast check --json`'s answer per project: a type error is the change's, a project
+ * it could not check is the station's.
  */
 export function typecheckFailures(results: Array<{ project: string; errors?: number; diagnostics?: string; error?: string }>): { failing: CiFailure[]; unjudged: CiFailure[] } {
   const failing: CiFailure[] = [];
@@ -501,13 +501,12 @@ export function typecheckFailures(results: Array<{ project: string; errors?: num
     }
     if (!r.errors) continue;
     const dir = CHECK_PROJECTS[r.project] ? dirname(CHECK_PROJECTS[r.project]) : ".";
-    const label = r.project === "mobile" ? "local only (CI doesn't typecheck mobile): " : "";
     const lines = (r.diagnostics ?? "").split("\n").map((line) => TSC_ERROR.exec(line.trim())).filter((m) => m !== null);
     for (const [text, file, line, code, message] of lines) {
       const path = relative(ROOT, join(ROOT, dir, file));
-      failing.push({ job: "typecheck", test: `${label}${path}: ${code} ${message}`, assertion: `${code}: ${message}`, file: path, line: Number(line), excerpt: text });
+      failing.push({ job: "typecheck", test: `${path}: ${code} ${message}`, assertion: `${code}: ${message}`, file: path, line: Number(line), excerpt: text });
     }
-    if (lines.length === 0) failing.push({ job: "typecheck", test: `${label}${r.project}: ${r.errors} errors`, assertion: null, file: null, line: null, excerpt: r.diagnostics ?? "" });
+    if (lines.length === 0) failing.push({ job: "typecheck", test: `${r.project}: ${r.errors} errors`, assertion: null, file: null, line: null, excerpt: r.diagnostics ?? "" });
   }
   return { failing, unjudged: station };
 }
@@ -553,13 +552,14 @@ const PROVIDER_KEY = /_API_KEY$/;
 /**
  * The environment of a step as a runner gives it: CI=true, no session variables or provider API keys, PATH without agent clients,
  * and TMUX_TMPDIR in the run's own directory, so a bare `tmux` (ci.yml's `tmux kill-server`) finds the run's
- * server and never the person's.
+ * server and never the person's. CODECAST_NO_AUTO_UPDATE is set here, after the filter: a test that starts the installed
+ * cast with a HOME of its own has no config that turns updates off, and cast would update the machine's own (ct-120052).
  */
 export function runnerEnv(env: Record<string, string | undefined>, runDir: string): Record<string, string | undefined> {
   const out = Object.fromEntries(Object.entries(env).filter(([key]) => !SESSION_ENV.test(key) && !PROVIDER_KEY.test(key)));
   const tmux = join(runDir, "tmux");
   mkdirSync(tmux, { recursive: true, mode: 0o700 });
-  return { ...out, CI: "true", PATH: withoutAgentClients(env.PATH ?? "", join(runDir, "path")), TMUX_TMPDIR: tmux };
+  return { ...out, CI: "true", PATH: withoutAgentClients(env.PATH ?? "", join(runDir, "path")), TMUX_TMPDIR: tmux, CODECAST_NO_AUTO_UPDATE: "1" };
 }
 
 /** Every process under these, children first found. */
@@ -633,8 +633,11 @@ let deadline = 0;
 const pastBudget = (graceMs = 0) => deadline > 0 && Date.now() > deadline + graceMs;
 /** The re-runs of failing files alone may use this much past the budget: under load the budget is what runs out first. */
 const RERUN_GRACE_MS = 5 * 60_000;
-/** A run still going this long past its budget (a hang outside any step) ends with no verdict. */
-const HARD_STOP_MS = 8 * 60_000;
+/**
+ * A run still going this long past its budget (a hang outside any step) ends there, red only with what it had found.
+ * Killed by its station's timeout instead, it would leave no word of a test that failed.
+ */
+const HARD_STOP_MS = 6 * 60_000;
 
 /** One step, its output written to its own log file (cast check's JSON answer to a second one). */
 async function runStep(step: Step, log: string): Promise<{ code: number; output: string; stdout: string; stopped: string | null }> {
@@ -666,6 +669,8 @@ async function runStep(step: Step, log: string): Promise<{ code: number; output:
 }
 
 type Verdict = { failing: CiFailure[]; unjudged: CiFailure[] };
+/** Every failure found so far, as it is found: what a run stopped at HARD_STOP_MS still has to say. */
+const foundRed: CiFailure[] = [];
 
 /** A step to its verdict: cast check is asked again while it has none. */
 async function judgeStep(job: string, step: Step, log: string): Promise<Verdict> {
@@ -708,7 +713,7 @@ async function runPlan(plan: Plan, logDir: string): Promise<{ result: JobResult 
       console.log(`  ${plan.job}: ${step.name}`);
       return judgeStep(plan.job, step, join(logDir, `${plan.job}.${i + k + 1}.log`));
     });
-    for (const v of await Promise.all(batch)) verdict.failing.push(...v.failing), verdict.unjudged.push(...v.unjudged);
+    for (const v of await Promise.all(batch)) verdict.failing.push(...v.failing), foundRed.push(...v.failing), verdict.unjudged.push(...v.unjudged);
     i = end;
   }
   const seconds = Math.round((performance.now() - started) / 1000);
@@ -725,7 +730,7 @@ async function runPlan(plan: Plan, logDir: string): Promise<{ result: JobResult 
  * --isolate hands later web files the first file's mocked modules). dir is null when this bun is that one or
  * it cannot be fetched.
  */
-function ciBun(runDir: string): { version: string; dir: string | null } | null {
+export function ciBun(runDir: string): { version: string; dir: string | null } | null {
   const action = readFileSync(join(ROOT, ".github/actions/setup-bun/action.yml"), "utf8");
   const version = /bun-version:[\s\S]*?default:\s*"([^"]+)"/.exec(action)?.[1];
   if (!version) return null;
@@ -736,6 +741,7 @@ function ciBun(runDir: string): { version: string; dir: string | null } | null {
   // bunx installs it as bun.exe; PATH needs it named bun.
   const dir = join(runDir, "bun");
   mkdirSync(dir, { recursive: true });
+  rmSync(join(dir, "bun"), { force: true });
   symlinkSync(binary, join(dir, "bun"));
   return { version, dir };
 }
@@ -757,6 +763,13 @@ function argValue(args: string[], name: string): string | undefined {
   return value;
 }
 
+function writeVerdict(json: string, v: { green: boolean; failing: CiFailure[]; flaky: CiFailure[]; narrowed: Narrowed[]; jobs: JobResult[] }): void {
+  const head_sha = git(["rev-parse", "HEAD"]).trim();
+  const dirty = git(["status", "--porcelain"]).trim().length > 0;
+  const { green, ...rest } = v;
+  writeFileSync(json, `${JSON.stringify({ green, head_sha, dirty, ...rest }, null, 2)}\n`);
+}
+
 async function main(): Promise<never> {
   const args = process.argv.slice(2);
   const full = args.includes("--full");
@@ -768,8 +781,13 @@ async function main(): Promise<never> {
   const started = performance.now();
   if (budget > 0) {
     deadline = Date.now() + budget * 60_000;
-    const stop = () => Promise.all([...live].map((proc) => stopTree(proc.pid))).then(() => process.exit(2));
-    setTimeout(() => (console.log(`no verdict: still running ${HARD_STOP_MS / 60_000} minutes past the --budget`), stop()), budget * 60_000 + HARD_STOP_MS);
+    setTimeout(() => {
+      const why = `still running ${HARD_STOP_MS / 60_000} minutes past the --budget`;
+      console.log(`did not finish: ${why}${foundRed.length ? `; ${foundRed.length} failures found before that` : ""}`);
+      if (json && foundRed.length) writeVerdict(json, { green: false, failing: [...foundRed, unjudged("the run", "the rest", why, "")], flaky: [], narrowed: [], jobs: [] });
+      // The hang may be a step that will not stop, so the exit does not wait on it for long.
+      void Promise.race([Promise.all([...live].map((proc) => stopTree(proc.pid))), Bun.sleep(10_000)]).then(() => process.exit(foundRed.length ? 1 : 2));
+    }, budget * 60_000 + HARD_STOP_MS);
   }
   const changed = changedPaths(base, args.includes("--committed"));
   const scope = classifyChangedPaths(changed);
@@ -840,11 +858,7 @@ async function main(): Promise<never> {
     console.log(f.excerpt.split("\n").slice(-12).map((line) => `    ${line}`).join("\n"));
   }
   const green = failing.length === 0 && station.length === 0;
-  if (json) {
-    const head_sha = git(["rev-parse", "HEAD"]).trim();
-    const dirty = git(["status", "--porcelain"]).trim().length > 0;
-    writeFileSync(json, `${JSON.stringify({ green, head_sha, dirty, failing: [...failing, ...station], flaky, narrowed, jobs: results }, null, 2)}\n`);
-  }
+  if (json) writeVerdict(json, { green, failing: [...failing, ...station], flaky, narrowed, jobs: results });
   console.log("");
   for (const r of results) console.log(`${r.job.padEnd(14)} ${r.status.padEnd(10)} ${String(r.seconds).padStart(4)}s${r.reason ? `  ${r.reason}` : ""}`);
   for (const file of new Set(flaky.map((f) => f.file))) console.log(`flaky under load: ${file} failed in the run and passed alone`);

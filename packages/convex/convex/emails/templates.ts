@@ -1,6 +1,6 @@
-// Every transactional email Codecast sends. The four that every product needs
-// — verify, password reset, password changed, welcome — come from
-// @platform/email bound to codecast's BRAND. The three below them are
+// Every transactional email Codecast sends. The three that every product needs
+// (verify, password changed, welcome) come from
+// @platform/email bound to codecast's BRAND. The ones below them are
 // codecast's own: they name codecast products and routes, so they stay here and
 // use the same block DSL through the bound renderer.
 //
@@ -19,8 +19,29 @@ import { BRAND, renderEmail, type EmailBlock } from "./render";
 const templates = createTemplates(BRAND);
 
 export const verifyEmail = templates.verifyEmail;
-export const passwordReset = templates.passwordReset;
 export const passwordChanged = templates.passwordChanged;
+
+export function passwordReset(args: { email: string; resetUrl: string; expiryMinutes: number }): RenderedEmail {
+  return renderEmail({
+    subject: "Reset your Codecast password",
+    preheader: `Open the link to choose a new password. It expires in ${args.expiryMinutes} minutes.`,
+    eyebrow: "password reset",
+    heading: "Reset your password",
+    blocks: [
+      {
+        kind: "text",
+        value: `We received a request to reset the password for **${args.email}**. Open this link to choose a new one.`,
+      },
+      { kind: "button", label: "Choose a new password", url: args.resetUrl },
+      { kind: "linkFallback", url: args.resetUrl },
+      {
+        kind: "note",
+        value: `This link works once and expires in ${args.expiryMinutes} minutes. Didn't request it? Ignore this email and your password stays unchanged.`,
+      },
+    ],
+    reason: `You received this email because a password reset was requested for ${args.email} at codecast.sh.`,
+  });
+}
 
 export function welcome(args: { email: string; name?: string }): RenderedEmail {
   return templates.welcome({
@@ -226,6 +247,46 @@ export function confirmNewEmail(args: { code: string; email: string; expiryMinut
       { kind: "note", value: "Didn't ask for this? You can safely ignore this email: nothing changes without the code." },
     ],
     reason: `You received this because someone signed in to Codecast asked to use ${args.email} as their account email.`,
+  });
+}
+
+/** The code that lets a sign-in which landed on a new, empty account open the account at this address (accountEmail.ts). */
+export function connectAccount(args: { code: string; email: string; expiryMinutes: number }): RenderedEmail {
+  return renderEmail({
+    subject: `${args.code} is your Codecast code to connect a sign-in`,
+    preheader: `Enter this code to open your account from the new sign-in. It expires in ${args.expiryMinutes} minutes.`,
+    eyebrow: "connect a sign-in",
+    heading: "Connect your account",
+    blocks: [
+      { kind: "text", value: `Enter this code in the app and the sign-in you just used will open the Codecast account at **${args.email}**.` },
+      { kind: "code", code: args.code, hint: `expires in ${args.expiryMinutes} minutes` },
+      { kind: "note", value: "Didn't ask for this? Do not share the code: whoever enters it can open your account. Nothing changes without it." },
+    ],
+    reason: `You received this because someone signed in to Codecast asked to connect to the account at ${args.email}.`,
+  });
+}
+
+/** A sign-in was connected to an account that already existed (accountEmail.ts), mailed to that account. */
+export function signInAdded(args: { email: string; provider: string; addedAt: number; settingsUrl: string }): RenderedEmail {
+  return renderEmail({
+    subject: "A new sign-in was added to your Codecast account",
+    preheader: "If this was you, no action is needed.",
+    eyebrow: "security",
+    heading: "New sign-in added",
+    blocks: [
+      { kind: "text", value: `Your Codecast account can now be opened with ${args.provider}. A code sent to this address confirmed it.` },
+      {
+        kind: "meta",
+        rows: [
+          { label: "account", value: args.email },
+          { label: "sign-in", value: args.provider },
+          { label: "when", value: formatWhen(args.addedAt) },
+        ],
+      },
+      { kind: "text", value: "If this was you, no action is needed. If it **wasn't** you, someone else can read your email: secure that mailbox first, then review your account." },
+      { kind: "button", label: "Review your account", url: args.settingsUrl },
+    ],
+    reason: `You received this security notice because a sign-in was added to ${args.email} at codecast.sh.`,
   });
 }
 

@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from "react";
 import { SessionWorkProject } from "../projects/SessionWorkProject";
 import { SessionTaskChip } from "../work/SessionTaskChip";
-import { Pin, Star, Square, Workflow, X } from "lucide-react";
+import { Pin, Star, Workflow, X } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import Link from "next/link";
-import { withSafetyBlock, isClosedSession, isClosedHidden, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
+import { withSafetyBlock, isClosedSession, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
 import { NOTICE_DOT, NOTICE_ROW_WORD } from "../../lib/hostedNotice";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatIdleDuration, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
@@ -13,7 +13,9 @@ import { ImageLightbox } from "../ImageGallery";
 import { FormattedSummary } from "../FormattedSummary";
 import { sessionCardSummary } from "../../lib/sessionSummary";
 import { isHandoffFrom } from "../../lib/sessionHandoff";
-import { threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATUS_META } from "../../lib/threadState";
+import { sessionNeedWord, threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATUS_META } from "../../lib/threadState";
+import { rowUnresponsive } from "../../lib/liveness";
+import { keepsPinAt, machineLine } from "../../lib/machineWait";
 import { getProjectName, isFork, isAgentActive, showsBlockedBadge } from "../../store/inboxStore";
 import { msgCountColor } from "../../lib/conversationProcessor";
 import { ViewerFaces } from "../presence/ViewerFaces";
@@ -53,7 +55,7 @@ import {
   SelectTick,
   UnreadDot,
 } from "./SessionCardParts";
-import { SessionCloseTip } from "./SessionCloseTip";
+import { SessionActions } from "./SessionActions";
 import { CardAuthor } from "./CardAuthor";
 
 const NO_PRS: readonly LinkedPr[] = [];
@@ -190,6 +192,12 @@ export function SessionCardView({
   // Judged against where the inbox files the card (its section, else the
   // row's own placement), so the chip never names a status it overrules.
   const stateView = threadStateView(session, session.message_count, now, sectionStatus ?? placedStatus);
+  // A message the machine has not taken is what this row needs the person for,
+  // so it takes the line. One whose pin stands over the wait has no fault to mark.
+  const undelivered = isPendingWorking ? null : machineLine(session, now);
+  // What kind of help it needs, said before the line while the card sits under Needs You.
+  const needWord = !isPendingSend && (sectionStatus ?? placedStatus) === "blocked" ? sessionNeedWord(session) : null;
+  const unresponsive = rowUnresponsive(session) && !keepsPinAt(session, now);
   // "Working" = the agent is actively running right now. The green pulse keys
   // off this ACTUAL state rather than the section the card lives in, so pinned
   // and flat-view cards — which always render with the "default" variant —
@@ -319,18 +327,18 @@ export function SessionCardView({
               {session.session_error && session.pending_api_error_kind !== "safety" && (
                 <span className="w-1.5 h-1.5 rounded-full bg-sol-red" title={session.session_error} />
               )}
-              {session.is_unresponsive && !session.session_error && (
+              {unresponsive && !session.session_error && (
                 <span className="w-1.5 h-1.5 rounded-full bg-sol-orange" title="Session unresponsive" />
               )}
-              {session.has_pending && !session.is_unresponsive && (
+              {session.has_pending && !unresponsive && (
                 <span className="w-1.5 h-1.5 rounded-full bg-sol-yellow" title="Message pending" />
               )}
               {/* Reuse the staleness-aware isLive so an aged-out subagent row
                   stops pulsing green, matching the main card and the bucket. */}
-              {isLive && !showBlockedBadge && !session.session_error && !session.is_unresponsive && !session.has_pending && (
+              {isLive && !showBlockedBadge && !session.session_error && !rowUnresponsive(session) && !session.has_pending && (
                 <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-sol-green" title="Live" />
               )}
-              {!isLive && !showBlockedBadge && !session.session_error && !session.is_unresponsive && !session.has_pending && session.message_count > 0 && (
+              {!isLive && !showBlockedBadge && !session.session_error && !rowUnresponsive(session) && !session.has_pending && session.message_count > 0 && (
                 <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/40 ring-1 ring-sol-text-dim/20" title="Idle" />
               )}
               {session.message_count > 0 && (
@@ -342,7 +350,8 @@ export function SessionCardView({
             </div>
           </div>
           {(worktreeChip || fleetChip) && <div className="flex min-w-0 gap-1.5 pl-[18px] mt-0.5">{worktreeChip}{fleetChip}</div>}
-          {stateView && (
+          {undelivered && <div data-sv-undelivered className="mt-0.5 text-meta text-sol-orange truncate leading-snug">{undelivered}</div>}
+          {stateView && !undelivered && (
             <div data-sv-state className="mt-0.5 flex items-start gap-1" title={stateView.text}>
               <Pin
                 className={`w-2 h-2 mt-[3px] shrink-0 ${stateView.status ? THREAD_STATE_STATUS_META[stateView.status].dot : THREAD_STATE_PIN_CLASS[stateView.freshness]}`}
@@ -368,17 +377,7 @@ export function SessionCardView({
         {!isForeignSession && (onClose || onDefer || onPin) && (
           <div data-sv-fade className={`absolute top-0 bottom-0 right-0 flex items-center gap-1 py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity pl-8 pr-2 bg-gradient-to-r from-transparent to-sol-bg-alt`}>
             {onClose && (
-              <ShortcutTooltip label={<SessionCloseTip session={session} />} action="session.close" side="left">
-              <button
-                aria-label="Close"
-                onClick={(e) => { e.stopPropagation(); onClose(session._id); }}
-                className="p-0.5 rounded text-sol-text-dim hover:text-sol-text transition-colors"
-              >
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-              </ShortcutTooltip>
+              <SessionActions id={session._id} onDone={() => onClose(session._id)} />
             )}
           </div>
         )}
@@ -386,16 +385,12 @@ export function SessionCardView({
           <div className="absolute top-1 right-1.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             {onKill && (
               <button
-                aria-label={isStashed || isClosedSession(session) ? "Kill" : "Remove from list"}
-                title={isStashed || isClosedSession(session) ? "Kill" : "Remove from list"}
+                aria-label={isStashed || isClosedSession(session) ? "Done" : "Remove from list"}
+                title={isStashed || isClosedSession(session) ? "Done" : "Remove from list"}
                 onClick={(e) => { e.stopPropagation(); onKill(session._id); }}
                 className="p-0.5 rounded text-sol-text-dim hover:text-sol-red transition-colors"
               >
-                {isStashed || isClosedSession(session) ? <Square aria-hidden data-kill-glyph className="w-3 h-3" /> : (
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                )}
+                <X aria-hidden className="w-3 h-3" />
               </button>
             )}
             {onRestore && (
@@ -510,11 +505,6 @@ export function SessionCardView({
             ) : null}
             </span>
           )}
-          {isStashed && isClosedHidden(session) && (
-            <span className="flex-shrink-0 flex items-center text-sol-text-dim" title="Closed">
-              <X className="w-3 h-3" aria-label="Closed" />
-            </span>
-          )}
           {/* Unread sits in the card's left margin, beside the title, so it
               marks the row without pushing the title off the shared edge. */}
           {isUnread && !isActive && <span data-sv-unread className="absolute left-[4px] flex"><UnreadDot /></span>}
@@ -585,7 +575,8 @@ export function SessionCardView({
             so the time sits on one right edge on every card, thumb or none. */}
         <div data-sv-band className="mt-0.5 min-w-0">
           <div data-sv-lines className="min-w-0 space-y-0.5">
-            {stateView && !session.implementation_session && (
+            {undelivered && <div data-sv-undelivered className="text-meta text-sol-orange truncate leading-snug">{undelivered}</div>}
+            {stateView && !undelivered && !session.implementation_session && (
               <div data-sv-state className={`flex items-baseline gap-1.5 ${stateView.freshness === "aging" ? "opacity-70" : ""}`} title={stateView.text}>
                 {/* The declared status is a coloured word that leads the line, so
                     every line of the card starts on the same edge. Working stays
@@ -595,13 +586,15 @@ export function SessionCardView({
                     {THREAD_STATE_STATUS_META[stateView.status].label}
                   </span>
                 )}
-                <span className="min-w-0 text-meta truncate leading-snug text-sol-text-secondary">
+                {needWord && <span data-sv-need className={`shrink-0 text-meta font-semibold ${THREAD_STATE_STATUS_META.blocked.dot}`}>{needWord}</span>}
+                <span className={`min-w-0 text-meta ${sectionStatus === "blocked" ? "line-clamp-2" : "truncate"} leading-snug text-sol-text-secondary`}>
                   {stateView.cardLine}
                 </span>
               </div>
             )}
-            {cardSummary && !stateView && !session.implementation_session && (
+            {cardSummary && !stateView && !undelivered && !session.implementation_session && (
               <div data-sv-summary className="text-meta text-sol-text-muted line-clamp-2 leading-snug whitespace-pre-line">
+                {needWord && <span data-sv-need className={`mr-1.5 font-semibold ${THREAD_STATE_STATUS_META.blocked.dot}`}>{needWord}</span>}
                 <FormattedSummary text={cardSummary} />
               </div>
             )}
@@ -734,6 +727,7 @@ export function SessionCardView({
             <WithOwnerMark withOwner={withOwner} withAgent={isWorking || (sectionStatus ?? placedStatus) === "dormant"} pendingSend={isPendingSend} />
             <CardStatusSignals
               session={session}
+              unresponsive={unresponsive}
               showBlockedBadge={showBlockedBadge}
               isWorking={isWorking}
               isLive={isLive}

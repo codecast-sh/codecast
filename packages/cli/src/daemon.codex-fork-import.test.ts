@@ -10,7 +10,7 @@ describe("Codex fork import identity", () => {
   test("uses a native UUID for temporary metadata, not the virtual conversation session id", () => {
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
-    expect(importer).toContain("generateCodexJsonl(exportData, { sessionId: randomUUID(), cwd })");
+    expect(importer).toContain("generateCodexJsonl(exportData, { sessionId: randomUUID(), cwd, modelProvider:");
     // A profile's fork history is written into the profile's own home, where its server will look for it.
     expect(importer).toContain('writeCodexSession(jsonl, importSessionId, "codecast-fork", (await import("./codexThreadHome.js")).ownHomeOf(codexProfilePool?.pinOf(conversationId)))');
     expect(importer).not.toContain("generateCodexJsonl(exportData, { sessionId })");

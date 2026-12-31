@@ -118,7 +118,7 @@ export interface StartedSessionEntry {
 }
 
 export function isResumeInvocation(agentType: AgentClientId, commandLine: string): boolean {
-  if (agentType === "antigravity") return /\s(?:--conversation|--continue|-c)(\s|=|$)/.test(commandLine); // agy reopens by id or the latest
+  if (agentType === "antigravity") return /\s(?:--conversation|--resume|-r|--continue|-c)(\s|=|$)/.test(commandLine); // agy reopens by id or the latest
   if (agentType === "codex" || agentType === "gemini" || agentType === "muse") {
     return /\s--resume(\s|$)/.test(commandLine) || /\sresume(\s|$)/.test(commandLine);
   }

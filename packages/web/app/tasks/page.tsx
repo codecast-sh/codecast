@@ -10,7 +10,6 @@ import { useTeamRosterIdentity, useViewerIdentity, type RosterIdentity } from ".
 import { useSyncTasks } from "../../hooks/useSyncTasks";
 import { TaskDetailContent } from "./[id]/page";
 import { DetailSplitLayout } from "../../components/DetailSplitLayout";
-import { dragCarriesPane } from "../../lib/stage";
 import { chainAssignees, sameAssigneeInfo } from "@codecast/shared/contracts/orgAssignee";
 import { useOrgRoles } from "../../hooks/useOrgRoles";
 import { useRolesAndPeopleOptions } from "../../hooks/useRolesAndPeopleOptions";
@@ -22,7 +21,8 @@ import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { GenericListView, ListGroup, ItemRowState } from "../../components/GenericListView";
 import { TaskMenuItems } from "../../components/menus/ObjectContextMenus";
 import { SegmentedToggle } from "../../components/SegmentedToggle";
-import { TaskRow, KanbanCard } from "../../components/tasks/TaskRow";
+import { TaskRow } from "../../components/tasks/TaskRow";
+import { KanbanView } from "../../components/tasks/KanbanView";
 import { CallListFeeder } from "../../components/tasks/TaskCallChip";
 
 // The personal space has no roster; a stable empty list keeps the memos quiet.
@@ -35,8 +35,7 @@ import { taskStatusMarkId } from "../../lib/marks/work";
 import { buildTaskGroups, canSubGroup, parseTaskGroup, taskGroupDropUpdates, TASK_AXES, TASK_AXIS_KEYS } from "../../lib/taskGrouping";
 import { normalizeTaskSort, taskDefaultDir } from "./taskSort";
 import { boardOrderedStatuses, statusByKey, statusVisual, statusWriteFields, taskStatusKey, taskStatusOf, useTeamTaskStatusList } from "../../lib/taskStatuses";
-import type { TeamTaskStatus } from "@codecast/shared/tasks";
-import { IssueLink } from "../../components/tasks/IssueLink";
+import { TaskIssueLink } from "../../components/tasks/IssueLink";
 import { useSyncRuns } from "../../hooks/useSyncRuns";
 import { toast } from "sonner";
 import { DEFAULT_LABELS } from "../../lib/labelColors";
@@ -48,11 +47,14 @@ import { undoAsOne } from "../../store/undoActions";
 import { FeatureUpsell } from "../../components/agentFeatures/FeatureUpsell";
 import { COMPLETION_WINDOWS, completionWindow, filterTasksByCompletion, pendingTaskCompletionsSig } from "../../lib/taskCompletion";
 import { CALLS_SOURCE, tasksForSource } from "../../lib/taskSource";
+import { tasksForTracker, trackerOf } from "../../lib/taskTracker";
+import { TRACKER_ORDER } from "../../lib/trackerLook";
+import { useTrackerFilter } from "../../hooks/useTrackerFilter";
+import { useT } from "../../hooks/useI18n";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { callTitle } from "../../lib/calls/roomLabels";
 import { isReadyInStore, readySig, UNBLOCKED_VIEW } from "../../lib/taskBlockers";
 import {
-  Plus,
   Circle,
   CircleDot,
   CircleDotDashed,
@@ -112,7 +114,7 @@ function TaskMiniCard({ task }: { task: TaskItem }) {
     <div className="flex items-center gap-2 rounded-md border border-sol-border/40 bg-sol-bg-alt/40 px-2.5 py-1.5 min-w-0">
       <Mark id={statusMark}><StatusIcon className={`w-3.5 h-3.5 flex-shrink-0 ${status.color}`} /></Mark>
       <ShortId id={task.short_id} className="text-xs text-sol-text-dim" />
-      {task.external && <IssueLink external={task.external} />}
+      {task.external && <TaskIssueLink external={task.external} />}
       <span className="text-xs text-sol-text truncate">{task.title}</span>
     </div>
   );
@@ -208,222 +210,6 @@ function TaskCombineDialog({ source, target, onClose }: {
   );
 }
 
-const COLUMN_DRAG_TYPE = "application/x-codecast-kanban-column";
-// A column mounts this many cards, then a "Show more" footer: every card holds
-// several store subscriptions, and Done or Backlog can hold thousands.
-const KANBAN_COLUMN_PAGE = 50;
-
-function KanbanView({
-  statuses,
-  onFilterLabel,
-  grouped,
-  keyFor,
-  hiddenStatuses,
-  onToggleHidden,
-  onCardClick,
-  onContextMenu,
-  onAddTask,
-  onStatusChange,
-  onReorder,
-  parentChipFor,
-}: {
-  /** The workspace's status vocabulary — one column per status, board-ordered. */
-  statuses: TeamTaskStatus[];
-  onFilterLabel: (label: string) => void;
-  grouped: Record<string, TaskItem[]>;
-  /** A task's current column key (resolved status id). */
-  keyFor: (t: TaskItem) => string;
-  hiddenStatuses: Set<string>;
-  onToggleHidden: (status: string) => void;
-  onCardClick: (task: TaskItem) => void;
-  onContextMenu: (e: React.MouseEvent, task: TaskItem) => void;
-  onAddTask: (status: string) => void;
-  onStatusChange: (task: TaskItem, newStatusKey: string) => void;
-  /** Persist a new column order (all status ids, board order). */
-  onReorder: (order: string[]) => void;
-  parentChipFor?: (task: TaskItem) => { short_id: string; title: string } | null;
-}) {
-  const visibleStatuses = statuses.filter((s) => !hiddenStatuses.has(s.id));
-  const hiddenWithTasks = statuses.filter((s) => hiddenStatuses.has(s.id));
-  const [dragging, setDragging] = useState<string | null>(null);
-  const [draggingCol, setDraggingCol] = useState<string | null>(null);
-  const [dragOver, setDragOver] = useState<string | null>(null);
-  // How many cards each column shows (KANBAN_COLUMN_PAGE until "Show more").
-  const [columnLimits, setColumnLimits] = useState<Record<string, number>>({});
-
-  const onDragStart = useCallback((e: React.DragEvent, shortId: string) => {
-    e.dataTransfer.setData("text/plain", shortId);
-    e.dataTransfer.effectAllowed = "move";
-    setDragging(shortId);
-  }, []);
-
-  const onDragEnd = useCallback(() => {
-    setDragging(null);
-    setDragOver(null);
-  }, []);
-
-  // Column drags ride a custom type so a drop can tell them apart from card
-  // drags (text/plain). Types are readable during dragover, data only on drop.
-  const onColDragStart = useCallback((e: React.DragEvent, status: string) => {
-    e.dataTransfer.setData(COLUMN_DRAG_TYPE, status);
-    e.dataTransfer.effectAllowed = "move";
-    setDraggingCol(status);
-  }, []);
-
-  const onColDragEnd = useCallback(() => {
-    setDraggingCol(null);
-    setDragOver(null);
-  }, []);
-
-  const onDrop = useCallback((e: React.DragEvent, targetStatus: string) => {
-    e.preventDefault();
-    setDragOver(null);
-    const colId = e.dataTransfer.getData(COLUMN_DRAG_TYPE);
-    if (colId) {
-      setDraggingCol(null);
-      if (colId === targetStatus) return;
-      // Dropping on a column takes its place: moving right lands after it,
-      // moving left lands before it. Hidden columns keep their slots.
-      const ids = statuses.map((s) => s.id);
-      const from = ids.indexOf(colId);
-      const to = ids.indexOf(targetStatus);
-      if (from < 0 || to < 0) return;
-      ids.splice(from, 1);
-      // After the removal, index `to` is after the target when moving right
-      // and before it when moving left, so the dragged column takes its place.
-      ids.splice(to, 0, colId);
-      onReorder(ids);
-      return;
-    }
-    const shortId = e.dataTransfer.getData("text/plain");
-    if (!shortId) return;
-    const allTasks = Object.values(grouped).flat();
-    const task = allTasks.find(t => t.short_id === shortId);
-    if (!task || keyFor(task) === targetStatus) {
-      setDragging(null);
-      return;
-    }
-    onStatusChange(task, targetStatus);
-    setDragging(null);
-  }, [grouped, keyFor, onStatusChange, onReorder, statuses]);
-
-  const handleDragOver = useCallback((e: React.DragEvent, status: string) => {
-    // A pane/session drag crossing the board belongs to the stage's split
-    // layer — lighting the column ring for it promises a drop this column
-    // can't perform.
-    if (dragCarriesPane(e.dataTransfer)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    setDragOver(status);
-  }, []);
-
-  const onDragLeave = useCallback(() => {
-    setDragOver(null);
-  }, []);
-
-  return (
-    <div className="flex-1 flex overflow-hidden">
-      <div className="flex-1 flex gap-3 overflow-x-auto px-4 py-4 pb-6">
-        {visibleStatuses.map((col) => {
-          const status = col.id;
-          const cfg = statusVisual(col, statuses);
-          const Icon = cfg.icon;
-          const tasks = grouped[status] || [];
-          const limit = columnLimits[status] ?? KANBAN_COLUMN_PAGE;
-          const shown = tasks.length > limit ? tasks.slice(0, limit) : tasks;
-          return (
-            <div
-              key={status}
-              onDrop={e => onDrop(e, status)}
-              onDragOver={e => handleDragOver(e, status)}
-              onDragLeave={onDragLeave}
-              className={`flex flex-col w-[272px] flex-shrink-0 min-h-0 rounded-lg transition-colors ${
-                dragOver === status ? "bg-sol-bg-alt/50 ring-1 ring-sol-yellow/30" : ""
-              } ${draggingCol === status ? "opacity-40" : ""}`}
-            >
-              <div
-                draggable
-                onDragStart={(e) => onColDragStart(e, status)}
-                onDragEnd={onColDragEnd}
-                className="flex items-center gap-2 px-1 py-2 mb-2 cursor-grab select-none"
-              >
-                <Mark id={taskStatusMarkId(col.category)} labeled><Icon className={`w-3.5 h-3.5 flex-shrink-0 ${cfg.color}`} /></Mark>
-                <span className="text-sm font-medium text-sol-text">{cfg.label}</span>
-                <span className="text-meta text-sol-text-dim tabular-nums">{tasks.length}</span>
-                <div className="ml-auto flex items-center">
-                  <button
-                    onClick={() => onToggleHidden(status)}
-                    title="Hide column"
-                    aria-label={`Hide ${cfg.label} column`}
-                    className="w-6 h-6 flex items-center justify-center rounded hover:bg-sol-bg-alt text-sol-text-dim hover:text-sol-text transition-colors"
-                  >
-                    <EyeOff className="w-3 h-3" />
-                  </button>
-                  <button
-                    onClick={() => onAddTask(status)}
-                    title="Add task"
-                    aria-label="Add task"
-                    className="w-6 h-6 flex items-center justify-center rounded hover:bg-sol-bg-alt text-sol-text-dim hover:text-sol-text transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-                {shown.map((task) => (
-                  <KanbanCard
-                    key={task._id}
-                    task={task}
-                    onFilterLabel={onFilterLabel}
-                    isDragging={dragging === task.short_id}
-                    onClick={() => onCardClick(task)}
-                    onContextMenu={(e) => onContextMenu(e, task)}
-                    onDragStart={(e) => onDragStart(e, task.short_id)}
-                    onDragEnd={onDragEnd}
-                    parentChip={parentChipFor?.(task)}
-                  />
-                ))}
-                {tasks.length > shown.length && (
-                  <button
-                    onClick={() => setColumnLimits((m) => ({ ...m, [status]: limit + KANBAN_COLUMN_PAGE }))}
-                    className="w-full py-2 text-meta text-sol-text-dim hover:text-sol-text rounded hover:bg-sol-bg-alt transition-colors"
-                  >
-                    Show {Math.min(KANBAN_COLUMN_PAGE, tasks.length - shown.length)} more · {tasks.length - shown.length} hidden
-                  </button>
-                )}
-                {tasks.length === 0 && (
-                  <div className="text-meta text-sol-text-dim text-center py-6">No tasks</div>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {hiddenWithTasks.length > 0 && (
-        <div className="w-44 border-l border-sol-border/20 px-3 py-4 flex-shrink-0 flex flex-col gap-1">
-          <p className="text-mark text-sol-text-dim uppercase tracking-widest mb-2 font-medium">Hidden columns</p>
-          {hiddenWithTasks.map((col) => {
-            const cfg = statusVisual(col, statuses);
-            const Icon = cfg.icon;
-            return (
-              <button
-                key={col.id}
-                onClick={() => onToggleHidden(col.id)}
-                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-sol-bg-alt text-sol-text-muted text-xs transition-colors text-left"
-              >
-                <Mark id={taskStatusMarkId(col.category)} labeled><Icon className={`w-3 h-3 flex-shrink-0 ${cfg.color}`} /></Mark>
-                <span className="flex-1 truncate">{cfg.label}</span>
-                <span className="text-meta text-sol-text-dim tabular-nums">{grouped[col.id]?.length || 0}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
 
 function useTaskUrlState(scoped = false) {
   const searchParams = useSearchParams();
@@ -471,6 +257,12 @@ function useTaskUrlState(scoped = false) {
   const session = hasUrlParams
     ? (searchParams.get("session") || "")
     : (taskView?.session ?? "");
+  const tracker = hasUrlParams
+    ? (searchParams.get("tracker") || "")
+    : (taskView?.tracker ?? "");
+  const trackerScope = hasUrlParams
+    ? (searchParams.get("tracker_scope") || "")
+    : (taskView?.tracker_scope ?? "");
   const completed = completionWindow(hasUrlParams ? searchParams.get("completed") : taskView?.completed);
   const effectivePrefs = useMemo(() => ({
     ...taskView,
@@ -479,8 +271,8 @@ function useTaskUrlState(scoped = false) {
     sort: rawSort,
     dir: rawDir,
     source: sourceFilter,
-    session, completed,
-  }), [taskView, status, view, rawGroup, rawSort, rawDir, priority, label, assignee, statuses, sourceFilter, session, completed]);
+    session, completed, tracker, tracker_scope: trackerScope,
+  }), [taskView, status, view, rawGroup, rawSort, rawDir, priority, label, assignee, statuses, sourceFilter, session, completed, tracker, trackerScope]);
 
   const setParam = useCallback((updates: Record<string, string>) => {
     const prefs: Record<string, any> = {};
@@ -532,11 +324,13 @@ function useTaskUrlState(scoped = false) {
       ["source", sourceFilter],
       ["session", session],
       ["completed", completed],
+      ["tracker", tracker],
+      ["tracker_scope", trackerScope],
     ];
     for (const [k, v] of entries) if (v) params.set(k, v);
     const qs = params.toString();
     return sharePageUrl(`/tasks${qs ? `?${qs}` : ""}`);
-  }, [status, view, group, sort, dir, priority, label, assignee, statuses, sourceFilter, session, completed]);
+  }, [status, view, group, sort, dir, priority, label, assignee, statuses, sourceFilter, session, completed, tracker, trackerScope]);
 
   // Replace the whole pref set rather than merging into it. Restoring a saved
   // view has to REMOVE filters the view doesn't carry, which a merge can't do —
@@ -570,7 +364,7 @@ function useTaskUrlState(scoped = false) {
   const setSort = useCallback((s: string) => setParam({ sort: s, dir: taskDefaultDir(s) }), [setParam]);
   const toggleSortDir = useCallback(() => setParam({ dir: dir === "asc" ? "desc" : "asc" }), [setParam, dir]);
 
-  return { status, view, group, sort, dir, priority, label, assignee, statuses, sourceFilter, session, completed, effectivePrefs, setParam, setTaskView, setGroup, primaryAxis, secondaryAxis, setPrimaryAxis, setSecondaryAxis, setSort, toggleSortDir, buildShareUrl };
+  return { status, view, group, sort, dir, priority, label, assignee, statuses, sourceFilter, session, completed, tracker, trackerScope, effectivePrefs, setParam, setTaskView, setGroup, primaryAxis, secondaryAxis, setPrimaryAxis, setSecondaryAxis, setSort, toggleSortDir, buildShareUrl };
 }
 
 /**
@@ -599,7 +393,8 @@ const renderTaskPreview = (t: TaskItem, onClose: () => void, onOpen: () => void)
 export function TaskListContent({ projectId, scope }: { projectId?: string; scope?: TaskListScope } = {}) {
   const router = useRouter();
   const params = useParams();
-  const { status: urlStatus, view: viewMode, group, sort, dir, priority: priorityFilter, label: labelFilter, assignee: assigneeFilter, statuses: statusesFilter, sourceFilter, session: sessionFilter, completed: completedFilter, effectivePrefs, setParam, setTaskView, setGroup, primaryAxis, secondaryAxis, setPrimaryAxis, setSecondaryAxis, setSort, toggleSortDir, buildShareUrl } = useTaskUrlState(!!scope || !!projectId);
+  const { status: urlStatus, view: viewMode, group, sort, dir, priority: priorityFilter, label: labelFilter, assignee: assigneeFilter, statuses: statusesFilter, sourceFilter, session: sessionFilter, completed: completedFilter, tracker: trackerFilter, trackerScope, effectivePrefs, setParam, setTaskView, setGroup, primaryAxis, secondaryAxis, setPrimaryAxis, setSecondaryAxis, setSort, toggleSortDir, buildShareUrl } = useTaskUrlState(!!scope || !!projectId);
+  const t = useT();
   const completionClock = useCoarseNow(60_000);
   const pendingCompletions = useInboxStore((s) => completedFilter ? pendingTaskCompletionsSig(s.pending) : "");
   const setTaskFilter = useInboxStore((s) => s.setTaskFilter);
@@ -632,12 +427,6 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
   // (initiatives-projects-role-page.md I1).
   const initiatives = useInitiatives();
   const initiativeOfProject = useMemo(() => projectInitiativeIndex(initiatives), [initiatives]);
-  // Grouping by project is meaningless inside one project — every row shares
-  // it, and so its initiative. A workspace with no initiatives offers no axis.
-  const axisKeys = useMemo(
-    () => TASK_AXIS_KEYS.filter((k) => !(projectId && (k === "project" || k === "initiative")) && !(k === "initiative" && initiatives.length === 0)),
-    [projectId, initiatives.length]
-  );
   // The view is shareable from wherever it is rendered; only the path differs,
   // since the filters/sort/grouping travel in the query string either way.
   const shareUrl = useCallback(() => {
@@ -827,7 +616,10 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
   }, [tasksList]);
 
   // Source filtering applied before other filters (tasksForSource).
-  const sourceFilteredTasks = useMemo(() => tasksForSource(tasksList, sourceFilter), [tasksList, sourceFilter]);
+  const sourceRows = useMemo(() => tasksForSource(tasksList, sourceFilter), [tasksList, sourceFilter]);
+  // The Tracker filter rides the same pass, so the pills' counts, the board and
+  // the empty state all see the rows it keeps, as they do for Source.
+  const sourceFilteredTasks = useMemo(() => tasksForTracker(sourceRows, trackerFilter, trackerScope), [sourceRows, trackerFilter, trackerScope]);
 
   const completionTick = completedFilter ? completionClock : 0;
   const completionFilteredTasks = useMemo(
@@ -914,6 +706,20 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
     return assigneeResolvedTasks.filter(sessionFilter === "has" ? taskHasSession : (t) => !taskHasSession(t));
   }, [assigneeResolvedTasks, sessionFiltering, sessionFilter, taskActiveSessions]);
 
+  // Trackers (lib/taskTracker): the filter, what rows show of their tracker, the board's lanes.
+  const groupsByTracker = parseTaskGroup(group).includes("tracker");
+  const { trackers, defs: trackerDefs, rowIcons, lanes: trackerLanes, canAdd: trackerCanAdd } = useTrackerFilter({
+    rows: tasksList, counted: sourceRows, filtered: filteredTasks, trackerFilter, scope: trackerScope,
+    grouped: groupsByTracker, scoped: !!projectId || !!scope, setParam,
+  });
+  // Grouping by project is meaningless inside one project — every row shares
+  // it, and so its initiative. A workspace with no initiatives offers no axis.
+  // The Tracker axis is offered where the workspace has one (or one is chosen already).
+  const axisKeys = useMemo(
+    () => TASK_AXIS_KEYS.filter((k) => !(projectId && (k === "project" || k === "initiative")) && !(k === "initiative" && initiatives.length === 0) && !(k === "tracker" && trackers.length === 0 && !groupsByTracker)),
+    [projectId, initiatives.length, trackers.length, groupsByTracker]
+  );
+
   // One comparator drives both the flat list and within-group ordering, so the
   // chosen sort field + direction applies everywhere. Ties fall back to a stable
   // status→priority→recency chain (direction-independent) so equal keys don't
@@ -966,7 +772,7 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
     return Object.fromEntries(callRows.map((c) => [String(c._id), { title: callTitle(c, s as any), short_id: c.short_id ?? undefined, started_at: c.started_at }]));
   }, [callRows]);
   const groupCtx = useMemo(
-    () => ({ projects, onFilterLabel: (label: string) => setParam({ label }), taskStatuses, roles: orgRoles, teamMembers, currentUser, initiativeOfProject, calls }),
+    () => ({ projects, onFilterLabel: (label: string) => setParam({ label }), taskStatuses, roles: orgRoles, teamMembers, currentUser, initiativeOfProject, calls, trackerOrder: TRACKER_ORDER }),
     [projects, setParam, taskStatuses, orgRoles, teamMembers, currentUser, initiativeOfProject, calls]
   );
 
@@ -1005,10 +811,10 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
       if (isReadyInStore(t, storeTasks, viewerId)) counts[UNBLOCKED_VIEW]++;
     }
     // The Huddles pill counts across sources: its rows are every active task
-    // pulled from a call, whichever source the list shows now.
-    counts[HUDDLES_TAB] = tasksForSource(tasksList, CALLS_SOURCE).length;
+    // pulled from a call, whichever source the list shows now (and in the tracker chosen).
+    counts[HUDDLES_TAB] = tasksForTracker(tasksForSource(tasksList, CALLS_SOURCE), trackerFilter, trackerScope).length;
     return counts;
-  }, [completionFilteredTasks, kanbanKeyFor, blockerSig, viewerId, tasksList]);
+  }, [completionFilteredTasks, kanbanKeyFor, blockerSig, viewerId, tasksList, trackerFilter, trackerScope]);
   // One status vocabulary, two controls over it. The pills carry the three
   // answers people want without thinking — the live work, everything, the
   // finished work — and every finer selection (one status, a handful, a team's
@@ -1221,9 +1027,10 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
         collapsed={collapsedIds.has(task._id)}
         onToggleCollapse={(nest?.visibleDescendants ?? 0) > 0 || collapsedIds.has(task._id) ? () => toggleCollapsed(task._id) : undefined}
         parentChip={parentRow ? { id: parentRow._id, short_id: parentRow.short_id, title: parentRow.title } : null}
+        trackerIcon={rowIcons}
       />
     );
-  }, [isBotView, handleTriage, viewNesting, familyIndex, tasksById, collapsedIds, toggleCollapsed, groupCtx.onFilterLabel]);
+  }, [rowIcons, isBotView, handleTriage, viewNesting, familyIndex, tasksById, collapsedIds, toggleCollapsed, groupCtx.onFilterLabel]);
 
   return (
     <>
@@ -1261,13 +1068,13 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
           groupBy={primaryAxis}
           groupOptions={[
             { value: "none", label: "No grouping" },
-            ...axisKeys.map((k) => ({ value: k, label: TASK_AXES[k].label })),
+            ...axisKeys.map((k) => ({ value: k, label: k === "tracker" ? t("Tracker") : TASK_AXES[k].label })),
           ]}
           onGroupChange={setPrimaryAxis}
           subGroupBy={secondaryAxis}
           subGroupOptions={[
             { value: "none", label: "Nothing" },
-            ...axisKeys.filter((k) => canSubGroup(primaryAxis, k)).map((k) => ({ value: k, label: TASK_AXES[k].label })),
+            ...axisKeys.filter((k) => canSubGroup(primaryAxis, k)).map((k) => ({ value: k, label: k === "tracker" ? t("Tracker") : TASK_AXES[k].label })),
           ]}
           onSubGroupChange={setSecondaryAxis}
           sortBy={sort}
@@ -1282,7 +1089,7 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
           sortDir={dir}
           onSortDirChange={toggleSortDir}
           filters={{
-            hasActive: !!(priorityFilter || labelFilter || assigneeFilter || sourceFilter || sessionFilter || completedFilter || (statusFilter && statusFilter !== "all")),
+            hasActive: !!(priorityFilter || labelFilter || assigneeFilter || sourceFilter || trackerFilter || sessionFilter || completedFilter || (statusFilter && statusFilter !== "all")),
             defs: [
               {
                 key: "status", label: "Status", icon: <Circle className="w-3 h-3" />, value: statusFilterValue, multi: true,
@@ -1334,6 +1141,9 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
                 ],
                 onChange: (v: string) => setParam({ session: v }),
               },
+              // Which tracker a task lives in: beside Source, which is about who
+              // made the task. Empty where the workspace uses no tracker.
+              ...trackerDefs,
               // Agent-internal work, mined suggestions, and the combined view
               // live here, tucked in the filter popover — the board is the
               // default and gets no header control of its own.
@@ -1350,7 +1160,7 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
                 onChange: (v: string) => setParam({ source: v }),
               },
             ],
-            onClear: () => setParam({ status: "", statuses: "", priority: "", label: "", assignee: "", source: "", session: "", completed: "" }),
+            onClear: () => setParam({ status: "", statuses: "", priority: "", label: "", assignee: "", source: "", session: "", completed: "", tracker: "", tracker_scope: "" }),
             onSaveView: handleSaveView,
             dirtyView,
           }}
@@ -1369,7 +1179,7 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
             // a narrower filter emptied it. Readiness turns tasks away for more
             // than blockers (superseded, a parent being worked), so the words
             // name what holds them without claiming every one waits.
-            statusFilter === UNBLOCKED_VIEW && !(priorityFilter || labelFilter || assigneeFilter || sessionFilter) ? (
+            statusFilter === UNBLOCKED_VIEW && !(priorityFilter || labelFilter || assigneeFilter || sessionFilter || trackerFilter) ? (
               taskCounts.open ? (
                 <>
                   Nothing can start right now
@@ -1450,6 +1260,10 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
                 }
                 toast.success(`${task.short_id} \u2192 ${target.name}`);
               }}
+              lanes={trackerLanes}
+              laneOf={trackerOf}
+              trackerIcon={rowIcons}
+              canAdd={trackerCanAdd}
               parentChipFor={(t) => {
                 const p = t.parent_id ? (tasksById[String(t.parent_id)] as TaskItem | undefined) : undefined;
                 return p ? { short_id: p.short_id, title: p.title } : null;

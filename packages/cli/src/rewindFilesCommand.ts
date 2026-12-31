@@ -6,7 +6,7 @@
  */
 
 import { REWIND_FILES_LIST_CAP, type RewindFilesArgs, type RewindFilesReply, type RewindFilesStaged } from "@codecast/shared/contracts";
-import { RewindRefused, diffRewind, keepRewind, planRewind, putBackRewind, readStaged, stageRewind, type RewindPlan, type RewindRow, type StagedRewind } from "./rewindTree.js";
+import { RewindRefused, ownTrees, diffRewind, keepRewind, planRewind, putBackRewind, readStaged, stageRewind, type RewindPlan, type RewindRow, type StagedRewind } from "./rewindTree.js";
 
 export type RewindFilesDeps = {
   /** The checkout's root. */
@@ -75,10 +75,17 @@ export async function runRewindFilesCommand(args: RewindFilesArgs, deps: RewindF
       return { ...base, staged: null, staged_conversation_id: kept.conversation_id, cleared_id: kept.id };
     }
     if (typeof args.message_ts !== "number") return { ...base, refused: "no message time to rewind to" };
-    if (deps.snapshotsOff) return { ...base, refused: "turn snapshots are off on this machine, so there is no record to rewind from" };
     let { rows, truncated } = await deps.rows();
     const lastRecorded = Math.max(0, ...rows.map((r) => r.turn_completed_at ?? 0));
-    if (deps.lastTurnEnd && deps.lastTurnEnd > args.message_ts && lastRecorded < deps.lastTurnEnd - 1_000) {
+    const missingLast = deps.lastTurnEnd && deps.lastTurnEnd > args.message_ts && lastRecorded < deps.lastTurnEnd - 1_000;
+    if (deps.snapshotsOff && (missingLast || !rows.length || ownTrees(rows, args.message_ts).startIsCommit)) {
+      return {
+        ...base, snapshots_off: true,
+        refused: "Automatic snapshots are off on this machine. The saved history does not cover this turn.",
+        ...withStaged(await readStaged(deps.root)),
+      };
+    }
+    if (deps.lastTurnEnd && missingLast) {
       // Still within the daemon's own delay: it will land. Long past it (a
       // slow checkout parked, a failed record): take it now, or the session
       // could never be rewound until another turn ends.

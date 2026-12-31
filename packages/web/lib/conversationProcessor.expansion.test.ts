@@ -78,3 +78,9 @@ describe("commandExpansionName", () => {
     expect(commandExpansionName({ content: INVOCATION.content }, { content: EXPANSION, timestamp: T0 })).toBeNull();
   });
 });
+
+test("ordinary neighbours and distant commands do not read an expansion body", () => {
+  const body = { timestamp: T0, get content(): string { throw new Error("read a body that cannot be a command expansion"); } };
+  expect(commandExpansionName({ content: "An ordinary prompt", timestamp: T0 }, body)).toBeNull();
+  expect(commandExpansionName({ ...INVOCATION, timestamp: T0 - 10_000 }, body)).toBeNull();
+});

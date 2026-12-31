@@ -126,15 +126,18 @@ describe("cast ship land with the landing gate as the switch", () => {
     } finally { s.done(); }
   }, T);
 
-  test("gate on: a before-merge step that deploys nothing (the typing guard) is left to CI, and the Convex deploy still goes out", async () => {
+  test("gate on: a before-merge step that deploys nothing (the typing guard) is left to CI, and the Convex deploy still goes out, told the commit CI passed", async () => {
     const s = setup();
     try {
-      gateOn(s);
+      const asks = gateOn(s);
       const head = checkAndDeploy(s);
       const ran: string[] = [];
-      const r = await s.land(head, { runStep: async (cmd) => { ran.push(cmd); return { code: 0, output: "" }; } });
+      let passed: string | undefined, from = "";
+      const r = await s.land(head, { runStep: async (cmd, cwd, _log, env) => { ran.push(cmd); passed = env?.CAST_LANDING_CI_SHA; from = s.git(cwd, "rev-parse", "HEAD"); return { code: 0, output: "" }; } });
       expect(r.code).toBe(0);
       expect(ran).toEqual(["convex"]);
+      expect(passed).toBe(from);
+      expect(asks).toEqual([from]);
     } finally { s.done(); }
   }, T);
 
@@ -143,7 +146,7 @@ describe("cast ship land with the landing gate as the switch", () => {
     try {
       const head = checkAndDeploy(s);
       const ran: string[] = [];
-      const r = await s.land(head, { runStep: async (cmd) => { ran.push(cmd); return { code: 0, output: "" }; } });
+      const r = await s.land(head, { runStep: async (cmd, _cwd, _log, env) => { ran.push(cmd); expect(env).not.toHaveProperty("CAST_LANDING_CI_SHA"); return { code: 0, output: "" }; } });
       expect(r.code).toBe(0);
       expect(ran).toEqual(["typing-guard", "convex"]);
     } finally { s.done(); }
@@ -187,6 +190,21 @@ describe("cast ship land with the landing gate as the switch", () => {
         expect(r.code).toBe(2);
         expect(r.line).toContain(`left this change unchecked under ${mark}'s landing gate, but Land reads ${repository ? `${repository}'s gate` : "no repository here"}`);
         expect(s.originMain()).toBe(main);
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("an empty mark, left where nothing judged the change and no machine could check it: refused with the gate off, landed on CI's pass with it on", async () => {
+    for (const on of [false, true]) {
+      const s = setup();
+      try {
+        if (on) gateOn(s);
+        const main = s.main();
+        const head = s.branch("feature.txt", "new\n");
+        leftUnchecked(s, "");
+        const r = await s.land(head);
+        expect(r.code).toBe(on ? 0 : 2);
+        if (!on) expect([r.line.includes("nothing has judged this change"), s.originMain()]).toEqual([true, main]);
       } finally { s.done(); }
     }
   }, T);

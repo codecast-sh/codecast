@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import type { SideSession } from "./sideSessions.js";
 import type { AgentStatus } from "@codecast/shared/contracts";
 import type { HibernationPassIo } from "./daemon.js";
 import { createHibernationHarness } from "./test-helpers/hibernationHarness.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
-import { parkPlanRefusal, resolveAgentPid } from "./daemon.js";
+import { parkPlanRefusal } from "./daemon.js";
+import { resolveAgentPid } from "./paneAgent.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -252,14 +254,14 @@ describe("finding the agent inside its pane", () => {
 // is read: the park would end panes nobody judged.
 describe("judging the plan the park will stop", () => {
   const target = { session: "$1", pane: "%1", pid: 4242, agentPid: 4243, start: "", stamp: "s", conversationStamp: "c" };
-  const plan = { roots: [4242], targets: [], panePids: [4242], sideSessions: [] as string[], complete: true };
+  const plan = { roots: [4242], targets: [], panePids: [4242], owner: {}, sideSessions: [] as SideSession[], complete: true };
   test("an unreadable or short plan refuses", async () => {
     expect(await parkPlanRefusal(null, target)).toBe("kill-set-unreadable");
     expect(await parkPlanRefusal({ ...plan, complete: false }, target)).toBe("kill-set-unreadable");
     expect(await parkPlanRefusal({ ...plan, panePids: [] }, target)).toBe("kill-set-unreadable");
   });
   test("the agent's side sessions refuse", async () => {
-    expect(await parkPlanRefusal({ ...plan, sideSessions: ["dev-server"] }, target)).toBe("park-reaches-side-sessions");
+    expect(await parkPlanRefusal({ ...plan, sideSessions: [{ name: "dev-server", server: [], panes: [], marked: false }] }, target)).toBe("park-reaches-side-sessions");
   });
   test("a plan of nothing beyond the pane passes", async () => {
     expect(await parkPlanRefusal(plan, target)).toBeNull();

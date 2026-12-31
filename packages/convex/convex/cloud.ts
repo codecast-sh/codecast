@@ -9,37 +9,42 @@
  * here; from that point every existing rail — start_session routing, pending
  * message delivery, resume on wake — treats it like any other device.
  */
-
+import { requirePlaceable } from "./lib/recordsMachine";
+import { performSetCloudAutoscale, performSetRoutingPool, requireInPool } from "./lib/machineSettings";
+import { placementScope } from "../../shared/contracts/routingPool";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { action, internalQuery, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
+import { poolMasks } from "./lib/poolLogins";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { internal } from "./_generated/api";
 import { grantsContentsWrite, installationForRepo } from "./githubApp";
+import { getInstallationToken } from "./lib/githubAppToken";
+import { installationSaysCanPush, viewerCanPush } from "./lib/githubRest";
+import { appPushAsk, appPushRefusal, type AppPushAsk } from "./lib/hostPushAccess";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueueStartSession } from "./lib/startQueue";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { releasePreviousOwner } from "./sessionRelease";
 import { requireClaudeProfileOn } from "./sessionLaunch";
-import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, isCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
+import { checkoutInUseMessage, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, deviceDisplayName, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudPlacementProgress, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
-import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
-import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
-
+import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, placementFailureText, spawnerNotice } from "./cloudPlacement";
+import { githubAccessAdvice, githubAccessGap } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
+import { handleCancelPeerBrowserExec, handleRequestPeerBrowserExec, handleRequestPeerBrowserLink } from "./lib/peerBrowser";
 // The park/prepare logic moved to cloudPlacement.ts (a leaf every creator can
 // import); re-exported here for older importers.
 export { enqueueCloudSpawn } from "./cloudPlacement";
-
 // The occupancy lookup, the mode validator and the seed validators live in
 // cloudPlacement.ts (the leaf devices.ts / conversations.ts / dispatch.ts /
 // spawn.ts import); this module re-exports them beside the mutations that
 // use them.
 export { cloudSeedArg, cloudStartFromArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
-
 async function getAuthenticatedUserId(ctx: { db: any }, apiToken?: string): Promise<Id<"users"> | null> {
   const sessionUserId = await getAuthUserId(ctx as any);
   if (sessionUserId) return sessionUserId;
@@ -49,7 +54,6 @@ async function getAuthenticatedUserId(ctx: { db: any }, apiToken?: string): Prom
   }
   return null;
 }
-
 /**
  * Place a conversation on the cloud host: the worktree the laptop just
  * acquired there becomes its project path, the host's device its owner, and
@@ -102,10 +106,11 @@ export const placeConversation = mutation({
     if (!device) throw new Error(`Unknown device ${args.device_id}`);
     await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv), apiToken: args.api_token }, "cloud_hosts_disabled");
     requireClaudeProfileOn(conv, device);
-
     const fence = placementFence(conv, args.expect_token);
     if (fence) return { placed: false as const, reason: fence, command_id: null, owner_device_id: conv.owner_device_id ?? null };
+    await requirePlaceable(ctx, conv, args.device_id);
     const priorOwner: string | undefined = conv.owner_device_id;
+    await requireInPool(ctx, userId, conv, args.device_id);
     const mode: CloudWorkspaceMode | undefined = args.cloud_workspace
       ?? (conv.cloud_workspace as CloudWorkspaceMode | undefined)
       ?? (args.worktree_name ? "isolated" : undefined);
@@ -116,7 +121,6 @@ export const placeConversation = mutation({
       const occupant = await findSharedCheckoutOccupant(ctx, userId, args.device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString() });
       if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
     }
-
     await ctx.db.patch(args.conversation_id, {
       owner_device_id: args.device_id,
       project_path: args.project_path,
@@ -133,7 +137,12 @@ export const placeConversation = mutation({
       cloud_placement_token: undefined,
       cloud_placement_failed_at: undefined,
       cloud_context_too_large: undefined,
-      cloud_placement_progress: undefined,
+      cloud_machine_default: undefined,
+      // A session that went to another host than the one asked for keeps
+      // saying so; any other placement leaves nothing behind.
+      cloud_placement_progress: conv.cloud_placement_progress?.moved_from
+        ? { ...conv.cloud_placement_progress, host_device_id: args.device_id, lines: [], placed_at: Date.now() }
+        : undefined,
       session_error: undefined,
       updated_at: Date.now(),
     });
@@ -148,7 +157,6 @@ export const placeConversation = mutation({
         newDeviceId: args.device_id,
       });
     }
-
     let commandId: Id<"daemon_commands"> | null = null;
     if (args.start) {
       commandId = await enqueueStartSession(ctx, userId, {
@@ -159,7 +167,7 @@ export const placeConversation = mutation({
         sessionId: conv.session_id,
         model: args.model,
         effort: args.effort,
-        ccAccount: args.cc_account,
+        ccAccount: args.cc_account ? (await poolMasks(ctx, userId)).unAccount(args.cc_account, args.device_id) : args.cc_account,
         targetDeviceId: args.device_id,
       });
     }
@@ -171,7 +179,6 @@ export const placeConversation = mutation({
     return { placed: true as const, command_id: commandId, owner_device_id: args.device_id };
   },
 });
-
 /**
  * Claim the host's main checkout for a parked row BEFORE the laptop touches
  * it. `cast cloud start --workspace shared` runs this right after the wake and
@@ -203,6 +210,7 @@ export const claimSharedCheckout = mutation({
     if (conv.cloud_placement !== "pending") return { claimed: false as const, reason: "not_pending" as const };
     const fence = placementFence(conv, args.expect_token);
     if (fence) return { claimed: false as const, reason: fence };
+    await requirePlaceable(ctx, conv, args.device_id);
     const occupant = await findSharedCheckoutOccupant(ctx, userId, args.device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString() });
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
     requireClaudeProfileOn(conv, device);
@@ -216,7 +224,6 @@ export const claimSharedCheckout = mutation({
     return { claimed: true as const };
   },
 });
-
 /**
  * Why a fenced placement must be refused, or null to proceed. Pure, so the
  * park→un-park→park race is testable: two children both see "pending", but
@@ -266,11 +273,14 @@ export const reportPlacementFailure = mutation({
     if (!conv || conv.user_id.toString() !== userId.toString()) return { recorded: false as const, reason: "not_yours" };
     const fence = placementFence(conv, args.placement_token);
     if (fence) return { recorded: false as const, reason: fence };
-    const progress = (conv as any).cloud_placement_progress;
+    const progress = conv.cloud_placement_progress?.token === args.placement_token ? conv.cloud_placement_progress : undefined;
+    const error = await placementFailureText(ctx, userId, progress as CloudPlacementProgress | undefined, args.error);
+    const notice = await spawnerNotice(ctx, conv, error, args.placement_token);
+    if (notice) await enqueuePendingMessage(ctx, notice.spawner, conv.user_id, notice.message);
     await ctx.db.patch(args.conversation_id, {
-      session_error: args.error,
+      session_error: error,
       cloud_placement_failed_at: Date.now(),
-      ...(progress && progress.token === args.placement_token ? { cloud_placement_progress: { ...progress, failed_at: Date.now() } } : {}),
+      ...(progress ? { cloud_placement_progress: { ...progress, failed_at: Date.now() } } : {}),
       cloud_context_too_large: args.context_too_large?.files.length ? { ...args.context_too_large, files: args.context_too_large.files.slice(0, CLOUD_LEAVE_OUT_MAX) } : undefined,
       updated_at: Date.now(),
     });
@@ -320,7 +330,12 @@ export const placementTarget = query({
     if (!userId) return null;
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || conv.user_id.toString() !== userId.toString()) return null;
+    const fleet = await ctx.db.query("devices").withIndex("by_user_id", q => q.eq("user_id", userId)).collect();
+    const scope = placementScope(fleet, conv.owner_device_id, conv.team_id);
     return {
+      routing_pool: scope.pool,
+      eligible_hosts: scope.eligible,
+      other_pool_hosts: scope.elsewhere,
       project_path: conv.project_path ?? null,
       git_root: conv.git_root ?? null,
       agent_type: conv.agent_type ?? null,
@@ -330,6 +345,7 @@ export const placementTarget = query({
       cloud_workspace: (conv as any).cloud_workspace ?? null,
       cloud_checkout_path: (conv as any).cloud_checkout_path ?? null,
       cloud_start_from: (conv as any).cloud_start_from ?? null,
+      machine_default: conv.cloud_machine_default === true,
       git_remote_url: normalizeRemoteAddress(conv.git_remote_url ?? null),
       worktree_name: conv.worktree_name ?? null,
       model: conv.model ?? null,
@@ -459,7 +475,7 @@ export const requestBrowserSync = mutation({
     all: v.optional(v.boolean()),
     /** Attribution only; must be the caller's row. Dropped (not refused) when it does not run on device_id. */
     conversation_id: v.optional(v.id("conversations")),
-    /** Carry via this laptop instead of the most recently seen one. */
+    /** Carry via this laptop instead of the one that manages the host. */
     via_device_id: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -499,12 +515,20 @@ export const requestBrowserSync = mutation({
       .query("devices")
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
-    const preparer = pickOnlineLocalDevice(devices, now, args.via_device_id);
+    // The managing laptop has this host in its registry and holds its SSH key.
+    // A recent heartbeat alone says nothing about whether it can carry here.
+    const sourceDevice = args.via_device_id ?? host.cloud_host?.managed_by;
+    const preparer = pickOnlineLocalDevice(devices, now, sourceDevice);
     if (!preparer) {
+      // Every cast on a host knows a refusal to retry by the words "not one of
+      // your online laptops" (cli browser/sync.ts), so each sentence keeps them.
+      if (args.via_device_id) throw new Error(`device ${args.via_device_id.slice(0, 8)} is not one of your online laptops`);
+      if (!sourceDevice) throw new Error("No online laptop can carry your logins — start the codecast daemon on your laptop (or wake it) and retry");
+      const manager = devices.find((d) => d.device_id === sourceDevice && !d.is_remote);
       throw new Error(
-        args.via_device_id
-          ? `device ${args.via_device_id.slice(0, 8)} is not one of your online laptops`
-          : "No online laptop can carry your logins — start the codecast daemon on your laptop (or wake it) and retry",
+        manager
+          ? `${deviceDisplayName(manager)} manages this host and is not one of your online laptops right now. Wake it and retry, or name another laptop with --via <device-id>`
+          : `The laptop that manages this host (device ${sourceDevice.slice(0, 8)}) is not one of your online laptops. Name another laptop with --via <device-id>`,
       );
     }
     const commandId = await ctx.db.insert("daemon_commands", {
@@ -524,10 +548,27 @@ export const requestBrowserSync = mutation({
   },
 });
 
+export const requestPeerBrowserLink = mutation({
+  args: { api_token: v.optional(v.string()), device_id: v.string(), token_hash: v.string(), tailnet: v.object({ ip: v.string(), name: v.string() }), selector: v.optional(v.string()), conversation_id: v.optional(v.id("conversations")) },
+  handler: (ctx, args) => handleRequestPeerBrowserLink(ctx, args, getAuthenticatedUserId),
+});
+
+export const requestPeerBrowserExec = mutation({
+  args: { api_token: v.optional(v.string()), device_id: v.string(), argv: v.array(v.string()), selector: v.optional(v.string()), conversation_id: v.optional(v.id("conversations")), session_key: v.optional(v.string()) },
+  handler: (ctx, args) => handleRequestPeerBrowserExec(ctx, args, getAuthenticatedUserId),
+});
+
+export const cancelPeerBrowserExec = mutation({
+  args: { api_token: v.optional(v.string()), command_id: v.id("daemon_commands") },
+  handler: (ctx, args) => handleCancelPeerBrowserExec(ctx, args, getAuthenticatedUserId),
+});
+
+const OUTCOME_COMMANDS = new Set(["cloud_browser_sync", "cloud_live_sync", "peer_browser_link", "peer_browser_exec"]);
+
 /**
- * The outcome of one browser-sync request, for the host CLI's poll. The
- * host authenticates with its api token (users.getCommandResult is session
- * only), and the query exposes only this feature's rows.
+ * The outcome of one browser-sync or peer-browser request, for the host CLI's
+ * poll. The host authenticates with its api token (users.getCommandResult is
+ * session only), and the query exposes only this feature's rows.
  */
 export const commandOutcome = query({
   args: { api_token: v.optional(v.string()), command_id: v.id("daemon_commands") },
@@ -535,7 +576,7 @@ export const commandOutcome = query({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const cmd = await ctx.db.get(args.command_id);
-    if (!cmd || cmd.user_id.toString() !== userId.toString() || (cmd.command !== "cloud_browser_sync" && cmd.command !== "cloud_live_sync")) return null;
+    if (!cmd || cmd.user_id.toString() !== userId.toString() || !OUTCOME_COMMANDS.has(cmd.command)) return null;
     return {
       executed_at: cmd.executed_at ?? null,
       result: cmd.result ?? null,
@@ -583,16 +624,17 @@ export type HostGitCredentialRefusal = { reason: string };
  * That rule alone is wider than a push credential may be. A team's
  * installation covers every repository the team installed the app on, and any
  * member of that team reaches it here, including one who cannot push to the
- * repository on GitHub. So this answer carries `personal`: true when the
- * installation is the caller's OWN, and false when it is a team's. The action
- * mints on a personal installation at once, and on a team's only after GitHub
- * itself says this person may push (hostGitCredential).
+ * repository on GitHub. So this answer carries `personal`: true only when the
+ * installation is on the caller's own GitHub account, where every repository is
+ * theirs. The action mints on that at once, and on any other installation only
+ * after GitHub itself says this person may push (hostGitCredential). A personal
+ * installation on an organization is one of those others: `own_install` marks it.
  */
 export async function hostGitInstallationFor(
   ctx: { db: any; auth?: any },
   userId: Id<"users">,
   args: { device_id: string; repository: string; host?: string },
-): Promise<{ installation_id: number; account_login: string; personal: boolean; repository: string } | HostGitCredentialRefusal> {
+): Promise<{ installation_id: number; account_login: string; personal: boolean; own_install?: true; repository: string } | HostGitCredentialRefusal> {
   const device = await ctx.db
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
@@ -613,10 +655,14 @@ export async function hostGitInstallationFor(
         `from codecast settings, integrations, or grant this host's device key from settings, devices`,
     };
   }
+  const githubId: string | undefined = (await ctx.db.get(userId))?.github_id;
+  const isOwn = !!installation.scope_user_id && String(installation.scope_user_id) === String(userId);
+  const personal = isOwn && installation.account_type === "User" && !!githubId && String(installation.account_id) === githubId;
   return {
     installation_id: installation.installation_id,
     account_login: installation.account_login,
-    personal: !!installation.scope_user_id && String(installation.scope_user_id) === String(userId),
+    personal,
+    ...(isOwn && !personal ? { own_install: true as const } : {}),
     repository,
   };
 }
@@ -660,6 +706,8 @@ export const hostGitInstallation = internalQuery({
       viewer_github_token: githubTokenFor(user, "repo"),
       viewer_github_gap: githubAccessGap(user, "repo"),
       viewer_github_login: user?.github_username ?? null,
+      viewer_github_id: user?.github_id ?? null,
+      ...(await appPushAsk(ctx, user, args, resolved)),
     };
   },
 });
@@ -668,46 +716,24 @@ export type HostGitInstallationAnswer = {
   installation_id: number;
   account_login: string;
   personal: boolean;
+  /** The caller's personal installation, on an account that is not their own GitHub user. */
+  own_install?: true;
   repository: string;
   viewer_user_id: Id<"users">;
   viewer_github_token: string | null;
   /** Why there is no token: not linked, or linked without repo access. Null when there is one. */
   viewer_github_gap?: "link" | "connect" | null;
   viewer_github_login: string | null;
+  viewer_github_id?: string | null;
+  /** Only for a listed machine (lib/hostPushAccess.ts): GitHub is asked with the app's own token. */
+  app_push?: AppPushAsk;
 };
-
-/**
- * Does GitHub say the owner of `token` may push to `repository`? One repository
- * read with the person's own OAuth token answers it: `permissions.push` is
- * what GitHub grants THEM, whatever the installation covers. "expired" when
- * GitHub refuses the token itself (401: revoked, or replaced by a newer sign-in),
- * null when the question could not be asked (no token, GitHub unreachable).
- * The caller treats both as a refusal.
- */
-export async function viewerCanPush(
-  repository: string,
-  token: string | null,
-  fetchImpl: typeof fetch = fetch,
-): Promise<boolean | "expired" | null> {
-  if (!token) return null;
-  try {
-    const r = await fetchImpl(`https://api.github.com/repos/${repository}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
-    });
-    if (r.status === 401) return "expired";
-    if (!r.ok) return r.status === 403 || r.status === 404 ? false : null;
-    const body: any = await r.json();
-    return body?.permissions?.push === true;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The credential `cast git-credential` prints on the host: the username and
  * password of a GitHub App installation token for one repository.
  *
- * The token is minted through githubApp.getInstallationToken, which is the one
+ * The token is minted through getInstallationToken, which is the one
  * mint path and holds the shared cache (github_installation_tokens), so a host
  * fetching every minute costs GitHub one token an hour. It is minted for the
  * ONE repository git asked about and for push access only, so what leaks if
@@ -716,10 +742,11 @@ export async function viewerCanPush(
  * nothing here prints it, and the CLI writes it only to git's stdin protocol.
  *
  * What this does NOT narrow: anyone holding the caller's api_token can ask for
- * any repository the caller's OWN installations cover, one repository at a
- * time. A team's installation is wider than one person's access, so before
- * minting from one this asks GitHub, with the person's own OAuth credential,
- * whether they may push to that repository (viewerCanPush).
+ * any repository on the caller's OWN GitHub account the App covers, one at a
+ * time. Any other installation is wider than one person's access, so before
+ * minting from one this asks GitHub whether they may push to that repository
+ * (viewerCanPush, or installationSaysCanPush for a personal installation, or
+ * appPushRefusal for a listed machine).
  *
  * A refusal is an answer, not an error — the helper exits quietly and git
  * falls through to its next credential helper (the device key over ssh, or the
@@ -744,11 +771,20 @@ export const hostGitCredential = action({
         ...(args.host ? { host: args.host } : {}),
       });
     if ("reason" in resolved) return resolved;
-    // A team's installation covers repositories this person may not be able to
-    // push to on GitHub, so GitHub decides, with their own credential. Their
-    // own installation needs no second opinion: it is their access already.
-    if (!resolved.personal) {
-      const allowed = await viewerCanPush(resolved.repository, resolved.viewer_github_token);
+    // An installation covers repositories this person may not be able to push to
+    // on GitHub, so GitHub decides, with their own credential. Only the
+    // installation on their own GitHub account needs no second opinion.
+    if (resolved.app_push) {
+      const reason = await appPushRefusal(ctx, resolved.app_push, resolved);
+      if (reason) return { reason };
+    } else if (!resolved.personal) {
+      let allowed = await viewerCanPush(resolved.repository, resolved.viewer_github_token);
+      // A personal installation on an organization worked without a repo grant, so it asks GitHub with the App's token instead of asking the person for one.
+      if ((allowed === null || allowed === "expired") && resolved.own_install && resolved.viewer_github_login && resolved.viewer_github_id) {
+        const app = await getInstallationToken(ctx, { installation_id: resolved.installation_id }).catch(() => null);
+        const said = app && await installationSaysCanPush(app.token, resolved.repository, { login: resolved.viewer_github_login, id: resolved.viewer_github_id });
+        if (typeof said === "boolean") allowed = said;
+      }
       // GitHub refused the token itself: forget it, so Settings > Accounts offers "Allow repo access" at once.
       if (allowed === "expired" && resolved.viewer_github_token) {
         await ctx.runMutation(internal.githubApi.forgetRevokedGithubToken, { user_id: resolved.viewer_user_id, token: resolved.viewer_github_token });
@@ -771,7 +807,7 @@ export const hostGitCredential = action({
     // that throws is a refusal the helper can print, not a crash.
     let minted: { token: string; expires_at: number; permissions?: Record<string, string> };
     try {
-      minted = await ctx.runAction(internal.githubApp.getInstallationToken, {
+      minted = await getInstallationToken(ctx, {
         installation_id: resolved.installation_id,
         repository: args.repository,
       });
@@ -1045,22 +1081,6 @@ export const reportCloudHost = mutation({
   },
 });
 
-/**
- * Settings > Machines: turn autoscale on or off with this Linux host as the
- * template. Only the policy is stored; the laptop that prepares a placement
- * reads it and does the waking and launching (cli cloud/hostHeadroom).
- */
-export async function performSetCloudAutoscale(ctx: any, userId: Id<"users">, hostDeviceId: string, policy: { enabled: boolean; max_extra: number; size: string }) {
-  const host = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).filter((q: any) => q.eq(q.field("device_id"), hostDeviceId)).first();
-  if (!host?.is_remote) throw new Error("Not a cloud host of yours");
-  if (!/linux/i.test(host.platform ?? "")) throw new Error("Autoscale adds Linux hosts; a Mac needs a dedicated host first");
-  if (!(CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES as readonly number[]).includes(policy.max_extra)) throw new Error(`autoscale adds 1 to ${Math.max(...CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES)} hosts`);
-  if (!isCloudHostSize(policy.size)) throw new Error(`unknown host size ${policy.size}`);
-  await ctx.db.patch(host._id, { cloud_autoscale: { enabled: policy.enabled, max_extra: policy.max_extra, size: policy.size, at: Date.now() } });
-}
-
-/** Set a host's autoscale policy: the CLI's `cast hosts autoscale`. The web
- *  writes it through the store's setCloudAutoscale dispatch. */
 export const setCloudAutoscale = mutation({
   args: {
     api_token: v.optional(v.string()),
@@ -1069,11 +1089,11 @@ export const setCloudAutoscale = mutation({
     max_extra: v.number(),
     size: v.string(),
   },
-  handler: async (ctx, args) => {
-    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+  handler: async (ctx, { api_token, host_device_id, ...policy }) => {
+    const userId = await getAuthenticatedUserId(ctx, api_token);
     if (!userId) throw new Error("Authentication required");
-    await performSetCloudAutoscale(ctx, userId, args.host_device_id, { enabled: args.enabled, max_extra: args.max_extra, size: args.size });
-    return { enabled: args.enabled, max_extra: args.max_extra, size: args.size };
+    await performSetCloudAutoscale(ctx, userId, host_device_id, policy);
+    return policy;
   },
 });
 
@@ -1090,31 +1110,11 @@ export const autoscalePolicies = query({
   },
 });
 
-/**
- * The web's action on a cloud host: queued on the laptop that manages it (its
- * cloud_host report names it), else the most recently seen online laptop.
- * The host's row shows it as running at once; the laptop's next report
- * carries the outcome.
- */
-export async function performCloudHostAction(ctx: any, userId: Id<"users">, hostDeviceId: string, action: CloudHostAction, arg?: string) {
-  if (!CLOUD_HOST_ACTIONS.includes(action)) throw new Error(`unknown action ${action}`);
-  // The one argument an action takes: the image to delete, or the size of the
-  // new host a clone launches (CLOUD_HOST_SIZES, the sizes the app prices).
-  if (action === "clone" && !isCloudHostSize(arg)) throw new Error(`unknown host size ${arg}`);
-  const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-  const host = devices.find((d: any) => d.device_id === hostDeviceId);
-  if (!host?.is_remote) throw new Error("Not a cloud host of yours");
-  const now = Date.now();
-  const online = devices.filter((d: any) => !d.is_remote && now - d.last_seen < DEVICE_ONLINE_MS).sort((a: any, b: any) => b.last_seen - a.last_seen);
-  const manager = online.find((d: any) => d.device_id === host.cloud_host?.managed_by) ?? online[0];
-  if (!manager) throw new Error("No laptop of yours is online to act on the host");
-  const commandId = await ctx.db.insert("daemon_commands", {
-    user_id: userId,
-    command: "cloud_host_action" as const,
-    args: JSON.stringify({ host_device_id: hostDeviceId, action, ...(action === "clone" ? { instance_type: arg } : arg ? { image_id: arg } : {}) }),
-    created_at: now,
-    target_device_id: manager.device_id,
-  });
-  if (host.cloud_host) await ctx.db.patch(host._id, { cloud_host: { ...host.cloud_host, last_action: { action, status: "running" as const, at: now } } });
-  return { command_id: commandId, managed_by: manager.device_id };
-}
+export const setRoutingPool = mutation({
+  args: { api_token: v.optional(v.string()), device_id: v.string(), pool: v.union(v.null(), v.object({ team: v.id("teams"), name: v.string() })) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Sign in first");
+    await performSetRoutingPool(ctx, userId, args.device_id, args.pool);
+  },
+});

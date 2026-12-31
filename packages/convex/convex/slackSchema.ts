@@ -189,6 +189,38 @@ export const slackTables = {
     .index("by_workspace_handle", ["workspace_id", "handle"])
     .index("by_codecast_user", ["codecast_user_id"]),
 
+  // A Slack huddle in a connected channel, from Slack's huddle message and its
+  // edits (lib/slackHuddles.recordHuddleMessage). The desktop recorder finds
+  // the huddle its person is in here, posts its notice in `thread_ts`, and
+  // the recording keeps the row (transcripts.slack_huddle_id). Slack user ids.
+  // `room_fields` is the room object's field names as Slack sent them, kept
+  // because the shape is undocumented for the Events API.
+  slack_huddles: defineTable({
+    workspace_id: v.string(),
+    room_id: v.string(),
+    link_id: v.id("slack_channel_links"),
+    team_id: v.id("teams"),
+    slack_channel_id: v.string(),
+    thread_ts: v.string(),
+    participants: v.array(v.string()),
+    participant_history: v.array(v.string()),
+    started_at: v.number(),
+    ended_at: v.optional(v.number()),
+    seen_at: v.number(),
+    room_fields: v.optional(v.array(v.string())),
+    // The desktop recordings announced in this huddle (slackHuddles.announceRecording).
+    // While one is live, every teammate in the huddle may read it
+    // (transcripts.recorded_people, lib/slackHuddles.shareWithHuddle).
+    recordings: v.optional(v.array(v.id("transcripts"))),
+    // Whether each recording's notice posted in the thread (slackHuddles.noteNotice).
+    notices: v.optional(v.array(v.object({ transcript_id: v.id("transcripts"), ok: v.boolean() }))),
+    updated_at: v.number(),
+  })
+    .index("by_workspace_room", ["workspace_id", "room_id"])
+    .index("by_workspace_seen", ["workspace_id", "seen_at"])
+    .index("by_link", ["link_id"])
+    .index("by_team", ["team_id"]),
+
   // Inbound Slack events queued for processing. The webhook must ack inside
   // three seconds and the work (profile fetch, file download, several writes)
   // runs in an action, so the route stores the event and schedules it. Rows are

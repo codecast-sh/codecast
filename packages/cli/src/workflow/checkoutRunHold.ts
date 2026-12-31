@@ -53,6 +53,11 @@ async function holding(hold: Hold | null, pid: number, runLive: (runId: string) 
   return hold.pid !== pid && alive(hold.pid) && !reused ? `Another cast flow run --checkout (pid ${hold.pid}) is starting a pass in this checkout. Wait for it, then run this again.` : null;
 }
 
+/** Why another pass holds the checkout, as claimCheckoutRun would refuse it, or null; reads only. */
+export async function checkoutRunRefusal(gitDir: string, runLive: (runId: string) => Promise<boolean | null>, pid = process.pid, startOf: (pid: number) => string | null = processStart): Promise<string | null> {
+  return holding(parseHold(readText(holdFile(gitDir))), pid, runLive, startOf);
+}
+
 /**
  * Take a stale hold out of the way, but only the one judged stale: two passes that both judged it so would otherwise
  * each delete the other's fresh hold. It is moved aside under a name of this process's own, read again, and deleted

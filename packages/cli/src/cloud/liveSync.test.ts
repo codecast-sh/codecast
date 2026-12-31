@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ensureSyncWorktree, resolveConflicts, syncTick, type HostSide, type SyncState } from "./liveSync";
+import { LEFT_BEHIND_BY_DEFAULT } from "../remote/leaveBehind";
+import { ensureSyncWorktree, resolveConflicts, sshHostSide, syncTick, type HostSide, type SyncState } from "./liveSync";
 import { runSide, type LandResult, type SnapshotResult } from "./syncSide";
 
 // Each tick spawns a few dozen git processes; a loaded machine needs the room.
@@ -24,7 +25,7 @@ beforeEach(async () => {
   hostDir = path.join(root, "host");
   fs.mkdirSync(laptopRepo);
   git(laptopRepo, "init", "-q", "-b", "main");
-  put(laptopRepo, ".gitignore", "node_modules/\n.env\n");
+  put(laptopRepo, ".gitignore", "node_modules/\n.env\nnotes.local\n");
   put(laptopRepo, "a.txt", "1\n2\n3\n4\n5\n");
   put(laptopRepo, "b.txt", "b\n");
   commit(laptopRepo, "base");
@@ -36,10 +37,10 @@ afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 /** The host is a local clone driven by the same program ssh would run there. */
 function hostSide(hooks: { beforeLand?: () => void; afterLand?: () => void } = {}): HostSide {
   return {
-    snapshot: () => runSide<SnapshotResult>({ op: "snapshot", cwd: hostDir, commit: true, ref: "refs/codecast/sync/c1" }),
+    snapshot: () => runSide<SnapshotResult>({ op: "snapshot", cwd: hostDir, commit: true, ref: "refs/codecast/sync/c1", held: true }),
     land: async (sha, expectTree) => {
       hooks.beforeLand?.();
-      const r = await runSide<LandResult>({ op: "land", cwd: hostDir, sha, expectTree });
+      const r = await runSide<LandResult>({ op: "land", cwd: hostDir, sha, expectTree, held: true });
       hooks.afterLand?.();
       return r;
     },
@@ -52,12 +53,12 @@ const opts = { name: "c1" };
 describe("two-way", () => {
   test("the first tick brings the host's folder here, gitignored files included and dependencies left", async () => {
     put(hostDir, "a.txt", "host\n");
-    put(hostDir, ".env", "K=1\n");
+    put(hostDir, "notes.local", "K=1\n");
     put(hostDir, "node_modules/x.js", "built\n");
     const state: SyncState = {};
     expect(await syncTick(local, state, hostSide(), opts)).toMatchObject({ kind: "synced", first: true });
     expect(read(local, "a.txt")).toBe("host\n");
-    expect(read(local, ".env")).toBe("K=1\n");
+    expect(read(local, "notes.local")).toBe("K=1\n");
     expect(read(local, "node_modules/x.js")).toBeNull();
     expect(await syncTick(local, state, hostSide(), opts)).toEqual({ kind: "idle" });
   });
@@ -66,13 +67,13 @@ describe("two-way", () => {
     const state: SyncState = {};
     await syncTick(local, state, hostSide(), opts);
     put(local, "b.txt", "from laptop\n");
-    put(local, ".env", "LAPTOP=1\n");
+    put(local, "notes.local", "LAPTOP=1\n");
     put(local, "c.txt", "new\n");
     fs.rmSync(path.join(local, "a.txt"));
     const r = await syncTick(local, state, hostSide(), opts);
     expect(r).toMatchObject({ kind: "synced", toLaptop: [] });
     expect(read(hostDir, "b.txt")).toBe("from laptop\n");
-    expect(read(hostDir, ".env")).toBe("LAPTOP=1\n");
+    expect(read(hostDir, "notes.local")).toBe("LAPTOP=1\n");
     expect(read(hostDir, "c.txt")).toBe("new\n");
     expect(read(hostDir, "a.txt")).toBeNull();
     expect(git(hostDir, "diff", "--cached", "--name-only")).toBe("");
@@ -213,5 +214,33 @@ describe("watch only", () => {
     expect(await syncTick(local, state, hostSide(), { ...opts, mode: "from_cloud" })).toEqual({ kind: "local_edit", files: ["b.txt"] });
     expect(read(local, "a.txt")).toBe("1\n2\n3\n4\n5\n");
     expect(read(hostDir, "b.txt")).toBe("b\n");
+  });
+});
+
+describe("credential files", () => {
+  const [NAMED] = LEFT_BEHIND_BY_DEFAULT as [string];
+
+  test("each side keeps its own: neither travels, and neither is deleted", async () => {
+    const state: SyncState = {};
+    await syncTick(local, state, hostSide(), opts);
+    put(local, NAMED, "LAPTOPKEY\n");
+    expect(await syncTick(local, state, hostSide(), opts)).toEqual({ kind: "idle" });
+    put(local, "b.txt", "edit\n");
+    await syncTick(local, state, hostSide(), opts);
+    expect(read(hostDir, "b.txt")).toBe("edit\n");
+    expect(read(hostDir, NAMED)).toBeNull();
+    put(hostDir, NAMED, "HOSTKEY\n");
+    put(hostDir, "a.txt", "host edit\n");
+    await syncTick(local, state, hostSide(), opts);
+    expect([read(local, NAMED), read(hostDir, NAMED)]).toEqual(["LAPTOPKEY\n", "HOSTKEY\n"]);
+  });
+
+  test("a commit that holds one is never sent, even once the file is gone", async () => {
+    put(local, NAMED, "LAPTOPKEY\n");
+    commit(local, "oops");
+    fs.rmSync(path.join(local, NAMED));
+    commit(local, "gone");
+    const host = { address: "host.invalid", user: "u", keyPath: "/dev/null" } as Parameters<typeof sshHostSide>[0];
+    await expect(sshHostSide(host, "/w", "c1", local).send(git(local, "rev-parse", "HEAD"))).rejects.toThrow("holds a file that must stay on this machine");
   });
 });

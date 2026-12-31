@@ -5,9 +5,9 @@ import type { LucideIcon } from "lucide-react";
 
 /**
  * Transient status notices — offline, storage degraded, CLI offline, tmux
- * missing — get one dedicated surface: StatusNoticeStack, a card stack fixed
- * to the bottom-left corner, so a status that comes and goes never pushes
- * the layout down or covers the working area. Owners describe the notice;
+ * missing — get one dedicated surface: StatusNoticeStack, a card stack at the
+ * foot of the sidebar (over the bottom-left corner without one), so a status
+ * that comes and goes never pushes the page down or covers a row of the rail. Owners describe the notice;
  * the stack owns the look.
  */
 export type StatusNotice = {

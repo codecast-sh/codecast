@@ -153,6 +153,26 @@ describe("mcp read tools", () => {
     expect((await tool(t, TEAMMATE_TOKEN, "read_plan", { id: "pl-other" })).data).toEqual({ found: false });
   });
 
+  test("a task's comments name a person from their account: no name and a hidden address read as Teammate, an agent keeps its stored author", async () => {
+    const t = convexTest(schema, allModules);
+    const ids = await seed(t);
+    await t.run(async (ctx) => {
+      const nameless = await ctx.db.insert("users", { email: "mia.cole@acme.test", hide_email: true } as any);
+      await ctx.db.insert("team_memberships", { user_id: nameless, team_id: ids.T, role: "member", joined_at: Date.now(), visibility: "full" } as any);
+      const task = (await ctx.db.query("tasks").collect()).find((x: any) => x.short_id === "ct-team")!;
+      const comment = (author: string, text: string, author_user_id?: any) =>
+        ctx.db.insert("task_comments", { task_id: task._id, author, text, comment_type: "note", created_at: Date.now(), ...(author_user_id ? { author_user_id } : {}) } as any);
+      await comment("unknown", "from a person with no name", nameless);
+      await comment("Owner", "from a named person", ids.owner);
+      await comment("agent-7", "from an agent");
+    });
+    const comments = (await tool(t, TEAMMATE_TOKEN, "read_task", { id: "ct-team" })).data.comments as Array<{ author: string; text: string }>;
+    const by = (text: string) => comments.find((c) => c.text === text)!.author;
+    expect(by("from a person with no name")).toBe("Teammate");
+    expect(by("from a named person")).toBe("Owner");
+    expect(by("from an agent")).toBe("agent-7");
+  });
+
   test("a session shows a teammate only what its card shows", async () => {
     const t = convexTest(schema, allModules);
     await seed(t);

@@ -14,10 +14,10 @@ export const WORKFLOW_SNIPPET = `
 Workflows are DOT graphs with loops, conditions and approval gates, bound to a task or plan (\`cast workflow run flow.cast --task ct-N\`). Flows are the team's library of them: whole flows that take a change to done, and segments (check, review, eval, decide, ship). Run a library flow that fits; extend one and fill its slots when a step needs this change's own work; write a whole flow only when nothing fits.
 
 \`\`\`bash
-cast flow ls                        # the library, the workspace's default flow marked
-cast flow run                       # this session's own edits through the default flow
-cast flow run change                # or through a library flow by name
-cast flow run - <<'EOF' … EOF       # a flow written here (extends a backbone, or whole)
+cast flow ls                    # the library, the workspace's default flow marked
+cast flow run --summary "<why>"  # this session's edits, default flow
+cast flow run change            # or through a library flow by name
+cast flow run - <<'EOF' … EOF   # a flow written here (extends a backbone, or whole)
 \`\`\`
 
 To add a check to the project's pipeline or tweak a station's prompt (Review's, say), run \`cast flow edit\` (\`cast flow edit change add lint --after pr --fix brief --run "bun run lint"\`), never a rewrite of the flow file.
@@ -32,10 +32,10 @@ export const WORKFLOW_REFERENCE = `
 cast workflow run flow.cast --task ct-N     # or --plan pl-N; the dashboard shows progress and gate buttons
 cast workflow list                          # available templates
 cast workflow push                          # push a workflow to the web UI
-cast workflow runs [--task ct-N|--plan pl-N] # status, task, current node, gate, a failed run's reason (-l: machine, run id)
-cast workflow show ct-N                     # one run: each station's status, time, outcome and session
-cast workflow cancel ct-N --reason "<why>"  # stop a run; the why (superseded, stuck, wrong change, dropped) stays on it
-cast workflow resume ct-N --at verify       # a failed run again from a station (id or label)
+cast workflow runs [--change chg-N|--task ct-N|--plan pl-N] # status, change or task, current node, gate, a failed run's reason (-l: machine, run id)
+cast workflow show chg-N                    # one run, by its change or task (ct-N): each station's status, time, outcome and session
+cast workflow cancel chg-N --reason "<why>" # stop a run; the why (superseded, stuck, wrong change, dropped) stays on it
+cast workflow resume chg-N --at verify      # a failed run again from a station (id or label)
 cast role line @handle [--set <slug>]       # read or set the workflow a role's tasks run on (default: line)
 cast flow profile                           # this repo's flow: commands, finders, limits, where each value comes from
 cast flow set <key> <value> | unset <key>   # edit .codecast/line.toml in place: checked, then published to the app
@@ -58,12 +58,12 @@ digraph my_flow {
 }
 \`\`\`
 
-A node with \`flow="<slug>"\` runs that segment in place: its steps join the graph under the node's name, its plain ends go on by the node's own edges, and \`<node>.exit\` in their conditions names which end it reached. A segment's stop ends the run in its words, unless the node routes \`outcome = failure\`. A flow says what it is on its graph line (\`graph [kind="segment", label="Review", description="...", takes="task,branch"]\`). The \`label\` is the flow's name wherever a person meets it, on the chip beside its sessions and decisions and on its runs: one or two plain words a teammate would say, such as "Change" or "Review", with what it does in \`description\`. A graph that declares a kind joins the pool, and the repo's own flows live in \`.codecast/flows/<slug>.cast\`.
+A node with \`flow="<slug>"\` runs that segment in place: its steps join the graph under the node's name, its plain ends go on by the node's own edges, and \`<node>.exit\` in their conditions names which end it reached. A segment's stop ends the run in its words, unless the node routes \`outcome = failure\`. A flow says what it is on its graph line (\`graph [kind="segment", label="Review", description="...", takes="task,branch"]\`). \`takes="change,branch"\` says it can run a change that no task asked for: its scripts, prompts and commands then name the work \`$run_ref\` (the change, else the task) and say things with \`cast flow note\`, never \`$task_id\`. The \`label\` is the flow's name wherever a person meets it, on the chip beside its sessions and decisions and on its runs: one or two plain words a teammate would say, such as "Change" or "Review", with what it does in \`description\`. A graph that declares a kind joins the pool, and the repo's own flows live in \`.codecast/flows/<slug>.cast\`.
 
 \`\`\`bash
 cast flow show <flow>               # its steps, who does each, where each sends the work, and its slots
 cast flow validate <flow|file|->    # read it with its segments and slots expanded and name what is missing
-cast flow run [flow] --task ct-N    # a task's change (or --branch, --pr); no flow: the workspace's default; no change: this session's own edits
+cast flow run [flow] --task ct-N    # a task's change (or --change chg-N, --branch, --pr); --title and --summary say what it is; no flow: the workspace's default; no change: this session's own edits
 cast flow import <wf_id>            # a Workflow-tool run becomes a flow: your draft until you make it general, then cast flow publish
 cast flow publish <flow>            # a repo flow into the team's pool, on the Line page's Flows view
 \`\`\`
@@ -143,7 +143,9 @@ The exit code says whether the code or the tool failed. 0 is clean and 1 is type
 
 A tree lists its programs in \`.codecast/check.toml\` as a \`[projects]\` table of \`name = "path/to/tsconfig.json"\`. Commit it so every worktree inherits it (if the repo ignores \`.codecast/\`, add \`!.codecast/check.toml\`). A repo with more than one program needs it; without it only the tsconfig nearest your directory is checked, which may not be the program your change reaches.
 
-A top-level \`checker = "bun"\` (above \`[projects]\`) runs one \`bun check\` per ask instead of a watcher; it needs bun 1.4.4+ (\`CAST_CHECK_BUN\` names one), else 70. An ask shares a run in flight on an unchanged tree; \`--fresh\` never shares. Runs wait for a few slots (\`CAST_CHECK_BUN_RUNS\`) and free memory, and never stop a watcher.
+tsc runs with an 8 GB heap. A program that outgrows it gets a larger one, in gigabytes, from a \`[heap_gb]\` table below \`[projects]\` (\`web = 12\`); the memory a watcher reserves counts it. It does nothing when bun checks the tree.
+
+A \`[bun]\` table runs one \`bun check\` per ask instead of a watcher, on the bun it pins: \`version = "1.5.0"\`, and under \`[bun.sha256]\` the sha256 of that version's npm package for each platform (\`darwin-aarch64\`, \`darwin-x64-baseline\`, \`linux-aarch64\`, \`linux-x64-baseline\`; \`https://registry.npmjs.org/@oven/bun-<platform>/-/bun-<platform>-<version>.tgz\`). cast fetches it once per machine and leaves the machine's own bun alone; one it cannot fetch is 70. A top-level \`checker = "bun"\` (above every table) takes the machine's own bun instead, 1.4.4+ (\`CAST_CHECK_BUN\` names one), else 70, and \`checker = "tsc"\` keeps the watchers. An ask shares a run in flight on an unchanged tree; \`--fresh\` never shares. From bun 1.5 a run checks only what changed since the last one, and \`--fresh\` checks every file. Runs wait for a few slots (\`CAST_CHECK_BUN_RUNS\`) and free memory, and never stop a watcher.
 
 Point each entry at the tsconfig the package's own \`typecheck\` script runs, not necessarily the plain \`tsconfig.json\`: a build that narrows \`rootDir\` often keeps a widened \`tsconfig.typecheck.json\`, and checking the build config reports hundreds of files-outside-root errors.
 
@@ -242,7 +244,7 @@ A withdraw arrives after the human has read the ask, so get it right before post
 
 \`--run\` takes one cast command, exactly as you would have pasted it, for an act its help calls a person's (\`--on laptop\` from a cloud host), and its \`--report\` page says who gets what, how much, and whether it can be undone. The card shows your question inline in the conversation with Yes and Not now, and the command only as a small terminal line at its foot, so the question says what Yes will do in their terms (who gets what, how much). Yes runs the command on this machine outside your session, and the answer arrives with its exit and output. Never run it yourself after posting; end your turn.
 
-A decision is your human's to answer. When they tell you in this conversation to answer one ("approve sd-494", "go with option 2 on both"), \`cast decide answer sd-N <n> --for-human\` records it as their answer, carried by this session. Do it only on their explicit word or their explicit agreement to a choice you named, never on your own reading of what they would want, and never for a question you asked yourself.
+A decision is your human's to answer. When they tell you in this conversation to answer one ("approve sd-494", "go with option 2 on both"), \`cast decide answer sd-N <n> --for-human\` records it as their answer, carried by this session. Do it only on their explicit word or their explicit agreement to a choice you named, never on your own reading of what they would want, and never for a question you asked yourself. Some landings count only a Ship the person presses themselves; codecast refuses yours there and leaves the card open, so point them to it.
 `;
 
 export const DECIDE_SECTION: SectionSpec = {

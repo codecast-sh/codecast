@@ -11,11 +11,16 @@
 //   1. wait until everything the backend bundles (the functions directory,
 //      packages/shared and platform/packages) has been quiet for QUIET_MS;
 //   2. refuse while the tree is behind origin/main (a snapshot push from a
-//      stale tree deletes newer functions from prod, the 2026-07-15 outage);
+//      stale tree deletes newer functions from prod, the 2026-07-15 outage), and
+//      while `git fetch` fails, since only main as it is now can tell. Asked
+//      again right before the push, since main moves while the typecheck runs.
+//      Refuse a tree without the held list of the shared folders the same two
+//      times, whatever prod has (scripts/held-list.ts);
 //   3. take a signature of every file that ships;
 //   4. run the whole-program typecheck (`cast check convex`; a plain tsc when
 //      cast is not on PATH) and stop on any error;
-//   5. push once (`convex dev --once --typecheck disable`);
+//   5. take the signature again and start over if it moved, then push once
+//      (`convex dev --once --typecheck disable`);
 //   6. take the signature again. If it moved, the push may have bundled a
 //      mid-edit state, so it is dirty again and goes around once more.
 // Around the push it also says what prod gains and loses: before it, the
@@ -24,7 +29,7 @@
 // is recorded as a dev push (`cast ship mark --via "dev watcher"`, never a
 // deploy) with this machine, the commit and uncommitted file count it pushed
 // and those changes, so a later push that drops this work can name who to
-// tell. Neither ever blocks a push.
+// tell. Nothing in the diff or the record blocks a push.
 // Function logs keep streaming in the same pane through `convex logs`.
 //
 // The state machine is `Gate`, with every side effect injected, so the test
@@ -33,6 +38,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
+import { pushRefusal, type Refusal } from "./held-list";
 import { typecheck, type CheckResult } from "./typecheck";
 
 export const QUIET_MS = 3_000;
@@ -79,8 +85,8 @@ export type PushChanges = { adds: string[]; drops: string[]; read_at?: number };
 
 export type GateIO = {
   now: () => number;
-  /** Is HEAD a superset of `base`? */
-  treeIsFresh: () => Promise<boolean>;
+  /** Is HEAD a superset of `base`? "unfetched" when `base` could not be fetched, so nobody can say. */
+  treeIsFresh: () => Promise<boolean | "unfetched">;
   /** The ref freshness is judged against, for the log. Defaults to origin/main. */
   base?: string;
   signature: () => Promise<string>;
@@ -89,6 +95,8 @@ export type GateIO = {
   push: () => Promise<number>;
   /** What the push would change on prod, printed for the person; null when prod or the tree can't be read. */
   diff: () => Promise<PushChanges | null>;
+  /** Why this tree must not be pushed (held-list.ts), or null. */
+  refusal: () => Promise<Refusal | null>;
   /** Record a push that went out as a deploy. Must not throw: a push is never undone by its record. */
   record: (changes: PushChanges | null) => Promise<void>;
   log: (line: string) => void;
@@ -99,7 +107,8 @@ export class Gate {
   private lastChangeAt: number;
   private retryAt = 0;
   private busy = false;
-  private wasStale = false;
+  /** Why the tree could not be taken for fresh at the last try, logged once until it changes. */
+  private notFresh: string | null = null;
   pushes = 0;
 
   constructor(private io: GateIO) {
@@ -114,24 +123,50 @@ export class Gate {
     this.retryAt = 0;
   }
 
+  /** Null when the tree holds all of main as it is now; else says why not, once, and sets the next try. */
+  private async refuseUnlessFresh(): Promise<"stale" | "unfetched" | null> {
+    const fresh = await this.io.treeIsFresh();
+    if (fresh === true) {
+      if (this.notFresh) this.io.log("Tree is fresh again.");
+      this.notFresh = null;
+      return null;
+    }
+    const base = this.io.base ?? "origin/main";
+    const why = fresh === "unfetched"
+      ? `REFUSING to push: 'git fetch' of ${base} failed, so nobody can say whether this tree is behind it. Trying again every ${STALE_RETRY_MS / 1000}s; the push resumes on its own.`
+      : `REFUSING to push: this tree is BEHIND ${base}. Run: git pull --rebase ${base.replace("/", " ")} — the push resumes on its own.`;
+    if (this.notFresh !== why) this.io.log(why);
+    this.notFresh = why;
+    this.dirty = true;
+    this.retryAt = this.io.now() + STALE_RETRY_MS;
+    return fresh === "unfetched" ? "unfetched" : "stale";
+  }
+
+  /** Whether this tree lacks the held list, or cannot say (held-list.ts). */
+  private async refused(): Promise<boolean> {
+    const refusal = await this.io.refusal();
+    if (!refusal) return false;
+    this.io.log(refusal.reason);
+    // A tree that did not load is asked again by itself; one that lacks the list waits for the next save or pull.
+    if (refusal.retry) {
+      this.dirty = true;
+      this.retryAt = this.io.now() + FAILED_PUSH_RETRY_MS;
+    }
+    return true;
+  }
+
   /** One turn of the loop. Returns what it did, for the log and the tests. */
-  async tick(): Promise<"idle" | "quiet" | "stale" | "errors" | "pushed" | "failed" | "moved"> {
+  async tick(): Promise<"idle" | "quiet" | "stale" | "unfetched" | "errors" | "refused" | "pushed" | "failed" | "moved"> {
     if (this.busy || !this.dirty) return "idle";
     const now = this.io.now();
     if (now - this.lastChangeAt < QUIET_MS || now < this.retryAt) return "quiet";
     this.busy = true;
     try {
-      if (!(await this.io.treeIsFresh())) {
-        if (!this.wasStale) {
-          const base = this.io.base ?? "origin/main";
-          this.io.log(`REFUSING to push: this tree is BEHIND ${base}. Run: git pull --rebase ${base.replace("/", " ")} — the push resumes on its own.`);
-        }
-        this.wasStale = true;
-        this.retryAt = this.io.now() + STALE_RETRY_MS;
-        return "stale";
-      }
-      if (this.wasStale) this.io.log("Tree is fresh again.");
-      this.wasStale = false;
+      const old = await this.refuseUnlessFresh();
+      if (old) return old;
+      this.dirty = false; // before the question, so a save while it is asked counts
+      if (await this.refused()) return "refused";
+      this.dirty = true;
 
       const before = await this.io.signature();
       const check = await this.io.typecheck();
@@ -146,6 +181,18 @@ export class Gate {
       this.dirty = false;
       this.io.log("Typecheck green.");
       const changes = await this.io.diff();
+      // Main moves while the typecheck waits its turn: the tree that was fresh above may now delete what landed since.
+      const outrun = await this.refuseUnlessFresh();
+      if (outrun) return outrun;
+      // So may the files: the push bundles what is on disk, so nothing that was checked above may have changed by the
+      // time it starts.
+      if (await this.refused()) return "refused";
+      if ((await this.io.signature()) !== before) {
+        this.io.log("Files changed since the typecheck began; nothing was pushed, checking again after the tree settles.");
+        this.dirty = true;
+        this.lastChangeAt = this.io.now();
+        return "moved";
+      }
       this.io.log("Pushing to prod…");
       const code = await this.io.push();
       // Read the tree before recording, so a save while the record runs is not taken for a mid-push edit.
@@ -187,12 +234,12 @@ function log(line: string): void {
   console.log(`\x1b[90m[${stamp()}]\x1b[0m \x1b[36mconvex-push\x1b[0m ${line}`);
 }
 
-function run(cmd: string[], opts: { cwd: string; timeoutMs?: number; inherit?: boolean }): Promise<{ code: number; stdout: string }> {
+function run(cmd: string[], opts: { cwd: string; timeoutMs?: number; inherit?: boolean; env?: Record<string, string> }): Promise<{ code: number; stdout: string }> {
   return new Promise((resolve) => {
     const child = spawn(cmd[0]!, cmd.slice(1), {
       cwd: opts.cwd,
       stdio: opts.inherit ? "inherit" : ["ignore", "pipe", "inherit"],
-      env: process.env,
+      env: { ...process.env, ...opts.env },
     });
     let stdout = "";
     child.stdout?.on("data", (d) => { stdout += d; });
@@ -209,12 +256,15 @@ async function baseRemote(): Promise<string> {
   return (r.code === 0 && r.stdout.trim()) || "origin";
 }
 
-function treeIsFreshAgainst(remote: string): () => Promise<boolean> {
+export function treeIsFreshAgainst(remote: string, root = ROOT, fetchTimeoutMs = 20_000): GateIO["treeIsFresh"] {
   return async () => {
-    // Offline (fetch fails or hangs under load), judge by the last-known
-    // <remote>/main rather than blocking local dev — the same rule dev.sh applies.
-    await run(["git", "fetch", remote, "--quiet"], { cwd: ROOT, timeoutMs: 20_000 });
-    const r = await run(["git", "merge-base", "--is-ancestor", `${remote}/main`, "HEAD"], { cwd: ROOT, timeoutMs: 30_000 });
+    // The last-known <remote>/main says nothing about what landed since, so a
+    // failed or hanging fetch is no answer. Main is asked for by name: a plain
+    // fetch succeeds without it in a clone that tracks other branches only.
+    const main = `refs/remotes/${remote}/main`;
+    const fetched = await run(["git", "fetch", "--quiet", remote, `+refs/heads/main:${main}`], { cwd: root, timeoutMs: fetchTimeoutMs });
+    if (fetched.code !== 0) return "unfetched";
+    const r = await run(["git", "merge-base", "--is-ancestor", main, "HEAD"], { cwd: root, timeoutMs: 30_000 });
     return r.code === 0;
   };
 }
@@ -243,7 +293,12 @@ async function signature(): Promise<string> {
 
 async function push(): Promise<number> {
   // Step 4 already proved the tree green; the CLI's own pass would be a second fresh whole-program tsc per push.
-  const r = await run([join(PKG, "node_modules", ".bin", "convex"), "dev", "--once", "--typecheck", "disable"], { cwd: PKG, inherit: true, timeoutMs: 15 * 60_000 });
+  // The bundle takes @convex-dev/auth from node_modules, so a tree installed before a patch landed is patched here (deploy.sh does the same).
+  const patched = await run(["bash", "patches/convex-auth-iss-fix.sh"], { cwd: ROOT, inherit: true, timeoutMs: 60_000 });
+  if (patched.code !== 0) return patched.code;
+  // The filter leaves out files that register no function, as deploy.sh does.
+  const NODE_OPTIONS = [process.env.NODE_OPTIONS, `--require="${join(PKG, "scripts", "entry-filter.cjs")}"`].filter(Boolean).join(" ");
+  const r = await run([join(PKG, "node_modules", ".bin", "convex"), "dev", "--once", "--typecheck", "disable"], { cwd: PKG, inherit: true, timeoutMs: 15 * 60_000, env: { NODE_OPTIONS } });
   return r.code;
 }
 
@@ -263,7 +318,7 @@ async function diff(): Promise<PushChanges | null> {
     r.on("close", (c) => { clearTimeout(timer); resolve(c ?? 1); });
   });
   if (code !== 0) {
-    log("Could not read what this push changes on prod; pushing without that check.");
+    log("Could not read what this push changes on prod.");
     return null;
   }
   try {
@@ -325,7 +380,7 @@ function tailLogs(): void {
 async function main(): Promise<void> {
   if (!existsSync(FUNCTIONS)) throw new Error(`no functions directory at ${FUNCTIONS}`);
   const remote = await baseRemote();
-  const gate = new Gate({ now: Date.now, treeIsFresh: treeIsFreshAgainst(remote), base: `${remote}/main`, signature, typecheck, push, diff, record, log });
+  const gate = new Gate({ now: Date.now, treeIsFresh: treeIsFreshAgainst(remote), base: `${remote}/main`, signature, typecheck, push, diff, refusal: async () => pushRefusal(), record, log });
   for (const source of SOURCES) {
     if (!existsSync(source.dir)) continue;
     watch(source.dir, { recursive: true }, (_event, filename) => {

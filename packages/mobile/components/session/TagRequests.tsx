@@ -8,8 +8,9 @@ import { useState } from 'react';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { sessionBringInLedger, tagRequestWords, type TagRequest } from '@codecast/web/components/consequential/sessionBringInLedger';
 import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { Text as RNText } from '@/components/Themed';
@@ -20,7 +21,7 @@ import { Spacing, themedStyles } from '@/constants/Theme';
 type Row = TagRequest & { grant_id: string; status: string };
 
 export function TagRequests({ conversationId }: { conversationId: string }) {
-  const rows = (useQueryNoThrow(api.collab.collabRequests, { conversation_id: conversationId }).data ?? []) as Row[];
+  const rows = (useStoredQuery(api.collab.collabRequests, { conversation_id: conversationId }).data ?? []) as Row[];
   const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   const title = useInboxStore((s) => ((s.conversations[conversationId] ?? s.sessions[conversationId]) as { title?: string } | undefined)?.title);
   const decide = useMutation(api.collab.decideSendAccess);
@@ -34,7 +35,7 @@ export function TagRequests({ conversationId }: { conversationId: string }) {
   const busyOn = (r: Row) => busy === r.grant_id || busy === `bring:${r.grant_id}`;
   const act = (id: string, run: () => Promise<unknown>, failed: string) => {
     setBusy(id);
-    void run().catch(() => showNotice(failed)).finally(() => setBusy(null));
+    void run().catch((e) => { if (!wasDispatchFailureReported(e)) showNotice(failed); }).finally(() => setBusy(null));
   };
 
   const bringIn = (r: Row) => {

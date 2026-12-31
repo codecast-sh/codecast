@@ -349,15 +349,16 @@ export function answerRaiseLedger(r: { label: string; from: number; to: number; 
  *  kill cancels. `working` names the sessions in flight and `lost` what the
  *  kill cuts off in them (a live turn by default); `queued` counts the
  *  sessions holding queued messages; `subject` names the one session. */
-export function killSessionsLedger(r: { total: number; working: string[]; lost?: string[]; triggers?: string[]; queued?: number; subject?: string }): SwitchLedger {
+export function killSessionsLedger(r: { total: number; working: string[]; lost?: string[]; triggers?: string[]; queued?: number; unchecked?: string[]; subject?: string }): SwitchLedger {
   const w = r.working.length;
+  const u = r.unchecked?.length ?? 0;
   const triggers = r.triggers ?? [];
   const t = triggers.length;
   const q = r.queued ?? 0;
   const few = (xs: string[]) => xs.slice(0, 4).concat(xs.length > 4 ? [`+${xs.length - 4} more`] : []);
   const one = r.total === 1;
   return {
-    name: one ? "Kill session" : `Kill ${r.total} sessions`,
+    name: one ? "Finish session?" : `Finish ${r.total} sessions?`,
     subject: r.subject ?? (w ? `${w} working now` : `${r.total} sessions`),
     shift: ["Running", "Ended"],
     figures: [
@@ -368,67 +369,18 @@ export function killSessionsLedger(r: { total: number; working: string[]; lost?:
     rows: [
       ...(w ? [{ k: "Working", v: plural(w, "session"), list: few(r.working), tone: "warn" as const }, { k: "Lost", v: (r.lost?.length ? r.lost : ["Unfinished turns"]).join(" · "), tone: "warn" as const }] : []),
       ...(t ? [{ k: "Triggers", v: `${plural(t, "trigger")} canceled`, list: few(triggers), tone: "warn" as const }] : []),
-      ...(q ? [{ k: "Queued", v: one ? "Messages dropped" : `Dropped in ${plural(q, "session")}`, tone: "warn" as const }] : []),
+      ...(q ? [{ k: "Unsent", v: one ? "Messages dropped" : `Dropped in ${plural(q, "session")}`, tone: "warn" as const }] : []),
+      ...(u ? [{ k: "Not checked", v: one ? "May still be working" : `${plural(u, "session")} may still be working`, list: one ? undefined : few(r.unchecked!), tone: "warn" as const }] : []),
       { k: "To undo", v: w ? "Restore · that work lost" : "Restore · triggers re-arm" },
     ],
-    confirm: one ? "Kill it" : `Kill ${r.total}`,
+    confirm: one ? "Done" : `Finish ${r.total}`,
     keep: w ? "Keep running" : one ? "Keep it" : "Keep them",
-  };
-}
-
-/** A session's change sent through a flow of the pool (docs/architecture/flows.md FL4): the session freezes its own
- *  edits, binds them to a task, and its machine runs each step; an agent step starts a session of its own, a check runs
- *  a command that only looks, an automatic step runs one that acts (a rebase, a ship), and a person's step is a
- *  question in their queue. */
-/** Shipping a session's change through a flow: what starts, what comes back to the session, what is asked of you, where it ends. */
-/**
- * `stations`: the passing path's stations by name (a fan-out's branches each count), when the caller knows them;
- * `drawn`: the confirm draws them as a lane, so no row spells them. `stops`: the stations that can end the run.
- * `from`: where the change ships from, when that is a risk worth saying (far behind main, conflicting with it).
- * `asks`: what a person is asked on every run; `asksIf`: what makes a run ask a person only on some runs (its `asks_if`),
- * or "" when that route has none.
- */
-export function flowRunLedger(r: { flow: string; session: string; count?: number; stages: ReadonlyArray<{ label: string; who: string; loops: ReadonlyArray<{ label: string }> }>; asks: ReadonlyArray<string>; asksIf?: string | null; ends: ReadonlyArray<string>; stations?: ReadonlyArray<string>; stops?: ReadonlyArray<string>; drawn?: boolean; from?: string | null; approves?: ReadonlyArray<string> | null }): SwitchLedger {
-  const by = (who: string) => r.stages.filter((s) => s.who === who).map((s) => s.label);
-  const agents = by("agent");
-  const backs = r.stages.filter((s) => s.loops.length).map((s) => s.label);
-  const n = r.count ?? 1, agentRuns = agents.length * n, asks = r.asks.length * n; // one run per session shipped
-  const path = r.stations ?? r.stages.map((s) => s.label);
-  const word = r.stations ? ["station", "stations"] : ["stage", "stages"];
-  const maybe = !asks && r.asksIf != null;
-  return {
-    // The library's flow is itself called Ship: it ships this change, never "through Ship".
-    name: r.flow === "Ship" ? (n > 1 ? "Ship these changes" : "Ship this change") : `Ship through ${r.flow}`,
-    subject: r.session,
-    shift: null,
-    figures: [
-      { value: String(path.length), label: path.length === 1 ? word[0] : word[1] },
-      ...(n > 1 ? [{ value: String(n), label: "runs start", tone: "warn" as const }] : []),
-      { value: String(agentRuns), label: agentRuns === 1 ? "agent session starts" : "agent sessions start", ...(agentRuns ? { tone: "warn" as const } : {}) },
-      maybe ? { value: n > 1 ? `0–${n}` : "0–1", label: "questions for you" } : { value: String(asks), label: asks === 1 ? "question for you" : "questions for you" },
-    ],
-    rows: [
-      ...(r.from ? [{ k: "From", v: r.from, tone: "bad" as const }] : []),
-      { k: "Ships", v: n > 1 ? `Each session's change, one run apiece` : "This session's change" },
-      // A press approves the judged files it lists here, and only those (convex changeApprovals.ts).
-      ...(r.approves?.length ? [{ k: "Approves", v: r.approves.length === 1 ? r.approves[0] : `${r.approves.length} judged files`, tone: "warn" as const, ...(r.approves.length > 1 ? { list: [...r.approves] } : {}) }] : []),
-      ...(r.drawn ? [] : [{ k: r.stations ? "Stations" : "Stages", v: path.join(" → ") }]),
-      ...(agents.length ? [{ k: "An agent", v: agents.join(", ") }] : []),
-      ...r.asks.map((q) => ({ k: "You", v: q })),
-      ...(maybe ? [{ k: "You", v: r.asksIf ? `Only if ${r.asksIf}` : "On some runs" }] : []),
-      ...(backs.length ? [{ k: "Comes back", v: `${n > 1 ? "to each session" : "to the session"} at ${backs.join(", ")}` }] : []),
-      ...(r.stops ? (r.stops.length ? [{ k: "Can stop", v: r.stops.join(", ") }] : [])
-        : r.ends.length ? [{ k: "Can stop", v: `${r.ends.length} ways`, list: [...r.ends] }] : []),
-    ],
-    stop: "Stop on its card",
-    confirm: "Ship",
-    keep: "Not now",
   };
 }
 
 /** Joining a team machine: a Linux user of your own on a box others share, which its admin can read. */
 export function teamMachineJoinLedger(r: {
-  machine: string; team: string; admin: string; linuxUser: string; members: number;
+  machine: string; team: string; admin: string; linuxUser: string; commitsAs: string; members: number;
   load: { cpu_pct?: number; mem_free_gb: number; mem_total_gb: number; busy: boolean } | null;
   adminOnline: boolean;
 }): SwitchLedger {
@@ -445,6 +397,7 @@ export function teamMachineJoinLedger(r: {
     ],
     rows: [
       { k: "Your user", v: r.linuxUser },
+      { k: "Commits as", v: r.commitsAs },
       { k: "Runs as", v: "You · your Claude account" },
       { k: "Root", v: `${r.admin} (admin)`, tone: "warn" },
       { k: "Installs", v: "Your bun, cast, agent CLIs" },

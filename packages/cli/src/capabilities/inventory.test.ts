@@ -284,6 +284,16 @@ describe("robustness", () => {
 // ct-42815 — absent and unreadable are different answers. Every case here pins
 // the invariant that a read failure can never masquerade as an empty machine.
 describe("unreadable", () => {
+  test("a 0-byte mcp_config.json yields no entries and zero unreadable paths", () => {
+    const home = path.join(ROOT, "agy-empty-mcp");
+    fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    write(path.join(home, ".gemini", "config", "mcp_config.json"), "");
+    write(path.join(home, ".claude", "skills", "ok", "SKILL.md"), "---\nname: ok\ndescription: works\n---\n");
+    const inv = readInventory(home);
+    expect(inv.unreadable).toEqual([]);
+    expect(find(inv, "skill", "ok")).toBeDefined();
+  });
+
   test("the clean fixture reports zero unreadable paths", () => {
     expect(readInventory(HOME, PROJ).unreadable).toEqual([]);
   });

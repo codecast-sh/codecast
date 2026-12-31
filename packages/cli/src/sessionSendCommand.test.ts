@@ -25,11 +25,11 @@ function command(env: NodeJS.ProcessEnv = {}, response: Record<string, unknown> 
 }
 
 describe("session send command", () => {
-  test("a target with no live daemon reads as queued, never as sent", async () => {
+  test("a target with no live daemon reads as kept, never as sent", async () => {
     const cli = command({ CODEX_THREAD_ID: "t" }, { target_live: false, cross_user: true });
     await cli.run("are you there?");
     const out = cli.output.join("\n");
-    expect(out).toContain("queued for");
+    expect(out).toContain("kept for");
     expect(out).toContain("arrives when its machine comes back online");
     expect(out).not.toContain("sent to");
   });
@@ -103,11 +103,11 @@ describe("session send command", () => {
     expect(cli.requests).toEqual([]);
   });
 
-  test("an older server's unresolved result is reported as already queued", async () => {
+  test("an older server's unresolved result is reported as already taken", async () => {
     const cli = command({ CODEX_THREAD_ID: "native-thread" }, { from_short_id: "unknown", target_live: false });
     await cli.run("update");
     expect(cli.requests).toHaveLength(1);
-    expect(cli.output.join("\n")).toContain("server queued this message without resolving its sender");
+    expect(cli.output.join("\n")).toContain("server took this message without resolving its sender");
     expect(cli.output.join("\n")).toContain("when its machine comes back online");
   });
 });
@@ -138,6 +138,23 @@ describe("a refused send", () => {
     });
     await expect(program.parseAsync(["send", "jx7c6zk", "--done", "merged"], { from: "user" }))
       .rejects.toThrow("cast send --wake --done jx7c6zk - < /tmp/held/jx7c6zk-2.txt");
+  });
+
+  test("an id several sessions share asks for the longer id, with the options the send had", async () => {
+    const refusal = async (...args: string[]) => {
+      const program = new Command();
+      registerSessionSendCommand(program, {
+        currentSession: () => "jx7abcd",
+        post: async () => { throw new Error("Not sent. jx73fq8 names 2 sessions you can message: jx73fq8n (Triage), jx73fq81 (Release Captain). Use the longer id of the one you mean."); },
+        print: () => {},
+        hold: () => "/tmp/held/jx73fq8-1.txt",
+      });
+      return ((await program.parseAsync(["send", "jx73fq8", ...args], { from: "user" }).catch((e: Error) => e)) as Error).message;
+    };
+    expect(await refusal("--fyi", "main is red")).toContain("cast send --fyi <longer id> - < /tmp/held/jx73fq8-1.txt");
+    expect(await refusal("--wake", "main is red")).toContain("cast send --wake <longer id> - < /tmp/held/jx73fq8-1.txt");
+    // Without --raw the slash command would arrive as an ordinary message.
+    expect(await refusal("--raw", "--from", "jx7pen0", "/model opus")).toContain("cast send --raw --from jx7pen0 <longer id> - < /tmp/held/jx73fq8-1.txt");
   });
 
   test("other failures pass through and keep nothing", async () => {
@@ -174,7 +191,7 @@ describe("what a sender is told about a waiting message", () => {
     expect(help()).toContain("cast send <session_id> --status");
   });
 
-  test("the queued receipt promises no early notice either", async () => {
+  test("the kept receipt promises no early notice either", async () => {
     const cli = command({ CODEX_THREAD_ID: "t" }, { arrives: "when_online", target_live: false });
     await cli.run("are you there?");
     expect(plain(cli.output)).not.toContain("You'll be told");
@@ -182,10 +199,10 @@ describe("what a sender is told about a waiting message", () => {
   });
 });
 
-test("a queued receipt with no session id to name ends without a command", () => {
+test("a kept receipt with no session id to name ends without a command", () => {
   const out: string[] = [];
   printSendResult({ arrives: "when_online", from_short_id: "jx7abcd" }, (t) => out.push(t), { target: "", label: "@reviewer", fromSession: true });
-  expect(plain(out)).toContain("It is kept until then; a send still waiting after 60 minutes is reported once.");
+  expect(plain(out)).toContain("A send still waiting after 60 minutes is reported once.");
   expect(plain(out)).not.toContain("cast send");
 });
 
@@ -197,9 +214,10 @@ describe("the receipt says when the message arrives", () => {
     ["after_prompt", "sent to jx7c6zk from jx7abcd, arrives once someone answers the prompt open in it"],
     ["after_start", "sent to jx7c6zk from jx7abcd, arrives once it finishes starting"],
     ["on_resume", "sent to jx7c6zk from jx7abcd, arrives once its machine resumes it"],
-    ["when_online", "queued for jx7c6zk from jx7abcd, arrives when its machine comes back online. It is kept until then; a send still waiting after 60 minutes is reported once: cast send jx7c6zk --status shows where it stands."],
-    ["held", "queued for jx7c6zk from jx7abcd, arrives only after a person clears its safety stop."],
-    ["never", "queued for jx7c6zk from jx7abcd, arrives never: a run's log has no agent, so it stays on the run's record."],
+    ["when_online", "kept for jx7c6zk from jx7abcd, arrives when its machine comes back online. A send still waiting after 60 minutes is reported once: cast send jx7c6zk --status shows where it stands."],
+    ["held", "kept for jx7c6zk from jx7abcd, arrives only after a person clears its safety stop."],
+    ["with_owner", "kept for jx7c6zk from jx7abcd, arrives if its owner sends your suggestion."],
+    ["never", "kept for jx7c6zk from jx7abcd, arrives never: a run's log has no agent, so it stays on the run's record."],
   ];
   for (const [arrives, line] of cases) {
     test(arrives, async () => {
@@ -221,6 +239,19 @@ describe("--done and --fyi", () => {
     const cli = command({ CODEX_THREAD_ID: "t" });
     await cli.run("--done", "merged; nothing left for you");
     expect(cli.requests[0].body).toMatchObject({ intent: "done", body: "merged; nothing left for you" });
+  });
+
+  test.each([["inform", "inform"], ["done", "done"], ["request", undefined]])("--intent %s sends the intent a received message shows", async (word, intent) => {
+    const cli = command({ CODEX_THREAD_ID: "t" });
+    await cli.run("--intent", word, "main is red");
+    expect(cli.requests[0].body.intent).toBe(intent);
+    expect(cli.requests[0].body.body).toBe("main is red");
+  });
+
+  test("--intent beside --fyi or --done is refused before posting", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" });
+    await expect(cli.run("--intent", "inform", "--done", "x")).rejects.toThrow("pass one of them");
+    expect(cli.requests).toEqual([]);
   });
 
   test("--fyi sends intent inform", async () => {
@@ -300,16 +331,18 @@ describe("--status", () => {
         { created_at: now - 7_200_000, status: "cancelled", intent: "inform", preview: "fyi" },
         { created_at: now - 60_000, status: "injected", intent: "request", preview: "claimed, not pasted" },
         { created_at: now - 60_000, status: "injected", typed_in_at: now - 50_000, intent: "request", preview: "pasted" },
+        { created_at: now - 60_000, status: "held", intent: "request", preview: "until a person clears it" },
         { created_at: now - 60_000, status: "undeliverable", reason: "terminal waiting for a human answer", intent: "request", preview: "x" },
       ],
     }, (t) => out.push(t), now);
     expect(plain(out).split("\n")).toEqual([
-      "Your last 6 sends to jx7c6zk, newest first:",
-      "  queued        sent 30s ago [done]  nothing left for you",
+      "Your last 7 sends to jx7c6zk, newest first:",
+      "  waiting       sent 30s ago [done]  nothing left for you",
       "  delivered     sent 10m ago, typed in 9m ago, delivered 8m ago  can you take auth?",
       "  cancelled     sent 2h ago [fyi]  fyi",
       "  sending       sent 1m ago  claimed, not pasted",
       "  typed in      sent 1m ago, typed in 50s ago  pasted",
+      "  held          sent 1m ago  until a person clears it",
       "  undeliverable sent 1m ago (terminal waiting for a human answer)  x",
     ]);
   });
@@ -406,7 +439,7 @@ describe("a refused send", () => {
 });
 
 describe("--cancel", () => {
-  test("cancels every queued send from this session, one line each", async () => {
+  test("cancels every undelivered send from this session, one line each", async () => {
     const sends = [
       { ref: "aaa111", outcome: "cancelled", preview: "stop the deploy" },
       { ref: "bbb222", outcome: "being_delivered", preview: "start the deploy" },
@@ -426,7 +459,7 @@ describe("--cancel", () => {
     const cli = command({ CODEX_THREAD_ID: "t" }, { sends: [] });
     await cli.run("--cancel", "aaa111");
     expect(cli.requests).toEqual([{ path: "/cli/messages/cancel", body: { to: "jx7c6zk", from: "t", ref: "aaa111" } }]);
-    expect(plain(cli.output)).toBe("No queued sends from this session to jx7c6zk.");
+    expect(plain(cli.output)).toBe("No undelivered sends from this session to jx7c6zk.");
   });
 
   test("refuses message text, other flags and an unknown sender", async () => {
@@ -446,6 +479,6 @@ describe("--cancel", () => {
   test("--status names each send's ref", () => {
     const out: string[] = [];
     printSendStatus({ to_short_id: "jx7c6zk", sends: [{ ref: "aaa111", created_at: 0, status: "pending", intent: "request", preview: "x" }] }, (t) => out.push(t), 30_000);
-    expect(plain(out).split("\n")[1]).toBe("  queued        sent 30s ago  aaa111  x");
+    expect(plain(out).split("\n")[1]).toBe("  waiting       sent 30s ago  aaa111  x");
   });
 });

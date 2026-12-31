@@ -1,4 +1,4 @@
-import { StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions } from 'react-native';
+import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -10,7 +10,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { teamFeatureEnabled } from '@codecast/shared/contracts';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
-import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
+import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { ChatHomeList } from '@/components/chat/ChannelList';
 import { TeamActivityList } from '@/components/team/TeamActivityList';
 import { useCallsOn, useLiveRooms } from '@/components/calls/LiveRooms';
@@ -36,7 +36,6 @@ const SEGMENTS: { key: Segment; label: string }[] = [
 export default function ChatScreen() {
   const Theme = useTheme();
   const router = useRouter();
-  const { width } = useWindowDimensions();
 
   // Everything here reads the store (the sync bridge feeds it, and it is
   // persisted), so the tab paints the cached team, rooms and people at once.
@@ -75,7 +74,7 @@ export default function ChatScreen() {
       <SafeAreaView style={styles.container} edges={['top']}>
         <RNView style={styles.header}>
           <MenuButton />
-        <RNText style={styles.headerTitle}>Chat</RNText>
+        <RNText style={styles.headerTitle} maxFontSizeMultiplier={CHROME_FONT_CAP}>Chat</RNText>
         </RNView>
         <RNView style={styles.emptyContainer}>
           <FontAwesome name="comments-o" size={30} color={Theme.textMuted0} />
@@ -95,7 +94,7 @@ export default function ChatScreen() {
     <SafeAreaView style={styles.container} edges={['top']}>
       <RNView style={[styles.header, activeTeamId ? { borderBottomWidth: 0 } : null]}>
         <MenuButton />
-        <RNText style={styles.headerTitle}>{segment === 'activity' ? 'Activity' : 'Chat'}</RNText>
+        <RNText style={styles.headerTitle} maxFontSizeMultiplier={CHROME_FONT_CAP}>{segment === 'activity' ? 'Activity' : 'Chat'}</RNText>
         {activeTeam && (
           <TouchableOpacity
             style={styles.teamPill}
@@ -104,11 +103,11 @@ export default function ChatScreen() {
             accessibilityLabel={validTeams.length > 1 ? `Team: ${teamName}. Switch team` : `Team: ${teamName}`}
           >
             {activeTeam.icon ? (
-              <RNText style={styles.teamIcon}>{TEAM_ICON_EMOJI[activeTeam.icon] ?? activeTeam.icon}</RNText>
+              <RNText style={styles.teamIcon} maxFontSizeMultiplier={CHROME_FONT_CAP}>{TEAM_ICON_EMOJI[activeTeam.icon] ?? activeTeam.icon}</RNText>
             ) : (
               <FontAwesome name="users" size={11} color={Theme.textMuted} />
             )}
-            <RNText style={[styles.teamName, { maxWidth: Math.max(80, width - 250) }]} numberOfLines={1}>{teamName}</RNText>
+            <RNText style={styles.teamName} maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1}>{teamName}</RNText>
             {validTeams.length > 1 && <FontAwesome name="angle-down" size={14} color={Theme.textMuted} />}
           </TouchableOpacity>
         )}
@@ -157,7 +156,7 @@ export default function ChatScreen() {
                 accessibilityRole="tab"
                 accessibilityState={{ selected: segment === s.key }}
               >
-                <RNText style={[styles.segmentText, segment === s.key && styles.segmentTextActive]}>{s.label}</RNText>
+                <RNText style={[styles.segmentText, segment === s.key && styles.segmentTextActive]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{s.label}</RNText>
               </TouchableOpacity>
             ))}
           </RNView>
@@ -233,7 +232,9 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   },
   segmentText: { fontSize: 13.5, fontWeight: '600', color: Theme.textMuted },
   segmentTextActive: { color: Theme.text },
+  // Takes what the title and the buttons leave: a long team name is cut short, never the buttons.
   teamPill: {
+    flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -243,7 +244,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     backgroundColor: Theme.bgHighlight,
   },
   teamIcon: { fontSize: 14 },
-  teamName: { fontSize: 13.5, fontWeight: '600', color: Theme.textSecondary },
+  teamName: { flexShrink: 1, fontSize: 13.5, fontWeight: '600', color: Theme.textSecondary },
   iconBtn: {
     width: 40,
     height: 40,

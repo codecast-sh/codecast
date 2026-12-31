@@ -405,6 +405,14 @@ export function isCloudAgentLoginState(value: unknown): value is CloudAgentLogin
 }
 
 /**
+ * What a sign-in on a machine would end or replace there. A start names what
+ * the person was shown (`replaces`; none said means "none"), and the machine
+ * starts only when that is still so.
+ */
+export const CLOUD_AGENT_CREDENTIALS = ["none", "login", "api_key"] as const;
+export type CloudAgentCredential = (typeof CLOUD_AGENT_CREDENTIALS)[number];
+
+/**
  * What keeps a message from reaching a provider: no credentials, credentials
  * it refuses or that ran out, a repository it cannot reach, the account
  * itself refused (the product turned off for a workspace), the provider
@@ -509,6 +517,14 @@ export interface CloudAgentSetupBlock {
    * (an API key) or the daemon predates the flag.
    */
   cli_signed_out?: boolean;
+}
+
+/** The entry that says a machine's sync waits for the Vault list (daemon vaultWaitBlock): no provider of cloud agents has this id. */
+export const VAULT_LIST_BLOCK = "vault";
+
+/** Why a machine sends no transcripts for now, in full sentences, from its blocks; undefined when it does. */
+export function syncHoldOf(device: { cloud_agent_blocks?: readonly Pick<CloudAgentSetupBlock, "provider" | "reason">[] | null } | null | undefined): string | undefined {
+  return device?.cloud_agent_blocks?.find((b) => b.provider === VAULT_LIST_BLOCK)?.reason;
 }
 
 /** The agents a machine cannot start a session for, from its blocks, each with the sign-in it lacks (`codex login`). */

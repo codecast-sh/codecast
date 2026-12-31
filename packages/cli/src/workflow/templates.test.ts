@@ -16,8 +16,10 @@ import { lineCommandEnv, lineProfileVars, parseLineProfileText, resolveLineProfi
 import { BUILTIN_WORKFLOW_TEMPLATES, LINE_TEMPLATE_FILES, inlineTemplateFiles, resolveWorkflowSource, withTemplateIncludes } from "./templates";
 import { JUDGE_REVIEW_GRAPH } from "@codecast/shared/contracts/judgeReview";
 import type { WorkflowGraph } from "./types";
+import { codecastPath } from "../codecastDir.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { ACME_PROFILE } from "../test-helpers/acmeLineProfile";
+import { runRefVars } from "./runChange";
 isolateCodecastDirEachTest("cast-wf-state-");
 
 const TEMPLATE_DIR = path.join(import.meta.dir, "templates");
@@ -43,7 +45,7 @@ describe("line.cast template", () => {
     expect(graph.name).toBe("line");
     expect(validateWorkflow(graph)).toEqual([]);
     expect([...graph.nodes.keys()]).toEqual([
-      "start", "exit", "stopped", "rejected", "ci_red", "ground", "park", "plan", "analyze", "prove", "prove_line", "red", "dissolve",
+      "start", "exit", "stopped", "rejected", "ci_red", "unshipped", "in_line", "ground", "park", "plan", "analyze", "prove", "prove_line", "red", "dissolve",
       "unproven", "implement", "implement_line", "verify", "green", "eval", "unscored", "review", "card_draft", "card_write", "card",
       "decide", "reopen", "drop", "rebase", "ship", "watch",
     ]);
@@ -113,7 +115,7 @@ describe("line.cast template", () => {
       // P4: no history.
       expect(prompt).not.toMatch(/no longer|used to|previously/i);
       // A hand that routes the run says how it ends.
-      expect(prompt).toMatch(/cast state --status done|cast task handoff|cast task verdict/);
+      expect(prompt).toMatch(/cast state --status done|cast task handoff|\$verdict_command/);
       expect(prompt).not.toContain("—");
     }
   });
@@ -125,13 +127,15 @@ describe("line.cast template", () => {
       "task_id", "task_title", "task_description", "acceptance_criteria", "task_status", "execution_status",
       "review_verdict", "review_note", "handoff", "handoff_note", "goal_ref", "category", "risk", "readiness", "readiness_note",
       "assignee", "project_path", "default_branch", "run_id", "run_date", "worktree", "branch", "human_message", "goal", "outcome",
-      "run_dir", "cause_history", "last_error", "sent_back", "diff_base", ...Object.keys(EMPTY_VARS),
+      "run_dir", "cause_history", "last_error", "sent_back", "diff_base", ...Object.keys(runRefVars({}, {}, "/")), ...Object.keys(EMPTY_VARS),
       // What the checkout says before the run (startFacts.ts).
       "ship_mode",
       // A change frozen from a session (frozenChangeContext): empty on a run with none.
       "change_session", "change_files",
       // The station running, as the graph names it (runNodeLoop).
       "station_id",
+      // The change flow's review and Check: rebase.sh reads whether they ran, and a flow without them leaves both unset.
+      "direct_review.outcome", "direct_check__verify.outcome",
     ]);
     const nodeVar = /^(\w+)\.(output|outcome|json(\.\w+)*)$/;
     const texts = [graph.stack!, ...[...graph.nodes.values()].flatMap((n) => [n.prompt, n.script, n.doc, n.card])].filter(Boolean) as string[];
@@ -166,12 +170,14 @@ describe("line.cast template", () => {
     expect([...graph.nodes.keys()].filter((id) => !fromStart.has(id))).toEqual([]);
     const toExit = reach("exit", (id) => graph.edges.filter((e) => e.to === id).map((e) => e.from));
     // The exits that end a run on purpose are ends too.
-    const stops = ["stopped", "rejected", "ci_red"];
+    const stops = ["stopped", "rejected", "ci_red", "unshipped", "in_line"];
     expect([...fromStart].filter((id) => !toExit.has(id)).sort()).toEqual([...stops].sort());
     expect(stops.map((id) => [graph.nodes.get(id)?.type, graph.nodes.get(id)?.stop])).toEqual([
       ["exit", "$handoff_note"],
       ["exit", "The reviewer rejected the change. $review_note"],
       ["exit", "Not merged: CI stayed red after three rounds back to the builder. The last CI brief is the task's latest blocker comment."],
+      ["exit", expect.stringContaining("approved but not merged")],
+      ["exit", expect.stringContaining("Ship waited its turns in line")],
     ]);
     // Only the exits are dead ends.
     expect([...graph.nodes.keys()].filter((id) => next(id).length === 0)).toEqual(["exit", ...stops]);
@@ -291,7 +297,7 @@ describe("line.cast template", () => {
     expect(fired("review", { review_verdict: "changes", "human.gate.selected": "S", category: "code" })).toEqual(["implement"]);
     expect(fired("review", { review_verdict: "reject", "human.gate.selected": "S" })).toEqual(["rejected"]);
     // A fix round's rebase and a CI round's build spend no visit: the caps are the default branch moving and ci_red_rounds.
-    expect(graph.edges.filter((e) => e.free_visit).map((e) => `${e.from}->${e.to}:${e.free_visit}`)).toEqual(["review->rebase:rebase", "ship->implement:implement", "ship->implement_line:implement_line"]);
+    expect(graph.edges.filter((e) => e.free_visit).map((e) => `${e.from}->${e.to}:${e.free_visit}`)).toEqual(["review->rebase:rebase", "ship->implement:implement", "ship->implement_line:implement_line", "ship->ship:ship"]);
     // Rebase: the Ship answer's own visit plus three for the default branch moving; fix rounds' rebases are free.
     expect([graph.nodes.get("rebase")?.max_visits, graph.nodes.get("rebase")?.max_free_visits]).toEqual([4, 6]);
     expect([graph.nodes.get("implement")?.max_free_visits, graph.nodes.get("implement_line")?.max_free_visits]).toEqual([3, 3]);
@@ -303,11 +309,19 @@ describe("line.cast template", () => {
     expect(graph.nodes.get("watch")?.script).toBe("cast task update $task_id --watch-days $line.watch_days");
   });
 
-  test("ship: a landed ship watches the cause, with or without a ship command; a refused ship ends the run", () => {
+  test("ship: a landed ship watches the cause, with or without a ship command; a refused ship stops at Not merged, resumable there", () => {
     expect(fired("ship", { outcome: "success", ...EMPTY_VARS })).toEqual(["watch"]);
     expect(fired("ship", { outcome: "success", ...ACME_VARS })).toEqual(["watch"]);
-    expect(fired("ship", { outcome: "failure", "ship.exit_code": "1", ...ACME_VARS })).toEqual(["exit"]);
-    expect(fired("ship", { outcome: "failure", "ship.exit_code": "1", ...EMPTY_VARS })).toEqual(["exit"]);
+    expect(fired("ship", { outcome: "failure", "ship.exit_code": "1", ...ACME_VARS })).toEqual(["unshipped"]);
+    expect(fired("ship", { outcome: "failure", "ship.exit_code": "1", ...EMPTY_VARS })).toEqual(["unshipped"]);
+    // Cut off with no exit code (its timeout): nothing says it landed either.
+    expect(fired("ship", { outcome: "failure", ...ACME_VARS })).toEqual(["unshipped"]);
+    expect(fired("ship", { outcome: "failure", "ship.exit_code": "4", ...ACME_VARS })).toEqual(["ship"]);
+    expect(fired("ship", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "36", ...ACME_VARS })).toEqual(["in_line"]);
+    expect(fired("ship", { outcome: "failure", "ship.exit_code": "5", ...EMPTY_VARS })).toEqual(["exit"]);
+    for (const id of ["unshipped", "in_line"]) expect(graph.nodes.get(id)).toMatchObject({ machine: true, resume: "ship" });
+    // No role answers for the line's machinery: a machine stop is told to the run's owner.
+    expect(graph.machine_owner).toBeUndefined();
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "3", ...ACME_VARS })).toEqual(["rebase"]);
   });
 
@@ -382,7 +396,7 @@ describe("line.cast template", () => {
       const gitDir = fs.realpathSync(path.join(repo, ".git"));
       expect(fs.realpathSync(path.dirname(path.dirname(lineRunDir(repo, "line-ct-1"))))).toBe(gitDir);
       expect(lineRunDir(repo, "line-ct-1")).toEndWith("/cast-line/line-ct-1");
-      expect(lineRunDir(path.join(os.tmpdir(), "no-such-repo-dir"), "x")).toBe(path.join(os.tmpdir(), "cast-line", "x"));
+      expect(lineRunDir(path.join(os.tmpdir(), "no-such-repo-dir"), "x")).toBe(codecastPath("cast-line", "x"));
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
@@ -395,7 +409,7 @@ describe("line.cast template", () => {
     expect(review).toContain("$acceptance_criteria");
     expect(review).toContain("$diff_base...$branch");
     expect(review).not.toContain("$task_description");
-    expect(review).toContain("cast task verdict $task_id approve|changes|reject --note -");
+    expect(review).toContain("$verdict_command");
     expect(graph.nodes.get("analyze")?.prompt).toContain("cast task update $task_id --steps -");
     expect(graph.nodes.get("implement")?.prompt).toContain("cast task handoff $task_id");
     // A line cause (LX6) has its own prompts: the builder knows the line's own files are the change, and prove leaves a proof the line checks.
@@ -426,7 +440,7 @@ describe("prototype.cast template", () => {
     expect(resolveWorkflowSource("prototype")?.label).toBe("builtin:prototype");
     expect(validateWorkflow(graph)).toEqual([]);
     expect(graphHash(parseWorkflowFile(path.join(TEMPLATE_DIR, "prototype.cast")))).toBe(graphHash(graph));
-    expect([...graph.nodes.keys()].sort()).toEqual(["card", "card_draft", "card_write", "ci_red", "decide", "drop", "exit", "free", "ground", "implement", "park", "preview", "rebase", "rejected", "reopen", "review", "shape", "ship", "start", "stopped", "unrouted", "verify", "watch"]);
+    expect([...graph.nodes.keys()].sort()).toEqual(["card", "card_draft", "card_write", "ci_red", "decide", "drop", "exit", "free", "ground", "implement", "in_line", "park", "preview", "rebase", "rejected", "reopen", "review", "shape", "ship", "start", "stopped", "unrouted", "unshipped", "verify", "watch"]);
     for (const id of ["verify", "rebase", "ship", "watch", "card_draft", "card", "park", "drop"]) expect(graph.nodes.get(id)!.script).toBe(line.nodes.get(id)!.script);
     expect(graph.nodes.get("ground")!.prompt).toStartWith(line.nodes.get("ground")!.prompt!.trimEnd());
     expect(graph.nodes.get("review")!.prompt).toStartWith(line.nodes.get("review")!.prompt!.trimEnd());
@@ -445,7 +459,8 @@ describe("prototype.cast template", () => {
       expect(prompt).toMatch(/cast state --status done|cast task handoff/);
       expect(prompt).not.toContain("—");
     }
-    const known = new Set(["task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(EMPTY_VARS)]);
+    // The change flow's review and Check: rebase.sh reads whether they ran, and a flow without them leaves both unset.
+    const known = new Set(["direct_review.outcome", "direct_check__verify.outcome", "task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(runRefVars({}, {}, "/")), ...Object.keys(EMPTY_VARS)]);
     const texts = [...graph.nodes.values()].flatMap((n) => [n.prompt, n.script, n.doc, n.card]).filter(Boolean) as string[];
     const unknown = new Set<string>();
     for (const text of texts) {
@@ -466,7 +481,7 @@ describe("prototype.cast template", () => {
     const queue = ["start"];
     while (queue.length) for (const n of next(queue.shift()!)) if (!seen.has(n)) { seen.add(n); queue.push(n); }
     expect([...graph.nodes.keys()].filter((id) => !seen.has(id))).toEqual([]);
-    expect([...graph.nodes.keys()].filter((id) => next(id).length === 0).sort()).toEqual(["ci_red", "exit", "rejected", "stopped", "unrouted"]);
+    expect([...graph.nodes.keys()].filter((id) => next(id).length === 0).sort()).toEqual(["ci_red", "exit", "in_line", "rejected", "stopped", "unrouted", "unshipped"]);
   });
 
   test("routing: ground to shape, check to preview, a branch that did not come up back to the builder, Ship through the free station", () => {

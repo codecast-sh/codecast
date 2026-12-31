@@ -80,6 +80,18 @@ const fileAcrossByHand = (w: Awaited<ReturnType<typeof classifierWorld>>) =>
   w.t.run((ctx: any) => ctx.db.patch(w.teamConv, { title: "Laptop memory leak, from the team repo", priority_id: w.personal, priority_set_by: "person", priority_across: true }));
 
 describe("when it asks", () => {
+  test("a title written with skip_classifier (the outage backfill's) asks nothing; the next ordinary one asks", async () => {
+    const w = await classifierWorld();
+    model.reply = () => answer("new");
+    const conv = w.teamConv;
+    const before = (await classifications(w, conv)).length;
+    await w.t.mutation(fn.titleGeneration.setTitleAndSubtitle, { conversation_id: conv, title: "Retry the grader", subtitle: "sub", skip_classifier: true });
+    await drain(w);
+    expect((await classifications(w, conv)).length).toBe(before);
+    await title(w, conv, "Retry the flaky grader");
+    expect((await classifications(w, conv)).length).toBe(before + 1);
+  });
+
   test("a session's first title asks once; a later pin does not ask again", async () => {
     const w = await classifierWorld();
     model.reply = () => answer("pri-1");
@@ -141,7 +153,7 @@ describe("when it asks", () => {
     expect(reruns).toHaveLength(0);
   });
 
-  test("flag off, a person in the priority-sessions rollout still gets asks: the rollout stops their pass, so nothing else files their sessions", async () => {
+  test("flag off, a person in the priority_sessions experiment still gets asks; without either, nobody does (above)", async () => {
     const w = await classifierWorld(false);
     await w.t.run((ctx) => ctx.db.patch(w.ana, { experiments: ["priority_sessions"] } as any));
     model.reply = () => answer("pri-1");

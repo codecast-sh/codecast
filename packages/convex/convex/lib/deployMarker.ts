@@ -39,6 +39,8 @@ export type DeployMarker = {
   /** When what it reports began (a run's start), when that is earlier than `at`: a new deploy's created_at. */
   started_at?: number;
   note?: string;
+  /** Its GitHub run ended without a runner taking any job: it failed having tried nothing (deploySendHold.ts deployRan). */
+  no_runner?: true;
   /** Uncommitted files under the target's sources that went out with the sha. */
   dirty?: number;
   ship_pass_id?: Id<"ship_passes">;

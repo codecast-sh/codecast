@@ -93,7 +93,7 @@ async function openScratchTab(conn: BrowserConn, origin?: string): Promise<Scrat
           }, sessionId, 5_000)
           .catch(() => {});
       });
-      await conn.send("Page.navigate", { url }, sessionId, 10_000);
+      await conn.send("Page.navigate", { url }, sessionId);
       for (let i = 0; i < 50; i++) {
         if ((await evaluate("location.origin + ' ' + document.readyState").catch(() => "")) === `${origin} complete`) break;
         await new Promise((r) => setTimeout(r, 100));
@@ -439,6 +439,6 @@ export async function signInOnOpen(url: string, conversation: () => string | nul
   if (!port) return null;
   let used: SecretMeta | null = null;
   const held = await useVaultSignin(url, { port, conversation, log, used: (meta) => (used = meta), ...(bridge ? { connect: (ep: CdpEndpoint, sites: string[]) => bridgeBrowserConn(ep, undefined, sites) } : {}) });
-  if (held) exitForApproval(held);
+  if (held) exitForApproval(held, undefined, false);
   return used;
 }

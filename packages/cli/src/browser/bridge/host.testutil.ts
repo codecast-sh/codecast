@@ -23,6 +23,11 @@ import { startBridgeHost, writeBridgeState, type RunningHost } from "./host.js";
 import { BRIDGE_PROTOCOL, bridgeProof, CLOSE_BAD_TOKEN, randomNonce, secretMatches, type BridgeTab } from "./protocol.js";
 import { codeSession, hmacHex, normalizePairingCode, pairingCodeKey, profileKeyHash, xorHex } from "./pairing.js";
 
+// These tests are about the relay, and open pages on one site back to back:
+// pacing (humanInput.ts) would hold them for seconds. host.input.test.ts, which
+// is about pacing, turns it on for itself.
+process.env.CAST_BROWSER_HUMAN_INPUT ??= "off";
+
 /** How a FakeExtension proves itself: the shared token (default), a profile's key, the token plus a key to migrate, or a one-time code. */
 export type FakePairing =
   | { mode?: undefined }
@@ -77,7 +82,7 @@ export class FakeExtension {
   seen: any[] = [];
   private nextTab = 100;
 
-  /** A scripted `cdp` result for a method; anything it leaves undefined is echoed. */
+  /** A scripted `cdp` result for a method; anything it leaves undefined is echoed, a promise answers when it settles, and a throw is Chrome's refusal. */
   cdpResult?: (method: string, params: any, tabId: number) => unknown;
 
   /** Answer the host's pings the way background.js does; off by default, which reads as a worker that stopped listening. */
@@ -173,7 +178,10 @@ export class FakeExtension {
           if (m.method === "Boom.now") {
             return this.ws.send(JSON.stringify({ id: m.id, ok: false, error: "kaboom from chrome.debugger" }));
           }
-          return reply({ result: this.cdpResult?.(m.method, m.params, m.tabId) ?? { echo: { tabId: m.tabId, method: m.method, params: m.params } } });
+          return void (async () => this.cdpResult?.(m.method, m.params, m.tabId))().then(
+            (result) => reply({ result: result ?? { echo: { tabId: m.tabId, method: m.method, params: m.params } } }),
+            (err: Error) => this.ws.send(JSON.stringify({ id: m.id, ok: false, error: err.message })),
+          );
         default:
           return this.ws.send(JSON.stringify({ id: m.id, ok: false, error: "unknown op " + m.op }));
       }

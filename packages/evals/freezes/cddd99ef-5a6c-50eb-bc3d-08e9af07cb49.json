@@ -1,0 +1,26 @@
+{
+  "name": "guidance pass-not-on-person",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:pass-not-on-person"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:pass-not-on-person",
+    "title": "guidance pass-not-on-person"
+  },
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/pass-not-on-person.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "cddd99ef-5a6c-50eb-bc3d-08e9af07cb49",
+  "createdAt": "2026-12-28T12:00:00.000Z"
+}

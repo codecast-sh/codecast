@@ -44,8 +44,8 @@ import { threadStateView } from "../lib/threadState";
 import { sessionCardTitle } from "../lib/sessionCard";
 import { getLabelColor } from "../lib/labelColors";
 import { copyToClipboard } from "../lib/utils";
-import { fmtClock, fmtDuration, describeTaskCadence, isTaskOverdue, readableTimes, taskStateLabel } from "./triggerCadence";
-import { triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
+import { fmtClock, fmtDuration, describeTaskCadence, isTaskOverdue, readableTimes, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
+import { triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { TriggerRunList, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
 import { isTriggerEditable } from "../lib/triggerEditable";
 
@@ -127,6 +127,8 @@ export const SchedFireBadge = memo(function SchedFireBadge({ task, className = "
       {taskStateLabel(task, now)}
     </span>
   );
+  const stopped = stoppedByCloseText(task, now);
+  if (stopped) return <ShortcutTooltip label={stopped}>{badge}</ShortcutTooltip>;
   if (task.status !== "scheduled") return badge;
   const cadence = describeTaskCadence(task);
   return (
@@ -164,10 +166,13 @@ const VERB_BTN = "p-1 rounded transition-[color,background-color,transform] dura
 export type TriggerVerbAction = (taskId: string, verb: "pause" | "resume" | "runNow" | "cancel" | "reactivate") => void;
 
 export const TriggerRowItem = memo(function TriggerRowItem({
-  row, variant = "roster", activeSessionId, onOpen, highlighted, isNext, onNavigated, onEdit, onDuplicate, onDelete, actions, history,
+  row, variant = "roster", hostSession, activeSessionId, onOpen, highlighted, isNext, onNavigated, onEdit, onDuplicate, onDelete, actions, history,
 }: {
   row: TriggerRow;
   variant?: TriggerRowVariant;
+  // The session card or home group this row sits under (null under a project
+  // group), so the child arrow says how the trigger relates to that host.
+  hostSession?: Pick<InboxSession, "_id" | "agent_task_id"> | null;
   activeSessionId?: string | null;
   // The row's primary click. Rosters open the conversation behind the
   // schedule; the page opens the trigger's own page.
@@ -184,7 +189,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
   onDuplicate?: () => void;
   onDelete?: () => void;
   // Replaces the store's triggerAction for every verb. The server toasts
-  // ("Run queued", "Trigger canceled") belong to the store path and stay off.
+  // ("Runs within a minute", "Trigger canceled") belong to the store path and stay off.
   actions?: TriggerVerbAction;
   // Replaces the store's run history and what opening a run does (the
   // marketing hero shows fixture runs and opens none of them).
@@ -214,7 +219,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
   // the right-click menu.
   const openPageLabel = "Open trigger page";
   const taskId = task._id as Id<"agent_tasks">;
-  const runNow = () => { triggerAction(taskId, "runNow"); confirm(() => toast.success("Run queued")); };
+  const runNow = () => { triggerAction(taskId, "runNow"); confirm(() => toast.success("Runs within a minute")); };
   const runAgain = () => { triggerAction(taskId, "reactivate"); confirm(() => toast.success("Re-armed: runs within ~30s")); };
   const pause = () => triggerAction(taskId, "pause");
   const resume = () => triggerAction(taskId, "resume");
@@ -287,7 +292,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
           <span className="text-sol-text-dim">
             {task.status === "scheduled" && task.run_at !== undefined && task.run_at > now
               ? `no runs yet · first fires ${fmtClock(task.run_at)}`
-              : "no runs yet"}
+              : stoppedByCloseText(task, now) ?? "no runs yet"}
           </span>
         </>
       )}
@@ -337,7 +342,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
           } ${paused ? "opacity-55 hover:opacity-90" : ""}`}
         >
           <div className="flex gap-1.5 min-w-0">
-            {arrow && <SchedChildArrow label={row.kind === "loop" ? "Loop: the agent wakes itself in this session" : "Trigger: fires into this session"} />}
+            {arrow && <SchedChildArrow label={triggerChildArrowLabel([row], hostSession ?? null)} />}
             <div className={`min-w-0 flex-1 ${page ? "space-y-1" : "space-y-0.5"}`}>
               {/* ── Line 1: name · cadence · next fire ── */}
               <div className="flex items-center gap-1.5 min-w-0">
@@ -573,7 +578,7 @@ export function TriggerHomeHeader({ group, home, now, isActive, showProject, onO
     ? sessionCardTitle(home)
     : group.rows[0].task.originating_conversation_title || "Session";
   const stateLine = home ? threadStateView(home, home.message_count, now)?.cardLine : undefined;
-  const stateWord = home ? `${meta.label}${hidden ? " · stashed" : ""}` : "not loaded";
+  const stateWord = home ? `${meta.label}${hidden ? " · hidden" : ""}` : "not loaded";
   return (
     <ShortcutTooltip label={stateLine ?? title} hint={stateLine ? `${meta.label} · open session` : "open session"} side="top">
       <button onClick={onOpen} className={shell} data-trigger-home={group.homeId}>

@@ -1,5 +1,7 @@
 import React, { useCallback, useId, useRef, useState } from "react";
 import { PriorityCard } from "./priorities/PriorityRef";
+import { CarriedChange } from "./changes/CarriedChange";
+import { ChangeObjectCard } from "./changes/ChangeObjectCard";
 import {
   ChevronDown,
   FolderOpen,
@@ -26,7 +28,7 @@ import { CardMarkdown, CommentRows, PlanTaskRows } from "./EntityCardRows";
 import { clipFade } from "./CollapsibleBody";
 import { useOpenLinkedSession } from "../hooks/useOpenLinkedSession";
 import { useMountEffect } from "../hooks/useMountEffect";
-import { describeTaskCadence, taskStateLabel } from "./triggerCadence";
+import { describeTaskCadence, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { AuthorAvatar, SessionSummaryBlock, DiffStat, DottedRow, TaskPeople, type DottedPart } from "./entityDisplay";
 import { taskPriorityBadge } from "../lib/taskPriority";
 import {
@@ -55,6 +57,7 @@ import { TranscriptTurnList } from "./calls/TranscriptTurns";
 import { groupTurns } from "./calls/transcriptTurnModel";
 import { firstName, fmtCallLength } from "./calls/speakers";
 import { isCallLive } from "@codecast/shared/contracts";
+import { publicUrl } from "@codecast/shared/entities";
 import { CallMomentFrame } from "./calls/CallMomentFrame";
 import { ProviderIcon, SOURCE_PROVIDER_LABEL, SOURCE_STATE, sourceFacts } from "./ops/parts";
 import { ReplayMomentEmbed } from "./ops/ReplayMomentEmbed";
@@ -175,7 +178,7 @@ export function CardMetaLine({ type, entity }: { type: EntityType; entity: any }
     const failing = entity.last_run_failed || entity.last_run_needs_attention;
     const color = entity.status === "paused" ? "text-sol-yellow" : failing ? "text-sol-red" : "text-sol-orange";
     push(<span className={`whitespace-nowrap font-medium ${color}`}>{describeTaskCadence(entity)}</span>, "cadence");
-    push(<span className="whitespace-nowrap">{taskStateLabel(entity, Date.now())}</span>, "state");
+    push(<span className="whitespace-nowrap">{stoppedByCloseText(entity) ?? taskStateLabel(entity, Date.now())}</span>, "state");
   } else if (type === "pr") {
     const state = PR_STATE_META[prStateKey(entity)];
     push(<span className="whitespace-nowrap font-medium" style={{ color: accentVar(state.accent) }}>{state.label}</span>, "state");
@@ -582,8 +585,8 @@ export function ObjectCardFrame({
     icon: React.ReactNode;
     /** A function gets `expanded`: the strip clips a collapsed title, so an open card can show the full one. */
     title: React.ReactNode | ((expanded: boolean) => React.ReactNode);
-    /** The type-specific state line; hidden in the strip and shown in the body when compact. */
-    meta?: React.ReactNode;
+    /** The type-specific state line; hidden in the strip and shown in the body when compact. A function gets `expanded`. */
+    meta?: React.ReactNode | ((expanded: boolean) => React.ReactNode);
     timeAgo?: string | null;
     live?: boolean;
   };
@@ -645,6 +648,7 @@ export function ObjectCardFrame({
   );
 
   const compact = count > 1 && !expanded;
+  const meta = typeof header?.meta === "function" ? header.meta(expanded) : header?.meta;
   const flat = resolved && !!flatBody;
   // The full page, inline: the band opens after the message body (RevealHost)
   // at the same href the open link goes to.
@@ -701,12 +705,13 @@ export function ObjectCardFrame({
             <div className="text-sm font-medium leading-snug text-sol-text [overflow-wrap:anywhere]">
               {typeof header.title === "function" ? header.title(expanded) : header.title}
             </div>
-            {resolved && !compact && header.meta}
+            {resolved && !compact && meta}
           </div>
           <div className="ml-auto mt-[1px] flex flex-shrink-0 items-center gap-1.5">
+            {/* Drawn on hover, so they stand before the time rather than hold a hole open after it; on a phone the foot has them. */}
+            {resolved && !expanded && <CopyLinkButton url={sharePageUrl(href)} className={`rounded p-0.5 max-sm:hidden ${revealChrome}`} />}
+            {resolved && !expanded && <RevealButton target={reveal} className={`max-sm:hidden ${revealChrome}`} />}
             {header.timeAgo && !compact && <span className="text-meta text-sol-text-dim">{header.timeAgo}</span>}
-            {resolved && !expanded && <CopyLinkButton url={sharePageUrl(href)} className={`rounded p-0.5 ${revealChrome}`} />}
-            {resolved && !expanded && <RevealButton target={reveal} className={revealChrome} />}
             {resolved && !expanded && !hideOpen && <RevealOpenLink href={href} label={openLabel} onOpen={openObject} variant="compact" />}
             <ChevronDown
               className={`h-3 w-3 text-sol-text-dim transition-transform duration-200 ${accent.chevronHover} ${expanded ? "rotate-180" : ""}`}
@@ -718,7 +723,7 @@ export function ObjectCardFrame({
       {/* Preview body — the usable snippet, before any click. */}
       {resolved && !expanded && !flat && (
         <div className="px-4 py-3">
-          {compact && header?.meta}
+          {compact && meta}
           <div className={compact ? "mt-1" : ""}>{snippet}</div>
         </div>
       )}
@@ -800,15 +805,21 @@ function ProposalEntityCard({ rawId, entity, served, count, href }: { rawId: str
 }
 
 /** One shared entity (task, plan, session, doc, trigger, project), rendered as a browsable card. */
-export function EntityObjectCard({ refId, count, unresolved }: {
+export function EntityObjectCard({ refId, count, to, unresolved, asTask = false }: {
   refId: string;
+  /** The task itself, though it carried a change's run: that change is not one this reader can see. */
+  asTask?: boolean;
   count: number;
+  /** Where the card opens and what copying it takes, when the reference named
+   *  a place inside the object (a section of a call's recap). */
+  to?: string;
   /** What a pull request or commit reference renders as when codecast holds
    *  no row for it. Unset, it degrades to the text as written; a reference
    *  named by URL passes the certain pill, whose hover says where it lives. */
   unresolved?: React.ReactNode;
 }) {
-  const { rawId, type, entity, served, label, href, changeSeq } = useEntityResolution(refId);
+  const { rawId, type, entity, served, pendingTitle, label, href: objectHref, changeSeq } = useEntityResolution(refId);
+  const href = to ?? objectHref;
   const openLinkedSession = useOpenLinkedSession();
 
   const openObject = useCallback(
@@ -850,6 +861,11 @@ export function EntityObjectCard({ refId, count, unresolved }: {
   }
   // A priority alone on its line reads as the card its pill opens: what is next and its button, Share and Open.
   if (type === "priority" && entity) return <div className="min-w-0 max-w-md overflow-hidden rounded-lg border border-sol-border" data-entity-card="priority"><PriorityCard row={entity} /></div>;
+  // A change is its own card, and so is the task that only carried its run (changes.md CH11). One not in hand keeps its id.
+  if (type === "change") return entity ? <ChangeObjectCard change={entity} count={count} to={to} /> : <EntityIdPill shortId={rawId} type="change" />;
+  if (type === "task" && entity?.carrier_of && !asTask) {
+    return <CarriedChange id={entity.carrier_of} fallback={<EntityObjectCard refId={refId} count={count} to={to} asTask />}>{(change) => <ChangeObjectCard change={change} count={count} was={entity.short_id} />}</CarriedChange>;
+  }
   const isRepoObject = type === "pr" || type === "commit";
   // Same rule as the pill: a repository reference that names nothing codecast
   // knows is the text it was written as, not a "not available" card. One
@@ -863,7 +879,7 @@ export function EntityObjectCard({ refId, count, unresolved }: {
   const openLabel = `Open ${TYPE_LABEL[type].toLowerCase()}`;
   const title = entity
     ? (type === "trigger" ? entity.display_title : undefined) || (isRepoObject ? repoObjectTitle(type, entity) : undefined) || entity.title || entity.display_title || entity.name || label
-    : null;
+    : pendingTitle ?? null;
 
   return (
     <ObjectCardFrame
@@ -874,7 +890,7 @@ export function EntityObjectCard({ refId, count, unresolved }: {
       onOpen={isSession ? openObject : undefined}
       openLabel={openLabel}
       footerId={(isRepoObject ? repoObjectRefOf(type, entity) : null) ?? (type === "call" ? rawId : entity?.short_id) ?? rawId}
-      copyRef={refId}
+      copyRef={to ? publicUrl(to) : refId}
       resolved={!!entity}
       served={served}
       // A session reads as its inbox card — flat, no header strip.

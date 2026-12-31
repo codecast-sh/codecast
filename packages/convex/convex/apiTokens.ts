@@ -14,10 +14,11 @@ import {
   type ApiTokenDefinitionParams,
   verifyApiToken as verifyPlatformApiToken,
 } from "@platform/auth/convex";
+import { v } from "convex/values";
 import { recordApiTokenRejection } from "./lib/apiTokenRejection";
 import type { RegisteredMutation, RegisteredQuery } from "convex/server";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 
 const CONVEX_URL = process.env.CONVEX_CLOUD_ORIGIN || process.env.CONVEX_CLOUD_URL || process.env.VITE_CONVEX_URL || "";
 
@@ -37,6 +38,22 @@ export async function verifyApiToken(
   const auth = await verifyPlatformApiToken(ctx, token, updateLastUsed);
   if (!auth) await recordApiTokenRejection(ctx, token);
   return auth as { userId: Id<"users">; tokenId: Id<"api_tokens"> } | null;
+}
+
+/**
+ * Authenticate an API token and also return the `device_id` it is bound to (if
+ * any). Callers acting on behalf of a specific device refuse when a bound token
+ * names a different machine.
+ */
+export async function deviceTokenCaller(
+  ctx: { db: any },
+  apiToken?: string,
+): Promise<{ userId: Id<"users">; boundDeviceId?: string } | null> {
+  if (!apiToken) return null;
+  const result = await verifyApiToken(ctx, apiToken);
+  if (!result) return null;
+  const row = await ctx.db.get(result.tokenId);
+  return { userId: result.userId, boundDeviceId: row?.device_id ?? undefined };
 }
 
 // NOTE: a public `createTokenForUser({ user_id, name })` mutation used to live
@@ -154,5 +171,67 @@ export const {
     const user = await ctx.db.get(userId);
     const userDoc = user as { team_id?: string } | null;
     return { team_id: userDoc?.team_id, convex_url: CONVEX_URL };
+  },
+});
+
+/** The row stored under a hash. The index is not unique, so two rows under one hash are refused. */
+async function rowByHash(ctx: { db: any }, tokenHash: string): Promise<Doc<"api_tokens"> | null> {
+  // No error here quotes its input: an error lands in the server's log.
+  if (!/^[0-9a-f]{64}$/.test(tokenHash)) throw new Error("Not a stored hash");
+  const rows = await ctx.db
+    .query("api_tokens")
+    .withIndex("by_token_hash", (q: any) => q.eq("token_hash", tokenHash))
+    .take(2);
+  if (rows.length > 1) throw new Error("More than one row under this hash");
+  return rows[0] ?? null;
+}
+
+type RowStatus = {
+  exists: boolean;
+  /** Not past its expiry, by the rule verifyApiToken applies. */
+  valid: boolean;
+  created_at: number | null;
+  last_used_at: number | null;
+  device_id: string | null;
+};
+
+/** How the row under a stored hash stands. Reads only, and names neither the row nor its owner. */
+export const statusByHash = internalQuery({
+  args: { token_hash: v.string() },
+  handler: async (ctx, args): Promise<RowStatus> => {
+    const row = await rowByHash(ctx, args.token_hash);
+    return {
+      exists: row !== null,
+      valid: row !== null && !(row.expires_at && row.expires_at < Date.now()),
+      created_at: row?.created_at ?? null,
+      last_used_at: row?.last_used_at ?? null,
+      device_id: row?.device_id ?? null,
+    };
+  },
+});
+
+/**
+ * End the rows under one or two stored hashes. Without `confirm` it writes
+ * nothing and says how many it would end. `left` is read back after the writes.
+ */
+export const endByHash = internalMutation({
+  args: { token_hashes: v.array(v.string()), confirm: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<{ asked: number; found: number; ended: number; left: number }> => {
+    const hashes = args.token_hashes;
+    if (hashes.length < 1 || hashes.length > 2 || new Set(hashes).size !== hashes.length) {
+      throw new Error("One or two different hashes");
+    }
+    const standing = async () => {
+      const rows: Doc<"api_tokens">[] = [];
+      for (const hash of hashes) {
+        const row = await rowByHash(ctx, hash);
+        if (row) rows.push(row);
+      }
+      return rows;
+    };
+    const found = await standing();
+    if (args.confirm === true) for (const row of found) await ctx.db.delete(row._id);
+    const left = (await standing()).length;
+    return { asked: hashes.length, found: found.length, ended: found.length - left, left };
   },
 });

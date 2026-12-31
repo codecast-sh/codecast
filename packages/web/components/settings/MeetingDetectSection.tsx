@@ -65,9 +65,10 @@ export function MeetingDetectSection() {
         {/* The privacy line. It is the whole of what detection reads, and
             meetingDetector.js is what makes it true. */}
         <p className="text-xs text-sol-text-dim border-t border-sol-border/60 pt-3">
-          Codecast reads the names of running apps to notice meetings. It never reads window
-          contents. It watches for {cfg.apps.map((a) => a.name).join(", ")}, and only while this is
-          on. Recording listens through your microphone, and a recording is yours alone.
+          Codecast reads the names of running apps, and which apps are using the microphone, to
+          notice meetings. It never reads window contents or audio. It watches for {cfg.apps.map((a) => a.name).join(", ")}, and only while this is
+          on. Recording listens through your microphone. You and the teammates a recording names by
+          voice can read it, and so can teammates in a Slack huddle Codecast told about it.
         </p>
 
         {neverApps.length > 0 && (

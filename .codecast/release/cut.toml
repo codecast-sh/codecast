@@ -37,10 +37,7 @@ jobs = ["build"]
 os = "darwin"
 keep = ["$RUNNER_TEMP/release-manifest.json", "$RUNNER_TEMP/uploaded-after"]
 
-# The branding test swaps the account's default keychain and search list for about a minute and clicks a Gatekeeper
-# dialog on screen. On a person's own Mac that hides their login keychain from every app meanwhile, so it does not run
-# here; the diagnostics behind it sample Chrome and ask for sudo.
+# These tests copy and re-sign whole app bundles, and ci.yml already runs the native ones on a Mac. The live Chrome
+# launch, which swaps the account's default keychain, is check-cli-mac-launch.yml's.
 [jobs.build.skip_steps]
-"Verify macOS agent browser branding" = "swaps the default keychain on a person's own Mac"
-"Collect browser launch diagnostics" = "samples the person's Chrome and needs sudo"
-"Keep browser failure evidence" = "only follows the branding test"
+"Verify macOS agent browser branding" = "ci.yml covers it, and it copies and re-signs app bundles on a person's own Mac"

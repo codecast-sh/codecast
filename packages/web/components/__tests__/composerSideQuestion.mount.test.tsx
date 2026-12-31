@@ -81,7 +81,7 @@ test("Enter asks the side question and sends nothing", async () => {
   expect(sent()).toEqual([]);
 });
 
-test("⌘↵ (queue) asks it instead of queueing it", async () => {
+test("⌘↵ asks it instead of sending it", async () => {
   const asked = await press("/btw why 8 retries?", (c) => key(c, { key: "Enter", metaKey: true, ctrlKey: true }));
   expect(asked).toEqual(["why 8 retries?"]);
   expect(sent()).toEqual([]);

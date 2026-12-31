@@ -161,7 +161,7 @@ const PATTERNS: Array<[LeakKind, RegExp]> = [
   ["email", /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/],
   ["url", /\bhttps?:\/\/|\bwww\.[a-z0-9-]+\.|\b[a-z0-9][a-z0-9-]*\.(?:com|net|org|io|dev|app|ai|co|sh|email|xyz|so)\b/i],
   // Codecast short ids, session ids, UUIDs, long hex and storage ids, tracker ids, issue numbers.
-  ["id", /\b(?:ct|pl|tr|or|op|ds|sd|pr)-\d+\b|\bdoc:[a-z0-9]+|\bjx[a-z0-9]{5}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-|\b[0-9a-f]{12,}\b|\b[a-z0-9]{32}\b|\b[A-Z]{2,6}-\d{2,}\b|#\d{2,}\b/],
+  ["id", /\b(?:ct|pl|tr|or|op|ds|sd|pr|chg)-\d+\b|\bdoc:[a-z0-9]+|\bjx[a-z0-9]{5}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-|\b[0-9a-f]{12,}\b|\b[a-z0-9]{32}\b|\b[A-Z]{2,6}-\d{2,}\b|#\d{2,}\b/],
   ["code", /```/],
   ["quote", /^\s*>/m],
 ];

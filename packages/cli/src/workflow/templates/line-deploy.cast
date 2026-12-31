@@ -32,7 +32,7 @@ digraph line_deploy {
   // A team's CI and its eval gate take hours, not minutes (Union's gate
   // alone runs about two); the timeouts are sized for that. Live's caps its
   // whole wait: the step itself waits 30 minutes, counted from the end of the
-  // deploy's workflow run when its target names one, since a gated run is
+  // deploy's GitHub run when it names one, since a queued or gated run is
   // recorded live only when it ends (awaitLive). Union's deploy.yml runs took
   // up to 141 minutes when healthy (Nov 29 to Dec 14, 2026).
   ci      [label="CI",       shape=parallelogram, timeout=3600,  script="cast line deploy step ci $goal --run $run_id"]

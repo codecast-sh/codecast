@@ -23,6 +23,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { dropOptedOutReplay, replayObjectKeys } from "./replayWrites";
 import { purgeAliases, purgeSamples } from "./optOutGroups";
 import { purgeReplayMoments } from "./optOutMoments";
+import { noteRequestedLogDelete } from "./recordsKept";
 import { rowOptedOut } from "./telemetryOptOut";
 
 /** Cost units one transaction spends before it schedules the next page. A recording costs more than a log line: it moves a tally and a bucket delete. */
@@ -34,6 +35,7 @@ type Ctx = { db: any; scheduler: any };
 async function purgeLogs(ctx: Ctx, userId: Id<"users">, budget: number): Promise<number> {
   const rows: Doc<"daemon_logs">[] = await ctx.db.query("daemon_logs").withIndex("by_user_timestamp", (q: any) => q.eq("user_id", userId)).take(Math.floor(budget / COST.log));
   for (const r of rows) await ctx.db.delete(r._id);
+  await noteRequestedLogDelete(ctx, userId, rows.length);
   return rows.length * COST.log;
 }
 

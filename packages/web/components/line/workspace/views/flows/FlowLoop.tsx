@@ -173,7 +173,7 @@ export function FlowLoop({ loop, rates, href, select, liveKey, onRuns }: {
               <li key={c.slug}>
                 <div className="lp-check" data-person={c.person ? "" : undefined}>
                   {c.person ? <User className="lp-icon lp-icon-person" aria-label="A person decides" /> : <ListChecks className="lp-icon" aria-label="Automated check" />}
-                  <a className="lp-step-name" href={library(c.slug).href} onClick={follow(library(c.slug))}>{c.label}</a>
+                  <a className="lp-step-name" href={library(c.page).href} onClick={follow(library(c.page))}>{c.label}</a>
                   <span className="lp-figs">
                     <Fig n={c.at} label="here" tone="live" to={at({ view: "line", mode: "map", activity: "check", lane: null, at: c.slug })} />
                     <Fig n={c.waiting} label="on a person" tone="you" to={at({ view: "line", mode: "map", activity: "you", lane: "checks", at: c.slug })} />

@@ -1,16 +1,16 @@
+import { shallow } from "zustand/shallow";
 import { cliNeverConnected } from "../lib/cliConnected";
 import { InboxDecisionQueue } from "./decisions/InboxDecisionQueue";
-import { decisionCardCount } from "../lib/decisionQueue";
-import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
-import { chipMatchOf, filterRail, groupedCardCount, lensRowsOf, matchesIdOf, statusCardCount, type ChipMatch, type FilteredRail, type RailRows } from "./railCards";
-import { buildDecisionQueue } from "../hooks/useDecisionQueue";
+import { chipMatchOf, filterRail, lensRowsOf, matchesIdOf, type ChipMatch, type FilteredRail, type RailRows } from "./railCards";
 import { forkTreeRootId } from "../lib/forkTreeRoot";
 import React, { useState, useCallback, useRef, memo, useMemo } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useHiddenBucketsOpen } from "../hooks/useHiddenBucketsOpen";
-import { useConvex, useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import type { FunctionReturnType } from "convex/server";
+import { settingsDataKey } from "../lib/settingsData";
 import { useRouter } from "next/navigation";
 import { ContextMenu, CursorPopover, useContextMenu, CtxItem, CtxHeader, CtxSeparator } from "./ui/context-menu";
 import { SessionMenuItems } from "./menus/ObjectContextMenus";
@@ -25,7 +25,7 @@ import { LoginCodePaste } from "./LoginCodePaste";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
-import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, favoriteSections, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem, type OrgLensMode } from "../store/inboxStore";
+import { freshReviveRequestIds, reviveStampsOf, useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, isOwnedChildRow, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, favoriteSections, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem, type OrgLensMode } from "../store/inboxStore";
 import { inboxFoldsOf } from "../store/inboxFolds";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
 import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
@@ -35,11 +35,8 @@ import { INBOX_CLOCK_MS, useCoarseNow } from "../hooks/useCoarseNow";
 import { LivePulseDot } from "./SessionActivityLine";
 import { useTriggerKillNotice } from "../hooks/useTriggerKillNotice";
 import { useKillWithReview } from "../hooks/useKillWithReview";
-import { actedBlockedConversations, skippedBlockedWorkers, blockedHeadlineCause, LOGIN_FLOW_STALE_MS, runsOwnFleet, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { contextShareOf, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
-import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
-import { contextWindowTokens, restartShareOfRemaining, formatCountdown } from "@codecast/shared/contracts";
+import { groupSharedBlockers, isClosedSession, isRecordsReservation } from "@codecast/shared/contracts";
 import { USER_RESTS, describeDecision, pendingProposal, type UserRest } from "@codecast/shared/contracts";
 import { sessionLiveAt } from "../lib/liveness";
 import { TooltipProvider } from "./ui/tooltip";
@@ -49,7 +46,7 @@ import Link from "next/link";
 import { fmtDuration, describeTaskCadence, isTaskOverdue, taskStateLabel } from "./triggerCadence";
 import { useLiveWatchRows } from "../hooks/useLiveWatchRows";
 import { useOpenWatchMessage } from "../hooks/useOpenWatchMessage";
-import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, taskDisplayTitle, latestLoadedTriggerMessage, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
+import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, triggerDockView, triggersSeenStamp, taskDisplayTitle, latestLoadedTriggerMessage, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { scrollRowIntoView } from "../lib/scrollRowIntoView";
 import { useTriggers, fetchTriggerRuns } from "../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns, openRunInStore, type TriggerRun } from "./TriggerRunHistory";
@@ -58,6 +55,7 @@ import { DormantClaimRow } from "./inbox/DormantWakeRows";
 import { ActivityUnderLine, type RowActivity } from "./inbox/ActivityLine";
 import { movedWeight as movedWeightOf } from "../lib/railActivity";
 import { useRailDormantSplit } from "../hooks/useRailDormantSplit";
+import { sessionTriggerRows } from "./inbox/dormantWake";
 import { WAKE_BADGE, RUNNING_BADGE_TONE } from "../lib/triggerBadges";
 import { schedAccent, type SchedAccent } from "../lib/triggerAccent";
 // Who is speaking on each row (docs/architecture/session-characters.md S3).
@@ -72,26 +70,34 @@ import { isUnderRole } from "@codecast/shared/contracts";
 import { AuthErrorBadge } from "./AuthErrorBadge";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
-import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
+import { requestDone } from "../lib/requestDone";
+import { animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
 
 import { soundKill } from "../lib/sounds";
-import { latestSessionCommand, requestAccountSwitchCommand, switchPending } from "../lib/sessionCommands";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
+import { SegmentedToggle } from "./SegmentedToggle";
 import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
-import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
-import { BlockedLaneRow } from "./BlockedLaneRow";
+import { InboxViewPicker } from "./InboxViewPicker";
+import { AccountPoolFeeder, BlockedSessionsBanner } from "./BlockedSessionsBanner";
+import { accountProfilesOf } from "../lib/accountProfiles";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
-import { blockedLanes, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
-import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
-import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
+import { useMachineWaits } from "../hooks/useMachineWaits";
+import { blockedForPerson, continuable, movableWaits, waitsForPerson } from "../lib/needsPerson";
+import { useAppOffline } from "../hooks/useAppOffline";
+import { machineWaitReason, machineWaitStatusLabel } from "../lib/machineWait";
+import type { Device } from "../lib/deviceRow";
+import { rosterDeviceOf } from "./DeviceBadge";
+export { BlockedSessionsBanner } from "./BlockedSessionsBanner";
+export { SignInCta } from "./SignInCta";
+import { blockedLanes } from "../lib/blockedLanes";
+import type { PoolAccount } from "../hooks/useSyncAccountPool";
 import { InboxViewOptions, type CardBarsMode } from "./InboxViewOptions";
 import { CardWorkersLine } from "./inbox/SessionCardParts";
 import { railRowSelector } from "../lib/subagentRows";
 import { blockedInboxSessions, sectionWindow, staleInboxSessions, useCardSubagents } from "../hooks/useCardSubagents";
 import { resolveCardBars } from "../lib/uiPrefDefaults";
 import { inboxViewModes } from "../store/inboxViewModes";
-import { arrangeHasDirection, arrangeRows, groupsOfModes, resolveInboxArrange, resolveNoProjectGrouping } from "../store/inboxArrange";
-import type { InboxSort } from "../store/clientPrefsTypes";
+import { arrangeRows, resolveInboxArrange, resolveNoProjectGrouping } from "../store/inboxArrange";
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "../store/browserTabsView";
 import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
 import { SessionCard } from "./inbox/SessionCard";
@@ -105,12 +111,12 @@ import { useUpgradesOpen } from "./simple/billing";
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import { DeviceIcon, deviceDisplayName, useRosterMachines } from "./DeviceBadge";
 import { Mark } from "./Mark";
-import { machineIdOfChipKey, workspaceRefOfChipKey } from "../store/workProjects";
-import { RailFilterMenu } from "./RailFilterMenu";
+import { machineIdOfChipKey } from "../store/workProjects";
+import { LabelChipsRow } from "./LabelChipsRow";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { useT } from "../hooks/useI18n";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
-import { useRailHead } from "../hooks/useRailHead";
+import { useTitlebarHead } from "../hooks/useTitlebarHead";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { Button } from "./ui/button";
 import { ListHeadNewSession } from "./inbox/NewSessionButton";
@@ -125,807 +131,18 @@ import { useSyncPlansWithArgs } from "../hooks/useSyncPlans";
 import { useWorkspaceArgs } from "../hooks/useWorkspaceArgs";
 import { useWorkspaceCollection } from "../hooks/useWorkspaceCollection";
 
-// The login flow's device-row state, as listAccountProfiles reports it.
-type LoginFlowState = {
-  status: "pending" | "confirmed" | "rejected";
-  email?: string;
-  reason?: string;
-  url?: string;
-  started_at: number;
-  finished_at?: number;
-  revived?: number;
-};
-
-// The big sign-in call to action for auth-blocked sessions. Clicking asks the
-// primary daemon to run `claude auth login` (requestLoginFlow), which pops the
-// OAuth page in the machine's browser pre-filled with the expired account's
-// email. The device row's cc_login_flow field is the whole state channel:
-// pending renders the waiting spinner, confirmed announces the revive the
-// server already kicked off, rejected says why and brings the button back.
 // The plan fields the "By plan" lens reads: its state, title and progress, and
 // the hour it was last touched (the resting cutoff).
 const planLensSig = (p: PlanItem) =>
   `${p.status}|${p.title}|${p.progress?.done ?? ""}/${p.progress?.total ?? ""}|${Math.floor((p.updated_at ?? 0) / 3600_000)}`;
 const allPlansSig = makeCollectionSig(planLensSig);
 
-export function SignInCta({
-  device,
-  authSessionIds,
-  disabled,
-}: {
-  device: { device_id: string; label?: string; active_email?: string; login_flow?: LoginFlowState };
-  authSessionIds: string[];
-  disabled: boolean;
-}) {
-  const requestLogin = useMutation(api.accountSwitch.requestLoginFlow);
-  const [launching, setLaunching] = useState(false);
-  const now = useCoarseNow(5_000);
-  const flow = device.login_flow;
-
-  // The moment the daemon confirms, mirror the server's revive locally: stamp
-  // the auth-blocked sessions as revive-in-flight so the counts drop on the
-  // spot instead of on the kill/continue round trip.
-  const handledConfirmRef = useRef(0);
-  useWatchEffect(() => {
-    if (flow?.status !== "confirmed" || !flow.finished_at) return;
-    if (handledConfirmRef.current === flow.finished_at) return;
-    handledConfirmRef.current = flow.finished_at;
-    // Only a confirm from THIS incident revives — an old row from last week's
-    // flow must not clear a fresh outage's counts.
-    if (now - flow.finished_at < 3 * 60 * 1000) {
-      useInboxStore.getState().markBlockedReviveRequested(authSessionIds);
-    }
-  }, [flow?.status, flow?.finished_at, now, authSessionIds]);
-
-  const pending =
-    (flow?.status === "pending" && now - flow.started_at < LOGIN_FLOW_STALE_MS) || launching;
-  const confirmedRecent =
-    flow?.status === "confirmed" && !!flow.finished_at && now - flow.finished_at < 3 * 60 * 1000;
-  const rejectedRecent =
-    flow?.status === "rejected" && !!flow.finished_at && now - flow.finished_at < 10 * 60 * 1000;
-
-  // The button always launches a sign-in for the machine's CURRENT login
-  // (requestLoginFlow stamps active_email at click time), so it is labeled
-  // with the live active_email — an account switch under the banner, or a
-  // cc_login_flow row left over from an earlier incident, must not pin the
-  // old address. flow.email only labels the flow it belongs to: the pending
-  // spinner and the confirmed panel.
-  const email = device.active_email ?? flow?.email;
-  const who = email ?? "your Claude account";
-  const flowWho = flow?.email ?? who;
-
-  const handleClick = async (force = false) => {
-    setLaunching(true);
-    try {
-      await requestLogin({ device_id: device.device_id, ...(force ? { force: true } : {}) });
-      // The device row's pending stamp echoes back through listAccountProfiles;
-      // keep the local flag briefly so the button can't double-fire meanwhile.
-      setTimeout(() => setLaunching(false), 5_000);
-    } catch (err) {
-      setLaunching(false);
-      toast.error(err instanceof Error ? err.message : "Couldn't start the sign-in");
-    }
-  };
-
-  if (pending) {
-    return (
-      <div className="mt-2 flex items-center gap-2.5 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5">
-        <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-amber-500/30 border-t-amber-500" aria-hidden />
-        <div className="min-w-0 text-meta leading-snug">
-          <div className="font-semibold text-sol-text">Finish signing in as {flowWho} in your browser</div>
-          <div className="text-sol-text-dim">
-            The sign-in page opened on {device.label || "your machine"} — the blocked sessions restart on their own once it completes.
-          </div>
-          <button
-            onClick={() => handleClick(true)}
-            disabled={disabled}
-            title={`Kill the running sign-in on ${device.label || "your machine"} and open a fresh browser page`}
-            className="mt-1 font-medium text-amber-500 underline underline-offset-2 transition-colors hover:text-amber-400 disabled:opacity-60"
-          >
-            Page didn&apos;t open? Relaunch the sign-in
-          </button>
-          {flow?.status === "pending" && <LoginCodePaste deviceId={device.device_id} flow={flow} />}
-        </div>
-      </div>
-    );
-  }
-
-  if (confirmedRecent) {
-    const revived = flow?.revived ?? authSessionIds.length;
-    return (
-      <div className="mt-2 flex items-center gap-2.5 rounded-md border border-sol-green/30 bg-sol-green/[0.08] px-3 py-2.5">
-        <svg className="h-3.5 w-3.5 shrink-0 text-sol-green" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5} aria-hidden>
-          <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <div className="min-w-0 text-meta leading-snug">
-          <div className="font-semibold text-sol-text">Signed in{flow?.email ? ` as ${flow.email}` : ""}</div>
-          <div className="text-sol-text-dim">
-            {revived > 0
-              ? `Restarting ${revived} blocked session${revived === 1 ? "" : "s"} on the fresh login.`
-              : "The blocked sessions restart on their own."}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-2 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5">
-      {rejectedRecent && (
-        <div className="mb-1.5 flex items-center gap-1.5 text-meta font-medium text-sol-red">
-          <X className="h-3 w-3 shrink-0" />
-          <span className="min-w-0 truncate">
-            Sign-in didn&apos;t complete{flow?.reason ? ` — ${flow.reason}` : ""}
-          </span>
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <Button
-          variant="amber"
-          size="sm"
-          onClick={() => handleClick()}
-          disabled={disabled}
-          title={`Run /login on ${device.label || "your machine"} — opens the browser sign-in${email ? ` for ${email}` : ""}`}
-        >
-          <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5} aria-hidden>
-            <circle cx="7.5" cy="15.5" r="3.5" />
-            <path d="M10 13L20 3M17 6l2 2M14 9l2 2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          {rejectedRecent ? `Try signing in as ${who} again` : `Sign in as ${who}`}
-        </Button>
-        <span className="text-meta leading-snug text-sol-text-dim">
-          Opens your browser to re-authenticate, then restarts the signed-out session{authSessionIds.length === 1 ? "" : "s"} automatically.
-        </span>
-      </div>
-    </div>
-  );
-}
-
-// When several sessions are parked on an API-error banner at once (the classic
-// "the whole fleet hit the Max usage limit together"), surface ONE fleet-level
-// action instead of N per-card errors: send "continue" to them all, on a
-// choice of account. One mutation (requestAccountSwitch; see
-// convex/accountSwitch.ts) decides per session whether a message reaches it
-// or it must be killed and resumed first (signed out, or pinned to another
-// account's setup-token). Account switching itself lives in
-// settings/auto-switch, not in this banner. Own component so its account
-// query stays out of the hot panel render.
-/** Feeds the account pool while a blocked lane waits: only then does the banner read it. */
-function AccountPoolFeeder() {
-  useSyncAccountPool();
-  return null;
-}
-
-function BlockedSessionsBanner({
-  blocked,
-  onOpen,
-  forced,
-  onClearForced,
-  fresh,
-}: {
-  blocked: InboxSession[];
-  onOpen?: (session: InboxSession) => void;
-  // The header's blocked-pill is the PERMANENT trigger for this banner: it
-  // force-shows it past the snooze and the 2-session floor, so the actions are
-  // always reachable while any session is blocked (the banner alone is
-  // transient — it snoozes on X and after acting).
-  forced?: boolean;
-  onClearForced?: () => void;
-  // A live 0→N transition of the blocked set (not a page-load hydration):
-  // replay the entrance with the attention glow so the incident lands.
-  fresh?: boolean;
-}) {
-  // Opens expanded when workers are all that is blocked: they start unticked,
-  // so the rows are the only place anything can be continued.
-  const [expanded, setExpanded] = useState(() => actedBlockedConversations(blocked, false).length === 0 && skippedBlockedWorkers(blocked, false).length > 0);
-  // Which account the continue runs on: "" = the account the machine is signed
-  // into now, null = not chosen yet — the default, which is the account the
-  // machine PROPOSED when it is asking, else the current one.
-  const [onAccount, setOnAccount] = useState<Record<string, string>>({});
-  // The newest account switch in flight from any surface: a fleet revive and
-  // a machine switch would fight over the same credential, so it holds both.
-  const switchRow = useInboxStore((st) => latestSessionCommand(st.sessionCommands, (r) => r.kind === "switch"));
-  // Which sessions the continue restarts. null = all of them; the first tick or
-  // untick makes it an explicit set.
-  const [picked, setPicked] = useState<Set<string> | null>(null);
-  const acknowledgeMutation = useMutation(api.accountSwitch.acknowledgeBlocked);
-  // The X is a durable, cross-device snooze (24h) — a banner that resurrects
-  // on every reload isn't dismissible. Permanent removal is per-session:
-  // acknowledge clears the flag itself.
-  const clientStateInitialized = useInboxStore((st) => st.clientStateInitialized);
-  const snoozedTs = useInboxStore((st) => st.clientState.dismissed?.blocked_sessions_banner ?? 0);
-  const updateDismissed = useInboxStore((st) => st.updateClientDismissed);
-  // Read for any blocked session, not just fleets of two: a single parked
-  // session can be the one the machine is asking about.
-  const accountData = useQuery(api.accountSwitch.listAccountProfiles, blocked.length > 0 ? {} : "skip");
-  // Which of your accounts are narrowed off which machines: a lane that waits
-  // names the one that would end the wait (AccountPoolFeeder feeds it).
-  const accountPool = useAccountPool();
-  // The window probes once (LocalDeviceProbe); the banner reads that answer.
-  const localDeviceId = useInboxStore(localDeviceIdOf);
-  // How many tokens one percent of a usage window is worth, fitted across the
-  // fleet (convex/usageCalibration.ts). Enrichment, so it goes through
-  // useQueryNoThrow: without it the banner still names the tokens, it just
-  // cannot say what share of the account's remaining window they are.
-  const calibration = useQueryNoThrow(api.usageCalibration.get, {}).data ?? null;
-  // Ticking clock for the "Xm ago" times — a static Date.now() would freeze
-  // them at whatever the last unrelated re-render happened to read.
-  const now = useCoarseNow(30_000);
-  const busy = switchPending(switchRow, Date.now()) ? (switchRow?.profile ?? switchRow?.email ?? "revive") : null;
-
-  const snoozed = snoozedTs > 0 && Date.now() - snoozedTs < 24 * 60 * 60 * 1000;
-  // A switch the machine recommended and is waiting on. Asking is the whole
-  // point of that mode, so the ask shows the banner even for one parked
-  // session, and a proposal raised after the last snooze breaks through it.
-  // Live ranking, not the stored sentence: a proposal freezes the percent it
-  // saw, and that line was still naming a spent account after the meters moved.
-  const proposal = pendingProposal(accountData?.devices, now);
-  const askPending = !!proposal && proposal.at > snoozedTs;
-  if (!clientStateInitialized || blocked.length === 0) return null;
-  if (!forced && !askPending && (blocked.length < 2 || snoozed)) return null;
-
-  // Subagent workers default OUT of the acted set: their parent has usually
-  // moved on, so reviving them spends the fresh account on work nobody is
-  // waiting for. Same predicate the server selection uses, so the counts on
-  // the buttons are exactly what the mutations will touch. Leaving them out is
-  // a decision, not a deferral: the revive DISMISSES the skipped workers in
-  // the same gesture (server: dismissSkippedWorkers), so the button names both
-  // halves — "Continue 1 · dismiss 37 workers" — and the incident shrinks to
-  // what was acted on instead of carrying rows nobody will ever revive.
-  const subagents = skippedBlockedWorkers(blocked, false);
-  const subagentIds = new Set(subagents.map((sess) => sess._id));
-  const safetyBlocked = blocked.filter((sess) => sess.pending_api_error_kind === "safety");
-  const safetyCount = safetyBlocked.length;
-  // Full context windows: a "continue" cannot reach them, only /compact or
-  // /clear can. They are still ticked and restarted by the same button as the
-  // rest; for these rows the restart is a /compact (the same send the card's
-  // own button makes), so the banner never asks for a second decision.
-  const isContextFull = (sess: InboxSession) => sess.pending_api_error_kind === "context";
-  const contextBlocked = blocked.filter((sess) => isContextFull(sess) && !runsInParentProcess(sess));
-  // Workers are drawn in their machine rows but start unticked, and join the
-  // acted set only when a person ticks one — never because they are all that
-  // is blocked. Continuing an in-process worker cannot reach it; it resumes a
-  // standalone copy that reruns its brief for nobody (the 2026-08-20 fleet: 53
-  // copies running stale briefs in the shared checkout).
-  const revivable = actedBlockedConversations(blocked, true);
-  const defaultPick = new Set(revivable.filter((sess) => !subagentIds.has(sess._id)).map((sess) => sess._id));
-  const includeSubs = [...(picked ?? defaultPick)].some((id) => subagentIds.has(id));
-  // The server's own rule (skippedBlockedWorkers): even with workers ticked,
-  // an in-process worker whose parent this revive continues is dismissed.
-  const skippedWorkers = skippedBlockedWorkers(blocked, includeSubs);
-  const acted = actedBlockedConversations(blocked, includeSubs);
-  const authCount = acted.filter((sess) => sess.pending_api_error_kind === "auth").length;
-  const connCount = acted.filter((sess) => sess.pending_api_error_kind === "connection").length;
-  const fatalCount = acted.filter((sess) => sess.pending_api_error_kind === "fatal").length;
-  const throttleCount = acted.filter((sess) => sess.pending_api_error_kind === "throttle").length;
-  const limitCount = acted.length - authCount - connCount - fatalCount - throttleCount;
-  // Named over the WHOLE blocked set (what the headline counts), never the
-  // acted set — same definition the blocked notification's title uses.
-  const headlineOn = blockedHeadlineCause(blocked);
-  // When a session's block landed: the banner message's own timestamp, with
-  // updated_at standing in for rows flagged before the field existed. The
-  // headline shows the newest one — the moment the incident (last) grew.
-  const blockAt = (sess: InboxSession) => sess.pending_api_error_at ?? sess.updated_at ?? 0;
-  const latestBlockAt = blocked.reduce((max, sess) => Math.max(max, blockAt(sess)), 0);
-
-  // Newest-flagged first — the same order the revive acts on (and the order
-  // that answers "which sessions?" most usefully: fresh casualties on top).
-  const blockedSorted = [...blocked].sort((a, b) => blockAt(b) - blockAt(a));
-
-  // A worker row is ticked like any other. The first ticked worker brings the
-  // workers into the acted set, and unticking the last one leaves them out
-  // again, where a whole-incident continue dismisses them.
-  const togglePick = (id: string) => {
-    const next = new Set(chosenIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setPicked(next);
-  };
-  // Tick or untick every pickable row in a group at once.
-  const togglePickAll = (ids: string[]) => {
-    const next = new Set(chosenIds);
-    const all = ids.every((id) => next.has(id));
-    for (const id of ids) {
-      if (all) next.delete(id);
-      else next.add(id);
-    }
-    setPicked(next);
-  };
-  const pickAllRow = (rows: InboxSession[]) => {
-    const ids = rows.filter((sess) => pickableIds.has(sess._id)).map((sess) => sess._id);
-    if (ids.length < 2) return null;
-    const ticked = ids.filter((id) => chosenIds.has(id)).length;
-    return (
-      <label className="flex w-full cursor-pointer items-center gap-2 py-1 text-meta text-sol-text-dim hover:text-sol-text">
-        <input
-          type="checkbox"
-          checked={ticked === ids.length}
-          ref={(el) => {
-            if (el) el.indeterminate = ticked > 0 && ticked < ids.length;
-          }}
-          disabled={busy !== null}
-          onChange={() => togglePickAll(ids)}
-          className="h-3 w-3 shrink-0 accent-amber-500"
-          aria-label="Include every session in the restart"
-        />
-        <span className="tabular-nums">{ticked} of {ids.length}</span>
-      </label>
-    );
-  };
-  // Rows show their cause only when the causes differ; otherwise the headline says it.
-  const mixedCauses = new Set(blocked.map((sess) => sess.pending_api_error_kind)).size > 1;
-
-  // The sign-in CTA's executor: the online primary (non-remote) machine — the
-  // one whose keychain holds the login and whose browser the OAuth flow opens
-  // in. Remotes run a pushed credential copy and can never sign in themselves.
-  const loginDevice = (accountData?.devices ?? []).find((d) => d.online && !d.is_remote);
-  const actedAuthIds = acted
-    .filter((sess) => sess.pending_api_error_kind === "auth")
-    .map((sess) => sess._id);
-
-  const devices = accountData?.devices ?? [];
-  const deviceById = new Map(devices.map((d) => [d.device_id, d]));
-  // A remote on a pushed copy of the primary's login is revived through the
-  // primary; a cloud host on its own fleet store (the line pool) runs and is
-  // judged on its own accounts, the routing insertSwitchCommands applies.
-  const executorFor = (sess: { owner_device_id?: string | null }) => {
-    const owner = sess.owner_device_id ? deviceById.get(sess.owner_device_id) : undefined;
-    return owner && owner.online && (!owner.is_remote || runsOwnFleet({ is_remote: true, cc_accounts: owner })) ? owner : loginDevice;
-  };
-  // Accounts belong to machines, so the banner answers per group of machines
-  // that hold the same ones (lib/blockedLanes): a laptop can switch while the
-  // line hosts wait for their own pool to reset.
-  const lanes = blockedLanes({ sessions: revivable, executorFor: (sess) => executorFor(sess as InboxSession), pool: accountPool, now });
-  const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
-  // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
-  const recoveryDevice = devices.find((d) => !d.is_remote);
-  // The proposal belongs to the lane whose machines hold the account it names.
-  const proposalKey = proposal?.target_email ? `email:${proposal.target_email}` : null;
-  const proposedLane = proposalKey ? lanes.find((lane) => lane.accounts.some((a) => a.key === proposalKey)) : undefined;
-  // Which account a lane continues on: "" = what its machines run now. Unset,
-  // it is the proposal in its lane, else the account with the most room every
-  // machine of the lane has when the current one is spent or they disagree.
-  const laneTarget = (lane: BlockedLane): LaneAccount | undefined => {
-    const fallback = lane.state === "switch" || lane.fleetEmails.length > 1 ? (lane.accounts.find((a) => a.missingOn.length === 0) ?? lane.accounts[0])?.key ?? "" : "";
-    const key = onAccount[lane.key] ?? (lane === proposedLane ? proposalKey! : fallback);
-    return lane.accounts.find((a) => a.key === key);
-  };
-  const setLaneAccount = (lane: BlockedLane, key: string) => setOnAccount((m) => ({ ...m, [lane.key]: key }));
-  // Only a lane that can continue has anything to restart; a waiting lane's
-  // sessions are not offered as ticks that could never act.
-  const actionLanes = lanes.filter((lane) => lane.state === "continue" || lane.state === "switch");
-  const actionIds = new Set(actionLanes.flatMap((lane) => lane.sessionIds));
-  // The lane the cost line prices: the biggest one a continue reaches.
-  const leadLane = [...actionLanes].sort((a, b) => b.sessionIds.length - a.sessionIds.length)[0];
-  const leadTarget = leadLane ? laneTarget(leadLane) : undefined;
-  // The meters that matter are the ones the continue will run against: the
-  // picked account when the picker moved, else the account the machines are on.
-  const targetUsage = leadTarget?.usage ?? leadLane?.fleetUsage;
-  // "What is left" is only meaningful with its horizon: the room refills at the
-  // reset, so a share of a window that rolls in eight minutes reads differently
-  // from the same share with four hours to go.
-  const resetsAt = targetUsage?.session?.resets_at;
-  const resetsNote = resetsAt && resetsAt > now ? `, which resets in ${formatCountdown(resetsAt - now)}` : "";
-  const switchesAccount = (sess: InboxSession) => {
-    const lane = laneOf.get(sess._id);
-    return !!lane && !!laneTarget(lane);
-  };
-  // What the restart costs before any new work: each session that comes back
-  // on another account or a cold cache reads its whole context again, at
-  // twice the input price. A partial pick is a scoped revive: the server acts
-  // on exactly these and dismisses nothing, so the unticked rows stay blocked.
-  const reloads = (sess: InboxSession) =>
-    restartReloadsContext(sess, now, { switchingAccount: switchesAccount(sess), activeSince: executorFor(sess)?.active_since });
-  // What the session's model can hold. Null for a model whose window the
-  // catalog does not claim to know, and the row then shows tokens alone.
-  const contextWindowOf = (sess: InboxSession) => contextWindowTokens(sess.model, sess.agent_type);
-  // The share of the target account's REMAINING 5h window a reload would spend —
-  // the number the restart decision actually turns on, since these sessions are
-  // parked on that window in the first place. Measured against the account the
-  // continue will run on, which the picker may have changed.
-  const shareOfRemaining = (contextTokens: number) =>
-    restartShareOfRemaining(contextTokens, targetUsage, calibration, now);
-  // Everything a button can restart: the continue set where a lane can act,
-  // plus the full context windows it compacts.
-  const pickable = [...revivable.filter((sess) => actionIds.has(sess._id)), ...contextBlocked];
-  const pickableIds = new Set(pickable.map((sess) => sess._id));
-  const { chosenIds, chosen, reloadTokens } = restartPlan(pickable, {
-    now,
-    picked: picked ?? defaultPick,
-    switchingAccount: !!leadTarget,
-    rowFor: (sess) => sess,
-    activeSinceFor: (sess) => executorFor(sess)?.active_since,
-  });
-  const chosenCompact = chosen.filter(isContextFull);
-  const chosenContinue = chosen.filter((sess) => !isContextFull(sess));
-  // One lane holding every acted session, all ticked, is the whole incident:
-  // its continue may dismiss the skipped workers. Anything less is a scoped
-  // revive that acts on exactly its ids and dismisses nothing.
-  // The workers it would dismiss must sit in that same lane: a machine's
-  // button never clears sessions on another machine.
-  const actedLanes = new Set([...acted, ...skippedWorkers].map((sess) => laneOf.get(sess._id)));
-  const wholeIncident = actedLanes.size === 1 && chosenContinue.length === acted.length;
-  // The headline figure and the words after it. One place, because the fallback
-  // has to change both: "18% of what is left in the 5h window" when the rate is
-  // fitted, "2.1M tokens of context" when it is not.
-  const remainingShare = shareOfRemaining(reloadTokens);
-  const restartTotal =
-    remainingShare !== null
-      ? remainingShare === Infinity
-        ? "more than the window has left"
-        : formatShare(remainingShare)
-      : formatTokens(reloadTokens);
-  const restartTotalSuffix =
-    remainingShare !== null
-      ? remainingShare === Infinity
-        ? ""
-        : " of the 5h window left"
-      : " tokens";
-
-  // The tooltip has to say where the percentage came from, because nobody
-  // publishes it: Anthropic reports a window as a percent and never as a size,
-  // so the rate behind it is fitted from our own traffic and is an estimate.
-  const restartCostTip =
-    `A session that comes back on another account, or after its prompt cache expired (one hour), reads its whole context again before it does new work${resetsNote ? ` (the window${resetsNote.replace(", which", "")})` : ""}. Untick the ones nobody is waiting for.` +
-    (remainingShare !== null
-      ? ` The share is an estimate: Anthropic reports a window as a percentage and never as a size, so codecast measures its own traffic against the meters (${calibration?.samples ?? 0} recent readings) to price a reload against what is left.`
-      : "");
-
-  const switchTarget = (opt: LaneAccount) => (opt.email ? { email: opt.email } : { profile: opt.name });
-
-
-  // Every way the banner closes goes through here: snooze 24h AND drop the
-  // forced-open flag, so the header pill (which never hides while sessions
-  // are blocked) is the one durable way back in.
-  const closeBanner = () => {
-    updateDismissed("blocked_sessions_banner", Date.now());
-    onClearForced?.();
-  };
-
-  // Revive on the account the machine is signed into NOW: no swap. The
-  // server sends each session the delivery it needs — a plain "continue"
-  // where a message reaches it, a kill + resume first where it cannot: a
-  // signed-out process holds the dead token in memory, and a process pinned
-  // to another account's setup-token would only re-fail on that account
-  // (its pin is corrected before the restart, so the resume lands on this
-  // account). The client cannot see pins, so it never picks the delivery.
-  // The daemon work (keychain swap, kill, restart, re-queue) is inherently
-  // remote, but the user's gesture renders instantly, in every acted session at
-  // once: the "continue" each one is about to receive is painted into its local
-  // message cache NOW, and the sessions are stamped as revive-in-flight
-  // (classification moves them to WORKING, the pill count and the blocked chips
-  // drop). Both land before anything is awaited; the await only powers the
-  // outcome toast.
-  //
-  // The daemon still OWNS delivery here — it has to kill the process holding
-  // the dead token before the continue lands, an ordering the web can't
-  // reproduce from a plain send. So we hand it the client ids we painted with
-  // (continue_client_ids -> the command's client_ids), and its enqueue carries
-  // them: the server echo replaces each painted bubble instead of doubling it.
-  // The nonce makes the ids unique to THIS gesture, so a revive seconds after a
-  // continue-all can't dedupe itself away against that earlier send's row.
-  //
-  // If the mutation itself fails, take the whole gesture back — bubbles, stamps
-  // and the snooze — so the banner resurfaces for a retry. If a daemon is merely
-  // unreachable, the stamps age out (BLOCKED_REVIVE_TTL_MS) and those sessions
-  // honestly return to blocked.
-  const runRevive = async (
-    target: { email?: string; profile?: string } | undefined,
-    sessions: InboxSession[],
-    { scoped, close }: { scoped: boolean; close: boolean },
-  ) => {
-    const ids = sessions.map((sess) => sess._id);
-    const store = useInboxStore.getState();
-    const nonce = Math.random().toString(36).slice(2, 10);
-    const clientIds: Record<string, string> = {};
-    for (const id of ids) {
-      clientIds[id] = `acct-revive-${nonce}-${id}`;
-      store.addOptimisticMessage(id, "continue", undefined, clientIds[id]);
-    }
-    store.markBlockedReviveRequested(ids);
-    // The skipped workers leave the blocked set NOW, the same instant the
-    // acted sessions turn WORKING; the mutation persists the same clear. If it
-    // fails, the next server sync re-flags whatever didn't persist (the same
-    // reconciliation the dismiss button relies on).
-    const skippedIds = scoped ? [] : skippedWorkers.map((sess) => sess._id);
-    if (skippedIds.length > 0) store.markBlockedAcknowledged(skippedIds);
-    if (close) closeBanner();
-    const targetLabel = target?.email ?? target?.profile;
-    try {
-      const res = await requestAccountSwitchCommand({
-        ...target,
-        include_subagents: includeSubs,
-        continue_client_ids: clientIds,
-        ...(scoped ? { conversation_ids: ids } : {}),
-      });
-      // Sessions on a machine that lacks the account got no command: their
-      // painted "continue" and revive stamp must not stand.
-      const unswitchable = (res as { unswitchable?: number; unswitchable_devices?: string[] }).unswitchable ?? 0;
-      const unswitchableDevices = (res as { unswitchable_devices?: string[] }).unswitchable_devices ?? [];
-      if (unswitchable > 0) {
-        const stranded = sessions
-          .filter((sess) => unswitchableDevices.includes(executorFor(sess)?.label ?? ""))
-          .map((sess) => sess._id);
-        for (const id of stranded) store.removeOptimisticMessage(id, clientIds[id]);
-        store.clearBlockedReviveRequested(stranded);
-      }
-      const restarted = (res as { restarted?: number }).restarted ?? 0;
-      const dismissed = (res as { dismissed_subagents?: number }).dismissed_subagents ?? 0;
-      toast.success(
-        (targetLabel
-          ? `Switching to ${targetLabel} — ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} will continue on it`
-          : `Queued "continue" to ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} on the current account` +
-            (restarted > 0 ? ` (${restarted} restarted first)` : "")) +
-          (res.unreachable > 0 ? ` (${res.unreachable} unreachable: daemon offline)` : "") +
-          (dismissed > 0 ? ` · ${dismissed} skipped worker${dismissed === 1 ? "" : "s"} dismissed` : "") +
-          (unswitchable > 0
-            ? ` (${unswitchable} skipped: ${unswitchableDevices.join(", ")} ${unswitchableDevices.length === 1 ? "does" : "do"} not have that account saved)`
-            : ""),
-      );
-    } catch (err) {
-      // Parked: the outbox still delivers it, so the paint stands. Refused:
-      // the dispatch-failure toast says why; take the gesture back.
-      if (isParkedDispatchError(err)) return;
-      for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
-      store.clearBlockedReviveRequested(ids);
-      if (close) updateDismissed("blocked_sessions_banner", 0);
-    }
-  };
-
-  // One verb per lane. Every session a lane can reach needs the same thing — a
-  // "continue" — on that lane's account. Which DELIVERY each session needs (a
-  // plain message, a restart first because its process holds a dead token, a
-  // credential swap) is the machinery's problem, resolved per click, never a
-  // menu the user picks from. The banner closes once no other lane is left to
-  // act on; a lane that only waits is not a reason to keep it open.
-  const handleLaneContinue = (lane: BlockedLane | null) => {
-    const sessions = lane ? chosenContinue.filter((sess) => laneOf.get(sess._id) === lane) : [];
-    const close = actionLanes.length <= 1;
-    if (chosenCompact.length > 0) {
-      const store = useInboxStore.getState();
-      for (const sess of chosenCompact) store.sendMessage(sess._id, "/compact");
-      store.markBlockedReviveRequested(chosenCompact.map((sess) => sess._id));
-    }
-    const target = lane ? laneTarget(lane) : undefined;
-    if (sessions.length > 0) void runRevive(target ? switchTarget(target) : undefined, sessions, { scoped: !wholeIncident, close });
-    else if (close) closeBanner();
-  };
-  // The button counts what it continues: the ticked rows. When the click also
-  // dismisses the unticked workers it says so, since a button that only said
-  // "Continue 1" would hide that the other 37 rows are about to go.
-  const dismissing = skippedWorkers.length > 0 && wholeIncident;
-  const dismissLabel = dismissing ? ` · dismiss ${skippedWorkers.length} worker${skippedWorkers.length === 1 ? "" : "s"}` : "";
-  const laneCountLabel = (lane: BlockedLane) => {
-    const ticked = chosenContinue.filter((sess) => laneOf.get(sess._id) === lane).length;
-    return ticked === 0 ? "" : `${ticked}${lane.sessionIds.some((id) => !subagentIds.has(id)) ? dismissLabel : ""}`;
-  };
-  const dismissTitle = dismissing
-    ? `; the ${skippedWorkers.length} skipped worker${skippedWorkers.length === 1 ? " is" : "s are"} dismissed from the blocked set, not continued (tick their rows to continue them instead)`
-    : "";
-  const compactTitle = chosenCompact.length > 0
-    ? `${chosenCompact.length === 1 ? "The full session gets" : `The ${chosenCompact.length} full sessions get`} /compact instead (it keeps a summary and continues). `
-    : "";
-  const laneContinueTitle = (lane: BlockedLane) => {
-    const target = laneTarget(lane);
-    return compactTitle + (target
-      ? `Switch ${lane.label} to ${target.email ?? target.name}, restart the blocked sessions there, and continue them on it`
-      : `Send "continue" to each blocked session on ${lane.label}'s current account — ${authCount > 0 ? `${authCount === acted.length ? "they are" : `the ${authCount} signed out are`} restarted first (their processes hold an expired login); ` : ""}a session pinned to another account, or whose process still holds a spent login, is restarted on this one${limitCount > 0 && authCount === 0 ? "; the rest resume once the limit resets" : ""}`) + dismissTitle;
-  };
-
-  // The permanent decision: clear the banner flag on these sessions so they
-  // leave the blocked set for good (only a NEW banner re-flags them). Local
-  // store first — the count drops instantly — then one persisting mutation.
-  const handleAcknowledge = async (ids: string[]) => {
-    useInboxStore.getState().markBlockedAcknowledged(ids);
-    try {
-      await acknowledgeMutation({ conversation_ids: ids as any });
-    } catch {
-      // The optimistic clear stands; the next server sync re-flags anything
-      // that genuinely didn't persist.
-    }
-  };
-
-  // "3 sessions and 19 workers": the headline and each machine count the same way.
-  const countLabelOf = (rows: InboxSession[], join = " and ") => {
-    const workers = rows.filter(runsInParentProcess).length;
-    const plural = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`;
-    return [rows.length - workers > 0 || workers === 0 ? plural(rows.length - workers, "session") : null, workers > 0 ? plural(workers, "worker") : null].filter(Boolean).join(join);
-  };
-  // Sessions are listed under the machine they run on; one that no machine
-  // row holds (a safety stop) is listed on its own below the rows.
-  const unlaned = blockedSorted.filter((sess) => !laneOf.has(sess._id));
-  // markWorkers: tag worker rows, needed only where workers and sessions mix.
-  const sessionRow = (sess: InboxSession, canPick: boolean, markWorkers: boolean) => (
-    <div key={sess._id} className="group flex w-full items-center gap-2 py-1 hover:bg-amber-500/10 transition-colors">
-      {canPick && (
-        <input
-          type="checkbox"
-          checked={chosenIds.has(sess._id)}
-          disabled={busy !== null}
-          onChange={() => togglePick(sess._id)}
-          className="h-3 w-3 shrink-0 accent-amber-500"
-          title={subagentIds.has(sess._id) && !chosenIds.has(sess._id) ? "Subagent worker, left out by default: its parent has usually moved on" : isContextFull(sess) ? "Compacted by the continue (its context is full)" : "Restarted by the continue"}
-          aria-label="Include this session in the restart"
-        />
-      )}
-      <button onClick={() => onOpen?.(sess)} className="flex min-w-0 flex-1 items-center gap-2 text-left" title="Open this session">
-        {mixedCauses && <AuthErrorBadge kind={sess.pending_api_error_kind} agentType={sess.agent_type} />}
-        <span className={`min-w-0 flex-1 truncate text-meta ${runsInParentProcess(sess) && !chosenIds.has(sess._id) ? "text-sol-text-dim" : "text-sol-text"}`}>
-          {cleanTitle(sess.title || "") || "Untitled session"}
-        </span>
-        {markWorkers && runsInParentProcess(sess) && <span className="shrink-0 text-meta text-sol-text-dim">worker</span>}
-        <span className="shrink-0 text-meta text-sol-text-dim">{getProjectName(sess.git_root, sess.project_path)}</span>
-        {canPick && sess.context_tokens && reloads(sess) && formatShare(shareOfRemaining(sess.context_tokens)) ? (
-          <span
-            className="shrink-0 text-meta tabular-nums text-amber-600 dark:text-amber-500"
-            title={`${formatTokens(sess.context_tokens)} tokens${contextWindowOf(sess) ? ` of the ${formatTokens(contextWindowOf(sess)!)} its model holds` : ""}${formatShare(contextShareOf(sess)) ? ` (${formatShare(contextShareOf(sess))} full)` : ""}, reloaded in full on restart`}
-          >
-            {formatShare(shareOfRemaining(sess.context_tokens))}
-          </span>
-        ) : null}
-        <span className="shrink-0 text-meta tabular-nums text-sol-text-dim" title={`Stopped ${new Date(blockAt(sess)).toLocaleString()}`}>
-          {fmtDuration(Math.max(0, now - blockAt(sess)))}
-        </span>
-      </button>
-      <button
-        onClick={() => handleAcknowledge([sess._id])}
-        className="shrink-0 rounded p-0.5 text-sol-text-dim opacity-0 group-hover:opacity-100 hover:bg-sol-bg-alt hover:text-sol-text transition-opacity"
-        title="Never restart this session: remove it from this list (a line step's session is stopped, so its run moves on)"
-        aria-label="Dismiss this session"
-      >
-        <X className="h-3 w-3" />
-      </button>
-    </div>
-  );
-
-  return (
-    <div className={`m-2 rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5 cc-blocked-banner-in ${fresh ? "cc-blocked-banner-glow" : ""}`}>
-      {lanes.some((lane) => lane.state === "wait") && <AccountPoolFeeder />}
-      <div className="flex items-start gap-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
-          <span className="text-xs font-semibold text-sol-text">
-            {/* Headline names the LARGEST slice — a fleet that is mostly
-                signed out shouldn't read "blocked on usage limits" because a
-                couple of stragglers also hit a limit. */}
-            {countLabelOf(blocked)} blocked on {headlineOn}
-          </span>
-          {latestBlockAt > 0 && (
-            <span
-              className="ml-auto text-meta tabular-nums text-sol-text-dim whitespace-nowrap"
-              title={`${blocked.length > 1 ? "Most recent block: " : "Blocked "}${new Date(latestBlockAt).toLocaleString()}`}
-            >
-              {fmtDuration(Math.max(0, now - latestBlockAt))} ago
-            </span>
-          )}
-        </div>
-        <button
-          onClick={closeBanner}
-          className="shrink-0 rounded p-0.5 text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text"
-          title="Hide for 24h — the amber pill in the header brings it back anytime"
-          aria-label="Snooze this banner"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
-      {/* The big sign-in CTA belongs only to a LOGIN incident — the same
-          condition that makes the headline read "blocked on login". In a
-          mixed fleet (limits + a few signed out) the remedy the banner leads
-          with is continue/switch; a loud sign-in button under a "usage
-          limits" headline reads as the wrong fix. */}
-      {/* The ask renders whenever one is open, even when the recommended
-          account is not saved on the machine that would run the switch: the
-          question is still the reason these sessions are parked, and silence
-          there is how an ask goes unanswered. */}
-      {proposal && (
-        <div className="mt-2 flex items-start gap-2 rounded border border-sol-yellow/40 bg-sol-yellow/10 px-2.5 py-2 text-[12px] leading-snug text-sol-text">
-          <Zap className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sol-yellow" />
-          <div className="min-w-0">
-            <span className="font-semibold">Switch accounts?</span> {describeDecision(proposal)}
-            {!proposedLane ? (
-              <span className="ml-1.5 text-meta text-sol-text-dim">
-                {proposal.target_email ?? proposal.target_name} is not saved on the machines running these sessions — pick
-                another account below, or save it there once.
-              </span>
-            ) : laneTarget(proposedLane)?.key === proposalKey ? (
-              <button
-                onClick={() => setLaneAccount(proposedLane, "")}
-                disabled={busy !== null}
-                className="ml-1.5 text-meta text-sol-text-dim underline decoration-dotted hover:text-sol-text disabled:opacity-60"
-                title="Continue the sessions on the account their machines run now, without switching"
-              >
-                stay on {proposedLane.fleetEmails.length === 1 ? proposedLane.fleetEmails[0] : "the current accounts"}
-              </button>
-            ) : (
-              <button
-                onClick={() => setLaneAccount(proposedLane, proposalKey!)}
-                disabled={busy !== null}
-                className="ml-1.5 text-meta text-sol-text-dim underline decoration-dotted hover:text-sol-text disabled:opacity-60"
-              >
-                use {proposal.target_email ?? proposal.target_name}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-      {authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0 && loginDevice && (
-        <SignInCta device={loginDevice} authSessionIds={actedAuthIds} disabled={busy !== null} />
-      )}
-      {lanes.length > 0 && (
-        <div className="mt-2 flex flex-col gap-1.5">
-          {lanes.map((lane) => {
-            const rows = blockedSorted.filter((sess) => laneOf.get(sess._id) === lane);
-            const canAct = lane.state === "continue" || lane.state === "switch";
-            const workers = rows.filter(runsInParentProcess).length;
-            const plain = rows.length - workers;
-            const countLabel = countLabelOf(rows, " · ");
-            return (
-              <BlockedLaneRow
-                key={lane.key}
-                lane={lane}
-                now={now}
-                chosen={chosenContinue.filter((sess) => laneOf.get(sess._id) === lane).length + (lane === leadLane ? chosenCompact.length : 0)}
-                target={laneTarget(lane)}
-                recommendedKey={lane === proposedLane ? proposalKey ?? undefined : undefined}
-                localDeviceId={localDeviceId}
-                busy={busy !== null}
-                continueLabel={`${laneTarget(lane) ? "Switch & continue" : "Continue"} ${laneCountLabel(lane)}`.trim()}
-                continueTitle={laneContinueTitle(lane)}
-                onPick={(key) => setLaneAccount(lane, key)}
-                onContinue={() => handleLaneContinue(lane)}
-                recoveryDevice={recoveryDevice}
-                countLabel={countLabel}
-              >
-                {expanded && (
-                  <>
-                    {lane === leadLane && chosen.length > 0 && reloadTokens > 0 && (
-                      <div className="mt-1 text-meta leading-snug text-sol-text-muted" title={restartCostTip}>
-                        {"Restart rereads "}
-                        <span className="font-medium text-amber-700 dark:text-amber-400">{restartTotal}</span>
-                        {restartTotalSuffix}
-                      </div>
-                    )}
-                    <div className="mt-1 max-h-48 overflow-y-auto scrollbar-auto divide-y divide-sol-border/30">
-                      {canAct && pickAllRow(rows)}
-                      {rows.map((sess) => sessionRow(sess, canAct, workers > 0 && plain > 0))}
-                    </div>
-                  </>
-                )}
-              </BlockedLaneRow>
-            );
-          })}
-        </div>
-      )}
-      {expanded && unlaned.length > 0 && (
-        <div className="mt-1.5 divide-y divide-sol-border/30">{pickAllRow(unlaned)}{unlaned.map((sess) => sessionRow(sess, pickableIds.has(sess._id), true))}</div>
-      )}
-      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-        <button
-          onClick={() => setExpanded((v) => !v)}
-          className="text-meta text-sol-text-dim hover:text-sol-text"
-        >
-          {expanded ? "Hide list" : "Show list"}
-        </button>
-        {safetyCount > 0 && (
-          <button onClick={() => safetyCount === 1 ? onOpen?.(safetyBlocked[0]) : setExpanded(true)} className="rounded border border-amber-500/40 px-3 py-1 text-meta font-semibold text-amber-700 dark:text-amber-500 hover:bg-amber-500/10 modern:h-6 modern:rounded-control modern:border-sol-amber/40 modern:py-0 modern:font-medium modern:text-sol-amber modern:hover:bg-sol-amber/10">
-            Review {safetyCount === 1 ? "safety stop" : `${safetyCount} safety stops`}
-          </button>
-        )}
-        {chosenCompact.length > 0 && actionLanes.length === 0 && (
-          <Button variant="amber" size="xs" onClick={() => handleLaneContinue(null)} disabled={busy !== null} title={compactTitle}>
-            Compact {chosenCompact.length}
-          </Button>
-        )}
-        <button
-          onClick={() => handleAcknowledge(blocked.map((sess) => sess._id))}
-          title="Never restart these: clear all of them from the blocked set permanently (line steps' sessions are stopped, so their runs move on)"
-          className="ml-auto rounded px-2 py-1 text-meta text-sol-text-dim hover:text-sol-text transition-colors disabled:opacity-60"
-        >
-          {blocked.length === 1 ? "Dismiss" : "Dismiss all"}
-        </button>
-      </div>
-    </div>
-  );
-}
+// Signature of the machine fields blockedPillSummary displays (id, name,
+// online, overload reason) and of the records reservation the banner reads, so
+// the panel wakes when a machine's display state
+// changes without waking on every heartbeat last_seen bump.
+const machineRosterWaitSig = (roster: readonly Device[]) =>
+  roster.map((d) => `${d.device_id}:${deviceDisplayName(d)}:${d.online ? 1 : 0}:${machineWaitReason(d)}:${isRecordsReservation(d) ? 1 : 0}`).join("|");
 
 // The folded form of the bars under a card (card_bars "strip"; the default is
 // "hidden", resolveCardBars). ONE line for every bar family the card carries:
@@ -956,10 +173,10 @@ function RunningBadge({ label }: { label: string }) {
   );
 }
 
-const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId, onOpen, onOpenSession }: {
+const CardBarStrip = memo(function CardBarStrip({ session, rows, isActive, onOpen, onOpenSession }: {
   session: InboxSession;
   rows: TriggerRow[];
-  activeSessionId?: string | null;
+  isActive: boolean;
   onOpen: (row: TriggerRow) => void;
   onOpenSession: (session: InboxSession) => void;
 }) {
@@ -969,16 +186,13 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId
   const openWorkflow = useOpenWorkflowRun(session);
   if (rows.length === 0 && !workflow && watching.length === 0) return null;
   const primary = rows.length > 0 ? primaryTriggerRow(rows) : null;
-  const isActive = session._id === activeSessionId;
   // A card whose only bars are paused schedules rests dimmer; anything live
   // (a workflow, a watch) keeps the strip at full presence.
   const paused = !!primary && rows.every((r) => r.task.status === "paused") && !workflow && watching.length === 0;
   const bgCount = watching.filter((r) => r.kind === "background").length;
   const monCount = watching.length - bgCount;
   const label = primary
-    ? rows.length === 1
-      ? "Trigger: fires into this session"
-      : `${rows.length} triggers fire into this session`
+    ? triggerChildArrowLabel(rows, session)
     : workflow
       ? "Workflow — running inside this session"
       : "Background work — running inside this session";
@@ -1035,6 +249,13 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId
       )}
     </button>
   );
+}, (prev, next) => {
+  // Focusing a session rebuilds the partition and its row wrappers. Compare
+  // the ordered rows by their fields so task edits and routing changes repaint.
+  return prev.session === next.session && prev.isActive === next.isActive &&
+    prev.onOpen === next.onOpen && prev.onOpenSession === next.onOpenSession &&
+    prev.rows.length === next.rows.length &&
+    prev.rows.every((row, i) => shallow(row, next.rows[i]));
 });
 
 // -- Monitor bars (live background watches) --
@@ -1263,6 +484,8 @@ function RetryStoppedButton({ rows }: { rows: InboxSession[] }) {
   );
 }
 
+const EMPTY_SCHEDULE_ROWS: TriggerRow[] = [];
+
 function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity, now, onOpen, onOpenSchedule }: {
   session: InboxSession;
   mode: CardBarsMode;
@@ -1281,8 +504,9 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
   if (activity) {
     return <ActivityUnderLine session={session} activity={activity} now={now} isActive={isActive} onOpen={onOpen} onOpenSchedule={onOpenSchedule} />;
   }
-  const bound = scheduleRows.map((r) => ({ ...r, openId: session._id }));
   if (mode === "hidden") return null;
+  // Keep empty strips memoized when selection moves between other cards.
+  const bound = scheduleRows.length ? scheduleRows.map((r) => ({ ...r, openId: session._id })) : EMPTY_SCHEDULE_ROWS;
   const dormantRow = wake === "claim" ? (
     <DormantClaimRow
       session={session}
@@ -1294,7 +518,7 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
   if (mode === "strip") {
     return (
       <>
-        <CardBarStrip session={session} rows={bound} activeSessionId={activeSessionId} onOpen={onOpenSchedule} onOpenSession={onOpen} />
+        <CardBarStrip session={session} rows={bound} isActive={isActive} onOpen={onOpenSchedule} onOpenSession={onOpen} />
         {dormantRow}
       </>
     );
@@ -1302,7 +526,7 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
   return (
     <>
       {bound.map((r) => (
-        <TriggerRowItem key={r.task._id} row={r} variant="attached" activeSessionId={activeSessionId} onOpen={onOpenSchedule} />
+        <TriggerRowItem key={r.task._id} row={r} variant="attached" hostSession={session} activeSessionId={activeSessionId} onOpen={onOpenSchedule} />
       ))}
       <WorkflowBar session={session} isActive={isActive} />
       <MonitorBars session={session} isActive={isActive} />
@@ -1321,21 +545,23 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
 // when the next fires, how many outcomes landed since you last looked, and a
 // red accent when one failed or flagged itself. Expanding opens a roster
 // overlay of full schedule rows (same anatomy as /schedules); CLOSING it marks
-// the briefing read (schedules_seen_at) — while open, the per-row "new" pills
+// what it showed read (triggersSeenStamp) — while open, the per-row "new" pills
 // stay visible so the count on the bar points at something.
-function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, onOpenSession }: {
+function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: {
   rows: TriggerRow[];
-  unreadCount: number;
-  nextRunAt?: number;
   activeSessionId?: string | null;
   onOpen: (row: TriggerRow) => void;
   // A group header opens its home session plainly (no run to land on).
   onOpenSession: (session: InboxSession) => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   // Keyboard cursor into the roster: −1 = nothing selected (mouse mode).
   const [cursor, setCursor] = useState(-1);
   const now = useCoarseNow(30_000);
+  // Only what repeats, unless the person asked for the one-time triggers too.
+  const showAll = useInboxStore((s) => !!s.clientState.ui?.triggers_show_all);
+  const { shown: rows, next: nextTask, unreadCount, repeatingCount } = useMemo(() => triggerDockView(allRows, showAll), [allRows, showAll]);
   // The roster reads grouped by home session; `ordered` is that reading order
   // flattened, which is what the keyboard cursor walks.
   const groups = useMemo(() => groupTriggerRowsByHome(rows), [rows]);
@@ -1345,13 +571,13 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   // heartbeats never re-render a closed dock.
   const st = useTrackedStore([(s) => (open ? sessionsWakeSig(s.sessions) : "")]);
   // Mark the briefing read on CLOSE, not open: the per-row "new" pills are
-  // derived from schedules_seen_at, so stamping on open erased them the moment
+  // derived from the read watermark, so stamping on open erased them the moment
   // the roster appeared — you'd see "4 new" on the bar and nothing marked
   // inside. While open, the pills stay; every exit path funnels through here.
   const close = useCallback(() => {
-    useInboxStore.getState().updateClientUI({ schedules_seen_at: Date.now() });
+    useInboxStore.getState().updateClientUI(triggersSeenStamp(showAll, Date.now()));
     setOpen(false);
-  }, []);
+  }, [showAll]);
   // The roster is a popup, and popups owe the keyboard everything the mouse
   // gets: Esc exits, arrows move a cursor, Enter opens the selected schedule.
   // Arrow keys only bind once the roster is open, so global shortcuts and the
@@ -1391,14 +617,9 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   useWatchEffect(() => {
     if (!open) setCursor(-1);
   }, [open]);
-  if (rows.length === 0) return null;
-  // Real triggers keep the recurring/one-time split; loops get their own word
-  // — calling a self-pacing loop "recurring" would be a lie about what the
-  // user can edit.
-  const realRows = rows.filter((r) => !r.kind);
-  const loopCount = rows.filter((r) => r.kind === "loop").length;
-  const recurringCount = realRows.filter((r) => r.task.schedule_type !== "once").length;
-  const oneTimeCount = realRows.length - recurringCount;
+  // Judged on every row: with only one-time triggers armed the bar stays, so
+  // the toggle inside it can still be reached.
+  if (allRows.length === 0) return null;
   const overdueCount = rows.filter((r) => !r.kind && isTaskOverdue(r.task, now)).length;
   const runningCount = rows.filter((r) => r.task.status === "running").length;
   // Project chips (on the group headers) only when the roster actually mixes
@@ -1406,10 +627,9 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   // with the same name.
   const projects = new Set(rows.map((r) => r.task.project_path).filter(Boolean));
   const showProject = projects.size > 1;
-  const nextIn = nextRunAt !== undefined ? Math.max(0, nextRunAt - now) : undefined;
+  const nextIn = nextTask?.run_at !== undefined ? Math.max(0, nextTask.run_at - now) : undefined;
   // Name WHAT fires next, not just when — "next in 1h" says nothing. Running
   // state lives in its own pill, so this slot is purely the next fire.
-  const nextTask = rows.find((r) => r.task.status === "scheduled" && r.task.run_at === nextRunAt)?.task;
   const attention = rows.some((r) => r.task.last_run_failed || r.task.last_run_needs_attention);
   const toggle = () => (open ? close() : setOpen(true));
   return (
@@ -1424,12 +644,18 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
                 Solid alt band (not the row background) so the popup's edge
                 reads against the session list it floats over. */}
             <div className="sticky top-0 z-10 flex items-center gap-2 px-3 py-1.5 bg-sol-bg-alt/95 backdrop-blur-sm border-b border-sol-border/60 text-meta">
-              <span className="font-medium text-sol-text-muted">
-                {rows.length} armed
-                {recurringCount > 0 ? ` · ${recurringCount} recurring` : ""}
-                {oneTimeCount > 0 ? ` · ${oneTimeCount} one-time` : ""}
-                {loopCount > 0 ? ` · ${loopCount} loop${loopCount === 1 ? "" : "s"}` : ""}
-              </span>
+              <SegmentedToggle
+                size="sm"
+                value={showAll ? "all" : "recurring"}
+                onChange={(key) => {
+                  setCursor(-1);
+                  useInboxStore.getState().updateClientUI({ triggers_show_all: key === "all" });
+                }}
+                items={[
+                  { key: "recurring", label: t("Recurring"), count: repeatingCount },
+                  { key: "all", label: t("All"), count: allRows.length },
+                ]}
+              />
               <span className="ml-auto flex items-center gap-3">
                 <Link href="/triggers?new=1" onClick={close} className="text-sol-text-muted hover:text-sol-text no-underline">+ New</Link>
                 <Link href="/triggers" onClick={close} className="inline-flex items-center gap-0.5 font-medium text-sol-amber no-underline hover:underline underline-offset-2">
@@ -1461,6 +687,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
                         <TriggerRowItem
                           key={r.task._id}
                           row={r}
+                          hostSession={home ?? null}
                           activeSessionId={activeSessionId}
                           onOpen={(r) => { close(); onOpen(r); }}
                           onNavigated={close}
@@ -1480,7 +707,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
         onClick={toggle}
         aria-expanded={open}
         aria-haspopup="true"
-        aria-label={`Triggers: ${rows.length} armed`}
+        aria-label={showAll ? t("Triggers: {count} armed", { count: rows.length }) : t("Recurring triggers: {count} armed", { count: rows.length })}
         className="w-full flex items-center gap-1.5 overflow-hidden px-3 py-1.5 bg-sol-bg hover:bg-sol-bg-alt/60 transition-colors"
       >
         <Mark id="entity.trigger" labeled>
@@ -1490,7 +717,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
           </svg>
         </Mark>
         <span className="shrink-0 whitespace-nowrap text-mark font-semibold uppercase tracking-wider text-sol-amber">
-          Triggers <span className="text-sol-amber/60 modern:text-sol-amber tabular-nums">{rows.length}</span>
+          {showAll ? t("Triggers") : t("Recurring triggers")} <span className="text-sol-amber/60 modern:text-sol-amber tabular-nums">{rows.length}</span>
         </span>
         {/* The next fire and the pills share what is left of the row and clip
             there, so the chevron keeps its slot on a narrow rail. */}
@@ -1581,7 +808,6 @@ const NO_PRIORITY_CHIPS: Array<[string, number]> = [];
 type ArrangeHow = { pinsLead?: boolean; leadFirst?: boolean };
 const PINS_LEAD: ArrangeHow = { pinsLead: true };
 const LEAD_FIRST: ArrangeHow = { leadFirst: true, pinsLead: true };
-const NO_WORKSPACE_CHIPS: Array<[string, number]> = [];
 
 // Floating "jump to it" pill. Appears over the list edge when its target card
 // is scrolled out of view — top edge when the card is above the fold, bottom
@@ -1711,7 +937,9 @@ function SessionBeacon({
 function SessionListPanelImpl({
   onSessionSelect,
   activeSessionId,
+  collapsed = false,
 }: {
+  collapsed?: boolean;
   onSessionSelect?: (id: string) => void;
   activeSessionId?: string | null;
 }) {
@@ -1731,7 +959,7 @@ function SessionListPanelImpl({
     // the coarseNow dep on the categorize memo below. See store/wakeSig.ts.
     s => sessionsWakeSig(s.sessions),
     s => s.sessionsWithQueuedMessages,
-    s => s.blockedReviveRequestedAt,
+    s => reviveStampsOf(s),
     s => s.pendingMessages,
     s => s.activeProjectFilter,
     s => s.activeBucketFilter,
@@ -1741,7 +969,8 @@ function SessionListPanelImpl({
     s => s.buckets,
     s => s.bucketAssignments,
     s => inboxFoldsOf(s),
-    s => s.currentSessionId,
+    // Keep the source distinct so removing the prop refreshes the store snapshot.
+    s => activeSessionId != null ? false : s.currentSessionId,
     s => s.pendingSessionCreates,
     s => s.newSessionHolds,
     s => s.showFavorites,
@@ -1775,10 +1004,12 @@ function SessionListPanelImpl({
     s => { const a = resolveInboxArrange(s); return `${a.group}|${a.sort}|${a.oldestFirst}|${resolveNoProjectGrouping(s.clientState.ui)}`; },
     // Open browser tabs per session (the Browser view): changes only when a daemon reports.
     s => s.browserTabs,
+    // Machine display facts the header pill tooltip reads (id, name, online, overload).
+    s => machineRosterWaitSig(s.machineRoster as Device[]),
   ]);
   // Which sections are folded: the person's, shared with their phone.
   const folds = inboxFoldsOf(s);
-  const titlebarRef = useRailHead();
+  const titlebarRef = useTitlebarHead<HTMLDivElement>();
   const router = useRouter();
   const handleKillDismissed = useCallback((id: string) => {
     soundKill();
@@ -1790,7 +1021,7 @@ function SessionListPanelImpl({
       store.convCommand(id, "killSession", { mark_completed: true, session_id: sessionId })
         .catch((err: unknown) => {
           if (isParkedDispatchError(err)) return;
-          toastWriteError(err, "Kill failed");
+          toastWriteError(err, "Could not finish the session");
         });
     }
     // Route the local removal through markKilling (an action that deletes the row
@@ -1854,8 +1085,8 @@ function SessionListPanelImpl({
   // The blank you're viewing (or one mid-create) stays visible in NEW; all
   // other never-engaged pre-warm blanks are hidden by placeInboxRows.
   const blankOpts = useMemo(
-    () => ({ currentSessionId: activeSessionId ?? s.currentSessionId, pendingCreateIds: new Set(Object.keys(s.pendingSessionCreates)), reviveRequestedAt: s.blockedReviveRequestedAt }),
-    [activeSessionId, s.currentSessionId, s.pendingSessionCreates, s.blockedReviveRequestedAt],
+    () => ({ currentSessionId: activeSessionId ?? s.currentSessionId, pendingCreateIds: new Set(Object.keys(s.pendingSessionCreates)), reviveRequestedAt: reviveStampsOf(s) }),
+    [activeSessionId, s.currentSessionId, s.pendingSessionCreates, reviveStampsOf(s)],
   );
   // "Show old sessions" — a sticky per-user view preference (clientState.ui.
   // inbox_show_old, stamped LWW so the newest toggle on any device wins
@@ -1922,16 +1153,18 @@ function SessionListPanelImpl({
   const { tasks: scheduleTaskRows, ready: schedulesReady } = useTriggers();
   const scheduleTasks = (schedulesReady || scheduleTaskRows.length > 0 ? scheduleTaskRows : undefined) as TaskRow[] | undefined;
   const schedulesSeenAt = s.clientState.ui?.schedules_seen_at ?? 0;
+  const repeatingSeenAt = s.clientState.ui?.schedules_repeating_seen_at ?? 0;
   const schedulePartition = useMemo(
     () => partitionTriggerInbox(scheduleTasks, visibleSessions, {
       sessionsWithQueuedMessages: s.sessionsWithQueuedMessages,
       seenAt: schedulesSeenAt,
+      repeatingSeenAt,
       focusedId,
       // Coarse clock so loop/subagent row membership (wakeup freshness,
       // liveness staleness) re-evaluates without data churn.
       now: coarseNow,
     }),
-    [scheduleTasks, visibleSessions, s.sessionsWithQueuedMessages, schedulesSeenAt, focusedId, coarseNow],
+    [scheduleTasks, visibleSessions, s.sessionsWithQueuedMessages, schedulesSeenAt, repeatingSeenAt, focusedId, coarseNow],
   );
   // Kill-gesture handlers read the partition through a ref so their identities
   // stay stable (SessionCard is memoized on them).
@@ -2077,7 +1310,7 @@ function SessionListPanelImpl({
   // report) while no chip narrows the list and the nested rows are on screen
   // (useCardSubagents countOf, over the shared sectionHeaderCount mobile reads).
   const { mode: subagentRows, showSubagents, filter: subagentFilter, keptSubIds, rowsUnder, nestedCardsOf, cardSubagents, countOf, withoutShortRowOpen } = useCardSubagents({
-    ui: s.clientState.ui, decisions: s.sessionDecisions, liveKeys: [s.pendingMessages, s.blockedReviveRequestedAt, stopsSig],
+    ui: s.clientState.ui, decisions: s.sessionDecisions, liveKeys: [s.pendingMessages, reviveStampsOf(s), stopsSig],
     placed, now: coarseNow, activeSessionId, onOpen: handleSelect,
   });
   // Modern focused folds the workers an agent spawned under its card (nestsWorkers).
@@ -2100,7 +1333,7 @@ function SessionListPanelImpl({
   const chipRankOf = (session: InboxSession) => (priorityPlaceOf ? rankLabelOf(priorityPlaceOf(session)) : undefined);
   // The chosen sort orders the sessions inside every group (store/inboxArrange
   // arrangeRows), the same call the keyboard walk makes (computeVisualOrder).
-  const { group: arrangeGroup, sort: arrangeSort, oldestFirst: arrangeOldestFirst } = resolveInboxArrange(s);
+  const { sort: arrangeSort, oldestFirst: arrangeOldestFirst } = resolveInboxArrange(s);
   const sortPlaceOf = arrangeSort === "priority" ? priorityPlaceOf : null;
   const arrangeOf = useMemo(() => ({ sort: arrangeSort, oldestFirst: arrangeOldestFirst }), [arrangeSort, arrangeOldestFirst]);
   const arranged = useCallback(
@@ -2209,20 +1442,7 @@ function SessionListPanelImpl({
   // (attribution, not routing), plus, for a run card, the schedule that
   // spawned it. Keyed off partition.rows so bars share the unread state.
   const scheduleBarRowsFor = useCallback((sess: InboxSession): TriggerRow[] => {
-    const rows = schedulePartitionRef.current.rows;
-    const out: TriggerRow[] = [];
-    for (const r of rows) {
-      // Loop rows attach like inject triggers — they name this card's
-      // standing intent.
-      if (
-        r.task.originating_conversation_id === sess._id ||
-        r.task.created_by_conversation_id === sess._id ||
-        (!!sess.agent_task_id && r.task._id === sess.agent_task_id)
-      ) {
-        out.push(r);
-      }
-    }
-    return out;
+    return sessionTriggerRows(schedulePartitionRef.current.rows, sess);
   }, []);
   // Snoozed rows sleep in Sleeping, after its own rows: their line says until when. A row snoozed with
   // its card rides that card (placeInboxRows nests it in subsByParent), drawn as the subagent rows setting says.
@@ -2306,41 +1526,131 @@ function SessionListPanelImpl({
   // (isCurrentBlock, judged on when the block landed), so the count shown
   // always matches what a revive would act on.
   // (blockedInboxSessions; coarseNow keeps a revive stamp's TTL live).
-  const blockedSessions = useMemo(
-    () => blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, Date.now(), meId),
-    [s.sessions, s.blockedReviveRequestedAt, coarseNow, meId],
+  const reviveStamps = reviveStampsOf(s);
+  const { blockedSessions, queuedCount } = useMemo(() => {
+    const now = Date.now();
+    // Past its stamp, a session a machine still queues is counted on the
+    // waiting line; every other surface reads it as in flight already.
+    const unstamped = continuable(
+      blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, now, meId),
+      (id) => rosterDeviceOf(s.machineRoster as Device[], id),
+    );
+    const inFlight = freshReviveRequestIds(reviveStamps, now);
+    const blockedSessions = unstamped.filter((sess) => !inFlight.has(sess._id));
+    return { blockedSessions, queuedCount: unstamped.length - blockedSessions.length };
+  }, [s.sessions, s.blockedReviveRequestedAt, s.machineRoster, reviveStamps, coarseNow, meId]);
+  // The ones a press of the person's ends (lib/needsPerson.ts): what opens the
+  // banner. The pill counts and shows them all. Usage readings move the
+  // account rows all day, so they are read on the clock, not subscribed to.
+  const accountsKnown = useInboxStore((st) => !!accountProfilesOf(st));
+  const poolSize = useInboxStore((st) => Object.keys(st.accountPool ?? {}).length);
+  const { rows: blockedToAct, atReset: blockedAtReset } = useMemo(
+    () => {
+      const st = useInboxStore.getState();
+      return blockedForPerson(blockedSessions, accountsKnown ? accountProfilesOf(st)?.devices : undefined, Object.values(st.accountPool ?? {}) as PoolAccount[], Date.now());
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the clock re-reads the account and pool rows
+    [blockedSessions, accountsKnown, poolSize, coarseNow],
   );
+  // Sessions waiting on an offline, overloaded, or unresponsive machine
+  // (contracts/machineWait.ts): unified into the same inbox pill + banner as
+  // account-blocked sessions, deduplicated so no session is ever double-counted.
+  // Like a block, a child its session owns rides its owner's card and never counts.
+  const { waits: rawMachineWaits } = useMachineWaits();
+  const { offline: appOffline } = useAppOffline();
+  const machineWaits = useMemo(() => {
+    if (appOffline || rawMachineWaits.length === 0) return [];
+    const blockedIds = new Set(blockedSessions.map((sess) => sess._id));
+    return movableWaits(rawMachineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id))
+      .map((w) => ({ ...w, rows: w.rows.filter((r) => !blockedIds.has(r.row._id) && !isOwnedChildRow(r.row, meId)) }))
+      .filter((w) => w.rows.length > 0);
+  }, [appOffline, rawMachineWaits, s.machineRoster, blockedSessions, meId]);
+  const waitsToAct = useMemo(
+    () => waitsForPerson(machineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id)),
+    [machineWaits, s.machineRoster],
+  );
+  const stuckMachineCount = useMemo(
+    () => machineWaits.reduce((sum, w) => sum + w.rows.length, 0),
+    [machineWaits],
+  );
+  const totalBlockedCount = blockedSessions.length + stuckMachineCount;
+
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
-  // It gets the quiet pill instead, the way back to the banner after its X.
+  // It gets the quiet pill instead, the way back to the banner after its X, and
+  // so does work codecast is bringing back by itself.
   const blockedHasNonSub = useMemo(
-    () => blockedSessions.some((sess) => !runsInParentProcess(sess)),
-    [blockedSessions],
+    () => waitsToAct.length > 0 || blockedToAct.some((sess) => !runsInParentProcess(sess)),
+    [blockedToAct, waitsToAct],
   );
-  // A LIVE 0→N transition of the blocked set is a fresh incident: replay the
-  // banner entrance with the attention glow and pulse the header pill so the
-  // moment registers. Hydration also walks 0→N right after mount, so the
-  // first seconds don't count — a reload with existing casualties gets the
-  // plain entrance only.
+  // A LIVE incident transition of either account blocks (0→N, or crossing the
+  // 2-session fleet threshold past a lone safety stop) or stuck-machine waits
+  // (0→N) pulses the pill and replays the banner glow without remounting the
+  // banner (remounting would wipe unticked rows, chosen accounts, or open
+  // review dialogs). Hydration also walks 0→N right after mount, so the first
+  // 5 seconds don't count.
   const blockedMountedAtRef = useRef(Date.now());
-  const prevBlockedCountRef = useRef(0);
+  const prevAccountBlockedRef = useRef(0);
+  const prevWaitingCountRef = useRef(0);
   const [blockedIncidentTs, setBlockedIncidentTs] = useState(0);
+  // The banner is transient (snoozes on Snooze and after acting); the header
+  // pill is the permanent trigger. Clicking it toggles closed if it was
+  // force-opened at the top of the rail, or force-opens it and scrolls it into
+  // view otherwise.
+  const [blockedBannerForced, setBlockedBannerForced] = useState(false);
   useWatchEffect(() => {
-    const prev = prevBlockedCountRef.current;
-    prevBlockedCountRef.current = blockedSessions.length;
-    if (prev === 0 && blockedSessions.length > 0 && Date.now() - blockedMountedAtRef.current > 5000) {
+    const prevBlocked = prevAccountBlockedRef.current;
+    const prevWaiting = prevWaitingCountRef.current;
+    prevAccountBlockedRef.current = blockedToAct.length;
+    prevWaitingCountRef.current = waitsToAct.length;
+    const freshAccountIncident =
+      (prevBlocked === 0 && blockedToAct.length > 0) ||
+      (prevBlocked < 2 && blockedToAct.length >= 2);
+    const freshWaitIncident = prevWaiting === 0 && waitsToAct.length > 0;
+    if (totalBlockedCount === 0) setBlockedBannerForced(false);
+    else if ((freshAccountIncident || freshWaitIncident) && Date.now() - blockedMountedAtRef.current > 5000) {
       setBlockedIncidentTs(Date.now());
     }
-  }, [blockedSessions.length]);
-  // The banner is transient (snoozes on X and after acting); the header pill is
-  // the permanent trigger. Clicking it force-opens the banner — past the snooze
-  // and even for a single blocked session — and scrolls it into view.
-  const [blockedBannerForced, setBlockedBannerForced] = useState(false);
+  }, [blockedToAct.length, waitsToAct.length, totalBlockedCount]);
+  useWatchEffect(() => {
+    if (!blockedIncidentTs) return;
+    const el = scrollContainerRef.current?.querySelector<HTMLElement>("[data-blocked-banner]");
+    if (!el) return;
+    el.classList.remove("cc-blocked-banner-glow");
+    void el.offsetWidth;
+    el.classList.add("cc-blocked-banner-glow");
+  }, [blockedIncidentTs]);
   const openBlockedBanner = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const atTop = (container?.scrollTop ?? 0) <= 24;
+    if (!favoritesView && blockedBannerForced && atTop && container?.querySelector("[data-blocked-banner]")) {
+      setBlockedBannerForced(false);
+      return;
+    }
     setBlockedBannerForced(true);
     useInboxStore.getState().setShowFavorites(false);
-    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+    container?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [favoritesView, blockedBannerForced]);
+  const blockedPillSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (blockedSessions.length > 0) {
+      parts.push(
+        blockedSessions.some((sess) => !runsInParentProcess(sess))
+          ? t("{count} blocked", { count: blockedSessions.length })
+          : t("{count, plural, one {# worker blocked} other {# workers blocked}}", { count: blockedSessions.length }),
+      );
+    }
+    if (machineWaits.length === 1) {
+      const w = machineWaits[0];
+      const dev = rosterDeviceOf(s.machineRoster as Device[], w.deviceId);
+      const devName = dev ? deviceDisplayName(dev) : t("machine");
+      const why = machineWaitStatusLabel(machineWaitReason(dev)).toLowerCase();
+      parts.push(t("{count} waiting on {machine} ({why})", { count: w.rows.length, machine: devName, why }));
+    } else if (machineWaits.length > 1) {
+      parts.push(t("{count} waiting on {machines} machines", { count: stuckMachineCount, machines: machineWaits.length }));
+    }
+    return parts.join(" · ");
+  }, [blockedSessions, machineWaits, stuckMachineCount, s.machineRoster, t]);
 
   const handleDismissStale = useCallback(async () => {
     const ids = staleSessions.map((sess) => sess._id);
@@ -2548,9 +1858,6 @@ function SessionListPanelImpl({
     () => inboxViewModes({ hasPriorities: prioritiesOn, hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1, hasBrowser: browserTabsByConv.size > 0 || viewMode === "browser" }),
     [prioritiesOn, visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length, browserTabsByConv.size > 0 || viewMode === "browser"],
   );
-  // What the Group by and Sort by menus offer, under the same availability rules.
-  const groupOptions = useMemo(() => groupsOfModes(viewModes), [viewModes]);
-  const sortOptions = useMemo((): InboxSort[] => (prioritiesOn ? ["recent", "created", "priority"] : ["recent", "created"]), [prioritiesOn]);
   const viewModesKey = showViewTabs ? viewModes.join(",") : "";
   useWatchEffect(() => {
     if (!viewModesKey) return;
@@ -2563,30 +1870,8 @@ function SessionListPanelImpl({
     if (!favoritesView) return null;
     return favoriteSections(allFavorites, globalSubByParent, chipMatch?.match);
   }, [favoritesView, allFavorites, globalSubByParent, chipMatch]);
-  // The cards the view on screen draws under a filter state, through the calls
-  // that draw it above: every Filter menu total and ⇧ preview (the menu calls
-  // it only while open, for each row's resulting filter).
-  const cardsFor = (state: Parameters<typeof chipFilterOpts>[0]): number => {
-    const chip = chipMatchOf(chipFilterOpts(state, bucketByConv));
-    if (favoritesView) return favoriteSections(allFavorites, globalSubByParent, chip?.match).count;
-    if (flatView) return withoutShortRowOpen(flatFor(chip)).length;
-    if (viewMode === "browser") return browserFor(chip).length;
-    const f = filterRail(railRows, chip, messagesOf, Date.now());
-    const rows = lensRowsOf(f);
-    if (viewMode === "trigger") { const v = triggerFor(f, chip); return groupedCardCount(v.triggerGroups, v.projectGroups); }
-    if (viewMode === "bucket") { const v = bucketViewOf(rows); return groupedCardCount(v.labelGroups, v.projectGroups); }
-    if (viewMode === "plan") { const v = planViewOf(rows); return groupedCardCount(v.planGroups, v.projectGroups); }
-    if (viewMode === "machine") { const v = machineViewOf(rows); return groupedCardCount(v.machineGroups, v.projectGroups); }
-    if (isOrgLensMode(viewMode)) { const v = orgLensViewOf(viewMode, rows); return groupedCardCount(v.groups, v.projectGroups); }
-    const st = useInboxStore.getState();
-    const queue = buildDecisionQueue(st.sessionDecisions, st.sessions, st.questionResolutions, meId ?? undefined, pendingSendIdsOf(st, Date.now()));
-    return decisionCardCount(queue, (id) => isPriorityCard(st.sessionDecisions?.[id]), matchesIdOf(chip), f.questions) + statusCardCount(f);
-  };
   // Machines are a filter only once sessions run on more than one.
   const machineChips = namedMachineCounts.length > 1 ? namedMachineCounts : NO_MACHINE_CHIPS;
-  // Workspaces likewise, once sessions span more than one, or while one is in
-  // the filter, so it can be seen and undone.
-  const workspaceChips = workspaceCounts.length > 1 || chipProjectFilters(s).some((t) => workspaceRefOfChipKey(t.id)) ? workspaceCounts : NO_WORKSPACE_CHIPS;
 
   // Shared drop sink for every label target — chips AND the "by label" view's
   // sections. bucketId null = remove the label (dropping onto a project group
@@ -2664,21 +1949,21 @@ function SessionListPanelImpl({
   }));
 
   // -- Hide & enter animations --
-  // Stash: set aside, agent keeps running (Stashed group). The secondary remove.
-  // Deliberately no schedule CHANGE: stash keeps schedules armed (a
-  // scheduler-origin injection preserves the stash), so nothing is canceled —
-  // but SAY so when one is armed, since that asymmetry (stash keeps the loop,
-  // dismiss/kill cancels it) is invisible unless the product states it.
-  // A selection stashes as one gesture: one undo, one notice.
+  // Hide: out of the inbox, agent keeps working (the Hidden group).
+  // Deliberately no schedule CHANGE: Hide keeps schedules armed (a
+  // scheduler-origin injection preserves it), so nothing is canceled, but
+  // SAY so when one is armed, since that asymmetry (Hide keeps the loop,
+  // Done cancels it) is invisible unless the product states it.
+  // A selection hides as one gesture: one undo, one notice.
   const handleAnimatedStashMany = useCallback((ids: string[]) => {
     void animatedHideSessions(ids, "stash");
     const armed = ids.flatMap((id) => schedulePartitionRef.current.armedInjectByConv.get(id) ?? []);
     if (armed.length) {
       toast(
         armed.length === 1
-          ? `Stashed — schedule "${armed[0].title}" stays armed`
-          : `Stashed — ${armed.length} schedules stay armed`,
-        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Kill would cancel it.", duration: 8000 },
+          ? `Hidden · schedule "${armed[0].title}" stays armed`
+          : `Hidden · ${armed.length} schedules stay armed`,
+        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Done cancels it.", duration: 8000 },
       );
     }
   }, []);
@@ -2705,15 +1990,12 @@ function SessionListPanelImpl({
     if (row && isClosedSession(row)) closedKillOf([id]);
     else handleKillDismissed(id);
   }, [closedKillOf, handleKillDismissed]);
-  // Close: "done looking at it", the card's one remove. A session mid-turn is
-  // set aside and finishes; any other stops and files under Closed, keeping
-  // its triggers and queue (store closeSession). Undoable via the toast.
-  const handleAnimatedClose = useCallback((id: string) => { void animatedCloseSessions([id]); }, []);
-  const handleAnimatedCloseMany = useCallback((ids: string[]) => { void animatedCloseSessions(ids); }, []);
-  // On a stashed card the destructive slot is a Kill (server tears
-  // the agent down on the transition; the row moves down into Closed). It is
-  // the same reviewed Kill as everywhere: a session Close set aside mid-turn
-  // sits here, so a bare press would cut that turn off and cancel triggers.
+  // The review lives above the cards so a card moving cannot dismiss it.
+  const handleAnimatedClose = useCallback((id: string) => { requestDone([id]); }, []);
+  const handleAnimatedCloseMany = useCallback((ids: string[]) => { requestDone(ids); }, []);
+  // On a hidden card the destructive slot is Done (the server tears the
+  // agent down on the transition; the row moves down into Archive), reviewed
+  // as everywhere: a hidden session is usually still working.
   const handleKillStashed = useCallback((id: string) => closedKillOf([id]), [closedKillOf]);
   // Right-click menu: ONE cursor-anchored instance serves every card in the
   // panel; cards only report the click. Verbs reuse the exact handlers the
@@ -2756,7 +2038,7 @@ function SessionListPanelImpl({
   // section or bucket never opens for it: it peeks the open card instead
   // (renderSection, renderHiddenBucket).
   useWatchEffect(() => {
-    if (!activeSessionId || !scrollContainerRef.current) {
+    if (collapsed || !activeSessionId || !scrollContainerRef.current) {
       scrolledToRef.current = null;
       return;
     }
@@ -2768,7 +2050,7 @@ function SessionListPanelImpl({
       scrollRowIntoView(container, el);
       scrolledToRef.current = activeSessionId;
     }
-  }, [activeSessionId, sortedSessions, globalSubByParent, folds, openBuckets, viewMode]);
+  }, [collapsed, activeSessionId, sortedSessions, globalSubByParent, folds, openBuckets, viewMode]);
 
   // Shared renderer for the two hidden buckets at the bottom of the list —
   // Stashed (set aside, agent alive) above Killed (retired, agent torn down;
@@ -2810,9 +2092,9 @@ function SessionListPanelImpl({
       <button
         onClick={() => liveKillOf(liveRows.map((r) => r._id))}
         className="px-1.5 py-0.5 rounded text-mark font-semibold uppercase tracking-wider transition-all shrink-0 text-sol-text-dim opacity-40 hover:opacity-100 hover:text-sol-red hover:bg-sol-red/10 modern:h-6 modern:rounded-control modern:px-2 modern:py-0 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal"
-        title={`Kill the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
+        title={`Finish the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
       >
-        Kill {liveCount}
+        Finish {liveCount}
       </button>
     ) : null;
     const { topLevel, subsByTop: subMap } = hiddenBucketTree(items);
@@ -3274,69 +2556,70 @@ function SessionListPanelImpl({
             <X className="w-3 h-3 text-sol-text-dim group-hover:text-sol-text" />
           </button>
         )}
-        {/* Filter, Group and Sort: what the list holds, its sections, and the
-            order inside each. Which sessions show (the team's, old ones) is
-            the Filter menu's Show section. */}
-        <RailFilterMenu
+        {showViewTabs && (
+          <InboxViewPicker
+            value={viewMode}
+            onChange={s.setInboxViewMode}
+            modes={viewModes}
+            oldestFirst={oldestFirst}
+            onOldestFirstChange={s.setInboxOldestFirst}
+            noProject={noProject}
+            onNoProject={s.setInboxNoProject}
+          />
+        )}
+        <LabelChipsRow
           bucketCounts={bucketCounts}
           projectCounts={projectCounts}
           projectPathByName={projectPathByName}
           projectActivity={projectActivity}
           machineCounts={machineChips}
-          workspaceCounts={workspaceChips}
+          workspaceCounts={workspaceCounts}
           priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : priorityCounts}
           dropSessionOnLabel={dropSessionOnLabel}
-          cardsFor={cardsFor}
-          showTeam={!favoritesView}
-          teamScope={inboxScope === "team"}
-          onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}
-          oldCount={!favoritesView ? oldCount : 0}
-          showOld={showAllSessions}
-          onShowOld={(on) => s.setShowOldSessions(on)}
         />
-        {showViewTabs && <InboxGroupMenu value={arrangeGroup} groups={groupOptions} onChange={s.setInboxGroup} noProject={noProject} onNoProject={s.setInboxNoProject} />}
-        {showViewTabs && <InboxSortMenu value={arrangeSort} sorts={sortOptions} direction={arrangeHasDirection({ group: arrangeGroup, sort: arrangeSort })} oldestFirst={arrangeOldestFirst} onChange={s.setInboxSort} onOldestFirst={s.setInboxOldestFirst} />}
         {/* The rail header's tools: the blocked-fleet alert when there is
             one, then one menu for how the list is shown (team scope,
             subagents, old sessions, the bars under cards, favorites). The
             menu's dot says something is set away from its default. */}
         <div data-sv-head-tools className="flex items-center flex-shrink-0 ml-auto gap-1.5">
-          {/* Permanent trigger for the blocked-fleet actions: visible whenever
-              ANY session is parked on a limit/login banner, no matter how the
-              banner itself was snoozed. Panel chrome, so it never scrolls away.
-              Workers alone wait on nobody, so they get the quiet form: still the
-              way back to the banner, never the alarm. */}
-          {blockedSessions.length > 0 && (
+          {/* Permanent trigger for the blocked & stuck-machine banner: visible
+              whenever any session is blocked on an account/error or waiting on
+              an offline/unresponsive machine, even when snoozed. */}
+          {totalBlockedCount > 0 && (
             <button
               key={blockedIncidentTs}
+              type="button"
               data-cc-keep
               data-blocked-pill={blockedHasNonSub ? "alert" : "workers"}
               onClick={openBlockedBanner}
-              aria-label={
-                blockedHasNonSub
-                  ? `${blockedSessions.length} session${blockedSessions.length === 1 ? "" : "s"} blocked on usage, login, connection, API errors, a full context window, or safety review — view blockers`
-                  : `${blockedSessions.length} subagent worker${blockedSessions.length === 1 ? "" : "s"} blocked — view them`
-              }
+              title={blockedPillSummary}
+              aria-label={t("{summary} — view", { summary: blockedPillSummary })}
               className={
                 blockedHasNonSub
-                  ? `flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta font-semibold bg-amber-500/10 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20 transition-colors ${blockedIncidentTs > 0 ? "cc-blocked-pill-pulse" : ""} modern:h-6 modern:rounded-control modern:border-transparent modern:bg-sol-amber/10 modern:px-2 modern:py-0 modern:font-medium modern:text-sol-amber modern:hover:bg-sol-amber/15`
-                  : "flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta text-sol-text-dim border border-sol-border/60 hover:text-sol-text hover:border-sol-border transition-colors modern:h-6 modern:rounded-control modern:px-2 modern:py-0"
+                  ? `inline-flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta font-semibold tabular-nums bg-sol-amber/12 text-sol-amber border border-sol-amber/30 hover:bg-sol-amber/20 transition-colors ${blockedIncidentTs > 0 ? "cc-blocked-pill-pulse" : ""} modern:h-6 modern:rounded-control modern:border-sol-amber/25 modern:bg-sol-amber/10 modern:px-2 modern:py-0 modern:font-medium modern:text-sol-amber modern:hover:bg-sol-amber/15 modern:duration-press modern:ease-ui`
+                  : "inline-flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta tabular-nums text-sol-text-dim border border-sol-border/60 hover:text-sol-text hover:border-sol-border transition-colors modern:h-6 modern:rounded-control modern:border-sol-border/70 modern:bg-sol-card modern:px-2 modern:py-0 modern:duration-press modern:ease-ui"
               }
             >
               <Mark id={blockedHasNonSub ? "inbox.blocked" : "inbox.blocked_workers"}>
-                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                <svg className="w-2.5 h-2.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                   <path d="M6 3h12M6 21h12M8 3v3.5c0 2 4 4 4 5.5s-4 3.5-4 5.5V21M16 3v3.5c0 2-4 4-4 5.5s4 3.5 4 5.5V21" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </Mark>
-              {blockedSessions.length}
+              {totalBlockedCount}
             </button>
           )}
           <InboxViewOptions
+            showTeam={!favoritesView}
+            teamScope={inboxScope === "team"}
+            onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}
             subagentCount={!favoritesView ? totalSubagentCount : 0}
             subagentRows={subagentRows}
             onSubagentRows={(value) => s.updateClientUI({ subagent_rows: value })}
             subagentFilter={subagentFilter}
             onSubagentFilter={(value) => s.updateClientUI({ subagent_filter: value })}
+            oldCount={!favoritesView ? oldCount : 0}
+            showOld={showAllSessions}
+            onShowOld={(on) => s.setShowOldSessions(on)}
             showCardBars={!favoritesView && (scheduleRowsView.length > 0 || anyLiveBars)}
             cardBars={cardBars}
             onCardBars={(value) => s.updateClientUI({ card_bars: value })}
@@ -3352,7 +2635,9 @@ function SessionListPanelImpl({
       {/* Rows keep the sticky section heading's height clear when scrolled
           to. */}
       <div ref={scrollContainerRef} className="h-full overflow-y-auto scrollbar-auto [&_[data-session-id]]:scroll-mt-8 [&_[data-sv-subagent-row]]:scroll-mt-8">
-        {favoritesView ? (
+        {/* The collapsed panel still publishes keyboard navigation order.
+            Only the visible rail or edge preview needs mounted cards. */}
+        {collapsed ? null : favoritesView ? (
           favoriteGroups && favoriteGroups.count > 0 ? (
             <>
               {renderSection(t("Pinned"), favoriteGroups.pinned, "text-sol-magenta", undefined, undefined, { key: "favpinned" })}
@@ -3385,9 +2670,15 @@ function SessionListPanelImpl({
             </div>
           )
         ) : (<>
+        {queuedCount > 0 && (
+          <div role="status" className="mx-2 mt-2 px-3 py-1 text-meta text-sol-text-muted">
+            {t("{count, plural, one {# session waiting to restart} other {# sessions waiting to restart}}", { count: queuedCount })}
+          </div>
+        )}
+        {blockedAtReset && <AccountPoolFeeder />}
         <BlockedSessionsBanner
-          key={blockedIncidentTs}
-          blocked={blockedSessions}
+          blocked={blockedBannerForced ? blockedSessions : blockedToAct}
+          waits={blockedBannerForced ? machineWaits : waitsToAct}
           onOpen={handleSelect}
           forced={blockedBannerForced}
           onClearForced={() => setBlockedBannerForced(false)}
@@ -3683,15 +2974,11 @@ function SessionListPanelImpl({
             machine event (Dormant). Nothing below Dormant is anyone's move. */}
         {renderSection(t("Done"), statusDone, "text-sol-cyan", undefined, undefined, { key: "done", floor: true, count: countOf(statusDone, done, "done"), onDropSession: dropSessionOnRest.done })}
         {renderSection(t("Working"), railWorking, "text-sol-green", "working", undefined, { key: "working", floor: true, count: plus(countOf(statusWorking, working, "working"), movedWeight(dormantSplit.working)) })}
-        <div className="inbox-compact" data-dormant-section>{/* Shipping and Sleeping: one quiet compact line per session, whatever the layout. */}
-          <div data-sv-rail>
-            {renderSection(t("Shipping"), railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
-          </div>
+        <div data-dormant-section>{/* Shipping and Sleeping: the same cards as every section, at reduced contrast (globals.css). */}
+          {renderSection(t("Shipping"), railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
         </div>
-        <div className="inbox-compact" data-dormant-section>
-          <div data-sv-rail>
-            {renderSection(t("Sleeping"), railSleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
-          </div>
+        <div data-dormant-section>
+          {renderSection(t("Sleeping"), railSleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
         </div>
         </>
         )}
@@ -3701,7 +2988,7 @@ function SessionListPanelImpl({
           </div>
         )}
         {renderHiddenBucket({
-          label: t("Stashed"),
+          label: t("Hidden"),
           items: filteredStashed,
           expanded: openBuckets.stashed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, stashed: !o.stashed })),
@@ -3710,8 +2997,7 @@ function SessionListPanelImpl({
           killLive: true,
         })}
         {renderHiddenBucket({
-          // "Closed" names the card's own gesture, Close, which files the
-          // rows here; a Kill (the menu, `cast kill`) lands here too. The
+          // Archive holds what Done finished, and `cast kill` lands here too. The
           // bucket is keyed on inbox_dismissed_at, which both write: the web
           // optimistically (hideSessionInDraft mode "kill"), and `cast kill`
           // durably (cliSetSessionVisibility, which patches inbox_dismissed_at
@@ -3720,7 +3006,7 @@ function SessionListPanelImpl({
           // shouldShowInInbox filter, so a `cast kill`ed row keeps arriving
           // here. See inboxFilters.ts on why conflating the stashed and the
           // closed loses the one difference that matters operationally.
-          label: t("Closed"),
+          label: t("Archive"),
           items: filteredDismissed,
           expanded: openBuckets.dismissed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, dismissed: !o.dismissed })),
@@ -3733,7 +3019,7 @@ function SessionListPanelImpl({
           // plus what the shelf already paged in; older or never-cached kills
           // are one click away. Chip filters apply to shelf rows like any other.
           // For an account no machine has connected to yet, the list waits for
-          // something to hold: an empty "Closed" under a newcomer's first
+          // something to hold: an empty "Archive" under a newcomer's first
           // screen offers nothing, and neither does an empty one under a chip
           // (a project's page): older kills page in for the whole inbox.
           footer: (noMachineYet && filteredDismissed.length === 0 && s.killedShelf.ids.length === 0) || (chipMatchesId && filteredDismissed.length === 0) ? undefined : s.killedShelf.complete ? (
@@ -3752,7 +3038,7 @@ function SessionListPanelImpl({
         })}
         </>)}
       </div>
-      {heldBeaconId ? (
+      {collapsed ? null : heldBeaconId ? (
         <SessionBeacon
           containerRef={scrollContainerRef}
           targetId={heldBeaconId}
@@ -3771,11 +3057,9 @@ function SessionListPanelImpl({
       {/* The schedule dock is panel chrome, not list content: it renders under
           the scroll area in every view mode EXCEPT "by trigger" — there the
           whole list already IS the roster, so the dock would double it. */}
-      {viewMode !== "trigger" && (
+      {!collapsed && viewMode !== "trigger" && (
         <TriggerDock
           rows={scheduleRowsView}
-          unreadCount={schedulePartition.unreadCount}
-          nextRunAt={schedulePartition.nextRunAt}
           activeSessionId={activeSessionId}
           onOpen={openScheduleTarget}
           onOpenSession={handleSelect}

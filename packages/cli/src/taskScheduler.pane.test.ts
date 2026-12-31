@@ -3,9 +3,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { FINISH_CONFIRM_MS, TaskScheduler } from "./taskScheduler.js";
-import { paneChildren, runPaneFinished, runningTriggerRuns } from "./triggerPane.js";
+import { paneChildren, runAgentMayLive, runPaneFinished, runningTriggerRuns } from "./triggerPane.js";
 import type { SyncService } from "./syncService.js";
 import { strictStub } from "./test-helpers/strictStub.js";
+import { makeScheduler } from "./test-helpers/taskSchedulerHarness.js";
 
 // Whether a trigger run's tmux pane still has a live agent in it. Split out of
 // taskScheduler.test.ts for its max-lines cap.
@@ -227,6 +228,57 @@ describe("a run tmux lost while its agent runs", () => {
     }
   });
 
+  // tr-1405 (2026-12-22): at a load near 1,000 pgrep listed no child of a live run's pane on two beats 125 s apart,
+  // so the confirmed reading killed the run mid-command. The pane here is a real process with no children.
+  it("does not end a run on two childless readings while its registered agent lives", async () => {
+    const { scheduler, calls, agent, exited, done } = await lostRun();
+    const tmux = await import("./tmux.js");
+    const { spawn } = await import("node:child_process");
+    const shell = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+    const pane = spyOn(tmux, "tmuxRunAsync").mockImplementation(async (args: string[]) => {
+      if (args[0] === "kill-session") calls.push("kill pane");
+      return { status: 0, stdout: args[0] === "list-panes" ? `${shell.pid}\n` : "", stderr: "" } as any;
+    });
+    const beat = async () => {
+      await scheduler.checkTaskCompletion("t1");
+      const entry = scheduler.running.get("t1");
+      if (entry?.finishedSeenAt) entry.finishedSeenAt -= FINISH_CONFIRM_MS;
+    };
+    try {
+      expect(await runPaneFinished("ct-claude-8hmb8e")).toBe(true);
+      await beat();
+      await beat();
+      expect(calls).toEqual([]);
+
+      agent.kill("SIGKILL");
+      await exited;
+      await beat();
+      await beat();
+      expect(calls).toEqual(["kill pane", "complete t1"]);
+    } finally {
+      pane.mockRestore();
+      shell.kill("SIGKILL");
+      done();
+    }
+  }, 60_000);
+
+  it("an existing claimed pid counts as the agent unless ps names another program there", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-claim-"));
+    const now = Date.now();
+    const claim = (pid: number) => fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify({ pid, ts: Math.floor(now / 1000) }));
+    const live = (stdout: string) => runAgentMayLive("u", now, dir, async () => ({ stdout }));
+    try {
+      expect(await live("")).toBe(false);
+      claim(process.pid);
+      expect(await live("")).toBe(true);
+      expect(await live("   05:00 claude\n")).toBe(true);
+      expect(await live("   05:00 /usr/sbin/cupsd\n")).toBe(false);
+      expect(await runAgentMayLive("u", now, dir, async () => { throw new Error("ps timed out"); })).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("at the runtime cap, fails the run and stops the agent tmux can no longer reach", async () => {
     const { scheduler, calls, exited, done } = await lostRun({ startedAt: Date.now() - 2_000, maxRuntimeMs: 1_000 });
     try {
@@ -267,4 +319,82 @@ describe("a trigger run's session id learned after launch", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+// tr-15620 (2026-12-25): a run resumed a session last launched in cc-resume-…, its launch named no
+// session, and every status it posted was dropped as that older launch's: the session read idle all run.
+describe("a run that resumes a parked session", () => {
+  it("is that session's current launch, so its status posts are believed", async () => {
+    const tmux = await import("./tmux.js");
+    const spawner = await import("./delivery/spawnAgentTmux.js");
+    const { launchTokenLedger } = await import("./launchToken.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-token-"));
+    const savedDir = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = dir;
+    const has = spyOn(tmux, "hasTmux").mockReturnValue(true);
+    let token = "";
+    const spawn = spyOn(spawner, "spawnAgentTmux").mockImplementation(async (o: any) => {
+      token = o.launchToken;
+      return { ok: true } as any;
+    });
+    const task = { _id: "task-parked-1", title: "sweep", prompt: "go", mode: "apply", project_path: dir, parked_run_session_uuid: "parked-uuid" };
+    const { scheduler } = makeScheduler([task], { claimResult: (t) => t, runsFile: path.join(dir, "trigger-runs.json") });
+    try {
+      const earlier = launchTokenLedger().issue("cc-resume-parked", "parked-uuid");
+      await scheduler.poll();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(launchTokenLedger().admit({ sessionId: "parked-uuid", token, newTurn: true })).toMatchObject({ decision: "accept" });
+      expect(launchTokenLedger().admit({ sessionId: "parked-uuid", token: earlier })).toMatchObject({ decision: "drop" });
+    } finally {
+      scheduler.stop?.();
+      spawn.mockRestore();
+      has.mockRestore();
+      if (savedDir === undefined) delete process.env.CODECAST_DIR;
+      else process.env.CODECAST_DIR = savedDir;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("continues the newest of its transcripts, and fails the firing when that cannot be put in place", async () => {
+    const tmux = await import("./tmux.js");
+    const spawner = await import("./delivery/spawnAgentTmux.js");
+    const { localClaudeProjectDirName } = await import("./projectPathResolver.js");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ts-newest-"));
+    const saved = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR };
+    process.env.HOME = process.env.CODECAST_DIR = home;
+    const id = "5b0c7f0e-1d1b-4d0a-9d55-0f6f0b6d7a11", cwd = path.join(home, "app");
+    fs.mkdirSync(cwd);
+    const at = (dir: string) => path.join(home, ".claude", "projects", localClaudeProjectDirName(dir), `${id}.jsonl`);
+    const write = (dir: string, text: string, daysAgo: number) => {
+      fs.mkdirSync(path.dirname(at(dir)), { recursive: true });
+      fs.writeFileSync(at(dir), text);
+      const when = new Date(Date.now() - daysAgo * 86_400_000);
+      fs.utimesSync(at(dir), when, when);
+    };
+    write(cwd, "old copy", 3);
+    write(path.join(home, "moved"), "three days on", 0);
+    const has = spyOn(tmux, "hasTmux").mockReturnValue(true);
+    const opened: string[] = [];
+    const spawn = spyOn(spawner, "spawnAgentTmux").mockImplementation(async () => { opened.push(fs.readFileSync(at(cwd), "utf8")); return { ok: true } as any; });
+    const fire = async (n: number) => {
+      const task = { _id: `task-newest-${n}`, title: "sweep", prompt: "go", mode: "apply", project_path: cwd, parked_run_session_uuid: id };
+      const made = makeScheduler([task], { claimResult: (t) => t, runsFile: path.join(home, `runs-${n}.json`) });
+      await made.scheduler.poll();
+      made.scheduler.stop?.();
+    };
+    const copy = spyOn(fs, "copyFileSync").mockImplementation(() => { throw new Error("ENOSPC"); });
+    try {
+      await fire(1);
+      expect(opened).toEqual([]);
+      copy.mockRestore();
+      await fire(2);
+      expect(opened).toEqual(["three days on"]);
+    } finally {
+      copy.mockRestore();
+      spawn.mockRestore();
+      has.mockRestore();
+      for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

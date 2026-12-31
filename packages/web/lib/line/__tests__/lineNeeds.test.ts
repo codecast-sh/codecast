@@ -20,7 +20,7 @@ describe("what waits on the viewer (lineNeeds)", () => {
   const failed = { key: "deadend-failed:prove", step: "prove", label: "Prove failed", raw: "no outgoing edge from prove (outcome failure)" };
   const groups: InboxGroup[] = [
     group("decide", [row("decide", "1", { cardId: "d1", cardRef: "sd-1", ask: "Ship the shorter close?", at: now - 2 * H }), row("decide", "2", { cardId: "d2", cardRef: "sd-2", at: now - 5 * H })]),
-    group("question", [row("question", "3", { ask: "Has Quinn left, or is Riley wrong?", note: "Akash took the call. Has Quinn left, or is Riley wrong?" })]),
+    group("question", [row("question", "3", { ask: "Has Quinn left, or is Riley wrong?", note: "Milan took the call. Has Quinn left, or is Riley wrong?" })]),
     group("unapproved", [row("unapproved", "4")]),
     group("confirm", [row("confirm", "5", { ask: "Is this a real problem?" })]),
     group("failed", [row("failed", "6", { runId: "r6", fail: stopped }), row("failed", "7", { runId: "r7", fail: failed }), row("failed", "13", { runId: "r13", fail: quiet })]),
@@ -53,7 +53,7 @@ describe("what waits on the viewer (lineNeeds)", () => {
 
   test("a need carries what its reader shows: the question whole, its process, the stopped step's words", () => {
     expect(needs[0]).toMatchObject({ ask: "Ship the shorter close?", process: "agentwatch", decisionRef: "sd-1", caseId: "1" });
-    expect(needs[2]).toMatchObject({ ask: "Has Quinn left, or is Riley wrong?", note: "Akash took the call. Has Quinn left, or is Riley wrong?" });
+    expect(needs[2]).toMatchObject({ ask: "Has Quinn left, or is Riley wrong?", note: "Milan took the call. Has Quinn left, or is Riley wrong?" });
     // A stopped run's row names its problem; its reader carries what the step said.
     expect(needs.find((n) => n.kind === "stopped")?.line).toBe("Problem 6");
     expect(needs.find((n) => n.kind === "stopped")).toMatchObject({ ask: "Prove finished: go on to Build?", runId: "r6" });
@@ -93,9 +93,9 @@ describe("what waits on the viewer (lineNeeds)", () => {
 
 describe("stoppedAsk: the yes a stopped run waits on", () => {
   test("a step that finished with a report asks to go on to the next stage, and says what a yes records", () => {
-    const ask = stoppedAsk({ key: "deadend:prove", step: "prove", label: "Prove: Showed the call grader still faulting Anna.", raw: "", check: null });
+    const ask = stoppedAsk({ key: "deadend:prove", step: "prove", label: "Prove: Showed the call grader still faulting Signe.", raw: "", check: null });
     expect(ask).toMatchObject({ step: "Prove", next: "Build", line: "Prove finished: go on to Build?" });
-    expect(ask!.note).toBe("Yes: go on to Build with what Prove found (Showed the call grader still faulting Anna).");
+    expect(ask!.note).toBe("Yes: go on to Build with what Prove found (Showed the call grader still faulting Signe).");
   });
   test("a step that ended without a report has no yes to give, and is no need", () => {
     const silent = { key: "deadend-silent:build", step: "build", label: "Build ended without a report", raw: "", check: null };
@@ -105,7 +105,7 @@ describe("stoppedAsk: the yes a stopped run waits on", () => {
 });
 
 describe("a yes or a wait given to a stopped step", () => {
-  const fail = { key: "deadend:prove", step: "prove", label: "Prove: showed the grader still faulting Anna", raw: "" };
+  const fail = { key: "deadend:prove", step: "prove", label: "Prove: showed the grader still faulting Signe", raw: "" };
   test("is read off the problem's note: that stop waits on nobody, another stop still does", () => {
     const ask = stoppedAsk(fail)!;
     expect(stopAnswered(fail, yesNote(ask))).toBe(true);

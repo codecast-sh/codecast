@@ -5,11 +5,13 @@
 // ship and a reopen. Run through the real mutations under convex-test.
 import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
+import { allModules } from "./testModules.testkit";
 import { anyApi } from "convex/server";
 import schema from "./schema";
 import { hashToken } from "./apiTokens";
 import { runEndStatus } from "./workflow_runs";
 import { moveTaskStatus } from "./tasks";
+import { recordLanded } from "./lib/taskLanded";
 import { repairedClosedAt, repairedLineStatus } from "./lib/lineCauseRepair";
 
 const api = anyApi as any;
@@ -17,22 +19,11 @@ const internal = anyApi as any;
 const TOKEN = "l".repeat(64);
 const T0 = 1_790_000_000_000;
 
-const modules = {
-  "./_generated/server.ts": () => import("./_generated/server"),
-  "./syncOutbox.ts": () => import("./syncOutbox"),
-  "./workflow_runs.ts": () => import("./workflow_runs"),
-  "./tasks.ts": () => import("./tasks"),
-  "./notificationRouter.ts": () => import("./notificationRouter"),
-  "./sessionDecisions.ts": () => import("./sessionDecisions"),
-  "./issueSync.ts": () => import("./issueSync"),
-  "./runDeploys.ts": () => import("./runDeploys"),
-};
-
 const node = (node_id: string, at: number, status = "completed") => ({ node_id, status, outcome: "success", started_at: at - 1000, completed_at: at });
 const lineNodes = (...ends: string[]) => [node("start", T0), node("ground", T0 + 1), ...ends.map((id, i) => node(id, T0 + 10 + i))];
 
 async function setup(task: Record<string, any>, run: Record<string, any> = {}) {
-  const t = convexTest(schema, modules);
+  const t = convexTest(schema, allModules);
   const ids = await t.run(async (ctx) => {
     const owner = await ctx.db.insert("users", { name: "Founder", notification_preferences: { task_status_changes: true } } as any);
     const mate = await ctx.db.insert("users", { name: "Mate" } as any);
@@ -498,6 +489,209 @@ describe("a review approve inside a run that is not a line run", () => {
     expect(runEndStatus("in_review", "completed", run, { verdict: "approve", at: T0 - 1 })).toBeNull();
     expect(runEndStatus("in_review", "completed", run, { verdict: "changes", at: T0 + 1 })).toBeNull();
     expect(runEndStatus("in_review", "failed", run, { verdict: "approve", at: T0 + 1 })).toBeNull();
+  });
+});
+
+// ct-104341: a review-only run approved, and the task read Done for three weeks with its pull request open. ct-114790:
+// an approve after its landing run had failed closed it, twice in a day.
+describe("an approve on a change that has not landed (ct-117630)", () => {
+  const OWN = { branch: "codecast/change-ct-1", message: "Fix" };
+  const REVIEW = `digraph review { graph [kind="segment", takes="task,branch"] start [shape=Mdiamond] }`;
+  const CHANGE = `digraph change { graph [kind="line", takes="task,branch"] start [shape=Mdiamond] }`;
+  const approve = (t: any) => t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status: "done", review_verdict: "approve" });
+  const flow = async (s: Awaited<ReturnType<typeof setup>>, source: string) => s.t.run(async (ctx) => {
+    const workflow_id = await ctx.db.insert("workflows", { user_id: s.ids.owner, name: "f", slug: "f", source, nodes: [], edges: [], created_at: T0, updated_at: T0 } as any);
+    await ctx.db.patch(s.ids.runId, { workflow_id, node_statuses: [node("start", T0), node("review", T0 + 10)] } as any);
+  });
+  const push = async (s: Awaited<ReturnType<typeof setup>>, at: number, branch = "codecast/change-ct-1", kind = "commit") => s.t.run(async (ctx) => {
+    await ctx.db.insert("external_events", { source: "github", kind, title: "Fix", branch, task_id: s.ids.taskId, task_ids: [s.ids.taskId], dedupe_key: `${kind}:${at}`, created_at: at } as any);
+  });
+
+  test("a review-only run that completes leaves it approved and in review", async () => {
+    const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "review" });
+    await flow(s, REVIEW);
+    await approve(s.t);
+    await s.finish("completed");
+    const { task, history } = await s.read();
+    expect(task).toMatchObject({ status: "in_review", review_verdict: { verdict: "approve" } });
+    expect(history.some((h: any) => h.new_value === "done")).toBe(false);
+  });
+
+  test("an approve with no run going leaves it in review, after a failed landing and with only a push on record", async () => {
+    const failed = await setup({ status: "in_review", source: "agent" }, { workflow_name: "change", status: "failed" });
+    await flow(failed, CHANGE);
+    await approve(failed.t);
+    expect((await failed.read()).task.status).toBe("in_review");
+    const pushed = await setup({ status: "in_progress", source: "agent" }, { workflow_name: "line", status: "failed" });
+    await push(pushed, T0 + 5);
+    await approve(pushed.t);
+    expect((await pushed.read()).task.status).toBe("in_review");
+  });
+
+  test("landed, by a push to main or a completed landing flow, it closes; a push after that holds it again", async () => {
+    const landed = { sha: "a".repeat(40), at: T0 + 20, url: "u", repository: "o/r", branch: "main", own_at: T0 + 20 };
+    for (const how of ["main", "flow"] as const) {
+      const s = await setup({ status: "in_review", source: "agent", ...(how === "main" ? { landed } : {}) }, { workflow_name: "change", status: how === "flow" ? "completed" : "failed" });
+      await flow(s, CHANGE);
+      if (how !== "flow") await push(s, T0 + 5);
+      if (how === "main") await push(s, T0 + 21, "main");
+      await approve(s.t);
+      expect([how, (await s.read()).task.status]).toEqual([how, "done"]);
+    }
+    const again = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "change", status: "failed" });
+    await push(again, T0 + 30);
+    await approve(again.t);
+    expect((await again.read()).task.status).toBe("in_review");
+  });
+
+  test("approved first and landed after, by a run that merges or a push to main, it closes then", async () => {
+    for (const how of ["merge", "push"] as const) {
+      const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "review" });
+      await flow(s, REVIEW);
+      await approve(s.t);
+      await s.finish("completed");
+      expect([how, (await s.read()).task.status]).toEqual([how, "in_review"]);
+      const later = (await s.read()).task.review_verdict.at + 10;
+      if (how === "merge") {
+        await s.t.run(async (ctx) => {
+          const { _id, _creationTime, ...run } = (await ctx.db.get(s.ids.runId)) as any;
+          const ship = await ctx.db.insert("workflow_runs", { ...run, workflow_name: "ship", status: "running", created_at: later, merge: { sha: "b".repeat(40), branch: "codecast/change-ct-1", into: "main", at: later + 1 } });
+          await ctx.db.patch(s.ids.taskId, { workflow_run_id: ship } as any);
+          s.ids.runId = ship;
+        });
+        await s.finish("completed");
+      } else {
+        await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "b".repeat(40), at: later, repository: "o/r", branch: "main" }, OWN); });
+      }
+      expect([how, (await s.read()).task.status]).toEqual([how, "done"]);
+    }
+  });
+
+  test("a landing closes nothing no review approved, nor what a live run still carries", async () => {
+    for (const [task, status] of [[{ review_verdict: { verdict: "changes", at: T0 } }, "failed"], [{}, "failed"], [{ review_verdict: { verdict: "approve", at: T0, waits: true } }, "running"]] as const) {
+      const s = await setup({ status: "in_review", source: "agent", ...task }, { workflow_name: "change", status });
+      await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "b".repeat(40), at: T0 + 20, repository: "o/r", branch: "main" }, OWN); });
+      expect((await s.read()).task.status).toBe("in_review");
+    }
+  });
+
+  const EARLIER = { sha: "a".repeat(40), at: T0 - 5000, url: "u", repository: "o/r", branch: "main", own_at: T0 - 5000 };
+
+  test("an earlier landing does not answer for a later run's change, whether or not its push is on record", async () => {
+    for (const old of [false, true]) {
+      const judged = await setup({ status: "in_review", source: "agent", landed: EARLIER }, { workflow_name: "review" });
+      await flow(judged, REVIEW);
+      if (old) await push(judged, T0 - 6000);
+      await approve(judged.t);
+      await judged.finish("completed");
+      expect([old, (await judged.read()).task.status]).toEqual([old, "in_review"]);
+      const failed = await setup({ status: "in_review", source: "agent", landed: EARLIER }, { workflow_name: "change", status: "failed" });
+      await flow(failed, CHANGE);
+      if (old) await push(failed, T0 - 6000);
+      await approve(failed.t);
+      expect([old, (await failed.read()).task.status]).toEqual([old, "in_review"]);
+    }
+  });
+
+  test("a deploy run after the landing leaves it landed", async () => {
+    const s = await setup({ status: "in_review", source: "agent", landed: EARLIER }, { workflow_name: "deploy", status: "completed" });
+    await flow(s, `digraph deploy { graph [kind="segment", takes="branch"] wait [script="cast flow await-deploy --run $run_id"] }`);
+    await approve(s.t);
+    expect((await s.read()).task.status).toBe("done");
+  });
+
+  test("an approve closes one round: reopened, the task's next landing needs its own", async () => {
+    for (const how of ["push", "run"] as const) {
+      const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "change", status: "failed" });
+      await flow(s, CHANGE);
+      await approve(s.t);
+      const first = (await s.read()).task.review_verdict.at + 10;
+      const land = (sha: string, at: number) => s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: sha.repeat(40), at, repository: "o/r", branch: "main" }, OWN); });
+      await land("b", first);
+      expect((await s.read()).task.status).toBe("done");
+      for (const status of ["in_progress", "in_review"]) await s.t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status });
+      if (how === "run") await s.t.run(async (ctx) => { await ctx.db.patch(s.ids.runId, { workflow_name: "ship", status: "running", created_at: first + 5, merge: { sha: "c".repeat(40), branch: "x", into: "main", at: first + 9 } } as any); });
+      await land("c", first + 10);
+      if (how === "run") await s.finish("completed");
+      expect([how, (await s.read()).task.status]).toEqual([how, "in_review"]);
+    }
+  });
+
+  test("a run that only took the task closes nothing on an approve an earlier landing used", async () => {
+    const s = await setup({ status: "in_review", source: "agent", landed: EARLIER, review_verdict: { verdict: "approve", at: T0 - 6000 } }, { workflow_name: "research" });
+    await flow(s, `digraph research { graph [takes="task"] start [shape=Mdiamond] }`);
+    await s.finish("completed");
+    expect((await s.read()).task.status).toBe("in_review");
+  });
+
+  test("a commit that only mentions the task lands nothing of it, before its approve or after", async () => {
+    const MENTIONS = ["Other work, related to ct-1", "Fix the race (ct-1) (#12)", "Other work\n\nFollows ct-1, still in review.", "Other work\n\nTask: ct-1 comes next"];
+    for (const [first, message] of MENTIONS.flatMap((m) => [["approve", m], ["mention", m]] as const)) {
+      const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "line", status: "failed" });
+      await push(s, T0 + 5);
+      const mention = () => s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "d".repeat(40), at: Date.now() + 1000, repository: "o/r", branch: "main" }, { branch: "feat/other", message }); });
+      if (first === "mention") await mention();
+      await approve(s.t);
+      if (first === "approve") await mention();
+      expect([first, message, (await s.read()).task.status]).toEqual([first, message, "in_review"]);
+      await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "e".repeat(40), at: Date.now() + 1000, repository: "o/r", branch: "main" }, { message: "Fix the checkout\n\nWhy it threw.\n\nTask: ct-1" }); });
+      expect([first, (await s.read()).task.status]).toEqual([first, "done"]);
+    }
+  });
+
+  test("each caller holds to it: an approve and a run's end on a stamp a mention left, however old", async () => {
+    const stamp = { sha: "d".repeat(40), at: T0 + 50, url: "u", repository: "o/r", branch: "main" };
+    for (const landed of [stamp, { ...stamp, own_at: 0 }]) {
+      const approved = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "line", status: "failed" });
+      await push(approved, T0 + 5);
+      await approve(approved.t);
+      expect((await approved.read()).task.status).toBe("in_review");
+      const ended = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "review" });
+      await flow(ended, REVIEW);
+      await push(ended, T0 + 5);
+      await approve(ended.t);
+      await ended.finish("completed");
+      expect((await ended.read()).task.status).toBe("in_review");
+    }
+  });
+
+  test("a landing flow that handed its merge to a role has not landed it", async () => {
+    const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "change", status: "completed", current_node_id: "handed" });
+    await flow(s, CHANGE);
+    await approve(s.t);
+    expect((await s.read()).task.status).toBe("in_review");
+  });
+
+  test("an open pull request linked to the task holds it, whatever its branch and however old; a merged one does not", async () => {
+    for (const [state, landed, status] of [["open", undefined, "in_review"], ["merged", undefined, "done"], ["open", EARLIER, "in_review"], ["open", { ...EARLIER, at: T0 + 20, own_at: T0 + 20 }, "in_review"]] as const) {
+      const s = await setup({ status: "in_review", source: "agent", ...(landed ? { landed } : {}) }, { workflow_name: "research", status: "failed" });
+      await s.t.run(async (ctx) => {
+        const pr_id = await ctx.db.insert("pull_requests", { github_pr_id: 9, repository: "o/r", number: 4, title: "Fix the intro (ct-1)", body: "", state, author_github_username: "ana", head_ref: "feat/intro", base_ref: "main", linked_session_ids: [], task_ids: [s.ids.taskId], team_id: (await ctx.db.insert("teams", { name: "T", created_at: T0, invite_code: "t" } as any)), created_at: T0, updated_at: T0 } as any);
+        await ctx.db.insert("external_events", { source: "github", kind: "pr_opened", title: "Opened", branch: "feat/intro", pr_id, pr_number: 4, task_id: s.ids.taskId, task_ids: [s.ids.taskId], dedupe_key: "pr", created_at: T0 + 5 } as any);
+      });
+      await approve(s.t);
+      expect([state, landed?.at, (await s.read()).task.status]).toEqual([state, landed?.at, status]);
+    }
+  });
+
+  test("a landing run that ends with another pull request of the task open leaves it in review; its own does not hold it", async () => {
+    for (const [own, status] of [[false, "in_review"], [true, "done"]] as const) {
+      const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "change", ...(own ? { pr: { repository: "o/r", number: 4, first_head_sha: "h", head_sha: "h", at: T0 } } : {}) });
+      await flow(s, CHANGE);
+      await s.t.run(async (ctx) => {
+        const pr_id = await ctx.db.insert("pull_requests", { github_pr_id: 9, repository: "o/r", number: 4, title: "Web half (ct-1)", body: "", state: "open", author_github_username: "ana", head_ref: "feat/web", base_ref: "main", linked_session_ids: [], task_ids: [s.ids.taskId], team_id: (await ctx.db.insert("teams", { name: "T", created_at: T0, invite_code: "t" } as any)), created_at: T0, updated_at: T0 } as any);
+        await ctx.db.insert("external_events", { source: "github", kind: "pr_opened", title: "Opened", branch: "feat/web", pr_id, pr_number: 4, task_id: s.ids.taskId, task_ids: [s.ids.taskId], dedupe_key: "pr", created_at: T0 + 5 } as any);
+      });
+      await approve(s.t);
+      await s.finish("completed");
+      expect([own, (await s.read()).task.status]).toEqual([own, status]);
+    }
+  });
+
+  test("a task with no code closes on its approve", async () => {
+    const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "research", status: "failed" });
+    await approve(s.t);
+    expect((await s.read()).task.status).toBe("done");
   });
 });
 

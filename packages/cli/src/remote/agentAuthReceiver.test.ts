@@ -29,7 +29,7 @@ function config(userId: string): void {
 /** Run the receiver exactly as ssh would, against the temp HOME. */
 function run(bundle: Partial<AgentAuthBundle> & Record<string, unknown>) {
   const full = { origin: { user_id: "U", device_id: "D", pushed_at: "2026-09-07T12:00:00Z" }, files: [], absent: [], codexTrustPaths: [], ...bundle };
-  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", AGENT_AUTH_RECEIVER], {
+  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -B -c \"$0\"", AGENT_AUTH_RECEIVER], {
     input: JSON.stringify(full), encoding: "utf-8",
     env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "2" },
     timeout: 30_000,
@@ -157,7 +157,8 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     expect(run({ origin: { user_id: "U", device_id: "E", pushed_at: "2026-09-07T11:00:00Z" }, files: [file("~/.kube/config", "from-E")] }).outcome.files).toBe(1);
     const r = run({ files: [file("~/.aws/credentials", "laptop-key"), file("~/.kube/config", "from-D"), file("~/.netrc", "new")] });
     expect(r.status).toBe(0);
-    expect(r.outcome.kept).toEqual(["~/.aws/credentials host-owned", "~/.kube/config host-owned"]);
+    expect(r.outcome.kept).toEqual(["~/.aws/credentials host-owned", "~/.kube/config other-mac"]);
+    expect(r.outcome.onRecord).toEqual({ "~/.kube/config": "E" });
     expect(r.outcome.files).toBe(1);
     expect(read(".aws/credentials")).toBe("host-readonly");
     expect(read(".kube/config")).toBe("from-E");
@@ -166,6 +167,56 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     expect(JSON.parse(read(".codecast/agent-auth-origin.json")).files).toEqual({ "~/.kube/config": "E", "~/.netrc": "D" });
     expect(run({ files: [file("~/.netrc", "newer")] }).outcome.files).toBe(1);
     expect(read(".netrc")).toBe("newer");
+  });
+
+  test("a managed host distinguishes members of the same workspace", () => {
+    config("U");
+    const login = (email: string, last_refresh: string) => {
+      const id_token = "x." + Buffer.from(JSON.stringify({ email })).toString("base64url") + ".x";
+      return file("~/.codex/auth.json", JSON.stringify({ tokens: { account_id: "workspace", id_token }, last_refresh }), Date.parse(last_refresh));
+    };
+    const newer = login("one@example.org", "2026-09-07T11:00:00Z");
+    expect(run({ files: [newer] }).outcome.files).toBe(1);
+    expect(run({ files: [login("one@example.org", "2026-09-07T09:00:00Z")] }).outcome.files).toBe(0);
+    expect(run({ files: [login("two@example.org", "2026-09-07T09:00:00Z")] }).outcome.files).toBe(1);
+  });
+
+  test("a held path preserves the newer login byte for byte across account switches", () => {
+    config("U");
+    const dest = "~/.codex/auth.json";
+    const recent = JSON.stringify({ tokens: { account_id: "A" }, last_refresh: "2026-09-07T11:00:00Z" });
+    pushedByD(dest);
+    fs.mkdirSync(path.join(home, ".codex"), { mode: 0o700 });
+    fs.writeFileSync(path.join(home, ".codex", "auth.json"), recent, { mode: 0o600 });
+    fs.writeFileSync(path.join(home, ".codecast", "host-trees.json"), JSON.stringify({ hold: { paths: [path.join(home, ".codex")] } }));
+    const incoming = file(dest, JSON.stringify({ tokens: { account_id: "B" } }), Date.parse("2026-09-07T09:00:00Z"));
+    expect(run({ files: [incoming] }).outcome.files).toBe(0);
+    expect(read(".codex/auth.json")).toBe(recent);
+  });
+
+  test("a switch on an unheld login preserves held Codex snapshots and indexes", () => {
+    config("U");
+    const snapshots = ["codex-accounts/dev/auth.json", "codex-accounts.json", "codex-usage-accounts.json"];
+    const paths = snapshots.map(name => path.join(home, ".codecast", name));
+    fs.mkdirSync(path.dirname(paths[0]), { recursive: true });
+    for (const dest of paths) fs.writeFileSync(dest, "saved");
+    fs.writeFileSync(path.join(home, ".codecast", "host-trees.json"), JSON.stringify({ hold: { paths } }));
+    const login = JSON.stringify({ tokens: { account_id: "B" } });
+    expect(run({ files: [file("~/.codex/auth.json", login)] }).outcome.files).toBe(1);
+    expect(read(".codex/auth.json")).toBe(login);
+    for (const dest of paths) expect(fs.readFileSync(dest, "utf8")).toBe("saved");
+  });
+
+  test("an older grant can switch accounts only on a host this sender manages", () => {
+    config("U");
+    const login = (account_id: string, last_refresh: string) =>
+      file("~/.codex/auth.json", JSON.stringify({ tokens: { account_id }, last_refresh }), Date.parse(last_refresh));
+    const recent = login("A", "2026-09-07T11:00:00Z");
+    const older = login("B", "2026-09-07T09:00:00Z");
+    expect(run({ files: [recent] }).outcome.files).toBe(1);
+    expect(run({ files: [login("A", "2026-09-07T09:00:00Z")] }).outcome.files).toBe(0);
+    expect(run({ files: [older] }).outcome.files).toBe(1);
+    expect(JSON.parse(read(".codex/auth.json")).tokens.account_id).toBe("B");
   });
 
   test("a host ~/.codex/auth.json with a NEWER last_refresh is kept and reported; an older one is replaced", () => {
@@ -217,12 +268,12 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     expect(JSON.parse(read(".codecast/mirrored-claude-env.json"))).toEqual(["OPENROUTER_API_KEY", "XAI_API_KEY"]);
     expect(mode(".codecast/mirrored-claude-env.json")).toBe(0o600);
     // Second run: XAI dropped on the laptop → removed here; the user's own key stays.
-    const r2 = run({ claudeEnv: { OPENROUTER_API_KEY: "sk-or" } });
+    const r2 = run({ claudeEnv: { OPENROUTER_API_KEY: "sk-or" }, envGone: ["XAI_API_KEY", "MY_OWN_API_KEY"] });
     expect(r2.outcome.env).toEqual(["OPENROUTER_API_KEY"]);
     expect(JSON.parse(read(".claude/settings.json")).env).toEqual({ CLAUDE_CODE_FORCE_SESSION_PERSISTENCE: "1", MY_OWN_API_KEY: "mine", OPENROUTER_API_KEY: "sk-or" });
     expect(JSON.parse(read(".codecast/mirrored-claude-env.json"))).toEqual(["OPENROUTER_API_KEY"]);
     // Third run: nothing mirrored → the manifest empties, the user key remains.
-    const r3 = run({ claudeEnv: {} });
+    const r3 = run({ claudeEnv: {}, envGone: ["OPENROUTER_API_KEY"] });
     expect(r3.outcome.env).toEqual([]);
     expect(JSON.parse(read(".claude/settings.json")).env).toEqual({ CLAUDE_CODE_FORCE_SESSION_PERSISTENCE: "1", MY_OWN_API_KEY: "mine" });
     expect(JSON.parse(read(".codecast/mirrored-claude-env.json"))).toEqual([]);
@@ -341,7 +392,7 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     // An exception raised between the steps (outside every per-step try).
     const script = AGENT_AUTH_RECEIVER.replace("        # 5. trust\n", '        raise RuntimeError("boom")\n        # 5. trust\n');
     expect(script).not.toBe(AGENT_AUTH_RECEIVER);
-    const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", script], {
+    const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -B -c \"$0\"", script], {
       input: JSON.stringify(full), encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "2" }, timeout: 30_000,
     });
     expect(r.stderr).toBe("");
@@ -352,9 +403,9 @@ d("agent auth receiver (python3) against a temp HOME", () => {
     expect(fs.existsSync(path.join(home, ".codecast", "mirror.lock"))).toBe(false);
   });
 
-  test("the exact command line copyAgentAuthToRemote sends (`umask 077; python3 -c <shq(script)>`) runs the receiver", () => {
+  test("the exact command line copyAgentAuthToRemote sends (`umask 077; python3 -B -c <shq(script)>`) runs the receiver", () => {
     config("U");
-    const r = spawnSync("/bin/sh", ["-c", `umask 077; python3 -c ${shq(AGENT_AUTH_RECEIVER)}`], {
+    const r = spawnSync("/bin/sh", ["-c", `umask 077; python3 -B -c ${shq(AGENT_AUTH_RECEIVER)}`], {
       input: JSON.stringify({ origin: { user_id: "U", device_id: "D", pushed_at: "z" }, files: [file("~/.grok/auth.json", "{}")], absent: [], codexTrustPaths: [] }),
       encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "2" }, timeout: 30_000,
     });

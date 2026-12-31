@@ -1,3 +1,4 @@
+import { segmentTime } from "./callReads";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import {
@@ -728,7 +729,8 @@ describe("the orphan sweep dates the end from seats, never from a prewarm", () =
             const eqs: Array<[string, any]> = [];
             builder({ eq(f: string, v: any) { eqs.push([f, v]); return this; } });
             const src = t === "transcripts" ? transcripts : t === "call_members" ? callRows : [];
-            return { collect: async () => src.filter((r: any) => eqs.every(([f, v]) => String(r[f]) === String(v))) };
+            const matches = src.filter((r: any) => eqs.every(([f, v]) => String(r[f]) === String(v)));
+            return { collect: async () => matches, unique: async () => matches[0] ?? null };
           },
         }),
         get: async (id: string) => transcripts.find((r) => r._id === id) ?? null,
@@ -939,9 +941,9 @@ describe("a running huddle reads to whoever its door admits", () => {
 
 // ── Recording scope: private shelf, team triage ───────────────────────────
 //
-// A recording is born private to its creator, listed on their personal shelf
-// whatever team it was routed to, and reaches teammates only after the
-// creator files it into a team (setRecordingScope). These tests walk the
+// A recording is born its creator's, listed on their personal shelf whatever
+// team it was routed to. It reaches the teammates it identified, and the rest
+// of a team only after the creator files it there (setRecordingScope). These tests walk the
 // whole gate: the list, the detail read, the share, the unshare.
 describe("recording scope and triage", () => {
   const REC = "rec:1f8e7d6c-1234-4abc-9def-0123456789ab";
@@ -2031,4 +2033,10 @@ describe("call references (cl-N)", () => {
     expect((await c.db.get("a" as any)).short_id).toBe("cl-1");
     expect((await c.db.get("b" as any)).short_id).toBe("cl-2");
   });
+});
+
+test("a backfill shows the time spoken instead of the time of the repair", () => {
+  const call = { started_at: 1000, ended_at: 9000 };
+  expect(segmentTime(call, { _creationTime: 100000, t0: 1300 })).toBe(2300);
+  expect(segmentTime(call, { _creationTime: 4100, t0: 1300 })).toBe(4100);
 });

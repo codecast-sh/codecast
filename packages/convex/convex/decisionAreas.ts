@@ -15,6 +15,7 @@
 //   drawn from project leads, the people each role keeps and who answered
 //   which decisions before. Picking it applies the split; an answer in their
 //   own words is mapped and applied the same way (settleAreasCard).
+import { emailFor, personNameFor, teamViewer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation } from "./functions";
 import { internal } from "./_generated/api";
@@ -64,10 +65,10 @@ export type AreasPreview = {
 };
 export type AreasRoster = { team_id: Id<"teams">; members: AreasRosterMember[]; projects: AreasRosterProject[]; takes: Record<string, boolean>; current: AreaAssignment[] };
 
-const nameOfUser = (u: Doc<"users"> | null) => u?.name || u?.github_username || u?.email || "a teammate";
-
 /** The people (never bots) and live projects of a team, with the areas they have now. */
-export async function areasRoster(ctx: Ctx, teamId: Id<"teams">): Promise<AreasRoster> {
+export async function areasRoster(ctx: Ctx, teamId: Id<"teams">, viewerId?: Id<"users">): Promise<AreasRoster> {
+  // A reader proved on the team reads each address not hidden; with no reader (an internal ask) none is read.
+  const viewer = viewerId ? await teamViewer(ctx, viewerId, teamId) : null;
   const memberships: Doc<"team_memberships">[] = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
   const members: AreasRosterMember[] = [];
   const takes: Record<string, boolean> = {};
@@ -75,7 +76,7 @@ export async function areasRoster(ctx: Ctx, teamId: Id<"teams">): Promise<AreasR
   for (const m of memberships) {
     const u: Doc<"users"> | null = await ctx.db.get(m.user_id);
     if (!u || u.is_bot) continue;
-    members.push({ user_id: String(u._id), name: nameOfUser(u), ...(u.email ? { email: u.email } : {}), ...(m.working_days?.length ? { working_days: m.working_days } : {}) });
+    members.push({ user_id: String(u._id), name: personNameFor(u, viewer), ...(emailFor(u, viewer) ? { email: emailFor(u, viewer)! } : {}), ...(m.working_days?.length ? { working_days: m.working_days } : {}) });
     takes[String(u._id)] = takesDecisions(m);
     current.push({ user_id: String(u._id), project_ids: (m.focus_project_ids ?? []).map(String), takes_decisions: takesDecisions(m) });
   }
@@ -102,7 +103,7 @@ export async function applyAreasCore(ctx: Ctx, userId: Id<"users">, teamId: Id<"
   const me = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId)).first();
   if (!me) return { error: "Not a member of this team" };
   if (me.role !== "admin") return { error: "Only a team admin sets who decides for which areas" };
-  const roster = await areasRoster(ctx, teamId);
+  const roster = await areasRoster(ctx, teamId, userId);
   const projectIds = new Set(roster.projects.map((p) => p.id));
   const given = new Map(assignments.map((a) => [String(a.user_id), a]));
   let applied = 0;
@@ -176,7 +177,7 @@ export const rosterForUser = internalQuery({
   handler: async (ctx, args): Promise<AreasRoster | { error: string }> => {
     const m = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", args.user_id).eq("team_id", args.team_id)).first();
     if (!m) return { error: "Not a member of this team" };
-    return areasRoster(ctx, args.team_id);
+    return areasRoster(ctx, args.team_id, args.user_id);
   },
 });
 

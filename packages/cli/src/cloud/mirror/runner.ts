@@ -1,6 +1,6 @@
 import { readLocalConfig } from "../../config/readLocalConfig.js";
 import { isCloudMirrorEnabled } from "../../config/types.js";
-import { reachableRemoteHosts } from "../../browser/cloudHost.js";
+import { hostReservations, reachableRemoteHosts } from "../../browser/cloudHost.js";
 import { listScalewayHosts, type RemoteHost } from "../../remote/session-move.js";
 import { defaultDeps, MIRROR_STAMP_TIMEOUT_MS, pushMirrorToHostAsync, readRemoteMirrorStamp, runMirrorTick } from "./push.js";
 import { readProjectRegistrations, unregisterProjectContext, type ProjectRegistration } from "./projectRefresh.js";
@@ -54,7 +54,7 @@ export function startStandaloneMirror(opts: {
         ...defaultDeps(tick.signal),
         readConfig: () => config,
         listHosts: opts.listHosts ?? (async () => {
-          const hosts = await reachableRemoteHosts(listScalewayHosts());
+          const hosts = await reachableRemoteHosts(listScalewayHosts(), undefined, (await hostReservations()).map((r) => r.host));
           tick.signal?.throwIfAborted();
           return hosts;
         }),

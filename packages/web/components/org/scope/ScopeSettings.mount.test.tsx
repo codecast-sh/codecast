@@ -98,6 +98,21 @@ async function verify() {
   await render({ ...growth, trust: "direct", scope: { project_ids: [], plan_ids: [] } } as OrgRole);
   assert.equal(keeps(), null, "a role with no area holds nothing");
 
+  // ── stays on its machine: one press either way, and the last moves say from where, to where and why ──
+  const stays = () => q<HTMLButtonElement>("[data-stays-put-switch]")!;
+  await render({ ...growth, moves: [{ at: Date.now(), from: { device_id: "a", label: "cloud-1" }, to: { device_id: "b", label: "cloud-2" }, reason: "freezing" }] } as OrgRole);
+  assert.equal(stays().getAttribute("data-stays-put-switch"), "off");
+  assert.match(q("[data-role-moves]")!.textContent!, /cloud-1cloud-2· cloud-1 kept freezing/);
+  await act(async () => { stays().click(); });
+  assert.equal(calls.pop(), 'update:{"stays_put":true}');
+  await render({ ...growth, stays_put: true } as OrgRole);
+  assert.equal(stays().getAttribute("data-stays-put-switch"), "on");
+  assert.equal(q("[data-role-moves]"), null);
+  await act(async () => { stays().click(); });
+  assert.equal(calls.pop(), 'update:{"stays_put":false}');
+  await render({ ...growth } as OrgRole, false);
+  assert.ok(stays().disabled, "someone who can't run the role can't set it");
+
   // ── a hired role: the switch is on, and one click turns it off through the stored field ──
   await render({ ...growth, trust: "direct" } as OrgRole);
   const sw = q<HTMLButtonElement>("[data-autonomy-switch]")!;

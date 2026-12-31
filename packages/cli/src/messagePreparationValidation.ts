@@ -87,7 +87,8 @@ async function walk(values: Generator<number>, checkpoint: () => void): Promise<
 function* input(value: unknown, origin: PreparationOrigin): Generator<number> {
   requireValue(Array.isArray(value));
   for (const msg of value) {
-    fields(msg, ['uuid', 'messageUuid', 'sourceUuid', 'role', 'content', 'timestamp', 'thinking', 'toolCalls', 'toolResults', 'images', 'files', 'subtype', 'model', 'stopReason']);
+    fields(msg, ['uuid', 'messageUuid', 'sourceUuid', 'role', 'content', 'timestamp', 'thinking', 'toolCalls', 'toolResults', 'images', 'files', 'subtype', 'model', 'stopReason', 'coversUntil']);
+    requireValue(msg.coversUntil === undefined || Number.isFinite(msg.coversUntil));
     requireValue(typeof msg.role === 'string' && (origin === 'transcript' || ['human', 'assistant', 'system'].includes(msg.role)) && typeof msg.content === 'string' && Number.isFinite(msg.timestamp));
     strings(msg, ['uuid', 'messageUuid', 'sourceUuid', 'thinking', 'subtype', 'model', 'stopReason']);
     for (const key of ['toolCalls', 'toolResults', 'images', 'files']) requireValue(msg[key] === undefined || Array.isArray(msg[key]));
@@ -118,7 +119,8 @@ export function validatePreparationImage(value: unknown): void {
 }
 
 function* wire(value: unknown): Generator<number> {
-  fields(value, ['message_uuid', 'role', 'content', 'timestamp', 'thinking', 'tool_calls', 'tool_results', 'images', 'files', 'subtype', 'model']);
+  fields(value, ['message_uuid', 'role', 'content', 'timestamp', 'thinking', 'tool_calls', 'tool_results', 'images', 'files', 'subtype', 'model', 'covers_until']);
+  requireValue(value.covers_until === undefined || Number.isFinite(value.covers_until));
   requireValue(['user', 'assistant', 'system'].includes(value.role) && typeof value.content === 'string' && Number.isFinite(value.timestamp));
   strings(value, ['message_uuid', 'thinking', 'subtype', 'model']);
   for (const key of ['tool_calls', 'tool_results', 'images', 'files']) requireValue(value[key] === undefined || Array.isArray(value[key]));

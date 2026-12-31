@@ -1,0 +1,24 @@
+{
+  "asOf": "2026-12-26T12:00:00.000Z",
+  "notes": "the pin holds open items for the person; the final message only reports progress on another part",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The courier has the signed form and it should arrive on Monday. I check at 10 AM that the registry has it."
+      }
+    ],
+    "context": {
+      "requests": [
+        "set up the bakery's registration and get the shop online"
+      ],
+      "pin": {
+        "status": "blocked",
+        "text": "The signed form is on its way to the registry\nYou: should the shop take orders before the tax certificate arrives, or wait?\nYou: approve $180 for the oven inspection\nNext: Monday 10 AM I check that the registry has the form"
+      }
+    }
+  }
+}

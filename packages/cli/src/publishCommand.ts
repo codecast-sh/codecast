@@ -211,6 +211,8 @@ export interface ArtifactLsRow {
   email_gate?: boolean;
   expires_at?: number | null;
   edit_mode?: string;
+  /** What stands between the URL and a stranger, in words; only `ls --all` carries it. */
+  gate?: string;
   session_short_id?: string | null;
   updated_at: number;
   url: string;
@@ -242,19 +244,21 @@ function truncate(text: string, max: number): string {
 /** Plain-text table for `cast publish ls` (no ANSI — callers may colorize). */
 export function formatArtifactTable(rows: ArtifactLsRow[], now: number = Date.now()): string[] {
   if (!rows.length) return ["No published pages. Publish one with: cast publish <file.html>"];
+  // `ls --all` counts no comments, and "-" would read as none open.
+  const counted = rows.some((r) => r.comments_open !== undefined);
   const cells = rows.map((r) => [
     r.slug,
     truncate(r.title, 32),
     `v${r.version}`,
     r.kind ?? "html",
     String(r.views ?? 0),
-    r.comments_open ? String(r.comments_open) : "-",
-    gateGlyphs(r) || "-",
+    ...(counted ? [r.comments_open ? String(r.comments_open) : "-"] : []),
+    r.gate ?? (gateGlyphs(r) || "-"),
     r.session_short_id ?? "-",
     formatAgeShort(Math.max(0, now - r.updated_at)),
     r.url,
   ]);
-  const header = ["SLUG", "TITLE", "VER", "KIND", "VIEWS", "CMTS", "GATES", "SESSION", "AGE", "URL"];
+  const header = ["SLUG", "TITLE", "VER", "KIND", "VIEWS", ...(counted ? ["CMTS"] : []), "GATES", "SESSION", "AGE", "URL"];
   const widths = header.map((h, i) => Math.max(h.length, ...cells.map((row) => row[i].length)));
   const render = (row: string[]) =>
     row.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]))).join("  ");

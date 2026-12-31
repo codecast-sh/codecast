@@ -1,5 +1,5 @@
 import type { FaceCard } from "./faceRow";
-import { cancelOutgoing, declineInvite, joinCall, leaveCall, setCamera, setMuted } from "../calls/callManager";
+import { cancelOutgoing, declineInvite, joinCall, leaveCall, retryJoin, setCamera, setMuted } from "../calls/callManager";
 import { endWalkie, getWalkieStatus, joinWalkieLive, shutWalkieDoor } from "../calls/walkie";
 import { useInboxStore } from "../../store/inboxStore";
 import { requestAnswer } from "../calls/huddleStart";
@@ -21,6 +21,8 @@ export type CardActions = {
   camera: (card: Live) => void;
   /** My burst becomes a call, and the people it was for are rung into it. */
   call: (card: Extract<Live, { kind: "live" }>) => void;
+  /** A join or a start that failed, repeated as it was asked. */
+  retry: (card: Extract<Live, { kind: "live" }>) => void;
   answer: (card: RingIn) => void;
   decline: (card: RingIn) => void;
   cancel: (card: RingOut) => void;
@@ -46,6 +48,7 @@ export const ENGINE_CARD_ACTIONS: CardActions = {
   mute: (c) => void setMuted(!c.muted),
   camera: (c) => void setCamera(!c.cameraOn),
   call: (c) => void joinWalkieLive(c.roomKey, { name: c.title, ring: c.callTo }),
+  retry: (c) => void retryJoin(c.roomKey),
   answer: (c) => {
     const inv = inviteIn(c);
     if (inv) requestAnswer(inv);

@@ -10,6 +10,9 @@
 //     reds in the branch's order: a red joins the open culprit owning a job it
 //     failed, names a new culprit (main_red), or is history (the job passed
 //     after it) or a baseline (no green is known to compare it with).
+//   A repository whose targets deploy on codecast's own runner has its pool's main
+//     verdicts judged too (mainRedRunner.ts): they carry their jobs and
+//     failures, so nothing is read from Actions and nothing is rerun.
 //   `recheck` reads a run whose verdict never came, `probeCandidates` asks
 //     whether earlier commits still have runs going, and `release` ends a hold.
 // Only CI is judged (a workflow that runs on pull requests too), only in a
@@ -21,18 +24,21 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
-import { conversationFromSessionTrailer, normalizeRepository } from "./lib/gitRefs";
+import { normalizeRepository } from "./lib/gitRefs";
 import { isFailedConclusion } from "./lib/ciRunRead";
-import { announce, brief, linkScope, runThatMerged } from "./lib/mainRedBrief";
+import { announce, brief, culpritWork } from "./lib/mainRedBrief";
 import { recordExternalEventOnce } from "./externalEvents";
 import { commitBySha, mainCommitsAfter } from "./deployTargetsState";
+import { failureValidator, jobValidator } from "./lib/mainRedValidators";
+import { poolRunGoing } from "./lib/poolRuns";
 import type { CiRun } from "./ingest";
 import { MAIN_GREEN_EVENT, MAIN_RED_EVENT } from "@codecast/shared/contracts";
 import { parseFailures, type CiFailure } from "@codecast/shared/contracts/ciFailures";
 import {
-  aggregateJobs, culpritOf, fixedBy, greenAfter, jobGone, lastGreenFor, parseWorkflowJobs, placeRed,
+  aggregateJobs, culpritOf, fixedBy, greenAfter, jobGone, lastGreenFor, neverStarted, parseWorkflowJobs, placeRed,
   type JobRef, type JudgedRun, type MainRedPayload,
 } from "@codecast/shared/contracts/mainRed";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 const GITHUB_API = "https://api.github.com";
 const MINUTE = 60_000;
@@ -59,24 +65,15 @@ const RED_SHAS_KEPT = 50;
 const CANDIDATES_KEPT = 100;
 /**
  * Job conclusions that mean the job never ran. A job cancelled inside a finished run is not one: a person can only
- * cancel the whole run (NO_VERDICT drops that), so a cancelled job is one that hit its timeout-minutes, and failed.
+ * cancel the whole run (NO_VERDICT drops that), so a cancelled job is one that hit its timeout-minutes, and failed,
+ * unless GitHub never gave it a runner (neverStarted).
  */
-const NOT_RUN = new Set(["skipped", "neutral", "stale"]);
-const jobFailed = (conclusion: string | null) => isFailedConclusion(conclusion) || conclusion === "cancelled";
+export const NOT_RUN = new Set(["skipped", "neutral", "stale"]);
+export const jobFailed = (conclusion: string | null) => isFailedConclusion(conclusion) || conclusion === "cancelled";
 /** Run conclusions that are no verdict. */
 const NO_VERDICT = new Set(["cancelled", "skipped", "neutral", "stale", "action_required"]);
 
-const failureValidator = v.object({
-  job: v.string(),
-  test: v.union(v.string(), v.null()),
-  assertion: v.union(v.string(), v.null()),
-  file: v.union(v.string(), v.null()),
-  line: v.union(v.number(), v.null()),
-  excerpt: v.string(),
-});
-const jobValidator = v.object({ name: v.string(), ok: v.boolean() });
-
-const kept = (failing: readonly CiFailure[]): CiFailure[] =>
+export const kept = (failing: readonly CiFailure[]): CiFailure[] =>
   failing.slice(0, FAILURES_KEPT).map((f) => ({ ...f, excerpt: f.excerpt.slice(-EXCERPT_KEPT) }));
 
 /** One workflow's runs on one repository in one workspace. */
@@ -248,12 +245,11 @@ export const runRow = internalQuery({
   handler: async (ctx, args): Promise<Doc<"main_ci_runs"> | null> => await ctx.db.get(args.run),
 });
 
-
 /**
  * An installation token for the run's repository, with what the installation granted: the team's installation,
  * or for a personal workspace its owner's.
  */
-async function tokenFor(ctx: any, row: Doc<"main_ci_runs">): Promise<{ token: string; permissions?: Record<string, string> } | null> {
+export async function tokenFor(ctx: any, row: Doc<"main_ci_runs">): Promise<{ token: string; permissions?: Record<string, string> } | null> {
   const ws = parseWorkspaceKey(row.workspace);
   const installation: any = row.team_id
     ? await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository: row.repository, team_id: row.team_id })
@@ -261,7 +257,7 @@ async function tokenFor(ctx: any, row: Doc<"main_ci_runs">): Promise<{ token: st
       ? await ctx.runQuery(internal.githubApp.getPersonalInstallationForRepo, { repository: row.repository, user_id: ws.userId })
       : null;
   if (!installation?.installation_id) return null;
-  return await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installation.installation_id });
+  return await getInstallationToken(ctx, { installation_id: installation.installation_id });
 }
 
 /** Backoff before each retry of a judge that threw: a token mint or GitHub blip should not lose a red. */
@@ -300,7 +296,7 @@ export const judgeFailed = internalMutation({
 });
 
 /** The workflow file at the run's commit, as the jobs it declares; null when GitHub cannot give it. */
-async function workflowFile(token: string, row: Doc<"main_ci_runs">): Promise<ReturnType<typeof parseWorkflowJobs>> {
+export async function workflowFile(token: string, row: Doc<"main_ci_runs">): Promise<ReturnType<typeof parseWorkflowJobs>> {
   const res = await gh(token, `/repos/${row.repository}/contents/${row.path.split("/").map(encodeURIComponent).join("/")}?ref=${row.sha}`);
   if (!res.ok) return null;
   const body = await res.json();
@@ -309,7 +305,7 @@ async function workflowFile(token: string, row: Doc<"main_ci_runs">): Promise<Re
   return parseWorkflowJobs(new TextDecoder().decode(bytes));
 }
 
-type RawJob = { id: string; name: string; conclusion: string | null; url?: string; started: number; completed: number };
+type RawJob = { id: string; name: string; conclusion: string | null; url?: string; started: number; completed: number; unstarted: boolean };
 
 function rawJobs(answer: any): RawJob[] {
   return (Array.isArray(answer?.jobs) ? answer.jobs : []).map((j: any) => ({
@@ -319,6 +315,7 @@ function rawJobs(answer: any): RawJob[] {
     ...(j?.html_url ? { url: String(j.html_url) } : {}),
     started: Date.parse(j?.started_at ?? ""),
     completed: Date.parse(j?.completed_at ?? ""),
+    unstarted: neverStarted(j ?? {}),
   }));
 }
 
@@ -330,24 +327,38 @@ async function judgeAttempt(ctx: any, row: Doc<"main_ci_runs">, ok: boolean): Pr
   const answer = await gh(token, `${base}/jobs?filter=latest&per_page=100`);
   const body = answer.ok ? await answer.json() : null;
   const jobs = rawJobs(body);
-  // Every job of the run, skipped ones included, when the page holds them all: what says a culprit's job left the workflow.
-  const listed = body && jobs.length >= Number(body.total_count ?? jobs.length) ? jobs.map((j) => j.name) : null;
-  const ranJobs = jobs.filter((j) => j.conclusion && !NOT_RUN.has(j.conclusion));
-  const ran = ranJobs.map((j) => ({ name: j.name, ok: !jobFailed(j.conclusion) }));
+  const total = Number(body?.total_count ?? jobs.length);
+  for (let page = 2; jobs.length < total && page <= 10; page++) {
+    const more = await gh(token, `${base}/jobs?filter=latest&per_page=100&page=${page}`);
+    jobs.push(...(more.ok ? rawJobs(await more.json()) : []));
+  }
+  // Every job of the run, skipped ones included, when GitHub gave them all: what says a culprit's job left the workflow.
+  const listed = body && jobs.length >= total ? jobs.map((j) => j.name) : null;
+  // Timing counts a job that never got a runner by when it ended: one that started before that waited on no such job.
+  const ended = jobs.filter((j) => j.conclusion && !NOT_RUN.has(j.conclusion));
+  const ran = ended.filter((j) => !j.unstarted).map((j) => ({ name: j.name, ok: !jobFailed(j.conclusion) }));
   const failedJobs = jobs.filter((j) => jobFailed(j.conclusion));
   // Which failed jobs only aggregate others (`verify` behind a timed-out job among them): the workflow file at the
-  // run's commit says, or timing when it cannot.
-  const aggregates = failedJobs.length > 1 ? aggregateJobs(failedJobs, ranJobs, await workflowFile(token, row)) : new Set<string>();
-  const own = failedJobs.filter((j) => !aggregates.has(j.name));
+  // run's commit says, or timing when it cannot. A job that never got a runner counts here, so an aggregate failing
+  // behind it is one, and is then dropped: it failed nothing of its own.
+  const aggregates = failedJobs.length > 1 ? aggregateJobs(failedJobs, ended, await workflowFile(token, row)) : new Set<string>();
+  const own = failedJobs.filter((j) => !aggregates.has(j.name) && !j.unstarted);
+  // A run red only for jobs that never got a runner, and the aggregates behind them, is green for the jobs that ran.
+  // A job the first attempt failed that got no runner on the rerun was never retried: its next run decides (decideUnproven).
+  const runnerless = !ok && !own.length && failedJobs.some((j) => j.unstarted);
+  // A job that could not be read may be a failure of its own: judged again later (judgeFailed), never called green.
+  if (runnerless && !listed) throw new Error(`GitHub gave ${jobs.length} of the run's ${total} jobs`);
+  const untried = runnerless && row.attempt > 1 ? failedJobs.filter((j) => j.unstarted && row.failed.includes(j.name)).map((j) => j.name) : [];
   // A red run with no failed job read (its jobs unreadable, or a workflow that failed before any job) fails as the workflow.
-  const failed = own.length ? own.map((j) => j.name) : ok ? [] : [row.workflow];
+  const failed = own.length ? own.map((j) => j.name) : untried.length ? untried : ok || runnerless ? [] : [row.workflow];
   const settle = (verdict: "green" | "red" | "rerunning" | "unproven", failing: CiFailure[], extra: { reran?: boolean; rerun_refused?: string } = {}) =>
     ctx.runMutation(internal.mainRed.settle, {
       run: row._id, attempt: row.attempt, verdict, jobs: ran, failed, failing: kept(failing), reran: !!extra.reran,
       ...(listed ? { listed_jobs: listed } : {}),
       ...(extra.rerun_refused ? { rerun_refused: extra.rerun_refused } : {}),
     });
-  if (ok) return await settle("green", []);
+  if (ok || (runnerless && !untried.length)) return await settle("green", []);
+  if (untried.length) return await settle("unproven", row.failing.filter((f) => untried.includes(f.job)), { rerun_refused: `GitHub gave the rerun of ${untried.join(", ")} no runner` });
   const failing: CiFailure[] = [];
   for (const job of own.slice(0, LOGS_READ)) {
     const res = await gh(token, `/repos/${row.repository}/actions/jobs/${job.id}/logs`);
@@ -587,7 +598,7 @@ export const settle = internalMutation({
 });
 
 /** No verdict will come: the run holds nothing and names nobody, and the reds held behind it are placed. */
-async function loseRun(ctx: any, row: Doc<"main_ci_runs">, now: number): Promise<void> {
+export async function loseRun(ctx: any, row: Doc<"main_ci_runs">, now: number): Promise<void> {
   await ctx.db.patch(row._id, { state: "lost", failing: [], held_since: undefined, updated_at: now });
   await reevaluate(ctx, row, now);
 }
@@ -625,7 +636,7 @@ async function reevaluate(ctx: any, s: Scope, now: number, also?: Doc<"main_ci_r
 /**
  * Whether a held red must still wait for the commits before it since its last green: one whose run here has no
  * verdict yet (or an unproven one), or one with no run here at all that is young enough for its run to still be
- * going. GitHub is asked about those (`probeCandidates`) once; if it cannot answer, every such young commit counts
+ * going. For a pool run the pool's own leases say so. GitHub is asked about any other (`probeCandidates`) once; if it cannot answer, every such young commit counts
  * as still going.
  */
 async function waitsOnCandidates(ctx: any, h: Doc<"main_ci_runs">, recent: Doc<"main_ci_runs">[], baseSeq: number | null, commits: Doc<"commits">[], now: number): Promise<boolean> {
@@ -634,6 +645,7 @@ async function waitsOnCandidates(ctx: any, h: Doc<"main_ci_runs">, recent: Doc<"
     .filter((c) => c.sha.toLowerCase() !== h.sha && c.main_at != null && c.main_at > now - HOLD_MS && !recent.some((r) => r.sha === c.sha.toLowerCase()))
     .map((c) => c.sha.toLowerCase());
   if (!young.length) return false;
+  if (h.runner) return await poolRunGoing(ctx, h.workspace, h.repository, h.sha, young);
   const probe = h.candidates_probe;
   if (!probe) {
     await ctx.db.patch(h._id, { candidates_probe: { at: now, answered: false, failed: false, pending: [] } });
@@ -705,10 +717,7 @@ async function raiseOrMerge(ctx: any, h: Doc<"main_ci_runs">, fresh: string[], c
 /** A new culprit: fire main_red with its payload, and brief. */
 async function raiseRed(ctx: any, h: Doc<"main_ci_runs">, jobs: JobRef[], failing: CiFailure[], c: { culprit_sha: string; culprit_exact: boolean; candidates: string[] }, now: number): Promise<void> {
   const commit = await commitBySha(ctx, h.repository, c.culprit_sha);
-  const session = commit ? await conversationFromSessionTrailer(ctx, commit.message, linkScope(h)) : undefined;
-  const run = await runThatMerged(ctx, h.workspace, c.culprit_sha, commit?.main_at ?? commit?.timestamp ?? h.at);
-  const taskId = run?.task_id ?? commit?.task_ids?.[0];
-  const task = taskId ? await ctx.db.get(taskId) : null;
+  const { run, change, told, task } = await culpritWork(ctx, h, c.culprit_sha, commit);
   const payload: MainRedPayload = {
     repo: h.repository,
     branch: h.branch,
@@ -717,9 +726,10 @@ async function raiseRed(ctx: any, h: Doc<"main_ci_runs">, jobs: JobRef[], failin
     candidates: c.candidates.slice(-CANDIDATES_KEPT),
     culprit_subject: commit ? commit.message.split("\n")[0].slice(0, 200) : null,
     culprit_author: commit ? commit.author_login ?? commit.author_name : null,
-    culprit_session: session ? String(session).slice(0, 7) : null,
+    culprit_session: told ? String(told).slice(0, 7) : null,
     culprit_run: run ? String(run._id) : null,
     culprit_task: task?.short_id ?? null,
+    ...(change ? { culprit_change: change.short_id } : {}),
     red_shas: [h.sha],
     first_red_at: h.at,
     ci_run_url: h.url ?? null,

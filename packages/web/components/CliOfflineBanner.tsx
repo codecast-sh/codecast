@@ -140,6 +140,9 @@ function useCliOfflineNotice(): StatusNotice | null {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  // Sessions waiting on an offline or stuck machine are handled in the inbox's
+  // BlockedSessionsBanner (with Move/Kill/restart actions), so this notice stays
+  // focused on the local daemon's connection status and restart command.
   return {
     tone: TIER_TONE[tier],
     icon: Terminal,

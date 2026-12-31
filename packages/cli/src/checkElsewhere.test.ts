@@ -9,12 +9,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
-import { QUEUE_PLACE_MS } from "./checkCapacity.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, realDeps, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
+import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, hostWords, HERE_BUDGET_MS, JOB_NEED_GB, noneOffered, noRoomWhy, realDeps, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
 import { parseRunArgs } from "./run/cli.js";
 import { BUILTIN_JOBS } from "./run/client.js";
+import type { CloudHost } from "./browser/cloudHost.js";
 import type { HostRoom } from "./run/cli.js";
 import type { HostInfoWire } from "./run/hostRunner.js";
 import { evalCondition } from "./workflow/condition.js";
@@ -22,6 +22,8 @@ import { outputSummary } from "./workflow/runFailure.js";
 
 const GB = 2 ** 30;
 const info = (over: Partial<HostInfoWire> = {}): HostInfoWire => ({ host: "h", cpus: 4, memAvailGb: 12, memTotalGb: 16, diskFreeGb: 80, load1: 0.5, active: 0, queued: 0, slots: 2, ...over });
+
+const registered = (id: string, over: Partial<CloudHost> = {}): CloudHost => ({ id, provider: "aws", region: "us-east-1", user: "ubuntu", keyPath: "/k", address: "192.0.2.1", ...over });
 
 /** Fake machines: each host's room, and the exit its `cast check` gives. Records every run asked for. */
 function machines(hosts: HostRoom[], exits: Record<string, number>, opts: { secondsPerRun?: number; said?: string } = {}) {
@@ -243,6 +245,24 @@ describe("no machine has room: cast check names every machine tried", () => {
     expect(outputSummary(`✗ convex: this machine could not check convex\ncast: hint: ${words!.words}\n`, undefined, 400)).toContain("no machine could check convex: this one");
   });
 
+  test("with hosts registered but none known to be free, it says that, not that none is registered", async () => {
+    const { deps } = machines([], {});
+    const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], { ...deps, noneOffered: () => noneOffered([registered("i-1")]), adopt: async () => ({ why: "your machines could not be listed" }) }, () => null);
+    expect(r!.words).toContain("no registered host a typecheck can go to is known to be free for any work (`cast run hosts` says why), and none was added: your machines could not be listed");
+    expect(r!.words).not.toContain("no other machine is registered");
+  });
+
+  test("a host cast never picks by itself is not the one it calls reserved or unknown", async () => {
+    const mac = registered("mac-1", { provider: "scaleway-mac", platform: "darwin" });
+    const alone = await noneOffered([mac]);
+    expect(alone).toContain("no registered host takes a typecheck by itself: each is a Mac or has no address (`cast remote hosts` lists them)");
+    expect(alone).not.toContain("free");
+    expect(await noneOffered([registered("i-new", { address: "" })])).toBe(alone);
+    // A free Mac beside a reserved Linux host: the sentence is about the one a typecheck can go to.
+    expect(await noneOffered([mac, registered("i-1", { reservedFor: "Backup of the holds" })])).toContain("no registered host a typecheck can go to is known to be free");
+    expect(await noneOffered([])).toContain("no other machine is registered");
+  });
+
   test("with no other machine registered, it says so rather than naming none", async () => {
     const { deps } = machines([], {});
     const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], deps, () => null);
@@ -395,7 +415,7 @@ describe("a program this machine could not hold with every watcher stopped goes 
     expect(await sent.orEnd(async () => "sim's answer")).toBe("sim's answer");
     expect(await sent.done).toBeNull();
     expect(runs).toEqual([{ host: "i-roomy", projects: ["cli"] }]);
-    expect(outcomes).toEqual([{ project: "cli", errors: 0 }]);
+    expect(outcomes).toEqual([{ project: "cli", errors: 0, machine: "i-roomy" }]);
     expect(await sent.orEnd(async () => "evals")).toBe("evals");
   });
 
@@ -474,14 +494,6 @@ describe("flow-check stops asking inside its station's timeout", () => {
     const script = fs.readFileSync(path.join(import.meta.dir, "../../../scripts/flow-check.sh"), "utf-8");
     expect(Number(/FLOW_CHECK_WAIT_S:-(\d+)/.exec(script)![1])).toBeLessThan(verifyTimeout);
   });
-
-  test("codecast's change flow lets it wait 3 hours, inside that Check's own timeout, and keep its place in the queue", () => {
-    const change = fs.readFileSync(path.join(import.meta.dir, "../../../.codecast/flows/change.cast"), "utf-8");
-    const [, timeout, wait] = /direct_typecheck \[[^\]]*?timeout=(\d+),\s*script="[^\n]*FLOW_CHECK_WAIT_S=(\d+) /.exec(change)!;
-    expect(Number(timeout)).toBe(3 * 60 * 60);
-    expect(Number(wait)).toBeLessThan(Number(timeout));
-    expect(QUEUE_PLACE_MS).toBeGreaterThan(Number(timeout) * 1000);
-  });
 });
 
 describe("the run sent to a host", () => {
@@ -494,4 +506,13 @@ describe("the run sent to a host", () => {
     expect(flags.maxWaitS).toBe(900);
     expect(rest).toEqual(["cast", "check", "cli", "convex"]);
   });
+});
+
+test("a host's still running line goes on as a host's, however it is cut up, and never as why the host failed", () => {
+  let out = "";
+  const heard = hostWords((text) => { out += text; });
+  for (const part of ["running on h in slot 1\ncast: still ru", "nning: cli web\ncast: unjudged: cli web\n", "last"]) heard.hear(part);
+  expect(heard.end().left).toEqual(["cli", "web"]);
+  expect(out).toBe("running on h in slot 1\ncast: still running on a host: cli web\ncast: unjudged: cli web\nlast");
+  expect(failureSaid("cast: could not start\ncast: still running: cli\n")).toBe("could not start");
 });

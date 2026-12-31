@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { bufferByteSource, extractAudioTrack, Mp4AudioError, type ByteSource } from "./mp4Audio";
+import { bufferByteSource, extractAudioTrack, Mp4AudioError, readAudioPiece, type AudioPiece, type ByteSource } from "./mp4Audio";
 
 // The files are made here with ffmpeg (a synthetic picture and a tone), so
 // nothing binary is committed; without ffmpeg the suite is skipped.
@@ -137,5 +137,101 @@ describe("hostile files", () => {
     const { err, ms } = await fast(cat(ftyp, many));
     expect(err).toBeInstanceOf(Mp4AudioError);
     expect(ms).toBeLessThan(2000);
+  });
+});
+
+describe.skipIf(!ffmpeg)("readAudioPiece", () => {
+  // Twenty seconds: noise at a speaking level, quiet from 7 to 8 and from 15 to 17.
+  const talk = ffmpeg
+    ? make("talk.mp4", [
+        "-f", "lavfi", "-i", "color=size=64x64:rate=5:duration=20", "-f", "lavfi", "-i", "anoisesrc=r=48000:d=20:a=0.2:c=pink:seed=1",
+        "-af", "volume='not(between(t,7,8)+between(t,15,17))':eval=frame", "-ac", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+      ])
+    : "";
+  const source = (file: string) => bufferByteSource(new Uint8Array(fs.readFileSync(file)));
+  const limits = { maxMs: 9_000, maxBytes: 1 << 20 };
+
+  test("pieces cover the sound once, each cut in the quiet, and each decodes", async () => {
+    const pieces: AudioPiece[] = [];
+    for (let from: number | null = 0; from !== null; from = pieces.at(-1)!.next) pieces.push((await readAudioPiece(source(talk), from, limits))!);
+    expect(pieces).toHaveLength(3);
+    const spans = pieces.map((p) => p.heard(0, p.durationMs)!);
+    [0, 7, 8, 15, 17, 20].forEach((s, i) => expect(spans[i >> 1][i % 2 ? "t1" : "t0"] / 1000).toBeWithin(s - 0.1, s + 0.1));
+    for (const [i, p] of pieces.entries()) {
+      const file = path.join(dir, `piece-${i}.m4a`);
+      fs.writeFileSync(file, p.bytes);
+      expect(decodes(file)).toBe(true);
+      expect(Math.abs(Number(probe(file).format.duration) * 1000 - p.durationMs)).toBeLessThan(50);
+    }
+  });
+
+  test("the size limit holds whatever the length asked for", async () => {
+    const p = (await readAudioPiece(source(talk), 0, { maxMs: 60_000, maxBytes: 150_000 }))!;
+    expect(p.bytes.length).toBeLessThan(150_000);
+    expect(p.next).not.toBeNull();
+  });
+
+  test("sound is told from silence", async () => {
+    const p = (await readAudioPiece(source(talk), 0, { maxMs: 60_000, maxBytes: 1 << 22 }))!;
+    expect(p.next).toBeNull();
+    expect(p.heard(1_000, 3_000)).not.toBeNull();
+    expect(p.heard(15_200, 16_800)).toBeNull();
+    expect(p.heard(14_000, 16_800)!.t1).toBeWithin(14_950, 15_100);
+    const still = make("still.mp4", ["-i", talk, "-c:v", "copy", "-c:a", "aac", "-af", "volume=0"]);
+    expect((await readAudioPiece(source(still), 0, limits))!.bytes).toHaveLength(0);
+  });
+
+  test("a long silence is left out, and the sound after it keeps its time", async () => {
+    // Sound from 5 to 6, a click at 20, and sound from 40 to 42 of a minute.
+    const sparse = make("sparse.m4a", [
+      "-f", "lavfi", "-i", "anoisesrc=r=48000:d=60:a=0.2:c=pink:seed=1",
+      "-af", "volume='between(t,5,6)+between(t,20,20.01)+between(t,40,42)':eval=frame", "-ac", "2", "-c:a", "aac", "-b:a", "128k",
+    ]);
+    const p = (await readAudioPiece(source(sparse), 0, { maxMs: 60_000, maxBytes: 1 << 22 }))!;
+    expect(p.durationMs).toBeWithin(6_900, 7_300);
+    const file = path.join(dir, "sparse-piece.m4a");
+    fs.writeFileSync(file, p.bytes);
+    expect(decodes(file)).toBe(true);
+    // A line that runs a little into the next stretch ends with its own.
+    const [one, two] = [p.heard(900, 4_100)!, p.heard(2_500, 7_000)!];
+    expect([one.t0, one.t1, two.t0, two.t1].map((ms) => Math.round(ms / 100) / 10)).toEqual([5, 6, 40, 42].map((s) => expect.closeTo(s, 0)));
+  });
+
+  test("a recording at full size is read a little at a time", async () => {
+    // Noise barely compresses: 5 s of it is a picture track of tens of MB,
+    // in frames small enough that the sound between them is read with them.
+    const heavy = new Uint8Array(fs.readFileSync(make("heavy.mp4", [
+      "-f", "lavfi", "-i", "color=gray:size=1280x720:rate=60:duration=5,noise=alls=80:allf=t", "-f", "lavfi", "-i", "sine=duration=5",
+      "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "70M", "-pix_fmt", "yuv420p", "-c:a", "aac",
+    ])));
+    expect(heavy.length).toBeGreaterThan(30 << 20);
+    let open = 0;
+    let most = 0;
+    let fetched = 0;
+    const src: ByteSource = {
+      size: heavy.length,
+      read: async (o, l) => {
+        fetched += l;
+        most = Math.max(most, (open += l));
+        await new Promise((r) => setTimeout(r, 1));
+        open -= l;
+        return heavy.slice(o, o + l);
+      },
+    };
+    expect((await readAudioPiece(src, 0, { maxMs: 60_000, maxBytes: 1 << 22 }))!.durationMs).toBeWithin(4_900, 5_200);
+    // The reads did fill up with picture, or this shows nothing.
+    expect(fetched).toBeGreaterThan(20 << 20);
+    expect(most).toBeLessThanOrEqual(12 << 20);
+  });
+
+  test("a sound track that starts late in the film keeps the film's clock", async () => {
+    const late = make("late.mp4", ["-i", talk, "-itsoffset", "3", "-i", talk, "-map", "0:v", "-map", "1:a", "-c", "copy"]);
+    const p = (await readAudioPiece(source(late), 0, limits))!;
+    expect(p.heard(1_000, 2_000)!.t0).toBeWithin(3_950, 4_050);
+  });
+
+  test("past the end, and with no sound track, there is no piece", async () => {
+    expect(await readAudioPiece(source(talk), 1e6, limits)).toBeNull();
+    expect(await readAudioPiece(source(make("mute.mp4", ["-i", talk, "-c", "copy", "-an"])), 0, limits)).toBeNull();
   });
 });

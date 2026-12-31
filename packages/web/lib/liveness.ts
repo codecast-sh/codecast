@@ -1,4 +1,5 @@
 import { deriveLiveAt, isHibernated, rowHeartbeatAliveAt, trustedStatusAt, type LiveFactsRow } from "@codecast/shared/contracts";
+import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 
 // A session row as the shared live derivation reads it (deriveLiveAt): the
 // replicated facts plus the base fields the rules branch on. ONE adapter for
@@ -25,10 +26,17 @@ export function liveFactsOf(s: {
   open_tasks?: unknown[] | null;
   open_tasks_at?: number | null;
   loop_state?: LiveFactsRow["loop_state"];
-}): LiveFactsRow {
+  activity?: { at: number } | null;
+  pending_since?: number | null;
+  person_waiting_since?: number | null;
+  send_held?: string | null;
+  thread_state_at?: number | null;
+  last_turn_at?: number | null;
+} & RunsInParentFacts): LiveFactsRow {
   return {
     status: s.status ?? "active",
     agent_type: s.agent_type ?? null,
+    runs_in_parent: runsInParentProcess(s),
     updated_at: s.updated_at ?? 0,
     message_count: s.message_count ?? 0,
     has_pending_messages: s.has_pending ?? null,
@@ -47,6 +55,12 @@ export function liveFactsOf(s: {
     open_tasks: s.open_tasks ?? null,
     open_tasks_at: s.open_tasks_at ?? null,
     loop_state: s.loop_state ?? null,
+    activity: s.activity ?? null,
+    pending_since: s.pending_since ?? null,
+    person_waiting_since: s.person_waiting_since ?? null,
+    send_held: s.send_held ?? null,
+    thread_state_at: s.thread_state_at ?? null,
+    last_turn_at: s.last_turn_at ?? null,
   };
 }
 
@@ -66,6 +80,14 @@ export function agentStatusAt(
     open_tasks: s.open_tasks ?? null,
     open_tasks_at: s.open_tasks_at ?? null,
   }, now);
+}
+
+// The row's stored is_unresponsive, as every card, dot and phone row reads it.
+// It is the server's answer as of the row's last change, so a quiet row fetched
+// before isUnservedSession exempted a subagent inside its parent's process
+// still says true. That exemption has no clock in it, so it is applied here.
+export function rowUnresponsive(s: { is_unresponsive?: boolean | null; has_pending?: boolean | null } & RunsInParentFacts): boolean {
+  return !!s.is_unresponsive && (!!s.has_pending || !runsInParentProcess(s));
 }
 
 // Settled at instant `now` by the shared rule — or retired: a killed row's
@@ -123,7 +145,7 @@ export type LivenessState =
   | "done"
   | "dormant";
 
-export function sessionLivenessState(session: {
+export function sessionLivenessState(session: RunsInParentFacts & {
   is_idle: boolean;
   message_count: number;
   is_pinned?: boolean;
@@ -139,7 +161,7 @@ export function sessionLivenessState(session: {
   inbox_killed_at?: number | null;
 }): LivenessState {
   if (session.session_error) return "error";
-  if (session.is_unresponsive) return "unresponsive";
+  if (rowUnresponsive(session)) return "unresponsive";
   if (session.is_pinned && session.is_idle) return "pinned";
   // "active" only while the shared live rule says so at this instant: a frozen
   // is_idle:false re-derives from the row's facts (the same rule the inbox

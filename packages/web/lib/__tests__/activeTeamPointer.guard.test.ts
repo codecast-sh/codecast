@@ -104,7 +104,6 @@ describe("active-team pointer", () => {
       "hooks/useWorkspaceArgs.ts",
       "hooks/useSyncTeamInboxSessions.ts",
       "hooks/useSyncSavedViews.ts",
-      "hooks/useConversationsWithError.ts",
       "hooks/useMentionQuery.ts",
       "hooks/useTeamFeed.ts",
       "hooks/useSyncTeamMembers.ts",

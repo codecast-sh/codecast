@@ -1,0 +1,26 @@
+{
+  "name": "settle blocked-pin-outlives-a-worker-report",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:blocked-pin-outlives-a-worker-report"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:blocked-pin-outlives-a-worker-report",
+    "title": "settle blocked-pin-outlives-a-worker-report"
+  },
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/blocked-pin-outlives-a-worker-report.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "9ed5049b-567f-4463-b970-e3446b14fa7b",
+  "createdAt": "2026-12-30T17:00:00.000Z"
+}

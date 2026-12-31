@@ -34,15 +34,18 @@ import { LOCKFILES } from "../land/scriptRuns.js";
 import { readBlobs, type RosterRow } from "../land/scan.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileAsync } from "../proc.js";
+import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
+import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
+import type { RunLive } from "./liveRuns.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
-import { originSupersedes, originTip } from "./originBranch.js";
+import { originHeld, originSupersedes, originTip, rewoundFrom } from "./originBranch.js";
 import { ownLinesOf } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
 import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
 import { reclaimMovedWorktree } from "./movedWorktree.js";
+import { checkEarlierTree, nothingToFreeze, refuseLooseTree, refuseOthersLeftovers } from "./freezeChecks.js";
 export { resumeAfterFix } from "./movedWorktree.js";
 import type { RunHands } from "../lineTrialBranch.js";
 export { frozenChangeContext, sessionMatches, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
@@ -57,16 +60,12 @@ export class NoSessionChange extends Error {
 }
 
 /**
- * Fetched first, as a ship plan fetches, so the stale-copy guard and the replay read upstream as it is now. Offline,
- * slow or asking for credentials, it gives up and upstream reads as last fetched.
+ * Fetched first, as a ship plan fetches, so the stale-copy guard and the replay read upstream as it is now. Offline or
+ * refused, upstream reads as last fetched; so does one MAIN_WAIT_MS does not finish, whose download goes on by itself.
  */
 async function fetchUpstream(root: string, upstream: string): Promise<void> {
-  if (upstream !== "HEAD") await fetchRef(root, upstream.split("/")[0], upstream.split("/").slice(1).join("/")).catch(() => {});
-}
-
-/** A fetch that gives up after a minute and never prompts for credentials. */
-function fetchRef(root: string, remote: string, refspec: string) {
-  return execFileAsync("git", ["-C", root, "fetch", "--quiet", remote, refspec], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const [remote, ...branch] = upstream.split("/");
+  if (upstream !== "HEAD") await waitAtMost(fetchRemote(root, ["--quiet", remote, branch.join("/")]), MAIN_WAIT_MS);
 }
 
 /** Each of `paths` that `commit` holds, with its blob; a path it lacks is absent. */
@@ -186,7 +185,7 @@ export async function previewSessionChange(root: string, session: string, only?:
     .map((p) => ({ path: p, why: `its last commit came after this session's edits, which are still uncommitted, and they cannot be cut apart from another session's lines (${lines.tangled(p)}), so it stays out until those lines are committed` }));
   // A fix the session wrote after the brief to a file another run holds is said, so the brief names where it went.
   const elsewhere = ownPaths.filter((p) => claimed.has(p) && !named(mine, p) && fixedBy(mine, p))
-    .map((p) => ({ path: p, why: `${CLAIMED_BY} ${claimed.get(p)} of this session froze it, so it ships there; name it with --only to move it into this change` }));
+    .map((p) => ({ path: p, why: `${CLAIMED_BY} ${claimed.get(p)} of this session froze it, so it ships there` }));
   const held = [...wrote.filter((p) => heldWhy(p)).map((p) => ({ path: p, why: heldWhy(p)! })), ...tangled, ...elsewhere];
   const kept = wrote.filter((p) => !heldWhy(p)).sort();
   // A file another session also changed goes in with only this session's lines when they can be told apart; one the
@@ -213,7 +212,8 @@ export async function previewSessionChange(root: string, session: string, only?:
  */
 export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string>; branchWas?: string }): Promise<FrozenChange> {
   const { frozen, upstream, session: id, conversation, paths, shared, held, leftOut, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince, keep: opts.keep, claimed: opts.claimed });
-  if (!paths.length) throw new Error(`Session ${id} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}${leftOut.length ? ` (left out: ${leftOut.map((l) => `${l.path}, ${l.why}`).join("; ")})` : ""}`);
+  const nothing = nothingToFreeze({ session: id, paths, held, leftOut });
+  if (nothing) throw new Error(nothing);
   const cut = await cutChange(root, frozen, upstream, [{ message: defaultMessage(opts.title ?? null, paths), paths }], opts.branch, opts.branchWas);
   return {
     source: "session", session: id, ...(conversation ? { conversation } : {}), ...cut, ...(landed ? { landed } : {}), branch: opts.branch, worktree: opts.worktree, paths, shared, held, ...(leftOut.length ? { left_out: leftOut } : {}),
@@ -314,33 +314,6 @@ export class WorktreeMovedError extends Error {
   }
 }
 
-/** A branch here holds commits origin never had: moving it to origin's tip would drop them. */
-export class UnpushedCommitsError extends Error {}
-
-/**
- * Bring origin's `branch` into the local branch of that name. A plain `fetch origin +b:b` is refused while a worktree
- * has `b` checked out (the run's own worktree does), so the tip is fetched alone and the ref moved with update-ref.
- * Origin's copy may be rewritten (each refreeze of a session's change force-pushes it), so the local branch may move
- * anywhere origin has been; what it never does is drop commits that only exist here. Those are commits neither in
- * origin's tip now nor in the tip last fetched from it (kept in refs/remotes/origin/<branch>, as originTip keeps it),
- * and they refuse the move with UnpushedCommitsError.
- */
-export async function fetchBranch(root: string, branch: string): Promise<string> {
-  const ref = (name: string) => git(root, ["rev-parse", "--verify", "--quiet", name]).then((s) => s.trim()).catch(() => "");
-  const within = (rev: string, of: string) => !!of && git(root, ["merge-base", "--is-ancestor", rev, of]).then(() => true, () => false);
-  // Read before the fetch: a clone's default refspec makes `fetch origin <ref>` move refs/remotes/origin/<branch> too.
-  const fetched = await ref(`refs/remotes/origin/${branch}`);
-  await git(root, ["fetch", "--quiet", "origin", `refs/heads/${branch}`]);
-  const tip = (await git(root, ["rev-parse", "FETCH_HEAD"])).trim();
-  const local = await ref(`refs/heads/${branch}`);
-  if (local && local !== tip && !(await within(local, tip)) && !(await within(local, fetched))) {
-    throw new UnpushedCommitsError(`${branch} here has commits origin does not (its tip ${local.slice(0, 10)}): moving it to origin's ${tip.slice(0, 10)} would drop them. Push them (git push origin ${branch}) or set them aside on another branch, then run this again`);
-  }
-  await git(root, ["update-ref", `refs/heads/${branch}`, tip]);
-  await git(root, ["update-ref", `refs/remotes/origin/${branch}`, tip]);
-  return tip;
-}
-
 /**
  * Put a change frozen for a run into the run's workspace `slug`, which an earlier run of the same flow and task may have
  * made (runner.ts runSlug names it per flow and task, not per branch; `earlier` is its tree). `acquire` makes or reuses
@@ -354,12 +327,21 @@ export async function fetchBranch(root: string, branch: string): Promise<string>
  * at work in the earlier tree refuses (clearTree), saying what to do, before anything of it moves.
  */
 export async function putChangeInWorktree(repo: string, slug: string, earlier: string | null, change: Pick<FrozenChange, "branch" | "tip">, task: string, acquire: () => Promise<void>, hands?: RunHands): Promise<void> {
+  if (earlier) requireOwnCheckout(earlier, slug);
+  // Asked again here, before anything moves: a placed run's machine has not asked, and the tree may have changed since.
+  if (earlier) await checkEarlierTree(slug, earlier, change.branch, [change.tip], task, repo, hands);
   const on = earlier ? await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   if (earlier && on !== change.branch) {
-    if (!on) throw new Error(`The run's worktree ${earlier} is on no branch, so it cannot go onto the change's branch ${change.branch}: keep what it holds on a branch, release it (cast ws destroy ${slug}), then run this change again`);
-    const { freeBranch } = await import("../lineTrialBranch.js");
-    const freed = await freeBranch(repo, slug, on, task, hands);
-    if (freed?.committed) console.error(`Committed what an earlier run left uncommitted in ${earlier} onto ${on} as ${(await git(repo, ["rev-parse", on])).slice(0, 10)}, and released that worktree for ${change.branch}`);
+    if (!on) {
+      // Asked again once the tree is clear: a hand stopped there may commit or write on its way out.
+      await (await import("../lineTrialBranch.js")).clearTree(earlier, hands);
+      await refuseLooseTree(slug, earlier, change.branch, [change.tip]);
+      await (await import("../workspace/lifecycle.js")).releaseWorkspace(repo, slug);
+    } else {
+      const { freeBranch } = await import("../lineTrialBranch.js");
+      const freed = await freeBranch(repo, slug, on, task, hands, () => refuseOthersLeftovers(earlier, on, task, hands));
+      if (freed?.committed) console.error(`Committed what an earlier run left uncommitted in ${earlier} onto ${on} as ${(await git(repo, ["rev-parse", on])).slice(0, 10)}, and released that worktree for ${change.branch}`);
+    }
   }
   await acquire();
   if (earlier && on === change.branch) await (await import("../workspace/reinstall.js")).resetAndReinstall(earlier, change.tip);
@@ -487,11 +469,11 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, branch
  * `since` (the fix's brief) even when the change's list does not name it, unless another live run of the session
  * froze it (claimedByOtherRuns); one whose files upstream now holds as the checkout does comes back as it was, landed.
  */
-async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas: string, since?: number): Promise<FrozenChange> {
+export async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas?: string, since?: number, placedLive?: RunLive): Promise<FrozenChange> {
   try {
     return await freezeSessionChange(root, before.conversation ?? before.session!, {
       branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since,
-      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before), branchWas,
+      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before, placedLive), branchWas,
     });
   } catch (err) {
     const landed = err instanceof NoSessionChange ? await pathsLandedOn(root, before.paths, before.tip) : null;
@@ -598,15 +580,20 @@ async function carryOntoFreeze(root: string, before: FrozenChange, change: Froze
 
 /**
  * Every head the run's own stations put on origin's branch since it started, so origin held each: the PR station's
- * push and what it stands for (pr.json `head_sha`, `local_sha`, the round's `rebases`), and the rebases Merge and the
- * PR station pushed (rebase.json's chain).
+ * push and what it stands for (pr.json `head_sha`, `local_sha`, the round's `rebases`), and the rebases stations
+ * recorded (rebase.json's chain) as far as origin had them. A station records a rebase before it pushes it, and a
+ * landing's never goes on the change's branch, so a link alone proves nothing: the chain counts up to its last head
+ * origin held (originHeld), each being the one before it moved.
  */
-function pushedHeads(runDir: string, branch: string): string[] {
+async function pushedHeads(root: string, runDir: string, branch: string): Promise<string[]> {
   const read = (file: string): Record<string, any> | null => { try { return JSON.parse(fs.readFileSync(path.join(runDir, file), "utf-8")); } catch { return null; } };
   const pr = read("pr.json");
   const mine = pr?.branch === branch ? pr : null;
-  const links = [...((mine?.rebases ?? []) as Array<{ from?: unknown; to?: unknown }>), ...readRebaseChain(runDir)];
-  const heads = [mine?.head_sha, mine?.local_sha, ...links.flatMap((r) => [r.from, r.to])];
+  const rebases = (mine?.rebases ?? []) as Array<{ from?: unknown; to?: unknown }>;
+  const links = readRebaseChain(runDir);
+  const chain = links.length ? [links[0].from, ...links.map((l) => l.to)] : [];
+  while (chain.length && !(await originHeld(root, branch, chain[chain.length - 1], []))) chain.pop();
+  const heads = [mine?.head_sha, mine?.local_sha, ...rebases.flatMap((r) => [r.from, r.to]), ...chain];
   return [...new Set(heads.filter((h): h is string => typeof h === "string" && !!h))];
 }
 
@@ -622,21 +609,36 @@ function pushedHeads(runDir: string, branch: string): string[] {
  * branch here that sits on none of those, while origin moved off its tip at the last freeze, was rebased: the run
  * cannot tell its own commits from origin's, and refuses. With nothing recorded at all, origin held nothing of the
  * branch until someone pushed it, and only what the branch here adds over the branch as the run found it is the run's own. Nothing is pushed: the PR station
- * pushes the branch. A worktree rewritten off the last freeze is the change as it stands. A conflict refuses, and
- * nothing moves.
+ * pushes the branch. A worktree the run's station rebased is the change as last frozen, moved; one rewritten off the
+ * last freeze otherwise is the change as it stands. A conflict refuses, and nothing moves.
  */
 async function branchCarry(root: string, runDir: string, before: FrozenChange, head: string, top: string): Promise<{ tip: string; remote_tip?: string }> {
   const remote = await originTip(root, before.branch);
   if (!remote) return { tip: top };
   const seen = { remote_tip: remote };
+  const against = `origin's ${before.branch} at ${remote.slice(0, 10)}`;
+  const pushed = await pushedHeads(root, runDir, before.branch);
   if (!(await isAncestor(root, before.tip, head))) {
+    // Rebased by the run's own station, which recorded it, and origin moved since (ct-116871): the rebase is the change as
+    // last frozen, and what the run holds past what origin ever held goes straight on origin's tip. Put back on the last
+    // freeze first, an edit that suits the newer main would conflict with the older one.
+    const under = await frozenUnder(runDir, before.tip, head, (base, at) => isAncestor(root, base, at));
+    if (under && ![before.tip, before.remote_tip, ...pushed].includes(remote) && !(await rewoundFrom(root, before.branch, head, remote))) {
+      const over = (await git(root, ["rev-list", "--topo-order", `${under}..${head}`])).split("\n").filter(Boolean);
+      for (const from of [...over, under]) {
+        if (await originHeld(root, before.branch, from, [remote])) return { tip: from === top ? remote : await replayCarry(root, from, top, remote, against), ...seen };
+      }
+      // Origin never held the rebase, as with a landing's: what it lacks of the last freeze goes on its tip first.
+      const frozen = await branchCarry(root, runDir, before, before.tip, before.tip);
+      return under === top ? frozen : { ...frozen, tip: await replayCarry(root, under, top, frozen.tip, against) };
+    }
     // Rewritten off the last freeze: the worktree is the change, unless origin has superseded it since. Union's PR
     // station moves the worktree onto origin's tip without a freeze; the session then rebases and pushes again from its
     // own checkout, and the worktree's copy is the stale one (ct-102179).
     if (!(await originSupersedes(root, before.branch, head, remote))) return { tip: top, ...seen };
-    return { tip: top === head ? remote : await replayCarry(root, head, top, remote, `origin's ${before.branch} at ${remote.slice(0, 10)}`), ...seen };
+    return { tip: top === head ? remote : await replayCarry(root, head, top, remote, against), ...seen };
   }
-  const recorded = [...new Set([...(before.remote_tip ? [before.remote_tip] : []), ...pushedHeads(runDir, before.branch)])];
+  const recorded = [...new Set([...(before.remote_tip ? [before.remote_tip] : []), ...pushed])];
   // What this checkout fetched since the last freeze; with no time recorded for it, nothing counts.
   const since = before.frozen_at ? Math.floor(before.frozen_at / 1000) : Infinity;
   const fetched = ((await gitTry(root, ["reflog", "show", "-n", "50", "--date=unix", "--format=%H %gd", `refs/remotes/origin/${before.branch}`])) ?? "").split("\n");
@@ -669,7 +671,7 @@ async function branchCarry(root: string, runDir: string, before: FrozenChange, h
   // What origin's tip already holds is not replayed: from rises to where the two last met, when that is above it.
   const met = await gitTry(root, ["merge-base", remote, top]);
   if (met && met !== from && (await isAncestor(root, from, met))) from = met;
-  return { tip: from === top ? remote : await replayCarry(root, from, top, remote, `origin's ${before.branch} at ${remote.slice(0, 10)}`), ...seen };
+  return { tip: from === top ? remote : await replayCarry(root, from, top, remote, against), ...seen };
 }
 
 /** Whether a change is frozen again from a checkout (the session's own edits, or a checkout's), not read off its branch. */
@@ -710,10 +712,11 @@ async function refuseCommittedCredentials(root: string, last: string, head: stri
  * one still moving after that is left as it is. Returns the new change, whether
  * anything moved, and what the carry held out.
  */
-export async function refreezeSessionChange(root: string, runDir: string, worktreePath: string | null, opts: { roster?: Roster; since?: number; resume?: string | null } = {}): Promise<{ change: FrozenChange; moved: boolean; held: FrozenChange["held"] }> {
+export async function refreezeSessionChange(root: string, runDir: string, worktreePath: string | null, opts: { roster?: Roster; since?: number; resume?: string | null; placedLive?: RunLive } = {}): Promise<{ change: FrozenChange; moved: boolean; held: FrozenChange["held"] }> {
   const { readFrozenChange, writeFrozenChange } = await import("./flowChangeFile.js");
   const before = readFrozenChange(runDir);
   if (!before || (rebuiltFrom(before) && !before.session && before.source !== "checkout")) throw new Error("The run's change did not come from a session, so there is no session's change to freeze again");
+  if (worktreePath) requireOwnCheckout(worktreePath);
   const rebuilt = rebuiltFrom(before);
   // A named branch is the change: a session that moved the worktree off it (to fix the change from elsewhere) pushed the fix there.
   const on = !rebuilt && worktreePath ? await gitTry(worktreePath, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : before.branch;
@@ -742,7 +745,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       await refuseCommittedCredentials(root, under, head);
       // What the worktree holds over that rebase is the session's own, carried as if made on the change as last frozen.
       const own = under === before.tip ? top : top === under ? before.tip : await replayCarry(root, under, top, before.tip, "the change as last frozen");
-      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since);
+      change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since, opts.placedLive);
       // The freeze moved the branch to its tip, or left it (a change that came back landed): anywhere else, something committed.
       left = await branchAt();
       if (left !== change.tip && left !== branchWas) throw committedOn(before.branch, left, change.tip);

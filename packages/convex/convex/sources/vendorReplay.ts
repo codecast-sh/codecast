@@ -134,7 +134,11 @@ export async function importVendorRecording(
     ...(rec.read_to && dom ? { read_to: { ...rec.read_to, ...(carry_key ? { carry_key } : {}), at: Date.now() } } : {}),
   });
   // The copy already held more than this read (replays.importShrinks): it stays as it was.
-  if (!imported.saved) return { replay_id: imported.replay_id, short_id: imported.short_id, imported: false, truncated: false };
+  if (!imported.saved) {
+    // And it is held: left as it was, it is the first recording the sweep wants again, every time, and nothing behind it is ever read. One PostHog is still writing has more in minutes; for any other, the same read is refused again.
+    if (existing?.imported) await ctx.runMutation(internal.replays.deferVendorRefresh, { replay_id: imported.replay_id, ...(rec.realtime ? { retry_at: Date.now() + VENDOR_REFRESH_RETRY.realtime_ms, why: "realtime" } : { retry_at: Date.now() + REST_STALLED_HOLD_MS, why: "failed" }) });
+    return { replay_id: imported.replay_id, short_id: imported.short_id, imported: false, truncated: false };
+  }
   if (opts.rest && (rec.truncated || rec.realtime)) {
     if (rec.rest && capture.carry && dom) await beginImportRest(ctx, { replay_id: imported.replay_id, source_id: input.source_id, external_id: input.external_id, carry: capture.carry, rest: rec.rest });
     // A start whose rest cannot be read part by part: a recording PostHog is still writing (its parts exist in minutes), or a mobile capture. Opening it again must not read the start again before then.
@@ -162,6 +166,13 @@ async function storeDomCapture(input: { source_id: Id<"event_sources">; external
 /** The adapter's words for a recording the vendor no longer has (past retention, deleted). */
 const VENDOR_GONE = /answered 4(?:04|10)\b|has nothing at|has no snapshots for recording/;
 
+/** How long a rate limited call was told to wait: its Retry-After, or PostHog's "Expected available in N seconds" once the error crossed an action and kept only its message. */
+export function vendorRetryAfterMs(err: unknown): number {
+  if (err instanceof VendorCallError && err.retry_after_ms !== undefined) return err.retry_after_ms;
+  const said = /available in (\d+) seconds?/i.exec(err instanceof Error ? err.message : String(err));
+  return said ? Number(said[1]) * 1000 : 0;
+}
+
 /**
  * When a failed refresh may ask the vendor again: a month once it says the
  * recording is gone, else an hour or its Retry-After. The adapter runs as its
@@ -177,7 +188,7 @@ export function vendorRefreshHold(err: unknown, now: number): { retry_at: number
   const status = err instanceof VendorCallError ? err.status : undefined;
   const message = err instanceof Error ? err.message : String(err);
   if (status === 404 || status === 410 || VENDOR_GONE.test(message)) return { retry_at: now + VENDOR_REFRESH_RETRY.gone_ms, why: "gone" };
-  const after = err instanceof VendorCallError ? (err.retry_after_ms ?? 0) : 0;
+  const after = vendorRetryAfterMs(err);
   const limited = status === 429 || /answered 429\b|rate.?limit|throttl/i.test(message);
   return { retry_at: now + Math.max(VENDOR_REFRESH_RETRY.failed_ms, after), why: limited ? "rate_limit" : "failed" };
 }
@@ -220,6 +231,15 @@ export const importLinked = action({
 /** How long a chain may go without a step before it is taken for dead (shared REPLAY_REST). */
 export const REST_STALL_MS = REPLAY_REST.stall_ms;
 export const REACH_UNKNOWN_MS = REPLAY_REST.reach_unknown_ms;
+/**
+ * How long a recording is held when the next try would end as this one did: a
+ * chain that stalled (the same part runs out of memory again), or a read from
+ * the start that the longer copy refused. The hour a failure waits
+ * (VENDOR_REFRESH_RETRY.failed_ms) only re-ran the same step every hour for
+ * the recording's 30 days at PostHog. A week still lets a later deploy that
+ * reads parts in less memory finish it.
+ */
+export const REST_STALLED_HOLD_MS = 7 * 86_400_000;
 export { needsRest };
 
 /** Why importLinked read nothing for a copy it was asked about. */

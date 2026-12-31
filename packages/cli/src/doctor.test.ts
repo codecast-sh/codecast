@@ -8,7 +8,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { pickDoctorProjectDir, exportHasToken, resolveStubRuntime, STUB_SOURCE, loopHangCheck, daemonDownDetail } from "./doctor.js";
+import { conversationCheck, pickDoctorProjectDir, exportHasToken, loopHangCheck, daemonDownDetail } from "./doctor.js";
+import { resolveStubRuntime, STUB_SOURCE } from "./doctorStub.js";
 import { writeDaemonExitStamp, writeHangMarker, type HangMarker } from "./daemonMarkers.js";
 import { parseSessionFile } from "./parser.js";
 import { TEST_SCRATCH_DIRNAME } from "./syncScope.js";
@@ -18,6 +19,12 @@ import type { ProcRow } from "./processTable.js";
 import type { killProcessTree } from "./processTable.js";
 
 const baseConfig = { auth_token: "t", convex_url: "https://x.example" } as unknown as Config;
+
+test("a slow backlog scan leaves the live probe free to run without reporting a clear queue", async () => {
+  const { doctorBacklog } = await import("./doctor.js");
+  expect(await doctorBacklog(() => new Promise<never>(() => {}), 5)).toBeNull();
+  expect(await doctorBacklog(() => [])).toEqual([]);
+});
 
 describe("pickDoctorProjectDir", () => {
   test("sync all: defaults to a dir under the config dir", () => {
@@ -213,6 +220,7 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => livePid,
       uid: () => 501,
       selfPid: 999,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async targets => { killed.push(targets); return { terminated: 0, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed).toEqual([]);
@@ -227,6 +235,7 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => 100,
       uid: () => undefined,
       selfPid: 999,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async targets => { killed.push(targets); return { terminated: 0, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed).toEqual([]);
@@ -243,6 +252,7 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => 100,
       uid: () => 501,
       selfPid: 201,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async targets => { killed.push(targets); return { terminated: 0, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed).toEqual([]);
@@ -261,10 +271,27 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => 100,
       uid: () => 501,
       selfPid: 999,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async pids => { killed.push(pids); return { terminated: pids.length, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed.map(rows => rows.map(r => r.pid))).toEqual([[201, 200]]);
     expect(cleanup).toEqual(["reaped stale tmux server(s) 200"]);
+  });
+
+  test("leaves a server alone that is not shown to have sat on the default socket", async () => {
+    const { checkDoctorTmuxServers } = await import("./doctor.js");
+    const { parseProcessTable } = await import("./processTable.js");
+    const killed: ProcRow[][] = [];
+    const result = await checkDoctorTmuxServers({ reapTmux: true }, [], {
+      snapshotProcessTable: () => parseProcessTable("100 1 501 tmux new-session\n200 1 501 tmux new-session\n201 200 501 node server.js"),
+      liveTmuxServerPid: async () => 100,
+      uid: () => 501,
+      selfPid: 999,
+      onDefaultTmuxSocket: () => false,
+      killProcessTree: (async targets => { killed.push(targets); return { terminated: 0, killed: 0 }; }) as typeof killProcessTree,
+    });
+    expect(killed).toEqual([]);
+    expect(result).toMatchObject({ ok: true, detail: "no safely reapable stale servers" });
   });
 
   test("never reaps the generation holding more agents than the live server", async () => {
@@ -277,6 +304,7 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => 100,
       uid: () => 501,
       selfPid: 999,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async pids => { killed.push(pids); return { terminated: pids.length, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed).toEqual([]);
@@ -289,4 +317,10 @@ test("doctor runtime can capture a real child's stdout before using it as a meas
   const result = spawnSync(process.execPath, ["-e", "process.stdout.write('doctor-runtime-ready')"], { encoding: "utf-8" });
   expect(result.stdout, "Subprocess capture failed; invoke this file with an explicit ./ path, not a Bun discovery filter").toBe("doctor-runtime-ready");
   expect(result.status).toBe(0);
+});
+
+test("a conversation that arrives late is slow sync, and only one that never arrives is broken", () => {
+  expect(conversationCheck("jx7abcdefghijkl", 9_000).status).toBe("pass");
+  expect(conversationCheck("jx7abcdefghijkl", 58_000)).toMatchObject({ status: "warn", elapsedMs: 58_000 });
+  expect(conversationCheck(undefined, 180_000)).toMatchObject({ status: "fail", detail: expect.stringContaining("after 180s") });
 });

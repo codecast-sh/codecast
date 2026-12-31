@@ -44,3 +44,14 @@ test("the heartbeat mutation leaves the wake list to the query, so it never read
   expect(await t.query(api.users.getWakeDevices, { api_token: TOKEN })).toEqual([{ device_id: "box", label: "Cloud Linux" }]);
   expect(await t.query(api.users.getWakeDevices, { api_token: "wrong" })).toEqual([]);
 });
+
+test("a cloud host that is switched off is left out of the beat's list", async () => {
+  const t = await setup();
+  await t.run(async (ctx) => {
+    const box = (await ctx.db.query("devices").collect()).find((d) => d.device_id === "box")!;
+    const { _id, _creationTime, ...row } = box;
+    await ctx.db.insert("devices", { ...row, device_id: "off-box", reserved_for: "off" });
+    await ctx.db.insert("devices", { ...row, device_id: "kept-box", reserved_for: "records, until lifted" });
+  });
+  expect((await beat(t, { device_id: "laptop" })).wake_devices.map((d: any) => d.device_id).sort()).toEqual(["box", "kept-box"]);
+});

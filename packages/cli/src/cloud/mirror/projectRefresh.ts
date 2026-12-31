@@ -5,7 +5,7 @@ import { readHosts } from "../../browser/cloudHost.js";
 import { defaultConfigDir } from "../../config/configDir.js";
 
 import { remoteHome, type RemoteHost } from "../../remote/session-move.js";
-import { withMirrorLock } from "./apply.js";
+import { withMirrorLock } from "./lock.js";
 import { assertSafePath } from "./bundle.js";
 import { INSTRUCTION_FILE_RE } from "./discovery.js";
 

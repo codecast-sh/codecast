@@ -52,8 +52,12 @@ describe("buildLaunchdKickstartCommand", () => {
   // respawn after exit (observed: KeepAlive silently did not respawn, daemon stayed
   // dead for hours). A malformed command here means the daemon never recovers, so the
   // exact shape is load-bearing.
-  test("targets the daemon job in the user's gui domain with kill-before-start", () => {
-    expect(buildLaunchdKickstartCommand(501)).toBe(
+  test("a delayed update kick leaves an already running successor alone", () => {
+    expect(buildLaunchdKickstartCommand(501)).toBe("sleep 1; launchctl kickstart gui/501/sh.codecast.daemon");
+  });
+
+  test("stalled timers still get an external kill", () => {
+    expect(buildLaunchdKickstartCommand(501, true)).toBe(
       "sleep 1; launchctl kickstart -k gui/501/sh.codecast.daemon",
     );
   });

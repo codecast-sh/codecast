@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import * as L from "../ledgers";
+import { flowRunLedger } from "../shipLedger";
 import { prMergeLedger } from "../prLedgers";
 import { ledgerLines, roleOnlineLedger } from "../roleOnline";
 import { rotateWebhookLedger } from "../webhookLedger";
@@ -86,8 +87,8 @@ test("rotating a key says what the old key carries and when it stops, at a glanc
 
 test("shipping several sessions at once counts a run for each", () => {
   const stages = [{ label: "CI", who: "command", loops: [] }, { label: "Review", who: "agent", loops: [{ label: "fix" }] }];
-  const one = L.flowRunLedger({ flow: "Change", session: "Opt-out repair", stages, asks: ["Ship it?"], ends: [] });
-  const ten = L.flowRunLedger({ flow: "Change", session: "10 finished sessions in ~/src/app", count: 10, stages, asks: ["Ship it?"], ends: [] });
+  const one = flowRunLedger({ flow: "Change", session: "Opt-out repair", stages, asks: ["Ship it?"], ends: [] });
+  const ten = flowRunLedger({ flow: "Change", session: "10 finished sessions in ~/src/app", count: 10, stages, asks: ["Ship it?"], ends: [] });
   assertGlance(one);
   assertGlance(ten);
   assert.deepEqual(one.figures.map((f) => f.value), ["2", "1", "1"]);

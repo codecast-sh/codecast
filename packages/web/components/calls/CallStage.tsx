@@ -1,4 +1,5 @@
 import { Fragment, memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { tActive } from "@codecast/shared/i18n";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
@@ -32,6 +33,7 @@ import { parseRoomKey } from "@codecast/shared/contracts";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useAction } from "convex/react";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useRoomTranscribeOff, useRoomWordsPublic } from "../../hooks/useRoomTranscribeOff";
@@ -168,7 +170,7 @@ const MEMBER_STAGE_HOST: StageHost = {
  *  speaking is not one of them: LiveKit reports it many times a minute, and
  *  the tiles read it themselves (MEMBER_STAGE_HOST.useSpeaking). */
 const callStageSig = (c: any) =>
-  `${c.phase}|${c.roomKey}|${c.muted}|${c.camera}|${c.sharing}|${!!c.reconnecting}|${c.errorFix}|${c.error}`;
+  `${c.phase}|${c.roomKey}|${c.muted}|${c.camera}|${c.sharing}|${!!c.reconnecting}|${!!c.stalled}|${c.errorFix}|${c.error}`;
 function memberStageHost(roomKey: string | null, openPersonMenu: StageHost["openPersonMenu"]): StageHost {
   if (!roomKey) return MEMBER_STAGE_HOST;
   return {
@@ -615,10 +617,10 @@ export function CallStage({
 
       {/* The stage itself. */}
       <div className="relative flex min-h-0 flex-1 gap-2 px-3 pb-3 pt-3">
-        {call.reconnecting && (
+        {(call.reconnecting || call.stalled) && (
           <span className="pointer-events-none absolute left-1/2 top-4 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-sol-yellow/40 bg-sol-bg/90 px-2.5 py-1 font-mono text-[12px] text-sol-yellow">
             <span className="h-1.5 w-1.5 rounded-full bg-sol-yellow" />
-            reconnecting
+            {call.reconnecting ? "reconnecting" : tActive("slow connection, still trying")}
           </span>
         )}
         {!call.reconnecting && <CallAudioNotice roster={roster} />}
@@ -927,7 +929,7 @@ const ThreadRail = memo(function ThreadRail({
     (handle: HTMLElement) => (handle.parentElement?.parentElement?.clientWidth ?? Infinity) - stageMinW,
     [stageMinW],
   );
-  const call = useQueryNoThrow(
+  const call = useStoredQuery(
     api.transcripts.webGetCall,
     live ? { transcript_id: live.transcript_id as any } : "skip",
   ).data as RoomThreadCall | null | undefined;

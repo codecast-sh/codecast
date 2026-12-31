@@ -22,10 +22,6 @@ import { type Result, OWN_SCAN_READ, echo, readable } from "./priorityRead";
 import { doTaskMove } from "./priorityWrite";
 import { heldKeysFor } from "./lib/accessKeys";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
-import { ensurePrioritySession } from "./prioritySessions";
-import { findConversationByAnyRef } from "./conversationSessionLookup";
-import { actingPersonOf } from "./lib/userSend";
-import { latestLineFrom } from "./lib/priorityNotes";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 
 type Ctx = { db: any; scheduler?: any };
@@ -46,18 +42,13 @@ async function ownerFor(ctx: Ctx, viewer: Id<"users">, workspace: string, owner:
  * A new active priority in `workspace` (one createWorkContext resolved, so
  * the caller is a member), owned by the caller or a teammate
  * there, last in its owner's order (as a restore places one). Status and rank
- * stay the pass's to change, as for one it created. For an owner in the
- * priority-sessions rollout its session starts at once; one the listener
- * starts from a call passes the call's `passages`, which its brief's short
- * first turn reads; one a person typed passes their words as `origin`
- * (typedOrigin). One a teammate files for its owner says so, and only that
- * (never the teammate's typed line), which gives it the same short first
- * turn: the owner decides whether it is theirs.
+ * stay the pass's to change, as for one it created. It starts no orchestrator:
+ * its owner does, from its goal line.
  */
 export async function doCreate(
   ctx: Ctx,
   viewer: Id<"users">,
-  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string; passages?: string; origin?: string; call_item?: string; client_key?: string },
+  args: { workspace: string; title: string; summary?: string; owner?: string; from_call?: string; call_item?: string; client_key?: string },
 ): Promise<Result<{ short_id: string; title: string; owner_id: Id<"users"> }>> {
   const title = args.title.trim();
   if (!title) return { error: "a priority needs a title" };
@@ -84,11 +75,6 @@ export async function doCreate(
     ...(args.client_key ? { client_key: args.client_key } : {}),
   }, now);
   await askRerun(ctx, owner, args.workspace);
-  const passages = args.passages?.trim();
-  const byTeammate = String(owner) !== String(viewer) ? `${(await ctx.db.get(viewer))?.name?.trim() || "a teammate"} created it for them, so it is theirs to take on or set aside.` : undefined;
-  // A teammate's typed line stays in their own session: the owner's brief says only who created it.
-  const origin = passages ? `the listener started it from a call. The passages it started from:\n\n${passages}` : byTeammate ?? args.origin;
-  await ensurePrioritySession(ctx, id, { now, ...(origin ? { origin } : {}) });
   return { short_id, title, owner_id: owner };
 }
 
@@ -113,11 +99,7 @@ export async function doWebCreate(
     .take(OWN_SCAN_READ);
   const made = mine.find((p) => p.client_key === args.client_key);
   if (made) return echo(ctx, viewer, made._id);
-  const name = (await ctx.db.get(viewer))?.name?.trim() || "The person";
-  const origin = args.task
-    ? `${name} made it from task ${args.task}.`
-    : args.call_item?.trim() ? `${name} made it from a call's action item: "${args.call_item.trim()}".` : undefined;
-  const res = await doCreate(ctx, viewer, { workspace: args.workspace, title: args.title, from_call: args.from_call, call_item: args.call_item, client_key: args.client_key, origin });
+  const res = await doCreate(ctx, viewer, { workspace: args.workspace, title: args.title, from_call: args.from_call, call_item: args.call_item, client_key: args.client_key });
   if ("error" in res) return res;
   if (args.task) {
     const moved = await doTaskMove(ctx, viewer, args.task, res.short_id);
@@ -126,22 +108,6 @@ export async function doWebCreate(
   }
   const row: Doc<"priorities"> = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", res.short_id)).first();
   return echo(ctx, viewer, row._id);
-}
-
-/**
- * Why a priority a person typed was started, in their own words: their latest
- * line typed in the session they created it from (latestLineFrom, the stamp
- * `tell` uses), for its session's brief. Undefined, so the brief says only
- * that they created it, when the call names no session of theirs that they
- * are driving, or they typed nothing there.
- */
-export async function typedOrigin(ctx: Ctx, viewer: Id<"users">, conversationRef: string | undefined): Promise<string | undefined> {
-  const conv: Doc<"conversations"> | null = conversationRef ? await findConversationByAnyRef(ctx, conversationRef, viewer) : null;
-  if (!conv || String(conv.user_id) !== String(viewer) || String(actingPersonOf(conv, viewer)) !== String(viewer)) return undefined;
-  const line = (await latestLineFrom(ctx, conv._id, viewer))?.trim();
-  if (!line) return undefined;
-  const me: Doc<"users"> | null = await ctx.db.get(viewer);
-  return `${me?.name?.trim() || "the person"} created it from session ${conv.short_id ?? String(conv._id)}, after typing: "${line}".`;
 }
 
 /**

@@ -1,13 +1,8 @@
 // Pausing production and rolling it back (docs/architecture/deploys.md DP17): the rules every reader shares, the
 // server, the CLI and the Deploys page.
 
-/** A role's authority grant to pause, lift and roll back production (org-hire.md H4): the Release Captain holds it. */
-export const PAUSE_AUTHORITY_ID = "production-pause";
-export const PAUSE_AUTHORITY_KIND = "write";
-export const PAUSE_AUTHORITY_LABEL = "Pause, lift and roll back production; separate from any deploy grant";
-
-/** Who holds the pause: team admins and members an admin granted it, and a role holding PAUSE_AUTHORITY_ID. */
-export const PAUSE_HOLDERS = "founders, engineers and the Release Captain";
+/** People who hold the production pause permission. */
+export const PAUSE_HOLDERS = "team admins and members granted the production pause permission";
 
 /** A file a database migration lives in: a revert of it cannot take the schema back. */
 const MIGRATION_PATH_RE = /(^|\/)(migrations?|drizzle)\//i;
@@ -50,7 +45,7 @@ export type DeployPauseView = {
   by: string;
   reason: string;
   at: number;
-  /** Who lifts it: the commit it waits for, else the person who paused or the Release Captain. */
+  /** Who lifts it: the commit it waits for, else the person who paused. */
   lifts: string;
   rollback: string | null;
   until: null | { task: string | null; kind: "revert" | "fix_forward"; migrations: string[]; commits: number };

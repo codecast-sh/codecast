@@ -5,6 +5,7 @@
 // Find check, the reviewer (pinning the round's nonce as its prompt asks), Deploy, and the session the change came
 // from, which commits its fix to the branch when a brief reaches it. A fake `gh` records any call: nothing in this
 // flow may open a pull request. Each test file calls usePersonalSandbox() once.
+import { unresolvedInbox } from "../test-helpers/stoppedRow.js";
 import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
 import { execFileSync } from "../proc.js";
 import { defaultConfigDir } from "../config/configDir.js";
@@ -264,7 +265,8 @@ export function server(w: World) {
     }
     if (route === "/cli/inbox") {
       const id = body.session_ids?.[0];
-      return reply({ sessions: [{ id, work_state: "done", is_live: id === CONV, is_killed: false, message_count: id === CONV ? messages : 4 }] });
+      if (id !== CONV && !pins.has(id)) return reply(unresolvedInbox());
+      return reply({ sessions: [{ id, work_state: "done", is_live: id === CONV, is_killed: false, message_count: id === CONV ? messages : 4, ...(id === CONV ? {} : { thread_state_status: "done" }) }] });
     }
     if (route === "/cli/sessions/state/get") return reply(pins.get(body.session) ?? null);
     if (route === "/cli/messages/send") {

@@ -1,7 +1,7 @@
 "use client";
 
 import { ListRestart } from "lucide-react";
-import { useRecapSettings } from "../../hooks/useRecapSettings";
+import { useRecapSettings, useSessionRecapEnabled } from "../../hooks/useRecapSettings";
 import { useT } from "../../hooks/useI18n";
 import type { RecapSessionChoice } from "../../lib/recapSetting";
 import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "../ui/dropdown-menu";
@@ -9,8 +9,10 @@ import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, Dropdow
 /** The session menu's "Since you looked" submenu: this session's own choice,
  *  which wins over the person's default in both directions. */
 export function RecapSessionSubmenu({ conversationId }: { conversationId: string }) {
+  const enabled = useSessionRecapEnabled(conversationId);
   const t = useT();
   const { prefs, setSessionChoice } = useRecapSettings(conversationId);
+  if (!enabled) return null;
   const choices: Array<{ value: RecapSessionChoice; label: string }> = [
     { value: "default", label: t("Use my default") },
     { value: "always", label: t("Always for this session") },

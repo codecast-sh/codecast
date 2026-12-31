@@ -1,4 +1,6 @@
 import { useInboxStore } from "../../store/inboxStore";
+import { tActive } from "@codecast/shared/i18n";
+import { CALL_OVER } from "../../lib/calls/joinRetry";
 import { ENGINE_CARD_ACTIONS, sentence, type CardActions, type Incoming, type Live, type RingIn, type RingOut } from "../../lib/faces/cardActions";
 // THE ENGAGEMENT CARD: the one transient control card the row needs (pl-756 F2).
 //
@@ -255,11 +257,31 @@ export function EngagementCard({
       );
 
     case "live":
+      if (card.failed) {
+        return shell(
+          "walkie-strip-live",
+          <>
+            <Line stage="failed" title={card.failed}>{card.failed}</Line>
+            <div className="walkie-strip-actions">
+              {card.failed !== CALL_OVER && (
+                <button type="button" className="walkie-strip-join" data-card-action="retry" onClick={() => actions.retry(card)}>
+                  {tActive("Try again")}
+                </button>
+              )}
+              <button type="button" className="walkie-strip-snooze" data-card-action="dismiss" onClick={() => actions.end(card)}>
+                {tActive("Dismiss")}
+              </button>
+            </div>
+          </>,
+        );
+      }
       return shell(
         card.words ? edgeOf(card.words.stage) : "walkie-strip-live",
         <>
           {card.words ? (
             <Stage words={card.words} name={card.title} hearing={card.hearing} muteButton={card.mute} onTrack />
+          ) : card.stalled ? (
+            <Line stage="joining" title={tActive("Your connection is slow. The join keeps trying")}>{tActive("Slow connection, still trying")}</Line>
           ) : card.joining ? (
             <Line stage="joining">
               Joining <span className="engagement-card-title">{shortName(card.title)}</span>
@@ -347,7 +369,13 @@ export function EngagementCard({
           <div className="ring-card-line" role="status" aria-live="polite">
             <span className="ring-card-dot" aria-hidden="true" />
             <span className="engagement-card-words">
-              {card.status === "ringing" ? "Ringing" : sentence(card.status)} <span className="engagement-card-title">{shortName(card.name)}</span>
+              {card.stalled ? (
+                tActive("Slow connection, still trying")
+              ) : (
+                <>
+                  {card.status === "ringing" ? "Ringing" : sentence(card.status)} <span className="engagement-card-title">{shortName(card.name)}</span>
+                </>
+              )}
             </span>
           </div>
           <div className="ring-card-actions">

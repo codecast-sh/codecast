@@ -1,3 +1,4 @@
+import { personNamer } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -130,10 +131,11 @@ export const followersOf = query({
     const me = await requireAuth(ctx);
     const rows = await liveFollowers(ctx, me, Date.now());
     const out: Array<{ user_id: Id<"users">; name: string; image?: string }> = [];
+    const namer = personNamer(ctx, me);
     for (const r of rows) {
       const u = await ctx.db.get(r.follower_id);
       if (!u) continue;
-      out.push({ user_id: r.follower_id, name: u.name || u.email || "Someone", image: u.image || u.github_avatar_url || undefined });
+      out.push({ user_id: r.follower_id, name: await namer.name(u), image: u.image || u.github_avatar_url || undefined });
     }
     return out;
   },

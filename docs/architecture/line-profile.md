@@ -69,8 +69,7 @@ method = "squash"                    # squash | merge | rebase
 [line.deploy]                        # the deploy stage (deploys.md DP2); run from the repository root
 command = "outreach/deploy.sh --sha $sha --actor $actor --no-watch"   # the send step
 target = "production"                # what the team's deploy markers name
-trigger = "role"                     # person (default) | role (DP4)
-role = "release"                     # with trigger = "role": the role that deploys
+trigger = "person"                   # a person starts the deploys (default, DP4)
 ci = "cast line deploy ci --workflow ci.yml"          # each step a command (DP8); one left out passes
 gate = "cast line deploy follow --jobs gate,evals"
 rollout = "cast line deploy follow --jobs deploy"
@@ -91,9 +90,10 @@ and exposes every value as a variable (`$line.commands.check`,
 `$line.principles`, `$line.prompting`, `$line.size_budget`,
 `$line.watch_days`), so the shipped template names no repository path and no
 tool of codecast's own; a malformed profile stops the run. A command runs from
-the run's worktree in its own shell, with `task_id`, `branch`,
-`default_branch`, `run_dir`, `run_id`, `project_path` and `worktree` in its
-environment (`LINE_COMMAND_VARS`), which is how `$run_dir` in a command
+the run's worktree in its own shell, with `run_ref` (the change it ships, else
+its task), `change_id`, `task_id`, `branch`, `default_branch`, `run_dir`,
+`run_id`, `project_path` and `worktree` in its environment
+(`LINE_COMMAND_VARS`), which is how `$run_dir` in a command
 expands. `$run_dir` is the run's files directory, inside the repository's git
 directory (`<git common dir>/cast-line/line-<task>`), the same for every
 station and never committed. The environment also names the run's own session
@@ -173,7 +173,11 @@ a declaration.
   `$run_dir/<run id>-ci-brief.md` for the builder, and the run goes back to
   implement. After a Ship answer a run gets up to three red-CI rounds and up
   to three other fix rounds (a conflict, a failed check, review changes), in
-  any order; a fourth red stops it at "Not merged: CI stayed red". The Ship
+  any order; a fourth red stops it at "Not merged: CI stayed red". Exit 4
+  means it is still in line for the repository's lease and kept its place: the
+  run asks again, for a day at most, then stops at Still in line. Any other
+  refusal fails the run at Not merged. Both stops keep the approved task in
+  review, tell the run's owner, and resume with `cast workflow resume <task> --at ship`. The Ship
   answer covers those rounds: a fix that review approves goes straight to
   rebase and ship, with no second card. The station parks, so a command that
   waits on CI holds no machine slot. Without one the ship

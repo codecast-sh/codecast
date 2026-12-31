@@ -4,7 +4,7 @@ A Linux cloud host that several teammates use at once. Each person has their own
 
 ```bash
 cast hosts provision <id> --shared                                  # once, by the admin
-cast hosts provision <id> --add-user cam --github cameron417        # per person; re-run to refresh keys and tools
+cast hosts provision <id> --add-user sam --github sam-example       # per person; re-run to refresh keys and tools
 ```
 
 Code: `packages/cli/src/browser/sharedHost.ts` (script generators), `addUserToHost` and the `shared` branch of `provisionLinuxHost` in `browser/provisionLinux.ts`, and `remote/sharedHostGuard.ts` (the host-side push refusal).
@@ -50,7 +50,16 @@ links.
 Two more rules:
 
 - A later provision keeps the host shared, even when it runs from a laptop whose registry never recorded it: the provision reads the marker.
-- `shared` also sets `browserSync: false`. The host's Chrome runs as the owner, and any user on the box can reach its debugging port, so no cookies are carried into it.
+- `shared` also sets `browserSync: false`. The host's Chrome runs as the owner, on a box other people use, so no cookies are carried into it over SSH. Each member's own `cast browser` runs on a per-user bridge port (`40000 + uid % 1700`) with Vault saved sign-ins, and never gets automatic access to their desktop Chrome; a member who wants their shared-host seat to drive their own desktop Chrome (e.g. for Cloudflare-gated sites) explicitly opts that device in on their desktop with `cast browser extension peer allow <device-id>` (and revokes with `disallow <device-id>` or `peer off`).
+
+## Each user's own local ports
+
+Every user on a box can connect to every listener on 127.0.0.1, and some of ours ask for no password (Chrome's debugging port, a forward to another machine). So the setup gives each user a block of 100 ports between 28100 and 32699 (`/etc/codecast/port-blocks`, one `<user> <first> <last>` line each), and one nftables rule per block lets only that user and root connect. `packages/cli/src/portBlock.ts` holds the script, and `freePort` and `listenOwn` there pick inside the block; use them for any listener without a secret of its own.
+
+- `cast hosts team register`, `--shared` and every join set the blocks. The admin's daemon sets them again once per start, so a box shared earlier gets them by itself. `codecast-port-blocks.service` loads the rules at boot.
+- The setup installs `nftables` when the box has none. Only after the rules load does the script publish the protected UIDs and port ranges in `/run/codecast-port-blocks` for this boot. Without a confirmed range, the CLI refuses to open these listeners, including remote Chrome. Check the assignment and restart `codecast-port-blocks.service` after fixing a failed load.
+- A program that picks its own port (a dev server on 3000) is not covered, and a Chrome that was already running keeps its old port until it starts again.
+- `nft flush ruleset`, or a reload of a hand-written `/etc/nftables.conf`, drops the rules until `sudo systemctl restart codecast-port-blocks`.
 
 ## Binaries live in each user's home
 
@@ -90,6 +99,7 @@ These are answered in configuration, with no login and no interactive accept (ve
 - **Onboarding and theme:** `hasCompletedOnboarding` and `theme` in `~/.claude.json`.
 - **Trust:** `projects[$HOME].hasTrustDialogAccepted`. Trust is inherited by every folder under a trusted one, so this covers every worktree.
 - **The bypass-permissions consent:** `skipDangerousModePermissionPrompt: true` in `~/.claude/settings.json`. The `.claude.json` `bypassPermissionsModeAccepted` flag alone still shows the dialog.
+- **The auto mode offer:** `hasSeenAutoDefaultNudge: true` in `~/.claude.json`, which is what answering "No, keep bypass permissions" records (2.1.356). The daemon writes it on every machine at start (`claudeOnboarding.ts`).
 
 ## What a person runs
 

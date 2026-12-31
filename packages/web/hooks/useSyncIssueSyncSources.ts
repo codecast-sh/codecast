@@ -8,6 +8,7 @@ import { useMemo } from "react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useSyncCollection } from "./useSyncCollection";
 import { useWorkspaceCollection } from "./useWorkspaceCollection";
+import type { TrackerSource } from "../lib/taskTracker";
 
 const api = _api as any;
 
@@ -37,3 +38,11 @@ export function useIssueSyncSources(provider?: "linear" | "github" | "kaneo"): a
     [rows, provider],
   );
 }
+
+/** What a task list reads of a source: the tracker and the place it names. The
+ *  server stamps a source on every webhook and sync, and none of that may
+ *  redraw a list of tasks. */
+export const trackerSourceSig = (s: TrackerSource) => `${s.provider}|${s.kind ?? ""}|${s.external_id}|${s.name ?? ""}`;
+
+/** Reader for a task list, on the web and the phone: the active workspace's sources by what the tracker rules need. */
+export const useTrackerSources = (): TrackerSource[] => useWorkspaceCollection<TrackerSource>("issueSyncSources", trackerSourceSig);

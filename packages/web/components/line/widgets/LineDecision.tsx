@@ -43,6 +43,7 @@ import { PreloadPublishedPage, PublishedPageEmbed } from "../../PublishedPageEmb
 import { usePageInfo } from "../../../hooks/usePageInfo";
 import { DoubtChip } from "../DoubtChip";
 import { AskingSessionView } from "../../decisions/DecisionParties";
+import { DecisionSourceLines } from "../../decisions/DecisionSource";
 import { useJumpToDecisionAsk } from "../../../hooks/useJumpToDecisionAsk";
 import { DecisionDiscussion } from "../../decisions/DecisionDiscussion";
 import { DecisionFacts } from "../../decisions/DecisionSections";
@@ -157,7 +158,7 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
   // The answer the run recommends: a role's on the ladder first, else its own card's verdict, read against the problem now.
   const verdict = trialCard ? (cardAsRead(trialCard)?.recommend ?? proposalAsRead(trialCard.proposal, trialCard.evidence)?.recommend)?.verdict : card?.recommend?.verdict;
   const recommended = a.rec ?? recommendedOption(verdict, decision.options, trialCard?.options) ?? undefined;
-  // The asking session is the run's presenting step (its title is that step's name, "Card words · ct-N"), not the agent
+  // The asking session is the run's presenting step (its title is that step's name, "Card words · <task name>"), not the agent
   // that built the fix: a run's decision, and a trial's (whose answer carries no run), name it by what it is.
   const fixRun = (!!decision.workflow_run_id && !!taskId) || trial || !!trialCard;
   const askerLabel = fixRun ? "The session presenting this fix" : undefined;
@@ -244,6 +245,7 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
   const sweet = card ? (
     <>
       <h1 className="ld-question" data-line-decision-question data-card-headline>{card.headline?.trim() || asked.question}</h1>
+      <DecisionSourceLines decision={decision} className="ld-source mt-2 mb-3" />
       <div className="ld-prose" data-line-decision-card-words>
         {card.context?.trim() && <p>{card.context}</p>}
         {card.wrong?.trim() && <p data-line-decision-today>{card.wrong}</p>}
@@ -256,6 +258,7 @@ export function LineDecisionBody({ decision, detail, answerable, source, onProbl
   ) : (
     <>
       <h1 className="ld-question" data-long={asked.question.length > 140 ? "" : undefined} data-line-decision-question>{asked.question}</h1>
+      <DecisionSourceLines decision={decision} className="ld-source mt-2 mb-3" />
       {/* The session's words as it wrote them: a fenced product reference reads as a link, a quotation without doubled marks (cardProse). */}
       {lead && <div className="ld-prose" data-line-decision-context><MarkdownRenderer content={cardProse(lead, trialCard ?? undefined)} /></div>}
       {report && <div className="ld-lead-report" data-line-decision-report><PublishedPageEmbed slug={report} decision={reportOf} height={lead ? 640 : 560} whole onReady={() => setPageIn(true)} /></div>}

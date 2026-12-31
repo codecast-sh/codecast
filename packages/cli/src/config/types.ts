@@ -18,10 +18,10 @@
 import type { AgentClientId, CloudSessionSyncField, HeartbeatTeamPolicy, VaultInfo } from "@codecast/shared/contracts";
 import { policyRefusal } from "./managedPolicy.js";
 
-/** How aggressively a client skips approval prompts. Codex is the only client
- *  with a distinct `full_auto`; the others use `default`/`bypass`, but the union
- *  is shared so the map can be keyed openly by client id. */
-export type AgentPermissionMode = "default" | "full_auto" | "bypass";
+/** How aggressively a client skips approval prompts. Codex has `full_auto` and
+ *  Antigravity has `auto` (--mode auto); the others use `default`/`bypass`, and
+ *  the union is shared so the map can be keyed openly by client id. */
+export type AgentPermissionMode = "default" | "full_auto" | "auto" | "bypass";
 
 /** Per-client permission mode overrides, keyed by client id so an Nth client is a
  *  map entry rather than a new named field. */
@@ -51,11 +51,8 @@ export interface Config extends CloudSessionSyncSettings {
   web_url?: string;
 
   // --- Working-tree snapshots (daemon.ts sweepWipSnapshots) ---
-  // Publish each session's working tree to a hidden ref on its own git remote so
-  // a session reparented onto another machine arrives with its uncommitted work
-  // (see wipSnapshot.ts). Default ON. Set false to stop this machine pushing
-  // snapshots entirely — for a machine whose repos shouldn't receive them, or to
-  // silence the loop without unwinding the code.
+  // Opt in to automatic Rewind snapshots and their hidden Git remote refs.
+  // A fresh clone on another machine needs a saved snapshot to restore uncommitted work.
   wip_snapshots_enabled?: boolean;
 
   // --- Level sweep (daemon.ts sweepLevelCheckouts, land/levelSweep.ts) ---
@@ -141,6 +138,14 @@ export interface Config extends CloudSessionSyncSettings {
   // upgrade. `cast update` and the web's Update button still work.
   auto_update?: boolean;
   desktop_auto_update?: boolean;
+
+  // --- Files of deleted temporary sessions ---
+  // May the daemon delete what a deleted temporary session left on this machine
+  // (temporaryCleanup.ts)? Default OFF, and only `true` itself turns it on: what
+  // it deletes cannot be brought back. Off, the clean-up does all its checks and
+  // writes what it would delete to temporary-cleanup.log. The daemon reads it
+  // each time it is about to delete, so a change needs no restart.
+  temporary_files_delete?: boolean;
 
   // --- Harness ---
   // Codecast's Claude Code hooks (HARNESS_HOOKS in @codecast/shared/contracts).
@@ -308,9 +313,9 @@ export interface Config extends CloudSessionSyncSettings {
   // --- Browser (`cast browser`, browser/autoShot.ts) ---
   // Automatic screenshots after page-changing browser commands, so a browsing
   // thread self-documents. Absent → ON; `cast browser shots off` sets false.
-  // human_input: paced, curved pointer and key input on the real Chrome
-  // (browser/humanInput.ts). Absent → off, except on a tab where a bot check
-  // was seen; true turns it on for the machine.
+  // human_input: paced, curved pointer and key input and spaced page loads on
+  // the real Chrome (browser/humanInput.ts). Absent → on; false turns it off
+  // for the machine.
   browser?: { auto_shots?: boolean; human_input?: boolean };
 
   // --- Vaults (index.ts `cast files`, daemon /vault/* routes) ---
@@ -334,7 +339,10 @@ export interface Config extends CloudSessionSyncSettings {
   // excluded_paths): `.claude/skills/private-*,.codex/prompts/**`.
   cloud_mirror_exclude?: string;
   // Comma-separated extra $HOME-relative files/dirs to ship verbatim. The
-  // denylist (credentials, sessions, caches, ~/.ssh, …) still wins.
+  // denylist (credentials, sessions, caches, ~/.ssh, …) still wins. A file named
+  // like a key, or under a folder named exactly secrets, credentials, tokens or
+  // keys, travels only by its own path here, never by its folder or a glob.
+  // Not complete credential detection: `design-tokens` or `secrets.d` is not covered.
   cloud_mirror_include?: string;
   // Comma-separated repo-relative paths or globs for syncing a working folder
   // with a cloud host (cloud/syncSide.ts), on top of each repo's [sync] table:
@@ -342,6 +350,9 @@ export interface Config extends CloudSessionSyncSettings {
   // fixture), `sync_never` stays home (a local database).
   sync_always?: string;
   sync_never?: string;
+  // Comma-separated repo-relative files a move to another machine leaves here,
+  // on top of the built-in ones (remote/leaveBehind.ts).
+  move_leave_behind?: string;
 
   // --- Codecast-Session trailer (sessionTrailer.ts) ---
   // Default ON: the PreToolUse hook adds a Codecast-Session trailer to each
@@ -373,6 +384,8 @@ export interface Config extends CloudSessionSyncSettings {
   worktree?: { per_machine?: number };
   // Places in the named slot materialize (default 2): worktrees being checked out and installed at once (workspace/lifecycle.ts).
   materialize?: { per_machine?: number };
+  // Change runs in their check round at once (the named slot change_checks; default one per 16 GB; 0 = this machine takes no change runs).
+  change_checks?: { per_machine?: number };
 
   // --- Server-stamped bookkeeping (index.ts) ---
   created_at?: string;

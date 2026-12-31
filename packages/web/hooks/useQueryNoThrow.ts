@@ -36,7 +36,14 @@ export const queryCircuitOpenError = new Error(
 // retry() re-subscribes the same query: it drops the subscription for one
 // render (so the client forgets the terminal result) and re-adds it, and it
 // re-arms the breaker. A surface that shows the error can offer it as its
-// "try again".
+// "try again". Convex keeps one subscription for everyone asking the same
+// thing, and keeps the error with it while anyone still holds it, so retry()
+// lets go of every holder at once. retryFailedQueries() does that for every
+// query now failing: for a surface drawn from several reads.
+const failing = new Map<() => void, string>();
+export function retryFailedQueries(key?: string): void {
+  for (const [ask, of] of [...failing]) if (key === undefined || of === key) ask();
+}
 const REMEMBER_MAX = 60;
 const remembered = new Map<string, unknown>();
 /** Test seam: forgets every remembered answer (the sim resets memos between windows). */
@@ -91,10 +98,20 @@ export function useQueryNoThrow<Query extends FunctionReference<"query">>(
   useWatchEffect(() => {
     if (paused) setPausedKey(null);
   }, [paused]);
-  const retry = useCallback(() => {
+  const ask = useCallback(() => {
     setBrokenKey(null);
     setPausedKey(key);
   }, [key]);
+  const retry = useCallback(() => {
+    ask();
+    retryFailedQueries(key);
+  }, [ask, key]);
+  const failed = broken || value instanceof Error;
+  useWatchEffect(() => {
+    if (!failed) return;
+    failing.set(ask, key);
+    return () => { failing.delete(ask); };
+  }, [failed, ask, key]);
 
   const breakAfterMs = opts?.breakAfterMs;
   useWatchEffect(() => {

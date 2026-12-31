@@ -15,15 +15,14 @@ export const isHandoffComment = (c: { text?: string | null; comment_type?: strin
 
 /** Each station session's last handoff on the run's task, by conversation id:
  *  how a builder ended (done, blocked, needs_context) is its handoff, which
- *  lives on the task, not on the session. */
+ *  lives on the task, not on the session, and on the change of a run with no task. */
 async function handoffsByConversation(ctx: any, run: any, budget: { reads: number }): Promise<Map<string, { status: string; note: string; at: number }>> {
   const out = new Map<string, { status: string; note: string; at: number }>();
-  if (!run.task_id || !run.node_statuses.some((n: any) => n.session_id) || budget.reads <= 0) return out;
+  if (!(run.task_id || run.change_id) || !run.node_statuses.some((n: any) => n.session_id) || budget.reads <= 0) return out;
   budget.reads--;
-  const comments = await ctx.db.query("task_comments")
-    .withIndex("by_task_created", (q: any) => q.eq("task_id", run.task_id))
-    .order("desc")
-    .take(200);
+  const comments = run.task_id
+    ? await ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", run.task_id)).order("desc").take(200)
+    : ((await ctx.db.query("change_notes").withIndex("by_change", (q: any) => q.eq("change_id", run.change_id)).order("desc").take(200)) as any[]).map((n) => ({ ...n, comment_type: n.kind }));
   for (const c of comments) {
     const m = isHandoffComment(c) ? String(c.text).match(HANDOFF_COMMENT) : null;
     // The note is what a person reads in place of the station's last line (the evidence, what it tried, what it needs):

@@ -17,7 +17,8 @@
 
 import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import { cliFetchRead } from "../cliHttp.js";
-import { BRANCH_TRAILER, defaultRemote, git, parseSnapshotTrailer, wipRef } from "../wipSnapshot.js";
+import { SNAPSHOT_HINT, BRANCH_TRAILER, defaultRemote, git, parseSnapshotTrailer, wipRef } from "../wipSnapshot.js";
+import { fetchWipRef } from "../snapshotRefs.js";
 import { listChain } from "../treeSnapshot.js";
 
 /** Past this age (of the snapshot, else of the session's last activity) the pickup warns. */
@@ -110,13 +111,12 @@ export async function preparePickup(
 
   const ref = wipRef(conversation.id);
   try {
-    await git(repoRoot, ["fetch", "--quiet", "--force", "--no-tags", remote, `+${ref}:${ref}`]);
+    await fetchWipRef(repoRoot, remote, conversation.id);
   } catch (e) {
     const listed = await git(repoRoot, ["ls-remote", remote, ref]).catch(() => null);
     if (listed === "") {
       throw new PickupError(
-        `no snapshot of session ${conversation.id.slice(0, 7)} on ${remote}. The daemon on the session's machine publishes one every few minutes while it runs; ` +
-          `check that machine is online and on a current cast, and that it can push to ${remote}`,
+        `no snapshot of session ${conversation.id.slice(0, 7)} on ${remote}. ${SNAPSHOT_HINT} If enabled, check that the machine is online and can push to ${remote}.`,
       );
     }
     throw new PickupError(`could not fetch ${ref} from ${remote}: ${stderrOf(e)}`);

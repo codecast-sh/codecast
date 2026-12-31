@@ -10,7 +10,7 @@
 import { useState } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { AGENT_SETUP_CONTINUE_MESSAGE, SHARED_BLOCKER_TITLE, deviceDisplayName, type SharedBlockerGroup } from "@codecast/shared/contracts";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { sessionTitleText } from "../../lib/sessionCard";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { AgentToolSetupPanel } from "../conversation/blocks/AgentToolSetupCard";
@@ -29,7 +29,7 @@ export function SharedBlockerCard({
 }) {
   const first = group.sessions[0];
   // Enrichment only: without it the card still shows the steps, just unnamed.
-  const machine = useQueryNoThrow(api.devices.getConversationMachine, { conversation_id: first._id as any }).data as
+  const machine = useStoredQuery(api.devices.getConversationMachine, { conversation_id: first._id as any }).data as
     | { is_mine?: boolean; label?: string; platform?: string }
     | null
     | undefined;

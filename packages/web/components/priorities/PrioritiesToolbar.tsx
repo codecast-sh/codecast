@@ -1,7 +1,7 @@
-// /priorities' controls: one row, drawn as the inbox rail's header draws its
-// own (components/RailFilterMenu, InboxArrangeMenus, InboxViewOptions).
+// /priorities' controls: one row with a Filter face, Group/Sort menus, and
+// View options (components/InboxViewOptions).
 // Filter names what narrows or widens the list on its face ("‘eval’, You,
-// Not Society Library") with one × that clears it all; its menu lists each
+// Not Harbor Library") with one × that clears it all; its menu lists each
 // facet with its faceted count (lib/priorityFilters). Group and Sort are menus of their own;
 // on the right, Search opens a field across the row, and View options holds
 // one line per priority, Show history, Expand recent history, Expand history and Collapse all. Every control is the rail's size at
@@ -237,7 +237,7 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
   const listedPeople = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
   return (
     <DropdownMenu modal={false}>
-      {/* The rail's Filter face (components/RailFilterMenu): the terms by name while any is on, with an × that clears them. */}
+      {/* Filter face: the active terms by name while any is on, with an × that clears them. */}
       <span className="flex min-w-0 shrink items-center">
         <DropdownMenuTrigger asChild>
           <button

@@ -67,8 +67,19 @@ mock.module("../../serverSwitch", () => ({ refreshServerStamps: async () => { re
 // calls.ringLive: every watch is one request to the server the app is on.
 const watching = new Map();
 let watches = 0;
+let httpsReads = 0;
 const mutations = [];
+// Both ways the bridge asks calls.ringLive are requests to the server the app is on.
+mock.module("convex/browser", () => ({
+  ConvexHttpClient: class {
+    query() {
+      httpsReads++;
+      return new Promise(() => {});
+    }
+  },
+}));
 mock.module("../../convex", () => ({
+  CONVEX_URL: "https://convex.codecast.sh",
   convex: {
     sync: { webSocketManager: { socket: { state: "ready" }, closeAndReconnect: () => {}, tryReconnectImmediately: () => {} } },
     mutation: async (...args) => void mutations.push(args),
@@ -113,6 +124,7 @@ const reset = () => {
 // server named, and answering it (a race with the system UI) runs nothing.
 await ring("ck1", "inv1", "internal.b.test");
 assert.equal(watches, 0, "no ringLive watch for another server's ring");
+assert.equal(httpsReads, 0, "no ringLive read for another server's ring");
 assert.deepEqual(ended, [{ id: "ck1", reason: "unanswered" }]);
 assert.deepEqual(notices, ["Call from b.example.com. Switch to that server to answer"]);
 await answer("ck1");

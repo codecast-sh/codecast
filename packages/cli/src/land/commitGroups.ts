@@ -30,7 +30,7 @@ export function frozenChanges(entries: DiffEntry[]): Frozen["changes"] {
 }
 
 export async function freezeWorktree(root: string): Promise<Frozen> {
-  const snap = await withIndexLockRetry(() => createTurnSnapshot(root));
+  const snap = await withIndexLockRetry(() => createTurnSnapshot(root, { envFiles: true }));
   if (!snap) throw new Error(`${root} has no commit to freeze against`);
   const entries = await treeDiff(root, snap.base, snap.tree);
   return {

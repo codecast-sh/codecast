@@ -3,13 +3,13 @@
 // without a read, a task another source holds is never touched, each source
 // has its own signing secret, and no secret reaches a stored error, a log line
 // or the answer (issue-sync.md S13).
+import { connectionDec, connectionEnc } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { createHmac } from "node:crypto";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { decryptConnectionSecret, encryptConnectionSecret } from "./tokenConnectors";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import crons from "./crons";
 import { PRUNE_ROWS } from "./kaneoWebhooks";
@@ -49,8 +49,8 @@ async function world(sourceOver: Record<string, any> = {}) {
       provider: "kaneo",
       team_id: team,
       connected_by: user,
-      access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-      endpoint_enc: await encryptConnectionSecret(serializeEndpoint(CONN.endpoint!), KEY),
+      access_token_enc: await connectionEnc(TOKEN, KEY),
+      endpoint_enc: await connectionEnc(serializeEndpoint(CONN.endpoint!), KEY),
       endpoint_has: { base_url: true, headers: true },
       config: {},
       granted_scopes: [],
@@ -60,7 +60,7 @@ async function world(sourceOver: Record<string, any> = {}) {
     const source = await ctx.db.insert("issue_sync_sources", {
       provider: "kaneo", kind: "kaneo_project", external_id: "proj_k1", external_key: "ws_1", name: "Kanban",
       project_id: project, user_id: user, team_id: team, workspace: `team:${team}`, status: "active",
-      webhook_secret_enc: await encryptConnectionSecret(SECRET, KEY),
+      webhook_secret_enc: await connectionEnc(SECRET, KEY),
       auto_spawn: false, push_new_tasks: false, created_at: NOW, updated_at: NOW,
       ...sourceOver,
     } as any);
@@ -477,17 +477,18 @@ describe("a delivery writes only after a read", () => {
     expect(await w.feed()).toBe(before);
   });
 
-  test("a task held under another source is that source's: nothing is read into it, moved or fired", async () => {
+  test("two teams that sync the same Kaneo project each have their own task: neither reads into, moves or fires the other's", async () => {
     const w = await world();
     kaneo();
     await w.deliver("task.created");
-    // Another team's source for the same Kaneo id: the link belongs to the first source.
+    // Another team's source for the same Kaneo id.
     const other = await w.t.run(async (ctx) => {
       const team = await ctx.db.insert("teams", { name: "Other", created_at: NOW, invite_code: "other" } as any);
+      await ctx.db.insert("team_memberships", { user_id: w.ids.user, team_id: team, role: "admin", joined_at: NOW } as any);
       await ctx.db.insert("app_installations", {
         provider: "kaneo", team_id: team, connected_by: w.ids.user,
-        access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-        endpoint_enc: await encryptConnectionSecret(serializeEndpoint(CONN.endpoint!), KEY),
+        access_token_enc: await connectionEnc(TOKEN, KEY),
+        endpoint_enc: await connectionEnc(serializeEndpoint(CONN.endpoint!), KEY),
         endpoint_has: { base_url: true, headers: true }, config: {}, granted_scopes: [], created_at: NOW, updated_at: NOW,
       } as any);
       return await ctx.db.insert("issue_sync_sources", {
@@ -497,15 +498,20 @@ describe("a delivery writes only after a read", () => {
       } as any);
     });
     const before = await w.feed();
-    for (const [event, setup] of [["task.deleted", GONE], ["task.title_changed", undefined], ["task.moved", undefined]] as const) {
+    for (const [event, setup, answer] of [["task.deleted", GONE, { skipped: "no_task" }], ["task.moved", undefined, { skipped: "no_task" }]] as const) {
       kaneo({ task: task({ title: "Taken over", projectId: event === "task.moved" ? "proj_other" : "proj_k1" }), ...(setup ? { fail: setup } : {}) });
-      expect(await w.deliver(event, "task_1", other), event).toEqual({ skipped: "foreign_task" });
+      expect(await w.deliver(event, "task_1", other), event).toEqual(answer);
     }
-    const [row] = await w.tasks();
+    expect(await w.tasks()).toHaveLength(1);
+    expect(await w.feed()).toBe(before);
+    kaneo({ task: task({ title: "Theirs" }) });
+    expect(await w.deliver("task.title_changed", "task_1", other)).toEqual({ applied: true });
+    const rows = await w.tasks();
+    expect(rows.map((r: any) => r.title).sort()).toEqual(["Fix the sync", "Theirs"]);
+    const row = rows.find((r: any) => r.title === "Fix the sync")!;
     expect(row.status).toBe("open");
     expect(row.title).toBe("Fix the sync");
     expect(row.external.source_id).toBe(w.ids.source);
-    expect(await w.feed()).toBe(before);
   });
 
   test("a deleted task we never held is skipped", async () => {
@@ -519,7 +525,7 @@ describe("what a delivery skips", () => {
   test("an event we do not sync, an unknown source and a paused source do nothing and call nothing", async () => {
     const w = await world();
     const fake = kaneo();
-    expect(await w.deliver("task.due_date_changed")).toEqual({ skipped: "unhandled_event" });
+    expect(await w.deliver("task.reminder_sent")).toEqual({ skipped: "unhandled_event" });
     const paused = await world({ status: "paused" });
     expect(await paused.deliver("task.created")).toEqual({ skipped: "source_paused" });
     const gone = await world();
@@ -557,7 +563,7 @@ describe("what a delivery skips", () => {
     const w = await world();
     await w.t.run(async (ctx) => {
       const row = (await ctx.db.query("app_installations").collect())[0];
-      await ctx.db.patch(row._id, { endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ base_url: "https://127.0.0.1", headers: CONN.endpoint!.headers }), KEY) });
+      await ctx.db.patch(row._id, { endpoint_enc: await connectionEnc(serializeEndpoint({ base_url: "https://127.0.0.1", headers: CONN.endpoint!.headers }), KEY) });
     });
     const fake = kaneo();
     const log = spyOn(console, "error").mockImplementation(() => {});
@@ -702,7 +708,7 @@ describe("setting up a source's webhook", () => {
     const row: any = await w.sourceRow();
     expect(row.webhook_secret_enc).toBeTruthy();
     expect(JSON.stringify(row)).not.toContain(out.secret);
-    expect(await decryptConnectionSecret(row.webhook_secret_enc, KEY)).toBe(out.secret);
+    expect(await connectionDec(row.webhook_secret_enc, KEY)).toBe(out.secret);
 
     // The sources a client can list say a secret is set and never carry it.
     const listed: any[] = await asOwner(w).query(api.issueSync.listSources, {});
@@ -719,9 +725,8 @@ describe("setting up a source's webhook", () => {
     const refused: any = await asOwner(w).action(api.kaneoWebhooks.setupWebhook, { source_id: w.ids.source });
     expect(refused).toEqual({ error: "A webhook is already set up: rotate it to get a new secret", code: "already_set" });
     expect(((await w.sourceRow()) as any).webhook_secret_enc).toBe(stored);
-    expect(await decryptConnectionSecret(stored, KEY)).toBe(first.secret);
+    expect(await connectionDec(stored, KEY)).toBe(first.secret);
   });
-
   test("two first-time setups at once leave one secret, and the one who lost is told so instead of holding a dead one", async () => {
     process.env.CONVEX_SITE_URL = "https://site.example.com";
     const w = await world({ webhook_secret_enc: undefined });
@@ -729,7 +734,7 @@ describe("setting up a source's webhook", () => {
     const won = both.filter((r) => r.secret);
     expect(won).toHaveLength(1);
     expect(both.filter((r) => r.code === "already_set")).toHaveLength(1);
-    expect(await decryptConnectionSecret(((await w.sourceRow()) as any).webhook_secret_enc, KEY)).toBe(won[0].secret);
+    expect(await connectionDec(((await w.sourceRow()) as any).webhook_secret_enc, KEY)).toBe(won[0].secret);
   });
 
   test("the store itself refuses to replace a secret unless told to rotate", async () => {
@@ -749,7 +754,7 @@ describe("setting up a source's webhook", () => {
     const second: any = await asOwner(w).action(api.kaneoWebhooks.setupWebhook, { source_id: w.ids.source, rotate: true });
     expect(second.secret).not.toBe(first.secret);
     const row: any = await w.sourceRow();
-    expect(await decryptConnectionSecret(row.webhook_secret_enc, KEY)).toBe(second.secret);
+    expect(await connectionDec(row.webhook_secret_enc, KEY)).toBe(second.secret);
   });
 
   test("a setup and a rotation leave who did it and when on the source, for tracing a webhook that stopped working", async () => {

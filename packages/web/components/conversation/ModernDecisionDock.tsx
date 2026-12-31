@@ -44,10 +44,12 @@ const OTHERS_SHOWN = 3;
 /** Another open ask of the same thread, as the card lists it. */
 export type DockedAsk = { key: string; position: number; question: string };
 
-export function ModernDecisionDock({ question, excerpt, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, wordsPlaceholder = WORDS_PLACEHOLDER, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
+export function ModernDecisionDock({ question, excerpt, source, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, wordsPlaceholder = WORDS_PLACEHOLDER, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
   question: string;
   /** The ask's reasoning as plain text; its first lines show under the question. */
   excerpt?: string;
+  /** Where the ask came from and which step of its flow it is (DecisionSourceLines). */
+  source?: ReactNode;
   kicker?: ReactNode;
   aside?: ReactNode;
   options: Array<{ label: string; description?: string; index: number }>;
@@ -142,6 +144,7 @@ export function ModernDecisionDock({ question, excerpt, kicker, aside, options, 
           <span className="line-clamp-3 whitespace-pre-wrap">{excerpt.replace(/\n\s*\n+/g, "\n")}</span>
         </button>
       )}
+      {source && <div className="-mt-1 mb-3 min-w-0">{source}</div>}
       {proceeding && <div className="-mt-1.5 mb-3 text-meta text-sol-text-dim" data-decision-proceeding="">{proceeding}</div>}
       {/* The person's own words lead (CC-design-5); the options are shortcuts under them. */}
       {onAnswerText && (

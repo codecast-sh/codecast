@@ -646,6 +646,8 @@ export const FRAME_SHARE_REFUSED_WORDS =
  *  mayPublishCall, said by the refusal and by the share popover before the
  *  press. Closing the link is any reader's. */
 export const CALL_LINK_REFUSED_WORDS = "Only someone who was in this call, or a team admin, can open it to anyone.";
+/** The same refusal for a desktop recording, whose readers may have been in it. */
+export const RECORDING_LINK_REFUSED_WORDS = "Only the person who recorded this, or a team admin, can open it to anyone.";
 
 /** How a run that stopped by itself is said, by its reason, for the room's
  *  thread and the notice: null for the reasons said otherwise (a press names

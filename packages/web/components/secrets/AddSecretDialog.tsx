@@ -9,7 +9,7 @@ import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { useMemo, useRef, useState } from "react";
 import { ChevronLeft } from "lucide-react";
 import { toast } from "sonner";
-import { SECRET_REDACTION_MIN, envFor, envNameIssue, loginSitesProblem, totpParams, type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
+import { SECRET_REDACTION_MIN, envFor, envNameIssue, isMissingValue, loginSitesProblem, totpParams, type SecretKind, type SecretMeta } from "@codecast/shared/contracts/secrets";
 import type { VaultScope } from "../../hooks/useSyncSecrets";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { KeyCap } from "../KeyCap";
@@ -339,8 +339,8 @@ function AuthenticatorReadBack({ seed }: { seed: string }) {
   );
 }
 
-/** A value a key cannot hold: too short to redact from transcripts (validatePayload refuses it). */
-const tooShort = (value: string) => value.trim().length < SECRET_REDACTION_MIN;
+/** Why a key cannot hold this value, as validatePayload refuses it: too short to redact from transcripts, or the word a program writes for a missing one. */
+const valueIssue = (value: string) => (isMissingValue(value) ? "No value" : value.trim().length < SECRET_REDACTION_MIN ? "Too short" : null);
 
 /**
  * Import .env in two steps that keep the text: paste (or type, then Review)
@@ -359,10 +359,10 @@ function ImportPane({ initialText, scope, where, setWhere, rows, onClose }: { in
   const entries = read.entries.map((e) => {
     const slug = slugify(e.key);
     const typed = edits[e.key]?.name;
-    return { ...e, typed: typed ?? slug, name: typed === undefined ? slug : readTypedName(typed).name, on: edits[e.key]?.on ?? (!taken.has(slug) && !tooShort(e.value)) };
+    return { ...e, typed: typed ?? slug, name: typed === undefined ? slug : readTypedName(typed).name, on: edits[e.key]?.on ?? (!taken.has(slug) && !valueIssue(e.value)) };
   });
   const picked = entries.filter((e) => e.on);
-  const issueOf = (e: (typeof entries)[number], i: number) => (tooShort(e.value) ? "Too short" : null) ?? nameIssue(e.name, taken) ?? (entries.findIndex((x) => x.on && x.name === e.name) !== i ? "Twice in this list" : null);
+  const issueOf = (e: (typeof entries)[number], i: number) => valueIssue(e.value) ?? nameIssue(e.name, taken) ?? (entries.findIndex((x) => x.on && x.name === e.name) !== i ? "Twice in this list" : null);
   const blocked = picked.some((e) => issueOf(e, entries.indexOf(e)));
   const edit = (key: string, patch: { name?: string; on?: boolean }) => setEdits((m) => ({ ...m, [key]: { ...m[key], ...patch } }));
   const review = () => read.entries.length > 0 && setReviewing(true);
@@ -452,7 +452,7 @@ function ImportPane({ initialText, scope, where, setWhere, rows, onClose }: { in
                     aria-label={`Name for ${e.key}`}
                   />
                   <span className="w-[6rem] shrink-0 truncate text-right text-meta" style={{ color: issue ? "var(--sol-red)" : "var(--sol-text-dim)" }}>
-                    {issue ?? (!e.on && taken.has(e.name) ? "In Vault" : tooShort(e.value) ? "Too short" : `${e.value.length} chars`)}
+                    {issue ?? (!e.on && taken.has(e.name) ? "In Vault" : valueIssue(e.value) ?? `${e.value.length} chars`)}
                   </span>
                 </li>
               );

@@ -33,7 +33,7 @@ export type FlowStations = Record<string, StationDetail>;
 export type PackedStations = Record<string, Record<string, string | number | boolean>>;
 
 const TEXT_FIELDS = ["prompt", "guide", "script", "system", "doc"] as const;
-const SETTING_FIELDS = ["model", "reasoning_effort", "backend", "agent", "definition", "isolated", "reviewer", "timeout", "max_visits", "max_retries", "parks", "output", "max_tokens"] as const;
+const SETTING_FIELDS = ["model", "reasoning_effort", "backend", "agent", "definition", "isolated", "reviewer", "one_brief", "timeout", "max_visits", "max_retries", "parks", "output", "max_tokens"] as const;
 
 /** The stations of a stored graph (a workflows row, a session's flow), by node id. */
 export function stationsOfNodes(nodes: ReadonlyArray<Record<string, unknown> & { id: string }>): FlowStations {
@@ -61,7 +61,7 @@ function loadShipped(): Promise<Record<string, FlowStations>> {
   return loading;
 }
 
-type FlowLike = { slug: string; where: "shipped" | "pushed" | "team" | "repo"; stationDetails?: FlowStations | null };
+type FlowLike = { slug: string; runs_as?: string; where: "shipped" | "pushed" | "team" | "repo"; stationDetails?: FlowStations | null };
 
 /** A flow's stations: at once for a pushed flow, after one load for a shipped one (undefined until then). */
 export function useFlowStations(flow: FlowLike | null, enabled = true): FlowStations | undefined {
@@ -75,5 +75,5 @@ export function useFlowStations(flow: FlowLike | null, enabled = true): FlowStat
   }, [enabled, isShipped]);
   if (!flow) return undefined;
   if (!isShipped) return flow.stationDetails ?? {};
-  return shipped ? shipped[flow.slug] ?? {} : undefined;
+  return shipped ? shipped[flow.runs_as ?? flow.slug] ?? {} : undefined;
 }

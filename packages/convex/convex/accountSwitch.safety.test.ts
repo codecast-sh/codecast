@@ -11,7 +11,7 @@ describe("safety blockers in fleet recovery", () => {
     expect(isBlockedConversation(safety)).toBe(true);
     expect(isBlockedConversation({ ...safety, inbox_dismissed_at: 1 })).toBe(false);
     expect(isBlockedConversation({ ...safety, pending_api_error: false })).toBe(false);
-    expect(isBlockedConversation({ ...safety, pending_api_error_kind: "auth" })).toBe(false);
+    expect(isBlockedConversation({ ...safety, pending_api_error_kind: "connection" })).toBe(false);
   });
 
   test("bulk selection excludes safety stops, including explicitly included workers", () => {

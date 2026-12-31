@@ -7,39 +7,22 @@
  * lands on the most-recently-active local laptop/desktop (see convex/deviceRouting).
  */
 
+import { poolChoices, teamMachines } from "@codecast/shared/contracts";
+import { useHostLoads } from "../hooks/useHostLoads";
 import { useMemo, useSyncExternalStore } from "react";
 import { Loader2 } from "lucide-react";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { deviceDisplayName, deviceKindLabel, distinctDeviceNames } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { Mark } from "./Mark";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
-import { listedMachines, wakesOnUse } from "../lib/machinePicker";
+import { everydayMachines, wakesOnUse } from "../lib/machinePicker";
 import { useSyncDevices } from "../hooks/useSyncDevices";
-import type { RestartPhase, RestartStage } from "../hooks/useSessionRestart";
-import { useConversationCommands } from "../hooks/useSessionCommands";
+import { useMoveInFlight } from "../hooks/useDeviceMoveStatus";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { useSyncCollection } from "../hooks/useSyncCollection";
-import {
-  conversationMigrationOf,
-  isRowTerminal,
-  MIGRATION_FAILED_LINGER_MS,
-  migrationMoveView,
-  ROW_STATUS_LABEL,
-  type MigrationBatch,
-  type MigrationBatchRow,
-  type MigrationMoveView,
-} from "../lib/migrationPlan";
-import {
-  DISPATCH_REFUSED,
-  deviceMoveStatusOf,
-  latestSessionCommand,
-  requestSessionMove,
-  sessionCommandTimedOut,
-  type MoveTarget,
-} from "../lib/sessionCommands";
+import { requestSessionMove } from "../lib/sessionCommands";
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -47,10 +30,9 @@ import {
 } from "./ui/dropdown-menu";
 import { TEAM_ICONS, TeamIcon } from "./TeamIcon";
 import { SwitchReview } from "./consequential/ConsequentialSwitch";
-import { teamMachineMoveLedger } from "./consequential/teamMachineMoveLedger";
+import { teamMachineMoveLedger, teamMachineRunner } from "./consequential/teamMachineMoveLedger";
 import { teamRowNames, useTeamMachines, type TeamMachine } from "../hooks/useTeamMachines";
 
-import { useWatchEffect } from "../hooks/useWatchEffect";
 export type { Device } from "../lib/deviceRow";
 import type { Device } from "../lib/deviceRow";
 
@@ -223,7 +205,7 @@ export function useForeignOwnerDevice(
   // backend failure resolves to "nothing to resolve" — never a throw into the
   // caller's ErrorBoundary. Errors return null rather than undefined so callers
   // stop waiting on a lookup that will not arrive.
-  const { data: res, error } = useQueryNoThrow(
+  const { data: res, error } = useStoredQuery(
     api.devices.ownerDeviceDisplay,
     needed && conversationId
       ? { conversation_id: conversationId as Id<"conversations"> }
@@ -325,7 +307,7 @@ export function TeamMachineMoveReview({ conversationId }: { conversationId: stri
     <SwitchReview
       ledger={teamMachineMoveLedger({
         machine: deviceDisplayName(m.machine),
-        runner: m.machine.bot_name ? null : m.machine.runner_name,
+        runner: teamMachineRunner(m.machine),
         subject: "This session",
         from: m.from,
       })}
@@ -343,7 +325,8 @@ export function TeamMachineMoveReview({ conversationId }: { conversationId: stri
 
 /**
  * Dropdown-menu items to move a conversation between devices. Drop inside an open
- * DropdownMenuContent. Shows every device still in service (listedMachines),
+ * DropdownMenuContent. Shows the everyday machines still in service, dedicated
+ * workers left out unless the session is on one or moving to one (everydayMachines),
  * the machine this window runs on first and tagged "this device"; the
  * session's current machine is marked running, every other usable machine
  * offers "Move to". A machine merely offline is shown disabled. Below them,
@@ -362,15 +345,18 @@ export function RunOnDeviceItems({
 }) {
   const { devices, byId } = useDevices();
   const moving = useMoveInFlight(conversationId);
+  const sessionTeam = useInboxStore(s => s.sessions[conversationId]?.team_id ?? s.conversations[conversationId]?.team_id);
+  const loads = useHostLoads();
   // Only machines still in service, plus the ones this session is tied to. A
   // laptop's old install that stopped reporting reads exactly like the laptop
   // (same hostname), so offering it here is a second copy of the machine that
   // can never run anything; Settings → Devices lists it as inactive.
   const now = useCoarseNow(60_000);
   const { locals, remotes } = useMemo(() => {
-    const listed = listedMachines(devices, [ownerDeviceId, moving?.to_device_id], now);
+    const keep = [ownerDeviceId, moving?.to_device_id];
+    const listed = teamMachines(everydayMachines(devices, keep, now), sessionTeam, keep);
     return { locals: listed.filter((d) => !d.is_remote), remotes: listed.filter((d) => d.is_remote) };
-  }, [devices, ownerDeviceId, moving?.to_device_id, now]);
+  }, [devices, ownerDeviceId, moving?.to_device_id, now, sessionTeam]);
   const foreignOwner = useForeignOwnerDevice(
     conversationId,
     !!ownerDeviceId && !byId.get(ownerDeviceId),
@@ -384,7 +370,10 @@ export function RunOnDeviceItems({
   // never comes back as a "team machine".
   // Team machines out of service stay out too, as they do in the composer.
   const teamRoster = useTeamMachines(devices);
-  const team = useMemo(() => listedMachines(teamRoster, [ownerDeviceId, moving?.to_device_id], now), [teamRoster, ownerDeviceId, moving?.to_device_id, now]);
+  const team = useMemo(() => {
+    const keep = [ownerDeviceId, moving?.to_device_id];
+    return everydayMachines(teamMachines(teamRoster, sessionTeam, keep), keep, now);
+  }, [teamRoster, sessionTeam, ownerDeviceId, moving?.to_device_id, now]);
   const fromName = ownerDeviceId && byId.get(ownerDeviceId) ? deviceDisplayName(byId.get(ownerDeviceId)!) : null;
   const teamNames = useMemo(() => teamRowNames([...locals, ...remotes], team), [locals, remotes, team]);
 
@@ -445,6 +434,15 @@ export function RunOnDeviceItems({
           />
         </DropdownMenuItem>
       )}
+      {!moving && poolChoices(teamMachines(allowRemoteMove ? [...locals, ...remotes] : locals, sessionTeam), loads, ownerDeviceId).map(pool => (
+        <DropdownMenuItem key={pool.key} onSelect={() => {
+          const member = pool.pick();
+          move(member, member.is_remote);
+        }}>
+          <span className="flex-1 truncate text-sol-cyan">{pool.name}</span>
+          <span className="ml-2 text-meta text-sol-text-muted">{pool.members.length} available</span>
+        </DropdownMenuItem>
+      ))}
       {[...locals].sort((a, b) => Number(b.device_id === localDeviceId) - Number(a.device_id === localDeviceId)).map((d) => row(d, false))}
       {allowRemoteMove && remotes.length > 0 && <DropdownMenuSeparator />}
       {allowRemoteMove && remotes.map((d) => row(d, true))}
@@ -492,150 +490,4 @@ export function RunOnDeviceItems({
       )}
     </>
   );
-}
-
-// ── Device-move progress ─────────────────────────────────────────────────────
-// A move ("Run here" / "Move to remote Mac") is a multi-step daemon pipeline —
-// worktree transfer (remote only), then a resume on the destination. The store
-// action (requestSessionMove → moveSessionToDevice) paints the move's
-// sessionCommands row on the click; this reads it and the conversation's
-// pipeline rows (lib/sessionCommands deviceMoveStatusOf) for the header strip.
-
-export type { MoveTarget };
-
-/**
- * Live status of a device move for the conversation header strip, in the same
- * phase/stage vocabulary as useSessionRestart so the two share a renderer:
- * "restarting" (in flight) → "restored" (running on the destination; clears
- * after a moment) | "failed" (refused, daemon error, or nothing answered in
- * time; keeps a retry for a while). Idle costs nothing: the pipeline feed
- * mounts only mid-move.
- */
-export function useDeviceMoveStatus(conversationId: string | undefined): {
-  phase: RestartPhase;
-  stage: RestartStage | null;
-  failure: string | null;
-  startedAt: number | null;
-  restoredLabel: string | undefined;
-  retry: () => void;
-  cancel?: () => void;
-} {
-  const gesture = useInboxStore((s) =>
-    conversationId ? latestSessionCommand(s.sessionCommands, (r) => r.conversation_id === conversationId && r.kind === "move") : undefined);
-  const migration = useConversationMigration(conversationId, !!gesture && !gesture.to_remote && !gesture.confirmed_at);
-  const open = !!gesture && !gesture.confirmed_at && gesture.result !== DISPATCH_REFUSED;
-  // Tick fast only while the strip shows something; a settled move is idle.
-  const busy = deviceMoveStatusOf(gesture, [], Date.now()).phase !== "idle" || (!!migration && !isRowTerminal(migration.row.status));
-  const recentMigration = !!migration && Date.now() - (migration.row.finished_at ?? migration.row.updated_at) < MIGRATION_FAILED_LINGER_MS;
-  const now = useCoarseNow(busy || recentMigration ? 1_000 : 60_000);
-  const rows = useConversationCommands(conversationId, open && !sessionCommandTimedOut(gesture!, now) && !migration);
-  const { phase, stage, failure, resumed } = deviceMoveStatusOf(gesture, rows, now);
-  const names = useMigrationNames(migration?.row);
-  const view = migrationMoveView(migration, names, now);
-  // A move back from a cloud host runs as a migration (sessionMigrations.runHere):
-  // its row is the move's truth, and the click's own row only says it was asked.
-  const migrationSpeaks = !!view && (!gesture || view.phase === "moving" || gesture.to_device_id === migration!.row.to_device_id || migration!.batch.created_at > gesture.requested_at);
-
-  // The destination's resume landed: stamp the row confirmed, which every
-  // reader of the move takes as "running there now". A click answered by a
-  // migration settles with it: confirmed when it lands, dropped when it was
-  // refused (a press while the move was already under way) or the move failed,
-  // since the migration line says what happened.
-  useWatchEffect(() => {
-    if (!gesture || gesture.confirmed_at) return;
-    if (resumed && !migrationSpeaks) { useInboxStore.getState().confirmSessionCommand(gesture._id); return; }
-    if (!migrationSpeaks || !view) return;
-    if (view.phase === "done") useInboxStore.getState().confirmSessionCommand(gesture._id);
-    else if (view.phase === "failed" || gesture.result === DISPATCH_REFUSED) useInboxStore.getState().dismissSessionCommand(gesture._id);
-  }, [gesture, resumed, migrationSpeaks, view?.phase]);
-
-  const batchId = migration?.batch.batch_id;
-  return useMemo(() => {
-    const idle = { phase: "idle" as RestartPhase, stage: null, failure: null, startedAt: null, restoredLabel: undefined, retry: () => {} };
-    if (!conversationId) return idle;
-    if (migrationSpeaks && view) return migrationStatus(view, batchId!);
-    if (!gesture || phase === "idle") return idle;
-    const dest = gesture.to_label ?? gesture.to_device_id ?? "";
-    return {
-      phase: phase as RestartPhase,
-      stage,
-      failure,
-      startedAt: gesture.requested_at,
-      restoredLabel: `Session is now running on ${dest}`,
-      retry: () => {
-        if (!gesture.to_device_id) return;
-        void requestSessionMove(conversationId, { device_id: gesture.to_device_id, is_remote: !!gesture.to_remote, label: dest }).catch(() => {});
-      },
-    };
-  }, [conversationId, gesture, phase, stage?.label, stage?.tone, failure, migrationSpeaks, view?.phase, view?.label, (view as any)?.detail, (view as any)?.tone, (view as any)?.cancellable, (view as any)?.startedAt, batchId]);
-}
-
-function migrationStatus(view: MigrationMoveView, batchId: string) {
-  const store = () => useInboxStore.getState();
-  if (view.phase === "done") return { phase: "restored" as RestartPhase, stage: null, failure: null, startedAt: null, restoredLabel: view.label, retry: () => {} };
-  if (view.phase === "failed") {
-    return { phase: "failed" as RestartPhase, stage: null, failure: view.label, startedAt: null, restoredLabel: undefined,
-      retry: () => void store().retryMigrationBatch(batchId).catch(() => {}) };
-  }
-  return {
-    phase: "restarting" as RestartPhase,
-    stage: { label: view.detail ? `${view.label} · ${view.detail}` : view.label, tone: view.tone },
-    failure: null,
-    startedAt: view.startedAt,
-    restoredLabel: undefined,
-    retry: () => {},
-    cancel: view.cancellable ? () => void store().cancelResourceOffload(batchId).catch(() => {}) : undefined,
-  };
-}
-
-/**
- * The conversation's newest migration (a move between a cloud host and a
- * laptop), read from the store. The batch list is fed only while one could be
- * under way: the conversation carries a migration fence, the caller has a
- * move in flight (`asked`), or the cached copy still shows one running.
- */
-export function useConversationMigration(conversationId: string | undefined, asked = false): { batch: MigrationBatch; row: MigrationBatchRow } | null {
-  const fenced = useInboxStore((s) =>
-    conversationId ? !!(s.sessions[conversationId]?.migration_batch_id ?? (s.conversations[conversationId] as any)?.migration_batch_id) : false);
-  const sig = useInboxStore((s) => {
-    const m = conversationMigrationOf(s.migrationBatches, conversationId);
-    return m ? [m.batch.batch_id, m.batch.cancelled_at, m.row.status, m.row.stage, m.row.error, m.row.started_at, m.row.finished_at, m.row.updated_at].join("|") : "";
-  });
-  const cached = useMemo(() => conversationMigrationOf(useInboxStore.getState().migrationBatches, conversationId), [conversationId, sig]);
-  const live = !!cached && !isRowTerminal(cached.row.status) && !cached.batch.cancelled_at;
-  useSyncCollection("migrationBatches", (api as any).sessionMigrations.listBatches, conversationId && (fenced || asked || live) ? {} : "skip");
-  return cached;
-}
-
-/** Display names for the machines a migration row names. */
-function useMigrationNames(row: MigrationBatchRow | undefined) {
-  const roster = useInboxStore((s) => s.machineRoster as Device[]);
-  return useMemo(() => {
-    const name = (id: string | null | undefined, fallback: string) => {
-      const d = rosterDeviceOf(roster, id);
-      return d ? deviceDisplayName(d) : fallback;
-    };
-    return {
-      dest: name(row?.to_device_id, "the other machine"),
-      from: name(row?.from_device_id, "the cloud host"),
-      executor: name(row?.executor_device_id, "the moving machine"),
-    };
-  }, [roster, row?.to_device_id, row?.from_device_id, row?.executor_device_id]);
-}
-
-/**
- * The move a conversation is in, for the device menu: where it is heading and
- * a word on how far it got. A migration (back from a cloud host) reports its
- * phase; a plain move only that it is under way.
- */
-function useMoveInFlight(conversationId: string): { to_device_id: string; label: string } | null {
-  const m = useConversationMigration(conversationId);
-  const gesture = useInboxStore((s) => latestSessionCommand(s.sessionCommands, (r) => r.conversation_id === conversationId && r.kind === "move"));
-  if (m && !isRowTerminal(m.row.status) && !m.batch.cancelled_at) {
-    return { to_device_id: m.row.to_device_id, label: ROW_STATUS_LABEL[m.row.status] };
-  }
-  if (gesture?.to_device_id && deviceMoveStatusOf(gesture, [], Date.now()).phase === "restarting") {
-    return { to_device_id: gesture.to_device_id, label: "starting" };
-  }
-  return null;
 }

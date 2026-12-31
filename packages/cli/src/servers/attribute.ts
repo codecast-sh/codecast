@@ -58,10 +58,16 @@ export const COMMAND_ARGS: Record<string, Spec> = {
   apply_snippet: NOTHING, set_provider_key: NOTHING, cloud_agent_login: NOTHING, agent_tool_setup: NOTHING, cloud_host_action: NOTHING, start_login: NOTHING,
   rehearse_moves: NOTHING, migrate_sessions: NOTHING, team_host_member: NOTHING, run_workflow: NOTHING,
   vault_capture_signin: NOTHING, vault_check_signin: NOTHING,
+  // Lists directory names under a path (or folders by name) for the person's own picker. The handler asks the rules itself
+  // (fs/browseCommand.ts): a refusal from here names the folder, and is logged and reported.
+  browse_folders: NOTHING,
   // Publishes an item looked up by name in this machine's own folders, or the section of the file `instructions` names.
   cap_publish: { files: ["instructions"] },
   // Carries this laptop's browser login into a cloud host for one conversation.
   cloud_browser_sync: { other: ["conversation_id"] },
+  // Cross-device peer browser link & command execution for one conversation.
+  peer_browser_link: { other: ["conversation_id"] },
+  peer_browser_exec: { other: ["conversation_id"] },
   stream_pane: { panes: ["target"] },
   // `key` is a session id or a tmux name, but `tmux_session` is what the stream reads: with a session_uuid the relay streams by that uuid (watchRelay), so the key's tmux name is never looked up and needs no pane check.
   stream_browser: { other: ["session_uuid"], panes: ["tmux_session"], either: ["key"] },

@@ -34,7 +34,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { isLaunchToken, LAUNCH_TOKEN_VAR } from "../agentEnv.js";
 import { tmuxRunAsync } from "../tmux.js";
-import { tmuxLiteralArg } from "../tmuxPaste.js";
+import { agentLaunchLine, tmuxLiteralArg } from "../tmuxPaste.js";
 import { sessionSocketName } from "../tmuxRoute.js";
 import type { Config } from "../config/types.js";
 import type { AgentClientId } from "@codecast/shared/contracts";
@@ -96,6 +96,8 @@ export interface SpawnAgentTmuxRequest {
   cwd: string;
   /** Which agent — drives the `@codecast_agent_type` tag. */
   agentType: AgentClientId;
+  /** The saved account the pane runs on, tagged as the daemon's own launches tag theirs so a reconcile keeps it. */
+  ccAccount?: string;
   /**
    * The exact command line to run in the pane. Sent literally via `send-keys -l`,
    * so it is never expanded by the daemon's own shell — quoting/escaping inside it
@@ -249,6 +251,7 @@ export async function spawnAgentTmux(
       await tmux(["set-option", "-q", "-t", req.tmuxSession, "@codecast_session_id", req.sessionId]);
     }
     await tmux(["set-option", "-q", "-t", req.tmuxSession, "@codecast_agent_type", req.agentType]);
+    if (req.ccAccount) await tmux(["set-option", "-q", "-t", req.tmuxSession, "@codecast_cc_account", req.ccAccount]);
 
     // `-l` (literal): the command text is typed into the pane, never expanded by
     // the daemon's shell, so an injection attempt stays inert text. The token
@@ -258,7 +261,7 @@ export async function spawnAgentTmux(
     const command = isLaunchToken(req.launchToken)
       ? `${LAUNCH_TOKEN_VAR}=${req.launchToken} ${req.command}`
       : req.command;
-    await tmux(["send-keys", "-t", req.tmuxSession, "-l", tmuxLiteralArg(command)]);
+    await tmux(["send-keys", "-t", req.tmuxSession, "-l", tmuxLiteralArg(agentLaunchLine(command))]);
     await tmux(["send-keys", "-t", req.tmuxSession, "Enter"]);
   } catch (err) {
     const msg = errText(err);

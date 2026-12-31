@@ -11,6 +11,36 @@
 /** Largest file the daemon will carry into a conversation. */
 export const MAX_USER_FILE_SIZE = 25_000_000;
 
+/** The largest image the conversation accepts; anything bigger is dropped on its way to the thread. */
+export const MAX_IMAGE_SIZE = 5_000_000;
+
+/** The most image URLs one `getImageUrls` answer carries. Convex refuses to return an object of more than 1,024 fields,
+ *  and a long session holds more images than that. */
+export const IMAGE_URLS_PER_QUERY = 500;
+
+// Raster formats only. SVG is deliberately excluded: served from our storage
+// origin it would execute script on direct navigation, and the inline-image
+// pipeline has no reason to carry documents.
+export const UPLOADABLE_IMAGE_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/bmp",
+]);
+
+/** The picture formats a browser draws and nothing in them can run, told from the bytes: PNG, JPEG, WebP and GIF. Null for all else. */
+export function pictureTypeOf(data: Uint8Array): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null {
+  const at = (offset: number, ...bytes: number[]) => data.length >= offset + bytes.length && bytes.every((b, i) => data[offset + i] === b);
+  const ascii = (offset: number, text: string) => at(offset, ...Array.from(text, (c) => c.charCodeAt(0)));
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (ascii(0, "GIF87a") || ascii(0, "GIF89a")) return "image/gif";
+  if (ascii(0, "RIFF") && ascii(8, "WEBP")) return "image/webp";
+  return null;
+}
+
 /** Extension -> media type. Lowercase, no leading dot. */
 const MEDIA_TYPES: Record<string, string> = {
   png: "image/png",

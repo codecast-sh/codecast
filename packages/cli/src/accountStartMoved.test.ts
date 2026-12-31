@@ -9,7 +9,7 @@ import { writeAccountToken } from "./ccAccounts.js";
 import { codecastPath } from "./codecastDir.js";
 import { BlankStartHoldError } from "./terminalHold.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { accountStartDaemon, SESSION } from "./test-helpers/accountStartDaemon.js";
+import { ACCOUNT_START_SESSION as SESSION, accountStartDaemon, type AccountStartOpts } from "./test-helpers/accountStartDaemon.js";
 
 const TOKEN = `sk-ant-oat01-${"a".repeat(95)}`;
 const signIn = (name: string) => writeAccountToken(name, TOKEN);
@@ -33,7 +33,7 @@ const spawnArgs = (account: string, more: object = {}) => ({
   cc_account: account, cc_account_required: true, ...more,
 });
 
-const daemon = accountStartDaemon(() => ({ conv, repo }));
+const daemon = (opts?: AccountStartOpts) => accountStartDaemon({ conv, repo }, opts);
 
 const held = async (run: Promise<unknown>) => {
   const err = await run.then(() => null, (e) => e);

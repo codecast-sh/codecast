@@ -5,8 +5,9 @@
 import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
-import { collectDeliverableForOwner, pendingBacklogPage } from "./pendingMessages";
+import { collectDeliverableForOwner, countOldContinues, markOldContinuesCounted, pendingBacklogPage, pendingForDevice } from "./pendingMessages";
 import { UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
+import { makeQueueWaitDb } from "./lib/queueWait";
 
 const modules = {
   "./_generated/api.ts": () => import("./_generated/api"),
@@ -18,7 +19,7 @@ const MiB = 1024 * 1024;
 // The read through a db that counts index reads and the bytes of every document they return.
 function measured(db: any) {
   const spent = { reads: 0, bytes: 0, byIndex: {} as Record<string, number> };
-  const count = <T>(doc: T): T => { if (doc) spent.bytes += JSON.stringify(doc).length; return doc; };
+  const count = <T>(doc: T): T => { if (doc) spent.bytes += Buffer.byteLength(JSON.stringify(doc)); return doc; };
   const range = (r: any): any => ({
     take: async (n: number) => (await r.take(n)).map(count),
     first: async () => count(await r.first()),
@@ -93,7 +94,7 @@ const reachedIn = async (t: ReturnType<typeof convexTest>, user: any, reads: num
   const reached = new Set<string>();
   let after: any;
   for (let i = 0; i < reads; i++) {
-    const rows = await t.run((ctx) => collectDeliverableForOwner(ctx as any, user, "laptop", undefined, after));
+    const rows = await t.run((ctx) => collectDeliverableForOwner(ctx as any, user, "laptop", after));
     rows.forEach((r: any) => reached.add(String(r.conversation_id)));
     after = rows.find((r: any) => r.spread_next)?.spread_next;
   }
@@ -243,4 +244,280 @@ test("the backlog count groups rows by owner and device, with the oldest of each
   });
   expect(said).not.toContain("xxxx");
   expect(said).not.toContain("mine");
+});
+
+test("a person moving a message first reaches the first scan even past the device and rotation limits", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const { target, report, prompt } = await t.run(async (ctx) => {
+    const busy = await conversation(ctx, user, "laptop");
+    for (let i = 0; i < 200; i++) await queue(ctx, user, busy, "busy", "laptop");
+    const ids = [];
+    for (let i = 0; i < 61; i++) ids.push(await conversation(ctx, user, "laptop"));
+    const target = ids.sort().pop()!;
+    for (const id of ids) await queue(ctx, user, id, "background", "laptop");
+    const report = await queue(ctx, user, target, "scheduled report", "laptop");
+    const prompt = await queue(ctx, user, target, "my question", "laptop");
+    await ctx.db.patch(prompt, { human: true });
+    return { target, report, prompt };
+  });
+  const head = () => t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "laptop"))
+    .filter(row => row.conversation_id === target).map(row => row._id));
+  expect(await head()).toEqual([report]);
+  await t.run(ctx => ctx.db.patch(prompt, { queue_at: 0 }));
+  expect(await head()).toEqual([prompt]);
+});
+
+test("rotation respects queue order after newer sends fill the recent human window", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const { target, prompt } = await t.run(async (ctx) => {
+    const busy = await conversation(ctx, user, "laptop");
+    for (let i = 0; i < 200; i++) await queue(ctx, user, busy, "busy", "laptop");
+    const target = await conversation(ctx, user, "laptop");
+    await queue(ctx, user, target, "scheduled", "laptop");
+    const prompt = await queue(ctx, user, target, "question", "laptop");
+    await ctx.db.patch(prompt, { human: true, queue_at: 0 });
+    for (let i = 0; i < 12; i++) await ctx.db.patch(await queue(ctx, user, busy, "later", "laptop"), { human: true });
+    return { target, prompt };
+  });
+  const rows = await t.run(ctx => collectDeliverableForOwner(ctx, user, "laptop"));
+  expect(rows.filter(row => row.conversation_id === target).map(row => row._id)).toEqual([prompt]);
+});
+
+// Each case is a deep backlog whose plain rows the scans read safely, with a moved row in every session on top.
+for (const { name, row, moved, conversationBytes = 0, least } of [
+  { name: "small moved rows", row: BRIEF, moved: "x".repeat(4 * 1024), least: 50 },
+  { name: "moved rows as large as the rest", row: BRIEF, moved: BRIEF, least: 5 },
+  { name: "three-byte characters", row: "\u6f22".repeat(8_000), moved: "\u6f22".repeat(8_000), least: 50 },
+  { name: "two-byte characters", row: "\u0436".repeat(12_000), moved: "\u0436".repeat(12_000), least: 50 },
+  { name: "large conversation documents", row: "x".repeat(24 * 1024), moved: "x".repeat(24 * 1024), conversationBytes: 6 * 1024, least: 20 },
+]) {
+  test(`moved rows in every session keep the read inside the byte limit: ${name}`, async () => {
+    const t = convexTest(schema, modules);
+    const user = await owner(t);
+    const front = await t.run(async (ctx) => {
+      const session = async (device?: string) => {
+        const id = await conversation(ctx, user, device);
+        if (conversationBytes) await ctx.db.patch(id, { title: "x".repeat(conversationBytes) });
+        return id;
+      };
+      const ids = [];
+      for (let i = 0; i < 260; i++) {
+        const id = await session("laptop");
+        await queue(ctx, user, id, row, "laptop");
+        ids.push(id);
+      }
+      for (let i = 0; i < 100; i++) await queue(ctx, user, await session(), row, UNOWNED_TARGET_DEVICE);
+      const rows = [];
+      for (const id of ids) {
+        const first = await queue(ctx, user, id, moved, "laptop");
+        await ctx.db.patch(first, { queue_at: 0 });
+        rows.push(String(first));
+      }
+      return rows;
+    });
+    const { heads, spent } = await t.run(async (ctx) => {
+      const m = measured(ctx.db);
+      return { heads: (await collectDeliverableForOwner(m, user, "laptop")).map(r => String(r._id)), spent: m.spent };
+    });
+    expect(spent.bytes).toBeLessThan(15.75 * MiB);
+    expect(spent.reads).toBeLessThan(4096);
+    expect(heads.filter(id => front.includes(id)).length).toBeGreaterThanOrEqual(least);
+  }, 120_000);
+}
+
+// The relay's query answers with fields of each row's conversation, measured here from the handler down.
+test("the relay's whole query stays inside the byte limit, and still says where each session takes messages", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const row = "x".repeat(24 * 1024);
+  const target = { kind: "herdr" as const, socket: "/tmp/herdr.sock", pane: "p1" };
+  const front = await t.run(async (ctx) => {
+    const session = async (device?: string) => {
+      const id = await conversation(ctx, user, device);
+      await ctx.db.patch(id, { title: "x".repeat(6 * 1024), register_only: true, delivery_target: target } as any);
+      return id;
+    };
+    const ids = [];
+    for (let i = 0; i < 260; i++) {
+      const id = await session("laptop");
+      await queue(ctx, user, id, row, "laptop");
+      ids.push(id);
+    }
+    for (let i = 0; i < 100; i++) await queue(ctx, user, await session(), row, UNOWNED_TARGET_DEVICE);
+    const rows = [];
+    for (const id of ids) {
+      const first = await queue(ctx, user, id, row, "laptop");
+      await ctx.db.patch(first, { queue_at: 0 });
+      rows.push(String(first));
+    }
+    return rows;
+  });
+  const { rows, sessionIds, spent } = await t.run(async (ctx) => {
+    const m = measured(ctx.db);
+    const auth = { getUserIdentity: async () => ({ subject: `${user}|session` }) };
+    const rows = await (pendingForDevice as any)._handler({ db: m.db, auth }, { device_id: "laptop" });
+    const spent = { ...m.spent };
+    return { rows, spent, sessionIds: await Promise.all(rows.map(async (r: any) => ((await ctx.db.get(r.conversation_id)) as any).session_id)) };
+  });
+  expect(spent.bytes).toBeLessThan(15.75 * MiB);
+  expect(spent.reads).toBeLessThan(4096);
+  expect(rows.filter((r: any) => front.includes(String(r._id))).length).toBeGreaterThanOrEqual(20);
+  expect(rows.map((r: any) => r.session_id)).toEqual(sessionIds);
+  expect(rows.map((r: any) => r.delivery_target)).toEqual(rows.map(() => target));
+}, 120_000);
+
+test("a moved message goes first in an unowned session whose reports fill the unowned read", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const prompt = await t.run(async (ctx) => {
+    const session = await conversation(ctx, user);
+    for (let i = 0; i < 121; i++) await queue(ctx, user, session, "report", UNOWNED_TARGET_DEVICE);
+    const row = await queue(ctx, user, session, "question", UNOWNED_TARGET_DEVICE);
+    await ctx.db.patch(row, { human: true, queue_at: 0 });
+    return row;
+  });
+  expect(await t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "laptop")).map(r => r._id))).toEqual([prompt]);
+});
+
+// On 2026-12-23 five sessions moved off a dead Mac kept their messages stamped for it. The account had more than 50
+// older rows stuck elsewhere, so the new machine was never offered them, and the inbox read "Queue stuck" for days.
+test("a session moved to another device takes its waiting messages along, past the account's backlog", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const { session, pending, held, givenUp } = await t.run(async (ctx) => {
+    const stuck = await conversation(ctx, user, "other-host");
+    for (let i = 0; i < 60; i++) await queue(ctx, user, stuck, "stuck", "other-host");
+    const session = await conversation(ctx, user, "old-mac");
+    const pending = await queue(ctx, user, session, "report", "old-mac");
+    const held = await queue(ctx, user, session, "for later", "old-mac");
+    await ctx.db.patch(held, { status: "held" });
+    const givenUp = await queue(ctx, user, session, "tried", "old-mac");
+    await ctx.db.patch(givenUp, { status: "undeliverable" });
+    return { session, pending, held, givenUp };
+  });
+  const offered = (device: string) => t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, device)).map(r => r._id));
+  const move = (owner_device_id: string | undefined) => t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(session, { owner_device_id }));
+  const target = (id: any) => t.run(async (ctx: any) => (await ctx.db.get(id)).target_device_id);
+
+  await move("laptop");
+  expect(await offered("laptop")).toEqual([pending]);
+  expect(await offered("old-mac")).toEqual([]);
+  expect(await target(held)).toBe("laptop");
+  // The stuck message healer puts a given up row back to pending; the new machine is offered it in its turn.
+  await t.run(async (ctx: any) => {
+    await ctx.db.patch(pending, { status: "delivered" });
+    await ctx.db.patch(givenUp, { status: "pending" });
+  });
+  expect(await offered("laptop")).toEqual([givenUp]);
+  await move(undefined);
+  expect(await target(givenUp)).toBe(UNOWNED_TARGET_DEVICE);
+});
+
+test("a session moved with a long queue takes every message along", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const session = await t.run(async (ctx) => {
+    const session = await conversation(ctx, user, "old-mac");
+    for (let i = 0; i < 230; i++) await queue(ctx, user, session, "report", "old-mac");
+    return session;
+  });
+  await t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(session, { owner_device_id: "laptop" }));
+  const targets = await t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).map((r: any) => r.target_device_id));
+  expect(targets.filter((d: string) => d === "laptop")).toHaveLength(230);
+});
+
+// A fresh role restart carries the old seat's queue to a new session (orgRoles carrySeat).
+test("a message carried to another session goes out from that session's device, past the account's backlog", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const { seat, row } = await t.run(async (ctx) => {
+    const stuck = await conversation(ctx, user, "other-host");
+    for (let i = 0; i < 60; i++) await queue(ctx, user, stuck, "stuck", "other-host");
+    const row = await queue(ctx, user, await conversation(ctx, user, "dead-mac"), "question", "dead-mac");
+    return { seat: await conversation(ctx, user, "live-mac"), row };
+  });
+  await t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(row, { conversation_id: seat }));
+  expect(await t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "live-mac")).map(r => r._id))).toEqual([row]);
+});
+
+test("a moved message goes first when it was queued for a device the session has left", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const prompt = await t.run(async (ctx) => {
+    const stuck = await conversation(ctx, user, "other-host");
+    for (let i = 0; i < 60; i++) await queue(ctx, user, stuck, "stuck", "other-host");
+    const session = await conversation(ctx, user, "laptop");
+    await queue(ctx, user, session, "report", "old-host");
+    const row = await queue(ctx, user, session, "question", "old-host");
+    await ctx.db.patch(row, { human: true, queue_at: 0 });
+    await queue(ctx, user, session, "newer", "laptop");
+    return row;
+  });
+  expect(await t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "laptop")).map(r => r._id))).toEqual([prompt]);
+});
+
+test("pending_hold_reason mirrors a held row, stands while a person's message goes ahead of it, and drops on a device move", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const { session, held } = await t.run(async (ctx) => {
+    const session = await conversation(ctx, user, "bench");
+    const held = await queue(ctx, user, session, "start antigravity", "bench");
+    await ctx.db.patch(session, { has_pending_messages: true });
+    return { session, held };
+  });
+
+  // Daemon records a per-session hold reason on the head pending row -> mirrored onto conversation.
+  const reason = "antigravity is not installed on this machine; start the conversation again to send it";
+  await t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(held, { status: "pending", delivery_disposition_reason: reason }));
+  expect(await t.run((ctx) => ctx.db.get(session))).toMatchObject({ pending_hold_reason: reason });
+
+  // A person's message placed ahead of the held row leaves that one held.
+  const humanRow = await t.run(async (ctx: any) => {
+    const db = makeQueueWaitDb(ctx.db, ctx.db);
+    const id = await db.insert("pending_messages", {
+      conversation_id: session,
+      from_user_id: user,
+      owner_user_id: user,
+      target_device_id: "bench",
+      content: "human message",
+      status: "pending",
+      human: true,
+      created_at: Date.now(),
+      queue_at: 0,
+      retry_count: 0,
+    });
+    return id;
+  });
+  expect(await t.run((ctx) => ctx.db.get(session))).toMatchObject({ pending_hold_reason: reason });
+  await t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(humanRow, { status: "delivered", delivered_at: Date.now() }));
+  expect(await t.run((ctx) => ctx.db.get(session))).toMatchObject({ pending_hold_reason: reason });
+
+  // Moving the session to another device drops the old machine's hold on pending rows and on the conversation.
+  await t.run((ctx: any) => makeQueueWaitDb(ctx.db, ctx.db).patch(session, { owner_device_id: "mac" }));
+  expect((await t.run((ctx) => ctx.db.get(held)))?.delivery_disposition_reason).toBeUndefined();
+  expect((await t.run((ctx) => ctx.db.get(held)))?.target_device_id).toBe("mac");
+  expect((await t.run((ctx) => ctx.db.get(session)))?.pending_hold_reason).toBeUndefined();
+});
+
+test("the first pass counts old automatic continues and held messages, once, and changes none", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const now = Date.now();
+  const rows = await t.run(async (ctx: any) => {
+    const session = await conversation(ctx, user, "bench");
+    const old = await queue(ctx, user, session, "continue", "bench");
+    await ctx.db.patch(old, { client_id: `auto-switch-continue-${session}-1`, created_at: now - 25 * 60 * 60_000 });
+    const held = await queue(ctx, user, session, "hello", "bench");
+    await ctx.db.patch(held, { delivery_disposition_reason: "its folder is missing" });
+    // A person's own message under an id of the same shape is not one of them.
+    const report = await queue(ctx, user, session, "Please review the report", "bench");
+    await ctx.db.patch(report, { client_id: "revive-report", human: true, created_at: now - 25 * 60 * 60_000 });
+    return [old, held, report];
+  });
+  expect(await t.run((ctx) => (countOldContinues as any)._handler(ctx, { now }))).toEqual({ continues: 1, held: 1 });
+  await t.run((ctx) => (markOldContinuesCounted as any)._handler(ctx, {}));
+  expect(await t.run((ctx) => (countOldContinues as any)._handler(ctx, { now }))).toBeNull();
+  expect(await t.run(async (ctx) => Promise.all(rows.map(async (id: any) => ((await ctx.db.get(id)) as any)?.status)))).toEqual(["pending", "pending", "pending"]);
 });

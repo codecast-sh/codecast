@@ -117,4 +117,14 @@ describe("a list narrowed to a flow or a station is narrowed under every filter"
     expect(listed(drawFor("all", family, "build"))).toEqual(["a"]);
     expect(total(drawFor("failed", family, "build"))).toBe(0);
   });
+
+  test("a run of a change opens the run, and the change it names opens the change", () => {
+    const own = { ...run("a", "onefix", "build"), change_short_id: "chg-4", change_title: "Keep drafts", task_short_id: "ct-7" } as FlowRun;
+    const at = (r: FlowRun) => new JSDOM(renderToStaticMarkup(<MemoryRouter><FlowActivity runs={[r]} byId={new Map([[r._id, r]])} map={null} lane={null} at={null} atCheck={[]} landing={[]} flowLabel={() => null} now={NOW} href={() => "/run"} filter="all" onFilter={() => {}} /></MemoryRouter>)).window.document;
+    const doc = at(own);
+    expect(doc.querySelector("[data-flow-activity-run]")!.getAttribute("href")).toBe("/run");
+    expect(doc.querySelector('a[href="/changes/chg-4"]')!.textContent).toBe("chg-4");
+    expect(doc.querySelector("a a")).toBeNull();
+    expect(at({ ...own, change_short_id: undefined, change_title: undefined } as FlowRun).querySelectorAll("a").length).toBe(1);
+  });
 });

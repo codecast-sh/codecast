@@ -15,6 +15,7 @@
  * answer carries counts.
  */
 
+import { ownUserId, readLaptopLinks, type LaptopLink } from "./bridge/laptopLink.js";
 import { awaitCommandOutcome } from "../cloud/askLaptop.js";
 import { OWN_LOGIN_REASON, provisionLocalLogins } from "./credentials.js";
 import { readState, type InstanceState } from "./instance.js";
@@ -23,6 +24,7 @@ import { keepsOwnLogin } from "./profile.js";
 import { refuseNavigation, withScheme } from "./siteGuard.js";
 import { DATACENTER_IP_NOTE, explainSyncFailure } from "../cloud/browserSync.js";
 import { deviceId, isRemoteDevice } from "../remote/device.js";
+import { isCloudBrowserHost } from "./hostScreen.js";
 import { convexClient } from "../remote/cli.js";
 import { fmt, icons } from "../colors.js";
 import { serverErrorLine } from "../serverError.js";
@@ -44,6 +46,9 @@ export interface SyncDeps {
   /** The calling session's owner key, for the audit trail. */
   me: () => string | null;
   isRemote?: () => boolean;
+  /** True only for a single-owner managed remote host (which supports SSH cookie carry); false on shared/screenless boxes. */
+  isSingleOwnerRemote?: () => boolean;
+  links?: () => Pick<LaptopLink, "device" | "laptop">[];
   readState?: () => InstanceState | null;
   provisionLocalLogins?: typeof provisionLocalLogins;
   loadSitePolicy?: () => ReturnType<typeof loadSitePolicy>;
@@ -87,7 +92,8 @@ export async function runBrowserSync(url: string | undefined, o: SyncOptions, de
     if (hint) err(`  ${fmt.muted(hint)}`);
     return 1;
   };
-  const isRemote = deps.isRemote ?? isRemoteDevice;
+  const isRemote = deps.isRemote ?? isCloudBrowserHost;
+  const isSingleOwnerRemote = deps.isSingleOwnerRemote ?? (deps.isRemote ? deps.isRemote : isRemoteDevice);
   const state = deps.readState ?? readState;
 
   if (!isRemote()) {
@@ -101,6 +107,18 @@ export async function runBrowserSync(url: string | undefined, o: SyncOptions, de
     out(carryResultLine(r, r.host));
     out(fmt.muted("  `open` does this for the site it opens; a login on a sibling host needs this whole-jar sync or a URL on that host"));
     return 0;
+  }
+
+  // Shared/screenless hosts (is_remote=false) have no single-owner SSH cookie
+  // carry path (requestBrowserSync requires is_remote=true). Point directly at
+  // the two routes that work on them.
+  if (!isSingleOwnerRemote()) {
+    const id = (deps.deviceId ?? deviceId)();
+    const site = url ? url.replace(/^https?:\/\//i, "").split("/")[0] : "<site>";
+    return fail(
+      "cookie sync over SSH is only for single-owner cloud hosts, not shared or peer Linux servers",
+      `on this host either save a Vault sign-in (cast vault request ${site}-signin --kind signin --site ${site}), or opt this machine into your Mac's Chrome (on your Mac: cast browser extension peer allow ${id})`,
+    );
   }
 
   // The cloud host: ask the laptop.
@@ -135,6 +153,14 @@ export async function runBrowserSync(url: string | undefined, o: SyncOptions, de
     return fail("with a site allowlist active, name the site: cast browser sync <site>");
   }
   const label = hostname || "every site";
+  // A different online Mac may have neither the intended account nor the
+  // SSH configuration for this box. An explicit source always wins.
+  const links = o.via ? [] : deps.links?.() ?? readLaptopLinks(undefined, ownUserId());
+  if (links.length > 1) {
+    const names = links.map(l => l.device ? `${l.laptop} (--via ${l.device})` : l.laptop);
+    return fail(`Choose the laptop to sync from with --via. Linked laptops include ${names.join(", ")}.`);
+  }
+  const source = o.via || links[0]?.device;
 
   await deps.ensureBrowser();
   const s = state();
@@ -151,7 +177,7 @@ export async function runBrowserSync(url: string | undefined, o: SyncOptions, de
       cdp_port: s.port,
       ...(origin ? { origin } : { all: true }),
       ...(conversationId ? { conversation_id: conversationId } : {}),
-      ...(o.via ? { via_device_id: o.via } : {}),
+      ...(source ? { via_device_id: source } : {}),
     });
   } catch (e) {
     const raw = (e as Error).message ?? String(e);

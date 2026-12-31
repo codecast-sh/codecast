@@ -36,7 +36,7 @@ type Notification = {
   read: boolean;
   created_at: number;
   conversation_id?: Id<"conversations">;
-  entity_type?: "task" | "doc" | "plan" | "conversation" | "artifact" | "chat_channel" | "device" | "machine" | "passkey" | "weekly_card" | "metric_watch" | "priority" | "deploy";
+  entity_type?: "task" | "doc" | "plan" | "conversation" | "artifact" | "chat_channel" | "device" | "machine" | "passkey" | "weekly_card" | "metric_watch" | "priority" | "deploy" | "change";
   entity_id?: string;
   chat_message_id?: string;
   link?: string;
@@ -108,6 +108,7 @@ function notificationIcon(type: string): { name: React.ComponentProps<typeof Fon
     case "cause_reopened": return { name: "undo", color: Theme.red };
     case "deploy_dropped_work": return { name: "unlink", color: Theme.orange };
     case "auto_deploy_failed": return { name: "exclamation-triangle", color: Theme.red };
+    case "deploy_behind": return { name: "exclamation-triangle", color: Theme.orange };
     case "production_paused": return { name: "pause", color: Theme.orange };
     case "decision_answered_for_you": return { name: "question-circle", color: Theme.yellow };
     case "decision_passed":

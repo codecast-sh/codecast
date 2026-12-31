@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import {
+  reviveStampsOf,
   placeInboxRows,
   placementDecisionsSig,
   pendingSendWakeSig,
@@ -8,7 +9,7 @@ import {
   useTrackedStore,
   type PlacedInbox,
 } from "../store/inboxStore";
-import { useCoarseNow } from "./useCoarseNow";
+import { INBOX_CLOCK_MS, useCoarseNow } from "./useCoarseNow";
 import { hostedStopsSig, splitHostedStops } from "../lib/hostedNotice";
 
 // The user's personal attention count: the inbox's QUESTIONS + NEEDS YOU
@@ -54,7 +55,7 @@ export function useMinePlacement(enabled = true): PlacedInbox | null {
     // data; these signatures only gate the re-render. See store/wakeSig.ts.
     s => sessionsWakeSig(s.sessions),
     s => s.sessionsWithQueuedMessages,
-    s => s.blockedReviveRequestedAt,
+    s => reviveStampsOf(s),
     s => pendingSendWakeSig(s.pendingMessages),
     s => s.currentUser?._id,
     s => resolveShowOld(s.clientState.ui),
@@ -67,10 +68,10 @@ export function useMinePlacement(enabled = true): PlacedInbox | null {
   // The chokepoint's time-driven flips (trust TTL, revive expiry, the epoch)
   // ride its deadline signature — keep them alive with a coarse clock (shared
   // timer, so extra subscribers are free).
-  const coarseNow = useCoarseNow(15_000);
+  const coarseNow = useCoarseNow(INBOX_CLOCK_MS);
   return useMemo(
-    () => (enabled ? placeInboxRows(s, { scope: "mine", now: coarseNow }) : null),
+    () => (enabled ? placeInboxRows(s, { scope: "mine", now: Math.max(coarseNow, Date.now()) }) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [enabled, sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, s.blockedReviveRequestedAt, pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), placementDecisionsSig(s.sessionDecisions), s.questionResolutions, coarseNow],
+    [enabled, sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, reviveStampsOf(s), pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), placementDecisionsSig(s.sessionDecisions), s.questionResolutions, coarseNow],
   );
 }

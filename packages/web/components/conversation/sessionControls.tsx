@@ -13,17 +13,21 @@ import { myMembership } from "../../lib/teamMachines";
 import { AssistantIntro } from "../AssistantIntro";
 import { LANE_COPY } from "../simple/lane";
 import { useReviewComposer } from "../reviewContext";
-import { useRef, useState, useMemo, useCallback, Fragment } from "react";
-import { useMountEffect } from "../../hooks/useMountEffect";
+import { useRef, useState, useMemo, useCallback, Fragment, type ReactNode } from "react";
+import { useNewSessionChords } from "../../hooks/useNewSessionChords";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { isMac, hasOpenModal, altChordDirection } from "../../shortcuts";
+import { useT } from "../../hooks/useI18n";
+import { isMac } from "../../shortcuts";
 import { useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from "../../hooks/usePinnedAgents";
 import { agentAccent } from "../../lib/agentColors";
 import { useNewSessionProjects } from "../../hooks/useNewSessionProjects";
 import { useShallow } from "zustand/react/shallow";
 import { createPortal } from "react-dom";
-import { AGENT_PICKER_OPTIONS, agentTypeChangeRefusal, fromConvexAgentType, isHostedAgentType, cloudAgentLaunch, cloudAgentLaunchKey, cloudAgentProviderForLaunch, cloudAgentProvidersFor, compareMachineChips, modelOptionKey, type CloudAgentLaunch, type CloudAgentProviderSpec, type ConvexAgentType } from "@codecast/shared/contracts";
+import { teamMachines, AGENT_PICKER_OPTIONS, agentTypeChangeRefusal, fromConvexAgentType, isHostedAgentType, cloudAgentLaunch, cloudAgentLaunchKey, cloudAgentProviderForLaunch, cloudAgentProvidersFor, compareMachineChips, modelOptionKey, type CloudAgentLaunch, type CloudAgentProviderSpec, type ConvexAgentType } from "@codecast/shared/contracts";
 import { useLiveSessionMeta } from "../../hooks/useLiveSessionMeta";
+import { launchDeviceId } from "@codecast/shared/contracts/claudeProfileLook";
+import { lacksAgent } from "../../lib/installedAgents";
+import { useRosterDevice } from "../DeviceBadge";
 import { commitModelChange } from "../../lib/modelSwitchWeb";
 import { useCloudAgentStatus } from "../cloudAgents/machine";
 import { useCloudAgentConnectedTo } from "../cloudAgents/credentials";
@@ -43,26 +47,27 @@ import { useConvex, useConvexAuth } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { buildProjectPathOptions, inferHomeDir, resolveCustomPath, displayPath, inferProjectBase, isExplicitPath, type ProjectPathOption } from "../../lib/utils";
 import { createProjectFolder, useDirListing, useDirSearch } from "../../lib/fsBrowse";
-import { CollabComposer } from "../CollabComposer";
+import { CollabComposer, type TeammateBox } from "../CollabComposer";
 import { ComposerAttachButton } from "../chat/ComposerAttachButton";
 import { useInboxStore, isConvexId, convBucketMap, type BucketItem, resolveCloudStartFrom } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { withoutUndo } from "../../store/undoStack";
 import { getLabelColor } from "../../lib/labelColors";
-import { browseProjectOrder, frequentProjectChips } from "../../lib/recentProjectPaths";
+import { browseProjectOrder, folderTeam, frequentProjectChips } from "../../lib/recentProjectPaths";
 import { ChevronDown, Search } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { useHostLoads } from "../../hooks/useHostLoads";
 import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
 import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
-import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
+import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick, pickInForce } from "../../lib/machinePicker";
 import { commitProjectSwitch } from "../../lib/projectSwitch";
 import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, machineSwitchDropsClaudeProfile, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
 import type { ConversationData, NewSessionAgentControls, PickerHandle, RecentProject } from "./types";
 import { hoverFocus } from "../../shortcuts/focusSource";
+import { lookup } from "../../lib/liveEntities";
 
 const api = _typedApi as any;
 
@@ -147,7 +152,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const storeSession = useInboxStore(useShallow((s) => {
     const sess = s.sessions[s.resolveLiveSessionId(conversation._id)];
     if (!sess) return undefined;
-    return { _id: sess._id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, picked_device_id: sess.picked_device_id, cloud_placement: sess.cloud_placement };
+    return { _id: sess._id, team_id: sess.team_id, project_path: sess.project_path, git_root: sess.git_root, owner_device_id: sess.owner_device_id, target_device_id: sess.target_device_id, picked_device_id: sess.picked_device_id, picked_pool: sess.picked_pool, cloud_placement: sess.cloud_placement, finding: !!sess._filterProject?.finding };
   }));
   const isolatedToggle = useInboxStore((s) => s.isolatedWorktreeMode);
   // The composer's new project switch (NewSessionProjectToggle) words the question.
@@ -198,12 +203,18 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // Devices heartbeat every ~30s, so this subscription re-renders the switcher a
   // couple of times a minute — cheap next to the per-second churn the narrowed
   // store selector above avoids, and the row can't be drawn without it.
-  const devices = useSessionMachines();
-  // listDevices comes back sorted by last_seen; chips hold still instead.
-  const machineChips = useMemo(() => [...devices].sort(compareMachineChips), [devices]);
+  const roster = useSessionMachines();
+  const recentProjects = useNewSessionProjects({ machines: roster });
+  const folder = storeSession?.project_path || storeSession?.git_root || conversation.git_root || conversation.project_path;
+  const listedTeam = folderTeam(recentProjects, folder);
+  const sessionTeam = listedTeam === undefined ? storeSession?.team_id : listedTeam;
   // A machine chosen on purpose for this stub (by its launcher, or a chip click
   // before a remount) holds over the defaults; a defaulted stamp does not.
-  const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(() => initialMachinePick(storeSession));
+  const [pick, setPick] = useState(() => ({ id: initialMachinePick(storeSession), pool: !!storeSession?.picked_pool }));
+  const pickedDeviceId = pickInForce(pick, storeSession);
+  const devices = useMemo(() => teamMachines(roster, sessionTeam, [storeSession?.owner_device_id, pickedDeviceId]), [roster, sessionTeam, storeSession?.owner_device_id, pickedDeviceId]);
+  // listDevices comes back sorted by last_seen; chips hold still instead.
+  const machineChips = useMemo(() => [...devices].sort(compareMachineChips), [devices]);
   // Machine picker rests as a single pill showing where the session will run;
   // clicking it unfolds the full chip row for an explicit pick.
   const [machinesOpen, setMachinesOpen] = useState(false);
@@ -214,7 +225,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // but a stale copy must not veto a freshly cloned checkout.
   const rosterLive = useInboxStore((s) => s.machineRosterLive);
   const ctxPath = [currentConvContext?.projectPath, currentConvContext?.gitRoot].find((p) => pathOnMyMachines(rosterLive ? devices : [], p));
-  const currentPath = storeSession?.project_path || storeSession?.git_root || conversation.git_root || conversation.project_path || ctxPath;
+  // While the filter's project is looked up there is no folder to name, the one on screen included.
+  const finding = !!storeSession?.finding && !storeSession.project_path;
+  const currentPath = finding ? undefined : storeSession?.project_path || storeSession?.git_root || conversation.git_root || conversation.project_path || ctxPath;
   // repoName, not a bare last segment: the filesystem root has none, and is
   // named "/" rather than left blank.
   const currentName = currentPath ? repoName(currentPath) : "";
@@ -250,6 +263,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // falls back server-side to an online machine with the repo, and a cloud
   // host boots when the session starts.
   const routedMachine = machineChips.find((d) => d.device_id === selectedDeviceId) ?? machineChips[0];
+  const t = useT();
   // The cloud host to offer, if the user has one (offline included — a stopped
   // host is asleep, not gone).
   const cloudHost = useMemo(() => cloudHostOf(machineChips), [machineChips]);
@@ -286,7 +300,6 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // What stays per machine is the folder BROWSE behind typed text, which that
   // machine's daemon answers; a cloud host has no listing of its own.
   const scopedDeviceId = cloudMode ? null : scopeProjectsToDeviceId;
-  const recentProjects = useNewSessionProjects({ machines: machineChips });
   const suggestedPaths = useMemo(
     () => new Set(recentProjects.filter((p) => p.suggested).map((p) => p.path)),
     [recentProjects],
@@ -302,15 +315,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // The current folder as a project: its row's other machines' checkouts ride
   // along, so the machine row can say which machines hold it.
   const currentProject = useMemo(() => projectOfPath(currentPath, recentProjects), [currentPath, recentProjects]);
-  const otherProjects = useMemo(() => {
-    const currentName = currentPath ? repoName(currentPath) : null;
-    return recentProjects.filter((p) => p.path !== currentPath && (!currentName || repoName(p.path) !== currentName));
-  }, [recentProjects, currentPath]);
-
-  // Resting row: the current project plus at most 4 you actually use most.
-  // Machine-root suggestions (never-used folders, shown grayed) stay out of
-  // this row entirely — they're reachable through "other".
-  const visibleProjects = useMemo(() => frequentProjectChips(otherProjects), [otherProjects]);
+  const visibleProjects = useMemo(() => frequentProjectChips(recentProjects, currentPath), [recentProjects, currentPath]);
+  const remainingProjects = useMemo(() => {
+    const shown = new Set(visibleProjects.map((p) => repoName(p.path).toLowerCase()));
+    return browseProjectOrder(recentProjects.filter((p) => !shown.has(repoName(p.path).toLowerCase())));
+  }, [recentProjects, visibleProjects]);
 
   // --- keyboard picker ---------------------------------------------------
   // The chip row doubles as a keyboard listbox. It is dormant for mouse users
@@ -343,7 +352,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // The machine's real folders behind the typed text (shell-completion style),
   // from the daemon on THIS machine — and only while the session routes here:
   // a cloud session's folders live on the host, another machine's on it.
-  const { listing: diskListing, home: diskHome, unreachable: listingUnreachable } = useDirListing(convex, filter, inferredHome, projectBase, {
+  const { listing: diskListing, home: diskHome, unreachable: listingUnreachable, asking: listingAsking } = useDirListing(convex, filter, inferredHome, projectBase, {
     enabled: picking && !cloudMode,
     deviceId: scopedDeviceId,
   });
@@ -358,11 +367,12 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // machine's disk, a lookup that failed in the last 30s): the picker says so
   // by name rather than reading as "no match"; recents and typed paths stay.
   const folderListUnreachable = !!filter.trim() && !cloudMode && !!(listingUnreachable || foundDirs?.unreachable);
+  // Another machine's folders come through the backend: a quiet sign while the answer is on its way.
+  const folderListAsking = !!filter.trim() && !cloudMode && !folderListUnreachable && !!(listingAsking || foundDirs?.asking);
 
-  // While navigating with the keyboard: ALL recent projects (current first —
-  // the full fetched list, not just the 6 default chips), or — once the user
-  // types — a live filter across them. Reuses the modal's match rule. When
-  // the text instead NAMES a directory, a synthetic "open this folder" entry
+  const hiddenCount = Math.min(remainingProjects.length, BROWSE_MAX - visibleProjects.length + (currentPath ? 1 : 0));
+
+  // Typing filters all projects. A synthetic "open this folder" entry
   // rides at the end so ANY folder is reachable, not just previously-used ones:
   // an explicit path (absolute or ~/…) always offers it; a bare name resolves
   // against the project base and offers it only when nothing in recents matches
@@ -386,22 +396,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // list; everything else (rarely-used projects, then the machines' never-
     // used project folders) sits behind the one "N more folders" row until
     // expanded, capped at BROWSE_MAX. Typing still searches all of them.
-    const base: { path: string; extra?: boolean }[] = currentPath ? [{ path: currentPath }] : [];
     const head = visibleProjects.map((p) => ({ path: p.path }));
-    if (!showSuggested) return base.concat(head);
-    const shown = new Set(head.map((p) => p.path));
-    const rest = browseProjectOrder(otherProjects)
-      .filter((p) => !shown.has(p.path))
-      .slice(0, BROWSE_MAX - head.length)
-      .map((p) => ({ path: p.path, extra: true }));
-    return base.concat(head, rest);
-  }, [filter, recentProjects, currentPath, otherProjects, visibleProjects, homeDir, projectBase, showSuggested, diskListing, foundDirs]);
+    if (!showSuggested) return head;
+    return head.concat(remainingProjects.slice(0, hiddenCount).map((p) => ({ path: p.path, extra: true })));
+  }, [filter, recentProjects, currentPath, remainingProjects, visibleProjects, hiddenCount, homeDir, projectBase, showSuggested, diskListing, foundDirs]);
 
-  // How many folders the collapsed picker is holding back: the expander's count.
-  const hiddenCount = Math.max(0, Math.min(otherProjects.length, BROWSE_MAX) - visibleProjects.length);
-
-  // Where the "more folders" divider renders once expanded
-  // (-1 → no divider).
   const firstExtraIdx = useMemo(() => pickList.findIndex((p) => (p as { extra?: boolean }).extra), [pickList]);
 
   // Distinguish "you typed the folder you're already in" from a real miss.
@@ -418,11 +417,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const focusPicker = useCallback(() => {
     prevFocusRef.current = document.activeElement as HTMLElement | null;
     setFilter("");
-    setHi(0);
+    setHi(Math.max(0, visibleProjects.findIndex((p) => p.path === currentPath)));
     setShowSuggested(false);
     setPicking(true);
     return true;
-  }, []);
+  }, [visibleProjects, currentPath]);
 
   // The composer's held-send notice asks for this session's picker.
   useWatchEffect(() => onFolderPickRequest([conversation._id, storeSession?._id], focusPicker), [conversation._id, storeSession?._id, focusPicker]);
@@ -505,7 +504,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       handleSwitch(route.path);
       return;
     }
-    setPickedDeviceId(route.deviceId);
+    setPick({ id: route.deviceId, pool: false });
     setSessionTargetDevice(stubId, route.deviceId, { picked: true });
     handleSwitch(route.path, undefined, route.deviceId);
   }, [machineChips, machineOpts, selectedDeviceId, handleSwitch, setSessionTargetDevice, stubId]);
@@ -538,12 +537,12 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // bites when the conversation already exists server-side; every new-session
   // surface defers its create, so the stamp below is what usually carries the
   // choice — see createSessionFromStub.
-  const handleMachinePick = useCallback((d: SessionMachine) => {
+  const handleMachinePick = useCallback((d: SessionMachine, pool = false) => {
     // The DROPDOWN is the standing choice: every transition goes through the
     // pure helpers so cloudMode === isCloudHost(picked) holds by construction.
     const next = machineSelectionAfterPick(d);
-    setPickedDeviceId(next.pickedDeviceId);
-    setSessionTargetDevice(stubId, next.pickedDeviceId, { picked: true });
+    setPick({ id: next.pickedDeviceId, pool: pool && !!d.routing_pool });
+    setSessionTargetDevice(stubId, next.pickedDeviceId, { picked: true, pool: pool ? d.routing_pool : undefined });
     // Remember the choice: it becomes the picker's default for subsequent NEW
     // sessions, which is what makes "explicit every time" cost one click total
     // rather than one click per session. A cloud host is a legitimate standing
@@ -554,7 +553,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // but the label/tooltip shouldn't show a path the machine doesn't have). A
     // cloud host is never remapped to its own roots: the laptop path is the
     // evidence the placement predicate needs. No folder yet → machine only.
-    const remapped = currentProject ? projectPathOnPick(d, currentProject) : null;
+    // A pool keeps the folder too: the project list says whose team it is, and
+    // the session may go to another member than this one.
+    const remapped = currentProject && !pool ? projectPathOnPick(d, currentProject) : null;
     handleSwitch(remapped, undefined, d.device_id);
   }, [currentProject, handleSwitch, updateClientUI, setSessionTargetDevice, stubId]);
 
@@ -566,7 +567,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const toggleCloudMode = useCallback(() => {
     const next = machineSelectionAfterCloudToggle(machineChips, machineOpts, !cloudMode);
     if (next.pickedDeviceId === null && !cloudMode) return;
-    setPickedDeviceId(next.pickedDeviceId);
+    setPick({ id: next.pickedDeviceId, pool: false });
     setSessionTargetDevice(stubId, next.pickedDeviceId, { picked: true });
     handleSwitch(currentPath ?? null, undefined, next.pickedDeviceId);
   }, [cloudMode, machineChips, machineOpts, currentPath, handleSwitch, setSessionTargetDevice, stubId]);
@@ -653,7 +654,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // Team machines you are not on: a string, so a machine's minute-by-minute
   // load moving re-renders nothing here.
   const joinableSig = useInboxStore((s) => s.teamMachines
-    .filter((m) => !myMembership(m, s.currentUser?._id))
+    .filter((m) => m.team_id === sessionTeam && !myMembership(m, s.currentUser?._id))
     .map((m) => `${m._id}\u0001${m.name}`).join("\u0002"));
   const joinable = useMemo(
     () => (joinableSig ? joinableSig.split("\u0002").map((x) => { const [id, name] = x.split("\u0001"); return { id, name }; }) : []),
@@ -667,12 +668,13 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     <MachineChips
       loads={hostLoads}
       machines={machineChips}
+      selectedPool={storeSession?.picked_device_id === selectedDeviceId ? storeSession?.picked_pool?.name : undefined}
       selectedDeviceId={selectedDeviceId}
       lacksProject={currentProject ? (d) => machineLacksProject(d, currentProject) : undefined}
       projectName={currentName}
       open={machinesOpen}
       onOpen={() => setMachinesOpen(true)}
-      onPick={(d) => { handleMachinePick(d); setMachinesOpen(false); }}
+      onPick={(d, pool) => { handleMachinePick(d, pool); setMachinesOpen(false); }}
       onShare={() => useInboxStore.getState().openSettingsModal("devices")}
       joinable={joinable}
       onJoin={() => useInboxStore.getState().openSettingsModal("devices")}
@@ -754,7 +756,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
               onClick={focusPicker}
               title="Search folders or paste any path"
               className="underline decoration-sol-cyan/60 decoration-2 underline-offset-[6px] text-sol-cyan hover:text-sol-text transition-colors"
-            >Pick a folder</button>{startsProject ? " for the project" : " to start"}
+            >{finding ? "Finding the project's folder" : "Pick a folder"}</button>{finding ? "" : startsProject ? " for the project" : " to start"}
           </>}
         </h1>
       )}
@@ -804,8 +806,13 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
               {routedMachine ? <>Can&apos;t list folders on {deviceDisplayName(routedMachine)}</> : "Can't list this machine's folders"}
             </span>
           )}
+          {folderListAsking && (
+            <span data-cc-folders-asking role="status" className="w-full text-center text-meta text-sol-text-dim px-2.5">
+              {routedMachine ? t("Listing folders on {name}", { name: deviceDisplayName(routedMachine) }) : t("Listing folders")}
+            </span>
+          )}
           {pickList.length === 0 ? (
-            !folderListUnreachable && <span className="text-xs text-sol-text-dim px-2.5 py-1">
+            !folderListUnreachable && !folderListAsking && <span className="text-xs text-sol-text-dim px-2.5 py-1">
               {filterIsCurrent ? "already in this folder" : <>no match for &ldquo;{filter}&rdquo;</>}
             </span>
           ) : (
@@ -875,24 +882,18 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
           </>
         ) : (
           <>
-            {currentPath && (
-              <button
-                onClick={() => handleSwitch(currentPath)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-sol-cyan/60 bg-sol-cyan/15 text-sol-cyan font-medium transition-all"
-                title={currentPath}
-              >
-                <FolderGlyph />
-                <span>{currentName}</span>
-                <SharedWithMark {...sharedWith.get(currentPath)} />
-              </button>
-            )}
-            {visibleProjects.map((p: { path: string }) => {
+            {visibleProjects.map((p) => {
               const name = repoName(p.path);
+              const selected = p.path === currentPath;
               return (
                 <button
                   key={p.path}
-                  onClick={() => pickProject(p)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-sol-border/40 text-sol-text-dim hover:text-sol-text hover:border-sol-cyan/40 hover:bg-sol-cyan/5 transition-all"
+                  onClick={() => selected ? handleSwitch(p.path) : pickProject(p)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border transition-all ${
+                    selected
+                      ? "border-sol-cyan/60 bg-sol-cyan/15 text-sol-cyan font-medium"
+                      : "border-sol-border/40 text-sol-text-dim hover:text-sol-text hover:border-sol-cyan/40 hover:bg-sol-cyan/5"
+                  }`}
                   title={p.path}
                 >
                   <FolderGlyph />
@@ -987,11 +988,14 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
   const pinned = usePinnedPickerOptions(fromConvexAgentType(currentAgent));
   const onlyHosted = useOnlyHostedAgent();
   const created = isConvexId(storeSession?._id || conversation._id);
+  const launchDevice = useRosterDevice(launchDeviceId(useLiveSessionMeta(storeSession?._id || conversation._id)));
   const AGENT_OPTIONS = useMemo(
     () => (onlyHosted ? AGENT_PICKER_OPTIONS.filter((a) => isHostedAgentType(a.convexType)) : pinned)
       .filter((a) => !created || agentTypeChangeRefusal(currentAgent, a.convexType) === null)
+      // An agent the machine lacks cannot start there; the one already chosen stays in view.
+      .filter((a) => a.convexType === currentAgent || !lacksAgent(launchDevice, a.convexType))
       .map((a) => ({ type: a.convexType, label: a.label })),
-    [onlyHosted, pinned, created, currentAgent],
+    [onlyHosted, pinned, created, currentAgent, launchDevice],
   );
 
   const handleAgentSwitch = useCallback(async (agentType: ConvexAgentType) => {
@@ -1341,6 +1345,18 @@ function HostedComposeIntro() {
   return <AssistantIntro title={LANE_COPY.intro.sheetTitle} onStarter={populate && ((text) => populate(text, { append: true }))} />;
 }
 
+/** The start of a priority's orchestrator, in place of the pickers: the server fixes all they would choose (dispatch createSession `orchestrator`). */
+function OrchestratorIntro({ priority }: { priority: string }) {
+  const t = useT();
+  const title = useInboxStore((s) => (lookup(s.priorities, priority) ?? lookup(s.priorityDetails, priority)?.base)?.title as string | undefined);
+  return (
+    <div data-orchestrator-intro className="flex w-full flex-col gap-1 px-4 pb-12">
+      <p className="text-body font-semibold text-sol-text">{t("Orchestrator for {title}", { title: title ?? priority })}</p>
+      <p className="text-meta text-sol-text-dim">{t("Only you see it · Claude Opus")}</p>
+    </div>
+  );
+}
+
 export function NewSessionView({ conversation, agentControls, slots, role }: {
   conversation: ConversationData;
   agentControls?: NewSessionAgentControls;
@@ -1364,14 +1380,8 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
     onSelectWorkflow: setLocalWorkflowId,
     workflows: undefined,
   };
-  // Spatial ⌥-chords for the whole new-session surface, capture-phase on
-  // window so they work no matter what holds focus (textarea, toggle, body):
-  // ⌥↑ climbs to the project picker; ⌥↓ drops to the agent row,
-  // committing the picker's highlighted project on the way through. Enter
-  // inside either picker returns focus to the input. Self-gating: the listener
-  // exists only while this null-state surface is mounted. Chord resolution
-  // (including releasing ⌥←/⌥→ word jump to a text caret) lives in
-  // altChordDirection.
+  // The spatial ⌥-chords for the whole surface (useNewSessionChords). Enter
+  // inside either picker returns focus to the input.
   const projectsRef = useRef<PickerHandle | null>(null);
   const agentsRef = useRef<PickerHandle | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -1385,35 +1395,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
   const [machineSlot, setMachineSlot] = useState<HTMLElement | null>(null);
   // Sub-slots inside the host's slots, so the pieces land in a fixed order.
   const [modeSlot, setModeSlot] = useState<HTMLElement | null>(null);
-  useMountEffect(() => {
-    const onChord = (e: KeyboardEvent) => {
-      // altChordDirection also releases ⌥←/⌥→ from a text caret (word jump).
-      const dir = altChordDirection(e);
-      if (!dir) return;
-      // The compose dialog hosts this surface inside an aria-modal container —
-      // a modal that CONTAINS us doesn't block the chords, only one stacked
-      // above (draft confirm, settings) does.
-      if (hasOpenModal(rootRef.current)) return;
-      // Docked composers are non-modal and several mount at once, each with
-      // this listener: only the one holding focus answers.
-      const dock = rootRef.current?.closest('[role="dialog"]:not([aria-modal="true"])');
-      if (dock && !dock.contains(document.activeElement)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (dir === "left" || dir === "right") {
-        const delta: -1 | 1 = dir === "left" ? -1 : 1;
-        if (projectsRef.current?.isOpen()) projectsRef.current.move?.(delta);
-        else agentsRef.current?.move?.(delta);
-      } else if (dir === "up") {
-        if (!projectsRef.current?.isOpen()) projectsRef.current?.focus();
-      } else {
-        if (projectsRef.current?.isOpen()) projectsRef.current.commitAndClose?.();
-        if (!agentsRef.current?.isOpen()) agentsRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onChord, true);
-    return () => window.removeEventListener("keydown", onChord, true);
-  });
+  useNewSessionChords(rootRef, projectsRef, agentsRef);
 
   // The hosted assistant runs in codecast's backend: no folder, machine,
   // cloud placement or stable context to pick, so only the agent row shows.
@@ -1422,6 +1404,9 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
   // it, so the agent row has nothing left to offer.
   const onlyHosted = useOnlyHostedAgent();
   const agentRow = !(hosted && onlyHosted);
+
+  const orchestrates = useInboxStore((s) => { const start = s.sessions[s.resolveLiveSessionId(conversation._id)]?._start; return start?.orchestrator ? start.priority ?? null : null; });
+  if (orchestrates) return <OrchestratorIntro priority={orchestrates} />;
 
   const agentSwitcher = (compact: boolean) => (
     <AgentSwitcher
@@ -1599,23 +1584,25 @@ function GuestJoinCTA() {
 
 // Isolated component: keeps useConvexAuth() out of ConversationView's render
 // scope so auth-context re-renders don't cascade through the tooltip ref chain.
-export function NonOwnerMessageInput({ conversation, onForkReply, autoFocusInput, onPopulateInput }: {
+export function NonOwnerMessageInput({ conversation, onForkReply, autoFocusInput, onPopulateInput, renderInput }: {
   conversation: ConversationData;
   onForkReply?: (content: string) => void;
   autoFocusInput?: boolean;
   onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>;
+  /** The session's own input box, for a viewer who may send. */
+  renderInput: (box: TeammateBox) => ReactNode;
 }) {
   const { isAuthenticated, isLoading } = useConvexAuth();
   if (!isAuthenticated && !isLoading) return <GuestJoinCTA />;
-  // Signed-in non-owner: a grant-aware composer that can co-write, request send
-  // access, send into the live session once granted, or fork as a fallback
-  // when the viewer may fork (owner or team access, not a share link).
+  // Signed in: the session's own box for whoever may send into it, else a
+  // small one to co-write, ask for send access, or fork.
   return (
     <CollabComposer
       conversation={conversation}
       onForkReply={onForkReply}
       autoFocusInput={autoFocusInput}
       onPopulateInput={onPopulateInput}
+      renderInput={renderInput}
     />
   );
 }

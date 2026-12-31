@@ -11,7 +11,7 @@ Hand-run harnesses that check what no unit test can reach: a real Claude Code pa
 - `prompt-dry-run.ts`: THE way to run a headless `claude -p` that grades a prompt without reaching anyone's inbox; private config dir, empty `CODECAST_DIR`, and the guard `cast` in `prompt-dry-run-bin/` (reads pass, writes refused and logged, `--serve <dir>` answers org reads from files).
 - `computer-verify.ts`: `cast computer` procedures on a real Mac (`confirm`, `confirm-swap`, `confirm-route`) plus the helper's `build`, `install`, `dev`, `status` and `cli` plumbing; CI runs its `build`.
 - `computer-linux-e2e.sh`: drives every `cast computer` verb on a Linux host (X11 + AT-SPI) from the daemon's bare environment; run it on the host.
-- `test-browser-branding.ts`: checks the agent Chrome's branding against a compiled CLI binary; the release workflow runs it.
+- `test-browser-branding.ts`: checks the agent Chrome's branding against a compiled CLI binary; `check-cli-mac-launch.yml` runs it daily on the released one.
 - `browser-rig.ts`: an isolated end-to-end rig for `cast browser` against the real unpacked extension, away from the human's Chrome and the live bridge; `browser-rig-fixtures/` holds its pages and `lib/chromeRig.ts`, `lib/rigFixtures.ts` its plumbing.
 - `browser-secret-flight-e2e.ts`: `type-secret` and `flight` end to end on that rig.
 - `browser-stress/soak.ts`, `browser-stress/fuzz.ts`: long-running and randomized `cast browser` runs on the rig (`browser-stress/lib.ts` is shared).

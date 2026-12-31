@@ -1,10 +1,13 @@
+import { MIRROR_RECEIVER_CAPABILITIES } from "./receiver";
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
-import { GITCONFIG_BLOCK_END, GITCONFIG_BLOCK_START, MIRROR_LOCK_REL, MIRROR_RECEIVER_CAPABILITIES, MIRROR_STAMP_REL, applyMirrorBundle, applyStagingBundle, adoptFeatureSwitches, composeInstructionFile, featureSwitches, mergeClaudeSettings, mergeCodexHooks, mergeCodexToml, mergeGitconfig, mirrorUntouchedInCheckoutScript, readStamp, stripGitconfigBlock, verifyMirrorStamp, withMirrorLock } from "./apply";
+import { GITCONFIG_BLOCK_END, GITCONFIG_BLOCK_START, MIRROR_LOCK_REL, MIRROR_STAMP_REL, applyMirrorBundle, applyStagingBundle, composeInstructionFile, mergeCodexHooks, mergeCodexToml, mergeGitconfig, mirrorUntouchedInCheckoutScript, readStamp, stripGitconfigBlock, verifyMirrorStamp, withMirrorLock } from "./apply";
+import { mergeClaudeSettings } from "./claudeSettings.js";
+import { adoptFeatureSwitches, featureSwitches } from "./features";
 import { buildMirrorBundle, parseMirrorBundle, sha256, type BundleInput } from "./bundle";
 import { stripOwnedSections } from "./transform";
 
@@ -488,6 +491,21 @@ test("partial apply and failed refresh cannot stamp a complete bundle", async ()
   expect(verifyMirrorStamp(home)?.complete).toBe(false);
 });
 
+
+test("no mirror run shortens how long the host keeps session records, first or later, and a longer one arrives", async () => {
+  const days = () => JSON.parse(read(".claude/settings.json")).cleanupPeriodDays;
+  const send = async (settings: object) => apply(await bundleOf([{ path: ".claude/settings.json", kind: "claude-settings", mode: "0600", bytes: Buffer.from(JSON.stringify(settings)) }]));
+  write(".claude/settings.json", JSON.stringify({ ...HOST_SETTINGS, cleanupPeriodDays: 3650 }, null, 4));
+  for (const settings of [{ cleanupPeriodDays: 30 }, { cleanupPeriodDays: 20 }, { includeCoAuthoredBy: false }]) {
+    expect((await send(settings)).errors).toEqual([]);
+    expect(days()).toBe(3650);
+    expect(verifyMirrorStamp(home)?.complete).toBe(true);
+  }
+  await send({ cleanupPeriodDays: 9999 });
+  expect(days()).toBe(9999);
+  await send({});
+  expect(days()).toBe(9999);
+});
 
 test("chunked verification covers a binary final chunk and mode drift on an unchanged bundle", async () => {
   const bytes = Buffer.alloc(2 * 64 * 1024 + 17, 0xff);

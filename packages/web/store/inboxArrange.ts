@@ -5,7 +5,6 @@
 // leaf (no store imports) so the panel, keyboard order and the phone share it.
 import { workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import type { InboxGroup, InboxSort, InboxViewMode, NoProjectGrouping } from "./clientPrefsTypes";
-import { inboxViewModes } from "./inboxViewModes";
 import { sortByPriority, type PriorityStanding } from "./priorityOrder";
 
 export type InboxArrange = { group: InboxGroup; sort: InboxSort; oldestFirst: boolean };
@@ -52,22 +51,25 @@ function prioritiesOn(s: InboxArrangeSource): boolean {
 }
 
 /**
- * The arrangement on screen. The new prefs win field by field; with neither
- * written, the legacy mode decides (no mode at all opens on Status +
- * Priority). Sorting by priority in a workspace with Priorities off reads as
- * Recent, so nothing sorts by cached ranks there.
+ * The arrangement on screen, canonicalized to the single view mode the picker
+ * names (`arrangeOfMode(modeOfArrange(...))`), so synced split pairs from
+ * earlier clients (e.g. Status + Created, None + Priority, Project + Created)
+ * always agree with the picker's label and order. Sorting by priority in a
+ * workspace with Priorities off reads as Recent, so nothing sorts by cached
+ * ranks there. Direction (`oldestFirst`) applies only to the two flat sorts
+ * (Recent, Created).
  */
 export function resolveInboxArrange(s: InboxArrangeSource): InboxArrange {
-  const { group, sort: stored } = storedInboxArrange(s.clientState?.ui);
-  const sort = stored === "priority" && !prioritiesOn(s) ? "recent" : stored;
+  const { group, sort: canonicalSort } = arrangeOfMode(modeOfArrange(storedInboxArrange(s.clientState?.ui)));
+  const sort = canonicalSort === "priority" && !prioritiesOn(s) ? "recent" : canonicalSort;
   return { group, sort, oldestFirst: arrangeHasDirection({ group, sort }) && resolveInboxOldestFirst(s.clientState?.ui) };
 }
 
-/** Whether the pair runs either way (the Sort menu's Newest/Oldest first).
- *  Priority has one order; so does Status + Recent, whose sections keep their
- *  own queue order (longest waiting first), which a direction would only mislabel. */
+/** Whether the view runs either way (the picker's Newest/Oldest first).
+ *  Only the two flat sorts (Recent activity, Date created) flip direction;
+ *  groupings keep their own built-in order. */
 export function arrangeHasDirection({ group, sort }: { group: InboxGroup; sort: InboxSort }): boolean {
-  return sort !== "priority" && !(group === "status" && sort === "recent");
+  return group === "none" && sort !== "priority";
 }
 
 // Every value this bundle draws. A newer client may sync one it doesn't know;
@@ -93,11 +95,10 @@ export function resolveInboxViewMode(s: InboxArrangeSource): InboxViewMode {
   return modeOfArrange(resolveInboxArrange(s));
 }
 
-/** Whether the sorts list oldest first. An account on a legacy grouped mode
- *  (neither new pref written) never had the flag applied to its sections, so
- *  a flag left over from a flat view reads as off there. */
+/** Whether a flat sort lists oldest first. Only the two flat sorts (group === "none")
+ *  honour the direction flag; grouped views always read as false. */
 export function resolveInboxOldestFirst(ui: NonNullable<InboxArrangeSource["clientState"]>["ui"]): boolean {
-  if (!ui?.inbox_group && !ui?.inbox_sort && storedInboxArrange(ui).group !== "none") return false;
+  if (arrangeOfMode(modeOfArrange(storedInboxArrange(ui))).group !== "none") return false;
   return ui?.inbox_sort_oldest_first ?? false;
 }
 
@@ -106,29 +107,6 @@ export function resolveInboxOldestFirst(ui: NonNullable<InboxArrangeSource["clie
  *  newer client wrote that this bundle does not know, reads as by folder. */
 export function resolveNoProjectGrouping(ui: { inbox_no_project?: NoProjectGrouping } | undefined): NoProjectGrouping {
   return ui?.inbox_no_project === "together" ? "together" : "folder";
-}
-
-/** What the Group by and Sort by menus offer, under inboxViewModes' availability
- *  rules: None and Status always, then each lens that has something to group
- *  by; Recent and Created always, Priority while the workspace has it on. */
-export function inboxArrangeOptions(avail: Parameters<typeof inboxViewModes>[0]): { groups: InboxGroup[]; sorts: InboxSort[] } {
-  return { groups: groupsOfModes(inboxViewModes(avail)), sorts: ["recent", "created", ...(avail.hasPriorities ? ["priority" as const] : [])] };
-}
-
-/** The groupings a list of view modes (inboxViewModes) offers: None, Status, then each lens in order. */
-export function groupsOfModes(modes: readonly InboxViewMode[]): InboxGroup[] {
-  const groups: InboxGroup[] = ["none", "status"];
-  for (const mode of modes) {
-    const { group } = arrangeOfMode(mode);
-    if (!groups.includes(group)) groups.push(group);
-  }
-  return groups;
-}
-
-/** The grouping Ctrl+, moves to: the next one offered, wrapping. */
-export function nextInboxGroup(offered: readonly InboxGroup[], current: InboxGroup): InboxGroup | null {
-  if (!offered.length) return null;
-  return offered[(offered.indexOf(current) + 1) % offered.length];
 }
 
 type ArrangeRow = { _id: string; started_at?: number; updated_at?: number; is_pinned?: boolean; is_deferred?: boolean; inbox_deferred_at?: number | null };

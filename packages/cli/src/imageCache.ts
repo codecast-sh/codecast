@@ -71,6 +71,20 @@ export function storeUpload(opts: { hash: string; absPath?: string; storageId: s
   if (opts.absPath) cache.byPath[opts.absPath] = entry;
   cache.byHash = prune(cache.byHash);
   cache.byPath = prune(cache.byPath);
+  writeCache(cache);
+}
+
+export function forgetUpload(storageId: string): void {
+  const cache = readCache();
+  for (const entries of [cache.byHash, cache.byPath]) {
+    for (const [key, entry] of Object.entries(entries)) {
+      if (entry.storageId === storageId) delete entries[key];
+    }
+  }
+  writeCache(cache);
+}
+
+function writeCache(cache: ImageCacheFile): void {
   const file = cacheFilePath();
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -10,9 +10,11 @@
 
 import {
   doneClaimRefuted,
+  hasThreadState,
   threadStateFreshness,
   threadStateHeadline,
   threadStateCardLine,
+  threadStateAskRow,
   threadStateRows,
   threadStateShown,
   parseThreadStateStatus,
@@ -24,6 +26,7 @@ import {
   type ThreadStateStatus,
   type WorkState,
 } from "@codecast/shared/contracts";
+import { SETTLE_NEED_WORD, type SettleAsk } from "@codecast/shared/contracts/settleAsk";
 
 /** The declared status a placement amounts to: what the inbox section a row
  *  files under says about who acts next. `idle` and `new` rows claim nothing. */
@@ -142,6 +145,9 @@ export const THREAD_STATE_STATUS_META: Record<
 /** The compact age as a phrase: "4m ago", and "just now" on its own (never "just now ago"). */
 export const agoOf = (ms: number): string => { const age = compactAge(ms); return age === "just now" ? age : `${age} ago`; };
 
+/** How long a wait has run, as the lines that name one say it: "for 5h", and "just now" under a minute. */
+export const waitedFor = (since: number, now: number): string => { const age = compactAge(now - since); return age === "just now" ? age : `for ${age}`; };
+
 /** "4m" / "2h" / "3d" — the compact age used across the inbox chrome. */
 export function compactAge(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
@@ -161,10 +167,17 @@ export function compactAge(ms: number): string {
 // final words ask, offer or hand the person an item, so the row files under
 // Needs You, where the pin's line would say the work is delivered. The card
 // line is then the classifier's: the action it reads as theirs.
-type VerdictFields = { settle_verdict?: string | null; idle_summary?: string | null };
+type VerdictFields = { settle_verdict?: string | null; settle_ask?: SettleAsk | null; idle_summary?: string | null };
 function overruledDoneLine(f: ThreadStateFields & VerdictFields): string | null {
   if (f.thread_state_status !== "done" || !doneClaimRefuted({ settleVerdict: f.settle_verdict })) return null;
-  return f.idle_summary?.trim() || null;
+  // A row settled before the ask had its own field holds only the summary.
+  return (f.settle_ask?.text ?? f.idle_summary)?.trim() || null;
+}
+
+/** The word for what a session filed under Needs You needs, said before the
+ *  ask on every card: "Decision", "Question", "Access", "Your step". */
+export function sessionNeedWord(row: { settle_ask?: SettleAsk | null }): string | null {
+  return row.settle_ask?.need ? SETTLE_NEED_WORD[row.settle_ask.need] : null;
 }
 
 export function threadStateView(
@@ -175,9 +188,13 @@ export function threadStateView(
    *  the section it is drawn in). Omitted: the declared status stands. */
   placed?: ThreadStateStatus | null,
 ): ThreadStateView | null {
-  // Whether it draws at all is threadStateShown's call alone: the session
-  // header reads the same rule to know the priority line under it shows.
-  if (!threadStateShown(fields, liveMessageCount)) return null;
+  // Whether it draws at all is threadStateShown's call: the session header
+  // reads the same rule to know the priority line under it shows. The one
+  // exception is a block nobody answered (a person's message takes the pin
+  // down) on a row filed under Needs You: its ask is why the row is there,
+  // however many machine turns ran since.
+  const standingAsk = placed === "blocked" && fields?.thread_state_status === "blocked" && hasThreadState(fields);
+  if (!standingAsk && !threadStateShown(fields, liveMessageCount)) return null;
   const text = fields!.thread_state!.trim();
 
   const { freshness, messagesSince, ageMs } = threadStateFreshness(fields!, liveMessageCount, now);
@@ -198,13 +215,33 @@ export function threadStateView(
     text,
     headline: threadStateHeadline(text),
     rows,
-    cardLine: overruledDoneLine(fields!) ?? threadStateCardLine(text, rows),
+    // Under Needs You the line is the ask: the pin's own, else the one the
+    // classifier read in the final message.
+    cardLine: overruledDoneLine(fields!)
+      ?? (placed === "blocked" && !threadStateAskRow(rows) ? fields!.settle_ask?.text.trim() : null)
+      ?? threadStateCardLine(text, rows),
     status: declaredStatusShown(parseThreadStateStatus(fields?.thread_state_status), placed),
-    // threadStateShown ruled a stale state out above.
-    freshness: freshness as Exclude<ThreadStateFreshness, "stale">,
+    // Only a standing ask gets here stale: drawn, and dimmed for its age.
+    freshness: freshness === "stale" ? "aging" : freshness,
     age,
     messagesSince,
     provenance: parts.join(" · "),
     stamp: stamp.join(" · "),
   };
+}
+
+/**
+ * Every ask in the state, one item each. An agent writes one `You:` line per
+ * ask; older notes run a list together in one line with semicolons. Two or more
+ * semicolons make a list; a single one is punctuation inside an ask.
+ */
+export function threadStateAskItems(rows: ThreadStateRow[]): string[] {
+  return rows
+    .filter((r) => r.label === "You" || r.label === "Blocked")
+    .flatMap((r) => {
+      const parts = r.text.includes("`") ? [] : r.text.split(/;\s+/).map((p) => p.trim()).filter(Boolean);
+      if (parts.length <= 2) return [r.text];
+      // Cut out of a sentence, each part stands as a line of its own.
+      return parts.map((p) => p.replace(/^[a-z]+(?=\s)/, (w) => w[0].toUpperCase() + w.slice(1)).replace(/(?<!\.)\.$/, ""));
+    });
 }

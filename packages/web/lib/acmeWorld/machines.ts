@@ -55,6 +55,16 @@ function setupStatus(tool: string, forSession: boolean) {
   return { tool, ready: !pending, accessibility: !pending, screen_recording: !pending, supported: true };
 }
 
+/** The laptop's Codex sign-in, as Connect Codex checks it. `?acme-codex=expired`,
+ *  `api-key` or `none` in the address shows the dialog's other states. */
+function codexLogin() {
+  const state = typeof location !== "undefined" && new URLSearchParams(location.search).get("acme-codex");
+  if (state === "expired") return { login: "expired", account: "alex@acme.dev" };
+  if (state === "api-key") return { login: "signed_out", detail: "Codex there uses an API key, and Codex Cloud needs a ChatGPT sign-in. Signing in moves that Codex from the API key to your ChatGPT plan." };
+  if (state === "none") return { login: "signed_out" };
+  return { login: "signed_in", account: "alex@acme.dev", plan: "ChatGPT Plus" };
+}
+
 const outcomes = new Map<string, unknown>();
 let commandSeq = 0;
 /** A command id for this outcome; Convex-shaped, unique per send so each watch reads fresh. */
@@ -67,8 +77,7 @@ function sent(outcome: unknown) {
 export const MACHINE_ANSWERS: Record<string, (args: any) => unknown> = {
   "devices:listDevices": () => MACHINE_ROSTER(Date.now()),
   "devices:enqueueAgentToolSetupCommand": (args) => ({ command_id: sent({ state: "done", setup: setupStatus(String(args?.tool), !!args?.conversation_id) }) }),
-  // The laptop's Codex sign-in, as Connect Codex checks it.
-  "devices:enqueueCloudAgentLoginCommand": () => ({ command_id: sent({ state: "done", login: "signed_in", account: "alex@acme.dev", plan: "ChatGPT Plus" }) }),
+  "devices:enqueueCloudAgentLoginCommand": () => ({ command_id: sent({ state: "done", ...codexLogin() }) }),
   "devices:watchedCommandOutcome": (args) => outcomes.get(String(args?.command_id)) ?? { state: "pending" },
 };
 

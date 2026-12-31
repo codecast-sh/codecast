@@ -23,7 +23,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { isConvexId } from "../lib/entityLinks";
 import { useWatchEffect } from "./useWatchEffect";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { useInboxStore } from "../store/inboxStore";
 import { peopleOf } from "@codecast/shared/team/memberKind";
 
@@ -168,7 +168,7 @@ export function useOwnerCandidates(
   currentUser: unknown,
   enabled = true,
 ) {
-  const { data } = useQueryNoThrow(
+  const { data } = useStoredQuery(
     api.sessionOwnership.listOwnerCandidates,
     enabled && shouldQueryOwners(conversationId, currentUser)
       ? { session_id: conversationId }
@@ -185,7 +185,7 @@ export function useOwners(conversationId: string, env: OwnersEnv) {
   // useQueryNoThrow: listOwners is enrichment (chips, the handoff banner). A
   // timeout or auth miss must not unmount ConversationView — that is what
   // useQuery does with a terminal server error.
-  const { data, error } = useQueryNoThrow(
+  const { data, error } = useStoredQuery(
     api.sessionOwnership.listOwners,
     shouldQueryOwners(conversationId, currentUser) ? { session_id: conversationId } : "skip",
   );

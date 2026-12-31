@@ -1,7 +1,7 @@
 /**
  * How long each step of a release half took, read from its `cast ci run` log: every line starts with an ISO time, and
  * a step starts at its `##[group]Run <title>` line. A step runs until the next one starts; the last one until the log's
- * last timed line, and is left out when nothing timed follows its start (a host run prints only the step lines), since
+ * last timed line, and is left out when nothing timed follows its start (older host runs printed only the step lines), since
  * its time is unknown, not zero. The runner's checkout and setup before the first step is its own entry. A time that
  * goes backwards starts the reading over: a red host run prints its job logs' ends and then every step line again, and
  * the second, whole pass is the one kept. scripts/cli-release-codecast.ts records them in timings.json and prints the
@@ -10,6 +10,17 @@
 export type StepTime = { step: string; seconds: number };
 
 export const JOB_SETUP = "job setup (checkout, before the first step)";
+
+// Keep the first and last timestamps without forwarding arbitrary job output.
+// The driver embeds this fixed program in a single-quoted shell argument.
+export const hostStepTimes = String.raw`
+  /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+Z / {
+    if (!last) print $1, "job start"
+    last = $1
+    if ($2 == "##[group]Run") print substr($0, 1, 120)
+  }
+  END { if (last) print last, "job end" }
+`;
 
 export function stepDurations(log: string): StepTime[] {
   let first = Number.NaN;
@@ -35,6 +46,21 @@ export function stepDurations(log: string): StepTime[] {
     if (end !== null) times.push({ step: s.step, seconds: secs(end - s.at) });
   });
   return times;
+}
+
+/**
+ * Why a job failed: what the failed step printed before its first `##[error]`, from its job log, without their times.
+ * The log stays on the machine that cut the release, and these lines are what everyone else gets to see. The step's own
+ * script, what runs after a failure (clean-up) and the bare exit code say nothing of why, so they are left out; exit 137,
+ * a process killed for want of memory, is itself the reason. A log with no error line gives its own end.
+ */
+export function failureLines(log: string, count = 25): string[] {
+  const lines = log.split("\n").map((l) => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "")).filter((l) => l.trim());
+  const error = lines.findIndex((l) => l.startsWith("##[error]"));
+  if (error < 0) return lines.slice(-count);
+  const bare = /^##\[error\]Process completed with exit code (?!137\.)\d+\.$/.test(lines[error]);
+  const upTo = lines.slice(0, bare ? error : error + 1);
+  return upTo.slice(upTo.lastIndexOf("##[endgroup]") + 1).slice(-count);
 }
 
 /** The slowest steps, longest first, as one line: "Build and sign the binaries 141s · Install dependencies 26s". */

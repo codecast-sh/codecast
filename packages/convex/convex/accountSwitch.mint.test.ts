@@ -32,7 +32,7 @@ describe("token mint lifecycle", () => {
     f.device.last_seen = 0;
     await f.cancel(first.started_at);
     expect(f.device.cc_mint_flow.status).toBe("cancelled");
-    expect(JSON.parse(f.tables.daemon_commands.at(-1).args)).toEqual({ cancel_mint: true, mint_started_at: first.started_at });
+    expect(JSON.parse(f.tables.daemon_commands.at(-1).args)).toEqual({ cancel_mint: true, mint_started_at: first.started_at, cause: "app" });
     await f.report(first.started_at, "pending");
     await f.report(undefined);
     expect(f.device.cc_mint_flow.status).toBe("cancelled");
@@ -62,7 +62,7 @@ describe("token mint lifecycle", () => {
     const payload = { provider: "claude-mint-code", epk: "public", iv: "nonce", ct: "ciphertext" };
     const submit = () => (submitMintCode as any)._handler(f.ctx, { device_id: "mini", started_at: first.started_at, payload });
     await submit();
-    expect(JSON.parse(f.tables.daemon_commands.at(-1).args)).toEqual({ mint_code: payload, mint_started_at: first.started_at });
+    expect(JSON.parse(f.tables.daemon_commands.at(-1).args)).toEqual({ mint_code: payload, mint_started_at: first.started_at, cause: "app" });
     await f.cancel(first.started_at);
     await expect(submit()).rejects.toThrow("This mint has ended");
   });

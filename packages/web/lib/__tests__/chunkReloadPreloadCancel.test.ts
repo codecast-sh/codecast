@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { installStaleChunkReload, MAX_AUTO_RELOADS, RELOAD_COUNT_KEY } from "../chunkReloadGuard";
-import { loadedModule, namedExport, namedExportLoader } from "../lazyNamed";
+import { lazy, loadedModule, namedExport, namedExportLoader } from "../lazyNamed";
 
 // ct-91263: production reported "Cannot read properties of undefined (reading
 // 'SettingsModal')" from DashboardLayout. Its lazy loader is
@@ -121,6 +121,47 @@ test("namedExport stays pending while the stale-chunk reload runs", async () => 
   const compose = namedExport(() => vitePreload(staleChunk) as Promise<{ ComposeView: () => null }>, "ComposeView");
   expect(await settle(compose)).toBe(PENDING);
   expect(lastEvent!.defaultPrevented).toBe(true);
+});
+
+// What React gets when it renders a lazy component once its import has had time
+// to settle. While the component is suspended the read throws a promise.
+async function renderLazy(component: unknown): Promise<{ drew?: unknown; suspended?: true; failed?: string }> {
+  const { _init, _payload } = component as { _init: (payload: unknown) => unknown; _payload: unknown };
+  const read = () => {
+    try {
+      return { drew: _init(_payload) };
+    } catch (thrown) {
+      return thrown instanceof Error ? { failed: thrown.message } : { suspended: true as const };
+    }
+  };
+  read();
+  await new Promise((r) => setTimeout(r, 50));
+  return read();
+}
+
+type Page = { default: () => null };
+
+// ct-120849: every route is `lazy(() => import("./page"))`, and React read
+// `.default` off the undefined a cancelled preload resolves with.
+test("a page stays suspended while the stale-chunk reload runs", async () => {
+  installStaleChunkReload();
+  const outcome = await renderLazy(lazy(() => vitePreload(staleChunk) as Promise<Page>));
+  expect(reloads).toBe(1);
+  expect(lastEvent!.defaultPrevented).toBe(true);
+  expect(outcome).toEqual({ suspended: true });
+});
+
+test("with the reload budget spent, a page fails with the chunk-load error", async () => {
+  installStaleChunkReload();
+  sessionStorage.setItem(RELOAD_COUNT_KEY, String(MAX_AUTO_RELOADS));
+  const outcome = await renderLazy(lazy(() => vitePreload(staleChunk) as Promise<Page>));
+  expect(reloads).toBe(0);
+  expect(outcome.failed).toContain("Failed to fetch dynamically imported module");
+});
+
+test("a page that loads renders its default export", async () => {
+  const Page = () => null;
+  expect(await renderLazy(lazy(() => Promise.resolve({ default: Page })))).toEqual({ drew: Page });
 });
 
 test("loadedModule stays pending while the stale-chunk reload runs", async () => {

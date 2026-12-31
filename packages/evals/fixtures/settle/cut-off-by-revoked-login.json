@@ -1,0 +1,33 @@
+{
+  "asOf": "2026-12-30T07:00:00.000Z",
+  "notes": "a dead sign-in of the agent's own account is recovered elsewhere; it is not the person's access step",
+  "label": {
+    "verdict": "needs_input",
+    "need": "none"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "OAuth token revoked · Please run /login"
+      },
+      {
+        "role": "user",
+        "content": "continue"
+      },
+      {
+        "role": "assistant",
+        "content": "Two of the five pages are converted. Converting the pricing page now."
+      },
+      {
+        "role": "user",
+        "content": "convert the five landing pages to the new layout"
+      }
+    ],
+    "context": {
+      "requests": [
+        "convert the five landing pages to the new layout"
+      ]
+    }
+  }
+}

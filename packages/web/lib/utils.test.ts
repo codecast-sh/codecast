@@ -257,6 +257,14 @@ describe("buildProjectPathOptions with a disk listing", () => {
     expect(build("~/new/thing", { listing: missing })).toEqual([{ path: "/Users/ashot/new/thing", custom: true, create: true }]);
   });
 
+  test("another machine's listing never offers create, since nothing here can create a folder there", () => {
+    const remote = { ...listing, readOnly: true as const };
+    expect(build("~/src/weekend-hack", { listing: remote })).toEqual([{ path: "/Users/ashot/src/weekend-hack", custom: true }]);
+    expect(build("weekend-hack", { listing: remote })).toEqual([{ path: "/Users/ashot/src/weekend-hack", custom: true }]);
+    expect(build("~/new/thing", { listing: { home: HOME, path: "/Users/ashot/new", exists: false, dirs: [], readOnly: true } })).toEqual([{ path: "/Users/ashot/new/thing", custom: true }]);
+    expect(build("~/src/notes", { listing: remote })).toEqual([{ path: "/Users/ashot/src/notes", disk: true, repo: false }]);
+  });
+
   test("the current folder is never re-offered from disk", () => {
     expect(build("~/src/", { currentPath: "/Users/ashot/src/notes" }).some((o) => o.path.endsWith("/notes"))).toBe(false);
   });

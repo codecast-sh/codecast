@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { tActive } from "@codecast/shared/i18n";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useTrackedStore } from "../../store/inboxStore";
 import {
@@ -103,6 +104,7 @@ export function CallFaces({
     (st: any) => st.call.muted,
     (st: any) => st.call.speaking,
     (st: any) => !!st.call.reconnecting,
+    (st: any) => !!st.call.stalled,
     (st: any) => st.currentUser?._id,
   ]);
   const call = s.call;
@@ -184,7 +186,7 @@ export function CallFaces({
       <div data-face-tier={tier} data-reconnecting={call.reconnecting || undefined} className={`faces-row faces-row--${mode}`} style={mode === "speaker" ? { width: diameter, height: diameter } : undefined}>
         {faces.length === 0 && (
           <div className="face" data-face-hit style={{ width: diameter, height: diameter }} onPointerDown={startDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
-            <span className="face-waiting">joining</span>
+            <span className="face-waiting" title={call.stalled ? tActive("Your connection is slow. The join keeps trying") : undefined}>{call.stalled ? tActive("still trying") : "joining"}</span>
           </div>
         )}
         {call.reconnecting && (

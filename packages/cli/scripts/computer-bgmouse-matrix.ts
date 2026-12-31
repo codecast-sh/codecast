@@ -24,6 +24,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { createRequire } from "node:module";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 
@@ -420,7 +421,9 @@ async function preview(part: "toolbar" | "page", ctx: Context): Promise<Subject>
   };
 }
 
-const ELECTRON = path.join(import.meta.dir, "../../../node_modules/.bun/electron@44.3.0/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
+/** The Electron the desktop app installs, whatever version that is. Looked up on
+ *  use, so the Chrome cases run where Electron is not installed. */
+const electronBinary = (): string => createRequire(path.join(import.meta.dir, "../../electron/package.json"))("electron");
 
 /** A Chromium page read back over DevTools: Chrome as its own instance on a
  *  throwaway profile, or an Electron app of our own. Neither may take the
@@ -454,7 +457,7 @@ async function chromium(kind: "chrome" | "electron", ctx: Context, mode: "click"
     await new Promise((resolve) => (ws.onmessage = resolve));
     ws.close();
   } else {
-    child = spawn(ELECTRON, [path.join(import.meta.dir, "computer-electron-fixture.cjs"), String(port), page], { stdio: "ignore" });
+    child = spawn(electronBinary(), [path.join(import.meta.dir, "computer-electron-fixture.cjs"), String(port), page], { stdio: "ignore" });
   }
   pid = child.pid!;
   const pick = (t: { type: string; url: string }) => t.type === "page" && (t.url.startsWith("file:") || (!!server && t.url.startsWith(server.url)));

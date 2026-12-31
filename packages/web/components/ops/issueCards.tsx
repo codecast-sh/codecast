@@ -12,7 +12,7 @@ import { useSyncConversationPullRequests } from "../../hooks/useSyncTimeline";
 import { useShaCommit, useSyncShaCommit } from "../../hooks/useSyncOps";
 import { formatRelative, relTimeShort } from "../../lib/utils";
 import { EntityIdPill } from "../EntityIdPill";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { entityQueryArgs } from "../../lib/entityDisplay";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { KeyCap } from "../KeyboardShortcutsHelp";
@@ -323,7 +323,7 @@ export function FixSessionList({ sessions, shipped, now }: { sessions: FixSessio
  * never a bare "Session".
  */
 function FixSessionItem({ s, shipped, now }: { s: FixSessionFact; shipped: string | null; now: number }) {
-  const { data, error } = useQueryNoThrow(api.conversations.webGet, s.known ? "skip" : entityQueryArgs("session", s.id));
+  const { data, error } = useStoredQuery(api.conversations.webGet, s.known ? "skip" : entityQueryArgs("session", s.id));
   const remote = !s.known && data ? (data as { is_active?: boolean; updated_at?: number }) : null;
   const awake = s.awake || !!remote?.is_active;
   const at = s.at ?? remote?.updated_at;

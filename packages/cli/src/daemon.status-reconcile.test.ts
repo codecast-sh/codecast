@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { classifyCodexTranscriptTail, classifyTranscriptTail, extractTmuxLiveRegion, findCachedSessionIdForConversation, findSessionFile, workflowAgentTranscriptPathFor, isInterruptControlMessage, paneReconcileTarget, preferLiveSessionId, reconciledStatus, resetSessionFileIndexForTests, refreshSessionFileIndex, primeSessionFileIndexAtBoot, awaitRecentSessionFile, ageSessionFileIndexForTests, resumeShortId, transcriptTailLastRealRole, permissionBlockedRecoveryTarget, registerManagedStartedSession, isSessionPaneTracked, trackSessionPaneForTests } from "./daemon.js";
-import { classifyLivePaneFor, classifyTmuxLiveState, glyphlessPromptPattern } from "./tmuxPaneState.js";
+import { classifyCodexTranscriptTail, classifyTranscriptTail, findCachedSessionIdForConversation, findSessionFile, workflowAgentTranscriptPathFor, isInterruptControlMessage, paneReconcileTarget, preferLiveSessionId, reconciledStatus, resetSessionFileIndexForTests, refreshSessionFileIndex, primeSessionFileIndexAtBoot, awaitRecentSessionFile, ageSessionFileIndexForTests, resumeShortId, transcriptTailLastRealRole, permissionBlockedRecoveryTarget, registerManagedStartedSession, isSessionPaneTracked, trackSessionPaneForTests } from "./daemon.js";
+import { classifyLivePaneFor, classifyTmuxLiveState, glyphlessPromptPattern, extractTmuxLiveRegion } from "./tmuxPaneState.js";
 import { AGENT_CLIENTS } from "@codecast/shared/contracts";
 import type { TranscriptTurnState } from "./daemon.js";
 import { setSlowSyncFsThresholdForTests, setSlowSyncSink } from "./slowSync.js";
@@ -783,13 +783,12 @@ describe("session file index: no cold sync walk on the loop while a refresh is i
       void primeSessionFileIndexAtBoot();
       expect((await awaitRecentSessionFile(sid))?.path).toBe(file);
       // On a tree this small the walk always lands before the recent scan, so
-      // the race itself is pinned by order: the wait for a real index comes
-      // before the first read of it.
+      // a miss must still wait for a real index before the recent scan.
       const source = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf-8");
       const body = source.slice(source.indexOf("export async function awaitRecentSessionFile"));
       const wait = body.indexOf("await ensureSessionFileLookups();");
       expect(wait).toBeGreaterThan(-1);
-      expect(wait).toBeLessThan(body.indexOf("findSessionFile(sessionId, { staleOk: true })"));
+      expect(wait).toBeLessThan(body.indexOf("recentSessionObservation(sessionId, codexOnly)"));
     } finally {
       process.env.HOME = prevHome;
       resetSessionFileIndexForTests();

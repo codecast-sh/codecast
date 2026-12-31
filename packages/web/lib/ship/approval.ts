@@ -7,8 +7,9 @@ import { journeyStages } from "./journey";
 type Graph = Parameters<typeof journeyStages>[0];
 
 /** Whether a person approves the change before it lands: on every run, only on a side route (`when`: what makes a run
- *  ask, as the person's step says it with `asks_if`, else unknown), or never. */
-export type Approval = { kind: "always" } | { kind: "if"; when: string | null } | { kind: "never" };
+ *  ask, as the person's step says it with `asks_if`, else unknown), or never. `unknown`: the flow's steps are not held here
+ *  (a repository's flow reported by name alone, cli workflow/repoFlowsReport.ts namedOnly), so nothing says who it asks. */
+export type Approval = { kind: "unknown" } | { kind: "always" } | { kind: "if"; when: string | null } | { kind: "never" };
 
 /**
  * Who says yes before the change lands, read from the graph. A person's stage on the passing path before the one that
@@ -18,6 +19,7 @@ export type Approval = { kind: "always" } | { kind: "if"; when: string | null } 
  * never a route's label, which names the route and is not written to finish a sentence. Anything else asks nobody.
  */
 export function approvalOf(graph: Graph): Approval {
+  if (!graph.nodes.length) return { kind: "unknown" };
   const plan = journeyStages(graph);
   const land = plan.findIndex((s) => s.role === "land" || s.role === "deploy");
   // The landing stage counts too: a person on its passing route says yes before its landing step.
@@ -51,12 +53,12 @@ export function approvalOf(graph: Graph): Approval {
 
 /**
  * Whether Ship confirms before it starts the run. One click starts it (pl-1075): a card the run may ask later arrives
- * as its own card. Only a flow that asks the person on every run confirms, since that question is its first stop; a
- * ship from a risky checkout (`from`, far behind or conflicting) or one starting several runs at once confirms too.
+ * as its own card. Only a flow that asks the person on every run confirms, since that question is its first stop, and one that
+ * may, its steps not being held here; a ship from a risky checkout (`from`, far behind or conflicting) or one starting several runs at once confirms too.
  */
 export function shipConfirms(approval: Approval, opts: { from?: string | null; runs?: number } = {}): boolean {
-  return approval.kind === "always" || !!opts.from || (opts.runs ?? 1) > 1;
+  return approval.kind === "always" || approval.kind === "unknown" || !!opts.from || (opts.runs ?? 1) > 1;
 }
 
 /** An approval in a chip's words. */
-export const approvalWords = (a: Approval): string => (a.kind === "always" ? "Asks you every time" : a.kind === "if" ? (a.when ? `Asks you if ${a.when}` : "Sometimes asks you") : "No approval");
+export const approvalWords = (a: Approval): string => (a.kind === "unknown" ? "Approval not known" : a.kind === "always" ? "Asks you every time" : a.kind === "if" ? (a.when ? `Asks you if ${a.when}` : "Sometimes asks you") : "No approval");

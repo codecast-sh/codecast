@@ -22,7 +22,7 @@ import { recordModelSpend } from "./lib/modelSpend";
 import { resolveWorkspaceProject } from "./lib/projectRef";
 import { modelCallProblem, parseJsonBlock, type BudgetPurpose, type BudgetSummary, type ModelCallResult, type ModelCallSpec } from "@codecast/shared/contracts/modelCall";
 import { vendorRefusalFor } from "./lib/vendorGuard";
-import { observerRequest, parseObserverReply, type ObserverInput } from "./lib/askObserver";
+import { runsOfTask } from "./lib/changeTasks";
 
 const purposeValidator = v.union(v.literal("judge"), v.literal("grouping"), v.literal("call"));
 
@@ -172,55 +172,6 @@ export async function runModelCall(
   return spent.value;
 }
 
-export const askObserverBudget = internalQuery({
-  args: { conversation_id: v.id("conversations") },
-  handler: async (ctx, args): Promise<SessionCallBudget | null> => {
-    const conv = await ctx.db.get(args.conversation_id);
-    return conv ? await sessionCallBudget(ctx, conv) : null;
-  },
-});
-
-/**
- * One opt-in observer pass, run inside idleSummary's settle action after its
- * classifier. The input query answers null for anyone who has not switched it
- * on. The pass is claimed before the model call, so two settles cannot both
- * pay. The claim and its daily pass are given back only when nothing was paid
- * for.
- */
-export async function observeAsks(ctx: { runQuery: any; runMutation: any; scheduler: any }, conversationId: Id<"conversations">): Promise<void> {
-  const conversation_id = conversationId;
-  const input: ObserverInput | null = await ctx.runQuery(internal.idleSummary.askObserverInput, { conversation_id });
-  if (!input) return;
-  const budget: SessionCallBudget | null = await ctx.runQuery(internal.modelCalls.askObserverBudget, { conversation_id });
-  if (!budget) return;
-  const claimed_at: number | null = await ctx.runMutation(internal.idleSummary.claimAskObserver, { conversation_id, last_text_at: input.last_text_at });
-  if (claimed_at === null) return;
-  const release = () => ctx.runMutation(internal.idleSummary.releaseAskObserver, { conversation_id, claimed_at });
-  const req = observerRequest(input);
-  // It throws only before it has paid (a reserve that could not be taken).
-  const result = await runModelCall(ctx, budget.scope, "judge", { model: req.model, prompt: req.prompt, max_tokens: req.max_tokens, output: "json", output_schema: req.output_schema }, "Ask observer", 60_000, {
-    budgeted: budget.budgeted,
-    content: { conversationId: String(conversation_id) },
-  }).catch(async (error) => {
-    await release();
-    throw error;
-  });
-  if (!result.ok) {
-    // A refusal cost nothing, so the next settle may try. A paid call that came
-    // to nothing keeps the claim: the interval holds back its repeat.
-    if (result.cost_usd === 0) await release();
-    return;
-  }
-  const pass = parseObserverReply(result.json, input);
-  await ctx.runMutation(internal.idleSummary.applyAskObserver, { conversation_id, last_text_at: input.last_text_at, ...pass });
-}
-
-/** The one run a settle inside the interval leaves behind (claimAskObserver). */
-export const observeAsksTrailing = internalAction({
-  args: { conversation_id: v.id("conversations") },
-  handler: async (ctx, args): Promise<void> => observeAsks(ctx, args.conversation_id),
-});
-
 const scopeArgs = {
   workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),
   team_id: v.optional(v.id("teams")),
@@ -369,20 +320,24 @@ export const judgeSpendPage = internalQuery({
   },
 });
 
-/** A project's call nodes in [from, to): each node's cost on the project's runs, at the time it finished. */
+/** Tasks read per page: each costs an index read for its runs and one for its changes. */
+const SPEND_TASKS = 200;
+
+/** A page of a project's call nodes in [from, to): each node's cost on the project's runs, at the time it finished. */
 export const callNodeSpend = internalQuery({
-  args: { project: v.id("projects"), from: v.number(), to: v.number() },
+  args: { project: v.id("projects"), from: v.number(), to: v.number(), cursor: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const items: Array<{ at: number; usd: number }> = [];
-    for (const task of await ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", args.project)).collect()) {
-      for (const run of await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).collect()) {
+    const tasks = await ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", args.project)).paginate({ cursor: args.cursor ?? null, numItems: SPEND_TASKS });
+    for (const task of tasks.page) {
+      for (const run of await runsOfTask(ctx, task._id)) {
         for (const n of (run as any).node_statuses ?? []) {
           const at = n.completed_at ?? n.started_at;
           if ((n.cost_usd ?? 0) > 0 && at >= args.from && at < args.to) items.push({ at, usd: n.cost_usd });
         }
       }
     }
-    return items;
+    return { items, next: tasks.isDone ? null : tasks.continueCursor };
   },
 });
 
@@ -410,7 +365,12 @@ export const backfillProjectSpend = internalAction({
       if (mine.length) judge += await ctx.runMutation(internal.modelCalls.recordSpendBatch, { workspace: args.workspace, purpose: "judge", items: mine });
       from = page.next;
     }
-    const calls: Array<{ at: number; usd: number }> = await ctx.runQuery(internal.modelCalls.callNodeSpend, { project: args.project, from: args.from, to: args.to });
+    const calls: Array<{ at: number; usd: number }> = [];
+    for (let cursor: string | null | undefined; cursor !== null; ) {
+      const page: { items: typeof calls; next: string | null } = await ctx.runQuery(internal.modelCalls.callNodeSpend, { project: args.project, from: args.from, to: args.to, ...(cursor ? { cursor } : {}) });
+      calls.push(...page.items);
+      cursor = page.next;
+    }
     for (let i = 0; i < calls.length; i += 200) await ctx.runMutation(internal.modelCalls.recordSpendBatch, { workspace: args.workspace, purpose: "call", items: calls.slice(i, i + 200).map((c) => ({ ...c, project_ids: [args.project] })) });
     return { judge, call: calls.length };
   },

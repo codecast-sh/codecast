@@ -51,12 +51,15 @@ export const NOT_COMPARED: Readonly<Record<string, string>> = {
   planDetails: "fed by an opened plan's page (usePlanDetail) and the sync host's read-ahead (useSyncPlanDetailsAhead), bespoke hooks the sim does not mount",
   deployDetails: "fed by an opened deploy's own surface (hooks/useDeployDetail), a view the sim does not open",
   shippingRuns: "fed by the same workflow_runs.shippingRuns answer as shippingShippers, which INV-fixpoint compares; the sim's feed table (REGISTERED_FEEDS) holds one key per query, so it feeds shippingShippers only",
+  shipReadings: "asked for once a minute by the Deploys page (hooks/useShipPulse, hooks/useMergeQueues; no registered feed, never persisted), which the sim does not open",
   deployTargets: "fed by the same deployTargets.view answer as teamDeploys, which INV-fixpoint compares; the sim's feed table (REGISTERED_FEEDS) holds one key per query, so it feeds teamDeploys only",
   deployProductions: "fed by the same deployTargets.view answer as teamDeploys, which INV-fixpoint compares; the sim's feed table (REGISTERED_FEEDS) holds one key per query, so it feeds teamDeploys only",
   opsReplayTallies: "a browse's counts, fed by the same replays.browse answer as opsReplays, which INV-fixpoint compares; the sim's feed table holds one key per query, so it feeds opsReplays only",
   opsReplayTimelines: "a replay's timeline, fed per view by useSyncOpsReplay, which the sim does not mount",
   liveHeads: "an artifact's head revision and draft, fanned out of the same liveArtifacts.elementsSince answer as liveElements, which INV-fixpoint compares; the sim's feed table holds one key per query, so it feeds liveElements only",
-  livePresence: "who is in an artifact now, fed per view by useSyncLiveArtifact (no registered feed, never persisted), which the sim does not mount",};
+  livePresence: "who is in an artifact now, fed per view by useSyncLiveArtifact (no registered feed, never persisted), which the sim does not mount",
+  queryAnswers: "the last answer each query gave this window, kept by useStoredQuery and useAddressedPrefetch, which the sim does not mount; the live answer replaces it on screen",
+};
 
 /**
  * Every classified key that no invariant compares and NOT_COMPARED does not

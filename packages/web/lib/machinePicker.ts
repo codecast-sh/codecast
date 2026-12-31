@@ -23,7 +23,7 @@
  * Kept pure, and out of the component, so the ladder is testable.
  */
 
-import { cloudHostBootable, deviceServesPath, deviceWakesOnUse, isReservedDevice, listedMachines, machineGoneQuiet, platformCanOpenPath, THIS_DEVICE, type CloudHostReport } from "@codecast/shared/contracts";
+import { cloudHostBootable, deviceServesPath, deviceWakesOnUse, everydayMachines, isReservedDevice, listedMachines, machineGoneQuiet, platformCanOpenPath, THIS_DEVICE, type CloudHostReport } from "@codecast/shared/contracts";
 
 export type MachineCandidate = {
   device_id: string;
@@ -52,8 +52,8 @@ export type MachineCandidate = {
  */
 export const wakesOnUse = deviceWakesOnUse;
 
-/** The machines a picker or move menu lists (shared with the CLI's machine list). */
-export { listedMachines };
+/** The machines still in service (shared with the CLI's machine list), and the ones an everyday picker offers. */
+export { everydayMachines, listedMachines };
 
 /**
  * Deterministic tiebreak. device_id is a stable machine fingerprint, so the same
@@ -353,6 +353,11 @@ export function defaultMachineId(
  *  the default the picker stamped, which keeps following the ladder. */
 export function initialMachinePick(row?: { owner_device_id?: string | null; picked_device_id?: string | null }): string | null {
   return row?.owner_device_id ? null : (row?.picked_device_id ?? null);
+}
+
+/** The composer's own pick. One made by choosing a pool holds only while the row still carries the pool: a folder of another team drops it (sessionRowPaint). */
+export function pickInForce(pick: { id: string | null; pool: boolean }, row?: { picked_pool?: unknown }): string | null {
+  return pick.pool && row && !row.picked_pool ? null : pick.id;
 }
 
 /**

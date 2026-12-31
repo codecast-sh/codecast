@@ -49,6 +49,13 @@ export async function listRunningManagedSessions(
   return rows.filter((s) => s.agent_status !== "hibernated");
 }
 
+/** At most `cap` rows, for a reader that spends calls on each: running agents first, then parked ones, newest beat or park first. */
+export function busiestRows<T extends { agent_status?: string; hibernated_at?: number; last_heartbeat: number }>(rows: readonly T[], cap: number): T[] {
+  const parked = (s: T) => Number(s.agent_status === "hibernated");
+  const at = (s: T) => (parked(s) ? s.hibernated_at ?? s.last_heartbeat : s.last_heartbeat);
+  return [...rows].sort((a, b) => parked(a) - parked(b) || at(b) - at(a)).slice(0, cap);
+}
+
 // A row a daemon process stands behind. A hosted assistant conversation's
 // status row (managed_sessions.hosted) is not one: its heartbeat proves a
 // running turn, so daemon-only reads (user-wide daemon liveness, the reaper,
@@ -70,4 +77,24 @@ export async function liveConversationIdSet(
   return new Set(
     sessions.filter((s) => s.conversation_id).map((s) => s.conversation_id!.toString()),
   );
+}
+
+/** Up to this many subagents are looked up one by one; a wider pick reads the person's live rows at once, to stay under the call limit. */
+export const LIVE_LOOKUPS = 50;
+
+/**
+ * Which of these conversations have a live agent process, asked only of the
+ * subagents, the only ones a move is judged by it for (sessionMigrations.heldReason). Heartbeats rewrite every
+ * live row every few seconds, so a mutation that reads all of a busy person's
+ * keeps conflicting with them until Convex gives up on it: starting the move of
+ * one session failed that way three times in four on 2026-12-26.
+ */
+export async function liveAgentsOf(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; is_subagent?: boolean }>): Promise<Set<string>> {
+  const ids = [...new Set(convs.filter((c) => c.is_subagent && c._id).map((c) => String(c._id)))];
+  const since = Date.now() - HEARTBEAT_ALIVE_MS;
+  const rows = ids.length > LIVE_LOOKUPS
+    ? await listLiveManagedSessions(ctx, userId)
+    : (await Promise.all(ids.map((id) => ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", id)).collect())))
+        .flat().filter((s: any) => String(s.user_id) === String(userId) && s.last_heartbeat > since);
+  return new Set(rows.filter((s: any) => s.conversation_id && isDaemonManagedRow(s)).map((s: any) => String(s.conversation_id)));
 }

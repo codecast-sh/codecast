@@ -1,0 +1,62 @@
+{
+ "slug": "land",
+ "label": "Land",
+ "description": "Push one commit and fast-forward main",
+ "nodes": [
+  {
+   "id": "start",
+   "label": "start",
+   "shape": "Mdiamond",
+   "type": "start"
+  },
+  {
+   "id": "push",
+   "label": "Push",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "echo push"
+  },
+  {
+   "id": "merged",
+   "label": "Merged",
+   "shape": "Msquare",
+   "type": "exit"
+  },
+  {
+   "id": "conflict",
+   "label": "Does not fit main",
+   "shape": "Msquare",
+   "type": "exit",
+   "stop": "conflict"
+  },
+  {
+   "id": "changes",
+   "label": "Changes asked",
+   "shape": "Msquare",
+   "type": "exit",
+   "stop": "changes"
+  }
+ ],
+ "edges": [
+  {
+   "from": "start",
+   "to": "push"
+  },
+  {
+   "from": "push",
+   "to": "merged",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "push",
+   "to": "conflict",
+   "label": "conflict",
+   "condition": "outcome = failure and push.exit_code = 4"
+  },
+  {
+   "from": "push",
+   "to": "changes",
+   "condition": "outcome = failure"
+  }
+ ]
+}

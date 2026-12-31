@@ -54,6 +54,7 @@ export const TRIAGE_REASONS = {
   stopped: { lane: "you", ask: "fix", word: "Stopped" },
   login: { lane: "you", ask: "fix", word: "Sign in" },
   context: { lane: "you", ask: "fix", word: "Context full" },
+  held: { lane: "you", ask: "fix", word: "Message held" },
   stale_wait: { lane: "you", ask: "fix", word: "Wait expired" },
   // you · review: finished work the person has not read yet.
   delivered: { lane: "you", ask: "review", word: "Done" },
@@ -134,6 +135,8 @@ export interface TriageFacts {
   sessionError?: boolean;
   unresponsive?: boolean;
   hasPending?: boolean;
+  /** A queued message waits on a screen only the person can clear (sendHeldReason). */
+  sendHeld?: boolean;
   childProducing?: boolean;
   loopArmed?: boolean;
   loopWakeAt?: number | null;
@@ -201,6 +204,7 @@ function needsInputReason(f: TriageFacts, unread: boolean, now: number): TriageR
     return MACHINE_RECOVERED_API_ERRORS[kind] ?? API_ERROR_FIXES[kind] ?? "error";
   }
   if (f.sessionError) return "error";
+  if (f.sendHeld) return "held";
   if (f.agentStatus === "stopped" || f.unresponsive) return "stopped";
   // A wait claimed in prose (a dormant pin, or the classifier's machine_wait)
   // with no wake the system can see.

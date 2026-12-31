@@ -70,6 +70,12 @@ const DELEGATES: Delegate[] = [
   { commands: ["cloud_browser_sync"], file: "cloud/browserSync.ts", within: "parseBrowserSyncArgs", vars: ["parsed"], reads: {
     host_device_id: "a cloud host's device", cdp_port: "a port", origin: "a web site", all: "every site", conversation_id: "named",
   } },
+  { commands: ["peer_browser_link"], file: "peer/browserGrant.ts", within: "parsePeerBrowserLinkArgs", vars: ["parsed"], reads: {
+    requester_device_id: "the requesting peer device", requester_shared: "whether requester is a shared team host requiring opt-in", token_hash: "sha256 of the peer bridge token", tailnet: "requester tailnet ip and name", conversation_id: "named",
+  } },
+  { commands: ["peer_browser_exec"], file: "peer/browserExec.ts", within: "parsePeerBrowserExecArgs", vars: ["parsed"], reads: {
+    requester_device_id: "the requesting peer device", requester_shared: "whether requester is a shared team host requiring opt-in", argv: "validated cast browser page verb args", expires_at: "deadline after which desktop refuses late execution", conversation_id: "named", session_key: "isolated tab-group key on the peer desktop",
+  } },
   { commands: ["vault_capture_signin", "vault_check_signin"], file: "secrets/signin.ts", within: "parseCaptureSigninArgs", vars: ["a"], reads: {
     site: "a web site", name: "a Vault entry's name", team_id: "which Vault", personal: "which Vault", vouch: "a command id", access: "who may use the entry",
   } },
@@ -80,6 +86,9 @@ const DELEGATES: Delegate[] = [
     host_device_id: "a cloud host's device", action: "what to do to it", image_id: "a machine image", instance_type: "a machine size",
   } },
   { commands: ["agent_tool_setup"], file: "agentToolSetup.ts", within: "parseAgentToolSetupArgs", vars: ["parsed"], reads: { tool: "browser or computer", op: "check or start" } },
+  { commands: ["browse_folders"], file: "fs/browseCommand.ts", within: "listFolders", vars: ["args"], reads: {
+    op: "which listing", folder: "a folder whose directory names are listed, checked by the handler: a refusal from here would put its name in the log", hidden: "dot folders too", q: "a folder name to look for",
+  } },
   { commands: ["set_provider_key"], file: "providerKeyCrypto.ts", within: "applyProviderKeyCommand", vars: ["parsed"], reads: { op: "set or remove", provider: "a model provider", payload: "the sealed key" } },
 ];
 

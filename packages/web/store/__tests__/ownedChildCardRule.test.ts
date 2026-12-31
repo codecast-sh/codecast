@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { __resetInboxPlacementCacheForTests, drawnUnderParentIds, flatViewSessions, placeInboxRows, useInboxStore } from "../inboxStore";
 import { applySessionOwnersRead } from "../../hooks/useSyncSessionOwners";
-import { makeDispatchBinding } from "../../lib/dispatchBinding";
+import { makeAppDispatch } from "../../lib/hostedKick";
 import { placeSections } from "./placeTestHarness";
 
 const ME = "u_me";
@@ -56,7 +56,7 @@ function setup(sessions: any[]) {
     sessions: Object.fromEntries(sessions.map((s) => [s._id, s])),
     clientState: { ...(st().clientState ?? {}), ui: { ...(st().clientState?.ui ?? {}), inbox_show_old: true } },
   } as any);
-  st()._setDispatch(makeDispatchBinding((a) => new Promise((resolve) => { calls.push({ action: a.action, resolve }); })), { owner });
+  st()._setDispatch(makeAppDispatch((a) => new Promise((resolve) => { calls.push({ action: a.action, resolve }); }), async () => {}), { owner });
 }
 afterEach(() => st()._clearDispatch(owner));
 

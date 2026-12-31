@@ -116,7 +116,9 @@ esac
 # attribute lands as an inbox card (67 at once from a line station, Nov 30).
 # Claude Code sources CLAUDE_ENV_FILE (SessionStart only) before each command.
 if [ -n "\${CLAUDE_ENV_FILE:-}" ]; then
-  echo "unset CLAUDE_CODE_ENTRYPOINT" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
+  # The snapshot restores personal aliases before this file. With g=git,
+  # defining g() would redefine git and recurse. Keep the functions and exports.
+  printf '%s\\n' 'unset CLAUDE_CODE_ENTRYPOINT' '\\builtin unalias -a 2>/dev/null || true' >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
 fi
 
 ${SESSION_REGISTER_JOB}

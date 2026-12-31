@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { procReading } from "./processCwds";
 import { freshRunBranch, ownersOf, processesIn, type RunHands } from "./lineTrialBranch";
 import { lineRunDir } from "./workflow/runner";
 import { watchDir, writeWatchState } from "./check";
@@ -166,10 +167,13 @@ describe("freshRunBranch", () => {
 
   test("with no lsof to read, nobody is said to be out of a tree: processesIn throws", () => {
     const pathEnv = process.env.PATH;
+    const { available } = procReading;
+    procReading.available = () => false; // as on a Mac, which has no /proc
     process.env.PATH = "/nonexistent";
     try {
       expect(() => processesIn("/tmp/some-tree")).toThrow("Could not read which processes sit in /tmp/some-tree");
     } finally {
+      procReading.available = available;
       process.env.PATH = pathEnv;
     }
   });
@@ -199,6 +203,8 @@ describe("freshRunBranch", () => {
   async function earlierRunWithStrayTool() {
     const run = await earlierRunWithHand();
     run.stopHand();
+    // The hand sits in the tree until it has ended: seen there, it would pass for the tool below.
+    for (let i = 0; i < 50 && processesIn(run.tree).length; i++) await new Promise((r) => setTimeout(r, 100));
     const agent = spawn("perl", ["-e", `system("cd '${run.tree}' && exec perl -e 'sleep 60'"); sleep 60`, "--", "--session-id", SESSION], { cwd: run.root, detached: true, stdio: "ignore" });
     for (let i = 0; i < 50 && !processesIn(run.tree).length; i++) await new Promise((r) => setTimeout(r, 100));
     const stop = () => { try { process.kill(-agent.pid!, "SIGKILL"); } catch {} };

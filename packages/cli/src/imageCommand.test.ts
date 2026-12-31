@@ -51,3 +51,61 @@ describe("singleValueLines", () => {
     expect(singleValueLines(images, "markdown")).toEqual(["![a](https://x/a)", "![b](https://x/b)"]);
   });
 });
+
+test("cast image rm evicts hash and path, and an identical upload gets a new link", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { Command } = await import("commander");
+  const { registerImageCommand, uploadOne } = await import("./imageCommand.js");
+  const { lookupByHash, lookupByPath, storeUpload } = await import("./imageCache.js");
+  const { hashImageBytes } = await import("./imagePayload.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "image-rm-"));
+  const old = process.env.CODECAST_DIR;
+  process.env.CODECAST_DIR = dir;
+  const file = path.join(dir, "shot.png");
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+  const hash = hashImageBytes(png);
+  let count = 0;
+  let live = "";
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const route = new URL(req.url).pathname;
+      if (route === "/cli/images/upload") {
+        expect(req.headers.get("authorization")).toBe("Bearer test");
+        expect(req.headers.get("content-type")).toBe("image/png");
+        expect(Buffer.from(await req.arrayBuffer())).toEqual(png);
+        live = "https://example.test/api/storage/" + ++count;
+        return Response.json({ storageId: String(count), url: live });
+      }
+      const body = await req.json();
+      expect(body.api_token).toBe("test");
+      if (route === "/cli/images/owned") return Response.json(body.url === live);
+      expect(route).toBe("/cli/images/remove");
+      expect(body.url).toBe(live);
+      live = "";
+      return Response.json({ storageId: String(count) });
+    },
+  });
+  const deps = { getCliEndpoint: () => ({ siteUrl: server.url.origin, apiToken: "test" }), detectCurrentSessionId: () => null };
+  try {
+    fs.writeFileSync(file, png);
+    storeUpload({ hash, absPath: file, storageId: "old", url: "https://example.test/legacy" });
+    const first = await uploadOne(deps, file);
+    expect(first.storageId).toBe("1");
+    expect((await uploadOne(deps, file)).deduped).toBe(true);
+    const program = new Command().exitOverride();
+    registerImageCommand(program, deps);
+    await program.parseAsync(["image", "rm", first.url], { from: "user" });
+    expect(live).toBe("");
+    expect(lookupByHash(hash)).toBeNull();
+    expect(lookupByPath(file)).toBeNull();
+    expect((await uploadOne(deps, file)).storageId).toBe("2");
+  } finally {
+    server.stop(true);
+    if (old === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = old;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

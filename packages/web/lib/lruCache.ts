@@ -1,6 +1,7 @@
 export class LRUCache<K, V> {
   private cache: Map<string, { value: V; key: K }>;
   private maxSize: number;
+  private newest: { value: V; key: K } | undefined;
 
   constructor(maxSize: number = 50) {
     this.cache = new Map();
@@ -15,8 +16,11 @@ export class LRUCache<K, V> {
       return undefined;
     }
 
-    this.cache.delete(keyStr);
-    this.cache.set(keyStr, item);
+    if (item !== this.newest) {
+      this.cache.delete(keyStr);
+      this.cache.set(keyStr, item);
+      this.newest = item;
+    }
 
     return item.value;
   }
@@ -33,11 +37,14 @@ export class LRUCache<K, V> {
       }
     }
 
-    this.cache.set(keyStr, { value, key });
+    const item = { value, key };
+    this.cache.set(keyStr, item);
+    this.newest = item;
   }
 
   clear(): void {
     this.cache.clear();
+    this.newest = undefined;
   }
 
   size(): number {

@@ -125,7 +125,7 @@ describe("daemon restart gating", () => {
         daemonBuildUnchanged, sourceRestartState: boot ? { bootId: boot } : null,
         sourceBuildIdOnDisk: async () => build, vetoedDiskVersion: null,
         log: () => {}, logLifecycle: () => {}, flushRemoteLogs: async () => {},
-        restartDaemonProcess: (reason: string) => restarted.push(reason),
+        plannedRestart: (reason: string) => restarted.push(reason),
         restartWaitsForSends: () => !!sending,
       };
       const code = new Bun.Transpiler({ loader: "ts", define: { __dirname: "fixtureModuleDir" } }).transformSync(`async function diskPoll() ${functionBody(src("daemon.ts"), "checkDiskVersionMismatch")}`);
@@ -167,7 +167,7 @@ describe("daemon restart gating", () => {
   test("bounceDaemonIfBuildChanged restarts unless the ids match", () => {
     const body = functionBody(index, "bounceDaemonIfBuildChanged");
     expect(body).toContain("if (daemonBuildUnchanged(runningBuild, installedBuild)) return false;");
-    expect(body).toContain("stopDaemon();");
+    expect(body).toContain("stopOutdatedDaemon(previous, installedAt);");
     expect(body).toContain("startDaemon({ afterStop: true });");
   });
 
@@ -183,7 +183,7 @@ describe("daemon restart gating", () => {
     // inode. The stop that used to run before the update bought nothing and
     // left the machine with no daemon whenever the update failed.
     const updateAction = index.slice(index.indexOf('.command("update")'));
-    const performAt = updateAction.indexOf("await performUpdate()");
+    const performAt = updateAction.indexOf('await performUpdate("command")');
     expect(performAt).toBeGreaterThan(-1);
     expect(updateAction.slice(0, performAt)).not.toContain("stopDaemon()");
   });
@@ -313,7 +313,7 @@ describe("daemon restart gating", () => {
     // never join it without a reviewed edit to this list.
     const detached = /const DETACHED_COMMANDS: ReadonlySet<string> = new Set\((\[[^\]]*\])\);/.exec(daemon);
     expect(detached, "DETACHED_COMMANDS is one Set literal").not.toBeNull();
-    expect(JSON.parse(detached![1])).toEqual(["cloud_agent_action", "switch_claude_backend", "export_folder", "export_session"]);
+    expect(JSON.parse(detached![1])).toEqual(["cloud_agent_action", "switch_claude_backend", "export_folder", "export_session", "peer_browser_exec", "browse_folders"]);
     // And the old per-path loops are gone: one call site, inside the batch.
     expect(daemon.split(/(?<!function )executeRemoteCommand\(/).length - 1).toBe(1);
   });
@@ -367,7 +367,7 @@ describe("daemon restart gating", () => {
     // The only early return is the case where the ids match. A null id falls
     // through and still restarts.
     expect(body).toContain("if (daemonBuildUnchanged(bootBuildId, diskBuildId)) {");
-    expect(body).toContain("restartDaemonProcess(\"disk version mismatch\")");
+    expect(body).toContain("plannedRestart(\"disk version mismatch\")");
   });
 
   // The veto is a steady state and this check runs every five minutes, so the

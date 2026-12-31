@@ -67,6 +67,226 @@ describe("GitActivityTailer", () => {
     return repo;
   };
 
+  test("a private reader hands over declined and buffered pushes without its local events", async () => {
+    const repo = repoWithOrigin();
+    const other = path.join(dir, "shared");
+    git(repo, "worktree", "add", "-q", "-b", "shared", other);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const reader = new GitActivityTailer(repo);
+    const next = new GitActivityTailer(other);
+    await reader.init(undefined, owners);
+    await next.init(undefined, owners);
+    git(repo, "push", "-q", "origin", "main");
+    const declined = await reader.poll();
+    expect(declined.map(e => e.kind)).toEqual(["push"]);
+    git(repo, "commit", "--allow-empty", "-qm", "private");
+    git(repo, "push", "-q", "origin", "main");
+    // The deadline wins, then the read finishes before the private reply.
+    let read!: Promise<unknown>;
+    class ExpiredPass extends GitActivityPass {
+      override async wait<T>(work: Promise<T>): Promise<undefined> { read = work; return undefined; }
+    }
+    expect(await reader.poll(new ExpiredPass())).toEqual([]);
+    await read;
+    reader.release(owners);
+    const handed = await next.poll();
+    expect(handed.map(e => e.kind)).toEqual(["push", "push"]);
+    expect(handed[0]).toEqual(declined[0]);
+    expect(handed[1].old_sha).toBe(handed[0].new_sha);
+    expect(next.conversationFor(handed[0], ["shared"])).toBeUndefined();
+    expect(await next.poll()).toEqual([]);
+    next.finishDelivery(handed, false);
+    const retry = await next.poll();
+    expect(retry).toEqual(handed);
+    next.finishDelivery(retry, true);
+    expect(await next.poll()).toEqual([]);
+  });
+
+  test("a removed worktree gives up the shared log before its pushes are sent", async () => {
+    const repo = repoWithOrigin();
+    const gone = path.join(dir, "gone");
+    git(repo, "worktree", "add", "-q", "-b", "gone", gone);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const first = new GitActivityTailer(gone);
+    const live = new GitActivityTailer(repo);
+    await first.init(undefined, owners);
+    await live.init(undefined, owners);
+    git(repo, "worktree", "remove", "--force", gone);
+    git(repo, "commit", "--allow-empty", "-qm", "after");
+    git(repo, "push", "-q", "origin", "main");
+    expect(await first.poll()).toEqual([]);
+    const events = await live.poll();
+    expect(events.map(e => e.kind)).toEqual(["commit", "push"]);
+    live.finishDelivery(events, true);
+    git(repo, "commit", "--allow-empty", "-qm", "later");
+    git(repo, "push", "-q", "origin", "main");
+    expect((await live.poll()).map(e => e.kind)).toEqual(["commit", "push"]);
+    // The sweep drops the removed worktree after the log has a new owner.
+    live.release(owners);
+    const back = new GitActivityTailer(repo);
+    await back.init(undefined, owners);
+    first.release(owners);
+    expect([...owners.values()].map(peers => [...peers])).toEqual([[back]]);
+  });
+
+  test("a worktree added again at the same path is still counted and can read the shared log again", async () => {
+    const repo = repoWithOrigin();
+    const again = path.join(dir, "again");
+    git(repo, "worktree", "add", "-q", "-b", "again", again);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const a = new GitActivityTailer(again);
+    const b = new GitActivityTailer(repo);
+    await a.init(undefined, owners);
+    await b.init(undefined, owners);
+    const pushFromA = () => {
+      git(again, "commit", "--allow-empty", "-qm", "work");
+      git(again, "push", "-q", "origin", "again");
+    };
+    git(repo, "worktree", "remove", "--force", again);
+    git(repo, "push", "-q", "origin", "main");
+    await a.poll();
+    const [moved] = await b.poll();
+    expect(moved).toMatchObject({ kind: "push", ref: "main" });
+    b.finishDelivery([moved], true);
+    git(repo, "worktree", "add", "-q", again, "again");
+    await a.poll();
+    pushFromA();
+    expect((await a.poll()).map(e => e.kind)).toEqual(["commit"]);
+    const [push, ...rest] = await b.poll();
+    expect(rest).toEqual([]);
+    expect(push).toMatchObject({ kind: "push", ref: "again" });
+    // Two checkouts are live, so the push is not the main checkout's session's.
+    expect(b.conversationFor(push, ["main session"])).toBeUndefined();
+    b.finishDelivery([push], true);
+    b.release(owners);
+    expect([...owners.values()].map(peers => [...peers])).toEqual([[a]]);
+    pushFromA();
+    const solo = await a.poll();
+    expect(solo.map(e => e.kind)).toEqual(["commit", "push"]);
+    expect(a.conversationFor(solo[1], ["session"])).toBe("session");
+  });
+
+  test("a failed stat of a folder that is still there does not move the reader role", async () => {
+    const repo = repoWithOrigin();
+    const other = path.join(dir, "busy");
+    git(repo, "worktree", "add", "-q", "-b", "busy", other);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const a = new GitActivityTailer(other);
+    const b = new GitActivityTailer(repo);
+    await a.init(undefined, owners);
+    await b.init(undefined, owners);
+    git(repo, "push", "-q", "origin", "main");
+    const stat = fs.promises.stat;
+    let failed = 0;
+    spies.push(spyOn(fs.promises, "stat").mockImplementation(((target: fs.PathLike, ...rest: []) => {
+      if (target !== other) return stat(target, ...rest);
+      failed++;
+      return Promise.reject(Object.assign(new Error("too many open files"), { code: "EMFILE" }));
+    }) as typeof stat));
+    expect((await a.poll()).map(e => e.kind)).toEqual(["push"]);
+    expect(failed).toBeGreaterThan(0);
+    expect([...owners.values()].map(peers => [...peers])).toEqual([[a, b]]);
+  });
+
+  test("when every folder is gone the reader still hands back the pushes", async () => {
+    const repo = repoWithOrigin();
+    const roots = ["one", "two"].map(name => path.join(dir, name));
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const tailers = roots.map(root => new GitActivityTailer(root));
+    for (const [i, root] of roots.entries()) {
+      git(repo, "worktree", "add", "-q", "-b", path.basename(root), root);
+      await tailers[i].init(undefined, owners);
+    }
+    git(roots[0], "push", "-q", "origin", "one");
+    for (const root of roots) git(repo, "worktree", "remove", "--force", root);
+    const events = [];
+    for (const tailer of [...tailers, ...tailers]) events.push(...await tailer.poll());
+    expect(events.map(e => e.kind)).toEqual(["push"]);
+  });
+
+  /** Makes every listing of the remote logs outlast the passes `pollPastDeadline` uses. */
+  const slowListing = () => {
+    const readdir = fs.promises.readdir;
+    spies.push(spyOn(fs.promises, "readdir").mockImplementation(((p: unknown, ...args: unknown[]) => new Promise((r) => setTimeout(r, 400)).then(() => (readdir as any)(p, ...args))) as any));
+  };
+  /** A poll whose read uses up the deadline, and then the end of that read. */
+  const pollPastDeadline = async (tailer: GitActivityTailer) => {
+    let read: Promise<unknown> | undefined;
+    class RecordingPass extends GitActivityPass {
+      override wait<T>(work: Promise<T>): Promise<T | undefined> { read ??= work; return super.wait(work); }
+    }
+    const events = await tailer.poll(new RecordingPass(200));
+    await read;
+    return events.map(e => e.kind);
+  };
+
+  for (const [folder, delay] of [["slow", 20], ["silent", 60_000]] as const) {
+    test(`a read that uses up every deadline holds a push back for one poll only, with a ${folder} folder`, async () => {
+      const repo = repoWithOrigin();
+      const other = path.join(dir, "other");
+      git(repo, "worktree", "add", "-q", "-b", "other", other);
+      const owners = new Map<string, Set<GitActivityTailer>>();
+      const reader = new GitActivityTailer(repo);
+      await reader.init(undefined, owners);
+      await new GitActivityTailer(other).init(undefined, owners);
+      git(repo, "push", "-q", "origin", "main");
+      slowListing();
+      const stat = fs.promises.stat;
+      spies.push(spyOn(fs.promises, "stat").mockImplementation(((target: fs.PathLike, ...rest: []) =>
+        target === repo ? new Promise((r) => setTimeout(r, delay).unref()).then(() => stat(target, ...rest)) : stat(target, ...rest)) as typeof stat));
+      expect(await pollPastDeadline(reader)).toEqual([]);
+      expect(await pollPastDeadline(reader)).toEqual(["push"]);
+      expect(await pollPastDeadline(reader)).toEqual([]);
+    });
+  }
+
+  test("a removed worktree sends nothing when its read uses up the deadline, and the next checkout does", async () => {
+    const repo = repoWithOrigin();
+    const gone = path.join(dir, "gone");
+    git(repo, "worktree", "add", "-q", "-b", "gone", gone);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const first = new GitActivityTailer(gone);
+    const live = new GitActivityTailer(repo);
+    await first.init(undefined, owners);
+    await live.init(undefined, owners);
+    git(repo, "push", "-q", "origin", "main");
+    slowListing();
+    expect(await pollPastDeadline(first)).toEqual([]);
+    git(repo, "worktree", "remove", "--force", gone);
+    expect(await pollPastDeadline(first)).toEqual([]);
+    expect(await pollPastDeadline(live)).toEqual(["push"]);
+  });
+
+  test("linked worktrees report a shared push once and keep local commits separate", async () => {
+    const repo = repoWithOrigin();
+    const other = path.join(dir, "other");
+    git(repo, "worktree", "add", "-q", "-b", "other", other);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const a = new GitActivityTailer(repo);
+    const b = new GitActivityTailer(other);
+    await a.init(undefined, owners);
+    await b.init(undefined, owners);
+    git(other, "commit", "--allow-empty", "-qm", "local");
+    git(other, "push", "-q", "origin", "other");
+    const [shared] = await a.poll();
+    expect(shared.kind).toBe("push");
+    expect(a.conversationFor(shared, ["first"])).toBeUndefined();
+    a.finishDelivery([shared], true);
+    const local = await b.poll();
+    expect(local.map(e => e.kind)).toEqual(["commit"]);
+    expect(b.conversationFor(local[0], ["second"])).toBe("second");
+    a.release(owners);
+    expect(await b.poll()).toEqual([]);
+    git(other, "commit", "--allow-empty", "-qm", "second");
+    git(other, "push", "-q", "origin", "other");
+    const solo = await b.poll();
+    expect(solo.map(e => e.kind)).toEqual(["commit", "push"]);
+    expect(b.conversationFor(solo[1], ["second"])).toBe("second");
+    expect(b.conversationFor(solo[1], ["second", "third"])).toBeUndefined();
+    b.release(owners);
+    expect(owners.size).toBe(0);
+  });
+
   test("reports only what happens after it starts, with the commit described", async () => {
     const repo = path.join(dir, "repo");
     fs.mkdirSync(repo);

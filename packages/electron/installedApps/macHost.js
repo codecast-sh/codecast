@@ -20,8 +20,11 @@
 // authorization, its window frame, that it came forward), "open-in-codecast",
 // "uninstall" (the shim already asked the person; the reply comes once the
 // uninstall finished or failed, and the shim quits on ok or shows the error).
+// An app from a self-hosted server behind an access proxy also asks for its
+// cookie (see "The proxy's cookie" below): "proxy-cookies", "proxy-retry" and
+// "access-headers".
 // Host-only events the shim keeps to itself: "host-state" {signedIn},
-// "host-reload" and "host-quit".
+// "host-access" {state, ...}, "host-reload" and "host-quit".
 //
 // createMacHost(deps) -> the platform host host.js expects:
 //   name, emit, open, reload, isOpen, anchor, install({record, info, icons}),
@@ -43,6 +46,12 @@
 //   uninstallApp(slug)      the full uninstall (host.js's), run when the shim asks
 //   openInCodecast(slug)    shows the page in Codecast's main window
 //   onStatus(slug)          a shim connected, went away or reported
+//   proxyCookies(slug)      -> {cookies, host} the access proxy's cookie for an app of a
+//                           self-hosted server (host.js; throws a serverPages PageError)
+//   pageLocked(slug)        -> whether a 403 of the page is Codecast's own team gate, not the proxy
+//   pageAccess(slug)        -> {state, pairs} what the app may do now (headers saved or gone)
+//   openAccessHeaders(slug) opens Codecast > Access Headers for the app's server
+//   now()                   the clock (ms), for the retry rule
 //   fetchIcon(url)          -> Buffer of a PNG (default fetch), when no icon file is given
 //   registry                host.js's registry; resealAll reads each app's window options from its facts
 //   register, home          pass-throughs to appshim/install.js (tests)
@@ -55,11 +64,16 @@ const installer = require("../appshim/install");
 const { AppError, ok, replyFor, serveSocket, clientSource } = require("./protocol");
 const { HOST_METHODS, MAIN_METHODS } = require("./engine");
 const { isSlug } = require("./registry");
+const { SERVER_WORDS } = require("./serverPages");
+const { noticeWords } = require("./covers");
 
 /** Window calls the shim performs that newer engines know (overlay). */
 const SHIM_EXTRA = ["window.setVisibleOnAllWorkspaces", "window.setIgnoreMouseEvents"];
 const GATE_KEYS = ["k", "e", "m"];
 const QUIT_WAIT_MS = 3000;
+// After a refusal the shim may ask once more (the proxy's cookie expired). A second
+// refusal within this time after that retry gets the message instead of another exchange.
+const RETRY_WINDOW_MS = 10 * 60 * 1000;
 
 /** Where the shim binary is: in Codecast.app's Resources when packaged, else the local build. */
 function shimBinaryPath({ resourcesPath = process.resourcesPath, packaged = false } = {}) {
@@ -103,6 +117,11 @@ function createMacHost(deps) {
     home = os.homedir(),
     log = () => {},
     registry = null,
+    proxyCookies = null,
+    pageLocked = null,
+    pageAccess = () => ({ state: "ok", pairs: null }),
+    openAccessHeaders = () => {},
+    now = Date.now,
   } = deps;
   const shimPath = deps.shimBinaryPath || shimBinaryPath();
   if (!socketPath) throw new Error("createMacHost needs socketPath");
@@ -118,6 +137,12 @@ function createMacHost(deps) {
   let lastSignedIn = null;
   /** Apps whose own shim asked to be uninstalled and is waiting for the reply. */
   const selfUninstalling = new Set();
+  /** slug -> the exchange with the proxy that is running now, which a second ask shares. */
+  const exchanging = new Map();
+  /** slug -> when a retry after a refusal last ran. */
+  const retried = new Map();
+  /** slug -> the access state the shim was last told ("ok", "headers-gone", "own-origin"). */
+  const accessSeen = new Map();
 
   function emit(slug, event, data) {
     for (const conn of conns.get(slug) || []) conn.send({ event, data });
@@ -126,6 +151,81 @@ function createMacHost(deps) {
   /** The engine methods the shim performs: allowed calls answer null, and the shim acts on the ok. */
   const shimMethods = {};
   for (const key of [...HOST_METHODS, ...SHIM_EXTRA]) if (!MAIN_METHODS.has(key)) shimMethods[key] = () => null;
+
+  // ── the proxy's cookie ──
+  //
+  // An app from a self-hosted server behind an access proxy is a WKWebView that
+  // cannot send headers with its files. It gets the cookie the proxy answers the
+  // saved headers with, asked of the page host by this process (serverPages
+  // exchangeProxyCookies), and keeps it in memory. The token itself never crosses
+  // the socket. Any program of this user that can connect could ask for the cookie
+  // too, whenever Codecast runs, which docs/SELF-HOSTING.md says plainly; it works for
+  // the page host only.
+  //
+  // The shim asks when it starts and after a reconnect ("proxy-cookies"), and once
+  // more after the page or a file was refused ("proxy-retry"): the first refusal
+  // after a quiet time gets a fresh exchange, a second within RETRY_WINDOW_MS gets
+  // the message and no exchange, so a proxy that keeps refusing never makes a loop.
+  // A reply is {state: "ok", cookies, host} or {state: <why>, title, detail, headers}
+  // where `headers` offers the Access Headers button. No reply, log line or error
+  // carries a cookie value.
+  const recordOf = (slug) => (registry && typeof registry.get === "function" ? registry.get(slug) : null);
+
+  /** The words and control for a refusal, by serverPages code, for the shim's own cover. */
+  function stopFor(slug, code) {
+    const record = recordOf(slug) || {};
+    const state = code === "own-origin-now" ? "own-origin" : code;
+    const host = record.page ? new URL(record.page.base).host : "";
+    const words = noticeWords({ state, name: record.name || slug, host, words: SERVER_WORDS });
+    if (words) return { state, title: words.title, detail: words.body, headers: !!words.headers };
+    return { state, title: `${record.name || slug} cannot open`, detail: SERVER_WORDS[state] || "Codecast could not get the proxy's cookie.", headers: false };
+  }
+
+  const isProxyApp = (slug) => {
+    const record = recordOf(slug);
+    return !!(record && record.page && record.page.proxy);
+  };
+
+  /** What an app of a proxy is to be told about its access now: {state:"ok"} or the stop with its words. Null for any other app. */
+  function accessNotice(slug) {
+    if (!isProxyApp(slug)) return null;
+    const state = accessStateOf(pageAccess(slug).state);
+    return state === "ok" ? { state } : stopFor(slug, state);
+  }
+
+  const accessStateOf = (state) => (state === "headers-gone" || state === "own-origin" ? state : "ok");
+
+  async function askProxy(slug) {
+    if (typeof proxyCookies !== "function") return { state: "ok", cookies: [] };
+    try {
+      const got = await proxyCookies(slug);
+      accessSeen.set(slug, "ok");
+      return { state: "ok", cookies: got.cookies, host: got.host };
+    } catch (err) {
+      const code = err && err.code ? err.code : "unreachable";
+      // Only the code is logged: never the cookie, the headers or an address.
+      log(`proxy cookie for ${slug}: ${code}`);
+      // Any other failure says nothing about the headers: what the shim was last told stands.
+      const stop = accessStateOf(code === "own-origin-now" ? "own-origin" : code);
+      if (stop !== "ok") accessSeen.set(slug, stop);
+      return stopFor(slug, code);
+    }
+  }
+
+  /** One exchange at a time per app: asks that come while it runs share its answer. */
+  function proxyAnswer(slug) {
+    if (!exchanging.has(slug)) exchanging.set(slug, askProxy(slug).finally(() => exchanging.delete(slug)));
+    return exchanging.get(slug);
+  }
+
+  async function proxyRetry(slug, data) {
+    // Codecast's own team gate answers 403 too: that is the page, not the proxy, and no retry.
+    if (data && data.kind === "page" && data.status === 403 && typeof pageLocked === "function" && (await pageLocked(slug).catch(() => false))) return { state: "locked" };
+    const last = retried.get(slug);
+    if (last !== undefined && now() - last < RETRY_WINDOW_MS) return stopFor(slug, "proxy");
+    retried.set(slug, now());
+    return proxyAnswer(slug);
+  }
 
   // ── the socket ──
   function identify(conn, slug) {
@@ -138,6 +238,13 @@ function createMacHost(deps) {
     if (!conns.has(slug)) conns.set(slug, new Set());
     conns.get(slug).add(conn);
     conn.send({ event: "host-state", data: { signedIn: !!signedIn() } });
+    // An app of a proxy hears how its access stands each time it connects: headers that went
+    // while it was away, or came back while Codecast was not running and nobody remembers the stop.
+    const access = accessNotice(slug);
+    if (access) {
+      accessSeen.set(slug, access.state);
+      conn.send({ event: "host-access", data: access });
+    }
     onStatus(slug);
   }
 
@@ -153,6 +260,13 @@ function createMacHost(deps) {
         if (next.notifications !== prev.notifications) onStatus(slug);
         return null;
       }
+      case "proxy-cookies":
+        return proxyAnswer(slug);
+      case "proxy-retry":
+        return proxyRetry(slug, data);
+      case "access-headers":
+        await openAccessHeaders(slug);
+        return null;
       case "open-in-codecast":
         if (typeof openInCodecast !== "function") throw new AppError("failed", "Codecast cannot open pages yet");
         await openInCodecast(slug);
@@ -246,6 +360,23 @@ function createMacHost(deps) {
     if (s) await new Promise((resolve) => s.close(() => resolve()));
   }
 
+  /**
+   * The headers saved for a server, or the servers, changed. Each open app of a server
+   * behind a proxy is looked at again: one whose state now stops it is told, and drops
+   * its cookie and stops its page; one that may open again is told to ask for a cookie.
+   * An app whose state did not change hears nothing.
+   */
+  function accessChanged() {
+    // The headers were edited: a refusal that was final is worth another try.
+    retried.clear();
+    for (const slug of conns.keys()) {
+      const notice = accessNotice(slug);
+      if (!notice || (accessSeen.get(slug) || "ok") === notice.state) continue;
+      accessSeen.set(slug, notice.state);
+      emit(slug, "host-access", notice);
+    }
+  }
+
   /** Codecast's sign-in changed: every open app hears it and covers or uncovers its page. */
   function setSignedIn(on) {
     if (lastSignedIn === !!on) return;
@@ -294,7 +425,10 @@ function createMacHost(deps) {
         root,
         iconPngPath,
         shimBinaryPath: shimPath,
-        pageUrl: pageUrlFor(slug, info.gate || {}, pageOrigin),
+        // An app from a self-hosted server opens from the address its install recorded.
+        pageUrl: pageUrlFor(slug, info.gate || {}, (record && record.page && record.page.base) || pageOrigin),
+        // Behind a proxy the shim keeps the proxy's cookie in memory only (a store that writes nothing to disk).
+        proxyCookie: !!(record && record.page && record.page.proxy),
         hostBundleId,
         socketPath,
         hostVersion,
@@ -333,6 +467,8 @@ function createMacHost(deps) {
     const found = bundleFor(slug);
     const removed = installer.uninstall({ appPath: found ? found.path : null, slug, register, home });
     reports.delete(slug);
+    retried.delete(slug);
+    accessSeen.delete(slug);
     onStatus(slug);
     return removed;
   }
@@ -430,6 +566,7 @@ function createMacHost(deps) {
     serve,
     stop,
     setSignedIn,
+    accessChanged,
     status,
     bundleFor,
     sealKey,

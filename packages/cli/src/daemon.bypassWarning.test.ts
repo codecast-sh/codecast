@@ -9,7 +9,7 @@ import * as interactivePrompt from "./interactivePrompt.js";
 import { shellQuote, spawnHarness, waitFor } from "./test-helpers/messagingHarness.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { CLAUDE_BYPASS_WARNING_PANE } from "./test-helpers/trustDialogFrames.js";
-import { isClaudeBypassWarning } from "./tmuxPaneState.js";
+import { isClaudeAutoDefaultOffer, isClaudeBypassWarning, isClaudeOnboardingScreen } from "./tmuxPaneState.js";
 
 // The warning only a bypass-mode launch draws. Launch answers it, so delivery
 // does too; the card scraped from it asked the person to answer a launch dialog.
@@ -81,7 +81,7 @@ test.each(panes)("%s: a resumed session showing the warning is answered, not hel
   const accepted: string[] = [];
   let polls = 0;
   const run = lift(`async function run() { const startTime = Date.now(), maxPollMs = 1000; let ready = false; ${loop} }`, {
-    tmuxSession: "target", agentType: "claude", shortId: "sid", sessionId: "sid", content: fromSession, fatalErrors: [], promptPattern: /[❯›]/,
+    opts: undefined, tmuxSession: "target", agentType: "claude", shortId: "sid", sessionId: "sid", content: fromSession, fatalErrors: [], promptPattern: /[❯›]/,
     // The warning once, then nothing more to read: the loop's own deadline ends it.
     tmuxExec: async () => { if (polls++) throw new Error("done"); return { stdout: warning }; },
     acceptTrustPrompt: async (target: string) => { accepted.push(target); return true; },
@@ -96,11 +96,11 @@ test.each(panes)("%s: a resumed session showing the warning is answered, not hel
 test.each([...panes, ["ordinary question", question]])("%s: only a real question becomes a card", async (shape, pane) => {
   let reachedCard = false;
   const check = lift(functionBlock(daemon, "checkForInteractivePrompt").text, {
-    ...interactivePrompt, isClaudeBypassWarning, pendingInteractivePrompts: new Map(), findSessionFile: () => null,
+    ...interactivePrompt, isClaudeAutoDefaultOffer, isClaudeBypassWarning, pendingInteractivePrompts: new Map(), findSessionFile: () => null,
     primeOpenTaskScan: async () => {}, tmuxExec: async () => ({ stdout: pane }), reconcileStatusFromPane: () => {}, log: () => {},
     // The first check after the launch dialogs: reaching it means a card was next.
     permissionRecordPending: { has: () => (reachedCard = true) },
-    isAgentLoginScreen: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
+    isClaudeOnboardingScreen, isAgentLoginScreen: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
     usageLimitMenuBanner: () => null, spendLimitDialogBanner: () => null,
   }, "checkForInteractivePrompt");
   await check("target", "sid", "conv", {}, 0);

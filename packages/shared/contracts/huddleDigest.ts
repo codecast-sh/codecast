@@ -12,6 +12,7 @@
 // prose; the body tells the agent how to read the whole transcript. The agent
 // gets the summary and a pointer, never the transcript itself.
 
+import { neutralizeFrameTags, restoreFrameTags } from "./frameTags";
 import { describeClockSpans, parseClockSpans } from "./callRecordings";
 
 export const HUDDLE_DIGEST_CLIENT_ID_PREFIX = "call-digest:";
@@ -56,9 +57,24 @@ export function huddleDigestLead(d: Pick<HuddleDigestInput, "startedAt" | "ended
   return `${length} with ${who}`;
 }
 
-export function huddleSummaryFallback(status: HuddleDigestInput["summaryStatus"]): string {
+/** Shown for an ended call with no lines. No lines means nothing was
+ *  transcribed, which is not proof that nobody spoke. */
+export const NO_TRANSCRIPT = "No transcript.";
+
+/** Where the words of an ended huddle stand when they come from its recording,
+ *  since nobody transcribed it live (convex recordedWords.ts): on their way,
+ *  or lost, all of them or some. Null for a call with nothing to say about it. */
+export function recordedWordsLine(call: { transcribe_status?: string | null; last_seq?: number }): string | null {
+  if (call.transcribe_status === "pending") return "Transcribing the recording.";
+  if (call.transcribe_status !== "failed") return null;
+  return call.last_seq ? "Part of the recording could not be transcribed." : "The recording could not be transcribed.";
+}
+
+/** Why a call has no summary. The server skips one both for a few words and
+ *  for none, so a reader that knows the call has no lines passes false. */
+export function huddleSummaryFallback(status: string | null | undefined, hasLines = true): string {
   return status === "skipped"
-    ? "Too short to summarize."
+    ? hasLines ? "Too short to summarize." : NO_TRANSCRIPT
     : status === "failed"
       ? "The summary could not be generated."
       : "Summary pending.";
@@ -166,7 +182,8 @@ export function formatHuddleSummaryTag(
   // what the snap command names it by when it has one.
   opts: { heardLive?: boolean; callRef?: string | null } = {},
 ): string {
-  const digest = formatHuddleDigest(d);
+  // What was said on the call cannot end the tag (its own name is not a frame tag: it rides inside a session message).
+  const digest = neutralizeFrameTags(formatHuddleDigest(d)).replace(/<(?=\s*\/?\s*huddle-summary)/gi, "&lt;");
   const video = d.video?.length ? d.video : null;
   const ref = opts.callRef || transcriptId;
   const attrs = [
@@ -216,7 +233,9 @@ export function parseHuddleSummaryTag(text: string | null | undefined): HuddleSu
     .replace(/\n*It was recorded on video: [^\n]*\s*$/, "")
     .replace(/\n*Read the whole transcript with[^\n]*\s*$/, "")
     .replace(/\n*A task you file from this huddle[^\n]*\s*$/, "")
+    .replace(/&lt;(?=\s*\/?\s*huddle-summary)/gi, "<")
     .trim();
+  inner = restoreFrameTags(inner);
   return {
     transcriptId: attrs.transcript,
     title: attrs.title || "Huddle",

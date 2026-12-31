@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { noteWriteCause } from "./lifecycleEvents";
-import { canReadSessionCommand, enqueueHibernateSession, extractDaemonCommandConversationId, requireSessionCommandTarget, findSessionCommandByRequest, sessionCommandsByRequest, AMBIGUOUS_SESSION_COMMAND_ERROR, validateSessionCommandRequestId, sessionCommandRow, recentConversationCommands } from "./daemonCommandUtils";
+import { canReadSessionCommand, enqueueHibernateSession, extractDaemonCommandConversationId, requireSessionCommandTarget, findSessionCommandByRequest, sessionCommandsByRequest, AMBIGUOUS_SESSION_COMMAND_ERROR, commandMasksFor, validateSessionCommandRequestId, sessionCommandRow, recentConversationCommands } from "./daemonCommandUtils";
 
 // The commands a web store action can bind a request id to (hibernate, a
 // restart's resume, a device move, an account switch, an edit of a line's
@@ -139,11 +139,12 @@ export const results = query({
       return command?.request_id !== undefined ? await sessionCommandsByRequest(ctx, command.user_id, command.request_id) : command ? [command] : [];
     }));
     const rows = [];
+    const masksFor = commandMasksFor(ctx, user);
     for (const matches of [...byRequest, ...byId]) {
       const command = matches[0];
       if (!command || !STORE_COMMANDS.has(command.command)) continue;
       if (!(await canReadSessionCommand(ctx, user, command))) continue;
-      const row = sessionCommandRow(command);
+      const row = sessionCommandRow(command, await masksFor([command]));
       rows.push(matches.length > 1
         ? { ...row, executed_at: row.executed_at ?? row.requested_at, result: null, error: AMBIGUOUS_SESSION_COMMAND_ERROR }
         : row);
@@ -160,6 +161,6 @@ export const forConversation = query({
   handler: async (ctx, args) => {
     const user = await getAuthUserId(ctx);
     if (!user) return [];
-    return (await recentConversationCommands(ctx, user, args.conversation_id)).map(sessionCommandRow);
+    return (await recentConversationCommands(ctx, user, args.conversation_id)).map((c) => sessionCommandRow(c));
   },
 });

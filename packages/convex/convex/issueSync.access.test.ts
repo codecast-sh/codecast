@@ -6,6 +6,7 @@ import { makeFakeDb } from "./testDb";
 import { addSource, importSource, onGithubIssue } from "./issueSync";
 import { githubDeliveryServesSource, linearDeliveryServesSource } from "./lib/issueSyncAccess";
 import { listIssuesPage } from "./githubIssuesApi";
+import { FIELDS_VERSION } from "./lib/trackerFields";
 
 const REPO = "acme/secret";
 const INSTALL_A = { _id: "inst_a", team_id: "team_a", installation_id: 7, account_login: "acme", account_type: "Organization", repository_selection: "all" };
@@ -140,11 +141,11 @@ describe("a GitHub import page", () => {
         const name = getFunctionName(ref);
         if (name.includes("getSource")) return sourceIn("team_a");
         if (name.includes("getInstallationForRepoInTeam")) return { installation_id: 7 };
+        if (name.includes("getCachedToken")) return { token: "tok", expires_at: Date.now() + 3_600_000 };
         throw new Error("unexpected query " + name);
       },
       async runAction(ref: any) {
         const name = getFunctionName(ref);
-        if (name.includes("getInstallationToken")) return { token: "tok" };
         throw new Error("unexpected action " + name);
       },
       async runMutation(ref: any, a: any) {
@@ -158,7 +159,7 @@ describe("a GitHub import page", () => {
     expect(await (importSource as any)._handler(ctx, { source_id: "src_1" })).toEqual({ applied: 2 });
     expect(asked).toEqual([1, 2]);
     expect(applied).toEqual([1, 500]);
-    expect(synced).toEqual([{ source_id: "src_1" }]);
+    expect(synced).toEqual([{ source_id: "src_1", fields_read: FIELDS_VERSION }]);
   });
 
   test("a listing longer than one run continues from the next page and is not stamped synced yet", async () => {
@@ -166,8 +167,11 @@ describe("a GitHub import page", () => {
     const scheduled: any[] = [];
     const synced: any[] = [];
     const ctx = {
-      async runQuery(ref: any) { return getFunctionName(ref).includes("getSource") ? sourceIn("team_a") : { installation_id: 7 }; },
-      async runAction() { return { token: "tok" }; },
+      async runQuery(ref: any) {
+        const name = getFunctionName(ref);
+        if (name.includes("getCachedToken")) return { token: "tok", expires_at: Date.now() + 3_600_000 };
+        return name.includes("getSource") ? sourceIn("team_a") : { installation_id: 7 };
+      },
       async runMutation(ref: any, a: any) { if (getFunctionName(ref).includes("markSourceSynced")) synced.push(a); return {}; },
       scheduler: { async runAfter(_ms: number, _fn: any, a: any) { scheduled.push(a); } },
     } as any;

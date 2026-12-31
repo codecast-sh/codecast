@@ -1,0 +1,79 @@
+{
+  "asOf": "2026-11-24T15:00:00.000Z",
+  "notes": "A call the listener has names a new result: the listener starts it, so the pass starts nothing from it.",
+  "label": {
+    "files": {
+      "jx7aaaa": "pri-1"
+    }
+  },
+  "snapshot": {
+    "input": {
+      "person": "Dana",
+      "workspace": "Acme",
+      "now": 1795532400000,
+      "window_start": 1795521600000,
+      "priorities": [
+        {
+          "short_id": "pri-1",
+          "title": "Trusted evals",
+          "summary": "Grader faults at 14%, target 5%",
+          "status": "active",
+          "person_pos": null,
+          "ai_rank": null,
+          "serves": null,
+          "tasks": [],
+          "plans": [],
+          "last_active_at": 1795359600000,
+          "sessions": [
+            {
+              "id": "jx7aaaa",
+              "title": "Grader fixes",
+              "last_active": 1795424400000
+            }
+          ]
+        }
+      ],
+      "initiatives": [],
+      "sessions": [
+        {
+          "id": "jx7aaaa",
+          "kind": "session",
+          "title": "Grader fixes",
+          "first_prompt": "bring the grader's faults down",
+          "pin": {
+            "text": "Grader faults down to 11%",
+            "status": "working"
+          },
+          "idle_summary": null,
+          "last_active": 1795528800000,
+          "tasks": [],
+          "prs": [],
+          "pin_events": [],
+          "typed": []
+        }
+      ],
+      "calls": [
+        {
+          "id": "cl-7",
+          "title": "Weekly product call",
+          "at": 1795525200000,
+          "summary": "Dana said cutting the phone app's cold start under a second is their next big push, and asked for the checkout copy to be reviewed.",
+          "action_items": [
+            "Dana: get the phone app's cold start under one second",
+            "Dana: review the checkout copy"
+          ],
+          "said": [
+            {
+              "at": 1795525200000,
+              "lines": [
+                "My next big push is phone cold start under a second.",
+                "I'm taking that on myself this month."
+              ]
+            }
+          ],
+          "heard": true
+        }
+      ]
+    }
+  }
+}

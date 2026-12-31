@@ -28,6 +28,7 @@ external: {
   remote_updated_at: number,   // provider updatedAt of the last inbound we applied
   synced_at: number,           // when we last touched the provider in either direction
   field_ts?: Record<string, number>, // S3: last LOCAL write time per synced field
+  held_fields?: string[],      // S5: fields edited while the task was outside its issue's workspace
   assignee_label?: string,     // provider assignee display when unmapped to a user
   state_name?: string,         // provider state name as last seen (Linear only)
   last_error?: string,
@@ -219,6 +220,17 @@ the same issue again does not bump `updated_at` or push the row through the
 sync log. `external.last_error` is the last push's verdict and only the next
 push clears it; an inbound never does.
 
+GitHub's events can arrive out of order: sent again by hand, or held back
+while the backend was full. One older than `external.remote_updated_at` moves
+no field and starts no session, but is still told (its feed row and trigger).
+So that this holds, a GitHub event that changes no fact but is newer writes its
+time to `external`, without moving the task's `updated_at`. A comment keeps the
+time of its text the same way (`task_comments.external.updated_at`).
+
+A field in `external.held_fields` (S5) is ours until it is sent: no inbound
+event or reconcile writes it, whatever its time. The other fields, and inbound
+comments, keep following the issue.
+
 ## S4. Echo and loop prevention
 
 ![Inbound webhooks and the 15 minute reconcile go through applyRemote, which never pushes; local edits go through patchTask, which schedules pushTask; the echo of our own push writes nothing](../diagrams/issue-sync-loop.svg)
@@ -265,6 +277,24 @@ loads the task and its connection, and issues one provider write per call:
 - GitHub: `PATCH /repos/{repo}/issues/{n}` with title, body, state,
   state_reason, labels, assignees.
 
+A push follows the task's workspace. Every push asks one check where it reads
+the content (`lib/issueSyncAccess.taskMaySync`): the task's `workspace` must be
+its source's, or, when it has no source, that of the connection the push would
+go through: the team's key for a team's connection, the owner's for a personal
+one. `team_id` only routes, so it never decides this. A missing or unknown
+workspace, or no connection, is a no.
+
+- A new task is not created at the provider, and a comment is skipped. Neither
+  is queued, so nothing is replayed later.
+- A field push is held: the names of its fields, never their values, go to
+  `external.held_fields` (`issuePush.hold`), and inbound leaves them alone (S3).
+- When the task's workspace changes (`lib/access.tasksMoved`, from a session's
+  visibility and from the `teamScopeSweep` repair) and it is back where it
+  syncs, `issuePush.resume` pushes the held fields once, as they stand then.
+  Ours wins over what the provider did to them meanwhile.
+- A completed push takes its fields off the list. One that fails leaves them,
+  and the next push of the task carries them too.
+
 `issueSync.pushComment` posts one comment (`commentCreate` or
 `POST /issues/{n}/comments`) and writes the id back.
 
@@ -295,7 +325,7 @@ nothing about whose pair is newer, so an expired claimant's late success is
 refused like its late failure. A refused write never hands out the pair it
 fetched: the caller waits for the current owner's write and returns what the
 row holds then, and a disconnected connection yields no credentials at all.
-GitHub via `githubApp.getInstallationToken` for the installation covering
+GitHub via `getInstallationToken` (`lib/githubAppToken.ts`) for the installation covering
 the repo. The reconcile retries parked sources every tick, and a successful
 sync flips a parked source back to active.
 
@@ -428,6 +458,53 @@ installations and the reader's own. The OAuth confirm step
 (`confirmConnection`) runs from this page when the callback lands with a
 `#confirm=` fragment.
 
+### S9.1 The issue as its tracker's link
+
+One link draws an issue wherever it appears: the tracker's own logo and the
+issue's name, opening the issue in its tracker (web `components/tasks/IssueLink`,
+the phone's `components/tasks/IssueLink`). A synced task wears it on its page
+and rows (`TaskIssueLink`; on the phone, under the title of the task screen), and an address in a
+message becomes it.
+
+- **Logos** are single-colour svg paths in `shared/render/trackerMarks.ts`
+  (GitHub, Linear, Jira and Basecamp from simple-icons, CC0; Kaneo from its own
+  repository, MIT), drawn in the app's accent by web (`lib/trackerGlyph`, which
+  is also what `APP_LOOK` hands the integrations page) and by the phone
+  (`TrackerMark`). An unknown provider keeps the plug.
+- **An address** is read by `shared/contracts/issueLinks.parseIssueLink`, from
+  the text alone: no fetch, no lookup on the server. It reads GitHub
+  `/<owner>/<repo>/issues/<n>` (`owner/repo#n`), Linear `/<workspace>/issue/<KEY-n>[/slug]`
+  (`KEY-n`), Jira `<site>.atlassian.net/browse/<KEY-n>`, the board or backlog
+  with `selectedIssue=KEY-n`, the issue's page under its project
+  (`/jira/software/c/projects/PROJ/issues/PROJ-7`, `/jira/core/projects/...`) and a
+  service desk queue (`/jira/servicedesk/projects/SD/queues/custom/1/SD-12`),
+  all `KEY-n`; a final `KEY-n` is read only under `issues` or `queues` of a
+  path whose project key is the issue's own. And Basecamp `3.basecamp.com`
+  to-dos and cards (the words "To-do" and "Card": an id says nothing to a
+  person). https only, the host exactly, no userinfo, no port, nothing
+  percent-encoded; anything else is null and stays a plain link. A comment
+  anchor still opens the exact place. A self-hosted Jira or Basecamp cannot be
+  told from any other site, so it stays plain.
+- **Kaneo** has no address form to read: `external.url` is empty (S13), so a
+  Kaneo task shows its mark and identifier and is not a link, and a Kaneo
+  address typed into a message is a plain link.
+- **In a message** a bare address (alone on its line or in a sentence) is the
+  link with its name; a named link `[text](address)` keeps whatever its text
+  holds (code, bold, an image) with the logo in front, unless the text is
+  itself the name or address of some other issue (`namesAnotherIssue`): then the
+  link reads as the issue it opens. The address is read before the words, so a
+  Jira `SD-12` never opens our decision of that id. On web it is a reference
+  in running text (the `prose` variant of `IssueLink`, drawn with the other
+  references' `entity-ref--flow`): it wraps with its sentence, takes the size
+  and weight of the words around it, and goes quiet in minimal style as a pull
+  request link does. The bordered chip stays for a task's surfaces. A label of
+  nodes names its tracker once in a hidden word, a label of words in the
+  link's `aria-label`; on the phone the link's plain words are what a screen
+  reader says after the tracker. It is never a preview card. Pull requests and commits keep
+  their own pills. Copying a link that reads as the issue's name gives the
+  address (`data-copy-ref` on web), copying one with the author's words gives
+  the words, and on the phone a long press offers Copy link.
+
 ## S10. CLI
 
 - `cast task show/ls` print the identifier and url when `external` is set.
@@ -554,8 +631,9 @@ reconcile (S6) stays the safety net every 15 minutes for a delivery that never
 arrived. The two inbound entry points per provider (`onLinearEvent`,
 `onGithubIssue`) stay where they are: each reads its own webhook event table.
 
-A new tracker is its adapter file, a line in `lib/issueProviders/index.ts`, and
-its id in `issueProviderValidator`.
+A new tracker is its adapter file, a line in `lib/issueProviders/index.ts`, its id in
+`issueProviderValidator`, and its fields (S14): `fields`, `fieldClock` and the
+description in `shared/contracts/trackerFields`.
 
 ## S13. Kaneo
 
@@ -723,7 +801,7 @@ workspace the key sees and the projects in it, minus archived ones.
   maps to it, with in_review falling back to in_progress and backlog and open to
   each other. A status with no column leaves the remote status alone.
 - Priority maps `no-priority` to none. The assignee maps by member email.
-- Labels are not synced, and neither are subtasks and due dates.
+- Labels are not synced, and neither are subtasks. The due date and start date are read and shown (S14), never written back.
 - A task has no stable public URL, and a link built from the address would show
   the address to everyone who reads the task. `external.url` is empty.
 
@@ -763,7 +841,7 @@ source is touched (`external.source_id` equals the source), and a delivery never
 rewrites `source_id`. A delete event for a task that still reads fine deletes
 nothing. The apply passes no event kind: the diff names the kind, so an echo or a
 replay that changes nothing fires nothing, and a new comment fires a comment
-event. Events with nothing we sync (due dates) are skipped. The 15 minute
+event. Events with nothing we sync are skipped, and `task.due_date_changed` is read for the due date (S14). The 15 minute
 reconcile stays the safety net.
 
 Deliveries are coalesced per source and task. The first delivery for a task reads
@@ -794,3 +872,80 @@ twice.
 **Errors.** Every message that leaves the adapter goes through the scrub: the
 key, the header values and the address never reach `last_error`, a log line or a
 client.
+
+## S14. Each tracker's own fields
+
+A tracker has fields a codecast task does not: a milestone, a cycle, an estimate, a
+due date. They are read and shown, never written back (editing is later work). The
+fields codecast already syncs (title, description, status, priority, assignee,
+labels) are not described again.
+
+**S14.1 Description.** `shared/contracts/trackerFields` holds, per provider, a list of
+`TrackerFieldSpec` (key, label, one of five types: text, number, date, choice,
+link, and `editable: false`). Each adapter exposes it as `fields`. GitHub: milestone
+(link), issue type (choice). Linear: cycle, project milestone (choice), estimate
+(number), project (link), due date (date). Kaneo: start date, due date (date). GitHub's
+linked pull requests are not in the REST or webhook issue payload, and reading them
+takes one more request per issue, so they are not read. A new tracker adds its
+description and its adapter, and no screen.
+
+**S14.2 Values.** The normalizer puts them on `NormalizedIssue.fields`, per field key
+a value, `null` (the tracker says it is empty) or no key (the read does not carry
+it). Merging into the held row: a value replaces, `null` clears, no key keeps. A value
+this build cannot read (an unparseable date, an empty name) says nothing, so it
+neither sets nor clears. Text is capped at 200 characters (never in the
+middle of an emoji, which Convex would refuse), links at 500 and
+http(s) only, at most 16 fields. Sources of the shapes: GitHub's REST description
+(`issue.milestone`, `issue.type`, the same keys in the `issues` webhook), Linear's
+GraphQL schema (`Issue.cycle`, `estimate`, `project`, `projectMilestone`, `dueDate`; the
+`IssueWebhookPayload` carries the same, with the `cycleId`-style ids beside them),
+Kaneo's task row (`startDate`, `dueDate`; `GET /task/{id}`, the board, and the
+`task.due_date_changed` event, and there is no start-date event, so that field fills on a reconcile or any other read). A Linear
+webhook that sends only an id, with no object, says nothing. One that sends
+`cycleId: null` with no `cycle` key clears.
+
+**S14.3 Storage.** One row per task in `task_tracker_fields` (`task_id`, `fields`,
+`remote_updated_at`), never on `tasks` or `tasks.external`. It is read through the task's
+own access rule (`taskMining.webTrackerFields` for the apps, `tasks.get` for the CLI,
+both `canAccessTask`), and deleted with the task: `adminDeleteTask` and the team
+deletion plan. Account deletion never deletes tasks. A row is written only when a
+value changed or its time moved (S14.4), so a reconcile that finds the same issue again writes nothing. Stored
+values carry their own type, and a client draws one only when its key and type are in
+its own copy of the description (`shownTrackerFields`), so an older client skips a field
+a newer server sends.
+
+**S14.4 Order.** The row's `remote_updated_at` is the newest event applied (S3): an
+older event never overwrites a newer value. A newer read of the same values moves
+the row's time only on a provider clock (`fieldClock: "provider"`, GitHub and Linear),
+where an older replay that differs must then lose. For the same reason a clear that
+finds no row leaves an empty one there: without it the clear's time is lost, and an
+older event writes the value back. Kaneo's `remote_updated_at` is the
+read time (`fieldClock: "read"`), so a read of an unchanged task writes nothing at all.
+The price: a replayed older Kaneo event that differs, after a quiet newer read of the
+same values, is not caught. The 15 minute reconcile corrects it. A comment-only
+stand-in and a deleted issue never write fields.
+
+**S14.5 Existing tasks.** Tasks synced before this get their fields without a manual
+backfill. After a source's normal reconcile, `reconcileSources` starts one read of the
+whole source for its fields alone when `fields_read` is older than `FIELDS_VERSION`
+(`readTrackerFields`, lib/trackerFields). The read never goes through `applyRemote`, so
+it starts no agent, writes no feed row, fires no trigger and changes nothing else of a
+task, and it asks for no comments. It writes only tasks this source holds
+(`external.source_id`). It holds a lease (`fields_reading_at`), taken as it starts and
+renewed by each run, so two never run at once, and stamps the version when it ends. A
+read killed on its way renews nothing, and a reconcile starts it again after three
+hours. A run that fails tries its own pages again, later each time. After eight
+failures, or when the source is paused, it gives the lease back and a later reconcile
+starts over. It is bounded by the usual hop limit, and tasks past that fill in when they
+next change. An import fills the fields on its way and stamps too. Bump
+`FIELDS_VERSION` when an adapter learns a field.
+
+**S14.6 Screens.** The task page (web, and the inline panel through the same component)
+and the phone's task screen draw the held fields as rows, one renderer per type, only
+those with a value. A link opens the tracker's page in a new tab, or on the phone in
+the outside browser. The row reaches the screen through the store like a task's
+comments: a `trackerFields` detail collection fed by `taskMining.webTrackerFields`,
+pinned while the task is open and capped, so the page paints without it and a failed
+read leaves the page whole. The status shows `external.state_name`, the tracker's own
+name for it. `cast task show` prints the fields from `tracker_fields` on the task the
+server returns: an older server sends none and an older CLI ignores them.

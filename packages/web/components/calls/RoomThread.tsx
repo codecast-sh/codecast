@@ -8,9 +8,12 @@ import {
   callAnchorKey,
   callPathRef,
   hasVoiceSpeakers,
+  huddleSummaryFallback,
   humanizeConvexError,
   isMeetRoomKey,
   isRecRoomKey,
+  NO_TRANSCRIPT,
+  recordedWordsLine,
   sessionRoomConversationId,
   type CallAnchor,
 } from "@codecast/shared/contracts";
@@ -99,6 +102,9 @@ export type RoomThreadCall = {
   summary: string | null;
   action_items: string[];
   summary_status?: string | null;
+  transcribe_status?: string | null;
+  transcribe_error?: string | null;
+  last_seq?: number;
   notes?: CallNotes | null;
   notes_status?: string | null;
   routes: RoomThreadRoute[];
@@ -515,12 +521,13 @@ export const RoomThread = memo(function RoomThread({
       ? passages.flatMap((p) => p.turns).find((t) => t.segments.some((sg) => sg.seq >= focus.from_seq && sg.seq <= focus.to_seq))
       : undefined;
   const hasSummary = !!call?.summary;
+  const hasTopic = focus?.kind === "topic" && !!call?.notes && focus.index < call.notes.topics.length;
   useWatchEffect(() => {
     if (!focus || !focusKey || landedRef.current === focusKey) return;
     // Passage and turn indices shift when the typed rows land and split
     // passages; land on indices taken after they have.
     if (!recording && rows === undefined) return;
-    if (focus.kind === "turns" ? !focusTurn : !hasSummary) return;
+    if (focus.kind === "turns" ? !focusTurn : focus.kind === "topic" ? !hasSummary || !hasTopic : !hasSummary) return;
     landedRef.current = focusKey;
     stuckRef.current = false;
     if (focus.kind === "turns") {
@@ -531,18 +538,23 @@ export const RoomThread = memo(function RoomThread({
       setOverrides((o) => ({ ...o, ...Object.fromEntries(held.map((p) => [p.index, true])) }));
     }
     const selector =
-      focus.kind === "turns" ? `[data-turn="${focusTurn!.index}"]` : `[data-call-anchor="${focus.kind === "summary" ? "summary" : `action-${focus.index}`}"]`;
-    // After the fold has mounted what it holds. A timer, not a frame: frames
-    // stall in a background tab and the link may open in one.
-    setTimeout(() => {
+      focus.kind === "turns" ? `[data-turn="${focusTurn!.index}"]` : `[data-call-anchor="${callAnchorKey(focus)}"]`;
+    const land = (flash: boolean) => {
       const el = scrollRef.current?.querySelector<HTMLElement>(selector);
       if (!el) return;
       // The thread alone: scrollIntoView would move the page it sits in.
       scrollIntoContainer(el, { block: "center" });
-      el.classList.add("cc-msg-flash");
-      setTimeout(() => el.classList.remove("cc-msg-flash"), 1300);
-    }, 60);
-  }, [focusKey, focusTurn, hasSummary, rows === undefined]);
+      if (flash) {
+        el.classList.add("cc-msg-flash");
+        setTimeout(() => el.classList.remove("cc-msg-flash"), 1300);
+      }
+    };
+    // After the fold has mounted what it holds. A timer, not a frame: frames
+    // stall in a background tab and the link may open in one.
+    setTimeout(() => land(true), 60);
+    // Nested folds (Summary + Full notes) expand over 200ms when opened from closed.
+    if (focus.kind === "topic") setTimeout(() => land(false), 240);
+  }, [focusKey, focusTurn, hasSummary, hasTopic, rows === undefined]);
 
   // Event rows are the room's log, not its content: a room that has only
   // ever seen agents come and go is still empty.
@@ -576,7 +588,8 @@ export const RoomThread = memo(function RoomThread({
       : allMuted
         ? "Listening, but everyone is muted."
         : "Listening. Words show up here.");
-  const listeningShort = scribeError ?? (soloMuted ? "Your mic is muted" : allMuted ? "Everyone is muted" : "Nothing said yet");
+  const listeningShort = scribeError ?? (soloMuted ? "Your mic is muted" : allMuted ? "Everyone is muted" : "No transcript yet");
+  const wordsLine = ended && !recording && call ? recordedWordsLine(call) : null;
   const spokenHidden = density === "hidden" && passages.length > 0;
 
   return (
@@ -748,16 +761,15 @@ export const RoomThread = memo(function RoomThread({
           />
         ) : ended && !recording && passages.length > 0 ? (
           // A call with no spoken words has nothing a summary would cover:
-          // the empty one says "Nothing was said." below, and one with only
+          // the empty one says "No transcript." below, and one with only
           // typed lines needs no note over them.
           <p className="rt-note">
-            {call.summary_status === "skipped"
-              ? "Too short to summarize."
-              : call.summary_status === "failed"
-                ? "Summary generation failed."
-                : "Summary pending…"}
+            {huddleSummaryFallback(call.summary_status)}
           </p>
         ) : null}
+
+        {/* Lines are here and more should be: still being read, or lost. */}
+        {wordsLine && !empty && <p className="rt-note" title={call?.transcribe_error ?? undefined}>{wordsLine}</p>}
 
         {/* The tasks pulled from the call, under its recap on the page. */}
         {surface === "page" && call && (call.summary || callTasks.length > 0) && <CallTasks call={call} tasks={callTasks} />}
@@ -783,7 +795,7 @@ export const RoomThread = memo(function RoomThread({
                 : "Nothing was transcribed."}
             </p>
           ) : ended ? (
-            <p className="rt-note">Nothing was said.</p>
+            <p className="rt-note" title={call?.transcribe_error ?? undefined}>{wordsLine ?? NO_TRANSCRIPT}</p>
           ) : !emptyCard ? null : ownRoomId && !transcribing ? (
             // A session's own room: its agent joins the moment transcription
             // starts, so transcribing is the first act and adding is for a

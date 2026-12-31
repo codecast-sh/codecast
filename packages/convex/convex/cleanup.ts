@@ -1,4 +1,5 @@
-import { refuseSeatKill } from "./lib/seatKill";
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { noteWriteCause } from "./lifecycleEvents";
 import { internalMutation, mutation } from "./functions";
 import { v } from "convex/values";
@@ -7,13 +8,16 @@ import { internal } from "./_generated/api";
 import { hasRecentPendingDaemonCommand, dropHeldStart } from "./daemonCommandUtils";
 import { cancelTasksBoundToConversation } from "./lib/agentTaskRows";
 import { cancelQueuedMessagesOnKill } from "./pendingMessages";
+import { cancelQueuedMachineMessages } from "./lib/cancelMessages";
 import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue } from "./lib/startQueue";
-import { cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
+import { classifyHideTransition, cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
 import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
-import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
+import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
-import { killRetires } from "./lib/prioritySessionRow";
+import { killRetires, priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { refuseSeatKill, recordStop, stoppedByValidator, type StoppedBy } from "./lib/seatKill";
+export { classifyHideTransition };
 import { rideLeadStash } from "./lib/stashRide";
 
 // ---------------------------------------------------------------------------
@@ -61,6 +65,7 @@ export const deleteImportNoticeMessages = internalMutation({
     );
     if (!args.dry_run) {
       for (const m of notices) await ctx.db.delete(m._id);
+      for (const id of new Set(notices.map((m) => m.conversation_id))) await forgetNarrative(ctx, id);
     }
     return {
       scanned: candidates.length,
@@ -218,7 +223,7 @@ export async function enqueueKillSessionCommand(
 
 export async function reapEmptyConversation(
   ctx: { db: any },
-  conv: { _id: any; user_id: any },
+  conv: { _id: any; user_id: any; author_user_id?: any; session_id?: string },
   managed?: any[],
 ): Promise<"kill_enqueued" | "deleted"> {
   const now = Date.now();
@@ -240,54 +245,10 @@ export async function reapEmptyConversation(
     .collect();
   for (const d of diffs) await ctx.db.delete(d._id);
   await dropHeldStart(ctx, conv);
-  await ctx.db.delete(conv._id);
+  await keepIdOffTemporaryList(ctx, conv); await ctx.db.delete(conv._id);
   return "deleted";
 }
 
-// Pure decision for the conversation hide-transition hook (exported for tests).
-//
-//  "reap" — a never-prompted EMPTY pre-warm got hidden (dismissed OR stashed).
-//           Quick-create eagerly boots a real agent per summon; a 0-message
-//           pre-warm has nothing to preserve — leaving it running leaks a
-//           zombie tmux that keeps the conversation is_connected and
-//           re-surfaces it as a phantom "New session" card. The agent is
-//           killed now; the hidden row goes with gcEmptyConversations.
-//  "kill" — dismiss = kill. Stash is the keep-alive set-aside; dismiss retires
-//           the session: tear the agent down and mark it completed (mirrors the
-//           explicit killSession mutation). Gated on the TRANSITION (`doc` is
-//           the pre-patch row) so a re-asserted dismiss can't re-kill, and an
-//           undo (dismissed → null) never reaches here. Stays resumable.
-//  "none" — a stash of a session with real work (the whole point of stash), or
-//           a re-asserted dismiss.
-//
-// This is the decision for a PATCH; an explicit kill gesture is a desired state
-// and overrides a "none" here — see applyHideTransition's forceKill.
-export function classifyHideTransition(
-  patch: { inbox_dismissed_at?: any; inbox_stashed_at?: any },
-  doc: { inbox_dismissed_at?: number | null },
-  hasNoWork: boolean,
-): "reap" | "kill" | "none" {
-  if (!patch.inbox_dismissed_at && !patch.inbox_stashed_at) return "none";
-  if (hasNoWork) return "reap";
-  if (patch.inbox_dismissed_at && !doc.inbox_dismissed_at) return "kill";
-  return "none";
-}
-
-// Run the lifecycle side effects of a hide patch AFTER it has landed. `doc` is
-// the PRE-patch row (the transition gate above needs the old flags). Shared by
-// every hide path — the web dispatch layer and the CLI visibility mutation
-// (cast dismiss/kill) — so a hide always gets the same teardown no matter which
-// surface asked for it.
-//
-// `forceKill` marks the caller as an EXPLICIT kill gesture (cast kill, the web's
-// killSession/killSessions actions) rather than a patch that merely happens to
-// carry the flag.
-//
-// `close` marks the web's Close gesture (closeSession/closeSessions): the same
-// forced teardown, but "done looking at it", not retirement. It skips the seat
-// refusal and both retirement sweeps, so the session's triggers stay armed and
-// its queue stays put, and the next one that reaches it brings it back.
-//
 // One transaction shares one teardown budget. The patch-row cap and the
 // cascade's per-lead batch multiplied (25 rows x 20 children each), so a web
 // kill of a few leads ran hundreds of teardowns inline, passed the 3s mutation
@@ -330,11 +291,25 @@ export function spendHideBudget(ctx: { db: any }, units: number): void {
  *  rows) in hide-budget units. */
 export const GROUP_SCAN_COST = 8;
 
+// Run the lifecycle side effects of a hide patch AFTER it has landed. `doc` is
+// the PRE-patch row (classifyHideTransition needs the old flags). Shared by
+// every hide path — the web dispatch layer and the CLI visibility mutation
+// (cast dismiss/kill) — so a hide always gets the same teardown no matter which
+// surface asked for it.
+//
+// `forceKill` marks the caller as an EXPLICIT kill gesture (cast kill, the web's
+// killSession/killSessions actions) rather than a patch that merely happens to
+// carry the flag.
+//
+// `close` marks the web's Close gesture (closeSession/closeSessions): the same
+// forced teardown, but "done looking at it", not retirement. It skips the seat
+// refusal and both retirement sweeps, so the session's triggers stay armed and
+// its queue stays put, and the next one that reaches it brings it back.
 export async function applyHideTransition(
   ctx: { db: any },
   doc: any,
   patch: { inbox_dismissed_at?: any; inbox_stashed_at?: any },
-  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string; cascadeVictim?: boolean },
+  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string; cascadeVictim?: boolean; by?: StoppedBy; spare?: ReadonlySet<string> },
 ): Promise<{
   action: "reap" | "kill" | "none";
   canceledSchedules: number;
@@ -366,6 +341,14 @@ export async function applyHideTransition(
   let canceledSchedules = 0;
   let canceledMessages = 0;
   let teardownEnqueued = false;
+  // A closed orchestrator stays closed: a next look, or a note still queued for it, would bring back what its
+  // owner closed, mid-turn or not. What a person wrote stays queued, and does bring it back.
+  if (opts?.close && doc && (await priorityOfOwnSession(ctx, doc))) {
+    canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
+    canceledMessages = await cancelQueuedMachineMessages(ctx, doc);
+    // Mid-turn it is only set aside, so no kill below records the stop its owner's next words undo.
+    if (canceledSchedules && action !== "kill") await ctx.db.patch(doc._id, { stop_record: recordStop(doc, { at: patch.inbox_stashed_at ?? Date.now(), cause: opts.cause ?? "hide", by: opts.by }) });
+  }
   if (action === "reap") {
     // Tear the agent down, but leave the row for gcEmptyConversations' grace
     // window. "No work" here reads only the server: a first message can still
@@ -374,6 +357,7 @@ export async function applyHideTransition(
     // and strands the client's copy of the session (2026-10-01).
     teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), `${opts?.cause ?? "hide"}:reap`);
     await leaveStartQueue(ctx, doc);
+    if (doc && patch.inbox_dismissed_at) await ctx.db.patch(doc._id, { stop_record: recordStop(doc, { at: patch.inbox_dismissed_at, cause: opts?.cause ?? "hide", by: opts?.by }) });
     await subagentEnded(ctx, doc, "killed");
   } else if (action === "kill") {
     // false = an unexecuted kill_session for this conversation is ALREADY on the
@@ -403,8 +387,16 @@ export async function applyHideTransition(
       killPatch.inbox_closed_at = patch.inbox_dismissed_at;
     } else {
       if (!doc?.inbox_killed_at) killPatch.inbox_killed_at = Date.now();
-      if (!doc?.persistent) killPatch.status = "completed";
+      if (!doc?.persistent) {
+        killPatch.status = "completed";
+        // App Done also covers the workers stopped by this gesture.
+        const cause = opts?.cause?.replace(/^cascade<-/, "");
+        if (cause === "web:killSession" || cause === "web:killSessions") {
+          killPatch.inbox_done_at = doc.inbox_killed_at ?? killPatch.inbox_killed_at;
+        }
+      }
     }
+    if (doc) killPatch.stop_record = recordStop(doc, { at: killPatch.inbox_closed_at ?? killPatch.inbox_killed_at ?? doc.inbox_killed_at, cause: opts?.cause ?? "hide", by: opts?.by, already: !opts?.close && !!doc.inbox_killed_at });
     if (Object.keys(killPatch).length > 0) await ctx.db.patch(doc._id, killPatch);
     // A killed parent owns no child any more: they are released to their people.
     // The root kill does it; a child the cascade took down only when it has
@@ -439,7 +431,8 @@ export async function applyHideTransition(
     // ones is a no-op — and a schedule re-armed since the first kill SHOULD die
     // again with it.)
     //
-    // A close is not a retirement either: it keeps both, for every session.
+    // A close is not a retirement either: it keeps both, for every session but
+    // a priority's orchestrator, whose schedules and machine messages went above.
     if (!opts?.close && doc && (await killRetires(ctx, doc))) {
       canceledSchedules = await cancelTasksBoundToConversation(ctx, doc.user_id, doc._id);
       canceledMessages = await cancelQueuedMessagesOnKill(ctx, doc._id);
@@ -453,7 +446,7 @@ export async function applyHideTransition(
   // per-child transition call opts out to stay single-level.
   let cascaded = 0;
   if (opts?.cascade !== false && (patch.inbox_dismissed_at || patch.inbox_stashed_at)) {
-    cascaded = await cascadeHideToNestedChildren(ctx, doc, patch, { forceKill: action === "kill" && opts?.forceKill, close: opts?.close, cause: opts?.cause });
+    cascaded = await cascadeHideToNestedChildren(ctx, doc, patch, { forceKill: action === "kill" && opts?.forceKill, close: opts?.close, cause: opts?.cause, by: opts?.by, spare: opts?.spare });
   }
   return { action, canceledSchedules, canceledMessages, cascaded, teardownEnqueued };
 }
@@ -490,7 +483,8 @@ export async function cascadeHideToNestedChildren(
   ctx: { db: any },
   lead: any,
   patch: { inbox_dismissed_at?: number; inbox_stashed_at?: number },
-  opts?: { forceKill?: boolean; close?: boolean; cause?: string },
+  // `spare`: children this kill leaves running (killConversation).
+  opts?: { forceKill?: boolean; close?: boolean; cause?: string; by?: StoppedBy; spare?: ReadonlySet<string> },
 ): Promise<number> {
   const field = patch.inbox_dismissed_at ? ("inbox_dismissed_at" as const) : ("inbox_stashed_at" as const);
   const stamp = patch[field];
@@ -501,6 +495,7 @@ export async function cascadeHideToNestedChildren(
   for (const child of await nestedGroupOf(ctx, lead)) {
     const idStr = child._id.toString();
     if (hideTxnState(ctx).decided.has(idStr)) continue; // its own patch decides it
+    if (opts?.spare?.has(idStr)) continue;
     // A close leaves a child with its own process running; one that would
     // only show beneath the closed lead and still holds something stands as
     // its own card instead (shared closeLeavesStanding), judged in the
@@ -551,7 +546,7 @@ async function hideNestedChildren(
   field: "inbox_dismissed_at" | "inbox_stashed_at",
   stamp: number,
   childIds: string[],
-  opts?: { forceKill?: boolean; close?: boolean; cause?: string },
+  opts?: { forceKill?: boolean; close?: boolean; cause?: string; by?: StoppedBy },
   // Children a close leaves up, to adopt if they still hold something. Each
   // check reads its child's facts, so they share the batch with the teardowns.
   standingIds: string[] = [],
@@ -577,7 +572,7 @@ async function hideNestedChildren(
     if (alreadyHidden && !opts?.forceKill) continue;
     const childPatch = { [field]: alreadyHidden ? child[field] : stamp };
     if (!alreadyHidden) await ctx.db.patch(child._id, childPatch);
-    await applyHideTransition(ctx, child, childPatch, { cascade: false, cascadeVictim: true, forceKill: opts?.forceKill, close: opts?.close, cause: `cascade<-${opts?.cause ?? "hide"}` });
+    await applyHideTransition(ctx, child, childPatch, { cascade: false, cascadeVictim: true, forceKill: opts?.forceKill, close: opts?.close, cause: `cascade<-${opts?.cause ?? "hide"}`, by: opts?.by });
   }
   let standNow = standingIds.slice(0, Math.max(0, budget - now.length));
   let standRest = standingIds.slice(standNow.length);
@@ -593,7 +588,7 @@ async function hideNestedChildren(
   const rest = childIds.slice(now.length);
   if (rest.length || standRest.length) {
     await ctx.scheduler.runAfter(0, internal.cleanup.continueCascadeHide, {
-      lead_id: leadId, field, stamp, child_ids: rest, force_kill: opts?.forceKill, close: opts?.close, cause: opts?.cause,
+      lead_id: leadId, field, stamp, child_ids: rest, force_kill: opts?.forceKill, close: opts?.close, cause: opts?.cause, by: opts?.by,
       ...(standRest.length ? { standing_ids: standRest } : {}),
     });
   }
@@ -609,13 +604,14 @@ export const continueCascadeHide = internalMutation({
     force_kill: v.optional(v.boolean()),
     close: v.optional(v.boolean()),
     cause: v.optional(v.string()),
+    by: v.optional(stoppedByValidator),
   },
-  handler: async (ctx, { lead_id, field, stamp, child_ids, standing_ids, force_kill, close, cause }) => {
+  handler: async (ctx, { lead_id, field, stamp, child_ids, standing_ids, force_kill, close, cause, by }) => {
     const lead = await ctx.db.get(lead_id);
     if (!lead || !(lead as any)[field]) return;
     if (cause) noteWriteCause(ctx, cause);
     // Adoptions belong to this close only (hideNestedChildren checks the lead).
-    await hideNestedChildren(ctx, lead_id, field, stamp, child_ids, { forceKill: force_kill, close, cause }, standing_ids ?? []);
+    await hideNestedChildren(ctx, lead_id, field, stamp, child_ids, { forceKill: force_kill, close, cause, by }, standing_ids ?? []);
   },
 });
 
@@ -737,12 +733,14 @@ export async function deleteConversationBySessionIdCore(
     .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
     .take(500);
   for (const m of msgs) await ctx.db.delete(m._id);
+  await forgetNarrative(ctx, conv._id);
   // Drop the conversation only once its messages are drained, so a caller
   // can loop until done without orphaning rows past the per-call batch.
   const done = msgs.length < 500;
   if (done) {
     await releaseDeadParentChildrenLater(ctx as any, conv);
     await dropHeldStart(ctx, conv);
+    await keepIdOffTemporaryList(ctx, conv);
     await ctx.db.delete(conv._id);
   }
   return { found: true, deleted: msgs.length, done };
@@ -764,23 +762,17 @@ export const deleteConversationBySessionId = internalMutation({
 export const deleteCursorConversationsWithMessages = mutation({
   args: {},
   handler: async (ctx) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
-    const user = await ctx.db
-      .query("users")
-      .withIndex("email", (q) => q.eq("email", identity.email))
-      .first();
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const user = await ctx.db.get(userId);
     if (!user) throw new Error("User not found");
     // A leftover bulk delete with no caller in the repo: operators only.
     if (!isStaff(user)) throw new Error("Not authorized");
-
     const convos = await ctx.db
       .query("conversations")
       .withIndex("by_user_id", (q) => q.eq("user_id", user._id))
       .filter((q) => q.eq(q.field("agent_type"), "cursor"))
       .take(100);
-
     let messagesDeleted = 0;
     for (const conv of convos) {
       const msgs = await ctx.db
@@ -793,6 +785,7 @@ export const deleteCursorConversationsWithMessages = mutation({
         messagesDeleted++;
       }
       await dropHeldStart(ctx, conv);
+      await keepIdOffTemporaryList(ctx, conv); await forgetNarrative(ctx, conv._id);
       await ctx.db.delete(conv._id);
     }
     return { conversationsDeleted: convos.length, messagesDeleted };

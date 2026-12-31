@@ -6,12 +6,13 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
+import { CALL_OVER } from "@codecast/web/lib/calls/joinRetry";
 import { TRANSCRIPT_SHARED_WORDS } from "@codecast/web/lib/calls/roomRecordingEnd";
 import { useRoomDescription } from "@codecast/web/hooks/useCallRoom";
 import { Text } from "@/components/Themed";
 import { StatusBar } from "expo-status-bar";
 import { CHROME_FONT_CAP, SolarizedLight as Theme } from "@/constants/Theme";
-import { getCallSnapshot, joinCall, leaveCall, setCamera, setMuted, setSpeaker, subscribeCall, type CallSnapshot } from "@/lib/calls/callManager";
+import { getCallSnapshot, joiningWords, leaveCall, retryJoin, setCamera, setMuted, setSpeaker, subscribeCall, type CallSnapshot } from "@/lib/calls/callManager";
 import { RingBanner, useIncomingRing, type RingRow } from "@/components/calls/CallOverlay";
 import { acceptInvite, declineInvite } from "@/lib/calls/callManager";
 import { stopRinging } from "@/lib/calls/ringtone";
@@ -109,11 +110,11 @@ export default function CallScreen() {
           <Text style={styles.errorTitle}>Couldn't join</Text>
           <Text style={styles.errorText}>{call.error ?? "Something went wrong."}</Text>
           <View style={styles.errorActions}>
-            {call.roomKey && (
+            {call.roomKey && call.error !== CALL_OVER && (
               <Pressable
                 onPress={() => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                  void joinCall(call.roomKey!);
+                  void retryJoin(call.roomKey!);
                 }}
                 style={({ pressed }) => [styles.errorBtn, styles.errorBtnPrimary, pressed && styles.pressed]}
                 accessibilityLabel="Try again"
@@ -256,7 +257,7 @@ function StageHeader({
   const count = call.participants.length;
   const sub =
     call.phase === "connecting"
-      ? "connecting…"
+      ? joiningWords(call)
       : call.reconnecting
         ? "reconnecting…"
         : `${count} in the call`;

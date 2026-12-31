@@ -57,6 +57,18 @@ describe("the person's Stop", () => {
     expect(await t.withIdentity({ subject: stranger }).mutation(api.assistant.entry.stop, { conversation_id: conversationId })).toBe(false);
     expect((await read()).turns.map((turn) => turn.status)).toEqual(["running"]);
   });
+
+  test("the person it is assigned to can stop it, as they can send into it", async () => {
+    const { t, conversationId, say, read } = await setup();
+    await say("Plan a week of dinners");
+    const assigned = await t.run(async (ctx) => {
+      const id = await ctx.db.insert("users", {} as any);
+      await ctx.db.patch(conversationId, { owner_user_id: id });
+      return id;
+    });
+    expect(await t.withIdentity({ subject: assigned }).mutation(api.assistant.entry.stop, { conversation_id: conversationId })).toBe(true);
+    expect((await read()).turns.map((turn) => turn.status)).toEqual(["done"]);
+  });
 });
 
 describe("the stop stamp on the row", () => {

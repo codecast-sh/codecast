@@ -16,7 +16,7 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { McpCallRow, McpCallStatus } from "@codecast/shared/contracts/mcpGateway";
 import { useT } from "../../hooks/useI18n";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { formatRelative } from "../../lib/utils";
 
 const api = _api as any;
@@ -38,7 +38,7 @@ export function McpCallLog({ server }: { server: { _id: string; name: string } }
 
 function Calls({ serverId }: { serverId: string }) {
   const t = useT();
-  const { data, error } = useQueryNoThrow(api.mcpGateway.calls, { server_id: serverId });
+  const { data, error } = useStoredQuery(api.mcpGateway.calls, { server_id: serverId });
   const now = useCoarseNow(30_000);
   const label: Record<McpCallStatus, string> = {
     ok: t("Done"),

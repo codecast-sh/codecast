@@ -88,6 +88,15 @@ export function describeDaemonHealth(health: DaemonHealth): DaemonHealthCopy | n
     case "syncing": {
       // Prefer the honest message count; fall back to logical ops for older
       // daemons that don't report it yet.
+      if (health.kind === "sync_stalled" && health.reason) {
+        return {
+          colorVar: "--sol-yellow",
+          label: "syncing waits",
+          short: "sync waits",
+          detail: `${health.reason} Messages to agents still arrive. What agents write here shows up once it has loaded.`,
+          command: "cast status",
+        };
+      }
       const count = health.messages > 0 ? health.messages : health.conversations > 0 ? health.conversations : health.pending;
       const unit = health.messages > 0 ? "message" : health.conversations > 0 ? "conversation" : "operation";
       const plural = count === 1 ? "" : "s";

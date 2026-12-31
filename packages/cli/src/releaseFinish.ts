@@ -1,5 +1,5 @@
-// What the Release Captain runs once a CLI release has been live 8h with no
-// rollback (sd-4745; `cast force-update <v> --deploy dp-N`, ct-102483). Forcing every machine to update restarts every
+// Forcing a live CLI release by hand (`cast force-update <v> --deploy dp-N`, ct-102483); the server forces
+// codecast's own releases as they go live (teamCliFloor.forcePublishedRelease, deploys.md DP20). Forcing every machine to update restarts every
 // daemon, which is worth it only when the daemon's code changed, so the
 // decision is computed, never judged: the daemon build id (daemonBuildIdCompute)
 // at the release's commit against the one at the release the team's machines
@@ -87,7 +87,7 @@ export async function waitForFleet(read: () => Promise<Fleet>, opts: { waitMs: n
   }
 }
 
-// The note is what @release reads (tellRelease points it there), so a machine is named only by what the server made
+// Agents read the note (tellRelease's message points at it), so a machine is named only by what the server made
 // or checked: its device_id when it passes the server's safeName (convex releaseSweep.ts), else its row id, and an
 // x.y.z version. Labels, owners' names and emails, and update errors are written by members and never go in.
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
@@ -127,7 +127,7 @@ export type FinishDeps = {
  * The CLI target's finish. Returns the note it recorded on the deploy. A
  * deploy with no team (a personal workspace) has no fleet to force. What it
  * could not do (a refused force, machines still lagging after the wait) goes
- * to the team's Release Captain as well as onto the deploy.
+ * to the team's admins as well as onto the deploy.
  */
 export async function finishCliRelease(deps: FinishDeps): Promise<string> {
   const log = deps.log ?? ((l: string) => console.log(l));
@@ -142,15 +142,15 @@ export async function finishCliRelease(deps: FinishDeps): Promise<string> {
   const tellRelease = async (extra: Record<string, unknown>) => {
     try {
       const r = await deps.post("/cli/team-cli-floor/tell-release", { team_id: d.team_id, deploy: deps.deploy, version: deps.version, ...extra });
-      if (r?.told) say(`Told @${r.told}.`);
+      if (r?.told) say("Told the team's admins.");
     } catch (err) {
-      say(`Could not tell the Release Captain: ${err instanceof Error ? err.message : String(err)}`);
+      say(`Could not tell the team's admins: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
   // A daemon change reaches every team's machines (Union's included) when staff
   // run the finish; anyone else forces only the deploy's own team, and other
-  // teams' Release Captains raise theirs: the server tells each one whose
-  // machines run older (this caller cannot read other teams).
+  // teams' admins raise theirs: the server tells those whose machines run
+  // older (this caller cannot read other teams).
   // Never lowers it: an older release's finish that lands after a newer one's keeps the newer floor.
   const raiseGlobal = async (setGlobal: (version: string) => Promise<boolean>): Promise<boolean> => {
     let standing: string | null = null;
@@ -170,9 +170,9 @@ export async function finishCliRelease(deps: FinishDeps): Promise<string> {
   if (decision.force && !global) {
     try {
       const r = await deps.post("/cli/team-cli-floor/tell-other-teams", { deploy: deps.deploy, version: deps.version });
-      if (r?.asked) say(`Checking ${r.asked === 1 ? "1 other team" : `${r.asked} other teams`} with a Release Captain: each whose machines run older is told.`);
+      if (r?.asked) say(`Checking ${r.asked === 1 ? "1 other team" : `${r.asked} other teams`}: the admins of each whose machines run older are told.`);
     } catch (err) {
-      say(`Could not tell other teams' Release Captains: ${err instanceof Error ? err.message : String(err)}`);
+      say(`Could not tell other teams' admins: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   // The global floor holds the team's machines too: no team floor to set, and no refusal to set one to tell.
@@ -202,7 +202,7 @@ export async function finishCliRelease(deps: FinishDeps): Promise<string> {
   const fresh = await deps.post("/cli/deploys/get", { ref: deps.deploy }, { read: true }).catch(() => null);
   const note = [fresh ? fresh.note : d.note, lines.join("\n")].filter(Boolean).join("\n\n");
   await deps.post("/cli/line/deploy/report", { deploy: deps.deploy, status: "live", note });
-  // After the report: the captain's message points at the deploy's note, which names the laggards only from now.
+  // After the report: the server's message points at the deploy's note, which names the laggards only from now.
   if (lagging) await tellRelease({});
   return note;
 }

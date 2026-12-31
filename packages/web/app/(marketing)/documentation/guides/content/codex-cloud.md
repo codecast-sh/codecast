@@ -5,7 +5,7 @@ A task runs on OpenAI's machines, but one of your computers does the talking: th
 ## Connect Codex
 
 1. Open **Settings** and choose **Provider Keys** under *Machines*. The **Codex Cloud** row says whether the selected computer is signed in.
-2. Click **Connect Codex**, then **Sign in to Codex**. Codex opens its sign-in page in the browser on that computer; sign in with the ChatGPT account your tasks run on. On a computer with no browser, such as a cloud machine, use **Sign in with a code** and enter the code it shows.
+2. Click **Connect Codex**, then **Sign in to Codex**. Codex opens its sign-in page in the browser on that computer; sign in with the ChatGPT account your tasks run on. On a computer with no browser, such as a cloud machine, use **Sign in with a code** and enter the code it shows. If Codex already has a login there, a new sign-in ends that login on every machine that has it, so codecast asks you to confirm first.
 3. The dialog says the computer is signed in to Codex, with your account and plan, and the row's button reads **Codex connected**.
 
 ![The Codex Cloud row in Provider Keys](/documentation/codex-cloud/provider-row.webp "Codex Cloud runs on the computer's Codex sign-in, not on an API key.")
@@ -64,7 +64,7 @@ When something stops Codex Cloud, a word appears beside the composer control and
 
 | You see | What it means | What to do |
 |---------|---------------|-----------|
-| **not connected** | The computer has no Codex sign-in, or it expired | Click **Connect Codex** on the card and sign in again |
+| **not connected** | The computer has no Codex sign-in, or Codex has to renew it | Click **Connect Codex** on the card: it says which. With no sign-in, sign in. To renew one, use Codex once on that computer, then click **Check again** |
 | **needs setup** | The repository has no Codex environment | Create one under Codex → Environments |
 | **limited** | A window of your ChatGPT plan's Codex limits is used up | Wait for the reset; the card counts down. Running tasks keep syncing |
 | **no access** | Your ChatGPT Business or Enterprise workspace keeps Codex Cloud off for you | Ask a workspace owner to turn on *Use Codex in the cloud* for you. Signing in again won't help |

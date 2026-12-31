@@ -79,6 +79,16 @@ describe("the Messages service", () => {
     // A second call finds the live one.
     const again = await ensureMessagesService({ settingsFile, helper, imsg, route: "direct", version: "1.0.0" });
     expect(again).toMatchObject({ ok: true, started: false, pid: state.pid });
+
+    // The daemon's check every minute leaves the 188 MB file of a running service unread,
+    // unless the file is gone.
+    let read = 0;
+    const counted = async () => (read++, imsg());
+    const ask = (imsgOnDisk: () => boolean) => ensureMessagesService({ settingsFile, helper, imsg: counted, imsgOnDisk, route: "direct", version: "1.0.0" });
+    expect(await ask(() => true)).toMatchObject({ ok: true, started: false, pid: state.pid });
+    expect(read).toBe(0);
+    expect(await ask(() => false)).toMatchObject({ ok: true, started: false, pid: state.pid });
+    expect(read).toBe(1);
   }, 30_000);
 
   test.skipIf(process.platform !== "darwin")("a service from another release is replaced", async () => {

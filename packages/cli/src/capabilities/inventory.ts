@@ -54,6 +54,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { timeSyncFs } from "../slowSync.js";
+import { parseAntigravityHooksDoc } from "../antigravityPaths.js";
 import { scanWorkerHost } from "../workers/bridge.js";
 import { visitScan, scanCanFallback } from "../workers/scanClient.js";
 import { AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, observedScopeRank, SNIPPET_CATALOG} from "@codecast/shared/contracts";
@@ -188,11 +189,11 @@ function readJson(file: string, sink?: UnreadablePath[]): unknown {
     noteIfUnreadable(sink, file, err);
     return undefined;
   }
+  if (!raw.trim()) return undefined;
   try {
     return JSON.parse(raw);
   } catch (err) {
-    // The file exists and opened — a parse failure is a half-written or
-    // hand-mangled file, never an empty machine.
+    // Exists and non-empty: a parse failure is mangled JSON, never an empty machine.
     noteUnreadable(sink, file, err);
     return undefined;
   }
@@ -759,7 +760,7 @@ function fromHomeTemplate(home: string, template: string): string {
  * is not a read failure.
  */
 function readClientItems(
-  clientId: Extract<AgentClientId, "codex" | "cursor">,
+  clientId: Extract<AgentClientId, "codex" | "cursor" | "antigravity">,
   home: string,
   projectPath: string | undefined,
   sink: UnreadablePath[],
@@ -767,7 +768,8 @@ function readClientItems(
 ): InventoryItem[] {
   const targets = AGENT_CLIENTS[clientId].agentFileTargets;
   if (!targets) return [];
-  if (!dirExists(path.join(home, `.${clientId}`), sink)) return [];
+  const presenceDir = clientId === "antigravity" ? path.join(home, ".gemini", "antigravity-cli") : path.join(home, `.${clientId}`);
+  if (!dirExists(presenceDir, sink)) return [];
   const user = (template: string | undefined) => (template ? fromHomeTemplate(home, template) : undefined);
   const project = (template: string | undefined) =>
     template && projectPath ? path.join(projectPath, template) : undefined;
@@ -799,12 +801,9 @@ function readClientItems(
   const mcpProject = project(targets.mcpConfig?.project);
   if (mcpProject) out.push(...readMcp(mcpProject, "project", clientId, sink));
 
-  // Hooks. Only the shape our own writer produces is parseable; `unverified`
-  // names an observed file whose schema nobody confirmed, so reading it would
-  // be a guess — the slot grants no support and grants no scan either.
-  if (targets.hooksConfig?.shape === "json_hooks") {
-    out.push(...readJsonHooks(fromHomeTemplate(home, targets.hooksConfig.path), clientId, sink));
-  }
+  // Hooks. `unverified` names an observed file without granting scan support.
+  if (targets.hooksConfig?.shape === "json_hooks") out.push(...readJsonHooks(fromHomeTemplate(home, targets.hooksConfig.path), clientId, sink));
+  else if (targets.hooksConfig?.shape === "antigravity_hooks") out.push(...parseAntigravityHooksDoc(readJson(fromHomeTemplate(home, targets.hooksConfig.path), sink)).map(({ event, command }) => ({ kind: "hook" as const, name: `${event} ${path.basename(command)}`, scope: "user" as const, enabled: true, source: fromHomeTemplate(home, targets.hooksConfig!.path), client: clientId, meta: { event, command } })));
 
   // Instructions. `markdown` is one always-loaded file — presence is the
   // capability, the content is free-form prose, not components. `mdc` is a
@@ -1026,6 +1025,7 @@ function inventorySteps(home: string, projectPath?: string): { steps: InventoryS
   // spans all of them — each read from its own descriptor's slots.
   steps.push({ label: "codex", run: () => { items.push(...readClientItems("codex", home, projectPath, unreadable, shared())); } });
   steps.push({ label: "cursor", run: () => { items.push(...readClientItems("cursor", home, projectPath, unreadable, shared())); } });
+  steps.push({ label: "antigravity", run: () => { items.push(...readClientItems("antigravity", home, projectPath, unreadable, shared())); } });
 
   // Pins are per install, not per declaration — fold them onto plugin rows.
   steps.push({

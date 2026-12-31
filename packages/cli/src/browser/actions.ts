@@ -690,6 +690,8 @@ export interface ShotOptions {
    *  browser via a clip scale, so it also neutralises retina DPR — no local
    *  image tooling involved, and it works against a remote Chrome. */
   maxWidth?: number;
+  /** How long Chrome may take over the capture itself; the connection's default when unset. */
+  timeoutMs?: number;
 }
 
 /** Capture a screenshot, returned as raw bytes. */
@@ -734,7 +736,7 @@ export async function screenshot(page: PageSession, opts: ShotOptions = {}): Pro
     }
   }
 
-  const res = await conn.send<{ data: string }>("Page.captureScreenshot", params, sessionId);
+  const res = await conn.send<{ data: string }>("Page.captureScreenshot", params, sessionId, opts.timeoutMs);
   return Buffer.from(res.data, "base64");
 }
 

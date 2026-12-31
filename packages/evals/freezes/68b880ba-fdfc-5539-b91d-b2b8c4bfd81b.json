@@ -1,0 +1,26 @@
+{
+  "name": "guidance pass-not-on-news",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:pass-not-on-news"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:pass-not-on-news",
+    "title": "guidance pass-not-on-news"
+  },
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/pass-not-on-news.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "68b880ba-fdfc-5539-b91d-b2b8c4bfd81b",
+  "createdAt": "2026-12-28T12:00:00.000Z"
+}

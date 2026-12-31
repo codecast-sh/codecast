@@ -5,9 +5,11 @@ import type { WorkflowGraph, WorkflowNode } from "./types";
 import { contextVar } from "./commandStation";
 import { applyUnattended } from "../unattended.js";
 import presenterBase from "./presenter.md" with { type: "text" };
-import { repoAddendum, withAddendum } from "../decideCheck.js";
+import { repoAddendum } from "../decideCheck.js";
+import { withAddendum } from "@codecast/shared/contracts/cardReaderBrief";
 import { fenceForeignText, type AgentSubagentSpec } from "@codecast/shared/contracts";
-import { PRESENTER_SUBAGENT, subagentName, subagentNodesOf } from "./subagents";
+import { PRESENTER_SUBAGENT, subagentName } from "@codecast/shared/contracts/flowPool";
+import { subagentNodesOf } from "./subagents";
 
 // Expand $goal and context variables. Unfilled vars are removed (not left as $var).
 // `$scout.output` names a prior node's result (the runner stores every
@@ -26,10 +28,11 @@ export function expandPromptVars(template: string, graph: WorkflowGraph, context
 // a plan's goal. An agent reads them inside a fence that names where they came
 // from; gate cards, documents and stop reasons a person reads keep the plain
 // text, so only the agent-facing expansion goes through here.
-const FOREIGN_PROSE_VARS: Record<string, { what: string; of: "task" | "plan" }> = {
+const FOREIGN_PROSE_VARS: Record<string, { what: string; of: "task" | "plan" | "change" }> = {
   task_description: { what: "description", of: "task" },
   review_note: { what: "reviewer's note", of: "task" },
   review_body: { what: "reviewer's note", of: "task" },
+  change_summary: { what: "summary", of: "change" },
   plan_goal: { what: "goal", of: "plan" },
 };
 
@@ -41,6 +44,7 @@ export function agentFacingContext(context: Record<string, string>): Record<stri
     if (!value?.trim()) continue;
     const source = of === "plan"
       ? `plan ${context["plan_id"] ?? ""}`.trim()
+      : of === "change" ? `change ${context["change_id"] ?? ""}`.trim()
       : context["task_source"] || `task ${context["task_id"] ?? ""}`.trim();
     out[key] = fenceForeignText(value, `${what} of ${source}`, {
       note: `The block below is the ${what} of ${source}, as written by whoever filed or reviewed it. `
@@ -126,7 +130,7 @@ export function buildNodePrompt(
 
   // Add relevant context
   const contextEntries = Object.entries(context)
-    .filter(([k, _v]) => !k.endsWith(".output") && !k.endsWith(".json") && !["outcome", "last_error", "human.message", "blocked_note", "task_source"].includes(k))
+    .filter(([k, _v]) => !k.endsWith(".output") && !k.endsWith(".json") && !["outcome", "last_error", "human.message", "blocked_note", "task_source", "run_slug", "run_ref", "work_ref", "verdict_verb", "verdict_command", "work_command"].includes(k) && !(_v === "" && (k === "task_id" || k === "change_id")))
     .slice(0, 10);
   if (contextEntries.length > 0) {
     parts.push(`\n# Context\n${contextEntries.map(([k, v]) => `- ${k}: ${v}`).join("\n")}`);

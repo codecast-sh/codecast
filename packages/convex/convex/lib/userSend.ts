@@ -15,7 +15,7 @@ import {
   parseUserMessage,
   stripMentionContext,
 } from "@codecast/shared/contracts";
-import { taskSpawnLead } from "@codecast/shared/tasks";
+import { startLead } from "@codecast/shared/contracts/prioritySessionBrief";
 import { PIN_TURN_SLACK_MS } from "@codecast/shared/contracts/inboxPlacement";
 import { isStickyEligible, stickyPromptContent } from "../../../web/lib/stickyPrompt";
 import { commandExpansionName } from "../../../web/lib/conversationProcessor";
@@ -103,8 +103,8 @@ function slashCommandAsk(content: string): { name: string; args: string } | null
 }
 
 // The part of a send its person wrote: the text of a decision answer, the
-// note above a huddle excerpt, the lead typed above a task's brief at the
-// palette's Start, a slash command with its ask, the body of a message typed
+// note above a huddle excerpt, what they typed above a session's start brief
+// (a task's or an orchestrator's), a slash command with its ask, the body of a message typed
 // into someone else's session (<user-message from=…>), otherwise the whole
 // message.
 export function ownText(content: string): string {
@@ -112,7 +112,7 @@ export function ownText(content: string): string {
   if (decision?.id) return decision.answer;
   const note = huddleExcerptNote(content);
   if (note !== null) return note;
-  const lead = taskSpawnLead(content);
+  const lead = startLead(content);
   if (lead !== null) return lead;
   const command = slashCommandAsk(content);
   if (command) return `/${command.name} ${command.args}`;
@@ -124,12 +124,12 @@ const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
 // The words a person typed in a user-role message, or null when the message
 // is not a send. A message that is only a paste is a send of zero words.
 // A tagged decision answer counts here by its text; whether the person typed
-// it or picked an option is on the decision row (decisionOf). A task's brief
-// counts by the lead its launcher typed above it, and a slash command by its
+// it or picked an option is on the decision row (decisionOf). A start brief
+// (a task's, an orchestrator's) counts by the lead its launcher typed above it, and a slash command by its
 // ask; the brief and the command's name are not typing.
 export function typedWords(content: string | undefined): number | null {
   if (!content) return null;
-  const lead = taskSpawnLead(content);
+  const lead = startLead(content);
   if (lead !== null) return lead ? wordCount(lead.replace(PASTED_BLOCK_RE, "")) : null;
   const command = slashCommandAsk(content);
   if (command) return wordCount(command.args.replace(PASTED_BLOCK_RE, ""));

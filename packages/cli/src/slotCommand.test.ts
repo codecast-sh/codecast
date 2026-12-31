@@ -12,10 +12,10 @@ import { pollUntil } from "./test-helpers/pollUntil.js";
 isolateCodecastDirEachTest("cast-slot-cmd-");
 
 const cli = path.resolve(import.meta.dir, "index.ts");
-// The real machine may be short of memory while the suite runs, which would hold every place: the CLI under test
-// reads a machine with memory to spare, and the memory gate has its own test (workflow/stationSlot.test.ts).
+// The real machine may be short of memory or disk while the suite runs, which would hold every place: the CLI under
+// test reads a machine with memory and disk to spare, and the memory gate has its own test (workflow/stationSlot.test.ts).
 const calm = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "slot-calm-")), "calm.ts");
-fs.writeFileSync(calm, `import { machineMemoryProbe } from ${JSON.stringify(path.resolve(import.meta.dir, "watcherMemory.ts"))};\nmachineMemoryProbe.read = () => null;\n`);
+fs.writeFileSync(calm, `import { machineMemoryProbe } from ${JSON.stringify(path.resolve(import.meta.dir, "watcherMemory.ts"))};\nmachineMemoryProbe.read = () => null;\nimport { diskProbe } from ${JSON.stringify(path.resolve(import.meta.dir, "diskFull.ts"))};\ndiskProbe.read = () => null;\n`);
 const slotRun = (...args: string[]) => Bun.spawn(["bun", "--preload", calm, cli, "slot", "run", ...args], { env: { ...process.env, CAST_LOCAL_CI_MAX: "1" }, stdout: "pipe", stderr: "pipe" });
 
 test("a wait that runs out exits 75 and never runs the command", async () => {

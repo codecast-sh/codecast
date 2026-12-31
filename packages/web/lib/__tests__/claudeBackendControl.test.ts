@@ -12,7 +12,7 @@ describe("Runs in rows", () => {
   test("an idle tmux session offers the SDK as a plain switch and marks tmux current", () => {
     const rows = backendRows("tmux", "idle", null);
     expect(rows.map((r) => [r.backend, r.current, r.action])).toEqual([["tmux", true, null], ["sdk", false, "switch"]]);
-    expect(rows[1].hint).toContain("Never parked");
+    expect(rows[1].hint).toBe("Parked when idle, resumes on send");
   });
 
   test("a running turn turns the other row into the interrupt, named on the row", () => {

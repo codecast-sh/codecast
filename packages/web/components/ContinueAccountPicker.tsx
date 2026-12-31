@@ -11,6 +11,7 @@ import { useState } from "react";
 import { Check, ChevronDown, ArrowRight } from "lucide-react";
 import type { CcUsage } from "@codecast/convex/convex/ccAccountsShared";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import { modernFocusRing } from "./ui/styles";
 import { AccountUsageBars } from "./AccountUsageMeter";
 
 export type PickerMachine = {
@@ -37,6 +38,7 @@ export function ContinueAccountPicker({
   accounts,
   unavailable,
   value,
+  canStay,
   recommendedKey,
   onChange,
   disabled,
@@ -46,6 +48,8 @@ export function ContinueAccountPicker({
   accounts: PickerAccount[];
   unavailable: Array<[email: string, why: string]>;
   value: string;
+  /** False when the account the machines run now is known to be spent. */
+  canStay: boolean;
   recommendedKey?: string;
   onChange: (key: string) => void;
   disabled?: boolean;
@@ -55,6 +59,9 @@ export function ContinueAccountPicker({
   const target = accounts.find((a) => a.key === value);
   const currentEmails = [...new Set(machines.map((m) => m.email).filter((e): e is string => !!e))];
   const from = currentEmails.length <= 2 ? currentEmails.map(shortEmail).join(" + ") || "current" : `${currentEmails.length} accounts`;
+  // Machines on no account, or moving off a dead login onto a live copy of the
+  // same account, have nothing to move from or stay on.
+  const noAccount = !!target && currentEmails.every((email) => email === target.email);
   const pick = (key: string) => {
     onChange(key);
     setOpen(false);
@@ -65,12 +72,12 @@ export function ContinueAccountPicker({
       <PopoverTrigger asChild disabled={disabled}>
         <button
           type="button"
-          className="flex min-w-0 max-w-full items-center gap-1.5 rounded border border-amber-500/25 bg-sol-bg px-2 py-0.5 text-meta text-sol-text hover:border-amber-500/50 focus:border-amber-500 focus:outline-none disabled:opacity-60"
+          className={`inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md border border-sol-border/70 bg-sol-card px-2 text-meta text-sol-text hover:border-sol-border hover:bg-sol-card-hover disabled:opacity-50 transition-colors modern:rounded-control modern:border-sol-border modern:duration-press modern:ease-ui ${modernFocusRing}`}
         >
-          <span className={`truncate ${target ? "text-sol-text-dim" : ""}`}>{from}</span>
+          {!noAccount && <span className={`truncate ${target ? "text-sol-text-dim" : ""}`}>{from}</span>}
           {target && (
             <>
-              <ArrowRight className="h-3 w-3 shrink-0 text-sol-text-dim" />
+              {!noAccount && <ArrowRight className="h-3 w-3 shrink-0 text-sol-text-dim" />}
               <span className="truncate font-medium">{shortEmail(target.email) ?? target.name}</span>
             </>
           )}
@@ -83,7 +90,7 @@ export function ContinueAccountPicker({
             {machines.map((m) => (
               <div key={m.deviceId} className="px-3 py-1.5">
                 <div className="mb-1 flex items-baseline gap-1.5 text-meta">
-                  <span className="truncate font-medium text-sol-text">{m.email ?? "unknown account"}</span>
+                  <span className="truncate font-medium text-sol-text">{m.email ?? (noAccount ? "No account" : "unknown account")}</span>
                   <span className="ml-auto shrink-0 text-sol-text-dim">
                     {m.isLocal ? "this machine" : m.label} · {m.sessions} blocked
                   </span>
@@ -93,11 +100,11 @@ export function ContinueAccountPicker({
             ))}
           </Section>
           <Section title="Continue on">
-            <Option selected={!target} onSelect={() => pick("")}>
+            {canStay && !noAccount && <Option selected={!target} onSelect={() => pick("")}>
               <span className="font-medium text-sol-text">
                 {currentEmails.length > 1 ? "Each machine stays on its own" : `Stay on ${currentEmails[0] ?? "the current account"}`}
               </span>
-            </Option>
+            </Option>}
             {accounts.map((a) => (
               <Option key={a.key} selected={a.key === value} onSelect={() => pick(a.key)}>
                 <div className="mb-1 flex items-baseline gap-1.5">

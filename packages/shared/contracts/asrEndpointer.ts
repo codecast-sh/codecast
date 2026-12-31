@@ -28,6 +28,8 @@
 // replays files through it, and the tests drive it with synthetic PCM.
 
 export const ENDPOINTER_SAMPLE_RATE = 24_000;
+/** The shortest audio the transcriber accepts after a forced cut (100 ms). */
+export const MIN_COMMIT_SAMPLES = ENDPOINTER_SAMPLE_RATE / 10;
 const FRAME_MS = 20;
 const FRAME_SAMPLES = (ENDPOINTER_SAMPLE_RATE * FRAME_MS) / 1000;
 const MIN_GATE = 10 ** (-50 / 20);

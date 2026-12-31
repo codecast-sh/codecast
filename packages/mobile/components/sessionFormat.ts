@@ -1,7 +1,10 @@
 // Pure helpers for naming and colouring a session row, shared by the inbox,
 // search and the long-press sheet. SessionItem.tsx re-exports them.
 import { Theme } from '@/constants/Theme';
-import { agentStatusAt } from '@codecast/web/lib/liveness';
+import { agentStatusAt, rowUnresponsive } from '@codecast/web/lib/liveness';
+import { keepsPinAt, machineLine, undeliveredLine } from '@codecast/web/lib/machineWait';
+import { sendIsHeld } from '@codecast/web/store/inboxOverlays';
+import { sessionNeedWord, threadStateView } from '@codecast/web/lib/threadState';
 import { agentDisplayName, isHostedAgentType, worktreeOfPath } from '@codecast/shared/contracts';
 import { MOBILE_AGENT_TINT } from '@codecast/shared/render/mobileSessionStyle';
 import { conversationTitle } from '@codecast/web/components/simple/lane';
@@ -75,7 +78,8 @@ export const isProducingStatus = (status: string | undefined) => status === "wor
 
 export function statusColor(session: SessionData, now = Date.now()): string {
   if (session.session_error) return Theme.red;
-  if (session.is_unresponsive) return Theme.orange;
+  if (rowUnresponsive(session)) return Theme.orange;
+  if (sendIsHeld(session, now)) return Theme.orange;
   if (session.has_pending) return Theme.accent;
   const status = agentStatusAt(session, now);
   if (isProducingStatus(status)) return Theme.greenBright;
@@ -90,8 +94,24 @@ export function statusColor(session: SessionData, now = Date.now()): string {
 export function statusLabel(session: SessionData): string | null {
   if (session.session_error) return "error";
   if (session.agent_status === "permission_blocked") return "blocked";
-  if (session.is_unresponsive) return "unresponsive";
+  // A row whose pin stands has no fault to name, and an undelivered message is said on its line.
+  const now = Date.now();
+  if (rowUnresponsive(session) && !keepsPinAt(session, now) && !undeliveredLine(session, now)) return "unresponsive";
   return null;
+}
+
+/** The row's one detail line, as the web card picks it: a message the machine
+ *  has not taken (what the row needs the person for), else the agent's pinned
+ *  state. Read at render rather than on a ticker: a row re-renders on every
+ *  list update, and the state's freshness only drives a colour. */
+export function rowAsk(session: SessionData, needsYou: boolean, pendingSend?: boolean) {
+  const now = Date.now();
+  return {
+    stateView: threadStateView(session, session.message_count ?? 0, now, needsYou ? 'blocked' : undefined),
+    undelivered: pendingSend ? null : machineLine(session, now),
+    /** What kind of help it needs, said before the line while the row needs the person. */
+    needWord: needsYou && !pendingSend ? sessionNeedWord(session) : null,
+  };
 }
 
 export function projectName(conv: { git_root?: string | null; project_path?: string | null }): string | null {

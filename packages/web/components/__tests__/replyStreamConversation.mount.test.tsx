@@ -1,9 +1,12 @@
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { replaceGlobals } from "../../test-helpers/globals";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { messageRowKey } from "../../lib/messageRowKey";
+
+// Each case mounts and drives the real conversation view for seconds; on a loaded machine that passes bun's 5s default.
+setDefaultTimeout(60_000);
 
 // The reply being written, in the real conversation view (InboxConversation →
 // ConversationDiffLayout → ConversationView, as the inbox mounts it): its own
@@ -409,5 +412,14 @@ test("with the flag off the feeder never subscribes", async () => {
   const v = await mount();
   expect(subscribed).not.toContain("replyStreams:get");
   expect(mutated).not.toContain("replyStreamLease:watch");
+  await v.unmount();
+});
+
+test("a session stopped on a thinking-only message still offers Continue", async () => {
+  seed(false);
+  useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [CONV]: { ...s.sessions[CONV], is_idle: true, agent_status: "stopped", thread_state: null, thread_state_status: null } } }) as any);
+  useInboxStore.getState().mergeMessages(CONV, [{ _id: id(4), conversation_id: CONV, role: "assistant", content: "", thinking: "Next I should check the tests.", timestamp: T + 4_000, model: "claude-opus-4" }] as any, "append");
+  const v = await mount();
+  expect([...v.host.querySelectorAll("button")].filter((b) => b.textContent === "Continue").length).toBe(1);
   await v.unmount();
 });

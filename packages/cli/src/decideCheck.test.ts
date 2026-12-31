@@ -5,8 +5,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { execFileSync } from "child_process";
-import { READER_ANGLES, readerBrief, readersFromRoster, readersSpawnInput, repoAddendum, withAddendum, type CardToRead } from "./decideCheck";
-import { describeRead, formatDecisionList, pickDecisionTarget, type DecisionRow } from "./decideCommand";
+import { cardToRead, readersFromRoster, readersSpawnInput, repoAddendum } from "./decideCheck";
+import { READER_ANGLES, readerBrief, withAddendum, type CardToRead } from "@codecast/shared/contracts/cardReaderBrief";
+import { describeRead, attachedPages, formatDecisionList, pageAccessLine, pickDecisionTarget, type DecisionRow } from "./decideCommand";
 
 const card: CardToRead = { handle: "sd-42", version: 2, question: "Should a declined card get one retry?", report_url: "https://codecast.sh/a/abc123", task: "ct-9", asked_in: "jx7abcd" };
 
@@ -19,6 +20,101 @@ describe("each reader's brief", () => {
       expect(brief.trimEnd()).toEndWith("EOF");
       expect(brief).toContain("cast decide read sd-42 --version 2 --verdict pass|revise|stand_down --findings -");
     }
+  });
+
+  test("a closed page is handed at the address that opens it, with a word on keeping its key; an open one is not", () => {
+    const pages = { report_url: "https://codecast.sh/a/abc123?m=u1.key", options: [{ label: "Blue", url: "https://codecast.sh/a/def456?m=u1.other" }] };
+    for (const angle of READER_ANGLES) {
+      const brief = readerBrief(angle, { ...card, pages }, null);
+      expect(brief).toContain("Its page: https://codecast.sh/a/abc123?m=u1.key (closed to everyone outside this card's team)");
+      expect(brief).toContain('The page of the answer "Blue": https://codecast.sh/a/def456?m=u1.other (closed to everyone outside this card\'s team)');
+      expect(brief).toContain("never write that part into your findings");
+      expect(readerBrief(angle, card, null)).not.toContain("is a key");
+    }
+  });
+
+  test("on a card with an open and a closed page, each says for itself whether it is closed", () => {
+    const [open, shut] = ["https://codecast.sh/a/abc123", "https://codecast.sh/a/def456?m=u1.key"];
+    const [isOpen, isShut] = ["(not closed to people outside this card's team)", "(closed to everyone outside this card's team)"];
+    for (const angle of READER_ANGLES) {
+      const openReport = readerBrief(angle, { ...card, pages: { report_url: open, options: [{ label: "Blue", url: shut }] } }, null);
+      expect(openReport).toContain(`Its page: ${open} ${isOpen}`);
+      expect(openReport).toContain(`The page of the answer "Blue": ${shut} ${isShut}`);
+      const shutReport = readerBrief(angle, { ...card, pages: { report_url: shut, options: [{ label: "Blue", url: open }] } }, null);
+      expect(shutReport).toContain(`Its page: ${shut} ${isShut}`);
+      expect(shutReport).toContain(`The page of the answer "Blue": ${open} ${isOpen}`);
+      for (const brief of [openReport, shutReport]) expect(brief).not.toContain("The page is closed");
+    }
+  });
+
+  test("the command says who a page just published opens for", () => {
+    const url = "https://codecast.sh/a/abc123";
+    expect(pageAccessLine([{ url, card_only: true }], false)).toContain("you, this card's team");
+    expect(pageAccessLine([{ slug: "abc123", url, card_only: false }], true, ["abc123"])).toContain("anyone with the link (--public)");
+    // A page attached by its link was not published here: nothing to say.
+    expect(pageAccessLine([{ url }], false)).toBeNull();
+  });
+
+  test("a page published from its file before is spoken of as it stands once the decision is posted", () => {
+    const published = [{ slug: "file01", url: "https://codecast.sh/a/file01", card_only: false }];
+    const line = (result: { open_pages?: string[] }) => {
+      const { open, shut } = attachedPages(result, ["file01"], published);
+      expect(shut).toEqual([]);
+      return pageAccessLine(published, false, open, shut)!;
+    };
+    // The server names no open page; its gate and expiry are not established by that absence.
+    const closed = line({});
+    expect(closed).toContain("/a/file01");
+    expect(closed).toContain("The link alone did not open it when the decision was posted");
+    expect(closed).not.toContain("open to anyone");
+    expect(closed).not.toContain("it opens for you");
+    expect(closed).not.toContain("--public");
+    // Opened on purpose, or it could not be closed.
+    const open = line({ open_pages: ["file01"] });
+    expect(open).toContain("stays open to anyone with the link");
+    expect(open).toContain("/a/file01");
+    expect(open).not.toContain("The link alone");
+    expect(open).not.toContain("\n");
+  });
+
+  test("--public reports a confirmed public file independently of an unavailable report", () => {
+    const published = [
+      { slug: "expired1", url: "https://codecast.sh/a/expired1", card_only: false },
+      { slug: "public12", url: "https://codecast.sh/a/public12", card_only: false },
+    ];
+    const { open, shut } = attachedPages({ open_pages: ["public12"] }, published.map((page) => page.slug), published);
+    expect([open, shut]).toEqual([["public12"], []]);
+    const lines = pageAccessLine(published, true, open, shut)!.split("\n");
+    expect(lines.find((line) => line.includes("anyone with the link (--public)"))).toContain(published[1].url);
+    expect(lines.find((line) => line.includes("anyone with the link (--public)"))).not.toContain(published[0].url);
+    expect(lines.find((line) => line.includes("The link alone did not open it"))).toContain(published[0].url);
+    expect(lines.find((line) => line.includes("The link alone did not open it"))).not.toContain(published[1].url);
+  });
+
+  test("a page attached by link or slug that is open is named, with what to do for a closed one", () => {
+    const published = [{ slug: "abc123" }, { slug: "file01", card_only: false }];
+    const given = ["abc123", "def456", "file01", undefined];
+    const { open, shut } = attachedPages({ open_pages: ["abc123", "def456", "file01", "older1"] }, given, published);
+    expect(shut).toEqual([]);
+    expect(open).toEqual(["abc123", "def456", "file01"]);
+    const line = pageAccessLine([{ slug: "abc123" } as any], false, open)!;
+    expect(line).toContain("stays open to anyone with the link");
+    expect(line).toContain("/a/abc123");
+    expect(line).toContain("/a/def456");
+    expect(line).toContain("a file name never published before");
+    expect(line).not.toContain("\n");
+    // Opened on purpose, or a server that does not say: no line.
+    expect(pageAccessLine([], true, open)).toBeNull();
+  });
+
+  test("--public with a closed page attached by link or slug says it stays closed and how to open it", () => {
+    const { open, shut } = attachedPages({ open_pages: ["abc123"] }, ["abc123", "def456", undefined], []);
+    expect([open, shut]).toEqual([["abc123"], ["def456"]]);
+    const line = pageAccessLine([], true, open, shut)!;
+    expect(line).toContain("still closed: https://codecast.sh/a/def456");
+    expect(line).toContain("cast publish set def456 --public");
+    expect(line).not.toContain("abc123");
+    expect(pageAccessLine([], false, [], shut)).toBeNull();
   });
 
   test("the cold reader is not told where the card came from; the record reader is", () => {
@@ -38,6 +134,29 @@ describe("each reader's brief", () => {
     expect(record).toContain("stand_down");
   });
 
+  test("only the record reader, who runs the page's commands, is told to work in one private folder, keep it and name it", () => {
+    expect(readerBrief("record", card, null)).toContain("Run them in a private folder");
+    expect(readerBrief("record", card, null)).toContain("Leave the folder in place when you finish");
+    expect(readerBrief("record", card, null)).toContain("The last line of your findings, on a pass too, gives its full path and\nmachine, and says that it shows only the last check");
+    expect(readerBrief("cold", card, null)).not.toContain("private folder");
+  });
+
+  test("the record reader asks for a file's path instead of searching the disk, and leaves nothing running", () => {
+    expect(readerBrief("record", card, null)).toContain("ask the asking session for the path and the machine");
+    expect(readerBrief("record", card, null)).toContain("stop any command of yours\nthat is still running");
+  });
+
+  test("words a rule requires are noted by the cold reader and their rule is tested by the record reader", () => {
+    const addendum = "The publishing step needs the second answer to be called Keep.";
+    const cold = readerBrief("cold", card, addendum);
+    expect(cold).toContain("## Words a rule requires");
+    expect(cold).toContain("Words noted as required count against none of these.");
+    expect(cold).toContain(addendum);
+    const record = readerBrief("record", card, addendum);
+    expect(record).toContain("words the card says a rule requires are required");
+    expect(record).not.toContain("## Words a rule requires");
+  });
+
   test("a second round hands each reader its own angle's findings and the writer's answer", () => {
     const again = { ...card, prior_checks: [
       { angle: "cold", verdict: "revise", findings: "1. The question names a test.", version: 1 },
@@ -47,6 +166,31 @@ describe("each reader's brief", () => {
     expect(cold).toContain("1. The question names a test.");
     expect(cold).toContain("1. Reworded in terms of customers.");
     expect(readerBrief("record", again, null)).not.toContain("The question names a test.");
+  });
+
+  test("a form's every field reaches both readers as the person sees it: label, choices, that it starts empty and is required", () => {
+    const form = { fields: [
+      { key: "k_scope", label: "Which orders?", type: "select" as const, options: ["All late orders", "Only the first"] },
+      { key: "k_cap", label: "Most to refund", type: "number" as const },
+      { key: "k_note", label: "Words for the customer", type: "text" as const },
+      { key: "k_tell", label: "Email them?", type: "bool" as const },
+    ] };
+    const shown = { decision: { short_id: "sd-42", question: "How are late orders refunded?", kind: "form", form, read: { version: 1, passed: 0, of: 2, started: 0, verdicts: [] } } };
+    const lines = [
+      `1. "Which orders?": a menu of "All late orders", "Only the first"; required, starts empty`,
+      `2. "Most to refund": a number; required, starts empty`,
+      `3. "Words for the customer": a line of text; required, starts empty`,
+      `4. "Email them?": yes or no; required, starts empty`,
+    ];
+    for (const angle of READER_ANGLES) {
+      const brief = readerBrief(angle, cardToRead(shown, "sd-42"), null);
+      expect(brief).toContain(`it can be sent only once every field has an answer:\n${lines.join("\n")}`);
+      expect(brief).not.toContain("k_scope");
+    }
+    const listed = formatDecisionList([{ id: "x", options: [], blocking: true, status: "checking", created_at: 0, ...shown.decision } as any]);
+    for (const line of lines) expect(listed).toContain(line);
+    // A card edited from a form to a choice keeps the old form on its row; nobody sees it.
+    expect(readerBrief("cold", cardToRead({ decision: { ...shown.decision, kind: "single" } }, "sd-42"), null)).not.toContain("Which orders?");
   });
 
   test("a card with no page says so as a finding", () => {
@@ -82,6 +226,22 @@ describe("the repository addendum", () => {
     expect(withAddendum("# Base\n", null)).toBe("# Base");
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  test("is main's copy when the checkout is older than main", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "addendum-"));
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "ignore" });
+    const [main, old] = [path.join(dir, "main"), path.join(dir, "old")];
+    const write = (text: string) => { fs.writeFileSync(path.join(main, ".codecast", "presenter.md"), text); git(main, "add", "."); git(main, "commit", "-qm", text); };
+    fs.mkdirSync(path.join(main, ".codecast"), { recursive: true });
+    git(main, "init", "-qb", "main");
+    write("Old rule.");
+    git(dir, "clone", "-q", main, old);
+    write("New rule.");
+    git(old, "fetch", "-q");
+    expect(fs.readFileSync(path.join(old, ".codecast", "presenter.md"), "utf-8")).toBe("Old rule.");
+    expect(repoAddendum(old)).toBe("New rule.");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 describe("how the CLI shows a read card", () => {
@@ -97,4 +257,12 @@ describe("how the CLI shows a read card", () => {
   test("edit and cancel with no id find a card still with its readers", () => {
     expect(pickDecisionTarget([row({})])).toEqual({ id: "sd-42" });
   });
+});
+
+test("only the record reader gets the recipients, even when an older server cannot supply them", () => {
+  for (const recipients of ["Ana (Founder), Ben", undefined]) {
+    const shown = cardToRead({ decision: { question: card.question, recipients } }, card.handle);
+    expect(readerBrief("record", shown, null)).toContain(`It goes to: ${recipients ?? "could not be read"}\n`);
+    expect(readerBrief("cold", shown, null)).not.toContain("It goes to:");
+  }
 });

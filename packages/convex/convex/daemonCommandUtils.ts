@@ -1,11 +1,15 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, START_STILL_ENDING, START_STOPPED, WORK_STARTING_DAEMON_COMMANDS, carryStartArgs, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
-import { parkOnCloudHost } from "./cloudPlacement";
+import { parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
+import { personSendContent } from "./teamSuggestions";
 import { startQueuedForResume } from "./lib/startQueue";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 import { codexProfileResumeArgs } from "./codexProfileLaunch";
 import { opencodeProfileResumeArgs } from "./opencodeProfileLaunch";
+import { poolMasks, type PoolMasks } from "./lib/poolLogins";
+import { ConvexError } from "convex/values";
+import { BROWSE_RESULT_MAX_BYTES, BROWSE_ROW_TTL_MS, parseBrowseFoldersArgs } from "@codecast/shared/contracts/browseFolders";
 
 /**
  * Just the database handle, which is all the writers below touch. Narrower than
@@ -71,7 +75,7 @@ export const AMBIGUOUS_SESSION_COMMAND_ERROR = "Two commands share this request,
  * action painted on the click is the row this settles; otherwise by the
  * command id. Every feed of that collection projects through here.
  */
-export function sessionCommandRow(command: Doc<"daemon_commands">) {
+export function sessionCommandRow(command: Doc<"daemon_commands">, masks?: PoolMasks | null) {
   return {
     _id: command.request_id ?? command._id,
     command_id: command._id,
@@ -80,8 +84,30 @@ export function sessionCommandRow(command: Doc<"daemon_commands">) {
     device_id: command.target_device_id ?? null,
     requested_at: command.created_at,
     executed_at: command.executed_at ?? null,
-    result: command.result ?? null,
-    error: command.error ?? null,
+    ...commandAnswer(command, masks),
+  };
+}
+
+/** The commands whose answer names accounts of the person who sent them: the others (a file read back, git, a terminal)
+ *  answer in text the server never touches. the first test of hideEmail.round6.test.ts places every command kind in one list or the other. */
+export const ACCOUNT_COMMANDS: ReadonlySet<string> = new Set(["switch_account", "start_login"]);
+
+/** A command's result and error as its sender may read them: an account command's through the masks, any other as it is.
+ *  An answer that is not there reads null, or stays absent for the one reader that always left it so. */
+export function commandAnswer(command: { command: string; result?: string | null; error?: string | null }, masks?: PoolMasks | null, absent: null | "absent" = null): { result?: string | null; error?: string | null } {
+  const mask = masks && ACCOUNT_COMMANDS.has(command.command) ? masks : null;
+  const read = (v: string | null | undefined) => (mask ? mask.text(v) : v) ?? (absent === null ? null : undefined);
+  return { result: read(command.result), error: read(command.error) };
+}
+
+/** The masks to read an account command's answer through, made once per request and only when one could hold a pooled
+ *  copy or a login. A daemon writes what it removed or switched to (`pool-<part before the @>`, the address), whatever
+ *  version it is, so the server masks the answer for the reader and never trusts the daemon to. */
+export function commandMasksFor(ctx: DbCtx, viewerId: Id<"users">): (commands: Array<{ command: string; result?: string | null; error?: string | null }>) => Promise<PoolMasks | null> {
+  let made: Promise<PoolMasks> | undefined;
+  return async (commands) => {
+    if (!commands.some((c) => ACCOUNT_COMMANDS.has(c.command) && /pool-|@/i.test(`${c.result ?? ""} ${c.error ?? ""}`))) return null;
+    return await (made ??= poolMasks(ctx, viewerId));
   };
 }
 
@@ -173,7 +199,7 @@ export async function enqueueResumeSession(
 }
 
 /**
- * Ask the session's daemon to park an idle pane. The daemon independently
+ * Ask the session's daemon to park an idle pane or SDK host. The daemon independently
  * verifies exact ownership and safety and may refuse; enqueueing is no proof
  * of parking. A confirmed park preserves the transcript and resumes on send.
  *
@@ -181,8 +207,7 @@ export async function enqueueResumeSession(
  * enqueueResumeSession already does every part of it, so `cast wake` routes to
  * the resume mutation instead of earning a second name for one behavior.
  *
- * Runner-addressed like every other session command: the daemon holding the
- * pane polls by conv.user_id.
+ * The daemon that owns the session polls by conv.user_id.
  */
 export async function enqueueHibernateSession(
   ctx: DbCtx,
@@ -196,10 +221,6 @@ export async function enqueueHibernateSession(
   if (!managed || managed.session_id !== conv.session_id || managed.user_id !== conv.user_id) {
     throw new Error("Managed session identity changed or is unavailable");
   }
-  // Parking tears down a tmux pane. An Agent SDK session has none, so its daemon
-  // could only answer no-live-pane; a run's subject parker asked that every five
-  // minutes for 12 hours per SDK subject (2026-12-13).
-  if (managed.backend === "sdk") throw new Error("Not parked: this session runs in the Agent SDK and has no pane to park");
   if (requestId !== undefined) {
     const existing = await findSessionCommandByRequest(ctx, conv.user_id, requestId);
     if (existing) {
@@ -295,7 +316,7 @@ export async function stopAndSendForUser(
   const conv = await requireSessionCommandTarget(ctx, userId, conversationId);
   // A replay of a press that already stopped the turn queues neither the message nor a second stop.
   if (requestId !== undefined && await findSessionCommandByRequest(ctx, conv.user_id, requestId)) return { interrupted: true };
-  await enqueuePendingMessage(ctx, conv, userId, { content, client_id: clientId, human: true, queue: true });
+  await enqueuePendingMessage(ctx, conv, userId, { content: await personSendContent(ctx, conv, userId, content), client_id: clientId, human: true, until_stopped: true });
   const sessions: Array<{ agent_status?: string }> = await ctx.db.query("managed_sessions")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId)).collect();
   const turnRunning = sessions.some((s) => ACTIVE_AGENT_STATUSES.has(s.agent_status ?? "") || MID_TURN_AGENT_STATUSES.has(s.agent_status ?? ""));
@@ -328,7 +349,7 @@ export async function resumeConversationSession(
   ctx: DbCtx,
   userId: Id<"users">,
   conversationId: Id<"conversations">,
-  opts: { leaveOut?: string[] } = {},
+  opts: { leaveOut?: string[]; deviceId?: string } = {},
 ): Promise<
   | { skipped: true; reason: "fresh_session_no_messages" }
   | { reparked: true }
@@ -338,10 +359,14 @@ export async function resumeConversationSession(
   const conversation = await requireSessionCommandTarget(ctx, userId, conversationId);
   // A cloud park whose `cast cloud start` failed has no agent to resume: the
   // retry is a fresh park on the same host, carrying what the human chose to
-  // leave out of an over-cap context. Before the fresh-session skip, since a
+  // leave out of an over-cap context, or on the host they picked when that one
+  // was full (a pick is binding; a plain retry keeps what the row was). Before the fresh-session skip, since a
   // row that never started has no messages yet.
   if (conversation.cloud_placement === "pending" && conversation.cloud_placement_failed_at && conversation.owner_device_id) {
-    await parkOnCloudHost(ctx, conversation.user_id, conversation, conversation.owner_device_id, { force: true, leaveOut: opts.leaveOut });
+    const picked = opts.deviceId ? await resolveCloudDevice(ctx, conversation.user_id, opts.deviceId, conversation) : null;
+    await parkOnCloudHost(ctx, conversation.user_id, conversation, picked?.device_id ?? conversation.owner_device_id, {
+      force: true, leaveOut: opts.leaveOut, machineDefault: !picked && !!conversation.cloud_machine_default,
+    });
     return { reparked: true };
   }
 
@@ -605,3 +630,70 @@ export async function dropHeldStart(ctx: any, conv: any): Promise<void> {
     });
   }
 }
+
+// ---- `browse_folders`: a folder listing of one of the person's machines, asked by the new-session picker
+// (shared/contracts/browseFolders.ts). daemon_commands rows are never deleted, and a folder list never reaches the server
+// otherwise, so the row holds the path or text the person typed and the folder names the machine answered only for
+// BROWSE_ROW_TTL_MS: users.requestBrowseFolders schedules blankBrowseRow for that moment, answered or not, and an answer
+// that arrives after it is not stored. Kept here, in a module users.ts already loads, to hold its entry closure budget.
+
+/** Commands a person may have waiting on one machine at once: a picker keeps one in flight. */
+const MAX_WAITING = 8;
+
+type Db = { db: any };
+
+/** Check a listing request for one of the viewer's live machines and return the args to store. Throws for a machine that is not theirs or not live, and for a request that is not one of the two shapes. */
+export async function checkBrowseRequest(
+  ctx: Db,
+  userId: Id<"users">,
+  deviceId: string,
+  request: unknown,
+  now: number,
+  deviceOnlineMs: number,
+): Promise<{ args: string }> {
+  const parsed = parseBrowseFoldersArgs(request);
+  if (!parsed) throw new ConvexError("That is not a folder request");
+  const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
+  if (!device) throw new ConvexError("That machine is not yours: only its owner can list its folders");
+  if (!(now - device.last_seen < deviceOnlineMs)) throw new ConvexError("That machine is offline");
+  const queued = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined)).take(200);
+  const waiting = queued.filter((c: any) => c.command === "browse_folders" && c.target_device_id === deviceId).length;
+  if (waiting >= MAX_WAITING) throw new ConvexError("Too many folder requests are waiting on that machine");
+  return { args: JSON.stringify(parsed) };
+}
+
+/** Have the row blanked BROWSE_ROW_TTL_MS from now, answered or not (`blank` is users.blankBrowseFolders). */
+export async function ensureBrowseRowBlanked(ctx: { scheduler: { runAfter: (ms: number, ref: any, args: any) => Promise<unknown> } }, blank: unknown, commandId: Id<"daemon_commands">): Promise<void> {
+  await ctx.scheduler.runAfter(BROWSE_ROW_TTL_MS, blank, { command_id: commandId });
+}
+
+/** A command as staff see it: a folder request without what was typed or answered. */
+export const withoutFolderNames = <T extends { command: string }>(row: T): T => (row.command === "browse_folders" ? { ...row, args: undefined, result: undefined } : row);
+
+/** Take the typed text and the folder names off a row, and close it when nobody answered. Idempotent. */
+export async function blankBrowseRow(ctx: Db, commandId: Id<"daemon_commands">, now: number): Promise<void> {
+  const row = await ctx.db.get(commandId);
+  if (!row || row.command !== "browse_folders") return;
+  await ctx.db.patch(row._id, {
+    args: undefined,
+    result: undefined,
+    error: row.executed_at === undefined ? "expired_ttl" : undefined,
+    executed_at: row.executed_at ?? now,
+  });
+}
+
+/**
+ * An answer to a `browse_folders` row, before it is stored. True when it was handled here and must not be stored: it came
+ * after the row was closed (blanked, expired or answered already), after the minute was up, or it is larger than any
+ * daemon sends. A late answer blanks the row instead of landing on it.
+ */
+export async function dropBrowseAnswer(ctx: Db, command: { _id: Id<"daemon_commands">; command: string; created_at: number; executed_at?: number }, result: string | undefined, now: number): Promise<boolean> {
+  if (command.command !== "browse_folders") return false;
+  const late = command.executed_at !== undefined || now - command.created_at >= BROWSE_ROW_TTL_MS;
+  const oversize = (result?.length ?? 0) > BROWSE_RESULT_MAX_BYTES;
+  if (late || oversize) await blankBrowseRow(ctx, command._id, now);
+  return late || oversize;
+}
+
+/** Commands whose args are taken off the row when it is closed unanswered (the heartbeat's stale expiry): a sealed key, a typed folder path. */
+export const BLANKED_WHEN_CLOSED: ReadonlySet<string> = new Set(["set_provider_key", "browse_folders"]);

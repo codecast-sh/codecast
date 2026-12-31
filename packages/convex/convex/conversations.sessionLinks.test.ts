@@ -33,6 +33,24 @@ async function seed() {
   return t;
 }
 
+describe("getSessionLinks changes nothing", () => {
+  test("a session without a share link stays without one, and one that has a link keeps it", async () => {
+    const t = await seed();
+    const rows = () => t.run(async (ctx) => ({ sessions: await ctx.db.query("conversations").collect(), events: await ctx.db.query("authority_events").collect() }));
+    await t.run(async (ctx) => {
+      const personal = (await ctx.db.query("conversations").collect()).find((c) => c.session_id === "personal")!;
+      await ctx.db.patch(personal._id, { share_token: "its-own-link" });
+    });
+    const before = await rows();
+    for (const session_id of ["shared", "private", "personal"]) {
+      const answer = await t.mutation(api.conversations.getSessionLinks, { session_id, api_token: token });
+      expect(answer).toHaveProperty("conversation_id");
+      expect(answer).not.toHaveProperty("share_token");
+    }
+    expect(await rows()).toEqual(before);
+  });
+});
+
 describe("getSessionLinks team_visible", () => {
   test("true only for a session its team can read", async () => {
     const t = await seed();

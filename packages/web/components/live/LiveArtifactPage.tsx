@@ -38,7 +38,7 @@ import { CommentsPanel, HistoryPanel } from "./LiveSidePanels";
 import { LIVE_VIEWS, MINIMAL_VIEWS, type LiveExport, type LiveImport } from "./registry";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { duplicateLiveArtifact } from "../../lib/createLiveArtifact";
 import { Button } from "../ui/button";
@@ -656,7 +656,7 @@ function EditAccessSection({ doc, ready, requested, onGranted }: { doc: { _id: s
   const team = String(doc.workspace ?? "").startsWith("team:");
   const teamName = useInboxStore((s: any) => (s.teams ?? []).find((t: any) => t && `team:${t._id}` === doc.workspace)?.name as string | undefined);
   // The artifact's own team (the team being viewed may be another).
-  const { data: candidates } = useQueryNoThrow(api.liveArtifacts.editorCandidates, owner && team ? { doc_id: doc._id as any } : "skip");
+  const { data: candidates } = useStoredQuery(api.liveArtifacts.editorCandidates, owner && team ? { doc_id: doc._id as any } : "skip");
   if (!owner || !team) return null;
   const roster: Array<{ _id: string; name: string }> = (candidates as any[] | undefined) ?? [];
   const set = (next: "team" | "owners", list: string[]) => (useInboxStore.getState() as any).liveSetEditAccess(doc._id, next, list);

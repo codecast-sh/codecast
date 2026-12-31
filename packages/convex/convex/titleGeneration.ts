@@ -6,12 +6,13 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { isRefusalProse } from "./lib/summaryProse";
 import { isHostedAgentType, isToolResultCarrier, parseWorkflowHarnessFrame } from "@codecast/shared/contracts";
 import { withoutNewSessionPreamble } from "@codecast/shared/contracts/priorityNewSession";
-import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
+import { callModel, callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, MODEL_CALL_MS, MODEL_JOB_MS, modelCallMs, type SurfaceRequest } from "./lib/anthropic";
 import { earlierTitlesAfter } from "./searchCore";
 import { redactSecrets } from "./redact";
 import { askClassifier } from "./lib/priorityClassifierHook";
-import { isLowSignalPrompt, extractTitleJson } from "./lib/titleText";
+import { isLowSignalPrompt, extractTitleJson, NAME_WORK_NOT_IDS } from "./lib/titleText";
 import { firstPromptOf } from "./lib/titleSchedule";
+import { namedWorkFor, type NamedWork } from "./lib/namedWork";
 
 /** A hosted turn's answer has landed in full: name the conversation from it
  *  now. The count milestone at message 2 fires while the reply is still
@@ -36,6 +37,8 @@ export const setTitleAndSubtitle = internalMutation({
     // The session's short name, generated alongside the title. Optional so a
     // model response without one leaves the last good name in place.
     short_title: v.optional(v.string()),
+    // Write the title and leave the session's priority alone (modelOutageBackfill).
+    skip_classifier: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const conv = await ctx.db.get(args.conversation_id);
@@ -54,7 +57,7 @@ export const setTitleAndSubtitle = internalMutation({
     if (Object.keys(patch).length === 0) return;
     await ctx.db.patch(args.conversation_id, patch);
     // A first title places the session under a milestone (lib/priorityClassifierHook).
-    if (patch.title) await askClassifier(ctx, { ...conv, ...patch }, "title");
+    if (patch.title && !args.skip_classifier) await askClassifier(ctx, { ...conv, ...patch }, "title");
     // A project named after this session (started with the new project
     // switch) takes the session's title until a person renames it.
     if (patch.title && conv.project_id) {
@@ -66,14 +69,19 @@ export const setTitleAndSubtitle = internalMutation({
   },
 });
 
+/** What one title pass cost, and whether the model answered it (null: there was nothing to ask). */
+export type TitlePass = { cost_usd: number; answered: boolean | null };
+
 export const generateTitle = internalAction({
   args: {
     conversation_id: v.id("conversations"),
+    skip_classifier: v.optional(v.boolean()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<TitlePass> => {
+    const pass: TitlePass = { cost_usd: 0, answered: null };
     if (!process.env.ANTHROPIC_API_KEY) {
       console.error("ANTHROPIC_API_KEY not configured");
-      return;
+      return pass;
     }
 
     const conversation = await ctx.runQuery(internal.titleGeneration.getConversationForTitle, {
@@ -81,12 +89,17 @@ export const generateTitle = internalAction({
     });
 
     if (!conversation || (conversation.spine.length === 0 && conversation.recent.length === 0)) {
-      return;
+      return pass;
     }
 
     try {
-      const reply = await callModel({ ...titleRequest(conversation), label: "Title generation", gate: { ctx, scope: { conversationId: args.conversation_id } } });
-      if (!reply) return;
+      const request = titleRequest(conversation);
+      const { reply, usage, transient } = await callModelMetered({ ...request, label: "Title generation", timeout_ms: MODEL_CALL_MS, gate: { ctx, scope: { conversationId: args.conversation_id } } });
+      // A call that timed out may still have been billed: count its prompt.
+      const billed = usage ?? (transient ? estimatedUsage(request.system, request.prompt) : null);
+      if (billed) pass.cost_usd = cheapModelCost(billed);
+      pass.answered = !!reply;
+      if (!reply) return pass;
       const text = reply.text;
 
       const parsed = extractTitleJson(text);
@@ -106,6 +119,7 @@ export const generateTitle = internalAction({
           title,
           ...(subtitle !== undefined ? { subtitle } : {}),
           ...(shortTitle ? { short_title: shortTitle } : {}),
+          ...(args.skip_classifier ? { skip_classifier: true } : {}),
         });
       } else {
         console.error("Title generation returned no usable JSON:", text.slice(0, 120));
@@ -113,6 +127,7 @@ export const generateTitle = internalAction({
     } catch (error) {
       console.error("Failed to generate title:", error);
     }
+    return pass;
   },
 });
 
@@ -131,21 +146,22 @@ const shortTitleTarget = v.union(v.id("conversations"), v.id("tasks"), v.id("pla
 
 export const generateShortTitle = internalAction({
   args: { id: shortTitleTarget },
-  handler: (ctx, args) => nameRow(ctx, args.id),
+  handler: (ctx, args) => nameRow(ctx, args.id, Date.now() + MODEL_JOB_MS),
 });
 
-/** One cron tick's rows in one job, a few model calls at a time. */
+/** One cron tick's rows in one job, a few model calls at a time. Rows its time runs out on stay unnamed, so a later tick picks them. */
 export const SHORT_TITLE_CONCURRENCY = 8;
 export const generateShortTitles = internalAction({
   args: { ids: v.array(shortTitleTarget) },
   handler: async (ctx, args) => {
-    for (let i = 0; i < args.ids.length; i += SHORT_TITLE_CONCURRENCY) {
-      await Promise.all(args.ids.slice(i, i + SHORT_TITLE_CONCURRENCY).map((id) => nameRow(ctx, id)));
+    const job_ends_at = Date.now() + MODEL_JOB_MS;
+    for (let i = 0; i < args.ids.length && Date.now() < job_ends_at; i += SHORT_TITLE_CONCURRENCY) {
+      await Promise.all(args.ids.slice(i, i + SHORT_TITLE_CONCURRENCY).map((id) => nameRow(ctx, id, job_ends_at)));
     }
   },
 });
 
-async function nameRow(ctx: ActionCtx, id: Id<"conversations"> | Id<"tasks"> | Id<"plans">): Promise<void> {
+async function nameRow(ctx: ActionCtx, id: Id<"conversations"> | Id<"tasks"> | Id<"plans">, job_ends_at: number): Promise<void> {
   if (!process.env.ANTHROPIC_API_KEY) return;
   const row = await ctx.runQuery(internal.titleGeneration.getRowForShortTitle, { id });
   // Named since it was queued (by an earlier tick's job, or a title pass).
@@ -154,6 +170,7 @@ async function nameRow(ctx: ActionCtx, id: Id<"conversations"> | Id<"tasks"> | I
     const reply = await callModel({
       ...shortTitleRequest({ kind: row.kind, title: row.title, context: row.context }),
       label: "Short title generation",
+      timeout_ms: modelCallMs(job_ends_at),
       gate: { ctx, scope: row.kind === "session" ? { conversationId: id as Id<"conversations"> } : { workspace: row.workspace } },
     });
     if (!reply) return;
@@ -208,10 +225,13 @@ export function shortTitleRequest(input: { kind: "session" | "task" | "plan"; ti
   };
 }
 
+/** What a short name is, for the title pass and the name-only pass alike. */
+const shortNameRule = (named: string): string =>
+  `1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to ${named}, never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun; where the title gives only an id for the work (ct-123), the noun for what that work changes.\nExamples: "Auth redirect" for "Auth redirect fix", "Chokidar" for "Replace chokidar", "Italy trip" for "Italy trip planning".`;
+
 export function buildShortTitlePrompt(kind: "session" | "task" | "plan", title: string, context?: string): string {
   const noun = kind === "session" ? "work session" : kind;
-  return `Give this ${noun} a short name: 1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to it, never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun.
-Examples: "Auth redirect" for "Auth redirect fix", "Chokidar" for "Replace chokidar", "Italy trip" for "Italy trip planning".
+  return `Give this ${noun} a short name: ${shortNameRule("it")}
 
 Title: ${JSON.stringify(inlineForeignText(title))}${context ? `\nContext:\n${fenceForeignText(escapeForeignControlChars(context), `${kind} being named`, { maxChars: FOREIGN_TEXT_CAPS.descriptionChars })}` : ""}
 
@@ -339,6 +359,8 @@ export type TitleRow = {
 export type TitleInput = {
   spine: Array<{ role: string; content?: string }>;
   recent: Array<{ role: string; content?: string }>;
+  /** The titles of the work the shown messages mention by id. */
+  named?: NamedWork[];
   currentTitle?: string;
   messageCount: number;
   /** A conversation with the hosted assistant: everyday errands, named in
@@ -404,7 +426,10 @@ export function selectTitleInput(
         (m.role === "user" || m.role === "assistant") &&
         isHumanText(m) &&
         !isLowSignalPrompt(m.content!)
-    );
+    )
+    // Only what the request shows as recent: a prompt before it belongs to the
+    // spine, or a young session's opening ask reaches the model in neither.
+    .slice(-RECENT_MAX);
 
   const recentIds = new Set(recent.map((m) => m._id));
   const spine = orderedSpine.filter(
@@ -512,7 +537,9 @@ export const getConversationForTitle = internalQuery({
     // will start with (lib/provisionalTitle titleWaitingSession).
     if (latest.length === 0) spineRows.push(...(await heldOpening(ctx, conversation)));
 
-    return selectTitleInput({ spine: spineRows, latest }, conversation);
+    const input = selectTitleInput({ spine: spineRows, latest }, conversation);
+    const named = await namedWorkFor(ctx, conversation, buildTitleMessageContext(input.spine, input.recent));
+    return named.length ? { ...input, named } : input;
   },
 });
 
@@ -531,7 +558,7 @@ export function titleRequest(input: TitleInput): SurfaceRequest {
     model: CHEAP_MODEL,
     max_tokens: 400,
     prompt: (input.hosted ? buildHostedTitlePrompt : buildTitlePrompt)({
-      messageText: buildTitleMessageContext(input.spine, input.recent),
+      messageText: buildTitleMessageContext(input.spine, input.recent, input.named),
       currentTitle: input.currentTitle,
       messageCount: input.messageCount,
     }),
@@ -547,7 +574,7 @@ type TitlePromptInput = {
 /** Keep a correct title, replace one that names a minority step. */
 function titleAnchor(currentTitle: string | undefined, unit: string): string {
   return currentTitle
-    ? `\nThe current title is ${JSON.stringify(currentTitle)}. Judge it against the user requests below: if it names the goal most of the requests serve, keep it VERBATIM — do not reword a correct title. If it names only a recent step or a minority topic while most requests serve a different goal, replace it with a title for that dominant goal. Requests that refine, polish, or extend the thing built earlier in the ${unit} serve that same goal — they are NOT a reason to retitle.`
+    ? `\nThe current title is ${JSON.stringify(currentTitle)}. Judge it against the user requests below: if it names in words the goal most of the requests serve, keep it VERBATIM — do not reword a correct title. If it carries an id, or names only a recent step or a minority topic while most requests serve a different goal, replace it with a title for that dominant goal. Requests that refine, polish, or extend the thing built earlier in the ${unit} serve that same goal — they are NOT a reason to retitle.`
     : "";
 }
 
@@ -581,11 +608,11 @@ export function buildTitlePrompt(input: TitlePromptInput): string {
 
   return `Generate a title and subtitle for this session. Most sessions are coding work, but some are not — research, planning, writing, travel, general questions. Title whatever the session is actually about, on its own terms. Never comment on the session's type: if it is not coding, just title the real topic — never emit a title like "Not a coding session".
 
-Title: 2-5 words max. Short noun phrase or verb phrase naming what the session AS A WHOLE is about — the goal most of the user's requests serve, not whatever step is in progress right now. Think git branch names but readable.${anchor}
+Title: 2-5 words max. Short noun phrase or verb phrase naming what the session AS A WHOLE is about — the goal most of the user's requests serve, not whatever step is in progress right now. Think git branch names but readable. A session that reviews, tests or lands work built elsewhere is titled as that review, test or landing, so it is not mistaken for the one that built it. ${NAME_WORK_NOT_IDS}${anchor}
 Examples: "Auth redirect fix", "Dark mode settings", "Replace chokidar", "Inbox card redesign", "FD leak debug", "Italy trip planning", "Q3 pricing research"
 Anti-examples (too verbose): "Investigate Non-Resumable Session Root Cause", "Implement agent-triggered community chat with leave option", "Add Sessions tab to mobile with chronological summaries"
 
-Short title: 1-2 words, 20 characters max. The NAME a teammate would say out loud to refer to this session, distinct from the title, never a generic word alone ("Fix", "Update"). Prefer the title's most specific noun. Examples: "Auth redirect" for "Auth redirect fix", "Chokidar" for "Replace chokidar", "Italy trip" for "Italy trip planning".
+Short title: ${shortNameRule("this session, distinct from the title")}
 
 Subtitle: Bullet points (2-4 lines) describing what the session covered. Each bullet starts with "- ". For coding work, cover what was built/fixed/changed, key files or components, and current state. For anything else, summarize what was asked and what was found or decided. The subtitle tracks the latest activity — recency belongs here, not in the title.
 Examples:
@@ -606,6 +633,7 @@ Do not respond to the conversation. Output ONLY the JSON object, no markdown, no
 export function buildTitleMessageContext(
   spine: Array<{ role: string; content?: string }>,
   recent: Array<{ role: string; content?: string }>,
+  named: NamedWork[] = [],
 ): string {
   const truncate = (content: string | undefined, maxLen: number) => {
     if (!content) return "[no text]";
@@ -629,6 +657,9 @@ export function buildTitleMessageContext(
     sections.push(
       `=== Most recent activity ===\n${recentWindow.map((m) => fmt(m, RECENT_CHARS)).join("\n\n")}`
     );
+  }
+  if (named.length) {
+    sections.push(`=== What the ids above are called ===\n${named.map((w) => `${w.id}: ${w.title}`).join("\n")}`);
   }
   return sections.join("\n\n");
 }

@@ -1,4 +1,4 @@
-The project's check failed on this session's change ($task_id), so it cannot land on $default_branch yet. $human_message
+The project's check failed on this session's change ($run_ref), so it cannot land on $default_branch yet. $human_message
 
 $stop_reason
 

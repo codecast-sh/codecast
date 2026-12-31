@@ -1,3 +1,5 @@
+import { runDeviceFor } from "./placedChange.js";
+import { spawnSync } from "node:child_process";
 // cast flow run --device (ct-98920): which machine a run goes to, and how its
 // change gets there. Real git: an origin, the asking machine's clone and the
 // run machine's clone; the run machine's `cast ws` is a stand-in that makes a
@@ -7,11 +9,13 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, repoKeyMatches, type CastRun } from "./placedChange";
+import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, pushDenied, repoKeyMatches, runNameHere, standInDevice, unfitForRuns, type CastRun, type RunDevice } from "./placedChange";
 import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowChangeFile";
 import { refreezeSessionChange } from "./flowChange";
 import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
 import { lineRunDir } from "./runner";
+import { madeTree } from "../workspace/madeTree";
+import { runCopyRecord } from "./runOwnCopy";
 
 const ORIGIN = "git@github.com:codecast-sh/codecast.git";
 
@@ -32,6 +36,32 @@ describe("flowDeviceChoice", () => {
     expect(repoKeyMatches("codecast-sh/codecast", "github.com/codecast-sh/codecast")).toBe(true);
     expect(repoKeyMatches("https://github.com/codecast-sh/codecast.git", "github.com/codecast-sh/codecast")).toBe(true);
     expect(repoKeyMatches("sh/codecast", "github.com/codecast-sh/codecast")).toBe(false);
+  });
+});
+
+describe("a default machine that cannot take the run", () => {
+  const REPO = "github.com/codecast-sh/codecast";
+  const box = (id: string, o: Partial<RunDevice> & { fetch_ok?: boolean } = {}): RunDevice => ({ device_id: id, online: true, git_plane: [{ root: `/home/${id}/codecast`, origin: ORIGIN, fetch_ok: o.fetch_ok ?? true }], ...o });
+  const run = (id: string, status: string, root = `/home/${id}/codecast`) => ({ runner_device: id, status, project_path: root });
+
+  test("offline, frozen for records, kept for CI, off, or failing to fetch is unfit; another job's reservation is not", () => {
+    expect(unfitForRuns(box("a", { online: false }), REPO)).toContain("offline");
+    for (const reserved_for of ["records, until lifted", "ci: pool", "off: blocked"]) expect(unfitForRuns(box("a", { reserved_for }), REPO)).toContain(reserved_for);
+    expect(unfitForRuns(box("a", { fetch_ok: false }), REPO)).toContain("cannot fetch");
+    expect(unfitForRuns(box("a"), REPO)).toBeNull();
+    expect(unfitForRuns(box("a", { reserved_for: "codecast runs" }), REPO)).toBeNull();
+  });
+
+  test("the stand-in has finished a run in its checkout of the repository, and the fewest going", () => {
+    const devices = [box("frozen", { reserved_for: "records" }), box("busy"), box("free"), box("unproven"), box("other-repo"), box("kept", { reserved_for: "Union line" })];
+    const runs = [
+      run("frozen", "completed"), run("kept", "completed"), run("unproven", "failed"), run("other-repo", "completed", "/home/other-repo/union"),
+      run("busy", "completed"), run("busy", "running"), run("busy", "running"),
+      run("free", "completed", "/home/free/codecast/.codecast/worktrees/x"), run("free", "running"),
+    ];
+    expect(standInDevice(devices, runs, REPO)?.device_id).toBe("free");
+    expect(standInDevice(devices.filter((d) => d.device_id !== "free"), runs, REPO)?.device_id).toBe("busy");
+    expect(standInDevice([devices[0], devices[3]], runs, REPO)).toBeNull();
   });
 });
 
@@ -57,8 +87,9 @@ function fakeCast(worktrees: string): CastRun {
     const dir = path.join(worktrees, args[2] ?? "");
     if (args[1] === "path") return { code: 0, out: fs.existsSync(dir) ? dir : "", err: "" };
     if (args[1] === "acquire") {
-      if (!fs.existsSync(dir)) git(cwd, "worktree", "add", "-q", dir, args[4]);
-      return { code: 0, out: JSON.stringify({ path: dir }), err: "" };
+      const created = !fs.existsSync(dir);
+      if (created) git(cwd, "worktree", "add", "-q", dir, args[4]);
+      return { code: 0, out: JSON.stringify({ path: dir, created, ...(created ? { made: madeTree(dir) } : {}) }), err: "" };
     }
     return { code: 1, out: "", err: `unexpected cast ${args.join(" ")}` };
   };
@@ -94,6 +125,8 @@ describe("a change placed on another machine", () => {
     expect(readFrozenChange(runDir)).toMatchObject({ tip, pushed: true, session: "jx70y3y" });
     const wt = path.join(worktrees, change.worktree);
     expect(fs.readFileSync(path.join(wt, "a.ts"), "utf-8")).toBe("two\n");
+    // The run made this worktree, so it is marked as the run's own (runOwnCopy.ts).
+    expect(JSON.parse(fs.readFileSync(runCopyRecord(box, "run1"), "utf-8"))).toMatchObject({ run: "run1", tree: wt });
 
     // The subject freezes its fix on the laptop with cast flow refreeze, which never touches the shared tree, and pushes
     // (the commit below stands in for that freeze); the run fetches, never freezes the box's tree.
@@ -114,7 +147,9 @@ describe("a change placed on another machine", () => {
     fs.writeFileSync(path.join(laptop, "a.ts"), "four\n");
     git(laptop, "commit", "-q", "--amend", "-am", "the fix, again");
     expect(pushChangeBranch(laptop, change)).toBeNull();
-    const again = await preparePlacedChange(box, runDir, change, fakeCast(worktrees));
+    const again = await preparePlacedChange(box, runDir, change, fakeCast(worktrees), "run2");
+    // It found the worktree there, so it is not run2's to remove.
+    expect(fs.existsSync(runCopyRecord(box, "run2"))).toBe(false);
     expect(again.tip).toBe(git(laptop, "rev-parse", "HEAD"));
     expect(git(wt, "rev-parse", "HEAD")).toBe(again.tip);
     expect(fs.readFileSync(path.join(wt, "a.ts"), "utf-8")).toBe("four\n");
@@ -137,7 +172,7 @@ describe("a change placed on another machine", () => {
     await expect(preparePlacedChange(box, runDir, change, fakeCast(worktrees))).rejects.toThrow(/holds uncommitted work/);
     expect(git(box, "rev-parse", branch)).toBe(before);
     expect(fs.readFileSync(path.join(wt, "a.ts"), "utf-8")).toBe("someone's work\n");
-  });
+  }, 180_000);
 
   test("a named branch is never forced: a copy behind origin is refused and origin keeps what was pushed there", () => {
     const origin = path.join(sandbox, "origin.git");
@@ -213,6 +248,123 @@ describe("a change placed on another machine", () => {
     }
     expect(git(path.join(worktrees, "change-ct-906"), "symbolic-ref", "--short", "HEAD")).toBe(branch);
     expect(git(leftover, "rev-parse", "HEAD")).toBe(tip);
+  }, 180_000);
+
+  // ct-116426 and ct-122518: on a host that keeps its worktrees, a task's second change with a new branch failed at start.
+  test("a second change on a task goes to a folder of its own where the first one's worktree must stay", async () => {
+    const laptop = path.join(sandbox, "laptop");
+    const box = path.join(sandbox, "box");
+    const worktrees = path.join(sandbox, "kept-worktrees");
+    const cast = fakeCast(worktrees);
+    const start = async (branch: string, run: string) => {
+      const tip = git(laptop, "rev-parse", branch);
+      const worktree = await runNameHere(box, "change-ct-77", branch, cast);
+      await preparePlacedChange(box, lineRunDir(box, worktree), { source: "branch", base: tip, tip, branch, worktree, paths: [], shared: [], held: [], pushed: true }, cast, run);
+      return worktree;
+    };
+    for (const [i, branch] of ["codecast/kept-1", "codecast/kept-2", "codecast/kept-3"].entries()) {
+      git(laptop, "checkout", "-q", "-B", branch, "main");
+      fs.writeFileSync(path.join(laptop, "a.ts"), `kept ${i + 1}\n`);
+      git(laptop, "commit", "-q", "-am", branch);
+      git(laptop, "push", "-q", "-f", "origin", branch);
+    }
+    git(laptop, "checkout", "-q", "main");
+    const dir = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = path.join(sandbox, "kept-policy");
+    fs.mkdirSync(process.env.CODECAST_DIR, { recursive: true });
+    const list = path.join(process.env.CODECAST_DIR, "host-trees.json");
+    try {
+      expect(await start("codecast/kept-1", "run1")).toBe("change-ct-77");
+      fs.writeFileSync(path.join(worktrees, "change-ct-77", "note.txt"), "kept\n");
+      fs.writeFileSync(list, JSON.stringify({ hold: { host: "records are kept" } }));
+      expect(await start("codecast/kept-2", "run2")).toBe("change-ct-77-2");
+      expect(await start("codecast/kept-3", "run3")).toBe("change-ct-77-3");
+      // The same branch again goes back to its own folder.
+      expect(await start("codecast/kept-2", "run4")).toBe("change-ct-77-2");
+      expect(fs.readFileSync(path.join(worktrees, "change-ct-77-2", "a.ts"), "utf-8")).toBe("kept 2\n");
+      // Nothing of the first one moved.
+      expect(git(path.join(worktrees, "change-ct-77"), "symbolic-ref", "--short", "HEAD")).toBe("codecast/kept-1");
+      expect(fs.readFileSync(path.join(worktrees, "change-ct-77", "note.txt"), "utf-8")).toBe("kept\n");
+      // Where a worktree may go, the name stays the task's.
+      fs.rmSync(list);
+      expect(await runNameHere(box, "change-ct-77", "codecast/another", cast)).toBe("change-ct-77");
+    } finally {
+      if (dir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = dir;
+    }
+  }, 180_000);
+
+  // Dec 20-22: five change runs on Union's line hosts failed at start with "has commits origin does not" over tips origin
+  // had held; another session's fetch in the shared checkout had moved the last fetched tip on (ct-100801).
+  test("an earlier tip origin once had is superseded, not unpushed, whoever fetched in the checkout since; a commit origin never had still refuses", async () => {
+    const laptop = path.join(sandbox, "laptop");
+    const box = path.join(sandbox, "box");
+    const branch = "codecast/rebased-twice";
+    const push = (text: string) => {
+      git(laptop, "checkout", "-q", "-B", branch, "main");
+      fs.writeFileSync(path.join(laptop, "a.ts"), text);
+      git(laptop, "commit", "-q", "-am", text.trim());
+      git(laptop, "push", "-q", "-f", "origin", branch);
+      return git(laptop, "rev-parse", "HEAD");
+    };
+    const change: FrozenChange = { source: "branch", base: "x", tip: push("first\n"), branch, worktree: "change-ct-77", paths: ["a.ts"], shared: [], held: [], pushed: true };
+    const runDir = lineRunDir(box, change.worktree);
+    const cast = fakeCast(path.join(box, ".codecast", "worktrees"));
+    await preparePlacedChange(box, runDir, change, cast);
+
+    // The author rebases twice, and other sessions fetch here each time.
+    push("second\n");
+    git(box, "fetch", "-q", "origin");
+    const third = push("third\n");
+    git(box, "fetch", "-q", "origin");
+    expect((await preparePlacedChange(box, runDir, change, cast)).tip).toBe(third);
+    const wt = path.join(box, ".codecast", "worktrees", change.worktree);
+    expect(git(wt, "rev-parse", "HEAD")).toBe(third);
+
+    fs.writeFileSync(path.join(wt, "a.ts"), "only here\n");
+    git(wt, "commit", "-q", "-am", "never pushed");
+    const only = git(wt, "rev-parse", "HEAD");
+    push("fourth\n");
+    git(box, "fetch", "-q", "origin");
+    await expect(preparePlacedChange(box, runDir, change, cast)).rejects.toThrow(/has commits origin does not/);
+    expect(git(box, "rev-parse", branch)).toBe(only);
+  });
+
+  // ct-117427: a run on a commit of main's own passed every station, and Land would have said it landed.
+  test("a flow that lands the branch fails at its start when the branch has nothing main lacks; one that does not goes on", async () => {
+    const laptop = path.join(sandbox, "laptop");
+    const box = path.join(sandbox, "box");
+    const branch = "codecast/nothing-new";
+    git(laptop, "push", "-q", "-f", "origin", `main:refs/heads/${branch}`);
+    const tip = git(laptop, "rev-parse", "main");
+    const change: FrozenChange = { source: "pr", base: tip, tip, branch, worktree: "change-ct-655", paths: [], shared: [], held: [], pushed: true };
+    const runDir = lineRunDir(box, change.worktree);
+    const cast = fakeCast(path.join(box, ".codecast", "worktrees"));
+    await expect(preparePlacedChange(box, runDir, { ...change, lands: true }, cast)).rejects.toThrow(`${branch} has no commits that main lacks`);
+    expect(readFrozenChange(runDir)).toBeNull();
+    expect((await preparePlacedChange(box, runDir, change, cast)).tip).toBe(tip);
+  });
+
+  test("a machine origin takes no push from fails the start of a change that lands, before any review", async () => {
+    const box = path.join(sandbox, "box");
+    const origin = git(box, "remote", "get-url", "origin");
+    git(box, "checkout", "-q", "-B", "no-push", "main");
+    fs.writeFileSync(path.join(box, "np.ts"), "np\n");
+    git(box, "add", "np.ts");
+    git(box, "commit", "-q", "-m", "np");
+    git(box, "push", "-q", "origin", "no-push");
+    git(box, "checkout", "-q", "--detach");
+    const tip = git(box, "rev-parse", "no-push");
+    const denied = path.join(sandbox, "denied.sh");
+    const says = (words: string) => { fs.writeFileSync(denied, `#!/bin/sh\necho '${words}' >&2\nexit 1\n`, { mode: 0o755 }); git(box, "config", "remote.origin.receivepack", denied); };
+    const change: FrozenChange = { source: "branch", base: git(box, "rev-parse", "main"), tip, branch: "no-push", worktree: "np", paths: ["np.ts"], shared: [], held: [], pushed: true, lands: true };
+    expect(pushDenied(box, "no-push", tip)).toBeNull();
+    says("ERROR: Permission to acme/app denied to deploy key");
+    await expect(preparePlacedChange(box, path.join(sandbox, "rd4"), change, fakeCast(sandbox))).rejects.toThrow(/cannot push to origin.*denied to deploy key/);
+    // An origin that did not answer says nothing about access.
+    says("ssh: connect to host example.com port 22: Connection timed out");
+    expect(pushDenied(box, "no-push", tip)).toBeNull();
+    git(box, "config", "--unset", "remote.origin.receivepack");
+    expect(git(box, "remote", "get-url", "origin")).toBe(origin);
   });
 
   test("a worktree the run's machine cannot make fails the run with why", async () => {
@@ -230,5 +382,30 @@ describe("a change placed on another machine", () => {
     const change: FrozenChange = { source: "branch", base: "x", tip: "x", branch: "nowhere", worktree: "w", paths: [], shared: [], held: [], pushed: true };
     await expect(preparePlacedChange(box, path.join(sandbox, "rd"), change, fakeCast(sandbox))).rejects.toThrow(/Could not fetch nowhere from origin/);
     await expect(preparePlacedChange("/no/such/checkout", path.join(sandbox, "rd"), change, fakeCast(sandbox))).rejects.toThrow(/not on this machine/);
+  });
+});
+
+describe("a run nobody named a machine for", () => {
+  const repo = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "any-")); spawnSync("git", ["init", "-q", d]); spawnSync("git", ["-C", d, "remote", "add", "origin", ORIGIN]); return d; };
+  const place = (config: any, explicit: string | undefined, foreground: boolean, answer: unknown) => {
+    const asked: any[] = [];
+    return runDeviceFor(explicit, config, repo(), foreground, async () => [], async (ask) => { asked.push(ask); if (answer instanceof Error) throw answer; return answer; }).then((to) => ({ to, asked }));
+  };
+
+  test("goes to a machine codecast picks, when one can take it", async () => {
+    const { to, asked } = await place(undefined, undefined, false, { project_path: "/src/x" });
+    expect(to).toMatchObject({ device_id: "any" });
+    expect(asked).toEqual(["github.com/codecast-sh/codecast"]);
+  });
+
+  test("runs here when none can, or the server cannot say", async () => {
+    expect((await place(undefined, undefined, false, { refusal: "no machine" })).to).toBeNull();
+    expect((await place(undefined, undefined, false, new Error("down"))).to).toBeNull();
+  });
+
+  test("stays here, unasked, when told to: in the foreground, by --device or by the setting", async () => {
+    for (const [config, explicit, foreground] of [[undefined, undefined, true], [undefined, "here", false], [{ device: "here" }, undefined, false], [{ devices: { "codecast-sh/codecast": "here" } }, undefined, false]] as const) {
+      expect(await place(config, explicit, foreground, { project_path: "/src/x" })).toEqual({ to: null, asked: [] });
+    }
   });
 });

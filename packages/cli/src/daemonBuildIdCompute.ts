@@ -71,6 +71,9 @@ function regexLiteralEnd(src: string, start: number): number {
  * snippet this tree really does build as a string.
  */
 export function codeForSpecifiers(src: string): string {
+  // A closing quote ends any possible import prefix. Keep it as context
+  // for the next token so a following division stays a division.
+  const chunks: string[] = [];
   let out = "";
   let i = 0;
   const n = src.length;
@@ -79,12 +82,11 @@ export function codeForSpecifiers(src: string): string {
     if (c === '"' || c === "'" || c === "`") {
       const quote = c;
       const keep = SPECIFIER_POSITION_RE.test(out);
-      let body = "";
+      const start = i;
       i++;
       let closed = false;
       while (i < n) {
         if (src[i] === "\\") {
-          body += src[i] + (src[i + 1] ?? "");
           i += 2;
           continue;
         }
@@ -93,10 +95,10 @@ export function codeForSpecifiers(src: string): string {
           closed = true;
           break;
         }
-        body += src[i];
         i++;
       }
-      out += quote + (keep ? body : "") + (closed ? quote : "");
+      chunks.push(out, keep ? src.slice(start, closed ? i - 1 : i) : quote);
+      out = closed ? quote : "";
       continue;
     }
     if (c === "/" && src[i + 1] === "/") {
@@ -120,7 +122,8 @@ export function codeForSpecifiers(src: string): string {
     out += c;
     i++;
   }
-  return out;
+  chunks.push(out);
+  return chunks.join("");
 }
 
 /** Every module specifier a file names: static imports and exports, dynamic
@@ -168,8 +171,7 @@ const lastSegment = (rel: string): string => rel.split(path.sep).pop() ?? "";
 /** Every non-test .ts file under a directory. A platform package is taken
  *  whole: resolving its export map exactly would need the bundler back.
  *
- *  Order does not matter here: the caller sorts the whole file list before it
- *  hashes anything. */
+ *  The caller sorts paths before combining the per-file hashes. */
 function allSourceFiles(dir: string): string[] {
   const out: string[] = [];
   walkDirsSync(
@@ -221,25 +223,25 @@ export interface BuildIdResult {
  * gives the same id on any machine and any bun version.
  */
 export function computeDaemonBuildId(repoRoot = findRepoRoot()): BuildIdResult {
+  repoRoot = path.resolve(repoRoot);
   const entry = path.join(repoRoot, ENTRY);
   const sharedRoot = path.join(repoRoot, "packages/shared");
   const platformRoot = path.join(repoRoot, "platform/packages");
 
-  const visited = new Set<string>();
+  // Hash the exact bytes scanned for imports, once per file in this walk.
+  const digests = new Map<string, string>();
+  const digest = (bytes: Buffer) => crypto.createHash("sha256").update(bytes).digest("hex");
+  const includedPackages = new Set<string>();
   const external = new Set<string>();
   const worker = path.join(repoRoot, "packages/cli/src/workers/runtime.ts");
   const queue: string[] = [entry, ...(isFile(worker) ? [worker] : [])];
 
   while (queue.length) {
     const file = queue.pop()!;
-    if (visited.has(file)) continue;
-    visited.add(file);
-    let src: string;
-    try {
-      src = fs.readFileSync(file, "utf-8");
-    } catch {
-      continue;
-    }
+    if (digests.has(file)) continue;
+    const bytes = fs.readFileSync(file);
+    digests.set(file, digest(bytes));
+    const src = bytes.toString("utf8");
     for (const spec of scanSpecifiers(src)) {
       if (spec.startsWith(".")) {
         const resolved = resolveRelative(file, spec);
@@ -258,9 +260,12 @@ export function computeDaemonBuildId(repoRoot = findRepoRoot()): BuildIdResult {
       if (spec.startsWith("@platform/")) {
         const pkg = spec.split("/")[1];
         const src = path.join(platformRoot, pkg, "src");
+        if (includedPackages.has(src)) continue;
         const files = allSourceFiles(src);
-        if (files.length) for (const f of files) queue.push(f);
-        else external.add(spec);
+        if (files.length) {
+          includedPackages.add(src);
+          for (const f of files) queue.push(f);
+        } else external.add(spec);
         continue;
       }
       external.add(spec);
@@ -268,13 +273,12 @@ export function computeDaemonBuildId(repoRoot = findRepoRoot()): BuildIdResult {
   }
 
   const workerEntry = path.join(repoRoot, "packages/cli/src/main.ts");
-  if (isFile(workerEntry)) visited.add(workerEntry);
-  const files = [...visited].map((f) => path.relative(repoRoot, f)).sort();
+  if (!digests.has(workerEntry) && isFile(workerEntry)) digests.set(workerEntry, digest(fs.readFileSync(workerEntry)));
+  const files = [...digests.keys()].map((f) => path.relative(repoRoot, f)).sort();
 
   const hash = crypto.createHash("sha256");
   for (const rel of files) {
-    const bytes = fs.readFileSync(path.join(repoRoot, rel));
-    hash.update(`${rel}\n${crypto.createHash("sha256").update(bytes).digest("hex")}\n`);
+    hash.update(`${rel}\n${digests.get(path.join(repoRoot, rel))!}\n`);
   }
   for (const spec of [...external].sort()) hash.update(`external:${spec}\n`);
 

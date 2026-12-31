@@ -146,14 +146,14 @@ const chatKind: ThreadKindResolver = {
       text: (r) => r.content,
     });
   },
-  async preview(ctx, _userId, row, cache) {
+  async preview(ctx, userId, row, cache) {
     const newest = await newestChatReply(ctx, chatRootId(row));
     if (!newest) return null;
     return {
       _id: String(newest._id),
       user_id: String(newest.user_id),
       author_kind: newest.author_kind ?? "user",
-      author_name: displayName(await userFor(ctx, cache, newest.user_id)),
+      author_name: await displayName(ctx, userId, await userFor(ctx, cache, newest.user_id)),
       created_at: newest.created_at,
       preview: plainPreview(newest.content, 160),
     };
@@ -240,7 +240,7 @@ const commentKind: ThreadKindResolver = {
       });
     }
   },
-  async preview(ctx, _userId, row, cache) {
+  async preview(ctx, userId, row, cache) {
     const rows = await commentThread(ctx, row, cache);
     const newest = [...rows].reverse().find(isLandedComment);
     if (!newest) return null;
@@ -248,7 +248,7 @@ const commentKind: ThreadKindResolver = {
       _id: String(newest._id),
       user_id: String(newest.user_id),
       author_kind: newest.author_kind ?? "user",
-      author_name: displayName(await userFor(ctx, cache, newest.user_id)),
+      author_name: await displayName(ctx, userId, await userFor(ctx, cache, newest.user_id)),
       created_at: newest.created_at,
       preview: plainPreview(newest.content, 160),
     };
@@ -368,7 +368,7 @@ const taskKind: ThreadKindResolver = {
       _id: String(newest._id),
       user_id: newest.author_user_id ? String(newest.author_user_id) : undefined,
       author_kind: kind === "agent" ? "agent" : "user",
-      author_name: displayName(user) ?? newest.author,
+      author_name: (await displayName(ctx, userId, user)) ?? newest.author,
       session_title: withSession.session_info?.title ?? undefined,
       created_at: newest.created_at,
       preview: plainPreview(newest.text, 160),
@@ -500,7 +500,7 @@ async function listThreads(
   }
   if (withPayload) {
     payload.chat.threads = await threadSummariesFor(ctx, payload.chat.roots);
-    payload.chat.authors = await authorsFor(ctx, payload.chat.roots);
+    payload.chat.authors = await authorsFor(ctx, payload.chat.roots, userId);
   }
   return {
     entries,

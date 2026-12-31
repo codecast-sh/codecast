@@ -73,7 +73,7 @@ Credentials live in `app_installations` (`oauthConnectorsSchema.ts`), the one
 credential table, through a new token connector (`tokenConnectors.ts`): a pasted
 token is validated by a live call in an action, encrypted with the googleOAuth
 AES-GCM helpers under its own HKDF info string and the deployment key
-`CONNECTION_SECRETS_KEY`, and stored confirmed. Non-secret settings go in a new
+`CONNECTION_SECRETS_KEY` (or sealed under the key service, [vault.md](vault.md#encryption-and-where-values-travel)), and stored confirmed. Non-secret settings go in a new
 optional `config` field. `appDescriptors.ts` gains `sentry`, `posthog` and `app`
 with `connectKind: "token-paste"` (`app` with `tokenOptional`: its secret is
 optional, X8 signed requests); `appConnections.connectedAt` answers for
@@ -81,8 +81,9 @@ every `app_installations` provider from one registry, not literal branches.
 Tokens never leave the backend. `CONNECTION_SECRETS_KEY` is a Convex
 deployment env var holding at least 32 random bytes (for example
 `openssl rand -base64 32`); without it `connectWithToken` refuses with "Token
-connections not configured", and rotating it orphans every stored token
-connection, so people reconnect.
+connections not configured". Replace it by the steps in
+[vault.md](vault.md#replacing-the-key): changed on its own, it makes every
+stored token connection unreadable and people reconnect.
 
 A connection is a write, so it names its workspace. A team connection takes
 an explicit `team` (an id, or a name among the caller's own teams,

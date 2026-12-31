@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { AUDIT_KINDS, auditKindsHelp, auditLine } from "./auditView.js";
 
-const ALEX = "kd75bs3q5x39xnc7bsjv6wz8wd7z9zy7";
-const ADRIAN = "kd71svn5gjx97xc83dd9pb3v5h83mmzs";
-const SESSION = "jx7870a2qb8szph1w2q9gscna98k2h2f";
+const ALEX = "kd70000000000000000000000000001m";
+const CASPER = "kd70000000000000000000000000002m";
+const SESSION = "jx7870a0000000000000000000000000";
 const AGENT = "jx7acak0000000000000000000000000";
 const TOKEN = "kh7token000000000000000000000000";
-const labels = { [ALEX]: "Alexander Green", [ADRIAN]: "Adrian", [SESSION]: "jx7870a", [AGENT]: "jx7acak", [TOKEN]: "studio" };
+const labels = { [ALEX]: "Alexander Green", [CASPER]: "Casper", [SESSION]: "jx7870a", [AGENT]: "jx7acak", [TOKEN]: "studio" };
 
 describe("cast audit lines", () => {
   test("an owners change names who acted, through what, and the owners before and after", () => {
@@ -17,11 +17,11 @@ describe("cast audit lines", () => {
       actor_conversation_id: AGENT,
       actor_token_id: TOKEN,
       conversation_id: SESSION,
-      target_user_id: ADRIAN,
-      detail: { before: { people: [], implicit: ALEX }, after: { people: [ADRIAN] }, via: "cli:own" },
+      target_user_id: CASPER,
+      detail: { before: { people: [], implicit: ALEX }, after: { people: [CASPER] }, via: "cli:own" },
       labels,
     }, { when: () => "2m ago" });
-    expect(line).toBe("2m ago  session_owners_changed  by Alexander Green (from session jx7acak, token studio)  session jx7870a  owners Alexander Green (starter) → Adrian  via cli:own");
+    expect(line).toBe("2m ago  session_owners_changed  by Alexander Green (from session jx7acak, token studio)  session jx7870a  owners Alexander Green (starter) → Casper  via cli:own");
   });
 
   test("a role and a parent read by name", () => {

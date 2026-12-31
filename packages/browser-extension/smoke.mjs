@@ -341,10 +341,22 @@ async function chromePage(cdpPort, url) {
     },
     /** The page as Chrome's own port sees it: frame and pointer included. */
     storeShot: (name) => storeShot(cdp, sessionId, name),
-    /** Top-left pixel of a capture that skips the bridge. */
+    /**
+     * Top-left pixel of a capture that skips the bridge. The bridge keeps a
+     * background tab drawing while it is captured; this path gets none of
+     * that, and in a headed Chrome its first capture can stall where the next
+     * answers in about a second. So: a short first try, then one more. If both
+     * stall, the reason takes the pixel's place, and the check that compares
+     * it fails while the run goes on.
+     */
     async topLeftPixel() {
-      const shot = await cdp.send("Page.captureScreenshot", { format: "png" }, sessionId);
-      return pngTopLeftPixel(Buffer.from(shot.data, "base64"));
+      const capture = (ms) => cdp.send("Page.captureScreenshot", { format: "png" }, sessionId, ms);
+      try {
+        const shot = await capture(3_000).catch(() => capture(10_000));
+        return pngTopLeftPixel(Buffer.from(shot.data, "base64"));
+      } catch (err) {
+        return [err.message];
+      }
     },
     close: () => cdp.ws.close(),
   };
@@ -465,12 +477,79 @@ async function bridgeExtras(bridgePort, token, ext, cdpPort, pageUrl) {
   check("bridge: border removed on detach", gone === true, `target ${outside ? "found" : "missing"}, gone=${gone}`);
   outside?.close();
 
+  await backgroundTabsDraw(bridge, [first.targetId, second.targetId]);
+
   await bridge.send("Target.closeTarget", { targetId: first.targetId });
   await bridge.send("Target.closeTarget", { targetId: second.targetId });
   await sleep(300);
   const left = await ext.eval(`chrome.tabGroups.query({ title: ${JSON.stringify(group.title)} }).then((gs) => gs.length)`);
   check("bridge: group empties itself when its tabs close", left === 0, `groups left: ${left}`);
   bridge.ws.close();
+}
+
+/**
+ * Two sessions' background tabs at once: both keep drawing, both stream live
+ * frames and both give every screenshot asked of them, though neither is the
+ * active tab. The screenshots come first, while nothing in the window moves:
+ * a title that changes redraws the window and hides a capture that stalls,
+ * and a stalled one lets the next through, so one per tab proves little.
+ * SMOKE_HEADED=1 with DISPLAY on an Xvfb is a cloud host's Chrome.
+ */
+async function backgroundTabsDraw(bridge, targetIds) {
+  const sessions = [];
+  for (const targetId of targetIds) sessions.push((await bridge.send("Target.attachToTarget", { targetId, flatten: true })).sessionId);
+  await sleep(1000);
+  const shots = [];
+  for (const id of sessions) {
+    for (let i = 0; i < 4; i++) {
+      const shot = bridge.send("Page.captureScreenshot", { format: "png" }, id).then((r) => r.data.length, (err) => err.message);
+      shots.push(await Promise.race([shot, sleep(5000).then(() => "stalled")]));
+    }
+  }
+  check("bridge: two still background tabs give four screenshots in a row", shots.every((n) => n > 1000), JSON.stringify(shots));
+
+  // A viewer who opens the tab while a capture is drawing it (DRAW_AFTER_MS in), over and over.
+  const opens = [];
+  for (const [i, targetId] of targetIds.entries()) {
+    const viewer = (await bridge.send("Target.attachToTarget", { targetId, flatten: true })).sessionId;
+    for (const wait of [300, 330, 360, 400]) {
+      const shot = bridge.send("Page.captureScreenshot", { format: "png" }, sessions[i]).then((r) => r.data.length > 1000, () => false);
+      await sleep(wait);
+      const open = await bridge.send("Page.startScreencast", { format: "jpeg", quality: 50 }, viewer).then(() => "ok", (err) => err.message);
+      opens.push(open === "ok" && !(await Promise.race([shot, sleep(5000)])) ? "no screenshot" : open);
+      await bridge.send("Page.stopScreencast", {}, viewer);
+      await sleep(200);
+    }
+    await bridge.send("Target.detachFromTarget", { sessionId: viewer });
+  }
+  check("bridge: a live view opens while a screenshot is being taken, and both work", opens.every((o) => o === "ok"), JSON.stringify(opens));
+
+  const frames = new Map(sessions.map((id) => [id, 0]));
+  const onFrame = (e) => {
+    const m = JSON.parse(String(e.data));
+    if (m.method !== "Page.screencastFrame" || !frames.has(m.sessionId)) return;
+    frames.set(m.sessionId, frames.get(m.sessionId) + 1);
+    bridge.send("Page.screencastFrameAck", { sessionId: m.params.sessionId }, m.sessionId).catch(() => {});
+  };
+  bridge.ws.addEventListener("message", onFrame);
+  const drawn = (id, expression = "window.__drawn") => bridge.send("Runtime.evaluate", { expression, returnByValue: true }, id).then((r) => r.result?.value);
+  for (const id of sessions) {
+    await drawn(id, `window.__drawn = 0; (function draw() { document.title = "drawn " + ++window.__drawn; document.body.style.outline = (window.__drawn % 9) + "px solid red"; requestAnimationFrame(draw); })()`);
+    await bridge.send("Page.startScreencast", { format: "jpeg", quality: 50 }, id);
+  }
+  await sleep(3000);
+  const counts = [];
+  const during = [];
+  for (const id of sessions) counts.push(await drawn(id));
+  for (const id of sessions) during.push(await bridge.send("Page.captureScreenshot", { format: "png" }, id).then((r) => r.data.length, (err) => err.message));
+  const before = new Map(frames);
+  await sleep(1000);
+  bridge.ws.removeEventListener("message", onFrame);
+  check("bridge: two background tabs both keep drawing", counts.every((n) => n > 5), JSON.stringify(counts));
+  check("bridge: two background tabs both give a screenshot while streaming", during.every((n) => n > 1000), JSON.stringify(during));
+  check("bridge: a screenshot leaves the live stream running", sessions.every((id) => frames.get(id) > before.get(id)), JSON.stringify([[...before.values()], [...frames.values()]]));
+  check("bridge: two background tabs both stream live frames", [...frames.values()].every((n) => n > 1), JSON.stringify([...frames.values()]));
+  for (const sessionId of sessions) await bridge.send("Target.detachFromTarget", { sessionId });
 }
 
 /**

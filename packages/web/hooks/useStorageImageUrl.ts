@@ -12,13 +12,14 @@
 // /api/storage/<uuid> path, no expiry), so we cache it in a module-level map
 // that survives remounts, mirror the resolved entries to localStorage so a
 // reload starts warm (no round-trip at all for any image seen before), and
-// resolve cache misses with ONE batched getImageUrls query per tick instead of
-// N separate subscriptions. `prefetchStorageImageUrls` lets the message hook
+// resolve cache misses with batched getImageUrls queries once per tick instead
+// of N separate subscriptions. `prefetchStorageImageUrls` lets the message hook
 // enqueue ids the moment messages arrive, before any ImageBlock mounts.
 
 import { useConvex } from "convex/react";
 import { useReducer } from "react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
+import { IMAGE_URLS_PER_QUERY } from "@codecast/shared/files";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { imageBytes } from "../lib/imageByteCache";
 
@@ -101,48 +102,55 @@ function requeueLiveIds(convex: ReturnType<typeof useConvex>, ids: string[]) {
   if (anyLive) scheduleFlush(convex, RETRY_DELAY_MS);
 }
 
+async function resolveBatch(convex: ReturnType<typeof useConvex>, ids: string[]) {
+  try {
+    const urls: Record<string, string | null> | null = await convex.query(api.images.getImageUrls, {
+      storageIds: ids,
+      ...(guestImageScope
+        ? { conversation_id: guestImageScope, ...shareTokenArg(guestImageScope) }
+        : {}),
+    });
+    const unresolved: string[] = [];
+    const resolvedUrls: string[] = [];
+    for (const id of ids) {
+      const url = urls?.[id];
+      // Absent from the response (the server answers null when the caller
+      // isn't authenticated yet, e.g. during boot): NOT a "missing image"
+      // verdict. Caching null here would silently hide the image for the
+      // whole session — treat it as transient instead.
+      if (url === undefined) {
+        unresolved.push(id);
+        continue;
+      }
+      urlCache.set(id, url);
+      if (typeof url === "string") resolvedUrls.push(url);
+      const fns = waiters.get(id);
+      waiters.delete(id);
+      fns?.forEach((fn) => fn());
+    }
+    schedulePersist();
+    // Every id resolved here was asked for by a surface or a history
+    // prefetch — warm the BYTES too, so the image paints from local cache
+    // next time (or offline) instead of re-crossing the network.
+    imageBytes.prefetch(resolvedUrls);
+    requeueLiveIds(convex, unresolved);
+  } catch {
+    // Transient failure (backend blip / deploy): do NOT cache or fire waiters.
+    requeueLiveIds(convex, ids);
+  }
+}
+
 function scheduleFlush(convex: ReturnType<typeof useConvex>, delayMs = 0) {
   if (flushScheduled) return;
   flushScheduled = true;
-  const run = async () => {
+  const run = () => {
     flushScheduled = false;
     const ids = [...pendingIds];
     pendingIds.clear();
-    if (ids.length === 0) return;
-    try {
-      const urls: Record<string, string | null> | null = await convex.query(api.images.getImageUrls, {
-        storageIds: ids,
-        ...(guestImageScope
-          ? { conversation_id: guestImageScope, ...shareTokenArg(guestImageScope) }
-          : {}),
-      });
-      const unresolved: string[] = [];
-      const resolvedUrls: string[] = [];
-      for (const id of ids) {
-        const url = urls?.[id];
-        // Absent from the response (the server answers null when the caller
-        // isn't authenticated yet, e.g. during boot): NOT a "missing image"
-        // verdict. Caching null here would silently hide the image for the
-        // whole session — treat it as transient instead.
-        if (url === undefined) {
-          unresolved.push(id);
-          continue;
-        }
-        urlCache.set(id, url);
-        if (typeof url === "string") resolvedUrls.push(url);
-        const fns = waiters.get(id);
-        waiters.delete(id);
-        fns?.forEach((fn) => fn());
-      }
-      schedulePersist();
-      // Every id resolved here was asked for by a surface or a history
-      // prefetch — warm the BYTES too, so the image paints from local cache
-      // next time (or offline) instead of re-crossing the network.
-      imageBytes.prefetch(resolvedUrls);
-      requeueLiveIds(convex, unresolved);
-    } catch {
-      // Transient failure (backend blip / deploy): do NOT cache or fire waiters.
-      requeueLiveIds(convex, ids);
+    // A long session's gallery asks for more ids than one answer can carry.
+    // Each batch settles alone, so one that fails holds back only its own images.
+    for (let i = 0; i < ids.length; i += IMAGE_URLS_PER_QUERY) {
+      void resolveBatch(convex, ids.slice(i, i + IMAGE_URLS_PER_QUERY));
     }
   };
   if (delayMs > 0) setTimeout(run, delayMs);

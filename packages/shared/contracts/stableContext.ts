@@ -35,11 +35,22 @@ export interface StableContextData {
   global?: boolean;
   injected_at: number;
   items: StableContextItem[];
-  /** Whether the injected text carried the org block (`<org-context>`), and
-   *  its size in bytes: what the org-comms monitor reads to tell whether a
-   *  session's start showed it the org guidance. Absent on older records. */
+  /** Whether the org block (`<org-context>`) was injected in an output its
+   *  client shows whole, and the size of everything injected: what the
+   *  org-comms monitor reads to tell whether a session's start showed it the
+   *  org guidance. Absent on older records. A record without `parts` says only
+   *  that the block was there, though the client may have cut it. */
   org?: boolean;
   bytes?: number;
+  /** The hook outputs the text went out in. `over`: longer than the client
+   *  shows whole, so the agent saw only its opening lines. */
+  parts?: StableContextPart[];
+}
+
+export interface StableContextPart {
+  name: "org" | "rest" | "whole";
+  bytes: number;
+  over?: boolean;
 }
 
 /** Per-session launch prefs chosen on the new-session page. Ride the

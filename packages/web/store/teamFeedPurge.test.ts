@@ -4,7 +4,7 @@ import { feedCoverMetaKey } from "../lib/feedCatchup";
 
 // The team feed cache only grows: every page the server returns is merged in
 // and nothing is dropped, so a removal has to reach it from the sync log.
-// Regression for Littlebird (2026-09-23): an admin removed a member, the server
+// Regression for Meadowlark (2026-09-23): an admin removed a member, the server
 // stopped serving their rows, and the member kept a pill with thirty sessions
 // in every remaining member's feed.
 

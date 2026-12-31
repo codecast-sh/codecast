@@ -11,6 +11,7 @@
  * real logged-in profile should be watchable: the human can see what it is
  * doing and take the wheel. `--headless` is available for unattended runs.
  */
+import { startLogOver } from "../workspace/recordHold.js";
 import { spawnScoped } from "../memoryScope.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -18,6 +19,7 @@ import { prepareBrowserApp } from "./appIdentity.js";
 import * as path from "node:path";
 import { execFileSync, execSync, spawn } from "../proc.js";
 import { setTimeout as sleep } from "node:timers/promises";
+export { freePort } from "../portBlock.js";
 import { isCdpAlive, listTargets, type CdpClient, type CdpTarget } from "./cdp.js";
 import { enablePageDomains, isReachable, TabUnresponsive, type EnablePatience } from "./recovery.js";
 import { browserHome, clonePath, chromeUserDataRoot, type ChromeChannel } from "./profile.js";
@@ -378,9 +380,8 @@ export async function launchManagedChrome(opts: LaunchOptions): Promise<number> 
   // /dev/shm is 64MB on a stock cloud image and Chrome dies silently when it fills.
   if (linux) args.splice(args.length - 1, 0, "--disable-dev-shm-usage");
   const env = linux?.display ? { ...process.env, DISPLAY: linux.display } : process.env;
-  // Chrome's own account of a launch that dies; the error below quotes its tail.
-  const logPath = path.join(opts.userDataDir, "..", `${path.basename(opts.userDataDir)}.chrome.log`);
-  const logFd = useOpenFor(bin, opts) ? "ignore" : fs.openSync(logPath, "w");
+  const logPath = path.join(opts.userDataDir, "..", `${path.basename(opts.userDataDir)}.chrome.log`); // Chrome's own account of a launch that dies; the error below quotes its tail
+  const logFd = useOpenFor(bin, opts) ? "ignore" : startLogOver(logPath);
 
   // On macOS, spawning an app bundle's binary makes the OS activate it, so a
   // launch yanks the screen away from whatever the human is doing. `open -g`
@@ -394,7 +395,7 @@ export async function launchManagedChrome(opts: LaunchOptions): Promise<number> 
         stdio: ["ignore", "ignore", "ignore"],
         detached: true,
       })
-    : spawnScoped("shared", bin, args, { stdio: ["ignore", logFd, logFd], detached: true, env });
+    : spawnScoped("shared", bin, args, { stdio: ["ignore", logFd, logFd], detached: true, env, cwd: os.homedir() }); // it outlives this command, so it must not hold the caller's worktree
   if (typeof logFd === "number") fs.closeSync(logFd);
   let spawnError: Error | null = null;
   child.on("error", (err) => {
@@ -479,20 +480,6 @@ export async function launchManagedChrome(opts: LaunchOptions): Promise<number> 
     }
   }
   throw new Error(`Chrome CDP port ${opts.port} never became reachable`);
-}
-
-/** Pick a free loopback port by binding to 0 and reading it back. */
-export async function freePort(): Promise<number> {
-  const net = await import("node:net");
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close(() => (port ? resolve(port) : reject(new Error("could not allocate a port"))));
-    });
-  });
 }
 
 /** Pids of any Chrome process still holding this user-data-dir. */

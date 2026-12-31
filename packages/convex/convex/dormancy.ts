@@ -16,7 +16,7 @@
 import { isHostedAgentType, isLoopFresh, isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { ARMED_TRIGGER_STATUSES, isArmedInjectTrigger, type InjectTriggerTask as SharedInjectTriggerTask } from "@codecast/shared/contracts/armedTrigger";
 import type { QueryCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 
 type InjectTriggerTask = SharedInjectTriggerTask & {
   originating_conversation_id?: Id<"conversations"> | null;
@@ -164,4 +164,16 @@ export function isArmedLoopHome(
   if (!loop || loop.status !== "armed") return false;
   if (!isLoopFresh({ status: "armed", wakeup_at: loop.wakeup_at, fired_at: loop.fired_at ?? undefined, event_at: loop.event_at }, now)) return false;
   return lastTurnAllowsPark(conv);
+}
+
+// Lifecycle reads exclude finished history at the index, before rows are loaded.
+export const LIVE_TRIGGER_STATUSES = ["scheduled", "running", "paused"] as const;
+
+export async function liveTasksOf(ctx: { db: any }, conversationId: Id<"conversations">, link: "originating_conversation_id" | "created_by_conversation_id" = "originating_conversation_id"): Promise<Doc<"agent_tasks">[]> {
+  const index = link === "originating_conversation_id" ? "by_origin_status" : "by_creator_status_origin";
+  const rows: Doc<"agent_tasks">[] = [];
+  for (const status of LIVE_TRIGGER_STATUSES) {
+    rows.push(...await ctx.db.query("agent_tasks").withIndex(index, (q: any) => q.eq(link, conversationId).eq("status", status)).collect());
+  }
+  return rows.sort((a, b) => a._creationTime - b._creationTime);
 }

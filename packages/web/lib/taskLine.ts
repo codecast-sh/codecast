@@ -11,7 +11,8 @@ export type LineTask = {
   status?: string | null;
   status_id?: string | null;
   workflow_run_id?: string | null;
-  review_verdict?: { verdict: string; at: number; note?: string } | null;
+  /** `run_id`: a run gave it, and this is a copy of the run's own. */
+  review_verdict?: { verdict: string; at: number; note?: string; run_id?: string } | null;
 };
 
 // The fields of a decision row a hold is judged on.

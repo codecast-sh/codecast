@@ -7,7 +7,7 @@ import { mock } from "bun:test";
 import { replaceGlobals } from "../../../../test-helpers/globals";
 import { closeDomWindow } from "../../../../test-helpers/domGlobals";
 import { CARD_DECISION_OPTIONS, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { CHECKING_LABEL } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, CHECKING_YOURS, UNPASSED_LABEL } from "@codecast/shared/contracts/decisionChecking";
 import { openFixDecisionFor, openFixDecisions } from "../../../../lib/line/fixDecision";
 
 // The line's fix decision (LineDecision): a header naming the problem, the
@@ -471,6 +471,15 @@ test("a card still with its readers says so and offers no answer the server woul
   await unmount();
 });
 
+test("a card still with its readers is its own person's to answer: the controls show, with a line that the readers are not done", async () => {
+  const checking = { ...decisionRow(), status: "checking" } as never;
+  const detail = { ...detailOf(checking), asked_users: [{ _id: "u1", name: "Ashot" }] };
+  const { container, unmount } = await mount(<LineDecisionBody decision={checking} detail={detail} answerable />);
+  expect(container.querySelector("[data-decision-banner] [data-decision-checking]")?.textContent).toContain(CHECKING_YOURS);
+  expect(container.querySelector("[data-line-decision-answers] button")).not.toBeNull();
+  await unmount();
+});
+
 test("a gate doc written before the runner stripped its bookkeeping line never shows it", async () => {
   const decision = { ...decisionRow(), context_md: "" };
   const { container, unmount } = await mount(<LineDecisionBody decision={decision} detail={detailOf(decision, "work_state: done\n## The plan\n\nShip the small fix.")} answerable />);
@@ -488,4 +497,15 @@ test("a trial's presenting session reads as what it is, never by its station tit
   expect(asker.textContent).toContain("The session presenting this fix");
   expect(container.innerHTML).not.toContain("Card words");
   unmount();
+});
+
+test("a card shown without its readers' pass says so above its answers and holds what they found", async () => {
+  const unpassed = { ...decisionRow(), unpassed: { why: "refused", at: 1 }, checks: [{ angle: "cold", verdict: "pass", findings: "Fine." }, { angle: "record", verdict: "revise", findings: "The count is wrong." }] } as never;
+  const { container, unmount } = await mount(<LineDecisionBody decision={unpassed} detail={detailOf(unpassed)} answerable />);
+  const mark = container.querySelector("[data-decision-banner] [data-decision-unpassed]");
+  expect(mark?.textContent).toContain(UNPASSED_LABEL);
+  expect(mark?.textContent).toContain("The count is wrong.");
+  expect(mark?.textContent).not.toContain("Fine.");
+  expect(container.querySelector("[data-line-decision-answers] button")).not.toBeNull();
+  await unmount();
 });

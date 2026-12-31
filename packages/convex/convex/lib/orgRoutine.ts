@@ -4,6 +4,8 @@
 
 import { ORG_AREA_CHANGE_EVENT, SESSION_NEEDS_INPUT_EVENT } from "@codecast/shared/contracts";
 import { COMPANY_REVIEW_TITLE } from "@codecast/shared/contracts/orgReview";
+import type { Doc, Id } from "../_generated/dataModel";
+import { liveTasksOf } from "../dormancy";
 import { isHeadOfPeopleRole } from "./orgAccess";
 
 export { COMPANY_REVIEW_TITLE };
@@ -111,8 +113,18 @@ export function roleEventSpecsFor(role: { handle: string }): RoleEventSpec[] {
 const isEventTrigger = (event: string) => (t: any) => t.schedule_type === "event" && t.event_filter?.event_type === event;
 export const isLiveTrigger = (t: any) => t.status === "scheduled" || t.status === "running" || t.status === "paused";
 
-/** Every trigger ever armed on a standing session, in whatever status. */
-async function triggersOf(ctx: { db: any }, standing: { _id: any }): Promise<any[]> {
+// A role's own stopped routines still count: a person's cancel must not be
+// replaced by a newly armed routine. Other finished triggers stay history.
+export async function seatTasksOf(ctx: { db: any }, conversationId: Id<"conversations">, roleId: Id<"org_roles">): Promise<Doc<"agent_tasks">[]> {
+  const live = await liveTasksOf(ctx, conversationId);
+  const own: Doc<"agent_tasks">[] = await ctx.db.query("agent_tasks")
+    .withIndex("by_origin_role", (q: any) => q.eq("originating_conversation_id", conversationId).eq("role_id", roleId)).collect();
+  return [...new Map([...live, ...own].map((t) => [String(t._id), t])).values()].sort((a, b) => a._creationTime - b._creationTime);
+}
+
+/** Live triggers plus this role's stopped routines; all history without a role. */
+async function triggersOf(ctx: { db: any }, standing: { _id: any }, role?: { _id: any }): Promise<any[]> {
+  if (role) return seatTasksOf(ctx, standing._id, role._id);
   return await ctx.db
     .query("agent_tasks")
     .withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", standing._id))
@@ -141,12 +153,12 @@ export async function findRoleNeedsInputTrigger(ctx: { db: any }, standing: { _i
 /** A role's event trigger for `event`, by the same rule. */
 export async function findRoleEventTrigger(ctx: { db: any }, standing: { _id: any } | null, event: string, role?: { _id: any }): Promise<any | null> {
   if (!standing) return null;
-  return liveFirst((await triggersOf(ctx, standing)).filter((t) => isEventTrigger(event)(t) && (!role || ofRole(role)(t))));
+  return liveFirst((await triggersOf(ctx, standing, role)).filter((t) => isEventTrigger(event)(t) && (!role || ofRole(role)(t))));
 }
 
 /** Every live trigger armed on a role's standing session. */
 export async function liveRoutinesOf(ctx: { db: any }, standing: { _id: any }): Promise<any[]> {
-  return (await triggersOf(ctx, standing)).filter(isLiveTrigger);
+  return liveTasksOf(ctx, standing._id);
 }
 
 /** The role's own routine as it stands (read only), or null before provision. */
@@ -160,7 +172,7 @@ export async function findRoleRoutine(ctx: { db: any }, role: { handle: string; 
  *  same rule as its needs-input trigger (ofRole). */
 export async function findRoleRoutineInAnyStatus(ctx: { db: any }, role: { _id: any; handle: string; name: string }, standing: { _id: any }): Promise<any | null> {
   const title = roleRoutineFor(role).title;
-  return liveFirst((await triggersOf(ctx, standing)).filter((t) => t.title === title && ofRole(role)(t)));
+  return liveFirst((await triggersOf(ctx, standing, role)).filter((t) => t.title === title && ofRole(role)(t)));
 }
 
 // ── Morning agenda (org-staffing.md S33) ────────────────────────────────────
@@ -169,7 +181,7 @@ export async function findRoleRoutineInAnyStatus(ctx: { db: any }, role: { _id: 
 // morning, controllable on the role's page like its check. The run reads the
 // people's goals and sessions through `cast brief` and sends each person ONE
 // card they answer in a line (`cast decide --to`, a form with one text field).
-export const ROLE_AGENDA_TITLE = "Morning agenda";
+export { ROLE_AGENDA_TITLE } from "./agentTaskRows";
 export const ROLE_AGENDA_EVERY_MS = 24 * 60 * 60 * 1000;
 export const ROLE_AGENDA_HOUR_LOCAL = 9;
 export const ROLE_AGENDA_PROMPT = [
@@ -223,6 +235,6 @@ export function roleHandoffPrompt(receivers: HandoffReceiverSpec[], reason: "ret
 // ── Merge report (the-line.md L12) ──────────────────────────────────────────
 // The line's merge step records each merge on the role's standing session so
 // the role reports it to the person it reports to in its own words.
-export function mergeReportLine(args: { task_short_id: string; task_title: string; branch: string; sha: string; into: string; used: number; limit: number }): string {
-  return `The flow merged ${args.task_short_id} (${args.task_title}) from ${args.branch} into ${args.into} at ${args.sha.slice(0, 10)}: merge ${args.used} of ${args.limit} today. Report it in one line to the person you report to, with the task's id, and end the turn.`;
+export function mergeReportLine(args: { short_id: string | null; title: string; branch: string; sha: string; into: string; used: number; limit: number }): string {
+  return `The flow merged ${args.short_id ? `${args.short_id} (${args.title})` : "a change"} from ${args.branch} into ${args.into} at ${args.sha.slice(0, 10)}: merge ${args.used} of ${args.limit} today. Report it in one line to the person you report to, with ${args.short_id ? "its id" : "the commit"}, and end the turn.`;
 }

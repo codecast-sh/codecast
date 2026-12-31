@@ -16,6 +16,13 @@ export type TeamMachineMove = {
   from?: string | null;
 };
 
+/** Who a team machine runs as for the move review: null for a team agent box
+ *  (even when it has a bot display name like "Aivery", since team admins can
+ *  read its history), or the teammate's runner_name for a shared personal machine. */
+export function teamMachineRunner(machine: { bot_name?: string | null; runner_name?: string | null }): string | null {
+  return machine.bot_name ? null : (machine.runner_name ?? null);
+}
+
 export function teamMachineMoveLedger(m: TeamMachineMove): SwitchLedger {
   const first = m.runner?.split(" ")[0] ?? null;
   return {

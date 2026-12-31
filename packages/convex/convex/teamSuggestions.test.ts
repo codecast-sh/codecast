@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { formatDecisionAnswer } from "@codecast/shared/contracts";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
-import { performSessionSend } from "./pendingMessages";
+import { performSessionSend, sendMessageV2 } from "./pendingMessages";
+import { dispatch } from "./dispatch";
+import { getMessageCoverageV2 } from "./messages";
 import { dismissGuestSuggestionFor, listPending, sendGuestSuggestionFor } from "./guestSuggestions";
 import { getPendingPermissions } from "./permissions";
 import {
@@ -177,7 +180,8 @@ describe("proposed answers", () => {
     expect(pending.map((r: any) => [r.kind, r.tool_use_id, JSON.parse(r.body).display])).toEqual([["answer", "toolu_1", "SQLite"]]);
     await sendGuestSuggestionFor(w.as("uRiley") as any, "uRiley" as any, String(suggestion_id));
     const [row] = await w.db.query("pending_messages").collect();
-    expect(JSON.parse(row.content)).toEqual({ __cc_poll: true, keys: ["2"], display: "SQLite" });
+    // The owner's reply names the question's call, so the daemon presses it only while that question waits.
+    expect(JSON.parse(row.content)).toEqual({ __cc_poll: true, keys: ["2"], display: "SQLite", tool_use_id: "toolu_1" });
     expect(row.from_user_id).toBe("uRiley");
     expect((await run(listMine)(w.as("uJordan"), { conversation_id: "c1" }))[0].status).toBe("sent");
   });
@@ -198,6 +202,16 @@ describe("proposed answers", () => {
     await propose(JSON.stringify({ __cc_poll: true, text: "neither, use DuckDB", display: "SQLite" }));
     const [row] = await run(listPending)(w.as("uRiley"), { conversation_id: "c1" });
     expect(JSON.parse(row.body).display).toBe("neither, use DuckDB");
+  });
+
+  test("an answer rebuilt for the owner names the call it answers, so a late press is refused", () => {
+    const qs = [{ question: "a", options: [{ label: "A1" }, { label: "A2" }] }];
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, keys: ["2"] }), qs, "toolu_9")!.body)).toEqual({ __cc_poll: true, keys: ["2"], display: "A2", tool_use_id: "toolu_9" });
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, text: "neither" }), qs, "toolu_9")!.body)).toEqual({ __cc_poll: true, text: "neither", display: "neither", tool_use_id: "toolu_9" });
+    // A call the proposer's client names is never taken from it, and a scraped dialog names none.
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, keys: ["2"], tool_use_id: "toolu_other" }), qs, "toolu_9")!.body).tool_use_id).toBe("toolu_9");
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, keys: ["2"] }), qs, "interactive-prompt-1")!.body).tool_use_id).toBeUndefined();
+    expect(JSON.parse(canonicalAnswer(JSON.stringify({ __cc_poll: true, keys: ["2"] }), qs)!.body).tool_use_id).toBeUndefined();
   });
 
   test("multi-question and multi-select keys read back as the labels they press", () => {
@@ -281,6 +295,97 @@ describe("proposed answers", () => {
     await withdrawTeamSuggestionFor(w.as("uJordan") as any, "uJordan" as any, "prop_abc", "c1");
     expect(await run(listPending)(w.as("uRiley"), { conversation_id: "c1" })).toEqual([]);
     expect(await withdrawTeamSuggestionFor(w.as("uSam") as any, "uSam" as any, "prop_abc", "c1")).toEqual({ status: "gone" });
+  });
+});
+
+// The sender's window need not know the owner is here: its roster can be
+// loading, or the owner can arrive while a picture uploads.
+describe("a composer send while the owner is in the session", () => {
+  type W = ReturnType<typeof world>;
+  const rails: Array<[string, (w: W, who: string, body: string, id: string, images?: string[]) => Promise<any>]> = [
+    ["dispatch.sendMessage", (w, who, body, id, images) => run(dispatch)(w.as(who), { action: "sendMessage", args: ["c1", body, images, id] })],
+    ["sendMessageV2", async (w, who, body, id, images) => {
+      const receipt = await run(sendMessageV2)(w.as(who), { command_id: id, client_id: id, conversation_id: "c1", content: body, ...(images ? { image_storage_ids: images } : {}) });
+      if (receipt.status === "rejected") throw new Error(receipt.rejection.message);
+      return receipt.result;
+    }],
+  ];
+  const queued = (w: W) => w.db.query("pending_messages").collect();
+  const leaves = (w: W) => w.db.patch("p1", { viewing_conversation_id: undefined });
+
+  for (const [name, sendBy] of rails) {
+    test(`${name}: the words wait once, as typed, and a replay after the owner left sends nothing`, async () => {
+      const w = world();
+      const res = await sendBy(w, "uJordan", "/clear", "k1");
+      expect(res.suggestion_id).toBeTruthy();
+      await leaves(w);
+      expect((await sendBy(w, "uJordan", "/clear", "k1")).suggestion_id).toBe(res.suggestion_id);
+      expect(await queued(w)).toEqual([]);
+      const mine = await run(listMine)(w.as("uJordan"), { conversation_id: "c1" });
+      expect(mine.map((r: any) => [r.body, r.status, r.client_key])).toEqual([["/clear", "pending", "k1"]]);
+    });
+
+    test(`${name}: a picture is refused with nothing written, and goes in once the owner left`, async () => {
+      const w = world();
+      await expect(sendBy(w, "uJordan", "look", "k2", ["st1"])).rejects.toThrow(/words only/);
+      expect(await queued(w)).toEqual([]);
+      expect(await w.db.query("guest_suggestions").collect()).toEqual([]);
+      await leaves(w);
+      await sendBy(w, "uJordan", "look", name === "sendMessageV2" ? "k3" : "k2", ["st1"]);
+      expect((await queued(w)).map((r: any) => r.image_storage_ids)).toEqual([["st1"]]);
+    });
+
+    test(`${name}: a send that went in is not held when it is replayed after the owner arrives`, async () => {
+      const w = world({ rileyHere: false });
+      await sendBy(w, "uJordan", "hello", "k4");
+      await w.db.insert("user_presence", { user_id: "uRiley", surface: "desktop", focused: true, updated_at: w.now, last_seen: w.now, last_input_at: w.now, viewing_conversation_id: "c1" });
+      await sendBy(w, "uJordan", "hello", "k4");
+      expect(await queued(w)).toHaveLength(1);
+      expect(await w.db.query("guest_suggestions").collect()).toEqual([]);
+    });
+
+    test(`${name}: the owner's own words and a press on a question card go straight in`, async () => {
+      const w = world();
+      await sendBy(w, "uRiley", "mine", "k5");
+      await sendBy(w, "uJordan", pick("1"), "k6");
+      expect((await queued(w)).map((r: any) => r.client_id)).toEqual(["k5", "k6"]);
+    });
+
+    test(`${name}: a decision's answer goes straight in only when the server holds it`, async () => {
+      const w = world();
+      const id = await w.db.insert("session_decisions", { conversation_id: "c1", user_id: "uRiley", question: "Ship it?", options: [{ label: "Ship" }, { label: "No" }], status: "answered", answer_index: 1 });
+      const said = (answer: string) => formatDecisionAnswer({ id, question: "Ship it?", answer });
+      await sendBy(w, "uJordan", said("No"), "k8");
+      expect((await queued(w)).map((r: any) => r.client_id)).toEqual(["k8"]);
+      expect((await sendBy(w, "uJordan", said("Ship"), "k9")).suggestion_id).toBeTruthy();
+      expect((await sendBy(w, "uJordan", `${said("No")}\n\nand merge it`, "k10")).suggestion_id).toBeTruthy();
+      expect(await queued(w)).toHaveLength(1);
+    });
+  }
+
+  test("the coverage poll retires the waiting send's bubble instead of calling it lost", async () => {
+    const w = world();
+    await rails[0]![1](w, "uJordan", "hello", "k7");
+    const view = await run(getMessageCoverageV2)(w.as("uJordan"), { conversation_id: "c1", command_ids: ["k7", "k8"] });
+    expect(view.delivery).toEqual({ settled: ["k7"], failed: [], cancelled: ["k7"], unknown: ["k8"] });
+  });
+
+  test("a send parked before hundreds of newer suggestions is still known: covered, and never sent again", async () => {
+    const w = world();
+    const [, sendBy] = rails[0]!;
+    const first = await sendBy(w, "uJordan", "hello", "old");
+    await w.db.patch(first.suggestion_id, { status: "dismissed" });
+    for (let i = 0; i < 205; i++) {
+      await w.db.insert("guest_suggestions", {
+        conversation_id: "c1", author_user_id: "uJordan", guest_name: "Jordan", owner_user_id: "uRiley",
+        body: `later ${i}`, status: "sent", created_at: w.now + i + 1, client_key: `later${i}`,
+      });
+    }
+    const view = await run(getMessageCoverageV2)(w.as("uJordan"), { conversation_id: "c1", command_ids: ["old"] });
+    expect(view.delivery).toEqual({ settled: ["old"], failed: [], cancelled: ["old"], unknown: [] });
+    await leaves(w);
+    for (const [, replay] of rails) expect((await replay(w, "uJordan", "hello", "old")).suggestion_id).toBe(first.suggestion_id);
+    expect(await queued(w)).toEqual([]);
   });
 });
 
@@ -371,12 +476,14 @@ test("a prompt the cron expired or any writer ended takes its proposals off both
   expect((await run(listMine)(w.as("uJordan"), { conversation_id: "c1" })).map((r: any) => r.status)).toEqual(["closed"]);
 });
 
-test("a queued send that waited as a suggestion still waits for the turn's end once sent", async () => {
+test("a suggestion an older composer saved for later goes in at once when the owner accepts it", async () => {
   const w = world();
-  const res = await performSessionSend(w.as("uJordan") as any, "uJordan" as any, { to: "c1", body: "after this turn", direct: true, queue: true });
-  await sendGuestSuggestionFor(w.as("uRiley") as any, "uRiley" as any, String(res.suggestion_id));
+  const { suggestion_id } = await send(w, "uJordan", "after this turn");
+  await w.db.patch(String(suggestion_id), { queued: true });
+  await sendGuestSuggestionFor(w.as("uRiley") as any, "uRiley" as any, String(suggestion_id));
   const [row] = await w.db.query("pending_messages").collect();
-  expect(row.queued).toBe(true);
+  expect(row.status).toBe("pending");
+  expect(row.queued).toBeUndefined();
 });
 
 test("a teammate who left the team is not sent in their name later", async () => {

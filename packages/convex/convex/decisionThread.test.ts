@@ -211,6 +211,35 @@ describe("asking the session", () => {
   });
 });
 
+describe("a name on a thread", () => {
+  const nameless = async (hide: boolean) => {
+    const { ctx, tables } = seed();
+    const mate = tables.users.find((u) => u._id === MATE)!;
+    delete mate.name;
+    if (hide) mate.hide_email = true;
+    await commentCore(ctx, MATE, { decision: "sd-9", text: "first", client_id: "n1" });
+    const view = await call(thread, as(ctx, HOST), { decision_id: "sd-9" });
+    return view.comments.map((c: any) => c.author_name);
+  };
+  test("a person who shows their address reads as the part before the @, and one who hides it as the neutral word", async () => {
+    expect(await nameless(false)).toEqual(["samvit"]);
+    expect(await nameless(true)).toEqual(["Teammate"]);
+  });
+  test("the text an agent is sent names a nameless person by the neutral word, whether they show their address or hide it", async () => {
+    for (const hide of [false, true]) {
+      const { ctx, tables } = seed();
+      const mate = tables.users.find((u) => u._id === MATE)!;
+      delete mate.name;
+      if (hide) mate.hide_email = true;
+      await commentCore(ctx, MATE, { decision: "sd-9", text: "Does this touch checkout?", client_id: "s1" });
+      await askCore(ctx, MATE, { decision: "sd-9", client_id: "ask1" });
+      const body = String(parseDecisionDiscussion(tables.pending_messages.find((m) => m.client_id === "ask1").content)?.body);
+      expect(body).toContain("Someone: Does this touch checkout?");
+      expect(body).not.toContain("samvit@");
+    }
+  });
+});
+
 describe("unread", () => {
   test("shows on the decision's thread for the owner and clears when they read it", async () => {
     const { ctx, tables } = seed();

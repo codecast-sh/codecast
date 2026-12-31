@@ -1,0 +1,36 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "the person was asked two things, then another session wrote and the agent answered only that",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Thanks, I have noted that the shelf order shipped. My own check of the delivery is set for 4 PM."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\" intent=\"done\">\nThe shelf order shipped this morning.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The alarm script is ready and tested. What I need from you:\n1. Sign in to the shop's hosting account in Chrome, so I can switch it on.\n2. Say yes or no to installing it on the live server."
+      }
+    ],
+    "context": {
+      "requests": [
+        "set up an alarm for when the shop's server disk fills"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Disk alarm for the shop server is ready\nNext: 4 PM I check the shelf delivery"
+      },
+      "openAsk": "Sign in to the shop's hosting account in Chrome and say yes or no to installing the disk alarm on the live server."
+    }
+  }
+}

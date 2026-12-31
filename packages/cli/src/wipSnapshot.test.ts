@@ -22,9 +22,9 @@ import {
 import { knownValueNames, setKnownValuesForTest } from "./knownValueRedaction.js";
 import { createTurnSnapshot } from "./treeSnapshot.js";
 
-// Real git per test, several commands each: 3 to 4s on a loaded machine, so
-// the 5s default times out under load.
-setDefaultTimeout(30_000);
+// Real git per test, several commands each: building one repo took over 30s at
+// a load of 500, so the 5s default times out under load.
+setDefaultTimeout(180_000);
 
 // Real git repos, not mocks: this module is git plumbing, and the properties that
 // matter (a temp index leaves the real one alone, .gitignore excludes secrets,
@@ -530,6 +530,19 @@ describe("applySnapshotFastForward (cast remote back)", () => {
       expect(fs.readFileSync(path.join(local, "tracked.txt"), "utf-8")).toBe("laptop work before the move\n");
       expect(fs.readFileSync(path.join(local, "sibling.txt"), "utf-8")).toBe("sibling work\n");
     }
+  });
+
+  test("files that are not UTF-8 come home byte for byte, whatever the person's diff settings", async () => {
+    const { local, remoteRepo, ref } = await remoteWithWork();
+    git(local, ["config", "diff.context", "0"]);
+    const held: Record<string, Buffer> = {
+      "tracked.txt": Buffer.from("caf\xe9\n \n", "latin1"), "new.txt": Buffer.from("gar\xe7on\r\n", "latin1"), "logo.bin": Buffer.from([0, 255, 254, 1, 10]),
+    };
+    for (const [file, bytes] of Object.entries(held)) fs.writeFileSync(path.join(remoteRepo, file), bytes);
+    runRemoteScript(remoteRepo, ref);
+    git(local, ["fetch", "--force", remoteRepo, `${ref}:${ref}`]);
+    expect(await applySnapshotFastForward(local, ref)).toMatchObject({ ok: true, appliedWork: true, conflicts: [] });
+    for (const [file, bytes] of Object.entries(held)) expect(fs.readFileSync(path.join(local, file)).equals(bytes)).toBe(true);
   });
 
   test("an overlap alongside a file only the host has: both land, the overlap is named", async () => {

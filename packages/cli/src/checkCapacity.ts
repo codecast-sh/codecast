@@ -11,13 +11,20 @@ import * as path from "node:path";
 import { machineCap } from "./machineCaps.js";
 import { thisMachineTooSmall } from "./repoNeed.js";
 import { CheckFailure, type ShortHere } from "./checkOutcome.js";
-import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
+import { queueMark } from "./stationQueue.js";
 import { isPidAlive } from "./workspace/chrome.js";
+import { projectHeapMb } from "./checkConfig.js";
+import { checkHome, keepPlace, leavePlaces, listQueue, queueDir, queueHolder, type QueueTicket } from "./checkPlaces.js";
+import { bunPeakKey, bunRunCap, bunRunRoom, isBunRun } from "./checkBunRuns.js";
 import { admissionBudget, coldReservationBytes, expectedBytes, floorBytes, learnedSizes, machineFor, roomBytes, wholeBytes, type FloorBasis, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
-import { checkHome, isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
+import { isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
+
+export { listQueue, queueDir, type QueueTicket, RANKS_STALE_MS, ranksPath, readRanks, waitingJobs, writeRanks } from "./checkPlaces.js";
 
 /** The line an evicted watcher's log ends with, so an asker still on it is told to ask again (75) rather than of a death (70). */
 export const EVICTED_LINE = "stopped to make room for another watcher";
+/** The line a watcher's log ends with when an ask stops it to start another in its place, so other asks still on it follow the new one. */
+export const REPLACED_LINE = "stopped for a new watcher to take its place";
 
 /**
  * What a new watcher must fit within: a count (machineCap("check"), 16 unless
@@ -113,7 +120,7 @@ export function repoOf(root: string): string {
   return repos.get(root)!;
 }
 
-export type MachineCapacity = Capacity & { ceilingBytes: number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null; floor: MemoryFloor | undefined };
+export type MachineCapacity = Capacity & { ceilingBytes: number; /** The ceiling of a watcher with this heap cap. */ ceilingOf: (heapMb?: number) => number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null; floor: MemoryFloor | undefined };
 
 /**
  * The capacity rule, from its inputs: the machine's memory (its size, and
@@ -129,6 +136,8 @@ export function capacityFor(input: {
   totalBytes: number;
   maxWatchers: number;
   env?: NodeJS.ProcessEnv;
+  /** The heap cap the project asking for a watcher is given (projectHeapMb); none is the default cap. */
+  heapMb?: number;
   /** Peaks of the project asking for a watcher. */
   needPeaks: () => Peak[];
   /** Peaks of a live watcher's project. */
@@ -147,14 +156,15 @@ export function capacityFor(input: {
   const budget = budgetBytes(input.totalBytes, env);
   // A need above the whole budget means "alone" either way; capping it there keeps one project that died of memory
   // from holding every ask queued behind it to a reservation the machine can never offer.
-  const ceiling = Math.min(watcherCeilingBytes(env), Math.max(budget, 1));
+  const ceilingOf = (heapMb?: number): number => Math.min(watcherCeilingBytes(env, heapMb), Math.max(budget, 1));
+  const ceiling = ceilingOf(input.heapMb);
   const cold = coldReservationBytes(budget, input.learnedP95s, env);
   const holdOf = (w: WatchState & { dir: string }): number => {
     const known = input.peaksOf(w);
     const measured = input.measure(w);
     // Its size unreadable (ps failed or timed out under load) is unknown, not zero: it holds what its project reaches.
-    if (measured === null) return Math.max(w.peakRssBytes ?? 0, expectedBytes(known, ceiling, cold));
-    return holdBytes(w, measured, known, ceiling, cold);
+    if (measured === null) return Math.max(w.peakRssBytes ?? 0, expectedBytes(known, ceilingOf(w.heapMb), cold));
+    return holdBytes(w, measured, known, ceilingOf(w.heapMb), cold);
   };
   // Lazy, and measured once: sizing the head of the queue needs only its reservation, never the machine.
   let memory: MachineMemory | null = null;
@@ -192,6 +202,7 @@ export function capacityFor(input: {
     get needBytes() { return reservationBytes(input.needPeaks(), ceiling, cold); },
     holdOf,
     ceilingBytes: ceiling,
+    ceilingOf,
     coldBytes: cold,
   };
 }
@@ -207,8 +218,9 @@ export function machineCapacity(root: string, project: string, maxWatchers = mac
   return capacityFor({
     totalBytes: machineMemoryProbe.totalBytes(),
     maxWatchers,
+    heapMb: projectHeapMb(root, project),
     needPeaks: () => peaks(repoOf(root), project),
-    peaksOf: (w) => peaks(w.repo ?? repoOf(w.root), w.project),
+    peaksOf: (w) => peaks(w.repo ?? repoOf(w.root), isBunRun(w) ? bunPeakKey(w.project) : w.project),
     learnedP95s: learnedSizes().flatMap((l) => (l.warm && l.p95Bytes ? [l.p95Bytes] : [])),
     measure: (w) => {
       table ??= procTable();
@@ -346,34 +358,6 @@ export function coldBuildsFit(running: Array<number | null>, need: number | null
 /** A watcher still on its first pass. finishedAt: watchers from before firstFinishedAt existed. A bun run is counted in its own pool. */
 export const isColdBuild = (w: WatchState): boolean => !w.checker && !(w.firstFinishedAt ?? w.finishedAt);
 
-/**
- * bun check runs (checkBun.ts) have a pool of their own: each takes seconds,
- * four threads and one to three gigabytes, so waiting behind tsc first passes
- * that take minutes would cost more than the run. One per four cores, 1 to 4,
- * unless CAST_CHECK_BUN_RUNS sets it; memory admits them as it does watchers.
- */
-export const BUN_RUNS_ENV = "CAST_CHECK_BUN_RUNS";
-export const isBunRun = (w: WatchState): boolean => w.checker === "bun";
-
-/**
- * Whether one more bun run fits: under the run cap, and, beside other runs,
- * in the memory the machine has free now. A run never stops a watcher to make
- * room: it frees its memory in seconds, and a stopped watcher rebuilds its
- * whole program on its next ask. The first run always starts, as the first
- * watcher does, or a loaded machine would never check.
- */
-export function bunRunFits(runs: number, cap: number, needBytes: number, memory: MachineMemory | null, totalBytes = os.totalmem()): boolean {
-  if (runs >= cap) return false;
-  if (runs === 0 || !memory) return true;
-  return !underPressure(memory, totalBytes) && memory.availableBytes - memoryMarginBytes(totalBytes) >= needBytes;
-}
-
-export function bunRunCap(cores = os.availableParallelism?.() ?? os.cpus().length, env: NodeJS.ProcessEnv = process.env): number {
-  const set = parseInt(env[BUN_RUNS_ENV] ?? "", 10);
-  if (Number.isInteger(set) && set >= 1) return set;
-  return Math.max(1, Math.min(4, Math.floor(cores / 4)));
-}
-
 /** A project's learned p95, or null while none is known. */
 export function learnedP95(repo: string, project: string): number | null {
   const usable = usablePeaks(readPeaks(repo, project));
@@ -389,89 +373,26 @@ export function runningColdBuilds(live = listWatchers()): Array<number | null> {
 // The slot queue: asks that need a new watcher wait their turn, by rank, then oldest first
 // ---------------------------------------------------------------------------
 
-export const queueDir = (): string => path.join(checkHome(), "queue");
 const BEHIND_CHECK_MS = 5_000;
+/**
+ * How long one try for capacity.lock lasts before the ask lets go of its program's start.lock and tries again. With the
+ * longest start (5 s for the old job, 30 s for the new watcher) it stays under the 75 s another ask for the same
+ * program waits for that start.lock.
+ */
+const CAPACITY_TRY_MS = 15_000;
 /** The longest an ask waits in the queue before it exits 75 (ask again; it keeps its place for QUEUE_PLACE_MS). */
 export const QUEUE_WAIT_MS = 3 * 60_000;
+/**
+ * How much longer the ask first in line stays when CAST_QUEUE_STAY_FIRST is set (flow-check.sh does) and only running
+ * first passes keep it waiting. One that left to ask again lost its slot to an ask further back meanwhile: 146 of the
+ * 204 times a change's check asked again on one evening (ct-119430). The longest of 103 first passes then took 296 s.
+ */
+export const QUEUE_FIRST_EXTRA_MS = 6 * 60_000;
+export const STAY_FIRST_ENV = "CAST_QUEUE_STAY_FIRST";
 
 /** A capacity that also sets aside room for the ask first in line: its memory and its watcher slot. */
 function withHeadNeed(cap: Capacity, headNeed: number): Capacity {
   return { maxWatchers: cap.maxWatchers - 1, budgetBytes: cap.budgetBytes, needBytes: (cap.needBytes ?? 0) + headNeed, holdOf: cap.holdOf, pressure: cap.pressure, strict: true, floor: cap.floor };
-}
-
-interface QueueTicket {
-  pid: number;
-  root: string;
-  project: string;
-  at: number;
-  /** The session that asked (CODECAST_CONVERSATION_ID), whose rank orders the ticket. */
-  conversation?: string;
-  file: string;
-}
-
-/**
- * Where the daemon keeps the work-queue rank of each session on this machine
- * (convex machineResources.report's `ranks`, by conversation id).
- */
-export const ranksPath = (): string => path.join(checkHome(), "ranks.json");
-/** Ranks older than this come from a daemon that stopped reporting: the queue goes back to oldest first. */
-export const RANKS_STALE_MS = 10 * 60_000;
-
-/** The ranks the daemon last wrote, or null when there are none, they are stale, or the file cannot be read. */
-export function readRanks(now = Date.now()): Map<string, number> | null {
-  try {
-    const f = JSON.parse(fs.readFileSync(ranksPath(), "utf-8")) as { at?: unknown; ranks?: unknown };
-    if (typeof f.at !== "number" || now - f.at > RANKS_STALE_MS || !f.ranks || typeof f.ranks !== "object") return null;
-    return new Map(Object.entries(f.ranks as Record<string, unknown>).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1])));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The daemon's write after an accepted resource report: the ranks the server
- * handed back, or none (the work_queue feature off, or a server that sends
- * none), which puts the queue back to oldest first. Written whole and
- * renamed into place, so an asker never reads half a file.
- */
-export function writeRanks(ranks: Record<string, number> | undefined, now = Date.now()): void {
-  const file = ranksPath();
-  if (!ranks) {
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ at: now, ranks }));
-  fs.renameSync(tmp, file);
-}
-
-/**
- * Live tickets in the order they are served: an asking session with a rank
- * first, lower rank first, then by when each joined. With no ranks (none
- * written, stale or unreadable) that is oldest first. A ticket whose asker
- * died is cleared.
- */
-export function listQueue(ranks: Map<string, number> | null = readRanks()): QueueTicket[] {
-  const dir = queueDir();
-  if (!fs.existsSync(dir)) return [];
-  const out: QueueTicket[] = [];
-  for (const name of fs.readdirSync(dir)) {
-    const file = path.join(dir, name);
-    try {
-      const t = JSON.parse(fs.readFileSync(file, "utf-8")) as Omit<QueueTicket, "file">;
-      if (isPidAlive(t.pid)) out.push({ ...t, file });
-      else fs.rmSync(file, { force: true });
-    } catch {}
-  }
-  const rankOf = (t: QueueTicket) => (t.conversation ? ranks?.get(t.conversation) : undefined) ?? Infinity;
-  // Two unranked tickets give Infinity - Infinity, NaN, which falls through to arrival.
-  return out.sort((a, b) => rankOf(a) - rankOf(b) || a.at - b.at || a.file.localeCompare(b.file));
-}
-
-/** The asks waiting here, in served order, as the machine's resource report carries them. */
-export function waitingJobs(): Array<{ kind: "typecheck"; project: string; conversationId?: string; at: number }> {
-  return listQueue().slice(0, WAITING_JOBS_LIMIT).map((t) => ({ kind: "typecheck", project: t.project.slice(0, 120), ...(t.conversation && t.conversation.length <= 64 ? { conversationId: t.conversation } : {}), at: t.at }));
 }
 
 /** How long a program keeps its place in the queue across asks that gave up and asked again: past the 3 hours a change's Check may wait, so the longest waiter never goes to the back. */
@@ -503,6 +424,86 @@ export function liveWords(live: Array<Pick<WatchState, "inProgress" | "askedAt" 
   return `${live.length} live watcher${live.length === 1 ? "" : "s"} in ${trees} tree${trees === 1 ? "" : "s"}: ${wanted.length} mid-pass for an ask, ${building.length - wanted.length} mid-pass with nobody waiting, ${idle.length} idle (${old.length} not asked in ${RECENT_ASK_MS / 60_000} min)`;
 }
 
+/** Start the project's watcher and wait until it is up. The caller holds its start.lock and capacity.lock, and `mayStart` is asked last. */
+async function bringUp(
+  target: CheckProject,
+  root: string,
+  opts: { start: WatcherStarter; note: (line: string) => void; isUp?: () => boolean; startNote?: string; bunRun?: number },
+  mayStart: () => boolean = () => true,
+): Promise<void> {
+  const project = target.name;
+  const dir = watchDir(root, project);
+  const logFrom = (() => { try { return fs.statSync(logPath(dir)).size; } catch { return 0; } })();
+  // A job still running under this label (a watcher just evicted, still on its way out) would make launchd
+  // leave the start alone, and the ask would wait for a watcher that never comes.
+  const label = watcherLabel(dir);
+  // A bun run unloads its job on the way out with a detached call that can land after the next run's start
+  // under the same label and kill it, so a run also waits for that unload (a job killed outright stays
+  // loaded; the start reloads it after the wait).
+  for (const settle = Date.now() + 5_000; Date.now() < settle && (opts.bunRun ? launchdHolds(label) !== "gone" : launchdHolds(label) === "running"); ) await sleep(250);
+  if (!mayStart()) throw new CheckFailure(`the ${project} typecheck was stopped while it was queued`, "busy");
+  opts.start(root, target);
+  logWatcherEvent("start", { project, root });
+  fs.rmSync(queuedAtPath(dir), { force: true });
+  opts.note(opts.startNote ?? `starting the ${project} typecheck watcher for ${root} (first pass builds the whole program; later asks take seconds)`);
+  const deadline = Date.now() + 30_000;
+  const live = opts.isUp ?? (() => { const s = readWatchState(dir); return !!s && isPidAlive(s.pid); });
+  while (Date.now() < deadline && !live()) await sleep(200);
+  if (!live()) throw withRoomNow(watcherDeath(project, dir, "did not start", logFrom), root, project);
+}
+
+/**
+ * Memory the watchers on their first pass are still going to take: what each is expected to reach less what it holds
+ * now. The machine's free memory still counts it as free, so without this two programs started seconds apart would
+ * each be let into the same room.
+ */
+function unclaimedBytes(live: Array<WatchState & { dir: string }>, holdOf: (w: WatchState & { dir: string }) => number, table: ProcTable): number {
+  return live.filter(isColdBuild).reduce((a, w) => a + Math.max(0, holdOf(w) - (table.size ? treeRssBytes(w.pid, table) ?? 0 : 0)), 0);
+}
+
+/**
+ * Whether one more first pass of `project` fits in what the machine has to spare: nobody waits in the queue, a
+ * cold-build slot is free, and its memory fits beside every live watcher with nothing stopped for it.
+ */
+function spareRoom(root: string, project: string): boolean {
+  if (listQueue().length) return false;
+  const live = listWatchers();
+  if (!coldBuildsFit(runningColdBuilds(live), learnedP95(repoOf(root), project), coldBuildCap())) return false;
+  const table = procTable();
+  const cap = machineCapacity(root, project, undefined, table);
+  const need = cap.needBytes ?? 0;
+  if (cap.memory && need + unclaimedBytes(live, cap.holdOf!, table) > cap.memory.availableBytes - memoryMarginBytes(machineMemoryProbe.totalBytes())) return false;
+  return makeRoom({ maxWatchers: cap.maxWatchers, budgetBytes: cap.budgetBytes, needBytes: need, holdOf: cap.holdOf, strict: true, floor: cap.floor }, () => {}, Date.now(), undefined, false) !== null;
+}
+
+/**
+ * Start the project's watcher beside others this ask already runs (checkSideBySide.ts), when the machine has the room
+ * to spare. It takes no place in the queue, stops nothing, and starts nothing once anybody waits. Returns whether it
+ * started; false leaves the program to its turn.
+ */
+export async function startIfSpare(target: CheckProject, root: string, opts: { start: WatcherStarter; note: (line: string) => void }): Promise<boolean> {
+  if (!spareRoom(root, target.name)) return false;
+  const dir = watchDir(root, target.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const release: Array<() => void> = [];
+  try {
+    release.push(await lockFor(path.join(dir, "start.lock"), { describe: `cast check ${target.name}`, waitMs: 1_000 }));
+    release.push(await lockFor(path.join(checkHome(), "capacity.lock"), { describe: "cast check watcher start", waitMs: 1_000 }));
+    // Again under the lock every start takes: the room, and an asker that joined the queue since.
+    const state = readWatchState(dir);
+    if ((state && isPidAlive(state.pid)) || !spareRoom(root, target.name)) return false;
+    await bringUp(target, root, opts);
+    return true;
+  } catch (err) {
+    // A lock somebody has is a slot to try again. A watcher that did not come up is not: true sends the program to its
+    // own ask, which starts it again and reports how it fails, where false would start it anew at every offer.
+    if (err instanceof CheckFailure) return err.kind !== "locked";
+    throw err;
+  } finally {
+    for (const r of release.reverse()) r();
+  }
+}
+
 /**
  * Start the project's watcher once a slot is free and every earlier ask has
  * had its turn. An ask for a project whose watcher another asker started
@@ -513,13 +514,13 @@ export async function startWhenSlotFrees(
   target: CheckProject,
   root: string,
   opts: {
-    start: WatcherStarter; note: (line: string) => void; kill: (pid: number) => void; maxWatchers?: number; deadline: number; protect?: ReadonlySet<string>; queueWaitMs?: number;
+    start: WatcherStarter; note: (line: string) => void; kill: (pid: number) => void; maxWatchers?: number; deadline: number; protect?: ReadonlySet<string>; queueWaitMs?: number; stayFirstMs?: number; capacityTryMs?: number;
     /** Whether what `start` started is up; by default, a live watcher in the state file. A bun run (checkBun.ts) can finish before an ask sees it live. */
     isUp?: () => boolean;
     /** The line noted on starting, in place of the watcher's. */
     startNote?: string;
-    /** A bun check run: it waits for a bun-run slot instead of a cold-build one. */
-    bunRun?: boolean;
+    /** A bun check run, by the threads it runs on: it waits for a bun-run slot instead of a cold-build one. */
+    bunRun?: number;
     /** The asking session, whose rank orders its ticket; by default CODECAST_CONVERSATION_ID. */
     conversation?: string;
   },
@@ -529,37 +530,81 @@ export async function startWhenSlotFrees(
   // A project this machine can never hold is told so at once, rather than queued for memory that cannot come.
   if (!opts.bunRun && opts.maxWatchers === undefined) {
     const floor = machineCapacity(root, project).floor;
-    if (floor && neverFits(floor)) throw new CheckFailure(neverFitsWords(project, floor), "no-room", { never: true });
+    if (floor && neverFits(floor)) {
+      leavePlaces((t) => t.root !== root || t.project !== project);
+      throw new CheckFailure(neverFitsWords(project, floor), "no-room", { never: true });
+    }
   }
   // A caller's own count (tests) is a count alone; otherwise memory admits, under the machine's count.
   const capacity = (): Capacity => (opts.maxWatchers !== undefined ? { maxWatchers: opts.maxWatchers } : machineCapacity(root, project));
   // A queued ask answers within a few minutes, as 75 with a hint, rather than outlive the caller's own timeout.
   const queueDeadline = Math.min(opts.deadline, Date.now() + (opts.queueWaitMs ?? QUEUE_WAIT_MS));
+  const stayDeadline = Math.min(opts.deadline, queueDeadline + (opts.stayFirstMs ?? (process.env[STAY_FIRST_ENV] ? QUEUE_FIRST_EXTRA_MS : 0)));
   let cap: Capacity | null = null;
   fs.mkdirSync(queueDir(), { recursive: true });
   fs.mkdirSync(dir, { recursive: true });
   const at = queuePlace(dir);
   const file = path.join(queueDir(), `${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`);
   const conversation = opts.conversation ?? (process.env.CODECAST_CONVERSATION_ID || undefined);
-  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, root, project, at, ...(conversation ? { conversation } : {}) }));
+  const holder = queueHolder();
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, retained: false, root, project, at, ...(conversation ? { conversation } : {}), ...(opts.bunRun ? { bunRun: opts.bunRun } : {}), ...(holder ? { holder } : {}) }));
+  // The place its last ask kept is this ticket now.
+  leavePlaces((t) => t.file === file || t.root !== root || t.project !== project, holder);
+  /** Whether this ask ends without its turn, so a waiter that asks again keeps the place. */
+  let gaveUp = false;
   let lastNote = "";
   let lastBehindCheck = 0;
-  const coldCap = opts.bunRun ? bunRunCap() : coldBuildCap();
+  const coldCap = opts.bunRun ? bunRunCap(opts.bunRun) : coldBuildCap();
   const need = learnedP95(repoOf(root), project);
   const slots = opts.bunRun ? "bun check run" : "cold build";
   /** A bun run last waited for memory, not for a slot. */
   let bunShort = false;
-  /** Cold builds this ask last waited for; 0 when a slot was free or it waits only on the first in line. */
+  /** Cold builds (bun runs, for a bun run) this ask last waited for; 0 when there was room or it waits only on the first in line. */
   let coldRunning = 0;
+  /** Its place in line at its last look; 0 is the first. */
+  let ahead = -1;
   /** As the first in line: the machine could not hold this project even with every watcher stopped. */
   let short: MemoryFloor | null = null;
   const queuedSince = Date.now();
+  // Whoever asked for this check may stop it while it only waits here, and not once it starts (stationQueue.ts).
+  const leaveQueue = queueMark.wait();
+  /** Why this ask's last try could not take a lock other asks were using; null when it took them. */
+  let lockedOut: string | null = null;
+  // Another ask having a lock is one more thing to wait in line for, up to the queue's deadline. One start after another
+  // on a loaded host kept capacity.lock past a single 60 s wait, and that ended a landing (ct-116828). A lock file that
+  // cannot be created at all ends the ask at once.
+  const lockInQueue = async (file: string, describe: string, waitMs: number): Promise<(() => void) | null> => {
+    try {
+      return await lockFor(file, { describe, waitMs });
+    } catch (err) {
+      if (!(err instanceof CheckFailure) || err.kind !== "locked") throw err;
+      lockedOut = err.message;
+      return null;
+    }
+  };
+  const endPastDeadline = () => {
+    if (Date.now() <= queueDeadline) return;
+    if (ahead === 0 && coldRunning && !short && Date.now() <= stayDeadline) return;
+    gaveUp = !short;
+    const waited = Math.round((Date.now() - queuedSince) / 1000);
+    if (short) throw new CheckFailure(`this machine could not check ${project}: after ${waited}s in the queue, ${floorWords(project, short)}`, "no-room");
+    const why = lockedOut ? `other asks kept the lock it needs to start (${lockedOut})`
+      : bunShort ? "the machine has not had the memory it needs free beside the bun check runs in flight"
+      : coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)`
+      : `the live watchers hold passes someone is waiting on or were asked in the last ${RECENT_ASK_MS / 60_000} min`;
+    throw new CheckFailure(`the ${project} typecheck is still queued after ${waited}s: ${why}`, "busy", { live: liveWords(listWatchers()) });
+  };
   try {
     for (;;) {
       // Every wait inside the queue is bounded by the queue's own deadline, so it answers on time.
       const left = () => Math.max(1_000, queueDeadline - Date.now());
       short = null;
-      const release = await lockFor(path.join(dir, "start.lock"), { describe: `cast check ${project}`, waitMs: left() });
+      lockedOut = null;
+      const release = await lockInQueue(path.join(dir, "start.lock"), `cast check ${project}`, left());
+      if (!release) {
+        endPastDeadline();
+        continue;
+      }
       try {
         const state = readWatchState(dir);
         if (state && isPidAlive(state.pid)) {
@@ -567,14 +612,15 @@ export async function startWhenSlotFrees(
           return false;
         }
         let queue = listQueue();
-        let ahead = queue.findIndex((t) => t.file === file);
+        ahead = queue.findIndex((t) => t.file === file);
         // A first pass starts only with a cold-build slot free; one behind the first in line also leaves the first's.
-        // A bun run waits for a run slot and for memory as the machine has it now (bunRunFits), and stops nothing.
+        // A bun run waits for a run slot and for memory as the machine has it now (bunRunFits), and stops nothing. One
+        // behind another bun run leaves that one's, wherever tsc's asks stand between them.
         const bunRoom = (): boolean => {
-          const runs = listWatchers().filter(isBunRun).length;
-          coldRunning = runs >= coldCap ? runs : 0;
-          const fits = bunRunFits(runs, coldCap, opts.maxWatchers !== undefined ? 0 : machineCapacity(root, `${project}.bun-check`).needBytes ?? 0, opts.maxWatchers !== undefined ? null : machineMemoryProbe.read());
-          bunShort = !fits && !coldRunning;
+          const head = queue.slice(0, Math.max(ahead, 0)).find((t): t is QueueTicket & { bunRun: number } => !!t.bunRun);
+          const { fits, running, short } = bunRunRoom(root, project, coldCap, head);
+          coldRunning = running;
+          bunShort = short;
           return fits;
         };
         const coldSlotFree = (): boolean => {
@@ -596,8 +642,10 @@ export async function startWhenSlotFrees(
           return makeRoom(withHeadNeed(capacity(), machineCapacity(head.root, head.project).needBytes ?? 0), () => {}, Date.now(), opts.protect, false) !== null;
         };
         if (ahead === 0 || (ahead > 0 && fitsBehind())) {
-          const releaseCapacity = await lockFor(path.join(checkHome(), "capacity.lock"), { describe: "cast check watcher start", waitMs: Math.min(60_000, left()) });
-          try {
+          // Held until the new watcher is up: other asks count it by the state file it writes then, and one that looked
+          // sooner would take the same slot and the same memory.
+          const releaseCapacity = await lockInQueue(path.join(checkHome(), "capacity.lock"), "cast check watcher start", Math.min(opts.capacityTryMs ?? CAPACITY_TRY_MS, left()));
+          if (releaseCapacity) try {
             // The order again, under the lock every start takes: ranks.json may have changed since the read above, and
             // two asks that each read themselves first in line must not both start as the first.
             queue = listQueue();
@@ -612,30 +660,15 @@ export async function startWhenSlotFrees(
               for (const w of evicted) opts.note(`stopped the ${w.project} watcher for ${w.root} (${w.inProgress ? "a pass nobody waits on" : "idle"}, asked ${Math.round((Date.now() - (w.askedAt ?? w.startedAt)) / 60_000)}m ago) to stay ${limit} on this machine`);
               const small = thisMachineTooSmall(root);
               if (small) opts.note(small);
-              const logFrom = (() => { try { return fs.statSync(logPath(dir)).size; } catch { return 0; } })();
-              // A job still running under this label (a watcher just evicted, still on its way out) would make launchd
-              // leave the start alone, and the ask would wait for a watcher that never comes.
-              const label = watcherLabel(dir);
-              // A bun run unloads its job on the way out with a detached call that can land after the next run's start
-              // under the same label and kill it, so a run also waits for that unload (a job killed outright stays
-              // loaded; the start reloads it after the wait).
-              for (const settle = Date.now() + 5_000; Date.now() < settle && (opts.bunRun ? launchdHolds(label) !== "gone" : launchdHolds(label) === "running"); ) await sleep(250);
-              opts.start(root, target);
-              logWatcherEvent("start", { project, root });
-              fs.rmSync(queuedAtPath(dir), { force: true });
-              opts.note(opts.startNote ?? `starting the ${project} typecheck watcher for ${root} (first pass builds the whole program; later asks take seconds)`);
-              const deadline = Date.now() + 30_000;
-              const live = opts.isUp ?? (() => { const s = readWatchState(dir); return !!s && isPidAlive(s.pid); });
-              while (Date.now() < deadline && !live()) await sleep(200);
-              if (!live()) throw withRoomNow(watcherDeath(project, dir, "did not start", logFrom), root, project);
+              await bringUp(target, root, opts, leaveQueue);
               return true;
             }
           } finally {
             releaseCapacity();
           }
         }
-        if (`${ahead}:${coldRunning}:${bunShort}:${!!short}` !== lastNote) {
-          lastNote = `${ahead}:${coldRunning}:${bunShort}:${!!short}`;
+        if (`${ahead}:${coldRunning}:${bunShort}:${!!short}:${!!lockedOut}` !== lastNote) {
+          lastNote = `${ahead}:${coldRunning}:${bunShort}:${!!short}:${!!lockedOut}`;
           const live = listWatchers();
           const busy = live.map((w) => w.project).join(", ");
           if (ahead !== 0) cap = capacity();
@@ -643,10 +676,14 @@ export async function startWhenSlotFrees(
           // Name what actually blocks it: every slot taken, or memory.
           const room = cap.budgetBytes === undefined || live.length >= cap.maxWatchers ? `the ${cap.maxWatchers} typecheck slot${cap.maxWatchers === 1 ? "" : "s"}` : `typecheck memory (needs ${fmtGb(cap.needBytes ?? 0)} of ${fmtGb(cap.budgetBytes)})`;
           const cold = `waiting for ${coldRunning} ${slots}${coldRunning === 1 ? "" : "s"} to finish (${coldCap} ${opts.bunRun ? "" : `first pass${coldCap === 1 ? "" : "es"} `}at a time on this machine)`;
-          opts.note(short && ahead === 0 && !coldRunning
+          // flow-check.sh reads these, and the one on starting, for the line on the run's page: an ask that is not first
+          // says how many stand ahead of it.
+          opts.note(lockedOut
+            ? `queued: other asks are starting watchers, one at a time (${lockedOut}); trying again`
+            : short && ahead === 0 && !coldRunning
             ? `queued for memory: ${floorWords(project, short)}; starting when memory frees, or after ${waitWords(queueDeadline - queuedSince)} exiting 2, this machine could not check (cast queue lists them)`
             : bunShort
-            ? `queued: the machine has less memory free than the ${project} bun check needs beside the runs in flight; starting when it does (cast queue lists them)`
+            ? `queued: ${ahead > 0 ? `${ahead} ask${ahead === 1 ? "" : "s"} ahead, ` : ""}the machine has less memory free than the ${project} bun check needs beside the runs in flight; starting when it does (cast queue lists them)`
             : coldRunning && ahead === 0
             ? `queued: ${cold}; starting when one does (cast queue lists them)`
             : coldRunning
@@ -658,11 +695,12 @@ export async function startWhenSlotFrees(
       } finally {
         release();
       }
-      if (Date.now() > queueDeadline && short) throw new CheckFailure(`this machine could not check ${project}: after ${Math.round((Date.now() - queuedSince) / 1000)}s in the queue, ${floorWords(project, short)}`, "no-room");
-      if (Date.now() > queueDeadline) throw new CheckFailure(`the ${project} typecheck is still queued after ${Math.round((Date.now() - queuedSince) / 1000)}s: ${coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)` : bunShort ? "the machine has not had the memory it needs free beside the bun check runs in flight" : `the live watchers hold passes someone is waiting on or were asked in the last ${RECENT_ASK_MS / 60_000} min`}`, "busy", { live: liveWords(listWatchers()) });
+      endPastDeadline();
       await sleep(1_000);
     }
   } finally {
-    fs.rmSync(file, { force: true });
+    leaveQueue();
+    if (gaveUp && holder) keepPlace(file, holder);
+    else fs.rmSync(file, { force: true });
   }
 }

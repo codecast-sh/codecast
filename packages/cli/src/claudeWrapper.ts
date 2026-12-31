@@ -5,11 +5,12 @@ import * as os from "os";
 import { ConvexHttpClient } from "convex/browser";
 import { hasTmux, tmuxExecSync } from "./tmux.js";
 import { routeTmuxArgs } from "./tmuxRoute.js";
-import { clientAcceptsBracketedPaste, pasteTextIntoPane } from "./tmuxPaste.js";
+import { agentLaunchLine, clientAcceptsBracketedPaste, pasteTextIntoPane } from "./tmuxPaste.js";
 import type { Config } from "./config/types.js";
 import { readAuthConfig } from "./config/readAuthConfig.js";
 import { resolveClaudeInstall, stableClaudeBinary } from "./stableClaudeBinary.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { TEMP_FILE_MODE, agentTempDir } from "./tempFiles.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps } from "./pollMessage.js";
 
 const CONFIG_DIR = defaultConfigDir();
@@ -36,12 +37,11 @@ function ensureInboxDir(): void {
   }
 }
 
-const LOG_FILE = "/tmp/codecast-claude.log";
 
 function log(message: string): void {
   const timestamp = new Date().toISOString();
   const line = `[codecast-claude ${timestamp}] ${message}\n`;
-  fs.appendFileSync(LOG_FILE, line);
+  fs.appendFileSync(path.join(agentTempDir("claude"), "codecast-claude.log"), line, { mode: TEMP_FILE_MODE });
 }
 
 function getTtyPath(): string | null {
@@ -220,7 +220,7 @@ export async function runClaudeWrapper(args: string[]): Promise<void> {
       tmuxExecSync(["new-session", "-d", "-s", tmuxSessionName, "-n", "claude", "-x", "200", "-y", "50"]);
       const envVars = `CODECAST_MANAGED_SESSION='${sessionId}' CODECAST_SESSION_ID='${sessionId}'`;
       const launchLine = `${envVars} ${claudePath} ${args.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(" ")}`;
-      tmuxExecSync(["send-keys", "-t", tmuxSessionName, launchLine, "Enter"]);
+      tmuxExecSync(["send-keys", "-t", tmuxSessionName, agentLaunchLine(launchLine), "Enter"]);
       log(`Created tmux session and started Claude`);
 
       // Attach to the tmux session

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkIdleMinutes, createHostPlan, provisionArgv, type CreateHostOptions } from "./create";
+import { checkIdleMinutes, createHostPlan, defaultDiskGb, launchedNow, provisionArgv, type CreateHostOptions } from "./create";
 import { macBaseScript, macDaemonScript } from "./provisionMac";
 import { kcpassword, macDesktopScript, macLoginScript, parseMacDesktop } from "./macLogin";
 import { hostReleaseScript } from "./installRelease";
@@ -11,13 +11,36 @@ const options: CreateHostOptions = { name: "dev", key: "~/.ssh/dev.pem", keyName
 describe("remote machine launch", () => {
   test("Linux launches one machine with IMDSv2, stop on shutdown, and a repeatable request token", () => {
     const plan = createHostPlan("linux", options);
-    expect(plan.type).toBe("t3.large");
+    expect(plan.type).toBe("t3.2xlarge");
+    expect(() => createHostPlan("linux", { ...options, type: "t3.large" })).toThrow("cloud hosts get at least 32 GB");
     expect(plan.args).toContain("HttpTokens=required,HttpEndpoint=enabled");
     expect(plan.args).toContain("--associate-public-ip-address");
     expect(JSON.parse(plan.args[plan.args.indexOf("--tag-specifications") + 1]!)[0].Tags).toContainEqual({ Key: "codecast-launch-token", Value: plan.clientToken });
     expect(plan.args[plan.args.indexOf("--count") + 1]).toBe("1");
     expect(plan.args.at(-1)).toBe(createHostPlan("linux", options).args.at(-1));
     expect(plan.args.at(-1)).not.toBe(createHostPlan("linux", { ...options, name: "other" }).args.at(-1));
+  });
+  test("custom Linux launches require verified memory at or above the floor", () => {
+    const launch = (type: string, memoryGb?: number) => createHostPlan("linux", { ...options, type }, memoryGb);
+    expect(() => launch("m5.large")).toThrow("verify");
+    expect(() => launch("m5.large", 8)).toThrow("at least 32 GB");
+    expect(() => launch("m5.large", NaN)).toThrow("verify");
+    expect(launch("m5.2xlarge", 32).type).toBe("m5.2xlarge");
+  });
+  test("with no disk named, a host gets the usual size or its image's when that is larger", () => {
+    expect(defaultDiskGb("linux")).toBe(80);
+    expect(defaultDiskGb("linux", 30)).toBe(80);
+    expect(defaultDiskGb("linux", 300)).toBe(300);
+    expect(defaultDiskGb("mac", 100)).toBe(200);
+    expect(createHostPlan("linux", { ...options, disk: undefined }).disk).toBe(80);
+  });
+  test("a repeated launch request that AWS answers with an earlier machine is not a new launch", () => {
+    const at = Date.parse("2026-12-30T21:08:00Z");
+    const fresh = { InstanceId: "i-abc", LaunchTime: "2026-12-30T21:08:01+00:00" };
+    expect(launchedNow(fresh, [], at)).toBe(true);
+    expect(launchedNow(fresh, [{ id: "i-abc" }], at)).toBe(false);
+    expect(launchedNow({ ...fresh, LaunchTime: "2026-12-30T20:00:00+00:00" }, [], at)).toBe(false);
+    expect(launchedNow({ InstanceId: "i-abc" }, [], at)).toBe(false);
   });
   test("Mac requires an explicitly allocated host and names the continuing cost", () => {
     expect(() => createHostPlan("mac", options)).toThrow("--dedicated-host");

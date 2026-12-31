@@ -23,7 +23,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 export function defaultConfigDir(): string {
-  return process.env.CODECAST_DIR || path.join(process.env.HOME || os.homedir(), ".codecast");
+  return process.env.CODECAST_DIR || homeConfigDir();
+}
+
+/** The state directory a home folder holds, whatever CODECAST_DIR says: where another account's or the service's daemon keeps its own. */
+export function homeConfigDir(home: string = process.env.HOME || os.homedir()): string {
+  return path.join(home, ".codecast");
 }
 
 /**

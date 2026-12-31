@@ -150,8 +150,8 @@ describe("callTitle", () => {
     expect(callTitle({ room_key: "session:unknown", place: null }, store as any)).toBe("Untitled huddle");
     expect(callTitle({ room_key: "channel:nope", place: null }, store as any)).toBe("Untitled huddle");
     expect(callTitle({ room_key: "rec:1fad0bfc-aaaa" }, store as any)).toBe("Untitled voice note");
-    expect(callTitle({ room_key: "session:unknown", place: null }, store as any, { untitled: "Typed huddle, nothing said" })).toBe(
-      "Typed huddle, nothing said",
+    expect(callTitle({ room_key: "session:unknown", place: null }, store as any, { untitled: "Typed huddle, no transcript" })).toBe(
+      "Typed huddle, no transcript",
     );
   });
   test("a session the store never loaded takes the server's place before the guest", () => {

@@ -162,6 +162,31 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // (pinned_done_priority_aside_verdict_asks); an armed --spawn trigger the
   // session created is an exact wake (pinned_dormant_spawn_trigger_3h). No older fixture moved.
   42: "58090f566a3a0e0a",
+  // v43 (ct-116717): a session its machine does not serve keeps its dormant or
+  // done pin while only machines wait on it (machine-away.json, new). No older fixture moved.
+  43: "84a372bf43286f1b",
+  // v44 (ct-117726): a standing session is out of hidden while a person's
+  // message waits in its queue (anchor_person_waiting, new); a machine's
+  // leaves it hidden (anchor_machine_waiting, new). No older row moved.
+  44: "8baa2012dcca6d8c",
+  // v45: a fire-and-forget session a person closed after its start is no longer
+  // under its birth hide, so it files stashed (faf_closed_later, new). No older row moved.
+  45: "25c4419d2d48f8dd",
+  46: "6b680af1ba39c5c1",
+  47: "16c9b783fb967967",
+  48: "f919474685a3026e",
+  49: "f919474685a3026e",
+  // v50 (ct-117011): a session with no messages whose start was refused needs
+  // input though its brief is queued (refused-start). No older fixture moved.
+  50: "ae1823eb233b04c7",
+  // v51: a machine turn's resume hint leaves a dormant pin carried while a wake stands (hinted, new). No older row moved.
+  51: "fb4411d0e118d188",
+  // v52 (ct-122138): stops codecast continues by itself. No older fixture moved.
+  52: "fb4411d0e118d188",
+  53: "fb4411d0e118d188",
+  // v54 (ct-120153): a subagent its parent's end released holds no nested seat
+  // once finished (finishedChild). No fixture row is released from a parent, so none moved.
+  54: "fb4411d0e118d188",
 };
 
 type Expected = {

@@ -502,6 +502,11 @@ describe("a branch's carry", () => {
     expect(git(worktree, "rev-parse", "HEAD")).toBe(loose);
     git(worktree, "checkout", "--quiet", "-b", "unpushed");
     await expect(refreezeSessionChange(here, runDir, worktree)).rejects.toThrow(/push the fix to feat, not unpushed/);
+    // A branch origin has since deleted holds it nowhere either, whatever the bookmark here says.
+    git(worktree, "push", "--quiet", "origin", "unpushed");
+    git(worktree, "push", "--quiet", "origin", ":unpushed");
+    git(worktree, "update-ref", "refs/remotes/origin/unpushed", loose);
+    await expect(refreezeSessionChange(here, runDir, worktree)).rejects.toThrow(/it holds 1 commit no branch on origin has/);
     expect(git(here, "rev-parse", "feat")).toBe(tip);
   }, 180_000);
 

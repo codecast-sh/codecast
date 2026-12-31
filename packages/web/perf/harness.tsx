@@ -12,14 +12,16 @@
 import { JSDOM } from "jsdom";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { freezeCoarseClocks } from "./clocks";
+import { PALETTE_SCALE, paletteRows, type PaletteKind } from "./paletteRows";
 import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities, type Lent, type PrioritiesWorkload } from "./prioritiesHarness";
+import { convId, ME, messages, now, ownersRead, PRIORITIES_SESSIONS_AT, ROLE_ID, sessionRows } from "./syntheticCache";
 
 // The -modern workloads are the same inbox with the Modern style on (its
 // session card, ModernSessionCardView, and section header): the same budgets.
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "switch-with-rail" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-selection-pointer" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -153,7 +155,7 @@ console.error = (...args: unknown[]) => { if (String(args[0]).includes("not wrap
 let rendered = new Map<string, number>();
 let mounted = new Map<string, number>();
 let lastCurrent = new WeakSet<object>();
-const typeName = (t: any) => typeof t === "string" ? null : t?.displayName || t?.name || t?.type?.displayName || t?.type?.name || null;
+const typeName = (t: any): string | null => typeof t === "string" ? null : t?.displayName || t?.name || (t?.type ? typeName(t.type) : null) || (t?.render ? typeName(t.render) : null);
 // A lazy component's elementType is the lazy wrapper, which has no name; its
 // type is the component it resolved to.
 const fiberName = (f: any) => typeName(f.elementType) ?? typeName(f.type);
@@ -177,12 +179,18 @@ const fiberName = (f: any) => typeName(f.elementType) ?? typeName(f.type);
     // PERF_COMMITS=1 logs what each commit rendered, for finding a commit
     // nothing on screen asked for.
     if (before && process.env.PERF_HOOKS) {
-      const find = (f: any): any => { const st = [f]; while (st.length) { const x = st.pop(); if (fiberName(x) === process.env.PERF_HOOKS && x.alternate) return x; if (x.child) st.push(x.child); if (x.sibling) st.push(x.sibling); } return null; };
+      const find = (f: any): any => { const st = [f]; while (st.length) { const x = st.pop(); if (fiberName(x) === process.env.PERF_HOOKS && x.alternate && x.memoizedState) return x; if (x.child) st.push(x.child); if (x.sibling) st.push(x.sibling); } return null; };
       const f = find(fiberRoot.current);
       if (f && f.flags & 1) {
         const changed: string[] = [];
         let a = f.memoizedState, b = f.alternate.memoizedState, i = 0;
-        while (a && b) { if (a.queue && a.memoizedState !== b.memoizedState) changed.push(`#${i}=${String(JSON.stringify(a.memoizedState) ?? a.memoizedState).slice(0, 60)}`); a = a.next; b = b.next; i++; }
+        while (a && b) {
+          if (a.queue && a.memoizedState !== b.memoizedState) {
+            const value = a.memoizedState;
+            changed.push(`#${i}=${value === null || typeof value !== "object" ? String(value).slice(0, 60) : Array.isArray(value) ? `Array(${value.length})` : "object"}`);
+          }
+          a = a.next; b = b.next; i++;
+        }
         const propsChanged = f.memoizedProps !== f.alternate.memoizedProps;
         console.log("hooks:", process.env.PERF_HOOKS, propsChanged ? "props" : "", changed.join(" ") || "(context/parent)");
       }
@@ -206,6 +214,8 @@ const { ConvexProviderWithAuth } = await import("convex/react");
 const { getFunctionName } = await import("convex/server");
 const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../store/inboxStore");
+const { flushAnswers } = await import("../lib/queryAnswers");
+const { flushSyncPublishes } = await import("../store/syncTransaction");
 // The store hydrates from IndexedDB as its module loads and writes
 // draftsHydrated once the first keys land. Let that happen before any world is
 // built, or a slow machine lands the write inside a measured action.
@@ -257,67 +267,7 @@ const convex = {
 const fetchAccessToken = async () => "perf";
 const useAuth = () => ({ isLoading: false, isAuthenticated: true, fetchAccessToken });
 
-// --- Synthetic cache --------------------------------------------------------
-
-const ME = "user_perf";
-// The inbox reads the real clock (it drops sessions untouched for 30 days), so
-// this cache is dated from the start of the previous hour: every heartbeat is an
-// hour old wherever in the hour a run starts (from this hour, runs in its first
-// minutes saw sessions live: 57 cards, not 51). /priorities keeps a fixed date
-// for the sessions it does not link (prioritiesHarness), as its counts were.
-const now = Math.floor(Date.now() / 3_600_000) * 3_600_000 - 3_600_000;
-const PRIORITIES_SESSIONS_AT = Date.UTC(2026, 10, 7, 12);
-export const convId = (i: number) => `jx7${String(i).padStart(29, "0")}`;
-
-function sessionRows(n: number, at = now): Record<string, any> {
-  const out: Record<string, any> = {};
-  for (let i = 0; i < n; i++) {
-    const id = convId(i);
-    out[id] = {
-      _id: id, session_id: `s-${i}`, title: `Session ${i}: ${["fix the sync race", "ship the inbox", "profile typing", "review the diff"][i % 4]}`,
-      user_id: i % 7 ? ME : "user_teammate", agent_type: i % 13 ? "claude_code" : "codex",
-      status: i % 9 ? "completed" : "active", is_idle: i % 9 !== 0, agent_status: i % 9 ? "idle" : "working",
-      message_count: 200 + (i % 50), updated_at: at - i * 60_000, started_at: at - i * 120_000, last_heartbeat: at,
-      project_path: `/src/p${i % 40}`, git_branch: "main",
-      // Structured overlay facts on some rows, so a payload carries objects
-      // the overlay must compare by value.
-      ...(i % 11 === 0 ? { activity: { text: `editing file${i}.ts`, tool: "Edit", at: at - i * 1000 } } : {}),
-      ...(i % 17 === 0 ? { open_tasks: [{ id: `task-${i}`, kind: "background", started_at: at - 600_000, tool_use_id: `tool-${i}`, description: "Watch the build", command: "sleep 60" }] } : {}),
-    };
-  }
-  return out;
-}
-
-// One exchange: a prompt, then an answer of markdown with a list and a code
-// fence, the shape most transcript rows have.
-function messages(conv: string, n: number): any[] {
-  const out: any[] = [];
-  for (let i = 0; i < n; i++) {
-    const user = i % 2 === 0;
-    out.push({
-      _id: `${conv.slice(0, 20)}m${String(i).padStart(11, "0")}`, conversation_id: conv, role: user ? "user" : "assistant",
-      timestamp: now - (n - i) * 30_000,
-      content: user
-        ? `Prompt ${i}: look at the sync layer and tell me why the inbox jumps when a session finishes.`
-        : `## Answer ${i}\n\nThe jump comes from **two writes** in one frame:\n\n- the placement clock\n- the liveness hold\n\n\`\`\`ts\nexport function settle(rows: Row[]) {\n  return rows.filter((r) => r.idle).map((r) => r.id);\n}\n\`\`\`\n\nLast line of answer ${i} in ${conv.slice(-6)}.`,
-    });
-  }
-  return out;
-}
-
-// An owners read (sessionOwnership.listOwnersFor's shape) for session i: the
-// viewer, a teammate on every third, a role on every fifth.
-const ROLE_ID = "jd7perfrole00000000000000000000";
-function ownersRead(i: number) {
-  const id = convId(i);
-  const people = [{ user_id: ME, name: "Perf", email: null, added_by: ME, added_at: now - i * 1000 }];
-  if (i % 3 === 0) people.push({ user_id: "user_teammate", name: "Teammate", email: null, added_by: ME, added_at: now - i * 1000 + 1 });
-  return {
-    session_owners: true, conversation_id: id, people,
-    role: i % 5 === 0 ? { role_id: ROLE_ID, short_id: "or-1", handle: "evals", name: "Eval Suite lead" } : null,
-    parent_session: null, implicit_starter: null, starter_id: ME, role_started: false, can_edit: true, owners_changed_at: now - i * 1000,
-  };
-}
+// --- Seeding the store ------------------------------------------------------
 
 async function seedStore(sessions: number, owners = false) {
   const st = useInboxStore.getState() as any;
@@ -395,9 +345,20 @@ async function until(check: () => boolean, what: string, maxMs = 30_000) {
 // "name xN" per distinct value, most frequent first.
 const tally = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([x, n]) => `${x} x${n}`);
 
+// A pane is ready once its comments rail is on the page: the rail loads as a
+// chunk of its own and writes its width to the store as it mounts. On a busy
+// host the chunk outlasts settle's quiet window, and that write was counted
+// against the first run (append 2 for 1, switch 1 for 2).
+const railMounted = () => until(() => !!host.querySelector("[data-comment-rail]"), "the comments rail to mount");
+
 // Everything one action caused: React commits, store writes, Convex asks, DOM
-// mutations and forced layouts.
+// mutations and forced layouts. Query answers are written to the store a while
+// after they arrive (lib/queryAnswers): the setup's are written before the
+// count starts and the action's before it ends, so no timer decides which run
+// a write falls in.
+const landAnswers = () => act(async () => { flushAnswers(); flushSyncPublishes(); });
 async function measure(action: () => Promise<void>): Promise<Report> {
+  await landAnswers();
   commits = 0;
   renderMs = 0;
   commitMs = [];
@@ -409,6 +370,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   const storeKeys = new Set<string>();
   const unsub = useInboxStore.subscribe((next: any, prev: any) => {
     storeWrites++;
+    if (process.env.PERF_WRITES) console.log("perf store write", Object.keys(next).filter((k) => next[k] !== prev[k]), new Error().stack);
     for (const k in next) if (next[k] !== prev[k]) storeKeys.add(k);
   });
   // DOM changes under the host and inside every shadow root (the diff viewer
@@ -421,6 +383,7 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   if (scanShadowRoots) for (const el of host.querySelectorAll("*")) if (el.shadowRoot) watch(el.shadowRoot);
   onShadowRoot = watch;
   await action();
+  await landAnswers();
   onShadowRoot = null;
   mutations += mo.takeRecords().length;
   mo.disconnect();
@@ -441,23 +404,45 @@ async function measure(action: () => Promise<void>): Promise<Report> {
 type Bench = { run: () => Promise<Report>; reset: () => Promise<void> };
 let bench: Bench | null = null;
 
+// The conversation view with its comment rail already loaded. The rail is lazy
+// and writes the store once as it mounts, so on a loaded machine a chunk that
+// arrived after setup settled counted that write in the first run.
+async function conversationModules() {
+  const [view] = await Promise.all([import("../app/inbox/QueuePageClient"), import("../components/comments/CommentDock")]);
+  return view;
+}
+
 // Warm conversation switch: two conversations with the same 200 cached stamps,
 // visited once, over 2,000 sessions; a run switches until the last answer is on
 // screen. Ages count from the fixtures' instant: on the wall clock a minute
 // passing between paints rewrites every "Nm ago" (21 records became 27 and 31).
-async function setupSwitch(): Promise<Bench> {
-  const [{ InboxConversation }, { RelativeTimeNow }] = await Promise.all([import("../app/inbox/QueuePageClient"), import("../lib/conversationFormat")]);
+async function setupSwitch(withRail = false): Promise<Bench> {
+  const [{ InboxConversation }, { RelativeTimeNow }] = await Promise.all([conversationModules(), import("../lib/conversationFormat")]);
   await seedStore(2000);
   const [a, b] = [convId(1), convId(2)];
   for (const id of [a, b]) useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
   mount();
   let current = a;
+  const { SessionListPanel } = await import("../components/GlobalSessionPanel");
+  function SwitchSurface() {
+    const id = useInboxStore(s => s.currentSessionId)!;
+    return <RelativeTimeNow.Provider value={now}>
+      <SessionListPanel activeSessionId={id} onSessionSelect={useInboxStore.getState().setCurrentSession} />
+      <InboxConversation sessionId={id} isIdle autoFocusInput={false} />
+    </RelativeTimeNow.Provider>;
+  }
+  if (withRail) {
+    useInboxStore.getState().setCurrentSession(a);
+    await render(<SwitchSurface />);
+  }
   const show = async (id: string) => {
     current = id;
-    await render(<RelativeTimeNow.Provider value={now}><InboxConversation sessionId={id} isIdle autoFocusInput={false} /></RelativeTimeNow.Provider>);
+    if (withRail) await act(async () => { useInboxStore.getState().setCurrentSession(id); });
+    else await render(<RelativeTimeNow.Provider value={now}><InboxConversation sessionId={id} isIdle autoFocusInput={false} /></RelativeTimeNow.Provider>);
     await until(() => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`), `conversation ${id} to paint`);
   };
   await show(a);
+  await railMounted();
   await settle();
   await show(b);
   await settle();
@@ -474,13 +459,14 @@ async function setupSwitch(): Promise<Bench> {
 // takes), until its text is drawn. The other rows have nothing new to show,
 // so this is the re-render that memoization exists for.
 async function setupAppend(): Promise<Bench> {
-  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  const { InboxConversation } = await conversationModules();
   await seedStore(2000);
   const a = convId(1);
   useInboxStore.getState().setMessages(a, messages(a, 200), { hasMoreAbove: true, initialized: true });
   mount();
   await render(<InboxConversation sessionId={a} isIdle autoFocusInput={false} />);
   await until(() => host.textContent!.includes(`Last line of answer 199 in ${a.slice(-6)}`), `conversation ${a} to paint`);
+  await railMounted();
   await settle();
   let n = 200;
   return {
@@ -599,6 +585,23 @@ async function setupInboxHeartbeat(modern = false, owners = false): Promise<Benc
   };
 }
 
+// A route-owned rail has an explicit active session. The inbox's separate
+// remembered pointer can move without changing this rail's selected row.
+async function setupInboxSelectionPointer(): Promise<Bench> {
+  const { show } = await inboxPanel(true);
+  useInboxStore.getState().setCurrentSession(convId(11));
+  useInboxStore.getState().setCurrentSession(convId(12));
+  await show();
+  let n = 12;
+  return {
+    run: () => measure(async () => {
+      await act(async () => { n = n === 12 ? 11 : 12; useInboxStore.getState().setCurrentSession(convId(n)); });
+      await settle();
+    }),
+    reset: () => settle(),
+  };
+}
+
 // A push of the visible cards' owners reads (listOwnersFor), as fresh objects
 // a decoded push is, saying what the store already holds: it may write
 // nothing and re-render nothing. Its follow-up changes one card's owners.
@@ -673,38 +676,6 @@ async function setupDiff(): Promise<Bench> {
   };
 }
 
-// The command palette over a cache the size a busy account holds (measured on
-// one on 2026-11-25): 2,700 sessions, 29,000 rows in the session index, 52,000
-// tasks, 20,000 docs, 640 plans and 4,500 routines. PALETTE_SAMPLE names a JSON
-// file of real rows per kind ({ sessions: [...], tasks: [...], ... }) to clone
-// up to those counts instead of the synthetic rows; such a file holds private
-// data and stays out of git.
-const PALETTE_SCALE = { sessions: 2700, sessionIndex: 29000, tasks: 52000, docs: 20000, plans: 640, agentTasks: 4500 };
-type PaletteKind = keyof typeof PALETTE_SCALE;
-const WORDS = ["sync", "inbox", "palette", "deploy", "review", "typing", "search", "convex", "store", "release", "mobile", "audit", "fix", "ship", "plan", "docs", "call", "chat"];
-const words = (i: number, n: number) => Array.from({ length: n }, (_, k) => WORDS[(i * 7 + k * 13) % WORDS.length]).join(" ");
-function syntheticRow(kind: PaletteKind, i: number): any {
-  const at = now - i * 37_000;
-  const base = { _id: `${kind.slice(0, 2)}7${String(i).padStart(29, "0")}`, _creationTime: at, updated_at: at, created_at: at, user_id: i % 5 ? ME : "user_teammate", team_id: "team_perf", workspace: i % 3 ? "team:team_perf" : `user:${ME}` };
-  switch (kind) {
-    case "sessions": return { ...sessionRows(1)[convId(0)], ...base, _id: convId(i), title: `Session ${i}: ${words(i, 5)}`, project_path: `/src/p${i % 40}` };
-    case "sessionIndex": return { _id: convId(PALETTE_SCALE.sessions + i), agent_type: "claude_code", first_prompt: `${words(i, 30)}`, idle_summary: words(i + 1, 12), message_count: 40 + (i % 300), project_path: `/src/p${i % 40}`, title: `Indexed ${i}: ${words(i, 4)}`, updated_at: at - 40 * 86_400_000 };
-    case "tasks": return { ...base, short_id: `ct-${i}`, title: `Task ${i}: ${words(i, 6)}`, description: words(i, 120), status: ["open", "in_progress", "done", "dropped"][i % 4], priority: "medium", task_type: "task", triage_status: "active", project_path: `/src/p${i % 40}` };
-    case "docs": return { ...base, title: `Doc ${i}: ${words(i, 5)}`, doc_type: i % 9 ? "note" : "plan", author_name: "Perf" };
-    case "plans": return { ...base, short_id: `pl-${i}`, title: `Plan ${i}: ${words(i, 5)}`, status: i % 4 ? "active" : "done" };
-    case "agentTasks": return { ...base, short_id: `tr-${i}`, title: `Routine ${i}: ${words(i, 4)}`, prompt: words(i, 40), status: i % 3 ? "completed" : "scheduled" };
-  }
-}
-function paletteRows(kind: PaletteKind, sample: any[] | undefined): any[] {
-  const n = PALETTE_SCALE[kind];
-  if (!sample?.length) return Array.from({ length: n }, (_, i) => syntheticRow(kind, i));
-  return Array.from({ length: n }, (_, i) => {
-    const row = sample[i % sample.length];
-    const id = `${String(row._id).slice(0, 20)}${String(i).padStart(12, "0")}`;
-    return { ...row, _id: id, title: `${row.title ?? ""} ${i}`, updated_at: (row.updated_at ?? now) - i * 1000 };
-  });
-}
-
 async function setupPalette(mode: "open" | "type" | "idle"): Promise<Bench> {
   const typing = mode !== "open";
   const { PaletteHost } = await import("../components/shell/ShellHosts");
@@ -712,7 +683,8 @@ async function setupPalette(mode: "open" | "type" | "idle"): Promise<Bench> {
   const st = useInboxStore.getState() as any;
   st._setDispatch?.(async () => undefined);
   useInboxStore.setState({ sessions: {}, conversations: {}, currentUser: sample.currentUser ?? { _id: ME, name: "Perf" }, clientStateInitialized: true, ...(sample.mentionIndex ? { mentionIndex: sample.mentionIndex } : {}) } as any);
-  for (const kind of Object.keys(PALETTE_SCALE) as PaletteKind[]) useInboxStore.getState().syncTable(kind as any, paletteRows(kind, sample[kind]) as any);
+  const world = { me: ME, now, session: sessionRows(1)[convId(0)], convId };
+  for (const kind of Object.keys(PALETTE_SCALE) as PaletteKind[]) useInboxStore.getState().syncTable(kind as any, paletteRows(world, kind, sample[kind]) as any);
   mount();
   await render(<PaletteHost />);
   const input = () => host.ownerDocument.querySelector<HTMLInputElement>("[cmdk-input]");
@@ -771,11 +743,13 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
+  "switch-with-rail": () => setupSwitch(true),
   append: setupAppend,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
   "inbox-load-modern": () => setupInboxLoad(true),
   "inbox-heartbeat-modern": () => setupInboxHeartbeat(true),
+  "inbox-selection-pointer": setupInboxSelectionPointer,
   "inbox-load-owners": () => setupInboxLoad(false, true),
   "inbox-heartbeat-owners": () => setupInboxHeartbeat(false, true),
   "inbox-owners-push": setupInboxOwnersPush,

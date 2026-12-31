@@ -129,7 +129,8 @@ off, names the most one call can cost. A stored moment (`mo-N`) is read from
 its kept body, or extracted afresh by the checkout's extractor with
 `--extract`. An agent judge is tried as the reviewing machines run it
 (agentReviewsHost.ts `tryAgentReviews`): one session per moment on a saved
-profile with room, with the checkout's prompt, CLAUDE.md and gateway, in run
+profile with room, with the checkout's prompt, CLAUDE.md and gateway (a
+moment the gateway refuses, LL8, is skipped and said so), in run
 directories of its own so no reviews pass hands them back; nothing is filed,
 and beside what each session found it prints what the published judge found
 on that moment. The pass ends with one card that says
@@ -196,7 +197,11 @@ same door errors and deploys use, `POST /cli/ingest/<key>`):
   checks are `shared/contracts/moments.ts`.
 - **It runs where it was published.** `cast line moments publish --source
   <name>` sends a checkout's extractors and judges, each at its file's git
-  blob sha, and names this machine as the one that runs them. Its daemon
+  blob sha, and names this machine and checkout as the ones that run them.
+  The checkout is the repository's own: a publish from a worktree is
+  refused, since the worktree goes when its work ends and every moment
+  after it would fail. A bare repository has no checkout of its own, so
+  its worktrees are where it publishes from. Its daemon
   claims due moments every minute (`/cli/moments/claim`), runs each extractor
   in the checkout the way a line station runs a script (its own process, the
   checkout as working directory, the event on stdin, a timeout), and hands
@@ -214,9 +219,16 @@ same door errors and deploys use, `POST /cli/ingest/<key>`):
   touches, so a finding's evidence lasts as long as the finding (sd-555).
   Setting keep also lifts the expiry of the source's bodies already under
   `moments/`; a body already under `moments-30d/` still goes at 30 days,
-  and going back to 30d applies to bodies stored from then on. Either
-  way the row holds only what indexes it, and a host-kept body reaches the
-  server only in hand, to be judged, and is never written there.
+  and going back to 30d applies to bodies stored from then on. With
+  review, a body goes as soon as the last agent review of it has filed,
+  failed for good or been cancelled, and 24 hours after it was read at the
+  latest, reviewed or not; a review's transcript is then kept without the
+  page and without what its tools returned. Codecast is keeping records for
+  now, so none of this deletes anything: review cannot be set, and a copy
+  let go of stays stored, named on its row (`dropped_key`, `aside_keys`) and read by
+  nothing, until @infra allows deletion (`lib/momentText.ts`). Either way
+  the row holds only what indexes it, and a host-kept body reaches the server only in hand, to
+  be judged, and is never written there.
 
 ## LL8. Judges and the call node
 
@@ -235,6 +247,23 @@ A codecast judge is a model call step: one prompt, one answer, no tools.
   way: deviations, each with the expectation id it breaks, a severity from 1
   to 10, what happened, the quote that shows it, and markers. A deviation
   citing an id the brief does not list is set aside, not filed.
+- **An agent judge's gateway may refuse.** A gateway that prints a `session`
+  address beside its env is asked for the subject right before each review
+  starts, since a moment's text waits in the queue and the product may no
+  longer let it out. It answers with an env for that one session, or refuses.
+  A review of a judge with a gateway goes only to a machine whose cast says it
+  asks (`asks_gateway` on its claim); it waits in the queue for one otherwise.
+  A refusal ends every review of the moment that waits or runs, on any machine,
+  for good (a machine still running one stops it at its next renewal) and lets go of
+  its text and every transcript kept of it, finished reviews' included. It
+  holds for every judge's review of the moment claimed with it, one whose own
+  gateway let it out included, and the machine keeps it on disk (no
+  conversation text) and sends it again until the server has it.
+  Only a gateway that leaves `session` out runs unasked: one that names it
+  wrongly, or answers with an env that is none, starts nothing.
+  Nothing starts without an answer: a gateway that cannot be reached or says
+  the product is unavailable (429, 502, 503, 504) leaves the review waiting its turn, and any
+  other error for a subject costs that review a try.
 - **Its decision.** Every run is a `judge_runs` row: the judge, its version,
   the moment, the expectations versions, the findings, the cost, and why it
   failed or was skipped. That row is the judge step's decision, which the

@@ -20,6 +20,7 @@ import { Room, RoomEvent, Track, TrackEvent, type LocalTrack } from "livekit-cli
 import { callSpeakerName, isAgentFaceIdentity } from "@codecast/shared/contracts";
 import { useInboxStore } from "../../store/inboxStore";
 import { storePacing } from "./scribePacing";
+import { traceScribeRepair } from "./scribeTrace";
 import { createScribeEngine, type ConvexHandle, type ScribeRoute, type ScribeStatus } from "./scribeEngine";
 
 export { GAP_MS, MAX_HOLD_MS, type ScribeStatus } from "./scribeEngine";
@@ -59,33 +60,49 @@ function attachTrack(
   track: MediaStreamTrack,
   speakerId: string,
   speakerName: string,
-) {
+): boolean {
   if (sid) keysBySid.set(sid, key);
-  engine.attach(key, track, speakerId, speakerName);
+  // Nothing comes out of a stopped track. Its replacement is on the way (a
+  // restart stops the old capture before it opens the new one).
+  if (track.readyState === "ended") return false;
+  return engine.attach(key, track, speakerId, speakerName);
 }
 
-/** The local mic track whose restarts the run follows. A device change
- *  (headphones connecting, a picked mic) restarts it in place: same
- *  publication and sid, a new MediaStreamTrack, the old one stopped with no
- *  event the room reports. Re-reading the room on `Restarted` moves the pipe
- *  onto the live track; without it the scribe's own voice goes silent. */
+/** The local mic track whose changes the run follows. Its MediaStreamTrack is
+ *  replaced in place, under the same publication and sid, and the old one is
+ *  stopped with no event the room reports: by a restart (headphones
+ *  connecting, a picked mic), and by a noise filter that is attached, rebuilt
+ *  or taken off (krispFilter), which is not a restart. A device change does
+ *  both, the filter last, so following the restart alone left the pipe on the
+ *  filter's stopped output and the scribe's own voice out of the transcript. */
 let watchedMic: LocalTrack | null = null;
-const onMicRestarted = () => attachRoomTracks();
+const onMicReplaced = () => attachRoomTracks();
+const MIC_REPLACED = [TrackEvent.Restarted, TrackEvent.TrackProcessorUpdate] as const;
 function watchLocalMic(track: LocalTrack | null) {
   if (track === watchedMic) return;
-  watchedMic?.off(TrackEvent.Restarted, onMicRestarted);
+  for (const e of MIC_REPLACED) watchedMic?.off(e, onMicReplaced);
   watchedMic = track;
-  watchedMic?.on(TrackEvent.Restarted, onMicRestarted);
+  for (const e of MIC_REPLACED) watchedMic?.on(e, onMicReplaced);
 }
 
-function attachRoomTracks() {
-  if (!room) return;
+/** How often the run looks at the room without being told to. The events cover
+ *  every replacement we know of; a track that moves without one costs that
+ *  person this long, where it used to cost them the rest of the huddle. */
+export const FOLLOW_ROOM_MS = 3_000;
+let followTimer: ReturnType<typeof setInterval> | null = null;
+
+/** Make the run's microphones the room's. Safe to call at any time: a pipe
+ *  already on the right track is left alone. Returns whose pipe had to be
+ *  opened. */
+function attachRoomTracks(): { me: boolean; others: number } {
+  const opened = { me: false, others: 0 };
+  if (!room) return opened;
   // Local mic.
   const micPub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
   const me = room.localParticipant;
   watchLocalMic(micPub?.track ?? null);
   if (micPub?.track?.mediaStreamTrack) {
-    attachTrack(
+    opened.me = attachTrack(
       `local:${micPub.trackSid}`,
       micPub.trackSid,
       micPub.track.mediaStreamTrack,
@@ -100,7 +117,7 @@ function attachRoomTracks() {
     if (isAgentFaceIdentity(p.identity)) continue;
     const pub = p.getTrackPublication(Track.Source.Microphone);
     if (pub?.isSubscribed && pub.track?.mediaStreamTrack) {
-      attachTrack(
+      const isNew = attachTrack(
         `${p.identity}:${pub.trackSid}`,
         pub.trackSid,
         pub.track.mediaStreamTrack,
@@ -109,8 +126,10 @@ function attachRoomTracks() {
         // the scribe's own caption tail says what the stored line will.
         callSpeakerName(p.identity, p.name || p.identity),
       );
+      if (isNew) opened.others += 1;
     }
   }
+  return opened;
 }
 
 /** Become the room's scribe, if the server says this client is it. Resolves
@@ -160,6 +179,11 @@ async function startScribeOnce(opts: {
     }
   };
   room.on(RoomEvent.TrackUnsubscribed, onGone as any);
+  followTimer = setInterval(() => {
+    const { me, others } = attachRoomTracks();
+    // A voice no event had brought: worth knowing which path skips its event.
+    if (me || others) traceScribeRepair(opts.roomKey, me ? "me" : "other");
+  }, FOLLOW_ROOM_MS);
   roomListener = () => {
     room?.off(RoomEvent.TrackSubscribed, onTrack);
     room?.off(RoomEvent.LocalTrackPublished, onTrack);
@@ -179,6 +203,8 @@ async function startScribeOnce(opts: {
 export async function stopScribe(opts?: { keepLive?: boolean; graceful?: boolean }): Promise<void> {
   roomListener?.();
   roomListener = null;
+  if (followTimer) clearInterval(followTimer);
+  followTimer = null;
   watchLocalMic(null);
   room = null;
   keysBySid.clear();

@@ -1,10 +1,10 @@
 // The screens a Changes story shows whatever its prose says: the screenshots
 // its sessions posted and the pages they published, read through the same
-// gate as its article (changesAccess.teamVisibleMedia, sessions the team sees
+// gate as its article (changesMedia.teamVisibleMedia, sessions the team sees
 // in full only). Stored on the row so the feed shows them for every story,
 // written or not; cleared with the prose whenever a story loses a session.
 import { v, type Infer } from "convex/values";
-import type { ChangesMedia } from "./changesAccess";
+import type { ChangesMedia } from "./changesMedia";
 
 export const storyScreenValidator = v.object({
   kind: v.union(v.literal("image"), v.literal("page")),

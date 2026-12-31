@@ -25,7 +25,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { shellQuote } from "./shellQuote.js";
 import { execFile } from "./proc.js";
-import { tmuxLiteralArg } from "./tmuxPaste.js";
+import { agentLaunchLine, tmuxLiteralArg } from "./tmuxPaste.js";
 import { TmuxDeliveryUncertainError } from "./tmuxDeliveryJournal.js";
 
 /** Source long commands from a private, self-removing script to fit the terminal line buffer. */
@@ -96,6 +96,7 @@ interface PaneLook { screen: string; readsKeys: boolean | null }
  * it whole on its prompt line. Throws LAUNCH_NOT_TAKEN when it never does.
  */
 export async function typeLineIntoShell(target: string, line: string, deps: PaneLaunchDeps, timing: PaneLaunchTiming = PANE_LAUNCH_TIMING): Promise<void> {
+  line = agentLaunchLine(line);
   const pause = deps.pause ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = deps.now ?? Date.now;
   const readsKeys = deps.readsKeys ?? ttyReadsKeys;

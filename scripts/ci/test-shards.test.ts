@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { junitTimes, shard, SUITES, testFiles } from "./test-shards";
+import { junitTimes, shard, SUITES, testFiles, timings } from "./test-shards";
 
 describe("test-shards", () => {
   test("every test file of each suite lands in exactly one shard", () => {
@@ -40,9 +40,19 @@ describe("test-shards", () => {
     expect(loads(1)).toEqual([60, 61]);
   });
 
+  test("shard 1 gets less when its job runs a step of its own", () => {
+    const times = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`f${i}`, 10]));
+    // Two workers and 10s of its own: 10 + 30/2 and 50/2, so both end at 25s.
+    expect(shard(Object.keys(times), times, 2, 2, 0, 10).map((s) => s.length)).toEqual([3, 5]);
+  });
+
   test("a file with no recorded time counts as the median", () => {
     const shards = shard(["slow", "new", "x", "y"], { slow: 9, x: 1, y: 1 }, 2);
     expect(shards.find((s) => s.includes("slow"))).toEqual(["slow"]);
+  });
+
+  test("the timings file names every file of a shard in ms, so bun starts the slowest and the unrecorded first", () => {
+    expect(timings(["slow", "new", "x", "zero"], { slow: 9.5, x: 1, zero: 0, elsewhere: 3 })).toEqual({ version: 1, files: { slow: 9500, new: 9500, x: 1000, zero: 1 } });
   });
 
   test("reads one time per file from bun's JUnit report", () => {

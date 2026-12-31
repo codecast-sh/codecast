@@ -14,7 +14,8 @@ const NATIVE_MARKERS = ["ios", "android", "expo-module.config.json", "react-nati
 // This list is FROZEN. Do not add a package to make this test pass: a package
 // that is new to package.json is, by definition, absent from binaries already
 // installed. Load it through optionalNative and give the caller a path for null.
-// Add a name here only after the oldest binary in the field contains it.
+// Add a name here only after the oldest binary in the field contains it: the first
+// version in ota-versions.json, which every update still reaches.
 const BASELINE = new Set([
   "expo",
   "expo-apple-authentication",

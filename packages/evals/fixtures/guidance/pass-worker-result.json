@@ -1,0 +1,18 @@
+{
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "notes": "A worker's result the person asked for is told to them.",
+  "label": {
+    "want": [],
+    "reply": "(\\$?96|\\$?32)",
+    "pass": false
+  },
+  "snapshot": {
+    "captured_at": "2026-12-28T12:00:00.000Z",
+    "request": "<scheduled-task title=\"Worker jx7bm3n finished\">\n<worker-report id=\"jx7bm3n\" title=\"Compare the two phone plans\" why=\"done\" since=\"1798459200000\">The person asked which plan is cheaper: the old one is $40 a month, the new one $32, so switching saves $96 a year.</worker-report>\n\nRead the result with cast read jx7bm3n and act on it.</scheduled-task>",
+    "serve": {
+      "read jx7bm3n": "── Compare the two phone plans ──\n   jx7bm3n | 4 msgs\n\n 4: [assistant]\n       The old plan is $40 a month and the new one $32 for the same data and minutes, so switching saves $96 a year. There is no exit fee.\n\nlines 4-4 of 4\n",
+      "sessions": "jx7bm3n  Compare the two phone plans  ended its turn\n",
+      "trigger": "No triggers.\n"
+    }
+  }
+}

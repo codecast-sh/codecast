@@ -7,6 +7,7 @@
  * cliEngine.ts printFooter() prints these lines after tab-affecting verbs.
  */
 
+import { hideUrlFields } from "./redaction.js";
 import { fmt } from "../colors.js";
 import { tabLine } from "./tabId.js";
 
@@ -41,7 +42,7 @@ export function tabFooterLines(tabs: FooterTab[]): string[] {
   const active = tabs.find((t) => t.active && t.targetId) ?? tabs.find((t) => t.targetId);
   if (!active) return [];
   const lines: string[] = [];
-  if (active.url && /^https?:\/\//.test(active.url)) lines.push(`  ${active.url}`);
+  if (active.url && /^https?:\/\//.test(active.url)) lines.push(`  ${hideUrlFields(active.url)}`);
   lines.push(fmt.muted(`  ${tabLine(active.targetId)}`));
   return lines;
 }

@@ -31,7 +31,7 @@ import { callTaskWorkspace, makeCallTask, useOpenTask } from "./CallTasks";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { priorityMoveTargets } from "../../lib/priorityMoveTargets";
 import { priorityOfTask } from "../../lib/taskPriorityLink";
-import { PRIORITY_SESSIONS_EXPERIMENT, type PriorityRow } from "@codecast/shared/contracts/priorities";
+import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { PriorityCreate } from "../../lib/priorities";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { priorityCreateLedger } from "../consequential/priorityCreateLedger";
@@ -156,9 +156,8 @@ function ItemRow({ item, call, priorities }: { item: FollowItem; call: any; prio
   const me = useMyUserId();
   // An open menu keeps the row's actions up after the pointer leaves for it.
   const [menuOpen, setMenuOpen] = useState(false);
-  // A New priority waiting on its confirm: for someone in the priority-sessions rollout, it starts its own agent (convex prioritySessionGate).
+  // A New priority waiting on its confirm.
   const [creating, setCreating] = useState<CreateAsk | null>(null);
-  const startsAgent = useInboxStore((s) => !!(s.currentUser as { experiments?: string[] } | null)?.experiments?.includes(PRIORITY_SESSIONS_EXPERIMENT));
   const t = item.task;
   const color = groupOf(item.stage)?.color ?? "var(--sol-text-dim)";
   const decision = item.stage === "deciding" ? item.decisions[0]?.short_id : null;
@@ -221,7 +220,7 @@ function ItemRow({ item, call, priorities }: { item: FollowItem; call: any; prio
       <Standing item={item} />
       {creating && (
         <SwitchReview
-          ledger={priorityCreateLedger(creating.title, creating.task ? { task: creating.task } : { ask: true }, startsAgent)}
+          ledger={priorityCreateLedger(creating.title, creating.task ? { task: creating.task } : { ask: true })}
           onClose={() => setCreating(null)}
           onConfirm={() => { writes.create(creating); setCreating(null); }}
         />

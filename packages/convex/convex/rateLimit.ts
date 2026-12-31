@@ -20,8 +20,13 @@ export class RateLimitError extends Error {
 // mostly touch different rows. A low limit keeps one row and stays exact.
 const CALLS_PER_SHARD = 64;
 const MAX_SHARDS = 8;
+// Counters that stay one row at any limit: their calls come one at a time from
+// one person, so the row is never contended, and a cut that falls at a random
+// count between a shard's share and the whole limit is worse than a retry.
+const SINGLE_COUNTER = new Set(["readAloud.chunk"]);
 
-export function rateLimitShards(limit: number): number {
+export function rateLimitShards(limit: number, endpoint?: string): number {
+  if (endpoint && SINGLE_COUNTER.has(endpoint)) return 1;
   return Math.max(1, Math.min(MAX_SHARDS, Math.floor(limit / CALLS_PER_SHARD)));
 }
 
@@ -40,7 +45,7 @@ export async function checkRateLimit(
   now: number = Date.now()
 ): Promise<void> {
   const windowStart = now - windowMs;
-  const shards = rateLimitShards(limit);
+  const shards = rateLimitShards(limit, endpoint);
   const shard = shards === 1 ? 0 : Math.floor(Math.random() * shards);
   const key = rateLimitShardKey(endpoint, shard);
   const shardLimit = Math.ceil(limit / shards);
@@ -80,16 +85,4 @@ export async function checkRateLimit(
   await ctx.db.patch(existing._id, {
     request_count: existing.request_count + count,
   });
-}
-
-/** Give back one count taken at `takenAt`, for work that turned out to cost
- *  nothing. A window opened since never held it. Only for a limit low enough
- *  to keep one counter row (rateLimitShards). */
-export async function refundRateLimit(ctx: MutationCtx, userId: Id<"users">, endpoint: string, takenAt: number): Promise<void> {
-  const row = await ctx.db
-    .query("rate_limits")
-    .withIndex("by_user_endpoint", (q) => q.eq("user_id", userId).eq("endpoint", endpoint))
-    .first();
-  if (!row || row.window_start > takenAt || row.request_count <= 0) return;
-  await ctx.db.patch(row._id, { request_count: row.request_count - 1 });
 }

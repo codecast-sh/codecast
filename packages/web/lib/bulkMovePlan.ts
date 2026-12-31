@@ -5,7 +5,7 @@
  * lib/migrationPlan's eligibility so a menu never offers a refused move.
  */
 import { deviceDisplayName, type Device } from "../components/DeviceBadge";
-import { eligibilityFor, type MigrationCandidate, type MigrationDevice } from "./migrationPlan";
+import { eligibilityFor, type EligibilityReasonCode, type MigrationCandidate, type MigrationDevice } from "./migrationPlan";
 
 /** The eligibility rule reads the migration-panel candidate shape; an inbox row carries the same facts under its own names. */
 export function asMigrationCandidate(s: any): MigrationCandidate {
@@ -37,11 +37,21 @@ export type BulkMovePlan = {
   /** Local-to-local re-homes: the destination laptop already holds (or can clone) the checkout. */
   reassign: any[];
   /** Sessions that stay, and why. */
-  skipped: Array<{ session: any; reason: string }>;
+  skipped: Array<{ session: any; code: EligibilityReasonCode; reason: string }>;
 };
 
-/** Which rail each session takes to `device`; pure, so the split is testable. */
-export function planBulkMove(sessions: any[], device: Device, devices: Device[]): BulkMovePlan {
+/** Which rail each session takes to `device`; pure, so the split is testable.
+ *  When `opts.isTeam` is true, every eligible session takes the cross-account
+ *  re-home rail (`reassign` → `performReparentSessionToDevice`), even when its
+ *  current owner is a cloud host, because the migration batch only plans over
+ *  the viewer's own registered devices. */
+export function planBulkMove(
+  sessions: any[],
+  device: Device,
+  devices: Device[],
+  opts?: { isTeam?: boolean },
+): BulkMovePlan {
+  const isTeam = !!opts?.isTeam;
   const target = asPlanDevices([device])[0];
   const plan = asPlanDevices(devices);
   const out: BulkMovePlan = { batch: [], reassign: [], skipped: [] };
@@ -50,15 +60,23 @@ export function planBulkMove(sessions: any[], device: Device, devices: Device[])
     if (!s?._id || seen.has(s._id)) continue;
     seen.add(s._id);
     const e = eligibilityFor(asMigrationCandidate(s), target, plan);
-    if (e.ok) { out.batch.push(s); continue; }
+    if (e.ok) {
+      if (isTeam) {
+        if (!device.online) out.skipped.push({ session: s, code: "target_offline", reason: `${deviceDisplayName(device)} is offline` });
+        else out.reassign.push(s);
+      } else {
+        out.batch.push(s);
+      }
+      continue;
+    }
     // Laptop → laptop is the existing re-home, not a migration: the plan
-    // refuses it with this reason precisely so a caller can route it there.
-    if (!device.is_remote && e.reason.startsWith("not on a cloud host")) {
-      if (!device.online) out.skipped.push({ session: s, reason: `${deviceDisplayName(device)} is offline` });
+    // refuses it with this code precisely so a caller can route it there.
+    if (!device.is_remote && e.code === "not_on_cloud") {
+      if (!device.online) out.skipped.push({ session: s, code: "target_offline", reason: `${deviceDisplayName(device)} is offline` });
       else out.reassign.push(s);
       continue;
     }
-    out.skipped.push({ session: s, reason: e.reason });
+    out.skipped.push({ session: s, code: e.code, reason: e.reason });
   }
   return out;
 }

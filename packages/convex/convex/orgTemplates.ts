@@ -28,7 +28,8 @@ import { seatPlace } from "./lib/seatPlace";
 import { trustOf } from "./lib/orgCaps";
 import type { OrgTemplateBindArgs, OrgTemplateBindResult, OrgTemplateBindSecret } from "@codecast/shared/contracts/orgTemplateBind";
 import { truncateStr } from "@codecast/shared/render";
-import { roleCharterOf } from "./lib/roleCharter";
+import { charterToEdit } from "./lib/roleCharter";
+import { storageUrl } from "./lib/storageUrl";
 
 /** The one value beside a workspace key that grants visibility: a template every workspace may hire. */
 export const CODECAST_TEMPLATE_ACCESS = "codecast";
@@ -177,7 +178,7 @@ export async function performRelease(ctx: Ctx, userId: Id<"users">, args: { temp
   if (!row) throw new Error("Template not found");
   const release = releaseOf(row, args);
   if (!release) throw new Error(`Release ${args.template_id}@${args.version} with this digest is not published`);
-  const storage_url = release.storage_id && ctx.storage ? await ctx.storage.getUrl(release.storage_id) : null;
+  const storage_url = await storageUrl(ctx, release.storage_id);
   return { template_id: row.template_id, version: release.version, digest: release.digest, status: release.status, manifest: release.manifest, storage_url: storage_url ?? null };
 }
 
@@ -282,7 +283,7 @@ export async function performWriteLoaderCharter(ctx: Ctx, userId: Id<"users">, a
   if (!row || row.phase !== "awaiting_host" || row.workspace !== (await resolveWorkspaceKey(ctx as any, project))) throw new Error(`No hire of ${args.instance} on this project is awaiting its host step; change the charter from the role page`);
   if (String(row.role_id) !== String(args.role_id)) throw new Error(`The hire ${args.instance} is for another role`);
   if (!/^\/[^\n']*[^/\n']$/.test(args.dir)) throw new Error("dir must be the project's absolute folder on the host");
-  const own = await roleCharterOf(ctx, (await ctx.db.get(args.role_id)) ?? {});
+  const own = await charterToEdit(ctx, (await ctx.db.get(args.role_id)) ?? {}, userId);
   const charter = withTemplateLoader(own, args.dir, args.instance);
   if (charter === own) return { role_id: args.role_id, charter };
   await performUpdateRole(ctx, userId, { role_id: String(args.role_id), charter, human_decision: `hire:${String(row._id)}` });

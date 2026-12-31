@@ -1,7 +1,8 @@
 import { useState } from "react";
+import { useT } from "../hooks/useI18n";
 import { FilePatchDiff } from "./DiffView";
 
-// One changed file inside a pull request or a commit: the status chip, the
+// One changed file inside a pull request or a commit: the status as one letter, the
 // path, the +/- counts, and the patch behind a click. PRCard, CommitCard and
 // the shared-object card all show the same rows, so the row lives once here.
 
@@ -14,34 +15,39 @@ export type DiffFile = {
   patch?: string;
 };
 
-const STATUS_CHIP: Record<string, string> = {
-  added: "bg-sol-green/20 text-sol-green",
-  removed: "bg-sol-red/20 text-sol-red",
-  renamed: "bg-sol-yellow/20 text-sol-yellow",
+/** A status as git's own letter, in one width so the paths line up; its word is the letter's title and what a screen reader says. */
+const STATUS_MARK: Record<string, { letter: string; tone: string; word: string }> = {
+  added: { letter: "A", tone: "text-sol-green", word: "Added" },
+  removed: { letter: "D", tone: "text-sol-red", word: "Removed" },
+  renamed: { letter: "R", tone: "text-sol-yellow", word: "Renamed" },
+  modified: { letter: "M", tone: "text-sol-text-dim", word: "Modified" },
 };
 
 export function FileDiffView({ file }: { file: DiffFile }) {
+  const t = useT();
   const [expanded, setExpanded] = useState(false);
+  const mark = STATUS_MARK[file.status] ?? STATUS_MARK.modified!;
 
   return (
     <div className="border-t border-sol-border/30">
       <button
         type="button"
+        aria-expanded={expanded}
         onClick={(e) => {
           e.stopPropagation();
           setExpanded(!expanded);
         }}
-        className="w-full px-3 py-2 flex items-center justify-between hover:bg-sol-bg-alt/30 transition-colors text-left"
+        className="w-full px-3 py-2 flex items-center justify-between gap-3 hover:bg-sol-bg-alt/30 transition-colors text-left"
       >
         <div className="flex items-center gap-2 min-w-0">
-          <span className={`text-meta px-1.5 py-0.5 rounded font-medium ${STATUS_CHIP[file.status] ?? "bg-sol-blue/20 text-sol-blue"}`}>
-            {file.status}
+          <span className={`w-4 shrink-0 text-center font-mono text-meta font-semibold ${mark.tone}`} title={t(mark.word)} data-file-status={file.status}>
+            <span aria-hidden>{mark.letter}</span><span className="sr-only">{t(mark.word)}</span>
           </span>
-          <span className="font-mono text-xs text-sol-text-secondary truncate">{file.filename}</span>
+          <span className="font-mono text-xs text-sol-text-secondary truncate" title={file.filename}>{file.filename}</span>
         </div>
         <div className="flex items-center gap-2 text-meta font-mono flex-shrink-0">
           {file.additions > 0 && <span className="text-sol-green">+{file.additions}</span>}
-          {file.deletions > 0 && <span className="text-sol-red">-{file.deletions}</span>}
+          {file.deletions > 0 && <span className="text-sol-red">−{file.deletions}</span>}
           <svg
             className={`w-3 h-3 text-sol-text-dim transition-transform ${expanded ? "rotate-180" : ""}`}
             fill="none"
@@ -53,10 +59,15 @@ export function FileDiffView({ file }: { file: DiffFile }) {
         </div>
       </button>
 
-      {expanded && file.patch && (
-        <div className="px-1 pb-1">
-          <FilePatchDiff patch={file.patch} fileName={file.filename} showLineNumbers maxLines={200} />
-        </div>
+      {expanded && (
+        file.patch ? (
+          <div className="px-1 pb-1">
+            <FilePatchDiff patch={file.patch} fileName={file.filename} showLineNumbers maxLines={200} />
+          </div>
+        ) : (
+          // A binary file, a pure rename, or a diff too large to have been read.
+          <p className="px-3 pb-2 text-meta text-sol-text-dim" data-no-patch>{t("No diff to show")}</p>
+        )
       )}
     </div>
   );

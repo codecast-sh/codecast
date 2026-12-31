@@ -10,7 +10,8 @@ import schema from "./schema";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { resumeFailedRunCore, resumeQueuedRun } from "./failedRunResume";
-import { failStrandedPendingRuns, STRANDED_PENDING_MS } from "./workflow_runs";
+import { failStrandedPendingRuns } from "./workflow_runs";
+import { STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
 
 setDefaultTimeout(120_000);
 

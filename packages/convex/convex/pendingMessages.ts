@@ -1,14 +1,17 @@
+import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
-import { recordOutsideInput } from "./lib/outsideInput";
-import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
+import { UNCONFIRMED_DELIVERY_REASON, isMidWorkReviveNotice, isMoveInterruptNotice, isRecoveryContinueClientId, isReservedDevice } from "@codecast/shared/contracts";
 import { noteScreenRecordingSent } from "./lib/screenRecordingSent";
+import { clearHasPendingIfQuiet } from "./lib/queueWait";
+export { clearHasPendingIfQuiet };
 import { isWaitReach, sendWaitNoticeBody, STUCK_SEND_WAIT_NOTIFY_MS } from "./sendWaitNotice";
-import { steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
+import { parkForAttendingOwner, personSendContent, steeringOwnerFor, suggestFromTeammate } from "./teamSuggestions";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
 import { unreachableTerminalOf } from "@codecast/shared/contracts/deliveryHold";
 import { isWorkflowRunLog } from "./lib/runLog";
-import { DEVICE_READ_LIMIT, oldestRowOfOtherSessions } from "./lib/pendingSessionSpread";
+import { canDaemonSeePendingMessage, collectDeliverableForOwner, collectDeliverableForRelay, pendingMessageOwnerId } from "./lib/deliverableRead";
+export { canDaemonSeePendingMessage, canRelaySeePendingMessage, collectDeliverableForOwner, pendingMessageOwnerId } from "./lib/deliverableRead";
 import { clientRunAnswerRefusal } from "./lib/commandRuns";
 import { formatShare, formatTokens, wakeCost, wakeFieldsOf } from "./wakeCost";
 import { noteWriteCause } from "./lifecycleEvents";
@@ -20,17 +23,19 @@ import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@codecast/shared/contracts/assistant";
-import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere, nameTwins, otherShortIdMatches } from "./conversationSessionLookup";
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
+import { SEAT_RUNNER_LEFT, seatRunnerStands } from "./lib/seatPlace";
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
 import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
+import { keepsLateContinue, noteKept } from "./lib/recordsHold";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
-import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
+import { switchOfResumeSend, type ResumeMark, DONE_SEND_REFUSAL, endedByDone, refusedAsDone, composerChannel, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
+import { answeredThreadStateFields, formatUserMessage, opensFrame, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import {
@@ -39,24 +44,26 @@ import {
 import {
   allocateFencedDeliveryMetadata,
   cancelFencedDeliveriesOnKill,
+  endParked,
   isFencedPendingMessage,
   legacyConversationAcceptsDaemonWork,
 } from "./executionBindings";
-import { requestRemoteWake } from "./cloudWake";
+import { isRecoveryContinue, requestRemoteWake } from "./cloudWake";
 import { clearPaneRefused } from "./lib/paneRefusal";
 import { bringNestedThreadToInbox } from "./inboxFilters";
 import { hostedInputWaits } from "./assistant/input";
-import { isConversationSafetyBlocked, type ConversationSafetyState } from "./conversationSafety";
+import { isConversationSafetyBlocked } from "./conversationSafety";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
 import { liveRolesByHandle } from "./lib/orgAccess";
 import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendRef, sendRowsInto, sendStatusRow, stampClaim, type ClaimUse, type SendCancelOutcome, type SendStatusRow } from "./lib/sendRows";
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
-export { headOfEachQueue, isControlMessage };
+export { DONE_SEND_REFUSAL, headOfEachQueue, isControlMessage, refusedAsDone };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
-import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
-import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
-import { profileStamps, sameProfileStamps } from "./lib/pendingProfileStamps";
+import { jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
+import { isBriefOf, withStartBrief } from "./lib/startBrief";
+import { cancelPendingMessageForUser } from "./lib/cancelMessages";
+import { closedOrchestratorOf } from "./lib/prioritySessionRow";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
 export {
@@ -80,12 +87,6 @@ export async function canSendProductMessage(
   if (access === "owner" || access === "team") return true;
   return access === "shared"
     && await hasGrantedSendAccess(ctx, conversation._id, userId);
-}
-
-function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | undefined): boolean {
-  if (left === undefined || right === undefined) return left === right;
-  return left.length === right.length
-    && left.every((value, index) => String(value) === String(right[index]));
 }
 
 /** Exact intent comparison before legacy client-id dedupe may be trusted. */
@@ -178,7 +179,7 @@ async function rependPendingMessage(
 export async function patchPendingMessageStatus(
   ctx: { db: any },
   message: { _id: Id<"pending_messages">; conversation_id: Id<"conversations">; status: string } & PendingRowFields,
-  patch: { status: PendingStatus; delivered_at?: number; paste_verified_at?: number }
+  patch: { status: PendingStatus; delivered_at?: number; paste_verified_at?: number; expired_from?: string }
 ): Promise<boolean> {
   if (isFencedPendingMessage(message)) return false;
   if (isTerminalPendingStatus(message.status)) return false;
@@ -199,17 +200,6 @@ export async function patchPendingMessageStatus(
     await clearHasPendingIfQuiet(ctx, message.conversation_id);
   }
   return true;
-}
-
-// The owner of a pending message is whoever owns the target conversation — that's the daemon
-// responsible for delivering it. For a self-send owner == sender; for a team send they differ.
-// owner_user_id is denormalized onto the row (backfilled on legacy rows); fall back to the
-// conversation's user_id so an un-backfilled row still routes correctly.
-export function pendingMessageOwnerId(
-  message: { owner_user_id?: Id<"users"> },
-  conversation: { user_id: Id<"users"> }
-): string {
-  return (message.owner_user_id ?? conversation.user_id).toString();
 }
 
 // When a conversation changes runner (a cross-account move or device claim), every row still
@@ -234,86 +224,6 @@ export async function rehomeUndeliveredMessages(
     }
   }
   return moved;
-}
-
-type DeliverableMessage = {
-  from_user_id: Id<"users">;
-  owner_user_id?: Id<"users">;
-  status: string;
-  delivery_protocol_version?: number;
-};
-
-type DeliverableConversation = ConversationSafetyState & {
-  user_id: Id<"users">;
-  owner_device_id?: string;
-  execution_protocol_state?: string;
-  register_only?: boolean;
-  ended_at?: number;
-  start_queue_key?: number;
-};
-
-export function canDaemonSeePendingMessage(
-  message: DeliverableMessage,
-  conversation: DeliverableConversation,
-  userId: Id<"users">,
-  deviceId: string,
-): boolean {
-  return !conversation.register_only && canDeliverPendingMessage(message, conversation, userId, deviceId);
-}
-
-export function canRelaySeePendingMessage(
-  message: DeliverableMessage,
-  conversation: DeliverableConversation,
-  userId: Id<"users">,
-  deviceId: string,
-): boolean {
-  return !!conversation.register_only
-    && !conversation.ended_at
-    && conversation.owner_device_id === deviceId
-    && canDeliverPendingMessage(message, conversation, userId, deviceId);
-}
-
-function canDeliverPendingMessage(
-  message: DeliverableMessage,
-  conversation: DeliverableConversation,
-  userId: Id<"users">,
-  deviceId: string,
-): boolean {
-  if (isConversationSafetyBlocked(conversation)) return false;
-  // Absence is the only legacy marker. Quiescing and fenced conversations are
-  // never permissive fallbacks, and a stamped row can never leak back into the
-  // legacy poll even if a conversation projection is stale.
-  if (isFencedPendingMessage(message) || !legacyConversationAcceptsDaemonWork(conversation)) {
-    return false;
-  }
-  // A row the web parked on the cloud host is nobody's to deliver until a local
-  // daemon has prepared the host and placed it (cloud.placeConversation). The
-  // message waits as pending and rides the real start.
-  if ((conversation as any).cloud_placement === "pending") return false;
-  // A bulk migration is moving the row between machines (sessionMigrations):
-  // the source is being quiesced and its transcript transferred, and the
-  // destination does not own it yet. Nobody delivers; the message waits as
-  // pending and rides the resume on the destination once the fence clears.
-  if ((conversation as any).migration) return false;
-  // A session waiting in the work queue (workQueue.ts) has not started, and a
-  // delivery would bring it up past the queue. Its messages wait as pending
-  // and deliver once the drain starts it.
-  if (conversation.start_queue_key !== undefined) return false;
-  // A hosted conversation (agent_type "codecast") is run by this backend's
-  // turn engine, which consumes its pending rows itself (assistant/entry.ts).
-  // No daemon delivers into it, resumes it or launches it.
-  if (isHostedAgentType((conversation as any).agent_type)) return false;
-  // Delivery is the TARGET owner's job, not the sender's — a teammate's message is delivered by
-  // the owner's daemon. (For a self-send these are the same user.)
-  if (pendingMessageOwnerId(message, conversation) !== userId.toString()) return false;
-  if (message.status !== "pending") return false;
-  // DPM-02: the owning device is the ONLY device that delivers, however long it
-  // has been offline. Delivery to another machine happens when a person moves
-  // the conversation (reassignToDevice / moveToRemote restamp owner_device_id,
-  // so the target owns the row before it acts), never by a daemon adopting it:
-  // an adopter without the checkout runs the session in its $HOME. An unowned
-  // conversation is first-claim among the owner user's local daemons.
-  return !conversation.owner_device_id || conversation.owner_device_id === deviceId;
 }
 
 /** A machine reserved for one job never adopts an unowned conversation: work reaches it only by name. */
@@ -431,7 +341,7 @@ export async function updatePendingMessageStatusForDaemon(
   // "injected" is self-reported and reversible (the healer re-pends it), so it
   // is only evidence of a landing when the DAEMON that owns the session says so.
   if (updated && (patch.status === "injected" || patch.status === "delivered")) {
-    await reviveConversationOnDelivery(ctx, message.conversation_id);
+    await reviveConversationOnDelivery(ctx, message.conversation_id, message);
   }
   return { updated, skipped: !updated };
 }
@@ -457,6 +367,8 @@ export async function enqueuePendingMessage(
   fromUserId: Id<"users">,
   fields: {
     content: string;
+    parentRequest?: boolean;
+    parentReport?: { worker: Id<"conversations">; request?: Id<"pending_messages">; done: boolean };
     image_storage_id?: Id<"_storage">;
     image_storage_ids?: Id<"_storage">[];
     client_id?: string;
@@ -475,7 +387,6 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
-    server_notice?: boolean; // The Vault's own fixed line (ready, declined): it records nobody's input (lib/outsideInput.ts).
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -484,6 +395,9 @@ export async function enqueuePendingMessage(
     channel?: "composer";
     // With channel: what the person typed in the box (composerChannel).
     typed_text?: string;
+    // Codecast's own "continue" to a stopped session. Never a caller's word: true where
+    // the server sends it, else the switch the server traced it to (pendingMessageWrites.ts).
+    codecast_resume?: ResumeMark;
     // A note the session reads on its NEXT turn, never a turn of its own: the
     // row is parked as "held" (the daemon and the retry cron read "pending"
     // only) and nothing about the conversation moves, so a session whose
@@ -496,13 +410,15 @@ export async function enqueuePendingMessage(
     // caused, such as a role's own escalation divider, so the role is not
     // woken to read what it just wrote.
     hold?: boolean;
-    // The composer's "Queue for later": held for the end of the agent's
-    // turn in the session's shared queue (schema pending_messages.queued).
-    queue?: boolean;
+    // Stop and send only (stopAndSendForUser): held until the turn it stops
+    // has ended (schema pending_messages.queued). No other send waits.
+    until_stopped?: boolean;
     // Work a session hands another out of sight: a flow run's brief to the
     // session it runs for (flows.md FL4). A hidden stash and a snooze survive
     // it, as they survive a trigger's wake; everything else wakes as for any send.
     quiet?: boolean;
+    // The server's own "continue" to a stopped session (schema pending_messages.recovery).
+    recovery?: boolean;
     // Why a hosted conversation wakes for this row, when the caller knows
     // better than the origin says (an answered approval). Ignored for every
     // other conversation.
@@ -533,15 +449,22 @@ export async function enqueuePendingMessage(
   // A Run on a `cast decide --run` card reaches the session only from the server, with the output (lib/commandRuns.ts).
   const runRefusal = await clientRunAnswerRefusal(ctx, fields.content, fields.client_id);
   if (runRefusal) throw new Error(runRefusal);
-  // Someone else's words or another session's work entered it: the Vault's tripwire reads this (lib/secretReadGate.ts).
-  if (!fields.server_notice) await recordOutsideInput(ctx, conversation, fromUserId, fields.from_conversation_id);
   if (fields.client_id) {
     const existing = await ctx.db.query("pending_messages")
       .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", fields.client_id)).first();
     if (existing) return existing._id;
   }
 
-  if (conversation.ended_at) {
+  // After Done, an owner's own words reopen the session. Another person's are
+  // refused out loud, so they are never lost (a note that waits for the next
+  // turn, and the server's own line on an approval, such as the Vault's, are not
+  // their words). A delayed report, an
+  // account recovery or a trigger is recorded as undelivered: it schedules no
+  // turn and leaves the session where Done put it.
+  const personal = fields.human === true && !isMachineWake(fields) && !fields.from_conversation_id;
+  const staysDone = endedByDone(conversation) && (!personal || await refusedAsDone(ctx, fromUserId, conversation));
+  if (staysDone && personal && !conversation.ended_at && fields.wake_cause !== "approval" && !fields.defer && !fields.hold) throw new Error(DONE_SEND_REFUSAL);
+  if (conversation.ended_at || staysDone) {
     const messageId = await insertEnqueuedPendingMessage(ctx, {
       conversationId: conversation._id,
       fromUserId,
@@ -582,7 +505,12 @@ export async function enqueuePendingMessage(
   // A screen recording rides this send: from now on it is sent, and kept.
   await noteScreenRecordingSent(ctx, conversation._id, fromUserId, fields.content);
 
-  if (fields.queue && !conversation.register_only) {
+  // A closed orchestrator stays closed: only its owner writing in it brings it back. Whatever else is sent to it,
+  // by any producer, waits as a held note that the owner's next message takes along.
+  const byOwner = fields.human === true && String(fromUserId) === String(conversation.user_id);
+  const toClosedOrchestrator = !byOwner && !!(await closedOrchestratorOf(ctx, conversation));
+
+  if (fields.until_stopped && !conversation.register_only) {
     return await insertEnqueuedPendingMessage(ctx, {
       conversationId: conversation._id,
       fromUserId,
@@ -601,7 +529,7 @@ export async function enqueuePendingMessage(
   // that asks what it is for (jx73gnf, 2026-10-23). Whatever is sent stays on
   // its record and wakes nothing. The run's gates are answered by their own
   // mutation (respondToGate), never through here.
-  if (fields.hold || (fields.defer && !conversation.standing_role_id) || isWorkflowRunLog(conversation)) {
+  if (fields.hold || (fields.defer && !conversation.standing_role_id) || isWorkflowRunLog(conversation) || toClosedOrchestrator) {
     return await insertEnqueuedPendingMessage(ctx, {
       conversationId: conversation._id,
       fromUserId,
@@ -624,6 +552,11 @@ export async function enqueuePendingMessage(
     await ackAssignmentOnEngage(ctx, conversation._id, fromUserId);
   }
 
+  // The triggers its stop took come back with it, and it reads which ones before this message.
+  const note = await rearmTriggersOnWake(ctx, conversation, { ...fields, from_user_id: fromUserId }, {
+    allocate: (clientId) => allocateFencedDeliveryMetadata(ctx, conversation, clientId), at: Date.now(), held: true,
+  });
+
   // This is the sole insertion choke point for every producer. Legacy rows are
   // unchanged. Fenced rows require a caller-stable client_id, receive their
   // server sequence/epoch here, and use that same id as delivery_id end-to-end.
@@ -643,20 +576,28 @@ export async function enqueuePendingMessage(
     human: fields.human,
     channel: fields.channel,
     typedText: fields.typed_text,
+    codecastResume: fields.codecast_resume,
     createdAt: Date.now(),
     quiet: fields.quiet,
+    recovery: fields.recovery,
     delivery: fenced ?? undefined,
   });
-  if (fields.human === true) await putAheadOfMachineRows(ctx, conversation._id, messageId);
+  if (fields.human === true) await putAheadOfMachineRows(ctx, conversation._id, messageId, note);
 
   // Deferred notes ride this turn (see `defer`). Rows queued for the end of
-  // the turn wait for it (releaseQueuedForUser), whoever sends meanwhile.
+  // the turn wait for it (releaseQueuedForUser), whoever sends meanwhile. A
+  // continue parked on a records machine is answered by this message: the
+  // session goes on with it.
   const deferred: any[] = await ctx.db.query("pending_messages")
     .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", "held")).collect();
-  for (const row of deferred) if (!row.queued) await ctx.db.patch(row._id, { status: "pending" });
+  for (const row of deferred) {
+    if (row.queued) continue;
+    if (isRecoveryContinue(row)) await endParked(ctx, row);
+    else await ctx.db.patch(row._id, { status: "pending" });
+  }
 
   // Work for a cloud host that is asleep: ask a local daemon to boot it.
-  if (!isConversationSafetyBlocked(conversation)) await requestRemoteWake(ctx, conversation);
+  if (!isConversationSafetyBlocked(conversation)) await requestRemoteWake(ctx, conversation, isRecoveryContinue(fields));
 
   // A hosted conversation has no daemon to poll for this row: wake its turn
   // engine, which consumes the pending rows itself. A turn already running
@@ -683,7 +624,7 @@ export async function enqueuePendingMessage(
   // pin standing — nobody answered anything. The web store clears the same
   // four fields on its draft so the panel drops before this lands.
   const answersThreadState = fields.human === true && hasThreadState(conversation);
-  const hideWake = isMachineWake(fields);
+  const hideWake = isMachineWake(fields) || fields.human === false || !!fields.from_conversation_id;
   await ctx.db.patch(conversation._id, {
     updated_at: Date.now(),
     has_pending_messages: true,
@@ -691,9 +632,23 @@ export async function enqueuePendingMessage(
     ...wakeHideFields(conversation, { machine: hideWake }),
     ...(fields.origin !== "scheduler" && !fields.quiet && conversation.inbox_snoozed_until ? { inbox_snoozed_until: undefined } : {}),
     ...(answersThreadState ? answeredThreadStateFields() : {}),
-    // New input opens a new turn, which owes its own report (workerSettle.ts).
+    // Only a new request from the parent renews automatic delivery. This
+    // runs after client-id deduplication, so a retry cannot reopen work.
+    ...(fields.parentRequest ? { worker_return: undefined, worker_request_id: messageId } : {}),
     ...(conversation.reported_to_parent_at ? { reported_to_parent_at: undefined } : {}),
   });
+  // Only a newly inserted report can cover a settle. If the parent's next
+  // request is still queued, this report belongs to the preceding assignment.
+  const report = fields.parentReport;
+  if (report) {
+    const request = report.request && await ctx.db.get(report.request);
+    if (!request || request.status === "injected" || request.status === "delivered") {
+      await ctx.db.patch(report.worker, {
+        reported_to_parent_at: Date.now(),
+        ...(report.done ? { worker_return: "done" as const } : {}),
+      });
+    }
+  }
   // "I messaged it, show it to me": a nested session through its parent, or
   // adopted on its own when that parent is never listed (a flow station).
   if (fields.human === true) await bringNestedThreadToInbox(ctx, conversation);
@@ -721,15 +676,23 @@ export async function enqueuePendingMessage(
 }
 
 // A role and the standing session that hears for it, or null when the role
-// cannot be reached: retired, no live session, or its workspace has the org
-// feature off (nothing shows the role, so nothing runs under its name).
-export async function reachableRole(ctx: any, roleId: Id<"org_roles">): Promise<{ role: any; standing: any } | null> {
+// cannot be reached: retired, no live session, a session on the machine of
+// someone who left its team, or its workspace has the org feature off (nothing
+// shows the role, so nothing runs under its name).
+export async function reachableRole(ctx: any, roleId: Id<"org_roles">, runnerChecks?: Map<string, boolean>): Promise<{ role: any; standing: any } | null> {
   const role = await ctx.db.get(roleId);
   if (!role || role.status === "retired" || !role.anchor_id) return null;
   if (!(await workspaceHasFeature(ctx, { team_id: role.team_id, user_id: role.scope_user_id }, "org"))) return null;
   const anchor = await ctx.db.get(role.anchor_id);
   const standing = anchor?.conversation_id && anchor.status !== "decommissioned" ? await ctx.db.get(anchor.conversation_id) : null;
-  return standing ? { role, standing } : null;
+  if (!standing) return null;
+  // Batch assignment never moves seats or changes membership. Reuse only the
+  // membership decision, rereading the standing session after each enqueue.
+  const key = `${role.team_id ?? ""}|${standing.user_id}`;
+  const allowed = runnerChecks?.get(key) ?? await seatRunnerStands(ctx, role, standing.user_id);
+  runnerChecks?.set(key, allowed);
+  if (!allowed) return null;
+  return { role, standing };
 }
 
 // A line into a role's standing session (docs/architecture/org-staffing.md
@@ -742,11 +705,12 @@ export async function tellRole(
   ctx: any,
   roleId: Id<"org_roles">,
   fields: { content: string; client_id?: string; from_user_id?: Id<"users">; from_conversation_id?: Id<"conversations">; human?: boolean },
+  runnerChecks?: Map<string, boolean>,
 ): Promise<Id<"pending_messages"> | null> {
-  const conversation = (await reachableRole(ctx, roleId))?.standing;
+  const conversation = (await reachableRole(ctx, roleId, runnerChecks))?.standing;
   if (!conversation) return null;
   const { from_user_id, ...rest } = fields;
-  if (!fields.content.startsWith("<")) {
+  if (!opensFrame(fields.content)) {
     const from = fields.from_conversation_id ? await ctx.db.get(fields.from_conversation_id) : null;
     rest.content = from
       ? formatSessionMessage(await distinctShortRef(ctx, from), fields.content)
@@ -766,12 +730,13 @@ export const sendMessageToSession = mutation({
     // "scheduler". Self-declared, but the only effect is LESS resurfacing
     // (a hidden stash survives), so a spoofed value can't grab attention.
     origin: v.optional(v.literal("scheduler")),
+    trigger_claim: v.optional(v.object({ task_id: v.id("agent_tasks"), generation: v.number(), daemon_id: v.string() })),
     // A person wrote this (see enqueuePendingMessage.human). The daemon's own
     // calls (account-switch revives, scheduler injections) leave it unset.
     human: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<Id<"pending_messages"> | null> => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
@@ -798,15 +763,31 @@ export const sendMessageToSession = mutation({
       const { primary } = await listOnlineDevices(ctx, authUserId, Date.now());
       if (!autoRecoveryEnabled(primary)) return null;
     }
+    // A machine sends a switch's continues when it has room, up to hours later. One for a session killed meanwhile
+    // would reopen it, so it goes nowhere; the machine then drops it. A message someone sends still reopens it.
+    // The same for a session held to its brief (lib/recordsHold.ts keepsToBrief).
+    if (args.human !== true && refusesResume(conversation, args.client_id)) return null;
+    // The same when its machine has become one kept for its records since the switch was asked for. A crash revive is no
+    // such late send: its session was running.
+    if (isRecoveryContinue(args) && !isReviveClientId(args.client_id) && await keepsLateContinue(ctx, conversation)) {
+      await noteKept(ctx, [conversation]);
+      return null;
+    }
 
-    return await enqueuePendingMessage(ctx, conversation, authUserId, {
+    const firing = await triggerSendAdmission(ctx, conversation._id, args);
+    if (firing.answer !== undefined) return firing.answer;
+
+    const messageId = await enqueuePendingMessage(ctx, conversation, authUserId, {
       content: args.content,
       image_storage_id: args.image_storage_id,
       image_storage_ids: args.image_storage_ids,
-      client_id: args.client_id,
+      client_id: firing.clientId ?? args.client_id,
       origin: args.origin,
       human: args.human === true && args.origin !== "scheduler",
+      codecast_resume: await switchOfResumeSend(ctx, authUserId, conversation._id, args),
     });
+    if (firing.taskId) await ctx.db.patch(firing.taskId, { firing_message_id: messageId });
+    return messageId;
   },
 });
 
@@ -890,7 +871,7 @@ export const sendMessageV2 = mutation({
       // What the row stores. A redrive matches the row its first attempt
       // wrote, whichever form that took (rows queued before frame tags were
       // neutralized hold the content as sent).
-      const content = await composerSendContent(ctx, conversation._id, userId, args.content);
+      const content = await personSendContent(ctx, conversation, userId, args.content);
       if (existing && !pendingMessageMatchesProductIntent(
         existing,
         conversation,
@@ -925,11 +906,18 @@ export const sendMessageV2 = mutation({
         };
       }
 
+      let parked: Awaited<ReturnType<typeof parkForAttendingOwner>> = null;
+      try {
+        if (!existing) parked = await parkForAttendingOwner(ctx, conversation, userId, { content: args.content, clientId: args.client_id, images: imageStorageIds });
+      } catch (error) {
+        return { status: "rejected" as const, code: "OWNER_ATTENDING", message: error instanceof Error ? error.message : String(error) };
+      }
+
       const waiting = await quotesWaiting(ctx, conversation._id, quoteClientIds);
-      if (!existing) {
+      if (!existing && !parked) {
         // Session login only (requireUser).
         await enqueuePendingMessage(ctx, conversation, userId, {
-          content: await withTaskBrief(ctx, conversation, content, args.client_id),
+          content: await withStartBrief(ctx, conversation, content, args.client_id),
           image_storage_ids: imageStorageIds,
           client_id: args.client_id, human: true,
           ...composerChannel(args.typed),
@@ -942,7 +930,7 @@ export const sendMessageV2 = mutation({
         status: "acknowledged" as const,
         coverageViews: [],
         coverageCommandIds: [messagesCommandCoverageTarget(conversation._id)],
-        ...(quotes ? { result: { quotes } } : {}),
+        ...(quotes || parked ? { result: { ...(quotes ? { quotes } : {}), ...parked } } : {}),
       };
     });
   },
@@ -974,39 +962,56 @@ async function wroteTo(ctx: { db: any }, writer: any, recipient: any): Promise<b
 const ledBy = (c: any, leadId: string): boolean =>
   [c?.parent_conversation_id, c?.spawned_by_conversation_id].some((id) => id && String(id) === leadId);
 
+const REFUSED_RANK = 10;
+const KILLED_PENALTY = 4;
+const isKilled = (conversation: any): boolean => wakeCost({ ...conversation, ...wakeFieldsOf(conversation) }, Date.now()).killed;
+
 // The session a send (and `cast send --status`) addresses: a role handle's
 // standing session, else the ref, among sessions the caller may message or
 // that wrote to the sender. A short id collides often, so a shared one
 // resolves to the sender's lead, then its worker, then the caller's own
 // sessions, then a teammate's; among either, one that wrote to the sender
-// first, then the newest. Newest alone sent 117 workers' reports to a newer
-// twin of their lead (2026-11-17) and a notice for the caller's own session to
-// a teammate's (jx7fw61, 2026-11-30). A reply needs no rank: a sender whose
+// first. A killed session with no such tie to the sender (not its lead, its
+// worker or one that wrote to it) comes after every live one, unless the send
+// says `wake`: then it may be the one meant. Taking the newest sent 117
+// workers' reports to a newer twin of their lead (2026-11-17) and a notice for
+// the caller's own session to a teammate's (jx7fw61, 2026-11-30). When the
+// first two rank equal nothing says which one the sender means, so `shared`
+// lists them and no target is chosen: the newest took a message for the
+// Release Captain (jx73fq8, 2026-12-24). A reply needs no rank: a sender whose
 // short id is shared signs its header with a longer prefix (distinctShortRef).
-async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null): Promise<{ target: any | null; role: boolean }> {
+async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null, wake?: boolean): Promise<{ target: any | null; role: boolean; shared?: string }> {
   const roleTarget = await standingSessionForHandle(ctx, authUserId, to);
   if (roleTarget) return { target: (await canSendProductMessage(ctx, authUserId, roleTarget)) ? roleTarget : null, role: true };
-  const target = await findConversationByAnyRefWhere(
-    ctx,
-    to,
-    async (conversation) =>
-      await canSendProductMessage(ctx, authUserId, conversation)
-        || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id)),
-    async (conversation) => {
-      // A session the send below would refuse (ended, or inside its parent's
-      // process) ranks after every one it would take: when it shares a short
-      // id with a live session, the live one is who the sender means.
-      const refused = !!conversation.ended_at || (!!sender && runsInParentProcess(conversation) && conversation.parent_released_at == null);
-      return (refused ? 10 : 0) + await sendRank(conversation);
-    },
-  );
-  return { target, role: false };
+  const maySend = (conversation: any) => canSendProductMessage(ctx, authUserId, conversation);
+  const accept = async (conversation: any) =>
+    await maySend(conversation)
+      || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id));
+  const target = await findConversationByAnyRefWhere(ctx, to, accept, rank);
+  if (!target) return { target, role: false };
+  const equals: any[] = [];
+  const others = await otherShortIdMatches(ctx, to, target);
+  const best = others.length ? await rank(target) : REFUSED_RANK;
+  // Every match refused: the send says why the first one is.
+  if (best < REFUSED_RANK) for (const other of others) if (await accept(other) && await rank(other) === best) equals.push(other);
+  if (!equals.length) return { target, role: false };
+  const named = await nameTwins(ctx, to, [target, ...equals], async (c) =>
+    [(await maySend(c)) && c.title, isKilled(c) && "killed"].filter(Boolean).join(", "));
+  return { target: null, role: false, shared: `${to.trim()} names ${named.length} sessions you can message: ${named.join(", ")}. Use the longer id of the one you mean.` };
+
+  async function rank(conversation: any): Promise<number> {
+    // A session the send below would refuse (ended, or inside its parent's
+    // process) ranks after every one it would take: when it shares a short
+    // id with a live session, the live one is who the sender means.
+    const refused = !!conversation.ended_at || (!!sender && runsInParentProcess(conversation) && conversation.parent_released_at == null);
+    return (refused ? REFUSED_RANK : 0) + await sendRank(conversation);
+  }
 
   async function sendRank(conversation: any): Promise<number> {
     if (sender && ledBy(sender, String(conversation._id))) return 0;
     if (sender && ledBy(conversation, String(sender._id))) return 1;
     const wrote = !!sender && await wroteTo(ctx, conversation, sender);
-    return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1);
+    return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1) + (!wake && !wrote && isKilled(conversation) ? KILLED_PENALTY : 0);
   }
 }
 
@@ -1032,7 +1037,7 @@ export async function performSessionSend(
   // standing session behind `cast role wake`); it skips the `to` lookup.
   // `name`: what a send from no session reads as (the daemon's checkout sweep); a session or another person names itself.
   // `token_id`: the API token the sender came through, for the audit of a send that claims the session.
-  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string }
+  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string; automated?: boolean }
 ): Promise<{
   // null when the send waits as a suggestion for the owner (suggestion_id).
   message_id: Id<"pending_messages"> | null;
@@ -1073,12 +1078,18 @@ export async function performSessionSend(
   const ownSender = fromRef ? await findConversationByAnyRef(ctx, fromRef, authUserId) : null;
   // A role's standing session (named by handle, or resolved by `cast role wake`)
   // is never held as killed or idle below.
-  const { target, role: roleTarget } = args.target ? { target: args.target, role: true } : await resolveSendTarget(ctx, authUserId, args.to, ownSender);
+  const { target, role: roleTarget, shared } = args.target ? { target: args.target, role: true, shared: undefined } : await resolveSendTarget(ctx, authUserId, args.to, ownSender, args.wake);
+  if (shared) throw new Error(`Not sent. ${shared}`);
   if (!target) {
     throw new Error(`No session found for "${args.to}" (you can only message your own sessions, sessions shared with your team, sessions whose owner granted you send access, or a session that messaged yours)`);
   }
   if (target.ended_at) {
-    throw new Error(`Session ${target.short_id ?? target._id.toString().slice(0, 7)} has ended; the message was not sent`);
+    throw new Error(`Session ${await distinctShortRef(ctx, target)} has ended; the message was not sent`);
+  }
+  // A team role's standing session on the machine of someone who left the team hears nothing from it.
+  if (target.standing_role_id && String(target.user_id) !== String(authUserId)) {
+    const seat = await ctx.db.get(target.standing_role_id);
+    if (seat && !(await seatRunnerStands(ctx, seat, target.user_id))) throw new Error(`Not sent. ${SEAT_RUNNER_LEFT}`);
   }
   // Only the parent's own tools reach a session inside its process; a line
   // from another session would land in the parent's pane, or start a second
@@ -1087,8 +1098,8 @@ export async function performSessionSend(
   // `cast send` the parent's notice names goes through.
   if (fromRef && !args.direct && runsInParentProcess(target) && target.parent_released_at == null) {
     const parent = target.parent_conversation_id ? await ctx.db.get(target.parent_conversation_id) : null;
-    const parentShort = parent ? (parent.short_id ?? String(parent._id).slice(0, 7)) : "its parent";
-    throw new Error(`${target.short_id ?? target._id.toString().slice(0, 7)} runs inside ${parentShort}'s process; message its parent instead.`);
+    const parentShort = parent ? await distinctShortRef(ctx, parent) : "its parent";
+    throw new Error(`${await distinctShortRef(ctx, target)} runs inside ${parentShort}'s process; message its parent instead.`);
   }
 
   const isCrossUser = target.user_id.toString() !== authUserId.toString();
@@ -1101,11 +1112,11 @@ export async function performSessionSend(
   if (args.direct && !args.target && !args.raw && !args.image_storage_ids?.length && senderUser && !senderUser.is_bot) {
     const steeringOwner = await steeringOwnerFor(ctx, target, authUserId, Date.now());
     if (steeringOwner) {
-      const suggestionId = await suggestFromTeammate(ctx, target, senderUser, steeringOwner, body, !!args.queue);
+      const suggestionId = await suggestFromTeammate(ctx, target, senderUser, steeringOwner, body);
       return {
         message_id: null,
         suggestion_id: suggestionId,
-        to_short_id: target.short_id ?? target._id.toString().slice(0, 7),
+        to_short_id: await distinctShortRef(ctx, target),
         from_short_id: "unknown",
         cross_user: isCrossUser,
         target_live: true,
@@ -1184,6 +1195,12 @@ export async function performSessionSend(
     }
   }
 
+  // Only an owner's own words reopen a session that is done: not another
+  // session's, a slash command, or a program's (an API token and no session).
+  if (endedByDone(target) && (fromRef || args.automated || args.raw || args.token_id || await refusedAsDone(ctx, authUserId, target))) {
+    throw new Error(DONE_SEND_REFUSAL);
+  }
+
   // A killed session is not restarted by another session's send unless the
   // sender started it: someone retired it, and the send says so and stops
   // unless the sender passes --wake. A merely idle session always takes the
@@ -1196,8 +1213,14 @@ export async function performSessionSend(
     const ownWorker = [target.spawned_by_conversation_id, target.parent_conversation_id]
       .some((id) => id != null && String(id) === String(senderConversation._id));
     if (cost.killed && !ownWorker) {
-      throw new Error(killedSendMessage(target.short_id ?? String(target._id).slice(0, 7), cost));
+      throw new Error(killedSendMessage(await distinctShortRef(ctx, target), cost));
     }
+  }
+
+  // A closed priority orchestrator is its owner's to bring back, --wake or not (enqueuePendingMessage would only hold this).
+  if (!args.raw && (senderConversation || isCrossUser)) {
+    const closedFor = await closedOrchestratorOf(ctx, target);
+    if (closedFor) throw new Error(`Not sent. ${await distinctShortRef(ctx, target)} ran ${closedFor.short_id} and is closed; only its owner writing in it brings it back. To leave word for it: cast priorities tell ${closedFor.short_id} "<text>"`);
   }
 
   // Display name for the sender: the direct wrapper always carries it, and a
@@ -1206,14 +1229,23 @@ export async function performSessionSend(
   // attributed by its own session pill. A send from no session into the caller's
   // own (the daemon's checkout sweep) may name its source; across users the
   // person's own name stands, so a caller cannot speak as someone else.
-  const senderName = senderUser?.name || senderUser?.github_username || senderUser?.email?.split("@")[0] || undefined;
-  const fromName = isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
+  const senderName = publicPersonName(senderUser) ?? undefined;
+  const fromName = args.automated && !fromRef
+    ? (isCrossUser && senderName ? `Automation via ${senderName}` : "Automation")
+    : isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
+  // Scripts can run outside a session too. Raw sends carry picker commands.
+  const human = !fromRef && !args.raw && !args.automated;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
+    parentReport: senderConversation && !args.raw && !args.direct && String(senderConversation.parent_conversation_id) === String(target._id)
+      ? { worker: senderConversation._id, request: senderConversation.worker_request_id, done: args.intent === "done" }
+      : undefined,
+    parentRequest: !!senderConversation && !args.raw && !args.direct && (args.intent ?? "request") === "request" &&
+      target.is_subagent === true && String(target.parent_conversation_id) === String(senderConversation._id),
     content: args.raw
       ? body
       : args.direct
-      ? (await jointTurnVouched(ctx, target._id, senderName, body) ? body : formatUserMessage(senderName ?? "a teammate", body))
+      ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? "a teammate", body))
       : formatSessionMessage(fromShortId, body, { name: fromName, intent: args.intent }),
     image_storage_ids: args.image_storage_ids?.length ? args.image_storage_ids : undefined,
     client_id: args.client_id,
@@ -1221,29 +1253,22 @@ export async function performSessionSend(
     // undelivered (planStuckSendNotify decides which waits are worth saying).
     from_conversation_id: fromConversationId,
     actor_token_id: args.token_id,
-    // No sender session means a person typed this (a link collaborator's
-    // composer, a detached `cast send`). A raw send is the model/effort
-    // picker's slash command, a gesture rather than a message.
-    human: !fromRef && !args.raw, ...(args.direct && !fromRef && !args.raw && !args.token_id ? composerChannel(args.typed) : {}),
-    queue: !!args.queue && !!args.direct,
+    human,
+    ...(args.direct && human && !args.token_id ? composerChannel(args.typed) : {}),
     // Only a session hands work over out of sight; a person's send always shows the session.
     quiet: !!args.quiet && !!senderConversation && !args.raw && !args.direct,
   });
-  if (senderConversation && !args.raw && !args.direct && String(senderConversation.parent_conversation_id) === String(target._id)) {
-    await ctx.db.patch(senderConversation._id, { reported_to_parent_at: Date.now() });
-  }
-
   // Immediate liveness signal so the CLI can warn "the session looks offline" right away,
   // rather than the sender only finding out via the cron's delayed notice. The
   // daemon that owns the session delivers it, and an idle session's own
   // heartbeat goes quiet while that daemon is still online and resumes it.
   // `arrives` says when it lands; `target_live` stays for CLIs that predate it.
   const now = Date.now();
-  const { arrives, live: targetLive } = await arrivalFor(ctx, target, !!args.queue && !!args.direct, now);
+  const { arrives, live: targetLive } = await arrivalFor(ctx, target, now);
 
   return {
     message_id: messageId,
-    to_short_id: target.short_id ?? target._id.toString().slice(0, 7),
+    to_short_id: await distinctShortRef(ctx, target),
     from_short_id: fromShortId,
     cross_user: isCrossUser,
     target_live: targetLive,
@@ -1292,8 +1317,8 @@ export const sendSessionMessage = mutation({
     // false = hold the send when the target is killed or idle past the prompt
     // cache lifetime (the CLI's default); true or absent = deliver regardless.
     wake: v.optional(v.boolean()),
-    // A person's "Queue for later": held for the end of the agent's turn in
-    // the session's shared queue (enqueuePendingMessage.queue). Direct sends only.
+    // Accepted and ignored: composers opened before every send went in at
+    // once still pass it. Delete with dispatch.queueMessage (ct-121696).
     queue: v.optional(v.boolean()),
     // A session's send that leaves a hidden stash hidden, as a trigger's wake
     // does (enqueuePendingMessage.quiet). Ignored without a sender session.
@@ -1320,7 +1345,8 @@ export const SEND_STATUS_LIMIT = 10;
 async function sendPair(ctx: { db: any }, authUserId: Id<"users">, args: { to: string; from: string }) {
   const sender = await findConversationByAnyRef(ctx, args.from, authUserId);
   if (!sender) throw new Error(`Sender session "${args.from}" not found; pass --from <your session short id>`);
-  const { target } = await resolveSendTarget(ctx, authUserId, args.to, sender);
+  const { target, shared } = await resolveSendTarget(ctx, authUserId, args.to, sender);
+  if (shared) throw new Error(shared);
   if (!target) throw new Error(`No session found for "${args.to}" that you can message`);
   return { sender, target };
 }
@@ -1332,7 +1358,7 @@ export async function sendStatusFor(
 ): Promise<{ to_short_id: string; sends: SendStatusRow[] }> {
   const { sender, target } = await sendPair(ctx, authUserId, args);
   const rows = (await sendRowsInto(ctx, sender._id, target, SEND_STATUS_LIMIT)).slice(0, SEND_STATUS_LIMIT);
-  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends: rows.map(sendStatusRow) };
+  return { to_short_id: await distinctShortRef(ctx, target), sends: rows.map(sendStatusRow) };
 }
 
 // `cast send <session> --cancel [ref]`, this session's own sends only. One
@@ -1345,8 +1371,9 @@ export async function cancelSendsFor(
   const { sender, target } = await sendPair(ctx, authUserId, args);
   const rows = await sendRowsInto(ctx, sender._id, target, SEND_HISTORY_READ_LIMIT);
   const picked = rows.filter((row) => (args.ref ? sendRef(row) === args.ref : !isTerminalPendingStatus(row.status)));
-  if (args.ref && picked.length !== 1) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
-  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends: await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id })) };
+  if (args.ref && picked.length > 1) throw new Error(`${picked.length} sends from this session to "${args.to}" have ref ${args.ref}, so none was cancelled; cast send ${args.to} --cancel without a ref cancels every one still waiting`);
+  if (args.ref && !picked.length) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
+  return { to_short_id: await distinctShortRef(ctx, target), sends: await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id })) };
 }
 
 export const cancelSends = mutation({
@@ -1378,8 +1405,10 @@ export const updateMessageStatus = mutation({
       v.literal("undeliverable")
     ),
     delivered_at: v.optional(v.number()),
-    // The daemon saw its paste in the composer and the Enter accepted. Only a
-    // row stamped this way may be terminalized by an observed working status.
+    // The daemon saw its paste in the composer and the Enter accepted. Marks
+    // that delivery happened (so the healer fails it as unconfirmed rather than
+    // silently re-pasting, and a later echoed send can flag it bypassed); real
+    // delivery is settled only by the transcript echo.
     paste_verified: v.optional(v.boolean()),
     api_token: v.optional(v.string()),
     device_id: v.optional(v.string()),
@@ -1450,53 +1479,17 @@ export async function retryPendingMessageForUser(
   if ((message.kill_generation ?? 0) < (conversation.pending_kill_generation ?? 0)) {
     throw new Error("This message was stopped when the session was killed");
   }
-  if (await rependPendingMessage(ctx, message, 0, undefined, ref.force)) await wakeHostedConversation(ctx, conversation, "message");
+  const wasUnconfirmed = isUnconfirmedRow(message);
+  if (await rependPendingMessage(ctx, message, 0, undefined, ref.force)) {
+    // Only stamp user_retried_at when the row was failed as unconfirmed:
+    // retrying a still-pending row (whose "injected" write may merely have been
+    // lost while it sits in the agent's type-ahead) must keep the daemon's
+    // local dedup and receipt guard intact.
+    if (wasUnconfirmed) await ctx.db.patch(message._id, { user_retried_at: Date.now() });
+    await wakeHostedConversation(ctx, conversation, "message");
+  }
   await ctx.db.patch(conversationId, { has_pending_messages: true });
   return "pending";
-}
-
-// User-initiated stop of one queued message, looked up the same way as retry
-// (server id or the send's client id). Terminal: the healer never revives
-// cancelled. A fenced row that has not started delivery is cancelled the same
-// way a kill would; one already in the pane is left alone so we do not strand
-// the delivery slot.
-export async function cancelPendingMessageForUser(
-  ctx: { db: any },
-  userId: Id<"users">,
-  conversationId: Id<"conversations">,
-  ref: { messageId?: string; clientId?: string },
-): Promise<string> {
-  if (!ref.messageId && !ref.clientId) throw new Error("Message identity required");
-  const message = ref.messageId
-    ? await ctx.db.get(ref.messageId)
-    : await ctx.db.query("pending_messages")
-      .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversationId).eq("client_id", ref.clientId))
-      .first();
-  if (!message) return "not_found";
-  if (message.conversation_id !== conversationId) throw new Error("Message belongs to another conversation");
-  if (!(await senderOrOwnerCanAct(ctx, message, userId))) {
-    throw new Error("Unauthorized: can only cancel messages you sent or own");
-  }
-  if (message.status === "delivered") return "delivered";
-  if (message.status === "cancelled") return "cancelled";
-  if (isFencedPendingMessage(message)) {
-    if (
-      message.delivery_status === "delivery-started" ||
-      message.delivery_status === "ambiguous" ||
-      message.delivery_status === "claimed"
-    ) {
-      throw new Error("This message is already being delivered to the session");
-    }
-    await ctx.db.patch(message._id, {
-      delivery_status: "cancelled-by-supersession" as const,
-      active_delivery_attempt_id: undefined,
-      status: "cancelled" as const,
-    });
-    await clearHasPendingIfQuiet(ctx, message.conversation_id);
-    return "cancelled";
-  }
-  const updated = await patchPendingMessageStatus(ctx, message, { status: "cancelled" as const });
-  return updated ? "cancelled" : message.status;
 }
 
 /**
@@ -1547,7 +1540,7 @@ export async function mergeQueuedForUser(
   const [keep, absorb] = [...pair].sort(byQueueOrder) as any[];
   const nameOf = async (m: any) => {
     const u: any = await ctx.db.get(m.from_user_id);
-    return u?.name || u?.github_username || u?.email?.split("@")[0] || "Someone";
+    return publicPersonName(u) ?? "Someone";
   };
   const parts = [
     ...jointPartsOf(keep.content, await nameOf(keep)),
@@ -1560,6 +1553,7 @@ export async function mergeQueuedForUser(
     // The joint message carries both rows' words, so neither person's typed mark stands (lib/messageProvenance).
     channel: undefined,
     typed_text: undefined,
+    codecast_resume: undefined,
   });
   await ctx.db.patch(absorb._id, { status: "cancelled" as const, merged_into: keep._id });
   return "merged";
@@ -1808,37 +1802,6 @@ export const continueKillCancellation = internalMutation({
   },
 });
 
-// Clear a conversation's has_pending_messages flag once nothing is still in flight — no
-// `pending` and no `injected` message remains. Every terminal transition (delivered, cancelled)
-// funnels through here so the flag, and therefore the inbox "Working" bucket, can never drift
-// from the actual message state.
-export async function clearHasPendingIfQuiet(
-  ctx: { db: any },
-  conversationId: Id<"conversations">
-): Promise<void> {
-  const remainingPending = await ctx.db
-    .query("pending_messages")
-    .withIndex("by_conversation_status", (q: any) =>
-      q.eq("conversation_id", conversationId).eq("status", "pending")
-    )
-    .first();
-  if (remainingPending) return;
-  const remainingInjected = await ctx.db
-    .query("pending_messages")
-    .withIndex("by_conversation_status", (q: any) =>
-      q.eq("conversation_id", conversationId).eq("status", "injected")
-    )
-    .first();
-  if (!remainingInjected) {
-    // Legacy cleanup can encounter a pending row whose conversation was
-    // already removed. The terminal message transition is still valid; there
-    // is simply no denormalized conversation flag left to clear.
-    const conversation = await ctx.db.get(conversationId);
-    if (!conversation) return;
-    await ctx.db.patch(conversationId, { has_pending_messages: false });
-  }
-}
-
 // Mark a single pending message delivered (terminal) and clear the conversation's
 // has_pending_messages flag when nothing else is in flight. Shared by the echo
 // ack inside addMessages (the reliable path — fires whenever the agent echoes the message,
@@ -1878,81 +1841,6 @@ export const getPendingMessages = query({
   },
 });
 
-// The set of pending messages THIS daemon should deliver: every still-pending row whose target
-// conversation this user owns and this device may serve.
-//
-// We union two index scans rather than trusting owner_user_id to be set on every row:
-//   - by_owner_status (owner_user_id) — finds teammate sends, where owner != sender.
-//   - by_user_status (from_user_id)   — finds the user's OWN sends even if owner_user_id was never
-//                                        stamped (a self-send's owner is always its sender).
-// An index eq() can't match an unset optional field, so a self-send written by a path that forgot
-// owner_user_id would be invisible to the owner scan alone — silently undeliverable. The legacy
-// from_user_id scan is the safety net that makes delivery independent of that denormalization.
-// canDaemonSeePendingMessage (which falls back owner_user_id ?? conversation.user_id) is the final
-// gate on every candidate, so the union never delivers anything the owner shouldn't see.
-export async function collectDeliverableForOwner(
-  ctx: { db: any },
-  ownerUserId: Id<"users">,
-  deviceId: string,
-  canSee: (message: any, conversation: any, userId: Id<"users">, deviceId: string) => boolean = canDaemonSeePendingMessage,
-  spreadAfter?: Id<"conversations">,
-): Promise<any[]> {
-  // Bounded scans, oldest first. Unbounded collects made this query's cost track
-  // the pending BACKLOG, so the exact moment delivery fell behind (backend
-  // brownout) was the moment the query grew heavy enough to time out — killing
-  // the subscription that would have drained the backlog. Delivering the oldest
-  // slice re-fires the reactive query as rows leave "pending", so a deep backlog
-  // drains in waves instead of wedging.
-  //
-  // This device's and unowned conversations' rows are read first, by the device each was queued for (target_device_id):
-  // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
-  // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
-  // A full device read adds the oldest row of up to 50 more sessions past spreadAfter (at most 450 rows); each row carries spread_next, where that walk stopped, to pass back as spread_after.
-  const scan = (index: string, field: string, take: number, device?: string) => ctx.db
-    .query("pending_messages")
-    .withIndex(index, (q: any) => {
-      const range = q.eq(field, ownerUserId).eq("status", "pending");
-      return device === undefined ? range : range.eq("target_device_id", device);
-    })
-    .take(take);
-  const reads = await Promise.all([
-    scan("by_owner_status_device", "owner_user_id", DEVICE_READ_LIMIT, deviceId), scan("by_owner_status_device", "owner_user_id", 100, UNOWNED_TARGET_DEVICE),
-    scan("by_owner_status", "owner_user_id", 50), scan("by_user_status", "from_user_id", 50),
-  ]);
-  const spread = reads[0].length === DEVICE_READ_LIMIT ? await oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0], spreadAfter) : [];
-
-  // DPM-02: this query reads pending rows and their conversations only. Owner
-  // mismatch is decided from the conversation row alone (canDaemonSeePendingMessage),
-  // so the subscription takes no dependency on the devices table and never
-  // refires on fleet heartbeats.
-  const owned = [];
-  const seen = new Set<string>();
-  const conversations = new Map<string, Promise<any>>();
-  for (const message of [...reads.flat(), ...spread]) {
-    const key = message._id.toString();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const id = String(message.conversation_id);
-    if (!conversations.has(id)) conversations.set(id, ctx.db.get(message.conversation_id));
-    const conversation = await conversations.get(id);
-    if (!conversation) continue;
-    if (canSee(message, conversation, ownerUserId, deviceId)) {
-      // Stamped here (the row is already loaded) so delivery can refuse a leftover Codex thread after an in-place switch, and runs under its Codex or OpenCode profile.
-      owned.push({ ...message, conversation_agent_type: conversation.agent_type ?? null, ...profileStamps(conversation, ownerUserId) });
-    }
-  }
-  // A row queued before the stamp, or for a device the conversation has left, can be older than all of these: each
-  // conversation asks for a pending row older than its oldest, so it still goes in order (finding none reads nothing).
-  const oldest = new Map<string, any>();
-  for (const m of owned) if (!oldest.has(String(m.conversation_id)) || m._creationTime < oldest.get(String(m.conversation_id))._creationTime) oldest.set(String(m.conversation_id), m);
-  for (const [id, head] of oldest) {
-    const [older] = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) =>
-      q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
-    if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type, ...sameProfileStamps(head) });
-  }
-  return headOfEachQueue(owned).map((row) => spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row);
-}
-
 export const pendingForDevice = query({
   args: {
     api_token: v.optional(v.string()),
@@ -1964,11 +1852,7 @@ export const pendingForDevice = query({
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    const rows = await collectDeliverableForOwner(ctx, authUserId, args.device_id, canRelaySeePendingMessage, args.spread_after);
-    return await Promise.all(rows.map(async (row) => {
-      const conversation = await ctx.db.get(row.conversation_id as Id<"conversations">);
-      return { ...row, delivery_target: conversation?.delivery_target, session_id: conversation?.session_id };
-    }));
+    return await collectDeliverableForRelay(ctx, authUserId, args.device_id, args.spread_after);
   },
 });
 
@@ -1983,7 +1867,7 @@ export const getPendingMessagesForDaemon = query({
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    return await collectDeliverableForOwner(ctx, authUserId, args.device_id, undefined, args.spread_after);
+    return await collectDeliverableForOwner(ctx, authUserId, args.device_id, args.spread_after);
   },
 });
 
@@ -2032,7 +1916,7 @@ export const cliQueue = query({
       .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
       .collect();
     const level = await checkConversationAccess(ctx, userId, conv as any);
-    const names = await pendingAuthors(ctx, rows, level);
+    const names = await pendingAuthors(ctx, rows, level, userId);
     const readAs = await publicTranscriptOf(ctx, conv, level, rows.map((m) => m.content), rows.map((m) => m.from_user_id));
     const shown = (m: (typeof rows)[number]) => ({
       message_id: m._id, created_at: m.created_at, status: m.status as string, content: readAs(m.content),
@@ -2086,10 +1970,10 @@ export const getConversationPendingMessage = query({
     // message the transcript does not hold yet, and each must render. A
     // session that stays down queues several; showing only the oldest hid
     // the rest for 33 hours on 2026-09-30.
-    const authors = await pendingAuthors(ctx, msgs, level);
+    const authors = await pendingAuthors(ctx, msgs, level, authUserId);
     const readAs = conversation ? await publicTranscriptOf(ctx, conversation, level, msgs.map((m) => m.content), msgs.map((m) => m.from_user_id)) : (t: any) => t;
     const shown = (m: (typeof msgs)[number]) => ({
-      message_id: m._id, client_id: m.client_id, created_at: m.created_at, delivered_at: m.delivered_at, queue_at: m.queue_at, retry_count: m.retry_count,
+      message_id: m._id, client_id: m.client_id, created_at: m.created_at, delivered_at: m.delivered_at, deliverable_at: m.deliverable_at, queue_at: m.queue_at, retry_count: m.retry_count,
       status: m.status as string, content: readAs(m.content), hold_reason: m.delivery_disposition_reason, hold_screen: m.delivery_hold_screen,
       delivery_status: m.delivery_status, queued: m.queued,
       from_user_id: m.from_user_id, from_name: authors.get(m.from_user_id.toString())?.name, from_image: authors.get(m.from_user_id.toString())?.image,
@@ -2166,7 +2050,8 @@ export type HealAction =
   | { kind: "deliver_control" }
   | { kind: "repend" }
   | { kind: "fail_unconfirmed" }
-  | { kind: "expire_unconfirmed" };
+  | { kind: "expire_unconfirmed" }
+  | { kind: "expire_continue" };
 
 // A row the agent took an Enter for (paste_verified_at) whose echo never came
 // (UNCONFIRMED_DELIVERY_REASON) fails visibly instead of being typed again,
@@ -2177,8 +2062,29 @@ export { UNCONFIRMED_DELIVERY_REASON, isUnconfirmedRow };
 // How long an unconfirmed row stays open for a retry or a late echo. Past it
 // the row is cancelled, so the healer's scan of open rows stays bounded.
 export const UNCONFIRMED_ROW_TTL_MS = 24 * 60 * 60_000;
+// How long an automatic "continue" (isAutomaticContinue) stays queued. It asks
+// for the turn a limit or a restart cut off; a day on, that session has moved on or
+// ended, and the row only keeps it reading as waiting (two held 7 and 10 days, 2026-12-27).
+export const RECOVERY_CONTINUE_TTL_MS = 24 * 60 * 60_000;
+// How many of those one pass withdraws. The next pass, a minute on, takes the rest.
+export const EXPIRE_CONTINUES_PER_PASS = 20;
+// The first pass only counts them (countOldContinues) and leaves this marker; withdrawing starts an hour on.
+export const OLD_CONTINUES_COUNTED = "old-continues-counted";
+export const EXPIRE_CONTINUES_AFTER_COUNT_MS = 60 * 60_000;
+const oldContinuesMarker = (db: any): Promise<{ scheduled_at: number } | null> =>
+  db.query("drain_markers").withIndex("by_key", (q: any) => q.eq("key", OLD_CONTINUES_COUNTED)).first();
 // How long a submitted row waits for its echo when no daemon serves its session.
 export const UNSERVED_UNCONFIRMED_WAIT_MS = 30 * 60_000;
+
+type ContinueFacts = { content: string; client_id?: string; conversation_id?: string; human?: boolean; channel?: string; typed_text?: string; from_conversation_id?: string };
+
+/** A "continue" codecast queued by itself. The caller picks a row's client id, so the id alone proves nothing: it must
+ *  name this conversation, the text must be one recovery sends, and nothing may say a person or a session sent it. */
+export function isAutomaticContinue(msg: ContinueFacts): boolean {
+  if (msg.human || msg.channel || msg.typed_text !== undefined || msg.from_conversation_id) return false;
+  if (!msg.conversation_id || !isRecoveryContinueClientId(msg.client_id) || !msg.client_id!.includes(String(msg.conversation_id))) return false;
+  return msg.content.trim() === "continue" || isMidWorkReviveNotice(msg.content) || isMoveInterruptNotice(msg.content);
+}
 
 // Pure decision for the cron healer. The invariant: `retry_count` counts REAL failed delivery
 // attempts only — never elapsed wait time. So the healer never bumps it (and resets it to 0 on
@@ -2186,10 +2092,11 @@ export const UNSERVED_UNCONFIRMED_WAIT_MS = 30 * 60_000;
 // reconnect: the old cron bumped retry_count every 30s as a liveness poke, exhausting the
 // undeliverable budget while nothing was actually being delivered.
 export function planStuckMessageHeal(
-  msg: { status: string; content: string; created_at: number; paste_verified_at?: number; delivery_disposition_reason?: string },
+  msg: ContinueFacts & { status: string; created_at: number; paste_verified_at?: number; delivery_disposition_reason?: string },
   now: number
 ): HealAction {
   const age = now - msg.created_at;
+  if (age > RECOVERY_CONTINUE_TTL_MS && isAutomaticContinue(msg)) return { kind: "expire_continue" };
 
   if (msg.status === "injected") {
     if (age < INJECT_ACK_GRACE_MS) return { kind: "skip" };
@@ -2241,6 +2148,34 @@ async function failUnconfirmed(ctx: { db: any }, msg: any): Promise<void> {
   await clearHasPendingIfQuiet(ctx, msg.conversation_id);
   // A session that sent it is told, so it can check before sending again.
   if (msg.from_conversation_id) await notifyStuckSend(ctx, msg, "unconfirmed");
+}
+
+// When a newer send echoes into the transcript while an earlier paste-verified
+// "injected" row for the same conversation still has no echo, that earlier row
+// was bypassed (e.g. dropped on an interrupt). Fail it visibly as unconfirmed
+// right away instead of leaving it looking queued while the new turn runs.
+// Non-terminal: if a late echo does arrive later, settleEchoedPending still
+// promotes it cleanly to "delivered".
+export async function failBypassedInjectedMessages(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  maxEchoedCreatedAt: number,
+): Promise<number> {
+  const injected = await ctx.db
+    .query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) =>
+      q.eq("conversation_id", conversationId).eq("status", "injected")
+    )
+    .collect();
+  let failed = 0;
+  for (const row of injected) {
+    if (isFencedPendingMessage(row) || isControlMessage(row.content) || row.echo_message_id) continue;
+    if (typeof row.paste_verified_at !== "number") continue;
+    if (row.paste_verified_at >= maxEchoedCreatedAt) continue;
+    await failUnconfirmed(ctx, row);
+    failed++;
+  }
+  return failed;
 }
 
 // A session with no live process never becomes ready on its own. The daemon resumes a dead
@@ -2318,7 +2253,7 @@ function readsTypeAhead(target: any, s: any): boolean {
 // When a send to `target` will arrive, from its live managed sessions (status
 // after the same trust decay the inbox applies, so a stale "working" left by a
 // lost hook reads as settled) and its owner's daemon (sendArrival).
-async function arrivalFor(ctx: { db: any }, target: any, queued: boolean, now: number): Promise<{ arrives: SendArrival; live: boolean }> {
+async function arrivalFor(ctx: { db: any }, target: any, now: number): Promise<{ arrives: SendArrival; live: boolean }> {
   const live = (await ctx.db
     .query("managed_sessions")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", target._id))
@@ -2332,7 +2267,6 @@ async function arrivalFor(ctx: { db: any }, target: any, queued: boolean, now: n
       const status = trustedAgentStatus(s.agent_status, s.agent_status_updated_at, now);
       return { status, ready: managedSessionReady({ ...s, agent_status: status }, now), typeAhead: readsTypeAhead(target, s) };
     }),
-    queued,
     ownerOnline,
   });
   return { arrives, live: ownerOnline };
@@ -2424,7 +2358,7 @@ export async function notifyStuckSend(
   const body = reach === "gone"
     ? `Your message to session ${targetLabel} could not be delivered — that session no longer exists, so the message was dropped.\n\n> ${preview}`
     : reach === "terminal"
-    ? `Your message to session ${targetLabel} is held: that session ${msg.delivery_disposition_reason}. Its machine is up and keeps the message queued. It goes in once that terminal can be scripted, or once the agent there exits and codecast resumes the session in its own tmux.\n\n> ${preview}`
+    ? `Your message to session ${targetLabel} is held: that session ${msg.delivery_disposition_reason}. Its machine is up and keeps the message. It goes in once that terminal can be scripted, or once the agent there exits and codecast resumes the session in its own tmux.\n\n> ${preview}`
     : isWaitReach(reach) ? sendWaitNoticeBody(targetLabel, reach, now - msg.created_at, preview)
     : reach === "refused"
     ? `Your message to session ${targetLabel} never reached it: its terminal did not take the message after repeated tries, so it was dropped. That session needs a restart or a move to a healthier machine; send the message again after.\n\n> ${preview}`
@@ -2461,6 +2395,11 @@ export async function notifyStuckSend(
 export const retryStuckMessages = internalAction({
   args: {},
   handler: async (ctx): Promise<void> => {
+    const old: { continues: number; held: number } | null = await ctx.runQuery(internal.pendingMessages.countOldContinues, { now: Date.now() });
+    if (old) {
+      console.log(`retryStuckMessages: ${old.continues} automatic continue(s) older than a day will be withdrawn from an hour on, ${old.held} message(s) are held with a reason`);
+      await ctx.runMutation(internal.pendingMessages.markOldContinuesCounted, {});
+    }
     const groups: Id<"pending_messages">[][] = await ctx.runQuery(internal.pendingMessages.planStuckMessages, { now: Date.now() });
     let failed = 0;
     let firstError: unknown;
@@ -2475,6 +2414,30 @@ export const retryStuckMessages = internalAction({
     if (failed) {
       console.warn(`retryStuckMessages: ${failed} of ${groups.length} conversation(s) left for the next pass: ${String(firstError).slice(0, 300)}`);
     }
+  },
+});
+
+/** How many rows the first withdrawals will take and how many a machine holds with a reason, or null once counted. */
+export const countOldContinues = internalQuery({
+  args: { now: v.number() },
+  handler: async (ctx, args): Promise<{ continues: number; held: number } | null> => {
+    if (await oldContinuesMarker(ctx.db)) return null;
+    let continues = 0;
+    let held = 0;
+    for (const status of NON_TERMINAL_STATUSES) {
+      for (const row of await ctx.db.query("pending_messages").withIndex("by_status", (q) => q.eq("status", status)).collect()) {
+        if (!isFencedPendingMessage(row) && planStuckMessageHeal(row, args.now).kind === "expire_continue") continues++;
+        if ((status === "pending" || status === "injected") && row.delivery_disposition_reason && row.paste_verified_at === undefined) held++;
+      }
+    }
+    return { continues, held };
+  },
+});
+
+export const markOldContinuesCounted = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    if (!(await oldContinuesMarker(ctx.db))) await ctx.db.insert("drain_markers", { key: OLD_CONTINUES_COUNTED, scheduled: false, scheduled_at: Date.now() });
   },
 });
 
@@ -2584,6 +2547,8 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
     let controlsAcked = 0;
     let failedUnconfirmed = 0;
     let expiredUnconfirmed = 0;
+    let expiredContinues = 0;
+    let mayExpireContinues: boolean | undefined;
     let waiting = 0;
     let notified = 0;
     const reflag = new Set<Id<"conversations">>();
@@ -2620,7 +2585,19 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
         waiting++;
         continue;
       }
-      if (planStuckMessageHeal(msg, now).kind === "expire_unconfirmed") {
+      const expiry = planStuckMessageHeal(msg, now).kind;
+      if (expiry === "expire_continue") {
+        mayExpireContinues ??= now - ((await oldContinuesMarker(ctx.db))?.scheduled_at ?? now) >= EXPIRE_CONTINUES_AFTER_COUNT_MS;
+        if (!mayExpireContinues || expiredContinues >= EXPIRE_CONTINUES_PER_PASS) {
+          waiting++;
+          continue;
+        }
+        expiredContinues++;
+        acted.add(msg._id);
+        await patchPendingMessageStatus(ctx, msg, { status: "cancelled" as const, expired_from: msg.status });
+        continue;
+      }
+      if (expiry === "expire_unconfirmed") {
         acted.add(msg._id);
         await patchPendingMessageStatus(ctx, msg, { status: "cancelled" as const });
         expiredUnconfirmed++;
@@ -2696,7 +2673,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       const action = planStuckMessageHeal(msg, now);
       if (action.kind === "skip") continue;
       // Rewriting an already-repended row only fans out a sync row (~240/min on prod, 2026-12-09); fix its flag.
-      if (action.kind === "repend" && isAlreadyRepended(msg)) {
+      if (action.kind === "repend" && isAlreadyRepended(msg, 0, heldAs(msg))) {
         if (!pendingFlag.get(conversationId)) { acted.add(msg._id); reflag.add(msg.conversation_id); }
         continue;
       }
@@ -2711,7 +2688,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
         failedUnconfirmed++;
         continue;
       }
-      if (await rependPendingMessage(ctx, msg, 0)) {
+      if (await rependPendingMessage(ctx, msg, 0, heldAs(msg))) {
         reflag.add(msg.conversation_id);
         revived++;
       }
@@ -2720,8 +2697,8 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       await ctx.db.patch(convId, { has_pending_messages: true });
     }
 
-    if (revived > 0 || controlsAcked > 0 || failedUnconfirmed > 0 || expiredUnconfirmed > 0 || notified > 0 || rewoken.size > 0) {
-      console.log(`retryStuckMessages: revived ${revived} for idle sessions, acked ${controlsAcked} control msg(s), failed ${failedUnconfirmed} unconfirmed, expired ${expiredUnconfirmed}, notified ${notified} stuck cross-user send(s), rewoke ${rewoken.size} hosted conversation(s), ${waiting} waiting on a busy/offline session`);
+    if (revived > 0 || controlsAcked > 0 || failedUnconfirmed > 0 || expiredUnconfirmed > 0 || expiredContinues > 0 || notified > 0 || rewoken.size > 0) {
+      console.log(`retryStuckMessages: revived ${revived} for idle sessions, acked ${controlsAcked} control msg(s), failed ${failedUnconfirmed} unconfirmed, expired ${expiredUnconfirmed}, withdrew ${expiredContinues} old automatic continue(s), notified ${notified} stuck cross-user send(s), rewoke ${rewoken.size} hosted conversation(s), ${waiting} waiting on a busy/offline session`);
     }
     return { revived, controlsAcked, failedUnconfirmed, expiredUnconfirmed, notified, waiting, rewoken: rewoken.size, acted: [...acted] };
   }

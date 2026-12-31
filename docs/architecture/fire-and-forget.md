@@ -1,6 +1,6 @@
 # Fire and forget
 
-A person hands a session a change and never sees that session again unless it needs them. The session makes the change, proves it, ships it through the repository's default flow, stays with it until production carries it, and the flow retires it.
+A person hands a session a change and never sees that session again unless it needs them. The session makes the change, proves it, ships it through the repository's default flow, waits until production carries it, validates it in production, and pins done (staying hidden unless it blocks or asks).
 
 ## Starting one
 
@@ -23,11 +23,11 @@ The row is born with the hide a Close leaves when a machine wakes a closed sessi
 | Ends a turn with no pin | comes back at the settle | comes back only when the settle classifier reads the turn as asking |
 | A person writes to it | comes back | comes back |
 
-While the birth hide holds (closedSession `isFireAndForgetHidden`), the inbox projection files the row in the `hidden` bucket, so it is in no list, the stashed and retired lists included, running or retired. Anything that brings it back clears the stash, and from then on it lists like any session. A person's own stash or close stamps anew, so it never reads as the birth hide.
+While the birth hide holds (closedSession `isFireAndForgetHidden`), the inbox projection files the row in the `hidden` bucket, so it is in no list, the stashed and retired lists included, running or retired. Anything that brings it back clears the stash, and from then on it lists like any session. A person's own stash or close stamps anew, so it never reads as the birth hide: the birth hide carries the row's own `started_at`, which is written once.
 
 ## Shipping
 
-The session runs `cast flow run`. In codecast the default change flow lands on main, deploys Convex at Land and waits at Deploy until every touched target is live; the run then retires its subject (`workflow/runner.ts` `retireSubject`), and the server's retire-on-live pass (`retireOnLive.ts`) covers a change that shipped another way. A failed run's end message wakes the session; if it cannot fix the cause it pins blocked and comes back to its person.
+The session runs `cast flow run`. In codecast the default change flow lands on main, deploys Convex at Land and waits at Deploy until every touched target is live; at `Live` (`keep_subject=true`), the run keeps its subject and wakes it to monitor and validate the change in production before pinning `done` (a fire-and-forget session stays hidden on `done`). Flows whose exit does not set `keep_subject` still retire their subject (`workflow/runner.ts` `retireSubject`), and the server's retire-on-live pass (`retireOnLive.ts`, behind the team's `retire_on_live` flag) covers a change that shipped another way when the session is already done at deploy time. A failed run's end message wakes the session; if it cannot fix the cause it pins blocked and comes back to its person.
 
 Where a repository's flow stops before production, the brief tells the session to take the change the rest of the way the repository's instructions describe, or, where they reserve production for a person, to end once merged and say so.
 

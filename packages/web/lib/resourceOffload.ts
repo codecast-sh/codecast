@@ -188,7 +188,7 @@ export function assignDestinations(plan: OffloadPlan, picked: OffloadCandidate[]
 }
 
 /** A candidate's share of the source's load: the mean of its share of the CPU and of the memory in use. */
-export function loadShareOf(c: OffloadCandidate, sample: ResourcePoint): number {
+export function loadShareOf(c: Pick<OffloadCandidate, "relief">, sample: ResourcePoint): number {
   const cpuUsed = (sample.cpuPercent ?? 0) * Math.max(sample.logicalCpus, 1);
   const memUsed = memoryUsed(sample);
   const cpu = cpuUsed > 0 ? Math.min(1, (c.relief.cpu ?? 0) / cpuUsed) : 0;
@@ -206,8 +206,13 @@ export function loadShareOf(c: OffloadCandidate, sample: ResourcePoint): number 
  * and the share of the candidates' load actually covered.
  */
 export function sliceForPercent(candidates: OffloadCandidate[], sample: ResourcePoint, percent: number): { ids: string[]; share: number } {
+  return sliceWeighted(candidates.map(c => ({ c, share: loadShareOf(c, sample) })), percent);
+}
+
+export function sliceWeighted(weights: { c: Pick<OffloadCandidate, "sessionId" | "disruption">; share: number }[], percent: number) {
   const EPS = 1e-9;
-  const raw = candidates.map((c) => ({ c, share: loadShareOf(c, sample) })).filter((r) => r.share > 0);
+  const measured = weights.filter(r => r.share > 0);
+  const raw = measured.length ? measured : weights.map(({ c }) => ({ c, share: 1 }));
   const total = raw.reduce((n, r) => n + r.share, 0);
   const target = Math.max(0, Math.min(100, percent)) / 100;
   if (total === 0 || target === 0) return { ids: [], share: 0 };

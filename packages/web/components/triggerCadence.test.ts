@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { parseTriggerCadence, humanizeDurationToken, describeTaskCadence, fmtClock, isTaskOverdue, readableTimes, taskStateLabel } from "./triggerCadence";
+import { parseTriggerCadence, humanizeDurationToken, describeTaskCadence, fmtClock, isTaskOverdue, readableTimes, taskStateLabel, stoppedByCloseText } from "./triggerCadence";
 
 describe("humanizeDurationToken", () => {
   test("expands unit abbreviations to words", () => {
@@ -143,4 +143,15 @@ describe("readableTimes", () => {
     expect(readableTimes("resumes 2026-11-17T10:02:00+00:00")).toBe(`resumes ${fmtClock(at)}`);
     expect(readableTimes("ran on 2026-11-17, all green")).toBe("ran on 2026-11-17, all green");
   });
+});
+
+
+test("a trigger stopped by a close is not described as completed", () => {
+  const now = Date.parse("2026-12-30T12:00:00Z");
+  const stopped = { status: "completed", canceled_on_kill_at: now - 60_000 };
+  expect(taskStateLabel(stopped, now)).toBe("stopped");
+  expect(stoppedByCloseText(stopped, now)).toBe(`stopped when its session closed ${fmtClock(stopped.canceled_on_kill_at, now)}`);
+  expect(taskStateLabel({ status: "completed" }, now)).toBe("done");
+  expect(stoppedByCloseText({ status: "completed" }, now)).toBeNull();
+  expect(stoppedByCloseText({ ...stopped, status: "scheduled" }, now)).toBeNull();
 });

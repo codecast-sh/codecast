@@ -1,0 +1,16 @@
+digraph detour {
+  graph [kind="line", label="Detour", takes="task"]
+  start [shape=Mdiamond]
+  push [label="Push", shape=parallelogram, script="echo push"]
+  ci [label="CI", shape=parallelogram, script="echo ci"]
+  merge [label="Merge", shape=parallelogram, script="echo merge"]
+  wait [label="Wait for main", shape=parallelogram, script="echo wait"]
+  exit [shape=Msquare, label="Merged"]
+  start -> push
+  push -> merge [condition="outcome = success"]
+  push -> ci [condition="outcome = retry", label="review off"]
+  ci -> merge
+  merge -> exit [condition="outcome = success"]
+  merge -> wait [condition="outcome = retry", label="main is red"]
+  wait -> merge
+}

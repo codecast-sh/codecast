@@ -1,6 +1,6 @@
 // The CLI routes for our own CI runner (ciVerdicts.ts, ciLeases.ts), kept out of http.ts, which may not grow.
 import type { HttpRouter } from "convex/server";
-import { api } from "../_generated/api";
+import { api, internal } from "../_generated/api";
 import { registerCliRoute } from "./cliRoute";
 
 export function registerCiRoutes(http: HttpRouter): void {
@@ -13,6 +13,13 @@ export function registerCiRoutes(http: HttpRouter): void {
   for (const r of ["enqueue", "claim", "heartbeat", "finish", "release"] as const) registerCliRoute(http, `/cli/ci/lease/${r}`, async (ctx, body) => ctx.runMutation(api.ciLeases[r], body));
   registerCliRoute(http, "/cli/ci/gate", async (ctx, body) => ctx.runMutation(api.ciLeases.gate, body));
   registerCliRoute(http, "/cli/ci/request", async (ctx, body) => ctx.runMutation(api.ciLeases.request, body));
+  // Posts the commit's stored state to GitHub within this request (ciPost.ts): no scheduled job.
+  registerCliRoute(http, "/cli/ci/post", async (ctx, body) => ctx.runAction(internal.ciPost.now, body));
+  // Which machines may speak for the CI (ciRunners.ts).
+  registerCliRoute(http, "/cli/ci/runners", async (ctx, body) => ctx.runQuery(api.ciRunners.list, body));
+  registerCliRoute(http, "/cli/ci/runners/set", async (ctx, body) => ctx.runMutation(api.ciRunners.set, body));
   registerCliRoute(http, "/cli/ci/lease/register-pool", async (ctx, body) => ctx.runMutation(api.ciLeases.registerPool, body));
   registerCliRoute(http, "/cli/ci/lease/pending", async (ctx, body) => ctx.runQuery(api.ciLeases.pending, body));
+  // The Ship-to-Live page's rows, one route per table (shipToLive.ts, read by scripts/ship-to-live/fetch.ts).
+  for (const r of ["runs", "grants", "ciLeases", "deploys"] as const) registerCliRoute(http, `/cli/ship-to-live/${r}`, async (ctx, body) => ctx.runQuery(api.shipToLive[r], body));
 }

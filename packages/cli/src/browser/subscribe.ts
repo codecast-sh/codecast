@@ -39,9 +39,10 @@ import type { ModelCallResult, ModelCallSpec } from "@codecast/shared/contracts/
 import { globMatch } from "@codecast/shared/contracts/deployTargets";
 import { codecastDir } from "../codecastDir.js";
 import { resolveCastInvocation } from "../castInvocation.js";
+import { hideUrlFields } from "./redaction.js";
 import { signInHost } from "./siteGuard.js";
 import { evalInPage, type PageCtx } from "./pageEval.js";
-import { bridgeEndpointIfConfigured } from "./bridge/real.js";
+import { bridgeEndpointIfConfigured, browserDestination } from "./bridge/real.js";
 import { readCdpJson } from "./cdp.js";
 import { readBoundTarget } from "./pinnedTab.js";
 
@@ -59,6 +60,8 @@ export type PageCondition = {
   change?: boolean;
   /** A handoff (`cast browser handoff`) by id: holds once it is no longer waiting on the human. */
   handoff?: string;
+  /** The site that handoff is a sign-in to: the extension also ends it when another session's card for the site is finished. */
+  signIn?: string;
 };
 
 export type PageState = {
@@ -99,7 +102,7 @@ export function describeCondition(c: PageCondition): string {
   const parts: string[] = [];
   if (c.described) parts.push(`"${c.described}"`);
   if (c.signedIn) parts.push("signed in");
-  if (c.url) parts.push(`URL ${c.url}`);
+  if (c.url) parts.push(`URL ${hideUrlFields(c.url)}`);
   if (c.text) parts.push(`text "${c.text}"`);
   if (c.selector) parts.push(`selector ${c.selector}`);
   if (c.fn) parts.push(`fn ${c.fn}`);
@@ -160,7 +163,7 @@ export function judgePrompt(described: string, page: PageState): string {
   return [
     `Waiting for: ${described}`,
     "",
-    `URL: ${page.url}`,
+    `URL: ${hideUrlFields(page.url)}`,
     `Title: ${page.title}`,
     "Page text:",
     page.text.slice(0, JUDGE_TEXT_CAP),
@@ -199,6 +202,11 @@ export function browserWakePrompt(sub: Subscription, until: string): string {
   ].join("\n");
 }
 
+function destinationFlags(): string {
+  const on = browserDestination();
+  return on ? ` --on ${shellWords([on])}` : "";
+}
+
 /**
  * The command the precheck runs. An installed cast is `cast` on the daemon's
  * PATH, which follows updates; a run from source arms a precheck that calls
@@ -206,7 +214,7 @@ export function browserWakePrompt(sub: Subscription, until: string): string {
  */
 export function browserCli(): string {
   const { cmd, prefixArgs } = resolveCastInvocation();
-  return prefixArgs.length ? shellWords([cmd, ...prefixArgs, "browser"]) : "cast browser";
+  return (prefixArgs.length ? shellWords([cmd, ...prefixArgs, "browser"]) : "cast browser") + destinationFlags();
 }
 
 export type BrowserSubDeps = {
@@ -325,7 +333,7 @@ export async function subscribeToPage(
   const source = browserSource(deps, async () => ({
     key: `tab:${tab.session}:${JSON.stringify(condition)}`,
     label,
-    read: "cast browser snapshot -i",
+    read: `cast browser${destinationFlags()} snapshot -i`,
     cursor: 0,
     data,
   }));
@@ -356,7 +364,7 @@ export function registerBrowserSubscriptions(br: Command, deps: BrowserSubDeps &
       try {
         const r = await subscribeToPage(deps, condition, { ...o, session });
         if ("already" in r) {
-          console.log(`Already true now (${r.already.url})${r.why ? `: ${r.why}` : ""}. Nothing armed; carry on.`);
+          console.log(`Already true now (${hideUrlFields(r.already.url)})${r.why ? `: ${r.why}` : ""}. Nothing armed; carry on.`);
           return;
         }
         if (o.json) return console.log(JSON.stringify(r.sub, null, 2));
@@ -385,7 +393,7 @@ export function registerBrowserSubscriptions(br: Command, deps: BrowserSubDeps &
       if (subs.length === 0) return console.log("No browser subscriptions. cast browser subscribe makes one.");
       for (const s of subs) {
         const d = s.data as Data;
-        const seen = d.error ? `error: ${d.error}` : `${d.met ? "met" : "not yet"}${d.handoffState ? ` (handoff ${d.handoffState})` : ""}${d.url ? ` on ${d.url}` : ""}${d.judged?.why ? ` (${d.judged.why})` : ""}`;
+        const seen = d.error ? `error: ${d.error}` : `${d.met ? "met" : "not yet"}${d.handoffState ? ` (handoff ${d.handoffState})` : ""}${d.url ? ` on ${hideUrlFields(d.url)}` : ""}${d.judged?.why ? ` (${d.judged.why})` : ""}`;
         console.log(`${s.id}  ${s.label}  ${s.trigger ?? "-"} every ${s.every}, until ${untilText(s.expires_at)}, ${s.once ? "once" : "each"}, session ${s.session?.slice(0, 7) ?? "-"}\n    ${seen}`);
       }
     });
@@ -435,10 +443,14 @@ export async function readHandoffState(o: PageCtx, id?: string): Promise<string 
 
 /** Written when the trigger is armed, so it names every way a handoff ends; `subscriptions` shows which one. */
 function handoffWakePrompt(sub: Subscription): string {
+  const { signIn } = (sub.data as Data).condition;
   return [
     `The step you handed the human on your tab is no longer waiting (cast browser subscription ${sub.id}): they clicked Continue, it timed out, or the tab went away.`,
     "",
-    `1. See which: \`cast browser handoff --status\` says how it ended, and \`${sub.read}\` shows where the page is now.`,
+    ...(signIn
+      ? [`It was a sign-in to ${signIn}, and the human may have finished it from another session's card in the same Chrome, perhaps for another account. Reload your tab and check that it is signed in, as the account you need, before you go on. If it is not, hand the sign-in off again and name the account.`, ""]
+      : []),
+    `1. See which: \`cast browser${destinationFlags()} subscriptions\` says how it ended (${sub.id}), and \`${sub.read}\` shows where the page is now.`,
     `2. ${sub.note ? `Carry on: ${sub.note}` : "Carry on with the work that needed them."}`,
   ].join("\n");
 }

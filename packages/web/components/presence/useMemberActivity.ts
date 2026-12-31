@@ -7,7 +7,7 @@ import {
   teamInboxIdsOf,
 } from "../../store/inboxStore";
 import { fleetCountedSessions, fleetSessionsWakeSig } from "../fleetBands";
-import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { INBOX_CLOCK_MS, useCoarseNow } from "../../hooks/useCoarseNow";
 import { useLiveRoomOfMember } from "../../hooks/useLiveRooms";
 import { useFaceRow } from "../../hooks/useFaceRow";
 import { engagementOf, isInHuddle } from "../../lib/faces/faceRow";
@@ -42,7 +42,7 @@ import {
  * what carries those.
  */
 export function useFleetSummaries(): Map<string, FleetSummary> {
-  const now = useCoarseNow(15_000);
+  const now = useCoarseNow(INBOX_CLOCK_MS);
   const s = useTrackedStore([
     (st: any) => fleetSessionsWakeSig(st.sessions),
     (st: any) => st.sessionsWithQueuedMessages,
@@ -57,11 +57,14 @@ export function useFleetSummaries(): Map<string, FleetSummary> {
   const viewerId = s.currentUser?._id ? String(s.currentUser._id) : null;
   return useMemo(() => {
     // The signatures are the real deps; the raw collections are read fresh here.
+    // Place at the present (matching the board and sidebar badges), never at
+    // the lagging coarse tick, so counts agree across deadlines.
     const st = useInboxStore.getState();
+    const at = Math.max(now, Date.now());
     const opts = {
       queued: st.sessionsWithQueuedMessages ?? new Set<string>(),
-      pendingSendIds: sessionsWithPendingSend(st.pendingMessages, now, st.sessions),
-      now,
+      pendingSendIds: sessionsWithPendingSend(st.pendingMessages, at, st.sessions),
+      now: at,
     };
     const counted = fleetCountedSessions(st, opts);
     return fleetSummariesByMember(counted, opts);

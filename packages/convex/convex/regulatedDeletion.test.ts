@@ -172,6 +172,19 @@ describe("coverage map", () => {
     expect(callPlan().children!.some((n) => n.table === "priority_pass_runs" && n.field === "transcript_id")).toBe(true);
   });
 
+  test("the texts of a plan (plan_versions) go with the session, the doc and the plan, and with a whole team", () => {
+    // A session's own versions (lib/conversationRows, so the ordinary session delete reaches them too).
+    expect(CONVERSATION_ROW_TABLES.some(([t, index]) => t === "plan_versions" && index === "by_conversation_called")).toBe(true);
+    // The rows of a team's docs and plans, whichever of the two the delete reaches first.
+    const steps = teamDeletionSteps();
+    for (const [table, field] of [["docs", "doc_id"], ["plans", "plan_id"]] as const) {
+      for (const by of ["by_team_id", "by_workspace"]) {
+        const step = steps.find((n) => n.table === table && n.index === by)!;
+        expect({ table, by, reached: step.children!.some((c) => c.table === "plan_versions" && c.field === field) }).toEqual({ table, by, reached: true });
+      }
+    }
+  });
+
   test("a retired table whose rows were never purged stays defined and deleted with its workspace", () => {
     // priority_rechecks (pl-1199): milestones went, its rows did not.
     expect(tables.priority_rechecks).toBeDefined();
@@ -292,6 +305,17 @@ describe("whole-team destroy", () => {
       });
       seeded.push({ table: "conversations", id: String(conv) });
     }
+    // A token can connect before the person takes a seat. Only the destroyed team's grant should be revoked.
+    const room_key = "channel:prewarm";
+    const otherGrant = await t.run(async (ctx: any) => {
+      await ctx.db.insert("call_media_grants", { team_id: teamA, user_id: member, room_key });
+      return ctx.db.insert("call_media_grants", { team_id: teamB, user_id: admin, room_key: "channel:other" });
+    });
+    // A synced task's tracker fields go with the task, by an explicit row so a plan that forgets the table fails here.
+    await t.run(async (ctx: any) => {
+      const task = await row(ctx, "tasks", { team_id: teamA }, new Map());
+      seeded.push({ table: "tasks", id: String(task) }, { table: "task_tracker_fields", id: String(await row(ctx, "task_tracker_fields", { task_id: task }, new Map())) });
+    });
     // Another regulated team's session, which must survive.
     const other = await conversation(t, admin, teamB);
 
@@ -309,6 +333,10 @@ describe("whole-team destroy", () => {
     expect(await left(t, seeded)).toEqual([]);
     expect(await t.run((ctx: any) => ctx.db.get(teamA))).toBeNull();
     expect(d.counts.messages).toBeGreaterThanOrEqual(bulk * perConv);
+    expect(await t.run((ctx: any) => ctx.db.query("call_media_grants").collect())).toMatchObject([{ _id: otherGrant }]);
+    const jobs = await t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect());
+    expect(jobs.filter((j: any) => j.name.endsWith("putOutMember")).map((j: any) => j.args[0]))
+      .toContainEqual({ user_id: member, room_key, tail: 0 });
     expect(await t.run((ctx: any) => ctx.db.get(other))).not.toBeNull();
     // The request was logged while the team was still live.
     const log = await t.run((ctx: any) => ctx.db.query("access_log").withIndex("by_team_at", (q: any) => q.eq("team_id", teamA)).collect());
@@ -323,6 +351,56 @@ describe("whole-team destroy", () => {
     await expect(as(plainAdmin).mutation(api.regulatedDeletion.destroyTeam, { team_id: plain, confirm_name: "Plain Co" })).rejects.toThrow(/regulated/);
     expect(await t.run((ctx: any) => ctx.db.query("data_deletions").collect())).toEqual([]);
     expect(await t.run((ctx: any) => ctx.db.get(teamA))).toMatchObject({ name: "Acme Health" });
+  });
+
+  // The delete removes the team's machine shares, which are the only record
+  // that Mo's ownership came through the team.
+  test("a member loses sessions owned through the team's shared machine", async () => {
+    const { t, admin, member, teamA, as } = await setup();
+    const conv = await conversation(t, admin, teamA, { team_id: undefined, owner_device_id: "ada-mini", owner_user_id: member });
+    await t.run(async (ctx: any) => {
+      await row(ctx, "devices", { user_id: admin, device_id: "ada-mini" }, new Map());
+      await ctx.db.insert("device_shares", { user_id: admin, device_id: "ada-mini", team_id: teamA, shared_at: 1 });
+      await ctx.db.insert("session_owners", { conversation_id: conv, user_id: member, added_by: admin, added_at: 1 });
+    });
+    await as(admin).mutation(api.regulatedDeletion.destroyTeam, { team_id: teamA, confirm_name: "Acme Health" });
+    await drain(t, deletionOf("team", String(teamA)));
+    await t.finishInProgressScheduledFunctions();
+    expect(await t.run((ctx: any) => ctx.db.query("session_owners").collect())).toEqual([]);
+    expect((await t.run((ctx: any) => ctx.db.get(conv))).owner_user_id).toBeUndefined();
+  });
+
+  // The team's agent box is a member too, and loses its own team in the same
+  // delete, after some members and before others.
+  test.each(["deleteTeam", "destroyTeam"] as const)("%s releases sessions on the team's agent box, not on a personal one", async (how) => {
+    const { t, admin, member, plainAdmin, plainMember, teamA, plain, as } = await setup();
+    const [team, owner, before] = how === "destroyTeam" ? [teamA, admin, member] : [plain, plainAdmin, plainMember];
+    const { personal } = await t.run(async (ctx: any) => {
+      const seat = (u: Id<"users">) => ctx.db.insert("team_memberships", { user_id: u, team_id: team, role: "member", joined_at: 2 });
+      const box = await ctx.db.insert("users", { name: "Box", is_bot: true, team_id: team });
+      await seat(box);
+      const after = await ctx.db.insert("users", { name: "Eve", team_id: team });
+      await seat(after);
+      const solo = await ctx.db.insert("users", { name: "Solo box", is_bot: true });
+      const own = async (runner: Id<"users">, who: Id<"users">) => {
+        const conv = await ctx.db.insert("conversations", {
+          user_id: runner, owner_user_id: who, agent_type: "claude_code", session_id: crypto.randomUUID(),
+          started_at: 1, updated_at: 1, message_count: 0, status: "completed",
+        });
+        return ctx.db.insert("session_owners", { conversation_id: conv, user_id: who, added_by: who, added_at: 1 });
+      };
+      await own(box, before);
+      await own(box, after);
+      return { personal: await own(solo, before) };
+    });
+    if (how === "destroyTeam") {
+      await as(owner).mutation(api.regulatedDeletion.destroyTeam, { team_id: team, confirm_name: "Acme Health" });
+      await drain(t, deletionOf("team", String(team)));
+    } else {
+      await as(owner).mutation(api.teams.deleteTeam, { team_id: team, confirm_name: "Plain Co" });
+    }
+    for (let i = 0; i < 5; i++) { await new Promise((r) => setTimeout(r, 15)); await t.finishInProgressScheduledFunctions(); }
+    expect((await t.run((ctx: any) => ctx.db.query("session_owners").collect())).map((r: any) => r._id)).toEqual([personal]);
   });
 
   test("a stalled delete resumes from its recorded roots", async () => {

@@ -18,9 +18,9 @@ import { callAnchorHref, callFrameHref, parseCallMomentParam } from "../contract
 import { CALL_TIME_SOURCE, formatCallTime, parseCallTime } from "../contracts/callRecordings";
 import { parseReplayRef, replayRefId, type ReplayRef } from "../contracts/replayPlayer";
 import { parseReplayT, replayTParam } from "../replay/events";
-export { entityRefsInText } from "./refsInText";
+export { entityRefsInText, splitAtEntityRefs } from "./refsInText";
 
-export type EntityType = "task" | "plan" | "session" | "doc" | "project" | "initiative" | "proposal" | "trigger" | "decision" | "pr" | "commit" | "call" | "source" | "replay" | "issue" | "metric" | "role" | "person" | "deploy" | "secret" | "flow" | "priority";
+export type EntityType = "task" | "plan" | "session" | "doc" | "project" | "initiative" | "proposal" | "trigger" | "decision" | "pr" | "commit" | "call" | "source" | "replay" | "issue" | "metric" | "role" | "person" | "deploy" | "secret" | "flow" | "priority" | "change";
 
 /** The public web origin that serves codecast object pages. */
 export const CODECAST_BASE_URL = "https://codecast.sh";
@@ -95,6 +95,8 @@ export const ENTITY_ROUTE: Record<EntityType, string> = {
   flow: "/flows",
   // A priority has a page of its own (`/priorities/pri-N`); `/priorities` is the list.
   priority: "/priorities",
+  // A code change has a page of its own (`/changes/chg-N`); `/changes` is the list, whatever its query says.
+  change: "/changes",
 };
 
 /**
@@ -121,6 +123,7 @@ export const SHORT_ID_PREFIX: Record<string, EntityType> = {
   pj: "project",
   sec: "secret",
   pri: "priority",
+  chg: "change",
 };
 
 /**
@@ -131,7 +134,7 @@ export const SHORT_ID_PREFIX: Record<string, EntityType> = {
  * followed by base 36 (`pj-mf3k2a`), and "pj" is no word. Every matcher below derives
  * from this, so the rule holds on every surface at once.
  */
-const DIGITS_ONLY_PREFIX: ReadonlySet<string> = new Set(["in", "op", "sd", "cl", "src", "rp", "eg", "mw", "or", "dp", "sec", "pri"]);
+const DIGITS_ONLY_PREFIX: ReadonlySet<string> = new Set(["in", "op", "sd", "cl", "src", "rp", "eg", "mw", "or", "dp", "sec", "pri", "chg"]);
 
 /**
  * URL path segment → entity type. Several segments alias to one type
@@ -170,6 +173,8 @@ const SEGMENT_TYPE: Record<string, EntityType> = {
   deploys: "deploy",
   priorities: "priority",
   priority: "priority",
+  changes: "change",
+  change: "change",
 };
 
 /**
@@ -307,9 +312,11 @@ export function buildEntityUrl(type: string, id: string, base: string = CODECAST
  * A flow of the pool has no short id: it is named by its slug, the name every
  * run, `cast flow show` and the .cast file already use. `flow:<slug>` is its
  * reference (`flow:change`, `flow:prove-implement`), the way `doc:<id>` names a
- * doc. A slug is lowercase letters, digits and inner hyphens (lineSlug.ts).
+ * doc. A slug is lowercase letters, digits and inner hyphens (lineSlug.ts). Where a
+ * workspace has several flows of one name, `flow:<slug>@<owner/name>` is that
+ * repository's own, `flow:<slug>@codecast` the shipped one and `flow:<slug>@published` the team's (web flowPool).
  */
-export const FLOW_REF_SOURCE = "flow:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?";
+export const FLOW_REF_SOURCE = "flow:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:@(?:[a-z0-9_][a-z0-9_.-]*/[a-z0-9_.-]*[a-z0-9_-]|codecast|published))?";
 const FLOW_REF_RE = new RegExp(`^${FLOW_REF_SOURCE}$`, "i");
 
 /** The slug a `flow:<slug>` reference names, or null when it names none. */
@@ -1352,7 +1359,7 @@ export function parseMessageRefPayload(payload: string | undefined | null): Mess
  * not own yet. Adding a kind is one entry here; the type then makes each
  * consumer's table incomplete until it handles the new kind.
  */
-export const SHARED_OBJECT_KINDS = ["message", "doc", "plan", "task", "call", "project", "initiative", "decision", "stack", "trigger", "run", "card"] as const;
+export const SHARED_OBJECT_KINDS = ["message", "doc", "plan", "task", "call", "project", "initiative", "decision", "stack", "trigger", "run", "card", "change"] as const;
 export type SharedObjectKind = (typeof SHARED_OBJECT_KINDS)[number];
 export type ShareKind = "conversation" | SharedObjectKind;
 

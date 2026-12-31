@@ -22,7 +22,7 @@ describe("pushDefaultBranch", () => {
   test("with no token command it is the machine's own push to origin, as before", () => {
     const r = recorder();
     expect(pushDefaultBranch(r.exec, "/t", { tip: TIP, into: "main", repository: "o/r" }).status).toBe(0);
-    expect(r.calls).toEqual([{ cmd: "git", args: ["push", "origin", `${TIP}:refs/heads/main`], env: { CODECAST_SHIP_PUSH: "1" } }]);
+    expect(r.calls).toEqual([{ cmd: "git", args: ["push", "--no-follow-tags", "origin", `${TIP}:refs/heads/main`], env: { CODECAST_SHIP_PUSH: "1" } }]);
   });
 
   test("with one, the App's token goes in an Authorization header through the environment, never in argv", () => {
@@ -30,7 +30,7 @@ describe("pushDefaultBranch", () => {
     expect(pushDefaultBranch(r.exec, "/t", { tip: TIP, into: "main", repository: "acme/app", tokenCommand: "mint-token" }).status).toBe(0);
     const [mint, push] = r.calls;
     expect(mint).toMatchObject({ cmd: "bash", args: ["-c", "mint-token"] });
-    expect(push!.args).toEqual(["push", "https://github.com/acme/app.git", `${TIP}:refs/heads/main`]);
+    expect(push!.args).toEqual(["push", "--no-follow-tags", "https://github.com/acme/app.git", `${TIP}:refs/heads/main`]);
     expect(push!.args.join(" ")).not.toContain(TOKEN);
     expect(push!.env).toMatchObject({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_TERMINAL_PROMPT: "0" });
     expect(Buffer.from(push!.env.GIT_CONFIG_VALUE_0!.replace("AUTHORIZATION: basic ", ""), "base64").toString()).toBe(`x-access-token:${TOKEN}`);

@@ -1,4 +1,4 @@
-import type { SecretKind } from "./secrets";
+import type { SecretKind, SecretMeta } from "./secrets";
 import { escapeTagAttr, stripInjectionNoise, unescapeTagAttr } from "./machineMessages";
 
 // A person filled a secret an agent asked for (`cast vault request`): the
@@ -32,4 +32,15 @@ export function parseVaultReady(rawContent: string | null | undefined): VaultRea
   const match = text.match(VAULT_READY_TAG_RE);
   if (!match) return null;
   return { id: unescapeTagAttr(match[1]), name: unescapeTagAttr(match[2]), text: text.replace(VAULT_READY_TAG_RE, "").trim() };
+}
+
+/** Only an exact Vault id can select a row. A name could resolve to a different login for each reader. */
+export function vaultCard(rows: SecretMeta[], loaded: boolean, code: string) {
+  const id = code.trim().toLowerCase();
+  const row = /^sec-\d+$/.test(id) ? rows.find(r => r.short_id === id) : undefined;
+  const status = !row ? (loaded ? "Unavailable" : "Loading…")
+    : row.locked || row.status === "locked" ? "Access required"
+    : row.status !== "ready" ? "Waiting for a value"
+    : row.kind === "signin" ? "Saved browser sign-in" : null;
+  return { row, status };
 }

@@ -13,7 +13,7 @@ const change = { files: 3, added: 108, removed: 1, pr: null };
 
 describe("mergeFixLedger", () => {
   test("where the line will not merge, the press opens a pull request with no alarm, and says the merge is a person's there", () => {
-    const l = mergeFixLedger({ problem: "ct-57509 · The call gate blocks David Wang", plan: plan(), change, approved: "sd-583 · Oct 12", prNumber: null });
+    const l = mergeFixLedger({ problem: "ct-57509 · The call gate blocks Jonas Dahl", plan: plan(), change, approved: "sd-583 · Oct 12", prNumber: null });
     assertGlance(l);
     expect(l).toMatchObject({ name: "Open its pull request", confirm: "Open pull request", blocked: undefined });
     expect(l.alert).toBeUndefined();

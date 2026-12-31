@@ -1,13 +1,13 @@
 // The call listener's pure core (design doc pl-1202, Prompt 3): for one person
-// in the priority-sessions rollout, one Sonnet call when a call ends reads
-// their priorities and the call's transcript, and says which priorities'
-// sessions should hear which passages (route), what new result they took on
+// with Priorities, one Sonnet call when a call ends reads
+// their priorities and the call's transcript, and says which passages each
+// priority should keep, for the session that runs it or a later one (route), what new result they took on
 // (start), how the call reorders their list (rank) and which two priorities
 // they said are one (merge). priorityListener.ts runs it and writes what it
 // says. Pure: no reads, no writes.
 
 import { effectivePriorityOrder, type PriorityCallQuote, type PriorityOrderRow } from "@codecast/shared/contracts/priorities";
-import { STRONG_MODEL } from "./anthropic";
+import { STRONG_MODEL, type SurfaceRequest } from "./anthropic";
 
 /** Sonnet, as the pass. */
 export const LISTENER_MODEL = STRONG_MODEL;
@@ -16,25 +16,25 @@ export const LISTENER_MAX_TOKENS = 4_000;
 export const LISTENER_LINES = 3_000;
 /** The longest new priority title kept, in words (the prompt asks for at most 6). */
 export const START_TITLE_WORDS = 6;
-/** The most new priorities one reply starts: each starts an Opus session, which the spend cap cannot see until it has spent. */
+/** The most new priorities one reply starts. */
 export const STARTS_PER_REPLY = 2;
 
 /** Prompt 3, verbatim (prompts/listener.md, the design doc's Prompts section). */
-export const PRIORITY_LISTENER_SYSTEM = `You listen to one call for one person in Codecast. Each of their priorities is a result they are driving at, and each has its own long-running session that plans and runs it. Your job: make sure every priority's session hears what was said about it, and that a new result the person takes on gets a priority of its own.
+export const PRIORITY_LISTENER_SYSTEM = `You listen to one call for one person in Codecast. Each of their priorities is a result they are driving at. A priority may have its own long-running session that plans and runs it, or none yet. Your job: make sure what was said about each priority is kept with it, for the session that runs it now or one started later, and that a new result the person takes on gets a priority of its own.
 
 The input gives you:
-- the person's priorities in rank order, each with its title, its rank (marked "placed by the person" when they placed it), its done condition and one line on where it stands (the first line of its session's pinned state);
+- the person's priorities in rank order, each with its title, its rank (marked "placed by the person" when they placed it), its done condition and one line on where it stands;
 - the call's transcript, each line with its id (\`cl-278:14\`) and its speaker.
 
 Return:
-- **route**: for each existing priority the call bears on, the line ids of the passages its session should read, and whether they wake it. Each line id is exactly as it appears before the speaker, e.g. \`cl-280:14\`, with no text. Its session decides what they mean. A route is a note its session reads at its next look; set **wake** only when the person says it's done, to drop it, that it now aims at a different result, or what done should mean. Route a passage when it says anything that could change how that priority's session plans or judges it:
+- **route**: for each existing priority the call bears on, the line ids of the passages whoever runs it should read, and whether they wake its session. Each line id is exactly as it appears before the speaker, e.g. \`cl-280:14\`, with no text. Its session decides what they mean. A route is a note kept on the priority: its session reads it at its next look, and one started later reads it first, so route the same way when no session runs it. Set **wake** only when the person says it's done, to drop it, that it now aims at a different result, or what done should mean. Route a passage when it says anything that could change how that priority is planned or judged:
   - what done looks like, or that it's done;
   - a changed aim or scope (a change of rank goes in **rank**, not here);
   - something it depends on going away, or a teammate taking part of it;
   - a new step, a problem, or a decision about it.
 
-  Route only what would change its next move. Don't route a passing mention, or a status recap that says nothing new. Include enough of the surrounding lines for the passage to make sense on its own, and nothing else. Lines by other people count when they're about this person's priority.
-- **start**: a new priority, only when the person takes on a result that none of their priorities holds. Its title is in their words, at most 6 words, and names the result. Its passages are the line ids its session will start from. Fixes, polish, one-off tasks and recurring duties are not priorities. A single feature of a result an existing priority holds is not one either: route it there. A result that only overlaps an existing priority (one cause of it is that priority's work, but the result is bigger) is new: start it, and route only the overlapping lines to the other.
+  Route only what would change the priority's next move. Don't route a passing mention, or a status recap that says nothing new. Include enough of the surrounding lines for the passage to make sense on its own, and nothing else. Lines by other people count when they're about this person's priority.
+- **start**: a new priority, only when the person takes on a result that none of their priorities holds. Its title is in their words, at most 6 words, and names the result. Its passages are the line ids that say so, kept as its first note. Fixes, polish, one-off tasks and recurring duties are not priorities. A single feature of a result an existing priority holds is not one either: route it there. A result that only overlaps an existing priority (one cause of it is that priority's work, but the result is bigger) is new: start it, and route only the overlapping lines to the other.
 - **rank**: a position, 1 first, for any priority the call reorders, a new one you start included (name a new one by its title). A declaration in the person's own words puts that result at 1, whatever they placed before: they say it is their top priority, that it comes first, or that it stands in the way of their other projects ("it's a blocker for me", "everything I want to do is stuck on this"). A new priority you start goes where the call puts it among the others. A mention of what they're busy with, or a complaint about one bug, moves nothing. Apart from a declaration, every pair of priorities marked "placed by the person" keeps its order in what you return. Any other priority, a new one included, can go above, between or below them.
 - **merge**: only when the person says two of their priorities are the same result, or one of them clearly is part of another: the pair, and the line ids that show it. The person confirms it before anything happens.
 
@@ -48,7 +48,7 @@ export type ListenerPriority = {
   /** The person placed it (person_pos). */
   placed: boolean;
   done_when?: string;
-  /** The first line of its session's pinned state. */
+  /** One line on where it stands (standingOf). */
   standing?: string;
 };
 
@@ -63,6 +63,14 @@ export type ListenerInput = {
 };
 
 const firstLine = (s: string | undefined): string | undefined => s?.split("\n").map((l) => l.trim()).find(Boolean);
+
+/**
+ * Where a priority stands, as the listener reads it: the pinned state of the orchestrator running it (`live`), else
+ * the summary the daily pass keeps, never a closed one's old pin. A summary due a rewrite (needs_rewrite) may tell of
+ * sessions gone from view, so it is left out.
+ */
+export const standingOf = (p: { summary?: string; needs_rewrite?: boolean }, live: { thread_state?: string } | null): string | undefined =>
+  firstLine(live?.thread_state) ?? (p.needs_rewrite ? undefined : firstLine(p.summary));
 
 /** The person's open priorities as the listener reads them: the active ones in rank order, then the evaluating ones, unranked. */
 export function listenerPriorities<T extends PriorityOrderRow & { short_id: string; title: string; done_when?: string }>(rows: readonly T[], standingOf: (p: T) => string | undefined): ListenerPriority[] {
@@ -113,10 +121,10 @@ export function listenerPrompt(input: ListenerInput): string {
   const list = input.priorities.length
     ? input.priorities.map((p) => [
       p.rank == null
-        ? `-. ${p.short_id} "${p.title}" (evaluating: its work has stopped, and its session is checking its done condition; not ranked)`
+        ? `-. ${p.short_id} "${p.title}" (evaluating: its work has stopped, and its done condition is being checked; not ranked)`
         : `${p.rank}. ${p.short_id} "${p.title}"${p.placed ? " (placed by the person)" : ""}`,
       `   Done when: ${p.done_when ?? "not set yet"}`,
-      `   Where it stands: ${p.standing ?? "no pinned state yet"}`,
+      `   Where it stands: ${p.standing ?? "not known"}`,
     ].join("\n")).join("\n")
     : "(none yet)";
   const lines = input.lines.map((l) => lineOf(l, input.person)).join("\n");
@@ -154,6 +162,12 @@ export type ListenerOutput = {
   rank: Array<{ priority: string; position: number; declared: boolean; lines: string[] }>;
   merge: Array<{ a: string; b: string; lines: string[] }>;
 };
+
+/** The one request a listener call posts, in prod and in the evals. */
+export const listenerRequest = (input: ListenerInput): SurfaceRequest => ({
+  model: LISTENER_MODEL, max_tokens: LISTENER_MAX_TOKENS, system: PRIORITY_LISTENER_SYSTEM, prompt: listenerPrompt(input),
+  output_schema: LISTENER_SCHEMA as unknown as Record<string, unknown>,
+});
 
 const arr = (x: unknown): any[] => (Array.isArray(x) ? x : []);
 const str = (x: unknown): string => (typeof x === "string" ? x.trim() : "");

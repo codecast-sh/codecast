@@ -84,8 +84,14 @@ export function jobFamily(name: string): string {
   return name.replace(/\.\d+-\d+$/, "");
 }
 
-/** The aggregate job that fails whenever another does: a unit only when nothing else failed. */
+/** The aggregate job that fails whenever another does. */
 const AGGREGATE = new Set(["verify"]);
+
+/** The failed jobs that say what failed: the aggregate only when nothing else did. */
+export function realFailures<J extends { name: string }>(failed: J[]): J[] {
+  const real = failed.filter((j) => !AGGREGATE.has(j.name));
+  return real.length ? real : failed;
+}
 
 /** A step that sets a job up rather than tests anything: a failure there is the host's, not the code's. */
 const SETUP_STEP = /^(Install |Restore |Save |Upload |Allow |Set up )|actions\/(checkout|cache|setup)|setup-/i;
@@ -143,9 +149,8 @@ function packageOf(u: RawUnit): string {
 /** A red run's units, one per distinct failing test (or failed job with none parsed). */
 export function unitsOf(run: CiRunRow): RawUnit[] {
   const failed = run.jobs.filter((j) => j.counts && j.conclusion !== "success" && j.conclusion !== "skipped");
-  const real = failed.filter((j) => !AGGREGATE.has(j.name));
   const out = new Map<string, RawUnit>();
-  for (const j of real.length ? real : failed) {
+  for (const j of realFailures(failed)) {
     const family = jobFamily(j.name);
     const infra = jobInfra(j);
     const fs = j.failing.length ? j.failing : [null];

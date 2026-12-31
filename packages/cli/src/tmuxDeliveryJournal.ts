@@ -6,7 +6,9 @@ import { dirname, join } from "node:path";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isTmuxSessionMissingError } from "./tmux.js";
 
-export type TmuxDeliveryIdentity = { messageId: string; conversationId: string };
+// `sessionId`: the session the delivery is for. The late-answer check reads that session's transcript, and it wins over the
+// pane's own stamp, which nothing updates after `/clear` (lateAnswer.ts). Not part of a receipt's identity.
+export type TmuxDeliveryIdentity = { messageId: string; conversationId: string; sessionId?: string };
 export type TmuxPasteReceipt = TmuxDeliveryIdentity & {
   generation: string;
   payloadHash: string;
@@ -75,7 +77,8 @@ export class TmuxDeliveryJournal {
       CREATE UNIQUE INDEX IF NOT EXISTS tmux_paste_pending ON tmux_pastes(generation) WHERE phase != 'verified';
       CREATE TABLE IF NOT EXISTS tmux_paste_failures (messageId TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS tmux_paste_writes (messageId TEXT PRIMARY KEY, writes INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS tmux_paste_submits (messageId TEXT PRIMARY KEY);`);
+      CREATE TABLE IF NOT EXISTS tmux_paste_submits (messageId TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS tmux_retry_honored (messageId TEXT PRIMARY KEY, retriedAt INTEGER NOT NULL);`);
   }
 
   get(messageId: string): TmuxPasteReceipt | null {
@@ -159,6 +162,17 @@ export class TmuxDeliveryJournal {
       const result = this.db.query(`DELETE FROM tmux_pastes WHERE messageId = ? AND (${clause})`).run(messageId);
       if (result.changes) this.db.query("DELETE FROM tmux_paste_failures WHERE messageId = ?").run(messageId);
     }).immediate();
+  }
+
+  /** Whether this server `user_retried_at` stamp has already been honored (compared against stored server stamps, never local clocks). */
+  hasHonoredRetry(messageId: string, retriedAt: number): boolean {
+    const row = this.db.query<{ retriedAt: number }, [string]>("SELECT retriedAt FROM tmux_retry_honored WHERE messageId = ?").get(messageId);
+    return row !== null && row.retriedAt >= retriedAt;
+  }
+
+  /** Record that a server `user_retried_at` stamp has been honored so repeated scans never re-release its receipt. */
+  markRetryHonored(messageId: string, retriedAt: number): void {
+    this.db.query("INSERT INTO tmux_retry_honored VALUES (?, ?) ON CONFLICT(messageId) DO UPDATE SET retriedAt = MAX(retriedAt, excluded.retriedAt)").run(messageId, retriedAt);
   }
 
   recordTerminalExit(messageId: string): void {

@@ -10,8 +10,8 @@
 
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
-import { ENV_NAME_RE, envNameProblem, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
-export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
+import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
+export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
 
 export const SECRET_KINDS = ["key", "login", "signin", "file"] as const;
 export type SecretKind = (typeof SECRET_KINDS)[number];
@@ -136,6 +136,7 @@ export function validatePayload<K extends SecretKind>(kind: K, raw: unknown): { 
   let payload: SecretPayload;
   if (kind === "key") {
     if (typeof raw.value !== "string" || !raw.value.trim()) return { error: "a key needs a value: paste it, or pipe it on stdin" };
+    if (isMissingValue(raw.value)) return { error: "that is the word a program writes when a value is missing, not a key: check the command or variable it came from" };
     if (raw.value.trim().length < SECRET_REDACTION_MIN) {
       return { error: `a key needs at least ${SECRET_REDACTION_MIN} characters: a shorter one cannot be redacted from transcripts without blanking ordinary text` };
     }
@@ -144,6 +145,7 @@ export function validatePayload<K extends SecretKind>(kind: K, raw: unknown): { 
     for (const k of ["username", "password", "totp_seed", "url"] as const) {
       if (!optStr(raw[k])) return { error: `a login's ${k} must be text` };
     }
+    if (typeof raw.password === "string" && isMissingValue(raw.password)) return { error: "that password is the word a program writes when a value is missing: check the command or variable it came from" };
     const login: LoginPayload = {};
     if (typeof raw.username === "string" && raw.username.trim()) login.username = raw.username.trim();
     if (typeof raw.password === "string" && raw.password) login.password = raw.password;
@@ -483,22 +485,34 @@ function storagePieces(storage: SigninPayload["local_storage"]): string[] {
   return out;
 }
 
-/** A value past SECRET_REDACTION_MAX as consecutive pieces from its start (the last one ending at its end), so printed whole it is redacted piece by piece, and a part of it from any piece boundary on. */
+/** A value past SECRET_REDACTION_MAX as consecutive pieces from its start (the last one ending at its end), so printed whole it is redacted piece by piece, and a part of it from any piece boundary on. No cut lands inside an emoji. */
 function redactionChunks(v: string): string[] {
   const out: string[] = [];
-  for (let i = 0; i + SECRET_REDACTION_CHUNK < v.length; i += SECRET_REDACTION_CHUNK) out.push(v.slice(i, i + SECRET_REDACTION_CHUNK));
-  out.push(v.slice(-SECRET_REDACTION_CHUNK));
+  const splitsPair = (at: number) => /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(v.slice(at - 1, at + 1));
+  let from = 0;
+  while (from + SECRET_REDACTION_CHUNK < v.length) {
+    const cut = from + SECRET_REDACTION_CHUNK;
+    const to = splitsPair(cut) ? cut - 1 : cut;
+    out.push(v.slice(from, to));
+    from = to;
+  }
+  const last = v.length - SECRET_REDACTION_CHUNK;
+  out.push(v.slice(splitsPair(last) ? last + 1 : last));
   return out;
 }
+
+/** The parts of a value around half an emoji (a `\ud83d` escape in a file's JSON parses to one), each long enough to match on its own. */
+const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\uD800-\uDFFF]/u).filter((p) => p.length >= FILE_PIECE_MIN) : [v]);
 
 /** The values in a payload worth redacting wherever they appear: a key, a
  *  password, a 2FA seed (bare and as its otpauth link), a file whole and in
  *  the pieces a command prints of it (filePieces), a multi-line key in those
  *  pieces too, a sign-in's session cookies (holdsSession) and the storage
  *  that may hold its token (storagePieces). A key or a file piece too long to
- *  match whole goes in as redactionChunks. Usernames and urls are not secret. */
+ *  match whole goes in as redactionChunks. Usernames and urls are not secret,
+ *  nor is the word a program writes for a missing value (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 3;
+export const REDACTION_RULES_VERSION = 5;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -529,7 +543,7 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
     for (const c of p.cookies) if (holdsSession(c)) push(c.value);
     for (const piece of storagePieces(p.local_storage)) push(piece);
   }
-  return [...new Set(out)];
+  return [...new Set(out.flatMap(wellFormedParts))].filter((v) => !isMissingValue(v));
 }
 
 // ---------------------------------------------------------------------------
@@ -717,27 +731,31 @@ export function normalizeTotpSeed(seed: string): string | null {
   return /^otpauth:/i.test(seed.trim()) ? seed.trim() : p.secret;
 }
 
-async function hotp(key: Uint8Array<ArrayBuffer>, counter: number, digits: number, algorithm: TotpAlgorithm): Promise<string> {
+async function signCounter(key: Uint8Array<ArrayBuffer>, msg: Uint8Array<ArrayBuffer>, algorithm: TotpAlgorithm) {
+  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: algorithm }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, msg));
+}
+
+async function hotp(key: Uint8Array<ArrayBuffer>, counter: number, digits: number, algorithm: TotpAlgorithm, sign: typeof signCounter): Promise<string> {
   const msg = new Uint8Array(8);
   let c = counter;
   for (let i = 7; i >= 0; i--) {
     msg[i] = c & 0xff;
     c = Math.floor(c / 256);
   }
-  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: algorithm }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, msg));
+  const mac = await sign(key, msg, algorithm);
   const off = mac[mac.length - 1] & 0x0f;
   const bin = ((mac[off] & 0x7f) << 24) | (mac[off + 1] << 16) | (mac[off + 2] << 8) | mac[off + 3];
   return String(bin % 10 ** digits).padStart(digits, "0");
 }
 
 /** The code for a seed at `atMs`, and how many seconds it stays valid. */
-export async function totp(seed: string, atMs: number = Date.now()): Promise<{ code: string; remaining: number; period: number }> {
+export async function totp(seed: string, atMs: number = Date.now(), sign = signCounter): Promise<{ code: string; remaining: number; period: number }> {
   const p = totpParams(seed);
   if (!p) throw new Error("this 2FA seed is not a base32 secret or otpauth:// link: store the site's setup key again");
   const key = base32Decode(p.secret)!;
   const step = Math.floor(atMs / 1000 / p.period);
-  const code = await hotp(key, step, p.digits, p.algorithm);
+  const code = await hotp(key, step, p.digits, p.algorithm, sign);
   return { code, remaining: p.period - (Math.floor(atMs / 1000) % p.period), period: p.period };
 }
 

@@ -51,6 +51,7 @@ const ana = parseParticipant({
 });
 const guest = parseParticipant({ identity: "guest:g1", name: "Ben", tracks: [{ sid: "TR_gscr", type: "VIDEO", source: "SCREEN_SHARE", width: 1280, height: 720 }] });
 const recorder = parseParticipant({ identity: "EG_abc", name: "", kind: "EGRESS", tracks: [] });
+const scribe = parseParticipant({ identity: "agent-scribe-test", hidden: true, kind: 0, tracks: [] });
 const face = parseParticipant({ identity: "agent:jx7abc", name: "Pip", kind: "AGENT", tracks: [{ sid: "TR_face", type: "VIDEO", source: "SCREEN_SHARE" }] });
 
 describe("who is in the room", () => {
@@ -59,12 +60,12 @@ describe("who is in the room", () => {
     // An egress recorder that old servers report without a kind is still
     // known by LiveKit's identity prefix.
     expect(peopleInRoom([parseParticipant({ identity: "EG_old", tracks: [] })])).toEqual([]);
-    expect(peopleInRoom([recorder, face])).toEqual([]);
+    expect(peopleInRoom([recorder, face, scribe])).toEqual([]);
   });
 
   test("only teammates keep a recording going: a guest alone never keeps a huddle", () => {
     expect(huddleKeepers([ana, guest, recorder, face]).map((p) => p.identity)).toEqual(["u_ana"]);
-    expect(huddleKeepers([guest, recorder])).toEqual([]);
+    expect(huddleKeepers([guest, recorder, scribe])).toEqual([]);
   });
 });
 

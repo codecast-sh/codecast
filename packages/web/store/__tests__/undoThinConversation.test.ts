@@ -150,13 +150,13 @@ describe("undo of a gesture on a row whose conversation meta is not loaded", () 
     expect(conv().is_favorite).toBe(true);
   });
 
-  test("a close through patchConversation is named Closed on the undo bar; a bare dismissal is a Kill", () => {
+  test("a close through patchConversation is named Closed on the undo bar; a bare dismissal is a Done", () => {
     const sent = captureUndoPatches();
     try {
       state().patchConversation(ID, { inbox_dismissed_at: 9, inbox_closed_at: 9 } as any);
       expect(getUndoHistory().items[0]!.label).toStartWith("Closed");
       state().patchConversation(ID, { inbox_dismissed_at: 10 });
-      expect(getUndoHistory().items[0]!.label).toStartWith("Killed");
+      expect(getUndoHistory().items[0]!.label).toStartWith("Finished");
     } finally {
       sent.stop();
     }

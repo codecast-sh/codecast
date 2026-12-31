@@ -60,17 +60,18 @@ function seed(queued: boolean, ownerId = "u-me") {
     conversations: {},
     pending: {},
     pendingMessages: {},
+    pendingMessageStatus: {},
     workQueuePlaces: queued ? { [CONV]: 1 } : null,
   } as any);
 }
 
-function mount() {
+function mount(agentStatus?: string, sentAt = Date.now()) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   // Synchronous acts only: an awaited act hands its flush to setImmediate, which fake timers hold.
   act(() => root.render(
-    <MemoryRouter><UserPrompt content="please review" timestamp={Date.now()} messageId="pm-1" conversationId={CONV as any} isPending /></MemoryRouter>,
+    <MemoryRouter><UserPrompt content="please review" timestamp={sentAt} messageId="pm-1" conversationId={CONV as any} isPending agentStatus={agentStatus as any} /></MemoryRouter>,
   ));
   return {
     host,
@@ -87,16 +88,44 @@ test("a queued session's pending message says it waits to start, at once and aft
   const { host, advance, unmount } = mount();
   const check = () => {
     const note = host.querySelector("[data-testid=pending-message-waiting-to-start]");
-    expect(note?.textContent).toContain("Waiting to start · Queued · 1st");
+    expect(note?.textContent).toContain("Waiting to start · 1st");
     expect(note!.querySelector("a")!.getAttribute("href")).toBe("/resources#queue");
     expect(host.querySelector("[data-testid=pending-message-retry]")).toBeNull();
     expect(host.textContent).not.toContain("Retry");
     expect(host.textContent).not.toContain("No confirmation from the agent");
-    expect(host.textContent).not.toContain("delivering your message");
+    expect(host.textContent).not.toMatch(/queued|sending/i);
   };
   check();
   advance(60_000);
   check();
+  unmount();
+});
+
+// 2026-12-28, Ashot: "please get rid of this message".
+test("a message on its way to a live or idle agent draws no status line", () => {
+  jest.useFakeTimers();
+  for (const status of [undefined, "idle", "connected", "waiting", "dormant", "done"]) {
+    seed(false);
+    const { host, advance, unmount } = mount(status);
+    let offersCancel = false;
+    // Up to the grace nothing is drawn; past it the stuck line carries Cancel.
+    for (let i = 0; i < 600 && !offersCancel; i++) {
+      expect([status, host.textContent]).toEqual([status, expect.not.stringMatching(/queued|delivering|cancel/i)]);
+      advance(1_000);
+      offersCancel = !!host.querySelector("[data-testid=pending-message-retry]");
+    }
+    expect([status, offersCancel]).toEqual([status, true]);
+    expect(host.textContent).toContain("Cancel");
+    unmount();
+  }
+});
+
+test("a session that is starting still says so", () => {
+  jest.useFakeTimers();
+  seed(false);
+  const { host, advance, unmount } = mount("starting");
+  for (let i = 0; i < 30 && !host.querySelector("[data-testid=pending-message-starting]"); i++) advance(1_000);
+  expect(host.querySelector("[data-testid=pending-message-starting]")?.textContent).toContain("Starting up");
   unmount();
 });
 
@@ -136,4 +165,50 @@ test("a teammate reading someone else's waiting session gets no Start now", () =
   expect(host.querySelector("[data-testid=pending-message-waiting-to-start]")).not.toBeNull();
   expect(host.querySelector("[data-testid=pending-message-start-now]")).toBeNull();
   unmount();
+});
+
+// Stop and send holds its message until the turn has stopped. Before that no
+// machine has it, so Retry (kill & restart) would restart a session that is not late.
+test("a message held for its stop never offers Retry, and its grace starts when it is released", () => {
+  for (const status of [undefined, "idle", "dormant"]) {
+    jest.useFakeTimers();
+    seed(false);
+    const row = { message_id: "srv-1", client_id: "pm-1", created_at: Date.now(), content: "please review", queued: true };
+    const put = (state: string, release = {}) => act(() => useInboxStore.setState({ pendingMessageStatus: { [CONV]: { ...row, ...release, status: state, inflight: [{ ...row, ...release, status: state }] } } } as any));
+    put("held");
+    const { host, advance, unmount } = mount(status);
+    const retry = () => host.querySelector("[data-testid=pending-message-retry]");
+    for (let i = 0; i < 30; i++) {
+      advance(10_000);
+      expect([status, retry()]).toEqual([status, null]);
+    }
+    put("pending", { deliverable_at: Date.now() });
+    expect([status, retry()]).toEqual([status, null]);
+    advance(30_000);
+    expect([status, retry()]).toEqual([status, null]);
+    advance(60_000);
+    expect([status, !!retry()]).toEqual([status, true]);
+    unmount();
+    jest.useRealTimers();
+  }
+});
+
+// The conversation is opened after the release, so this window never saw the hold.
+test("a message released before the conversation was opened is not late for the time it was held", () => {
+  for (const status of [undefined, "idle", "dormant"]) {
+    jest.useFakeTimers();
+    seed(false);
+    const sentAt = Date.now() - 5 * 60_000;
+    const row = { message_id: "srv-1", client_id: "pm-1", created_at: sentAt, deliverable_at: Date.now(), content: "please review", queued: true, status: "pending" };
+    act(() => useInboxStore.setState({ pendingMessageStatus: { [CONV]: { ...row, inflight: [row] } } } as any));
+    const { host, advance, unmount } = mount(status, sentAt);
+    const retry = () => host.querySelector("[data-testid=pending-message-retry]");
+    expect([status, retry()]).toEqual([status, null]);
+    advance(15_000);
+    expect([status, retry()]).toEqual([status, null]);
+    advance(75_000);
+    expect([status, !!retry()]).toEqual([status, true]);
+    unmount();
+    jest.useRealTimers();
+  }
 });

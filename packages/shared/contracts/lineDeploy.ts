@@ -1,11 +1,7 @@
-/**
- * The triggers a line profile may name (deploys.md DP4): `person` (the Deploy
- * button, `cast line deploy --go`) and `role` (the profile's role asks for a
- * deploy whenever fixes wait, within its deploy grant's daily limit) start a
- * deploy; `schedule` and `count` are reserved.
- */
-export const LINE_DEPLOY_TRIGGERS = ["person", "role", "schedule", "count"] as const;
-export type LineDeployTrigger = (typeof LINE_DEPLOY_TRIGGERS)[number];
+/** Triggers accepted by new profiles; schedule and count remain reserved. */
+export const LINE_DEPLOY_TRIGGERS = ["person", "schedule", "count"] as const;
+/** Stored profiles may still contain the retired trigger; it no longer starts work. */
+export type LineDeployTrigger = (typeof LINE_DEPLOY_TRIGGERS)[number] | "role";
 
 /**
  * A deploy's steps, in order (deploys.md DP8): each a station of the shipped
@@ -39,7 +35,7 @@ export type LineDeployProfile = {
   /** The surface or environment its markers report ("backend", "production"): how the marker finds the deploy it finishes. */
   target: string | null;
   trigger: LineDeployTrigger;
-  /** The role (its handle, no @) that asks for deploys under `trigger = "role"`. */
+  /** Legacy stored profile field; grants no deploy authority. */
   role?: string | null;
   /** Before the send: the deploy sha's CI verdict. */
   ci?: string | null;
@@ -79,6 +75,15 @@ export const normalizeRoleHandle = (s: string | null | undefined): string | null
 const NOISE = /^(?:(?:npm )?warn\b|warning\b|==> run \S+: failed$|exited \d+: |at\s|\^+$|node\.js v\d|.*characters cut …$|exited \d+$|npm (?:err!?|error) |error:? (?:script|command) ["'`]?\S+["'`]? (?:exited|failed)\b|error command failed\b|elifecycle\b|make(?:\[\d+\])?: \*\*\*|command failed with exit code\b|<anonymous|\S+:\d+$|\S*:\d+:\d+\)$|.*\([^()\s]+:\d+:\d+\)$|[-=_*#.\s]+$)/i;
 const CAUSE = /\b(?:required|not found|denied|missing|unauthori[sz]ed|forbidden|permission|no such|not set|expired|already in flight|still waiting|error|failed|fatal|cannot|could not|refused)\b/i;
 const CAUSE_MAX = 240;
+
+/** Forward only the resource diagnosis from a private CI log. Exit 137 is a
+ * possible OOM kill. It cannot tell us who sent SIGKILL. */
+export function sendResourceFailure(output: string, code?: number): string | null {
+  if (/\bENOSPC\b|no space left on device/i.test(output)) return "ENOSPC: no space left on device";
+  if (/JavaScript heap out of memory/i.test(output)) return "JavaScript heap out of memory";
+  if (code === 137 || /^exited 137(?:$|: )|##\[error\]Process completed with exit code 137\.|SIGKILL \(exit 137\)/m.test(output)) return "SIGKILL (exit 137)";
+  return null;
+}
 
 /**
  * The one line of a failed step's output that says why (deploys.md DP9): the last line that names what it needed or an
@@ -175,3 +180,54 @@ export const SEND_NOTHING_SENT = 75;
  * tried send, but CI's red is its own report, so the Returned station files no deploy regression for it.
  */
 export const SEND_CI_RED = 78;
+
+/** Linux won the claim before the cutoff. The CLI deploy's Live station takes over the wait. */
+export const FINALIZE_PUBLISHING = 77;
+export const CLI_SEND_MS = 90 * 60_000;
+
+/**
+ * The exit a deploy's live step uses for "no GitHub runner ever took its run, so nothing was tried": the Returned station
+ * then reports the deploy as one that sent nothing (`no_runner`), so its commit is sent again, and files no regression.
+ */
+export const LIVE_NO_RUNNER = 76;
+
+/**
+ * The exit a deploy's step uses for "this deploy was cancelled before anything rolled out": stopped by hand, or replaced
+ * by a newer one while it waited. The Returned station then reports it cancelled and files no regression. Its commit
+ * stays held like a failed one's, so the automatic deploys do not at once send again what somebody stopped.
+ */
+export const DEPLOY_CANCELLED = 79;
+
+/** The finding a failed step files (DP9): one problem per project, target and step, whatever the deploy. */
+export function deployFailureSignal(d: any, step: LineDeployStep | null, note: string | null) {
+  const label = step ? LINE_DEPLOY_STEP_LABELS[step] : "a step";
+  const project = d.project_id ?? "workspace";
+  const carried = (d.carries ?? []).map((c: any) => `- ${c.task_short_id ?? c.change_short_id ?? c.task_id ?? c.change_id} ${c.task_title ?? c.change_title ?? ""}`.trimEnd());
+  return {
+    source: "deploy",
+    kind: "regression" as const,
+    fingerprint: `deploy:${project}:${d.target}:${step ?? "step"}`,
+    issue: true,
+    title: `Deploy to ${d.target} stopped at ${label}`,
+    detail_md: [
+      `${d.short_id}${d.sha ? ` at ${String(d.sha).slice(0, 10)}` : ""} stopped at ${label}, so its fixes did not go live and wait for the next deploy.`,
+      ...(d.url ? [`Run: ${d.url}`] : []),
+      ...(carried.length ? ["", "It carried:", ...carried] : []),
+      ...(note ? ["", "What the step said:", "```", note.trim().slice(-1500), "```"] : []),
+    ].join("\n"),
+    ...(d.url ? { evidence_url: d.url } : {}),
+    subject: `deploy:${d.target}:${step ?? "step"}`,
+    ...(d.project_id ? { project: d.project_id } : {}),
+    // Filed where the deploy itself is readable. Without it the server files by the runner's folder or session, which
+    // a deploy run has neither of, and a team's failure lands in the runner's personal workspace (ct-112276).
+    ...deployWorkspaceScope(d.workspace),
+  };
+}
+
+/** A deploy's access key as signal scope: `team:<id>` files in that team, `user:<id>` privately; anything else names nothing. */
+export function deployWorkspaceScope(key: unknown): { workspace: "team"; team_id: string } | { workspace: "personal" } | Record<string, never> {
+  if (typeof key !== "string") return {};
+  if (key.startsWith("team:") && key.length > 5) return { workspace: "team", team_id: key.slice(5) };
+  if (key.startsWith("user:")) return { workspace: "personal" };
+  return {};
+}

@@ -27,10 +27,12 @@ import {
   type ReplicationUpdate,
 } from "@platform/engine";
 import { useInboxStore, hasSyncRegistryEntry, syncLogScopeMetaKey, SESSIONS_PRESERVE_FIELDS, whenCacheHydrated } from "./inboxStore";
+import { noteEvictedRows } from "./idbCollectionDiff";
 import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 import { CACHE_SCHEMA_VERSION, writePatchesToIDB } from "./idbCache";
 import { followerPersistencePatches } from "./followerPersistence";
 import { withLiveShadow } from "./liveShadow";
+import { lockEntries } from "./pendingLocks";
 import { syncTransaction } from "./syncTransaction";
 import type { GestureMessage } from "./gestureBridge";
 import {
@@ -220,6 +222,18 @@ export function offerRollbackToHost(actionName: string, key: string, field: stri
   }
   if (patches.length > 0) followerTee(actionName, patches, state, { refused });
 }
+
+/**
+ * Rows the server refused this window, which it has just dropped from a shared collection: the host drops its copies
+ * too, from disk as well (REFUSED_KEYS), so no window draws them again. A no-op unless this window follows a host.
+ */
+export function offerRefusalToHost(key: RefusedKey, ids: readonly string[]): void {
+  const state = useInboxStore.getState() as any;
+  followerTees.get(state._setActionTee)?.("refusedRows", ids.map((id) => ({ op: "remove", path: [key, id] }) as any), state);
+}
+type RefusedKey = "codeChanges";
+/** The shared collections whose rows a follower removes only on the server's refusal. */
+const REFUSED_KEYS: ReadonlySet<string> = new Set<RefusedKey>(["codeChanges"]);
 
 /**
  * The store as the host's runtime sees it: the engine plants a follower's
@@ -441,7 +455,7 @@ function applyUpdatesToStoreInner(updates: ReplicationUpdate[], opts?: { optimis
         // Every lock this window holds on the sibling's rows, which the merge
         // below would read as a value echo and retire.
         const entries: Array<{ id: string; field: string; value: unknown; ts?: number; ack?: unknown }> = [];
-        const pendingEntries = Object.entries(current.pending);
+        const pendingEntries = lockEntries(current);
         for (const row of u.upserts) {
           const prefix = `${u.key}:${String(row._id)}:`;
           for (const [k, entry] of pendingEntries) {
@@ -460,7 +474,9 @@ function applyUpdatesToStoreInner(updates: ReplicationUpdate[], opts?: { optimis
         state.syncTable(u.key, upserts, { isDelta: true, ...(u.key === "sessions" ? REPLICA_SESSIONS_OPTS : {}) });
       }
     }
-    if (u.removes?.length) state._applyReplicatedRemovals(u.key, u.removes);
+    if (!u.removes?.length) continue;
+    if (opts?.optimistic && REFUSED_KEYS.has(u.key)) noteEvictedRows(u.key, u.removes);
+    state._applyReplicatedRemovals(u.key, u.removes);
   }
 }
 

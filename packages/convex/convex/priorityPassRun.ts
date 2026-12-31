@@ -26,18 +26,18 @@ import { modelCallProblem } from "@codecast/shared/contracts/modelCall";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { passOn, personTyped } from "./lib/priorityPassSchedule";
-import { inRollout } from "./lib/prioritySessionGate";
 import { askRerun } from "./lib/priorityClassifierHook";
 import { addRefs, refsOf, settleLater } from "./lib/priorityLinks";
 import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCallItems";
 import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, unfiledGist, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
-import { heldElsewhere, writeLinks } from "./priorityPassLinkWrite";
+import { heldElsewhere, heldNow, writeLinks } from "./priorityPassLinkWrite";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import { personHeld } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { followPriorityRename } from "./lib/prioritySessionTitle";
-import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, strayFrom, recentRuns, type PassInputs } from "./priorityPassInputs";
+import { RESERVATION_TTL_MS } from "./priorityCallReads";
+import { DAY, LATE_MARGIN_MS, MINUTE, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, isListen, strayFrom, recentRuns, type PassInputs } from "./priorityPassInputs";
 
 /** Runs one pass chains for work that did not fit, the first included: the rest waits for the next pass. */
 export const MAX_CHAINED_RUNS = 6;
@@ -100,11 +100,11 @@ export const runsOfDay = (ctx: { db: any }, userId: Id<"users">, workspace: stri
     .take(RUNS_OF_DAY_READ);
 
 
-/** Whether the pair has finished a run that wrote a plan: before one, a run is its first catch-up. */
+/** Whether the pair has finished a pass that wrote a plan (a listener run is none): before one, a run is its first catch-up. */
 export async function hasOkRun(ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<boolean> {
   return !!(await ctx.db
     .query("priority_pass_runs")
-    .withIndex("by_user_workspace_status", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).eq("status", "ok"))
+    .withIndex("by_user_workspace_status_transcript", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).eq("status", "ok").eq("transcript_id", undefined))
     .first());
 }
 
@@ -128,12 +128,13 @@ export async function catchUpSpent(ctx: { db: any }, userId: Id<"users">, worksp
 /**
  * Why a run of the pair may not start now, or null; `catch_up` true when it
  * runs on the first catch-up's allowance. The daily ceiling counts only runs
- * outside the catch-up.
+ * outside the catch-up, the listener's included; only a pass is busy or throttles.
  */
 export async function runBlocker(ctx: { db: any }, userId: Id<"users">, workspace: string, now: number, runNow: boolean, catchUp = false): Promise<{ kind: BlockerKind; reason: string } | { catch_up: boolean } | null> {
   const day = await runsOfDay(ctx, userId, workspace, now);
-  if (day.some((r) => r.status === "running" && r.started_at > now - RESERVATION_TTL_MS)) return { kind: "busy", reason: "A pass is already running here." };
-  const paid = day.filter(isPaidRun).map((r) => r.started_at);
+  const passes = day.filter((r) => !isListen(r));
+  if (passes.some((r) => r.status === "running" && r.started_at > now - RESERVATION_TTL_MS)) return { kind: "busy", reason: "A pass is already running here." };
+  const paid = passes.filter(isPaidRun).map((r) => r.started_at);
   const last = paid.length ? Math.max(...paid) : null;
   if (runNow && last !== null && now - last < RUN_NOW_EVERY_MS) {
     return { kind: "throttled", reason: `A pass ran here ${plural(minutes(now - last), "minute")} ago; run it again in ${plural(minutes(last + RUN_NOW_EVERY_MS - now), "minute")}.` };
@@ -174,11 +175,10 @@ export const reserve = internalMutation({
   },
 });
 
-type Gate = { on: boolean; listener?: boolean; cursor_at: number; budgeted: boolean; cards?: boolean; declined?: Array<{ absorbed: string; into: string }> };
+type Gate = { on: boolean; cursor_at: number; budgeted: boolean; cards?: boolean; declined?: Array<{ absorbed: string; into: string }> };
 
 /**
- * Whether the pass may write here (passOn), whether the call listener replaces
- * it for the person here (the priority-sessions rollout), the cursor, whether the workspace
+ * Whether the pass may write here (passOn), the cursor, whether the workspace
  * pays for model calls, and whether the person's merges go on a card (the
  * priority_cards experiment), with the merges they declined there.
  */
@@ -186,7 +186,6 @@ export const passGate = internalQuery({
   args: { user_id: v.id("users"), workspace: v.string() },
   handler: async (ctx, args): Promise<Gate> => {
     const on = await passOn(ctx, args.user_id, args.workspace);
-    if (on && (await inRollout(ctx, args.user_id, args.workspace))) return { on, listener: true, cursor_at: 0, budgeted: false };
     const budget = await ctx.db.query("team_budgets").withIndex("by_workspace", (q: any) => q.eq("workspace", args.workspace)).first();
     const cards = await hasExperiment(ctx, args.user_id, PRIORITY_CARDS_EXPERIMENT);
     return {
@@ -478,6 +477,10 @@ export async function writePlan(
       if (personHeld(row)) {
         if (!plan.rewritten.includes(row.short_id)) continue;
         for (const k of Object.keys(patch) as Array<keyof PriorityWrite>) if (k !== "title" && k !== "summary") delete patch[k];
+      } else if (await heldNow(ctx, row)) {
+        // Its orchestrator's: the pass gives it its place and its last activity, wakes it from quiet, and rewrites words that must go.
+        const takes: Array<keyof PriorityWrite> = ["ai_rank", "last_active_at", ...(row.status === "quiet" && patch.status === "active" ? ["status" as const] : []), ...(plan.rewritten.includes(row.short_id) ? ["title" as const, "summary" as const] : [])];
+        for (const k of Object.keys(patch) as Array<keyof PriorityWrite>) if (!takes.includes(k)) delete patch[k];
       }
       // A merge survivor's carried place lands only where the person has not placed it since.
       if (row.person_pos != null) delete patch.person_pos;
@@ -507,7 +510,7 @@ export async function writePlan(
       const row = await mine(m.short_id);
       const into = await resolve(m.merged_into);
       const intoRow: Doc<"priorities"> | null = into ? await ctx.db.get(into) : null;
-      if (!row || !into || !intoRow || personHeld(row) || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged" || personHeld(intoRow) || (intoRow.snoozed_until ?? 0) > now) continue;
+      if (!row || !into || !intoRow || (await heldNow(ctx, row)) || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged" || (await heldNow(ctx, intoRow)) || (intoRow.snoozed_until ?? 0) > now) continue;
       await ctx.db.patch(row._id, { status: "merged", merged_into: into, ai_rank: undefined, updated_at: now });
       // Its tasks and plans join the survivor, as a person's merge carries them (priorityWrite doMerge).
       await addRefs(ctx, into, refsOf(row), { later: true });
@@ -532,17 +535,17 @@ export async function writePlan(
       // A filing across workspaces stands: no pass reads the other workspace's side of it (filedAcrossFrom).
       if (await filedAcrossFrom(ctx, conv, args.workspace)) continue;
       const target: Doc<"priorities"> | null = await ctx.db.get(priority);
-      // Never onto one the person holds: a session filed there leaves the active list. Nor off one: what it holds stays.
+      // Never onto one the person holds: a session filed there leaves the active list. Nor off a held one (heldNow): what it holds stays.
       if (!target || target.status === "merged" || personHeld(target)) continue;
       const from: Doc<"priorities"> | null = conv.priority_id && String(conv.priority_id) !== String(priority) ? await ctx.db.get(conv.priority_id) : null;
-      if (from && personHeld(from)) continue;
+      if (from && (await heldNow(ctx, from))) continue;
       await move(conv, priority);
       counts.mapped_sessions++;
     }
     for (const ref of plan.unmap) {
       const conv = await conversationOf(ref);
       const held: Doc<"priorities"> | null = conv?.priority_id ? await ctx.db.get(conv.priority_id) : null;
-      if (!conv || refused(conv) || (held && (String(held.user_id) !== String(args.user_id) || held.workspace !== args.workspace || personHeld(held)))) continue;
+      if (!conv || refused(conv) || (held && (String(held.user_id) !== String(args.user_id) || held.workspace !== args.workspace || (await heldNow(ctx, held))))) continue;
       await move(conv, undefined);
     }
     await letGoStrays(ctx, vis, move, args, strays ?? [], new Set(plan.rewritten));
@@ -569,7 +572,7 @@ export async function writePlan(
     // Its tasks and plans: a pass ref the reply moved comes off where it was, then each priority links what the reply gave it.
     for (const u of plan.unlinks ?? []) {
       const row = await mine(u.priority);
-      if (!row || row.status === "merged" || personHeld(row)) continue;
+      if (!row || row.status === "merged" || (await heldNow(ctx, row))) continue;
       const refs = refsOf(row);
       const kept = refs.filter((r) => !(r.kind === u.kind && r.id === u.id && r.by === "pass"));
       if (kept.length === refs.length) continue;
@@ -634,8 +637,6 @@ async function pass(ctx: any, args: PassArgs): Promise<PassResult> {
     await ctx.runMutation(self.recordRun, { ...base, cursor_at: gate.cursor_at, status: "skipped", error: "the priorities feature is off here" });
     return { status: "skipped", reason: "feature_off" };
   }
-  // In the priority-sessions rollout the call listener replaces the pass: no run, chain or catch-up starts, and none is recorded.
-  if (gate.listener) return { status: "skipped", reason: "listener" };
   const held: Reservation = await ctx.runMutation(self.reserve, { ...base, cursor_at: gate.cursor_at, run_now: !!args.now, ...(args.catch_up !== undefined ? { catch_up: args.catch_up } : {}) });
   if ("refused" in held) {
     // The day's ceiling holds back the model, not letting go of sessions that left: that costs nothing.

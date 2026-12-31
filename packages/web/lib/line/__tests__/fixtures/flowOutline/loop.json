@@ -1,0 +1,155 @@
+{
+ "slug": "loop",
+ "label": "Loop",
+ "description": null,
+ "nodes": [
+  {
+   "id": "start",
+   "label": "start",
+   "shape": "Mdiamond",
+   "type": "start"
+  },
+  {
+   "id": "fix",
+   "label": "Fix findings",
+   "shape": "box",
+   "type": "agent",
+   "backend": "subject",
+   "max_visits": 12,
+   "prompt": "What the review found:\n\nFix each point here, in this checkout."
+  },
+  {
+   "id": "fix_conflict",
+   "label": "Resolve conflict",
+   "shape": "box",
+   "type": "agent",
+   "backend": "subject",
+   "prompt": "Bring the change up to date with main."
+  },
+  {
+   "id": "exit",
+   "label": "Merged",
+   "shape": "Msquare",
+   "type": "exit"
+  },
+  {
+   "id": "land__push",
+   "label": "Push",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "land",
+   "script": "echo push"
+  },
+  {
+   "id": "land__merged",
+   "label": "Merged",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "land",
+   "segment_exit": "done",
+   "script": "echo '{\"exit\": \"merged\"}'"
+  },
+  {
+   "id": "land__conflict",
+   "label": "Does not fit main",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "land",
+   "segment_exit": "stop",
+   "stop": "conflict",
+   "script": "echo '{\"exit\": \"conflict\"}'; exit 1"
+  },
+  {
+   "id": "land__changes",
+   "label": "Changes asked",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "land",
+   "segment_exit": "stop",
+   "stop": "changes",
+   "script": "echo '{\"exit\": \"changes\"}'; exit 1"
+  },
+  {
+   "id": "land",
+   "label": "Land",
+   "shape": "diamond",
+   "type": "conditional",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "land",
+   "segment_entry": true,
+   "segment_description": "Push one commit and fast-forward main"
+  }
+ ],
+ "edges": [
+  {
+   "from": "start",
+   "to": "land"
+  },
+  {
+   "from": "fix",
+   "to": "land"
+  },
+  {
+   "from": "fix_conflict",
+   "to": "land"
+  },
+  {
+   "from": "land__merged",
+   "to": "exit",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "land__conflict",
+   "to": "fix",
+   "label": "changes asked",
+   "condition": "outcome = failure and land__conflict.json.exit = changes"
+  },
+  {
+   "from": "land__conflict",
+   "to": "fix_conflict",
+   "label": "conflict",
+   "condition": "outcome = failure and land__conflict.json.exit = conflict"
+  },
+  {
+   "from": "land__changes",
+   "to": "fix",
+   "label": "changes asked",
+   "condition": "outcome = failure and land__changes.json.exit = changes"
+  },
+  {
+   "from": "land__changes",
+   "to": "fix_conflict",
+   "label": "conflict",
+   "condition": "outcome = failure and land__changes.json.exit = conflict"
+  },
+  {
+   "from": "land",
+   "to": "land__push"
+  },
+  {
+   "from": "land__push",
+   "to": "land__merged",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "land__push",
+   "to": "land__conflict",
+   "label": "conflict",
+   "condition": "outcome = failure and land__push.exit_code = 4"
+  },
+  {
+   "from": "land__push",
+   "to": "land__changes",
+   "condition": "outcome = failure"
+  }
+ ]
+}

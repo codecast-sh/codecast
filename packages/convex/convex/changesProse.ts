@@ -37,7 +37,8 @@ import {
 } from "@codecast/shared/changes";
 import { callModel, modelCost, parseJsonBlock, type SurfaceRequest } from "./lib/anthropic";
 import { PROSE_MODEL } from "./lib/changesProseModel";
-import { teamVisibleInputs, teamVisibleMedia, type ChangesInputMode, type ChangesMedia, type TeamVisibleInput } from "./lib/changesAccess";
+import { teamVisibleInputs, type ChangesInputMode, type TeamVisibleInput } from "./lib/changesAccess";
+import { teamVisibleMedia, type ChangesMedia } from "./lib/changesMedia";
 import { screensOf, storyScreenValidator } from "./lib/storyScreens";
 import { changesZone, markDayDirty } from "./lib/changesDirty";
 import { teamDayBounds } from "./lib/teamDay";
@@ -172,7 +173,7 @@ export type GatedSession = {
   headline?: string;
   summary: string;
   turns?: Array<{ ask: string; did: string[] }>;
-  /** Only for a session the team sees in full (changesAccess.teamVisibleMedia). */
+  /** Only for a session the team sees in full (changesMedia.teamVisibleMedia). */
   media?: ChangesMedia;
   /** Outline of the change guide on a team task the session worked (sessionGuide). */
   guide?: string;

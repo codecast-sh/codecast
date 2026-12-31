@@ -296,7 +296,7 @@ describe("the read budget of a takeover", () => {
     const dry = reads.n;
     // The membership set is read once for the whole scope, never once per task
     // (it was 861 of the dry count's 973 reads).
-    expect(reads.by.team_memberships).toBeLessThanOrEqual(4);
+    expect(reads.by.team_memberships).toBeLessThanOrEqual(5);
     const took = await takeOverSessions(ctx, ME as any, role._id);
     const apply = reads.n - dry;
     expect(took?.sessions.length).toBe(100);

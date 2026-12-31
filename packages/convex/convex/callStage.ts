@@ -9,9 +9,10 @@
 // The call's board is the one pin the room gets without asking: the first
 // agent to join makes it (ensureCallBoard), and its briefing tells it to keep
 // the board as the room's shared picture of the talk.
+import { channelMemberIds, isRestricted } from "./chatAccess";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { internalMutation, mutation, query, type MutationCtx } from "./functions";
+import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { parseStagePinRef, stagePinRowId, STAGE_PIN_LIMIT, type StagePinTarget } from "@codecast/shared/contracts/stagePins";
 import { liveMembers, liveSeat, readRoomState } from "./callRooms";
@@ -22,6 +23,9 @@ import { canAccessDoc } from "./lib/access";
 import { verifyApiToken } from "./apiTokens";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { createDocAs } from "./docs";
+import { viewerSeesPage } from "./artifacts";
+import { isGated, isMemberGated } from "./lib/artifactGates";
+import { memberGateAdmits } from "./lib/cardPages";
 import { characterOf } from "@codecast/shared/contracts/sessionCharacter";
 
 type PinRow = Doc<"call_stage_pins">;
@@ -32,6 +36,12 @@ async function roomPins(ctx: { db: any }, roomKey: string): Promise<PinRow[]> {
     .withIndex("by_room", (q: any) => q.eq("room_key", roomKey))
     .collect();
   return rows.sort((a, b) => a.at - b.at);
+}
+
+/** The title a pinned page shows this person: a locked page names itself only to those who see it in their pages. */
+async function pageTitleFor(ctx: { db: MutationCtx["db"] | QueryCtx["db"] }, userId: Id<"users">, page: Doc<"artifacts">): Promise<string | undefined> {
+  if (isMemberGated(page)) return (await memberGateAdmits(ctx, page, userId)) ? page.title : undefined;
+  return !isGated(page) || (await viewerSeesPage(ctx as any, userId, page)) ? page.title : undefined;
 }
 
 /** What a typed ref pins, checked against what `userId` may read. A bare id
@@ -58,7 +68,8 @@ async function resolveTarget(
   if (target.kind === "page") {
     const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", target.slug)).first();
     if (!page) throw new Error(`No published page a/${target.slug}`);
-    return { target, title: page.title };
+    // Said to the whole room, so a closed page is not named there.
+    return { target, title: isMemberGated(page) ? undefined : await pageTitleFor(ctx, userId, page) };
   }
   return { target };
 }
@@ -129,21 +140,34 @@ export async function grantRoomBoard(ctx: MutationCtx, roomKey: string, people?:
   const t = await liveTranscriptFor(ctx, roomKey);
   if (!t?.board_doc_id) return;
   const board = await ctx.db.get(t.board_doc_id);
-  if (!board || board.archived_at || String(board.workspace ?? "").startsWith("team:")) return;
+  // Only a board has readers: the temporary delete check finds a doc shared by name by reading the boards (lib/temporaryFullTrace).
+  // A board limited to its owner takes the grant into what opening writes back (lib/docLimit).
+  const limit = board?.owner_limit;
+  if (!board || board.doc_type !== "board" || board.archived_at || String((limit ?? board).workspace ?? "").startsWith("team:")) return;
   let wanted = people;
   if (!wanted) {
     const parsed = parseRoomKey(roomKey);
     const seated = await ctx.db.query("call_members").withIndex("by_room", (q: any) => q.eq("room_key", roomKey)).collect();
     wanted = [
       ...(parsed?.kind === "dm" ? (parsed.users as Id<"users">[]) : []),
+      ...((await restrictedChannelOf(ctx, roomKey)) ?? []),
       ...liveMembers(seated, Date.now()).map((m) => m.user_id),
     ];
   }
-  const readers = new Set((board.readers ?? []).map(String));
+  const readers = new Set(((limit ?? board).readers ?? []).map(String));
   const before = readers.size;
   for (const id of wanted) if (String(id) !== String(board.user_id)) readers.add(String(id));
   if (readers.size === before) return;
-  await ctx.db.patch(board._id, { readers: [...readers].sort() as Id<"users">[] });
+  const granted = [...readers].sort() as Id<"users">[];
+  await ctx.db.patch(board._id, limit ? { owner_limit: { ...limit, readers: granted } } : { readers: granted });
+}
+
+/** The people of a private channel or DM whose huddle this is, or null for any other room. */
+async function restrictedChannelOf(ctx: MutationCtx, roomKey: string): Promise<Id<"users">[] | null> {
+  const parsed = parseRoomKey(roomKey);
+  const id = parsed?.kind === "channel" ? ctx.db.normalizeId("chat_channels", parsed.channelId) : null;
+  const channel = id ? await ctx.db.get(id) : null;
+  return channel && isRestricted(channel) ? await channelMemberIds(ctx, channel._id) : null;
 }
 
 /** The call's board, made on first need and pinned on the stage when made.
@@ -166,7 +190,7 @@ export async function ensureCallBoard(
     const doc = await ctx.db.get(t.board_doc_id);
     if (doc && !doc.archived_at) return t.board_doc_id;
   }
-  const isPrivate = !!(await readRoomState(ctx, t.room_key))?.private || (await isOwnerOnlyRoom(ctx, t.room_key));
+  const isPrivate = !!(await readRoomState(ctx, t.room_key))?.private || (await isOwnerOnlyRoom(ctx, t.room_key)) || !!(await restrictedChannelOf(ctx, t.room_key));
   const day = new Date(t.started_at).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
   const title = `${t.title?.trim() || "Huddle"} board · ${day}`;
   const { id } = await createDocAs(ctx, userId, {
@@ -256,7 +280,7 @@ export const listPins = query({
         docType = doc?.doc_type ?? null;
       } else if (p.kind === "page" && p.slug) {
         const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", p.slug)).first();
-        title = page?.title ?? null;
+        title = (page && (await pageTitleFor(ctx, userId, page))) ?? null;
         readable = !!page;
       }
       const session = p.pinned_by_session ? await ctx.db.get(p.pinned_by_session) : null;
@@ -381,10 +405,11 @@ export const cliUnpin = mutation({
 export const cliPins = mutation({
   args: { api_token: v.string(), session: v.string() },
   handler: async (ctx, args) => {
-    const { t } = await sessionRoom(ctx, args.api_token, args.session);
+    const { userId, t } = await sessionRoom(ctx, args.api_token, args.session);
     const out = [];
     for (const p of await roomPins(ctx, t.room_key)) {
-      const doc = p.doc_id ? await ctx.db.get(p.doc_id) : null;
+      const row = p.doc_id ? await ctx.db.get(p.doc_id) : null;
+      const doc = row && (await canAccessDoc(ctx, userId, row)) ? row : null;
       out.push({ ref: p.ref, kind: p.kind, title: doc?.title ?? null, doc_type: doc?.doc_type ?? null, board: !!t.board_doc_id && String(p.doc_id) === String(t.board_doc_id), at: p.at });
     }
     return { call: t.short_id ?? null, board: t.board_doc_id ?? null, pins: out };

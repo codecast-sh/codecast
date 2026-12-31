@@ -1,0 +1,26 @@
+{
+  "name": "guidance vault-reader",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:vault-reader"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:vault-reader",
+    "title": "guidance vault-reader"
+  },
+  "asOf": "2026-12-22T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/vault-reader.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "b2e41a88-b5da-446b-bafc-59c0fbef3d1f",
+  "createdAt": "2026-12-23T01:00:27.673Z"
+}

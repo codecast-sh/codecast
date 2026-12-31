@@ -160,6 +160,10 @@ describe("validation", () => {
     expect(validatePayload("key", { value: " " })).toMatchObject({ error: expect.stringMatching(/needs a value/) });
     // Too short to redact from a transcript without blanking ordinary text.
     expect(validatePayload("key", { value: " 12345 " })).toMatchObject({ error: expect.stringMatching(/at least 6 characters/) });
+    // An unset variable a script saved.
+    for (const value of ["undefined", " null\n", "[object Object]"]) expect(validatePayload("key", { value })).toMatchObject({ error: expect.stringMatching(/value is missing/) });
+    expect(validatePayload("login", { username: "ana", password: "undefined" })).toMatchObject({ error: expect.stringMatching(/value is missing/) });
+    expect(validatePayload("key", { value: "undefined-9x" })).toEqual({ payload: { value: "undefined-9x" } });
     expect(validatePayload("login", { username: "ana", totp_seed: "jbsw y3dp ehpk 3pxp" })).toEqual({ payload: { username: "ana", totp_seed: "JBSWY3DPEHPK3PXP" } });
     const bad = validatePayload("login", { password: "hunter2-secret", totp_seed: "!!" });
     expect(bad).toMatchObject({ error: expect.stringMatching(/setup key/) });
@@ -214,6 +218,31 @@ describe("env and redaction", () => {
     expect(got).toContain(value.slice(-64));
   });
 
+  test("long values are cut between whole characters, and the pieces cover the text end to end", () => {
+    for (let lead = 0; lead < 4; lead++) {
+      for (let tail = 0; tail < 4; tail++) {
+        const value = "x".repeat(lead) + "🔑a🗝".repeat(2_000) + "y".repeat(tail);
+        const got = redactionValuesOf("key", { value });
+        expect(got.filter((c) => /[\uD800-\uDFFF]/u.test(c))).toEqual([]);
+        let rest = value;
+        while (rest.length > 64) {
+          const piece = got.find((c) => c.length >= 63 && rest.startsWith(c));
+          expect(piece).toBeDefined();
+          rest = rest.slice(piece!.length);
+        }
+        expect(got.some((c) => c.endsWith(rest) && value.endsWith(c))).toBe(true);
+      }
+    }
+  });
+
+  test("a file's JSON string with a cut emoji escape is redacted in the parts around it", () => {
+    const [a, b] = [b64(30, 8), b64(30, 9)];
+    const got = redactionValuesOf("file", { content: `{"k": "${a}\\ud83d${b}"}` });
+    expect(got).toContain(a);
+    expect(got).toContain(b);
+    expect(got.filter((c) => /[\uD800-\uDFFF]/u.test(c))).toEqual([]);
+  });
+
   test("a multi-line key is redacted line by line too, the way a file is", () => {
     const line1 = b64(40, 2);
     const line2 = b64(40, 3);
@@ -256,6 +285,12 @@ describe("env and redaction", () => {
     expect(got).toContain("q8Z2mW9xL4vT7nB1");
     expect(got).toContain("s3cr3t!");
     expect(got).not.toContain("ana");
+  });
+
+  test("a stored word for a missing value is never redacted", () => {
+    expect(redactionValuesOf("key", { value: "undefined" })).toEqual([]);
+    expect(redactionValuesOf("login", { username: "ana", password: "undefined" })).toEqual([]);
+    expect(redactionValuesOf("file", { content: "API_TOKEN=undefined\nDB_PASSWORD=hunter2-staging\n" })).not.toContain("undefined");
   });
 
   test("prose that says password or account is not read as a .netrc", () => {

@@ -1,7 +1,7 @@
 // A machine that gains an account books a recovery pass, so sessions parked
 // on its spent accounts move onto the new one instead of sleeping until reset.
 import { expect, test } from "bun:test";
-import { SWITCH_AHEAD_BOOK_MS, scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./hostRecovery";
+import { SWITCH_AHEAD_BOOK_MS, resumeRecovery, scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./hostRecovery";
 
 function recorder() {
   const calls: unknown[] = [];
@@ -51,4 +51,18 @@ test("unchanged meters book no switch-ahead check", async () => {
   const meters = { fleet_store: true, profiles: [{ email: "a@x.com" }] };
   expect(await scheduleSwitchAhead(r.ctx, user, { deviceId: "d1", local: true, ccAccounts: meters, previous: meters, seenStale: true, now: 1 })).toBeUndefined();
   expect(r.calls).toEqual([]);
+});
+
+test("a machine that is back books the check that came due while it was away, and no other", async () => {
+  const beat = async (next_check_at: number | undefined, last_seen: number, extra = {}) => {
+    const r = recorder();
+    await resumeRecovery({ ...r.ctx, db: {} }, user, { device_id: "d1", last_seen, cc_auto_switch_state: { next_check_at }, ...extra } as any, 1_000_000);
+    return r.calls;
+  };
+  expect(await beat(700_000, 500_000)).toEqual([{ user_id: user, due_at: 1_000_000 }]);
+  expect(await beat(700_000, 500_000, { is_remote: true, cc_accounts: { fleet_store: true } })).toEqual([{ user_id: user, device_id: "d1", due_at: 1_000_000 }]);
+  // It ran before the machine left, is still ahead, was never booked, or the machine never left.
+  for (const [due, seen] of [[400_000, 500_000], [1_100_000, 500_000], [undefined, 500_000], [980_000, 970_000]] as const) expect(await beat(due, seen)).toEqual([]);
+  // A host without a fleet store of its own is the laptop's to recover.
+  expect(await beat(700_000, 500_000, { is_remote: true })).toEqual([]);
 });

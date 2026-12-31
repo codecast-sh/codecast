@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { cliListRemoteCandidates, importSource, pushComment, pushNewTask, pushTask, reconcileSources } from "./issueSync";
 
 // Built at runtime: a credential-shaped literal trips secret scanners.
@@ -102,10 +103,10 @@ describe("a sync error never carries the connection's token", () => {
   });
 
   test("the candidates listing, a public action, passes no token out of a provider error", async () => {
-    // The actions read, in order: the token's user, the workspace to read, then the provider's own lookups.
+    // The actions read, in order: the token's user, the workspace to read, then the provider's own lookups. A GitHub token's cache is apart.
     const answers = (...rest: unknown[]) => {
       const queue = [{ user_id: "u" }, { user_id: "u", team_id: "tm" }, ...rest];
-      return async () => queue.shift();
+      return async (ref: any) => (getFunctionName(ref) === "githubApp:getCachedToken" ? { token: TOKEN, expires_at: Date.now() + 3_600_000 } : queue.shift());
     };
     const linear = connected({ runQuery: answers() });
     const err = await (cliListRemoteCandidates as any)._handler(linear, { api_token: "cli_x", provider: "linear" }).catch((e: Error) => e);

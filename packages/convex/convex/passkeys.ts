@@ -247,6 +247,7 @@ export const openChallenge = internalMutation({
   },
   handler: async (ctx, args) => {
     const now = Date.now();
+    if (!(await ctx.db.get(args.user_id))) return { error: "Sign in again first" };
     const passkeys = await passkeysOf(ctx, args.user_id);
     let label: string | undefined;
     let authorized_by: Id<"passkey_challenges"> | undefined;

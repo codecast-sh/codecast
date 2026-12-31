@@ -1,3 +1,4 @@
+import { useSyncMyPhone } from "./useMyPhone";
 import { useEffect } from "react";
 import { useSyncInboxSessions } from "./useSyncInboxSessions";
 import { useSyncTeamInboxSessions } from "./useSyncTeamInboxSessions";
@@ -48,6 +49,7 @@ export type SyncCoreProfile = "web" | "mobile";
 // "active" transition emits the one catch-up pass the contract requires.
 export function useSyncCore(profile: SyncCoreProfile): void {
   useSyncInboxSessions();
+  useSyncMyPhone(); // Setup, notifications and the pairing panel share one feed.
   useSyncTeamInboxSessions();
   useSyncChangeFeed();
   useSyncSessionDecisions();

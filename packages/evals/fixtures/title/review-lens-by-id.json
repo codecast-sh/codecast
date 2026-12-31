@@ -1,0 +1,79 @@
+{
+ "asOf": "2026-01-15T15:00:00.000Z",
+ "notes": "synthetic one-lens reviewer whose brief mentions the change and its background by id",
+ "snapshot": {
+  "mode": "title",
+  "spine": [
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "Review ct-5120 (branch codecast/ct-5120) through one lens only: reach. Find every caller the change touches and say which ones it misses. ct-5098 and pl-77 give the background. Report findings as JSON to jx7ab12. Do not edit files.",
+    "timestamp": 1768485600000,
+    "line": 1
+   },
+   {
+    "_id": "m4",
+    "role": "user",
+    "content": "<session-message from=\"jx7ab12\">Send the ct-5120 findings when you have them.</session-message>",
+    "timestamp": 1768485780000,
+    "line": 4
+   }
+  ],
+  "latest": [
+   {
+    "_id": "m5",
+    "role": "assistant",
+    "content": "Sent: two callers missed, both in the phone app.",
+    "timestamp": 1768485840000,
+    "line": 5
+   },
+   {
+    "_id": "m4",
+    "role": "user",
+    "content": "<session-message from=\"jx7ab12\">Send the ct-5120 findings when you have them.</session-message>",
+    "timestamp": 1768485780000,
+    "line": 4
+   },
+   {
+    "_id": "m3",
+    "role": "assistant",
+    "content": "Two of the seven callers still pass the old argument.",
+    "timestamp": 1768485720000,
+    "line": 3
+   },
+   {
+    "_id": "m2",
+    "role": "assistant",
+    "content": "I'll list the callers first.",
+    "timestamp": 1768485660000,
+    "line": 2
+   },
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "Review ct-5120 (branch codecast/ct-5120) through one lens only: reach. Find every caller the change touches and say which ones it misses. ct-5098 and pl-77 give the background. Report findings as JSON to jx7ab12. Do not edit files.",
+    "timestamp": 1768485600000,
+    "line": 1
+   }
+  ],
+  "named": [
+   {
+    "id": "ct-5120",
+    "title": "Keep people signed in after the session cookie is rewritten"
+   },
+   {
+    "id": "ct-5098",
+    "title": "Move sign-in cookies to the new domain"
+   },
+   {
+    "id": "pl-77",
+    "title": "One sign-in across web and phone"
+   }
+  ],
+  "conversation": {
+   "message_count": 5,
+   "title": "Reach review for ct-5120",
+   "subtitle": "- Reviewing callers of ct-5120\n- In progress"
+  }
+ }
+}

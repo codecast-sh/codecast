@@ -9,7 +9,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { bumpWindow } from "./ipRateLimit";
 import { RECAP_RATE } from "./lib/sessionRecap";
-import { PENDING_EXPIRE_MS, RETRY_AFTER_MS, newerMessages, readerOf, rowFor, startMessage } from "./sessionRecaps";
+import { PENDING_EXPIRE_MS, RETRY_AFTER_MS, newerMessages, readerOf, recapFeatureOn, rowFor, startMessage } from "./sessionRecaps";
 
 /** Ask for the recap of the stretch after `point`: a no-op when the caller already has one (or one is on its way), unless it is a failure old enough to try again or a note that is out of date. `empty`: nothing came after the point, so there is nothing to write. */
 export const request = mutation({
@@ -17,6 +17,7 @@ export const request = mutation({
   handler: async (ctx, args): Promise<{ ok: true; empty?: true } | { error: string }> => {
     const reader = await readerOf(ctx, args.conversation_id);
     if (!reader) return { error: "no access" };
+    if (!(await recapFeatureOn(ctx, reader.conversation))) return { error: "feature off" };
     const now = Date.now();
     if (!Number.isFinite(args.point) || args.point > now + 60_000) return { error: "bad point" };
     const start = await startMessage(ctx, args.conversation_id, args.point);
@@ -30,7 +31,7 @@ export const request = mutation({
     if (!limited.ok) return { error: "rate limited" };
     // A note being written again keeps its bullets, mode and covered_at until `settle` writes new ones: the tile shows the old note meanwhile, and a failed call leaves it.
     const id = existing
-      ? (await ctx.db.patch(existing._id, { status: "pending", point: args.point, error_code: undefined, created_at: now, generated_at: undefined }), existing._id)
+      ? (await ctx.db.patch(existing._id, { status: "pending", point: args.point, error_code: undefined, error_detail: undefined, created_at: now, generated_at: undefined }), existing._id)
       : await ctx.db.insert("session_recaps", {
           user_id: reader.userId,
           conversation_id: args.conversation_id,

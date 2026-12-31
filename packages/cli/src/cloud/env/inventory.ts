@@ -22,13 +22,16 @@ import { slugToCwd } from "../../remote/session-move.js";
 import { computeFootprint, readToolCalls, type Footprint } from "../../migrate/footprint.js";
 import { collectMirrorFiles, type Inventory } from "../mirror/inventory.js";
 import { AGENT_AUTH_SOURCES, TOOL_AUTH_SOURCES, collectAgentAuthBundle, hostLoginName, hostLoginTravels, type HostLogins } from "../../remote/agentAuth.js";
+import { skippedLoginAdvice } from "../../remote/agentAuthOutcome.js";
 import { nodeRequirement, requiredHostTools, type HostToolRequirement, type RequiredHostTools } from "../hostTools.js";
 import { resolveHostSpec } from "../hostSetup.js";
+import { leftBehindInRepo } from "../../remote/leaveBehind.js";
 import { readSyncScope } from "../syncScope.js";
 import { runSide, type Skipped, type SnapshotResult, type SyncScope } from "../syncSide.js";
 import { SYNC_SKIP_WORDS, type SyncSkipReason } from "@codecast/shared/contracts";
 import type { Config } from "../../config/types.js";
 import { ParityLedger, parityKey } from "./parity.js";
+import { osUserName } from "../../agentEnv.js";
 
 export const DEFAULT_DAYS = 14;
 /** Above this a folder (not a repository) is reported instead of copied, unless named with --only. */
@@ -240,6 +243,7 @@ const SKIP_DETAIL: Record<SyncSkipReason, { reason: string; fix?: string }> = {
   repo: { reason: "nested repositories: each has its own history and travels as a repository if a session worked in it" },
   special: { reason: "not regular files (devices, fifos)" },
   never: { reason: "matched by your [sync] never patterns" },
+  credential: { reason: "credential files that stay on this laptop" },
 };
 
 /** Group a snapshot's skipped paths into one ledger item per reason. */
@@ -352,7 +356,7 @@ const MAC_ONLY_ENV = /^(HOMEBREW_.*|DYLD_.*|SDKROOT|DEVELOPER_DIR|JAVA_HOME|ANDR
  * terminal's) are not mistaken for the person's setup.
  */
 export function loginShellEnvNames(shell = process.env.SHELL || "/bin/bash", home = process.env.HOME || os.homedir()): string[] {
-  const user = os.userInfo().username;
+  const user = osUserName();
   const r = spawnSync("/usr/bin/env", ["-i", `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`, `SHELL=${shell}`, "TERM=xterm-256color", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", shell, "-lic", "env -0"],
     { encoding: "utf-8", timeout: 20_000, stdio: ["ignore", "pipe", "ignore"], cwd: home });
   return envNames(r.stdout ?? "");
@@ -486,6 +490,8 @@ export async function readLaptopEnvironment(ledger: ParityLedger, deps: Inventor
     const scope = readSyncScope(root, deps.config);
     let snap: SnapshotResult;
     try {
+      // A first carry bundles every ref, tags included, so all their commits are read.
+      if (!deps.snapshot) leftBehindInRepo(root);
       snap = deps.snapshot
         ? await deps.snapshot(root, scope, !deps.dryRun)
         : await runSide<SnapshotResult>({ op: "snapshot", cwd: root, scope, skippedLimit: 1_000_000, agentPaths: true, ...(deps.dryRun ? { listOnly: true } : { commit: true, ref: ENV_SNAPSHOT_REF }) });
@@ -589,7 +595,7 @@ export async function readLaptopEnvironment(ledger: ParityLedger, deps: Inventor
       ledger.plan("login", id, { detail: f.path });
     }
     for (const s of collected.skipped) {
-      const fix = s.reason === "access token expired" || s.reason === "logged-out stub" ? `run ${s.id} login on this laptop, then cast cloud again` : undefined;
+      const advice = skippedLoginAdvice(s), fix = advice ? `${advice}; then cast cloud again` : undefined;
       ledger.skip("login", s.id, s.reason, fix ? { fix } : {});
     }
     for (const key of Object.keys(collected.bundle.claudeEnv ?? {})) ledger.plan("env", key, { detail: "from ~/.claude/settings.json" });

@@ -3,7 +3,7 @@ import { useInboxStore } from "../store/inboxStore";
 // Pinning a sidebar subsection row to the top of the rail.
 //
 // One generalized shape for every pinnable kind — a project, a saved task/doc
-// view, a chat channel — so "pin to top" is a single mechanism rather than a
+// view, a chat channel, a session outside your inbox — so "pin to top" is a single mechanism rather than a
 // per-section feature. The pin stores IDENTITY plus a fallback label; the rail
 // resolves the live name/icon/route at render from the store, so a renamed
 // project renames its pin. A pin whose object has vanished still renders (by
@@ -14,7 +14,7 @@ import { useInboxStore } from "../store/inboxStore";
 // pin made on one device stays pinned on the others. Unstamped, an empty list
 // on a second client clobbered the pin.
 
-export type SidebarPinKind = "project" | "view" | "channel";
+export type SidebarPinKind = "project" | "view" | "channel" | "session";
 
 export type SidebarPin = {
   kind: SidebarPinKind;
@@ -47,10 +47,10 @@ export function isThreadsPin(pin: Pick<SidebarPin, "kind" | "id">): boolean {
 }
 
 /** The desktop app a pin belongs to (lib/desktopApps): a channel is chat's;
- *  a project and a saved task or doc view are work's; the threads inbox is
- *  the main window's (null). Each app's own window shows only its own pins. */
+ *  a project and a saved task or doc view are work's; the threads inbox and
+ *  a session are the main window's (null). Each app's own window shows only its own pins. */
 export function pinApp(pin: Pick<SidebarPin, "kind" | "id">): "chat" | "work" | null {
-  if (isThreadsPin(pin)) return null;
+  if (isThreadsPin(pin) || pin.kind === "session") return null;
   return pin.kind === "channel" ? "chat" : "work";
 }
 

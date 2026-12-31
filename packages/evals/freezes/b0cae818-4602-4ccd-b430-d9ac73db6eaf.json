@@ -1,0 +1,26 @@
+{
+  "name": "priority-listener recap-with-no-session",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:recap-with-no-session"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "priority-listener:recap-with-no-session",
+    "title": "priority-listener recap-with-no-session"
+  },
+  "asOf": "2026-12-28T18:00:00.000Z",
+  "trigger": {
+    "type": "priority-listener"
+  },
+  "meta": {
+    "surface": "priority-listener",
+    "visibility": "public",
+    "snapshot": "fixtures/priority-listener/recap-with-no-session.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "b0cae818-4602-4ccd-b430-d9ac73db6eaf",
+  "createdAt": "2026-12-29T21:39:08.823Z"
+}

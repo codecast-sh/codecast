@@ -1,0 +1,30 @@
+/* A change that has a record, named: its title, chg-N, where its code is and its task (docs/architecture/changes.md
+   CH3). Beside changes.css, whose card and tones it sits in. */
+.chr-head { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--sol-text-muted); font-size: var(--fs-meta); line-height: 1.45; }
+.chr-title { display: flex; align-items: flex-start; gap: 7px; min-width: 0; color: var(--sol-text); font-size: var(--fs-ui); font-weight: 600; line-height: 1.35; text-decoration: none; }
+.chr-title > span:last-child { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.chr-title svg { width: 14px; height: 14px; margin-top: 0.15em; flex: none; color: var(--sol-cyan); }
+.chr-title:hover > span:last-child, .chr-title:focus-visible > span:last-child { text-decoration: underline; text-underline-offset: 2px; }
+.chr-line, .chr-task { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.chr-id { font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chr-was { color: var(--sol-text-dim); white-space: nowrap; }
+.chr-where { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; max-width: 100%; color: var(--sol-text-dim); }
+.chr-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chr-cut[data-mono] { font-family: var(--font-mono); font-size: 0.94em; }
+.chr-vehicle { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; max-width: 100%; color: var(--sol-text-muted); }
+.chr-vehicle svg { align-self: center; width: 11px; height: 11px; flex: none; }
+.chr-task { flex-wrap: nowrap; gap: 5px; color: var(--sol-text-dim); }
+.chr-task > a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--sol-text-muted); text-decoration: none; }
+.chr-task > a:hover, .chr-task > a:focus-visible { color: var(--sol-text); text-decoration: underline; text-underline-offset: 2px; }
+.chr-summary { margin: 2px 0 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+/* The card alone on its line: its state under the title, then what it changes and the one thing it needs. */
+.chr-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; font-size: var(--fs-meta); line-height: 1.45; color: var(--sol-text-dim); }
+/* A long check name gives way before the card's edge does; the word beside it never. */
+.chr-meta .chg { flex: 0 1 auto; }
+.chr-meta .chg-seg { margin-left: 0; }
+.chr-body .chr-note { color: var(--sol-text); }
+.chr-body { display: flex; flex-direction: column; align-items: stretch; gap: 7px; font-size: var(--fs-meta); line-height: 1.5; color: var(--sol-text-muted); }
+.chr-body p { margin: 0; }
+.chr-ask { cursor: auto; }
+.chr-card .chj { padding: 0; }
