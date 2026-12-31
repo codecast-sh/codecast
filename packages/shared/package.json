@@ -28,6 +28,7 @@
     "./contracts/accessHeaders": "./contracts/accessHeaders.ts",
     "./contracts/memoryCaller": "./contracts/memoryCaller.ts",
     "./contracts/noMemoryLaunch": "./contracts/noMemoryLaunch.ts",
+    "./contracts/noMemoryWords": "./contracts/noMemoryWords.ts",
     "./contracts/ingestEndpoint": "./contracts/ingestEndpoint.ts",
     "./contracts/convexSite": "./contracts/convexSite.ts",
     "./contracts/closeCascade": "./contracts/closeCascade.ts",
