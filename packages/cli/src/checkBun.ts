@@ -336,7 +336,7 @@ type AskOpts = { budgetMs?: number; fresh?: boolean; protect?: ReadonlySet<strin
 
 /** One project's answer from whichever checker the tree's config names. */
 export function askCheck(target: CheckProject, root: string, opts: AskOpts): Promise<CheckResult> {
-  // The cache folder records its checkout, and old folders are cleared at most once a day (checkSweep.ts).
+  // The cache folder records its checkout, and at most once a day the old folders are logged; none is removed yet (checkSweep.ts).
   recordCheckout(root);
   sweepIfDue();
   return readChecker(root) === "bun" ? checkWithBun(target, root, opts) : checkProject(target, root, opts);

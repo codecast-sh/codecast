@@ -18,8 +18,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
-import { checkHome } from "./checkPlaces.js";
+import { checkHome, treeFolderName } from "./checkPlaces.js";
 import { isPidAlive } from "./pidAlive.js";
 import { readOwnReservation, type OwnReservation } from "./workspace/ownReservation.js";
 
@@ -36,10 +35,8 @@ const SWEEP_STAMP = "last-sweep";
 export const UNUSED_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_MS = 60 * 60 * 1000;
-/** A checkout's folder: twelve hex digits of its path's hash, a dash, its basename. */
+/** What treeFolderName writes. */
 const TREE_NAME = /^[0-9a-f]{12}-./;
-
-const keyOf = (root: string): string => createHash("sha256").update(root).digest("hex").slice(0, 12);
 
 /**
  * Write down which checkout a tree's folder belongs to, so a later sweep can tell when it is gone, and mark the folder
@@ -48,7 +45,7 @@ const keyOf = (root: string): string => createHash("sha256").update(root).digest
  */
 export function recordCheckout(root: string, home = checkHome(), now = Date.now()): void {
   try {
-    const dir = path.join(home, `${keyOf(root)}-${path.basename(root)}`);
+    const dir = path.join(home, treeFolderName(root));
     const file = path.join(dir, CHECKOUT_FILE);
     if (!fs.existsSync(file)) {
       fs.mkdirSync(dir, { recursive: true });
@@ -63,7 +60,7 @@ export function recordCheckout(root: string, home = checkHome(), now = Date.now(
 function recordedCheckout(treeDir: string): string | null {
   try {
     const root = fs.readFileSync(path.join(treeDir, CHECKOUT_FILE), "utf-8").trim();
-    return path.isAbsolute(root) && path.basename(treeDir).startsWith(`${keyOf(root)}-`) ? root : null;
+    return path.isAbsolute(root) && path.basename(treeDir) === treeFolderName(root) ? root : null;
   } catch {
     return null;
   }
