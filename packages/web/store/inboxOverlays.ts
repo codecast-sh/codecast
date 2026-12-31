@@ -120,12 +120,12 @@ export function answerHeldSince(row: Parameters<typeof liveFactsOf>[0] | undefin
   return row.agent_status_updated_at;
 }
 
-// Whether the row's queued message is held on a terminal screen: the machine
-// answered this window's send, so it is on nobody's way and moves no placement.
+// Whether the row's queued message waits on the person (sendHeldReason): the
+// machine answered this window's send, so it is on nobody's way and moves no placement.
 export function sendIsHeld(row: Parameters<typeof liveFactsOf>[0] | undefined, now: number): boolean {
-  if (!row?.send_held) return false;
+  if (!row?.send_held && !row?.pending_hold_reason) return false;
   const facts = liveFactsOf(row);
-  return sendHeldReason(facts, deriveLiveAt(facts, now).agent_status) !== null;
+  return sendHeldReason(facts, deriveLiveAt(facts, now).agent_status, now) !== null;
 }
 
 // Whether a conversation still holds a row this window alone knows about: an

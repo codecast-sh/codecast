@@ -197,6 +197,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   58: "fb4411d0e118d188",
   // v59: a limit stop nobody pinned files dormant on a standing wake. No fixture row has that stop, so none moved.
   59: "fb4411d0e118d188",
+  // v60: a message its terminal will not take needs the person. No fixture row has that hold, so none moved.
+  60: "fb4411d0e118d188",
 };
 
 type Expected = {

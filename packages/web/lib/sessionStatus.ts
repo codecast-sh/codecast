@@ -345,13 +345,15 @@ const dormantAs = (activity: ActivityKind | null | undefined): SessionStatus =>
 
 /** The bucket a per-row placement files under once the facts it cannot see
  *  are read, the same overlays placeInboxRows applies: a send in flight
- *  (the person already acted), a pending ask, and the clock past a snooze
+ *  (the person already acted), a pending ask, and the clock past a snooze or
+ *  past the time a terminal had to take a message (sendIsHeld)
  *  (sessionPlacement reads time at the row's own last activity). */
-function overlaidBucket(bucket: string, row: StatusRow, now: number, live: StatusLive): string {
+function overlaidBucket(bucket: string, row: StatusRow, now: number, live: StatusLive, held: boolean): string {
   let b = bucket;
   if (b === "snoozed" && !(row.inbox_snoozed_until && row.inbox_snoozed_until > now)) b = "needs_input";
   if (live.asking && !row.inbox_killed_at && !row.user_rest && b !== "dismissed" && b !== "stashed" && b !== "snoozed") b = "questions";
   if (live.pendingSend && !(row.inbox_snoozed_until && row.inbox_snoozed_until > now) && (b === "needs_input" || b === "done" || b === "dormant" || b === "new")) b = "working";
+  if (held && (b === "working" || b === "done" || b === "dormant" || b === "new")) b = "needs_input";
   return b;
 }
 
@@ -359,7 +361,7 @@ function overlaidBucket(bucket: string, row: StatusRow, now: number, live: Statu
 export function sessionStatusOf({ row, section, placement, now, live: given = {}, hosted = false, nested = false, activity = null }: SessionStatusInput): SessionStatus {
   const held = sendIsHeld(row, now);
   const live = held ? { ...given, pendingSend: false } : given;
-  const where = section ?? (placement ? sectionOfBucket(overlaidBucket(placement.bucket, row, now, live)) : null);
+  const where = section ?? (placement ? sectionOfBucket(overlaidBucket(placement.bucket, row, now, live, held)) : null);
   // A Claude Code subagent drawn under its parent (the server's rule: the
   // flag, or a parent pointer with no parent message; an agent-switch
   // continuation or a plan handoff carries one and is the person's own

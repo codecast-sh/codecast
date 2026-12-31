@@ -22,6 +22,11 @@ describe("describeHold", () => {
     expect(describeHold(reason)).toMatchObject({ label, fix });
   });
 
+  test("a terminal that never took the message offers a restart, and no other hold changes", () => {
+    expect(describeHold("waiting for terminal input confirmation", true)).toMatchObject({ label: "Its terminal hasn't taken it yet", fix: "restart" });
+    expect(describeHold("this machine's disk is full", true).fix).toBe("machine");
+  });
+
   test("a reason no rule knows is said in the daemon's words, up to its first clause", () => {
     expect(describeHold("another process runs it; held until it ends")).toEqual({ label: "Another process runs it", fix: null, onMachine: false });
   });

@@ -30,6 +30,7 @@ export function liveFactsOf(s: {
   pending_since?: number | null;
   person_waiting_since?: number | null;
   send_held?: string | null;
+  pending_hold_reason?: string | null;
   thread_state_at?: number | null;
   last_turn_at?: number | null;
 } & RunsInParentFacts & DialogStamps): LiveFactsRow {
@@ -60,6 +61,7 @@ export function liveFactsOf(s: {
     pending_since: s.pending_since ?? null,
     person_waiting_since: s.person_waiting_since ?? null,
     send_held: s.send_held ?? null,
+    pending_hold_reason: s.pending_hold_reason ?? null,
     thread_state_at: s.thread_state_at ?? null,
     last_turn_at: s.last_turn_at ?? null,
   };
