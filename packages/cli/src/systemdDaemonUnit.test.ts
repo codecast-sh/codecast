@@ -122,7 +122,7 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     }
     return dir;
   };
-  const show = "show codecast.service -p Id -p MainPID -p NeedDaemonReload -p KillMode -p OOMPolicy";
+  const show = "show codecast.service -p Id -p MainPID -p NeedDaemonReload -p KillMode -p OOMPolicy -p StartLimitIntervalUSec";
   const OLD = "KillMode=control-group\nOOMPolicy=stop\nNeedDaemonReload=yes";
   const NEW = "KillMode=process\nOOMPolicy=continue\nNeedDaemonReload=no";
   // systemd keeps the settings it last loaded until a daemon-reload succeeds.
@@ -162,7 +162,7 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     fs.writeFileSync(service, original);
     expect(restartUserDaemonUnit(() => true, deps)).toBe(true);
     expect(fs.readFileSync(service)).toEqual(original);
-    expect(fs.readFileSync(`${service}.d/keep-sessions.conf`, "utf8")).toBe("[Service]\nKillMode=process\nOOMPolicy=continue\n");
+    expect(fs.readFileSync(`${service}.d/keep-sessions.conf`, "utf8")).toBe("[Unit]\nStartLimitIntervalSec=0\n[Service]\nKillMode=process\nOOMPolicy=continue\n");
     expect(deps.calls.filter(call => !call.startsWith("is-enabled"))).toEqual(["daemon-reload", "restart codecast.service"]);
   });
 
@@ -304,6 +304,7 @@ test("every daemon unit and both drop-in writers carry the same settings", () =>
   expect(KEEP_SESSIONS_SETTINGS).toBe("KillMode=process\nOOMPolicy=continue");
   for (const text of [userDaemonUnit("cast _daemon", "/home/u"), daemonUnitScript(), daemonUnitScript({ shared: true }), userDaemonUnits().service]) {
     expect(text.split("[Service]\n")[1]!.split("[Install]")[0]).toContain(`\n${KEEP_SESSIONS_SETTINGS}\n`);
+    expect(text.split("[Unit]\n")[1]!.split("[Service]")[0]).toContain("\nStartLimitIntervalSec=0\n");
   }
 });
 
@@ -391,7 +392,7 @@ esac`);
   });
 
   test("a unit that carries the settings itself gets no drop-in, and a reload only while systemd has not read it", async () => {
-    fs.writeFileSync(path.join(units, OWN), OLD_UNIT + "OOMPolicy=continue\n");
+    fs.writeFileSync(path.join(units, OWN), `[Unit]\nStartLimitIntervalSec=0\n${OLD_UNIT}OOMPolicy=continue\n`);
     fs.writeFileSync(file("shown"), block(OWN, "stop", "yes"));
     await start();
     expect(calls()).toEqual(["show", "sudo", "daemon-reload"]);

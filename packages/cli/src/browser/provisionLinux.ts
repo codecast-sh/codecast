@@ -38,7 +38,7 @@ import { REMOTE_DEVICE_MARKER_REL } from "../remote/device.js";
 import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
 import { bunWrapperScript } from "../bunIsolation.js";
 import { portBlocksOff } from "../portBlock.js";
-import { KEEP_SESSIONS_CONF, KEEP_SESSIONS_FILE, KEEP_SESSIONS_SETTINGS } from "../systemdDaemonUnit.js";
+import { KEEP_SESSIONS_CONF, KEEP_SESSIONS_FILE, KEEP_SESSIONS_SETTINGS, NO_START_LIMIT } from "../systemdDaemonUnit.js";
 import { addUserRootScript, addUserSelfScript, enableUserDaemonScript, isLinuxUserName, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, USER_DAEMON_UNIT, userToolPath } from "./sharedHost.js";
 import { summarizeHostTools } from "../cloud/hostTools.js";
 import { agentCliInstallScript, parseAgentCliReport } from "./provisionAgents.js";
@@ -408,6 +408,7 @@ sudo tee /etc/systemd/system/codecast-daemon.service >/dev/null <<'UNIT'
 Description=codecast daemon (${opts.shared ? "shared host owner" : "remote device"})
 After=network-online.target
 Wants=network-online.target
+${NO_START_LIMIT}
 [Service]
 User=ubuntu
 ${env}
