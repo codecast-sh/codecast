@@ -1,5 +1,5 @@
-// The change flow's CI before Land (`cast ci judge`): the reviewed change, with any fix, goes to the repository's CI pool as a
-// landing run. Land pushes only a commit the pool passed (landingCi.ts) and takes a pass
+// CI on a change by itself, as Land would ask for it: Land runs it while the change waits in line (mergeStation.ts ownCi),
+// and `cast ci judge` for a flow that wants it earlier. The change goes to the repository's CI pool as a landing run. Land pushes only a commit the pool passed (landingCi.ts) and takes a pass
 // already on record, so when main has not moved since, the change lands with no CI run of its own; when it has, Land
 // runs CI on the new tree as before. One red run is the answer here, since a flaky one costs the session a look and
 // never the change: the next round, or Land, asks again.

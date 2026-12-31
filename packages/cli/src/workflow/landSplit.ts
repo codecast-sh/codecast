@@ -37,6 +37,7 @@ export async function landingRound(o: { pr: number | null; post: Post; repositor
   let marked: string | null = null;
   try { marked = fs.readFileSync(path.join(o.runDir, UNCHECKED_FILE), "utf-8").trim(); } catch { marked = null; }
   if (marked === null || read?.on) return { gate: read };
+  if (!marked) return { code: 2, line: "nothing has judged this change: the landing gate is off, so CI does not, and no machine could run the project's check; nothing landed" };
   if (!o.repository || marked !== o.repository) return { code: 2, line: `the Rebase station left this change unchecked under ${marked ? `${marked}'s` : "a"} landing gate, but Land reads ${o.repository ? `${o.repository}'s gate` : "no repository here"}, so nothing judges it; nothing landed` };
   return { code: 3, line: `the Rebase station did not check this change because ${marked}'s landing gate was on, and the gate is off now; the change goes back to be checked` };
 }

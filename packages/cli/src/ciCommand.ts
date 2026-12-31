@@ -267,7 +267,7 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
     });
 
   ci.command("judge")
-    .description("Have the repository's CI pool judge a change's commit as Land would, after its quick tests here, and wait: the change flow runs it beside the review (exit 0 green, 1 red with what failed, 3 no verdict)")
+    .description("Have the repository's CI pool judge a change's commit as Land would, after its quick tests here, and wait: a flow can run it before Land (exit 0 green, 1 red with what failed, 3 no verdict)")
     .argument("<ref>", "The commit, in this checkout")
     .option("--base <ref>", "The default branch as origin has it", "origin/main")
     .option("--run <id>", "The flow run asking (default: $run_id); the commit is tested from a branch of its own, deleted after")

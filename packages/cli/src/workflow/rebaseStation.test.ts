@@ -38,10 +38,10 @@ describe("line rebase station", () => {
     commit(other, file, text, msg);
     git(other, "push", "-q", "origin", "main");
   };
-  const station = (check = "true") => {
+  const station = (check = "true", more: Record<string, string> = {}) => {
     const context: Record<string, string> = {
       worktree: "line-ct-1", branch: "codecast/line-ct-1", default_branch: "main", task_id: "ct-1", run_id: "run1",
-      run_dir: path.join(root, "run"), "line.commands.check": check,
+      run_dir: path.join(root, "run"), "line.commands.check": check, ...more,
     };
     const r = spawnSync("bash", ["-c", expandScriptVars(SCRIPT, context)], {
       cwd: work, encoding: "utf-8",
@@ -452,6 +452,40 @@ process.exit(clearStaleIndexLock(process.cwd(), await Bun.file(process.argv[2]).
     expect(r.code).toBe(2);
     expect(r.json.why).toContain("no machine could run the check");
     expect(fs.existsSync(mark)).toBe(false);
+  });
+
+  describe("a direct flow with no Check of its own, main unmoved", () => {
+    const reviewed = { "direct_review.outcome": "success" };
+    const mark = () => path.join(root, "run", "rebase-unchecked");
+    const marked = () => (fs.existsSync(mark()) ? fs.readFileSync(mark(), "utf-8").trim() : null);
+
+    test("gate on: it carries the mark, so Land sends it back should the gate go off, and then the check runs", () => {
+      fs.writeFileSync(path.join(root, "gate-on"), "");
+      const ran = path.join(root, "check-ran");
+      expect(station(`touch ${JSON.stringify(ran)}`, reviewed).code).toBe(0);
+      expect([marked(), fs.existsSync(ran)]).toEqual(["o/r", false]);
+      fs.rmSync(path.join(root, "gate-on"));
+      expect(station(`touch ${JSON.stringify(ran)}`, reviewed).code).toBe(0);
+      expect([marked(), fs.existsSync(ran)]).toEqual([null, true]);
+    });
+
+    test("gate off: the check runs, and a red one does not go on to Land", () => {
+      const r = station("echo the check is red; false", reviewed);
+      expect(r.code).toBe(1);
+      expect(r.comments).toContain("the check is red");
+    });
+
+    test("gate off and no machine to check it: an empty mark, on which Land refuses", () => {
+      const r = station(noMachine, reviewed);
+      expect([r.code, marked()]).toEqual([2, ""]);
+      expect(r.comments).toContain("it does not land");
+    });
+
+    test("one its flow's Check passed is not checked again", () => {
+      const ran = path.join(root, "check-ran");
+      expect(station(`touch ${JSON.stringify(ran)}`, { ...reviewed, "direct_check__verify.outcome": "success" }).code).toBe(0);
+      expect([marked(), fs.existsSync(ran)]).toEqual([null, false]);
+    });
   });
 
   test("a check no machine could run, with nothing else to judge it: ship decides on the branch as it was, never a failed check", () => {

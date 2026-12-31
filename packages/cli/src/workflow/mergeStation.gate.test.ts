@@ -194,6 +194,21 @@ describe("cast ship land with the landing gate as the switch", () => {
     }
   }, T);
 
+  test("an empty mark, left where nothing judged the change and no machine could check it: refused with the gate off, landed on CI's pass with it on", async () => {
+    for (const on of [false, true]) {
+      const s = setup();
+      try {
+        if (on) gateOn(s);
+        const main = s.main();
+        const head = s.branch("feature.txt", "new\n");
+        leftUnchecked(s, "");
+        const r = await s.land(head);
+        expect(r.code).toBe(on ? 0 : 2);
+        if (!on) expect([r.line.includes("nothing has judged this change"), s.originMain()]).toEqual([true, main]);
+      } finally { s.done(); }
+    }
+  }, T);
+
   test("the gate coming on during a round that read it off: the round goes again, and CI judges the tree before it lands", async () => {
     const s = setup();
     try {
