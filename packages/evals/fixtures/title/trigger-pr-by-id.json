@@ -1,0 +1,11 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic a watch over a pull request named by number",
+ "snapshot": {
+  "mode": "trigger",
+  "trigger": {
+   "prompt": "Shepherd #812 until it merges. #812 keeps search results in place when a person switches tabs. Rebase when it falls behind, answer review comments, fix red checks. pl-88 waits on it.",
+   "scheduleLine": "every 60 minutes"
+  }
+ }
+}

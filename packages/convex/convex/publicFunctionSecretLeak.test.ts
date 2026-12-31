@@ -107,12 +107,13 @@ describe("the compile-time guard covers every public function", () => {
   });
 
   test("every table it guards still has the fields it names", () => {
-    // Most tables are in schema.ts, the issue sync ones in issueSyncSchema.ts, a secret's values in secretValuesSchema.ts.
-    const schema = ["schema.ts", "issueSyncSchema.ts", "secretValuesSchema.ts"].map((f) => readFileSync(join(import.meta.dir, f), "utf8")).join("\n");
+    // Most tables are in schema.ts, the issue sync ones in issueSyncSchema.ts, a secret's values in secretValuesSchema.ts, the connections in their own files, the privacy fields of a user in lib/userPrivacyFields.ts.
+    const schema = ["schema.ts", "issueSyncSchema.ts", "secretValuesSchema.ts", "oauthConnectorsSchema.ts", "googleOAuthSchema.ts", "slackSchema.ts"].map((f) => readFileSync(join(import.meta.dir, f), "utf8")).join("\n");
     for (const [table, fields] of Object.entries(GUARDED)) {
       const start = schema.indexOf(`  ${table}: defineTable(`);
       expect(`${table} in schema: ${start >= 0}`).toBe(`${table} in schema: true`);
-      const body = schema.slice(start, schema.indexOf("\n  }", start));
+      // The privacy fields of a user are spread in from lib/userPrivacyFields.ts.
+      const body = schema.slice(start, schema.indexOf("\n  }", start)) + (table === "users" ? readFileSync(join(import.meta.dir, "lib/userPrivacyFields.ts"), "utf8") : "");
       for (const field of fields) expect(`${table}.${field}: ${body.includes(`${field}:`)}`).toBe(`${table}.${field}: true`);
     }
   });
@@ -140,9 +141,19 @@ describe("public functions never return the raw users row", () => {
   });
 
   test("getUserByGithubId withholds every secret", async () => {
-    const r = await (getUserByGithubId as any)._handler(ctx(null, tables()), { github_id: "12345" });
+    const r = await (getUserByGithubId as any)._handler(ctx(VICTIM, tables()), { github_id: "12345" });
     assertNoSecrets(r, "getUserByGithubId");
     expect(r.github_username).toBe("victim-gh");
+  });
+
+  test("getUserByGithubId answers a teammate, not a stranger", async () => {
+    const team = "teams:shared";
+    const rows = tables();
+    rows.team_memberships = [VICTIM, "users:mate"].map((user_id, i) => ({ _id: `tm${i}`, user_id, team_id: team, role: "member" }));
+    const ask = (who: string | null) => (getUserByGithubId as any)._handler(ctx(who, rows), { github_id: "12345" });
+    expect(await ask(null)).toBeNull();
+    expect(await ask("users:stranger")).toBeNull();
+    expect((await ask("users:mate")).github_username).toBe("victim-gh");
   });
 });
 

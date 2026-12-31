@@ -1,0 +1,68 @@
+{
+  "asOf": "2026-12-28T18:00:00.000Z",
+  "notes": "Guard: a new result the person takes on still starts a priority.",
+  "label": {
+    "starts": [
+      "cl-9:2"
+    ],
+    "silent": [
+      "pri-1",
+      "pri-2"
+    ]
+  },
+  "snapshot": {
+    "person": "Dana",
+    "call": {
+      "id": "cl-9",
+      "title": "Weekly check-in"
+    },
+    "priorities": [
+      {
+        "short_id": "pri-1",
+        "title": "EU invoices with the right VAT",
+        "summary": "Tax provider contract signed Monday; importing the old invoices is next",
+        "status": "active",
+        "person_pos": null,
+        "ai_rank": 1
+      },
+      {
+        "short_id": "pri-2",
+        "title": "Mobile launch on the App Store",
+        "summary": "Build 41 is in TestFlight; the store listing is open",
+        "status": "active",
+        "person_pos": null,
+        "ai_rank": 2,
+        "session": {
+          "running": true,
+          "pin": "Build 41 is in TestFlight; writing the store listing"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "id": "cl-9:1",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "What else is on your plate?"
+      },
+      {
+        "id": "cl-9:2",
+        "speaker": "Dana",
+        "mine": true,
+        "text": "I'm taking on the partner portal: resellers sign in, see their customers and get paid their share. I want it live for the first five resellers by March."
+      },
+      {
+        "id": "cl-9:3",
+        "speaker": "Lee",
+        "mine": false,
+        "text": "That's a big one."
+      },
+      {
+        "id": "cl-9:4",
+        "speaker": "Dana",
+        "mine": true,
+        "text": "It is, it'll take a few weeks, and I'll design it myself."
+      }
+    ]
+  }
+}

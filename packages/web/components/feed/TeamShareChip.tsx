@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { TeamShareModePicker } from "../TeamShareModePicker";
+import { HideFromTeamReview } from "../HideFromTeamReview";
 import { useTeamShareActions } from "../../hooks/useTeamShareActions";
 import { useInboxStore } from "../../store/inboxStore";
 import { teamVisibilityFor } from "../../lib/teamVisibility";
@@ -27,8 +28,9 @@ function useTeamMembership(teamId: string) {
 export function TeamShareChip({ conv, teamId }: { conv: Conversation; teamId: string }) {
   const membership = useTeamMembership(teamId);
   const { mode, gated } = teamShareState(conv, membership);
-  const { setPrivate, shareWithTeam } = useTeamShareActions(conv._id);
+  const { shareWithTeam } = useTeamShareActions(conv._id);
   const [open, setOpen] = useState(false);
+  const [hiding, setHiding] = useState(false);
   const hidden = mode === "private";
   const sharedVia = conv.auto_shared ? (conv.git_root || conv.project_path || null) : null;
   const Icon = hidden ? EyeOff : Eye;
@@ -38,6 +40,7 @@ export function TeamShareChip({ conv, teamId }: { conv: Conversation; teamId: st
       ? "text-emerald-600/80 dark:text-emerald-400/80 hover:text-emerald-500"
       : "text-teal-600/80 dark:text-teal-400/80 hover:text-teal-500";
   return (
+    <>
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
@@ -66,10 +69,16 @@ export function TeamShareChip({ conv, teamId }: { conv: Conversation; teamId: st
           gated={gated}
           teamId={teamId}
           sharedVia={sharedVia}
-          onChange={(next) => (next === "private" ? setPrivate() : shareWithTeam(next))}
+          onChange={(next) => { if (next === "private") { setOpen(false); setHiding(true); } else shareWithTeam(next); }}
           onNavigate={() => setOpen(false)}
         />
       </PopoverContent>
     </Popover>
+    {hiding ? (
+      <span onClick={(e) => e.stopPropagation()}>
+        <HideFromTeamReview conversationId={conv._id} onClose={() => setHiding(false)} />
+      </span>
+    ) : null}
+    </>
   );
 }

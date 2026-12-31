@@ -153,9 +153,11 @@ export function LanguageServersSection({ endpoint }: { endpoint: EndpointState }
                   </span>
                 ) : s.install_hint ? (
                   <CopyText text={installCommand(s.install_hint)} />
+                ) : s.reason ? (
+                  <span className="block text-xs text-sol-text-muted">{s.reason}</span>
                 ) : null}
               </span>
-              <SettingsBadge tone={s.available ? "green" : "muted"}>{s.available ? "available" : "missing"}</SettingsBadge>
+              <SettingsBadge tone={s.available ? "green" : "muted"}>{s.available ? "available" : s.reason ? "off" : "missing"}</SettingsBadge>
             </li>
           ))}
         </ul>

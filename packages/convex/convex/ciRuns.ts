@@ -14,6 +14,7 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { scopeArgs } from "./lib/ingestScopeArgs";
 import { groupByRef } from "./ingest";
 import { CI_ANNOTATIONS_MAX, isFailedConclusion, logTail, readAnnotations, readJobs, readRun, type CiAnnotation } from "./lib/ciRunRead";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 const GITHUB_API = "https://api.github.com";
 /** A finished run does not change; a read that came back short is tried again after this. */
@@ -154,7 +155,7 @@ export const read = action({
       await keep({ error: `the GitHub App is not installed on ${target.repository}` });
       return { ok: false, error: "no installation" };
     }
-    const { token } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installation.installation_id });
+    const { token } = await getInstallationToken(ctx, { installation_id: installation.installation_id });
     const base = `/repos/${target.repository}/actions/runs/${encodeURIComponent(args.run_id)}`;
     const run = await gh(token, base);
     if (!run.ok) {

@@ -227,6 +227,56 @@ describe("OpenRouter fallback", () => {
     expect(call.error).toContain("credit balance is too low");
   });
 
+  test("one time limit covers the first try and the OpenRouter retry together", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    globalThis.fetch = (async (_url: string, init: { signal?: AbortSignal }) => {
+      signals.push(init.signal);
+      if (signals.length === 1) {
+        await new Promise((r) => setTimeout(r, 150));
+        return new Response(CREDIT, { status: 400 });
+      }
+      return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    }) as unknown as typeof fetch;
+    const started = Date.now();
+    const call = await callModelMetered({ prompt: "p", max_tokens: 10, label: "t", timeout_ms: 300, gate: NO_TEAM_CONTENT_GATE });
+    // Two limits, one each, would end at 450 ms or later.
+    expect(Date.now() - started).toBeLessThan(440);
+    expect(call).toMatchObject({ reply: null, error: "the model call timed out", transient: true });
+    expect(signals).toHaveLength(2);
+    expect(signals[1]).toBe(signals[0]!);
+  });
+
+  test("an answer that stops halfway ends at the limit", async () => {
+    globalThis.fetch = (async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"content":[')); } }))) as unknown as typeof fetch;
+    const call = await callModelMetered({ prompt: "p", max_tokens: 10, label: "t", timeout_ms: 50, gate: NO_TEAM_CONTENT_GATE });
+    expect(call).toMatchObject({ reply: null, error: "the model call timed out", transient: true });
+    await expect(postMessages({ model: CHEAP_MODEL, prompt: "p", max_tokens: 10 }, { timeout_ms: 50, gate: NO_TEAM_CONTENT_GATE })).rejects.toThrow("no answer within");
+  });
+
+  test("a caller's own signal ends a call sooner and never lifts its limit, even when the request ignores both", async () => {
+    let sent = 0;
+    globalThis.fetch = (() => { sent++; return new Promise(() => {}); }) as unknown as typeof fetch;
+    const ask = (signal: AbortSignal, timeout_ms: number) => postMessages({ model: CHEAP_MODEL, prompt: "p", max_tokens: 10 }, { signal, timeout_ms, gate: NO_TEAM_CONTENT_GATE });
+    await expect(ask(new AbortController().signal, 30)).rejects.toThrow("no answer within");
+    const own = new AbortController();
+    setTimeout(() => own.abort(), 30);
+    await expect(ask(own.signal, 60_000)).rejects.toThrow("stopped by its caller");
+    expect(sent).toBe(2);
+    await expect(ask(own.signal, 60_000)).rejects.toThrow("stopped by its caller");
+    expect(sent).toBe(2);
+  });
+
+  test("a limit that runs out between the two tries never starts the second", async () => {
+    // The Convex runtime ignores a signal that fired before the request began, so that request could hang.
+    const gate = { ctx: { runQuery: async (_ref: unknown, args: { vendor: string }) => {
+      if (args.vendor === "openrouter") await new Promise((r) => setTimeout(r, 120));
+      return null;
+    } }, scope: { workspace: "team:t" } };
+    const call = await callModelMetered({ prompt: "p", max_tokens: 10, label: "t", timeout_ms: 40, gate });
+    expect(call).toMatchObject({ reply: null, error: "the model call timed out" });
+    expect(calls).toHaveLength(1);
+  });
+
   test("content its team may not send to OpenRouter stays off it", async () => {
     const gate = { ctx: { runQuery: async (_ref: unknown, args: { vendor: string }) => (args.vendor === "openrouter" ? "AI features are off for Clinic: no BAA with OpenRouter yet." : null) }, scope: { workspace: "team:clinic" } };
     expect(await callModel({ prompt: "p", max_tokens: 10, label: "t", gate })).toBeNull();

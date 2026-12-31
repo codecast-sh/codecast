@@ -149,11 +149,14 @@ test("a stray .git in a subfolder hides nothing, whichever of the two checkouts 
   checkout(REPO, { "cli/src/outer.ts": "outer HEAD\n", "cli/src/both.ts": "outer HEAD\n" });
   git(at("."), "init", "-q", at(`${REPO}/cli/src`));
   write(`${REPO}/cli/src/inner.ts`, "inner HEAD\n");
-  write(`${REPO}/cli/src/both.ts`, "inner HEAD\n");
   git(at(`${REPO}/cli/src`), "add", "inner.ts", "both.ts");
   git(at(`${REPO}/cli/src`), "commit", "-qm", "stray");
   const names = ["outer.ts", "both.ts", "inner.ts", "neither.ts"];
   await send(...names.map((n) => file(`${REPO}/cli/src/${n}`, "laptop\n")));
+  // The inner checkout moves on while the file holds the laptop's bytes.
+  write(`${REPO}/cli/src/both.ts`, "inner HEAD\n");
+  git(at(`${REPO}/cli/src`), "commit", "-qm", "second", "both.ts");
+  fs.writeFileSync(at(`${REPO}/cli/src/both.ts`), "laptop\n");
   const r = await send();
   expect(read(`${REPO}/cli/src/outer.ts`)).toBe("outer HEAD\n");
   expect(read(`${REPO}/cli/src/inner.ts`)).toBe("inner HEAD\n");
@@ -205,15 +208,17 @@ test("a registered project whose git cannot be read keeps its files", async () =
 });
 
 test("symlinks: a tracked link stays and the file behind it goes back, a committed link comes back as a link, a path through a linked folder touches nothing", async () => {
-  checkout(REPO, { "CLAUDE.md": "committed rules\n", "real/x.ts": "committed x\n", "target.ts": "target\n" });
+  checkout(REPO, { "CLAUDE.md": "committed rules\n", "real/x.ts": "committed x\n", "target.ts": "target\n", "link.ts": "a file for now\n" });
   fs.symlinkSync("CLAUDE.md", at(`${REPO}/AGENTS.md`));
-  fs.symlinkSync("target.ts", at(`${REPO}/link.ts`));
   fs.symlinkSync("real", at(`${REPO}/linked`));
   git(at(REPO), "add", "-A"); git(at(REPO), "commit", "-qm", "links");
-  // Someone swapped the committed link for a file before the mirror wrote it.
-  fs.rmSync(at(`${REPO}/link.ts`)); write(`${REPO}/link.ts`, "a file for now\n");
   await send({ ...file(`${REPO}/AGENTS.md`, "laptop rules\n"), kind: "agents-md" }, file(`${REPO}/link.ts`, "laptop\n"));
   expect(read(`${REPO}/CLAUDE.md`)).toBe("laptop rules\n");
+  // HEAD moves to a link while the laptop's file is still in its place.
+  const sent = fs.readFileSync(at(`${REPO}/link.ts`));
+  fs.rmSync(at(`${REPO}/link.ts`)); fs.symlinkSync("target.ts", at(`${REPO}/link.ts`));
+  git(at(REPO), "commit", "-qm", "a link now", "link.ts");
+  fs.rmSync(at(`${REPO}/link.ts`)); fs.writeFileSync(at(`${REPO}/link.ts`), sent, { mode: 0o600 });
   editStamp((stamp) => { stamp.files[`${REPO}/linked/x.ts`] = { sha: "x", written: sha256("committed x\n"), mode: "0600", kind: "verbatim" }; stamp.managed_roots.push(`${REPO}/linked/x.ts`); });
   const r = await send();
   expect(fs.readlinkSync(at(`${REPO}/AGENTS.md`))).toBe("CLAUDE.md");
@@ -259,8 +264,11 @@ test("what the loss left behind: entries marked removed are forgotten once the f
 
 test("a settings file that merges the host's own keys is left whole, never stripped or reverted", async () => {
   checkout(REPO, { ".claude/settings.json": JSON.stringify({ env: { A: "1" } }) });
-  write(`${REPO}/.claude/settings.json`, JSON.stringify({ env: { A: "1", HOST: "1" } }));
-  await send({ ...file(`${REPO}/.claude/settings.json`, JSON.stringify({ env: { A: "1", LAPTOP: "1" } })), kind: "claude-settings" });
+  const settings = (env: Record<string, string>) => send({ ...file(`${REPO}/.claude/settings.json`, JSON.stringify({ env })), kind: "claude-settings" });
+  await settings({ A: "1", LAPTOP: "0" });
+  const now = JSON.parse(read(`${REPO}/.claude/settings.json`));
+  write(`${REPO}/.claude/settings.json`, JSON.stringify({ ...now, env: { ...now.env, HOST: "1" } }), 0o600);
+  await settings({ A: "1", LAPTOP: "1" });
   const before = read(`${REPO}/.claude/settings.json`);
   expect(JSON.parse(before).env).toMatchObject({ HOST: "1", LAPTOP: "1" });
   const r = await send();

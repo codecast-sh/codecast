@@ -244,6 +244,14 @@ describe("its mapped sessions are on its work path; its own priority session is 
     expect(await rowOf(t, p1)).toMatchObject({ status: "done", finished: 2, in_flight: 0, done_at: NOW });
   });
 
+  test("a closed session a machine woke is still in flight while its turn runs: the priority does not finish under it", async () => {
+    const { t, ada, p1 } = await world();
+    await session(t, ada, p1, 1, pin("done"));
+    await session(t, ada, p1, 2, { inbox_closed_at: NOW, inbox_stashed_at: NOW, inbox_stash_hidden: true }, "working");
+    await t.run((ctx: any) => settleStatus(ctx, p1));
+    expect(await rowOf(t, p1)).toMatchObject({ status: "active", finished: 1, in_flight: 1 });
+  });
+
   test("a turn longer than the status trust window stays working while its conversation moves", async () => {
     const { t, ada, p1, ct2 } = await world();
     await t.run((ctx: any) => ctx.db.patch(ct2, { status: "done", closed_at: NOW - H }));
@@ -319,7 +327,8 @@ describe("its mapped sessions are on its work path; its own priority session is 
     await session(t, ada, p1, 2, { ...pin("dormant"), is_subagent: true, runs_in_parent: true });
     await t.run((ctx: any) => ctx.db.patch(p1, { session_id: own }));
     await t.run((ctx: any) => settleStatus(ctx, p1));
-    expect(await rowOf(t, p1)).toMatchObject({ status: "done", in_flight: 0 });
+    // Its work stopped, so its live session judges the goal.
+    expect(await rowOf(t, p1)).toMatchObject({ status: "evaluating", in_flight: 0 });
   });
 
   test("the sweep settles open priorities a session's own move left behind", async () => {

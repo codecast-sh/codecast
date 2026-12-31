@@ -32,6 +32,42 @@ export function asleepOnItsWait(row: any, pin: unknown = row?.thread_state_statu
   return isHibernated(row) && !row?.is_killed && pin === "dormant";
 }
 
+type TailMessage = { role?: string; timestamp?: string | number; tool_calls?: unknown[] | null; tool_results?: unknown[] | null };
+/** How much of a hand's transcript is read to tell whether a turn began after its pin: the end of it, and further back
+ *  when the turn that pinned wrote more than that after its pin. */
+const PIN_TAILS = [20, 500];
+
+// How long after a finished reply the next words can still be the same turn's.
+const SAME_TURN_MS = 60_000;
+
+/** Whether a pin made at `pinAt` is still the hand's last word, by the end of its transcript (/cli/read): no turn began
+ *  after it. The turn that pinned goes on past its pin with that command's own result and its closing words, so only
+ *  what opens a turn counts: a message from a person, another session, a trigger or a background task's notice; or
+ *  words long after a finished reply, since the prompts the harness writes for itself (a usage limit's reset, a wake of
+ *  its own) reach the transcript as no user message. A tail that does not reach back to the pin shows nothing of it,
+ *  and the hand has moved on. */
+export function pinIsLastWord(messages: TailMessage[], pinAt: number): boolean {
+  const at = (m: TailMessage) => typeof m.timestamp === "number" ? m.timestamp : Date.parse(String(m.timestamp));
+  const opensTurn = (m: TailMessage, before?: TailMessage) => m.role === "user"
+    ? !m.tool_results?.length
+    : before?.role === "assistant" && !before.tool_calls?.length && at(m) - at(before) > SAME_TURN_MS;
+  // A system row (a wake the harness set itself, a turn's figures) is nobody's words, so the pause is read across it.
+  const said = messages.filter((m) => m.role !== "system");
+  return said.some((m) => at(m) <= pinAt) && !said.some((m, i) => at(m) > pinAt && opensTurn(m, said[i - 1]));
+}
+
+/** pinIsLastWord by the transcript as it stands now, null when that cannot be read. `read` answers its last `tail` messages. */
+export async function pinStands(read: (tail: number) => Promise<{ messages?: TailMessage[] } | null>, pinAt: number): Promise<boolean | null> {
+  for (const tail of PIN_TAILS) {
+    const answer = await read(tail);
+    if (!answer) return null;
+    const messages = Array.isArray(answer.messages) ? answer.messages : [];
+    if (pinIsLastWord(messages, pinAt)) return true;
+    if (messages.length < tail) return false;
+  }
+  return false;
+}
+
 // The watchdog revives a hand that died mid-work on its first pass after a
 // reboot, five minutes apart and three a pass, station hands first.
 export const REVIVE_GRACE_MS = 20 * 60_000;
@@ -91,7 +127,8 @@ export class DeadWait {
   private backAt: number | null = null;
   // Wakes that reached it since it was last back for good. One still queued says only that its daemon is silent.
   private landed = 0;
-  constructor(private readonly act: DeadWaitActions, private readonly graceMs = REVIVE_GRACE_MS) {}
+  /** `wakes` false: the hand may get no message, so it has the grace to come back by itself. */
+  constructor(private readonly act: DeadWaitActions, private readonly graceMs = REVIVE_GRACE_MS, private readonly wakes = true) {}
 
   /** The hand reads live, or asleep on its wait. */
   back(): void {
@@ -110,6 +147,7 @@ export class DeadWait {
         return false;
       }
       this.since ??= performance.now();
+      if (!this.wakes) return performance.now() - this.since >= this.graceMs;
       if (performance.now() - this.since < DEAD_WAIT_CONFIRM_MS) return false;
       if (this.landed >= WAKES_IN_A_ROW) return true;
       this.wake = { sentAt: Date.now(), sent: false, overAt: null };

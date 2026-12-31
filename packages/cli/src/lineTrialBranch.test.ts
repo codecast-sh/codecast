@@ -203,6 +203,8 @@ describe("freshRunBranch", () => {
   async function earlierRunWithStrayTool() {
     const run = await earlierRunWithHand();
     run.stopHand();
+    // The hand sits in the tree until it has ended: seen there, it would pass for the tool below.
+    for (let i = 0; i < 50 && processesIn(run.tree).length; i++) await new Promise((r) => setTimeout(r, 100));
     const agent = spawn("perl", ["-e", `system("cd '${run.tree}' && exec perl -e 'sleep 60'"); sleep 60`, "--", "--session-id", SESSION], { cwd: run.root, detached: true, stdio: "ignore" });
     for (let i = 0; i < 50 && !processesIn(run.tree).length; i++) await new Promise((r) => setTimeout(r, 100));
     const stop = () => { try { process.kill(-agent.pid!, "SIGKILL"); } catch {} };

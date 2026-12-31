@@ -6,6 +6,7 @@ import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import {
   SessionData, sessionTitle, agentLabel, agentColor, formatRelativeTime, projectName, styles as sessionStyles,
 } from '@/components/SessionItem';
+import { tagStyles } from '@/components/SessionTags';
 
 // Stashed/Closed bucket row — the web SessionCard's hidden variants. Tap opens
 // the session; explicit buttons restore (both) and kill (stashed only — a
@@ -31,7 +32,7 @@ export function HiddenSessionRow({ session, variant, onPress, onRestore, onKill,
         <RNView style={sessionStyles.titleRow}>
           <FontAwesome
             name={closed ? "times-circle" : "archive"}
-            accessibilityLabel={closed ? "Closed" : "Stashed"}
+            accessibilityLabel={closed ? "Archived" : "Hidden"}
             size={10}
             color={Theme.textMuted0}
             style={{ marginRight: 6 }}
@@ -51,9 +52,8 @@ export function HiddenSessionRow({ session, variant, onPress, onRestore, onKill,
             <FontAwesome name="level-up" size={13} color={Theme.cyan} />
           </TouchableOpacity>
           {onKill && (
-            <TouchableOpacity onPress={onKill} accessibilityLabel="Kill" hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} activeOpacity={0.6}>
-              {/* The web's Kill mark (a square), never a Close X: the reflex must not carry over. */}
-              <FontAwesome name="square-o" size={13} color={Theme.red} />
+            <TouchableOpacity onPress={onKill} accessibilityLabel="Done" hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} activeOpacity={0.6}>
+              <FontAwesome name="times" size={13} color={Theme.red} />
             </TouchableOpacity>
           )}
         </RNView>
@@ -71,7 +71,7 @@ export function HiddenSessionRow({ session, variant, onPress, onRestore, onKill,
         {project && (
           <>
             <RNText style={sessionStyles.metaSeparator}>·</RNText>
-            <RNText style={sessionStyles.projectText} numberOfLines={1}>{project}</RNText>
+            <RNText style={tagStyles.text} numberOfLines={1}>{project}</RNText>
           </>
         )}
         <RNText style={sessionStyles.metaSeparator}>·</RNText>

@@ -53,7 +53,7 @@ export interface BundleHeader {
   held_projects?: string[];
   /** The project targets that name each file outside their own root. */
   named_by?: Record<string, string[]>;
-  /** The laptop's codecast feature switches (see featureSwitches in apply.ts): the host installs the same sections, skills and hooks. */
+  /** The laptop's codecast feature switches (see featureSwitches in features.ts): the host installs the same sections, skills and hooks. */
   features?: Record<string, boolean | string>;
   /** Host-edited files the laptop has already taken in (memoryBack.ts), at the host version it saw: replaced, not kept as conflicts. */
   reconciled?: Array<{ path: string; sha: string }>;

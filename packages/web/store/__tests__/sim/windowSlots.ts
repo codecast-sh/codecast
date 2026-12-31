@@ -54,6 +54,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:deferredDeletedSessions": "window",
   // A Vault Approve's answer message, held until that window's own answerDecision dispatch lands.
   "store/inboxStore.ts:heldAnswerDeliveries": "window",
+  // Sends another window carries out: the window that owns one must still redrive it, so the set is per window.
+  "store/sendsOwnedElsewhere.ts:sendsOwnedElsewhere": "window",
   // The placement caches: each browser window keeps its own, and every key
   // checks that window's state refs, so they travel with the window and its
   // next turn may reuse them.
@@ -65,6 +67,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:_placementDeadlineMemo": "window",
   "store/inboxStore.ts:_placedMemo": "window",
   "store/inboxStore.ts:_placedListeners": NO_REACT,
+  "hooks/useQueryNoThrow.ts:failing": NO_REACT,
+  "lib/workflowRun.ts:WIRING": CONSTANT,
   "store/inboxStore.ts:_placedVersion": { shared: "a change counter only mounted subscribers read (useSyncExternalStore); the sim mounts no React" },
   "store/inboxStore.ts:_placedNotifyQueued": "transient",
   // The restart-queue readings (reviveStampsOf), one deep and checked against their inputs on every read.
@@ -107,8 +111,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/liveArtifactsSlice.ts:ROW_META": CONSTANT,
   "store/inboxStore.ts:PER_DEVICE_UI_KEYS": CONSTANT,
   "store/inboxStore.ts:HELD_IN_NEW": CONSTANT,
-  "store/inboxStore.ts:QUIET_BUCKETS": CONSTANT,
-  "store/inboxStore.ts:SURFACED_PLAN_STATES": CONSTANT,
+  "store/planLens.ts:QUIET_BUCKETS": CONSTANT,
+  "store/planLens.ts:SURFACED_PLAN_STATES": CONSTANT,
 
   // the rest of store/
   "store/subagentCards.ts:SET_ASIDE_STATUSES": CONSTANT,
@@ -141,6 +145,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/syncTransaction.ts:deferred": "transient",
   "store/syncTransaction.ts:deferredFanOut": "transient",
   "store/syncTransaction.ts:timer": "transient",
+  "store/syncReplication.ts:REFUSED_KEYS": CONSTANT,
   "store/syncReplication.ts:running": { shared: "the sim never calls startSyncReplication; devices wire the runtime directly" },
   "hooks/useQueryNoThrow.ts:remembered": "memo",
   "store/chatSelectors.ts:railCacheKey": "memo",
@@ -151,6 +156,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/orgSlice.ts:intentSeq": { shared: "process-wide counter: ids stay unique across windows and no window reads another's value" },
   "store/orgSlice.ts:NO_REVERT_TREE_KINDS": CONSTANT,
   "store/prioritiesSlice.ts:PRIORITY_ACTIONS": CONSTANT,
+  "store/codeChangesSlice.ts:CODE_CHANGE_ACTIONS": CONSTANT,
   "store/pendingMessageJournal.ts:sequence": { shared: "process-wide counter: journal stamps stay unique across windows" },
   "store/railFilterPersist.ts:pageScope": { shared: "the scope a mounted project page imposes on the rail (useProjectInboxScope); the sim mounts no React, so it stays null" },
   "store/stageSplit.ts:idCounter": { shared: "process-wide counter: pane ids stay unique across windows" },
@@ -258,6 +264,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "hooks/useSyncChangeFeed.ts:applyTally": "window",
   "hooks/useSyncChangeFeed.ts:flushTimer": "window",
   "hooks/useSyncChangeFeed.ts:shadowApplied": "window",
+  "hooks/cleanThreadSync.ts:running": { shared: "clean-thread reads in flight, started only by a mounted role thread or by warming; the sim does neither, so it stays empty" },
   "hooks/syncWake.ts:listeners": NO_REACT,
   "hooks/useCoarseNow.ts:_clocks": { shared: "shared coarse-tick subscribers; sim windows tick their digest comparer by hand and subscribe none" },
   "hooks/inboxWarm.ts:lastPass": NO_WARM,
@@ -268,6 +275,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "hooks/inboxWarm.ts:pendingShortRefs": NO_WARM,
   "hooks/inboxWarm.ts:loopRefs": NO_WARM,
   "hooks/inboxWarm.ts:stopLoop": NO_WARM,
+  "hooks/inboxWarm.ts:cleanWarms": NO_WARM,
+  "hooks/inboxWarm.ts:cleanTried": NO_WARM,
   "hooks/inboxWarm.ts:primedWindows": { shared: "jump windows a navigator hover or a bookmark fetched over HTTP; the sim draws neither, so it primes none" },
   "hooks/useStorageImageUrl.ts:urlCache": IMAGE_URLS,
   "hooks/useStorageImageUrl.ts:loadedSrcs": IMAGE_URLS,
@@ -316,6 +325,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
       { shared: "the last query's tokens, a pure function of the query string; no window state goes into it" },
     ]),
   ),
+  "lib/savedViews.ts:PRESENTATION_FIELDS": CONSTANT,
+  "lib/savedViews.ts:META_FIELDS": CONSTANT,
   "lib/tabSafePath.ts:TAB_PATH_ACTIONS": CONSTANT,
   "lib/workflowRun.ts:HIDDEN_TYPES": CONSTANT,
   "store/orgSlice.ts:writeOptimisticMessage": { shared: "the store's optimistic message writer, bound once as the store module loads" },
@@ -323,6 +334,20 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "lib/calls/ringStubs.ts:settledRings": { shared: "rings a Join or Decline press answered, written only by that press; the sim answers no ring, so it stays empty" },
   "lib/chatViews.ts:knownAgents": { shared: "display-name fallback only; nothing an invariant compares reads it" },
   "lib/cuePlay.ts:shared": AUDIO,
+  "lib/voiceHostPulse.ts:WALKIE_ENDS": CONSTANT,
+  "lib/voiceHostPulse.ts:lastAt": DESKTOP,
+  "lib/voiceHostPulse.ts:hostAnswers": DESKTOP,
+  "lib/voiceHostPulse.ts:hostInCall": DESKTOP,
+  "lib/voiceHostPulse.ts:away": DESKTOP,
+  "lib/voiceHostPulse.ts:heardSince": DESKTOP,
+  "lib/voiceHostPulse.ts:ownCalls": DESKTOP,
+  "lib/voiceHostPulse.ts:waiting": DESKTOP,
+  "lib/voiceHostPulse.ts:answerBy": DESKTOP,
+  "lib/voiceHostPulse.ts:giveUpTimer": DESKTOP,
+  "lib/voiceHostPulse.ts:showTimer": DESKTOP,
+  "lib/voiceHostPulse.ts:shownSeat": DESKTOP,
+  "lib/voiceHostPulse.ts:awayWatchers": DESKTOP,
+  "lib/voiceHostPulse.ts:seatWatchers": DESKTOP,
   "lib/desktop.ts:shareCursorsUnsupported": DESKTOP,
   "lib/desktop.ts:shareFrameUnsupported": DESKTOP,
   "lib/desktop.ts:lastDesktopInputAt": DESKTOP,
@@ -343,6 +368,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "lib/dispatchBinding.ts:CALLER_REPORTED_ACTIONS": CONSTANT,
   "lib/dispatchBinding.ts:QUIET_ACTIONS": CONSTANT,
   "lib/imageByteCache.ts:opaqueOrigins": IMAGE_URLS,
+  "lib/uploadedImages.ts:uploaded": { shared: "pictures a person uploaded, by storage id; the sim uploads none, so it stays empty" },
+  "lib/uploadedImages.ts:storedAs": { shared: "filled only for a picture held in uploaded, which the sim leaves empty" },
   "lib/inboxViewHistory.ts:applying": { shared: "true only inside a synchronous popstate re-apply, which the sim never drives" },
   "lib/migrationPlan.ts:CLAUDE_TYPES": CONSTANT,
   "lib/migrationPlan.ts:MID_TURN_STATUSES": CONSTANT,
@@ -450,6 +477,7 @@ function inboxStoreSeam(b: InboxBindings): SlotSeam {
 
 const SEAMS: Record<string, () => SlotSeam> = {
   "store/inboxStore.ts": () => inboxStoreSeam(load<typeof import("../../inboxStore")>("../../inboxStore").__inboxStoreWindowBindings),
+  "store/sendsOwnedElsewhere.ts": () => load<typeof import("../../sendsOwnedElsewhere")>("../../sendsOwnedElsewhere").__sendsOwnedElsewhereSimSlots() as SlotSeam,
   "store/gestureBridge.ts": () => load<typeof import("../../gestureBridge")>("../../gestureBridge").__gestureBridgeSimSlots() as SlotSeam,
   "store/viewNav.ts": () => load<typeof import("../../viewNav")>("../../viewNav").__viewNavSimSlots() as SlotSeam,
   "store/syncProtocol.ts": () => load<typeof import("../../syncProtocol")>("../../syncProtocol").__syncProtocolSimSlots() as SlotSeam,

@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { DOC_REWRITTEN_ERROR, docTitleFromContent, serializeDraftRuns } from "@codecast/shared/docs";
 import { ConvexError, v } from "convex/values";
@@ -5,7 +6,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { packSnapshotContent, readSnapshotContent } from "./lib/docSnapshot";
-import { requireAccessibleDoc } from "./lib/access";
+import { canAccessDoc, requireAccessibleDoc } from "./lib/access";
 import { checkConversationAccess, type AccessLevel } from "./privacy";
 import { publicPersonLabel } from "./lib/personLabel";
 import { notFound } from "./lib/auth";
@@ -242,11 +243,13 @@ export const submitSnapshot = mutation({
           const added = [...newMentions].filter((id) => !oldMentions.has(id));
           if (added.length > 0) {
             const actor = await ctx.db.get(userId);
-            const actorName = actor?.name || actor?.email || "Someone";
+            const actorName = personNameFor(actor, null);
             const docTitle = doc.title || "a document";
             for (const mentionedId of added) {
               if (mentionedId === userId.toString()) continue;
               try {
+                // Naming someone gives no access, so only a reader follows the doc and gets its title.
+                if (!(await canAccessDoc(ctx, mentionedId as Id<"users">, doc))) continue;
                 await ctx.runMutation(internal.notificationRouter.ensureSubscribed, {
                   user_id: mentionedId as Id<"users">,
                   entity_type: "doc",
@@ -564,7 +567,7 @@ async function myPresenceRow(ctx: any, userId: Id<"users">, docId: string) {
 }
 
 function presenceIdentity(user: any) {
-  const name = user.name || user.email || "Anonymous";
+  const name = personNameFor(user, null);
   return {
     user_name: name,
     user_color: PRESENCE_COLORS[name.charCodeAt(0) % PRESENCE_COLORS.length],

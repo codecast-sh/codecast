@@ -24,6 +24,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "./proc.js";
 import { decisionFromRun, harnessScriptPath, refusedCalls, type TryDecision } from "./lineTry.js";
 import { findCheckpointFile } from "./workflow/runDirs.js";
+import { keepStationLogs } from "./workspace/recordHold.js";
 import { extractJsonOutput } from "./workflow/condition.js";
 
 export type ReplayCase = {
@@ -159,6 +160,7 @@ export async function armBrief(tree: string, castRel: string, station: string, c
   if (!ck.completed.includes(station) && ck.context[`${station}.visits`] === undefined) return { reason: `the run never reached ${station}` };
   const context = { ...ck.context };
   for (const n of refreshedOnResume(graph, ck.completed)) {
+    keepStationLogs(n.script!, context["run_dir"]);
     const r = spawnSync("bash", ["-c", expandScriptVars(n.script!, context)], { cwd: tree, encoding: "utf8", timeout: (n.timeout ?? 120) * 1000 });
     if (r.status !== 0) return { reason: `${n.id} did not run: ${((r.stderr || r.stdout || "").trim().split("\n").pop() ?? "").slice(0, 300)}` };
     recordNodeOutput(context, n.id, ((r.stdout || "") + (r.stderr || "")).trim(), r.stdout || "");

@@ -10,20 +10,22 @@ import { useAuthActions, useAuthToken } from '@convex-dev/auth/react';
 import { ConvexProviderWithAuth, useConvexAuth, useMutation, useQuery } from 'convex/react';
 import { getDevicePushToken } from './devicePushToken';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { clearProtectedInboxMemory, useInboxStore } from '@codecast/web/store/inboxStore';
+import { clearProtectedInboxMemory, rebootPersistence, useInboxStore } from '@codecast/web/store/inboxStore';
 import { purgeLocalCache } from '@codecast/web/store/idbCache';
+import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { parseAccessIdentity } from './cachePrincipal';
 import { openPrincipalDispatchOutbox } from './dispatchOutbox';
 import * as SplashScreen from 'expo-splash-screen';
 import { authRenderDecision, localBootTrust, shouldClearMemoryFor, shouldReleaseSplash } from './authTrust';
 import { bootMark } from './bootProfile';
+import { useFileViewerSignOut } from './fileViewerSignOut';
 import { STORE_SHOTS } from './storeShots/flag';
 import { setCatchUpToken } from './foregroundResume';
 import { unlockVerdict } from './biometricLock';
+import { BIOMETRIC_ENABLED_KEY } from './biometricSetting';
 import { BOOT_SERVER, otherServerSignedIn } from './serverConfig';
 import { scopedKey } from './serverList';
 
-const BIOMETRIC_ENABLED_KEY = 'biometric_enabled';
 // The last principal this device verified with the server — the owner of the
 // SQLite cache. Local-first boot trust anchors on it (see lib/authTrust).
 // One per server (lib/serverList scopedKey): another server's principal must
@@ -122,8 +124,13 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     // The disk copy belongs to whoever held the store before. The clear above
     // unbound write-through, so nothing of theirs lands after this delete;
     // the new principal's own typed messages stay.
+    // Then persistence starts again for the new principal. Until it has, the
+    // store reads as still loading, and an account with no sessions sat on
+    // placeholder rows until the app was relaunched.
     void purgeLocalCache({ keepPendingInputFor: trustedPrincipalId }).catch((error) => {
       console.error('[auth] failed to purge the previous account\'s cache', error);
+    }).then(() => {
+      if (memoryPrincipal.current === trustedPrincipalId) rebootPersistence({ outbox: false });
     });
   }
   if (lastTrustedSubject.current !== trustedSubject) {
@@ -366,9 +373,20 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     await convexSignOut();
   }, [convexSignOut, clearPushToken]);
 
+  // The server knows this sign-in but not its account: the account was deleted,
+  // or removed when its person connected another one, here or on the web. Asked
+  // only once the user row is missing.
+  const { data: ended } = useQueryNoThrow(api.accountEmail.signInEnded, isAuthenticated && currentUser === null ? {} : 'skip');
+  useEffect(() => {
+    if (ended === true) void signOut();
+  }, [ended, signOut]);
+
   const enableBiometric = useCallback(async () => {
     await SecureStore.setItemAsync(BIOMETRIC_ENABLED_KEY, 'true');
     setIsBiometricEnabled(true);
+    // An open that began before the lock was on carries no cover. Stop it: the next tap starts one that does.
+    // Loaded here so the boot path gains nothing static.
+    try { require('./fileViewerConfig').cancelFileViewerOpen(); } catch {}
   }, []);
 
   const disableBiometric = useCallback(async () => {
@@ -401,6 +419,8 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     isLoading,
     isAuthenticated,
   });
+  // A document of the session that ended must not stay over the login screen (lib/fileViewerSignOut).
+  useFileViewerSignOut({ trustedSubject, isLoading, isAuthenticated });
   // Hold the native splash until the store has the disk cache. Hiding on
   // fonts left a kill-and-reopen window where the inbox painted skeletons
   // on an empty store. The effect runs after that paint, still under the

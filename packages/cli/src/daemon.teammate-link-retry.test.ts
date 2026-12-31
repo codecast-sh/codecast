@@ -36,6 +36,8 @@ function teammateLine(uuid: string, parentUuid: string | null, role: "user" | "a
 
 let base: string;
 let projDir: string;
+// The folder the pass is told: the scope rule refuses the scratch folder itself, as it does a real daemon.
+const FOLDER = "/nowhere/demo";
 let filePath: string;
 let savedHome: string | undefined;
 
@@ -100,7 +102,7 @@ describe("teammate lead link survives a create that fell to the retry queue", ()
     // Pass 1: the direct create throws → queued for retry. No conversation
     // exists yet, so no link may be attempted (an attempt here would burn one
     // of the bounded tries against a row that does not exist).
-    await expect(processSessionFile(filePath, TEAMMATE_SESSION, projDir, syncService, "user123", undefined,
+    await expect(processSessionFile(filePath, TEAMMATE_SESSION, FOLDER, syncService, "user123", undefined,
       conversationCache, retryQueue, pendingMessages as any, {}, () => {})).rejects.toThrow("retains unread data");
     expect(createCalls).toBe(1);
     expect(links).toEqual([]);
@@ -111,7 +113,7 @@ describe("teammate lead link survives a create that fell to the retry queue", ()
     fs.appendFileSync(filePath, teammateLine("u2", "a1", "user", projDir, "2026-09-02T22:22:20.000Z") + "\n");
 
     // Pass 2: a cached conversation + the stamp → link to the resolved lead.
-    await processSessionFile(filePath, TEAMMATE_SESSION, projDir, syncService, "user123", undefined,
+    await processSessionFile(filePath, TEAMMATE_SESSION, FOLDER, syncService, "user123", undefined,
       conversationCache, retryQueue, pendingMessages as any, {}, () => {});
     await new Promise((r) => setTimeout(r, 50)); // the link is fire-and-forget
     expect(createCalls).toBe(1);

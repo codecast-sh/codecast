@@ -10,6 +10,7 @@ import {
   memberName,
   mentionsViewer,
   threadRollups,
+  threadViewMarker,
   toMessageView,
   toMessageViews,
   type ChatMember,
@@ -35,11 +36,35 @@ const row = (over: Partial<ChatMessageRow>): ChatMessageRow => ({
   ...over,
 });
 
+describe("threadViewMarker", () => {
+  const id = (c: string) => c.repeat(32);
+  const reply = (over: Partial<ChatMessageRow>) => toMessageView(row(over), { members: byId, viewerId: ME._id });
+
+  it("is the newest reply shown, or the root of a thread with none", () => {
+    expect(threadViewMarker(id("r"), [reply({ _id: id("a") }), reply({ _id: id("b") })])).toBe(id("b"));
+    expect(threadViewMarker(id("r"), [])).toBe(id("r"));
+    expect(threadViewMarker("chatstub-1", [])).toBeUndefined();
+  });
+
+  it("skips a send the server has not named, and stops above an answer still being written", () => {
+    expect(threadViewMarker(id("r"), [reply({ _id: id("a") }), reply({ _id: "chatstub-1" })])).toBe(id("a"));
+    const writing = [reply({ _id: id("a") }), reply({ _id: id("b"), agent_status: "thinking" }), reply({ _id: id("c") })];
+    expect(threadViewMarker(id("r"), writing)).toBe(id("a"));
+  });
+});
+
 describe("memberHandles", () => {
   it("resolves a person by github handle and email local part, lowercased", () => {
     expect(memberHandles(ME)).toEqual(["ashot"]); // github and email agree — one handle
     expect(memberHandles(MAYA)).toEqual(["maya"]);
     expect(memberHandles({ _id: "u6", github_username: "GH", email: "other@x.com" })).toEqual(["gh", "other"]);
+  });
+
+  it("a person who hides their address answers to their name and the end of their id, the handle the server resolves", () => {
+    const mia = { _id: "j57abck7x2pq", name: "Mia Cole", email: "mia@x.com", hide_email: true };
+    expect(memberHandles(mia)).toEqual(["mia-cole-k7x2pq"]);
+    expect(memberHandles({ ...mia, email: undefined, name: undefined })).toEqual(["person-k7x2pq"]);
+    expect(memberHandles({ ...mia, github_username: "MiaGh" })).toEqual(["miagh"]);
   });
 
   it("never gives a person a handle from their display name", () => {

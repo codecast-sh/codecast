@@ -14,6 +14,7 @@ import { spawnSync } from "../proc.js";
 import { evalCondition } from "./condition.js";
 import { expandScriptVars } from "./runner.js";
 import { lineCommandEnv } from "../lineProfile.js";
+import { keepStationLogs } from "../workspace/recordHold.js";
 import { findCheckpointFile } from "./runDirs.js";
 import type { RunCheckpoint } from "./runResume.js";
 import type { WorkflowGraph } from "./types.js";
@@ -48,6 +49,7 @@ export function catchUp(graph: WorkflowGraph, checkpoint: RunCheckpoint, project
   const station = graph.nodes.get(CATCH_UP_STATION);
   if (!station?.script) return { kind: "refused", why: `the run's graph has no ${CATCH_UP_STATION} station to put its branch on the default branch` };
   const context = { ...checkpoint.context, "line.commands.check": "" };
+  keepStationLogs(station.script, checkpoint.context["run_dir"]);
   const r = spawnSync("bash", ["-c", expandScriptVars(station.script, context)], {
     cwd: projectPath,
     env: { ...process.env, ...lineCommandEnv(context) },

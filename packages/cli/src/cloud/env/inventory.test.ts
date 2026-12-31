@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { LEFT_BEHIND_BY_DEFAULT } from "../../remote/leaveBehind";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -100,6 +101,35 @@ test("envNames keeps names only", () => {
 
 describe("readLaptopEnvironment", () => {
   setDefaultTimeout(60_000);
+  test("a repository whose tag alone reaches a commit with a file that stays here is not carried", async () => {
+    const [NAMED] = LEFT_BEHIND_BY_DEFAULT as [string];
+    const home = path.join(tmp, "home-tag");
+    const app = repo(path.join(home, "src", "app"), { "a.txt": "x" });
+    claudeSession(home, app);
+    const read = async () => {
+      const ledger = new ParityLedger();
+      const plan = await readLaptopEnvironment(ledger, {
+        home, now: Date.now(), days: 14, config: null, dryRun: true,
+        footprint: () => ({ root: "", areas: [], services: [], tools: [] }),
+        mirror: async () => ({ entries: [], skipped: [], excludesApplied: [], warnings: [], gitIdentity: {} }),
+        required: () => ({ node: { minMajor: 22, install: "22.12.0", source: "laptop" }, clients: {}, tools: [], unsupported: [], mcp: [], cli: {} }),
+        loginShellEnv: () => [], listening: () => [], exePath: () => "", containers: () => [], folderBytes: () => 0,
+      });
+      return { repos: plan.repos.map((r) => r.name), reason: ledger.all().find((i) => i.name === "~/src/app")?.reason };
+    };
+    git(app, "tag", "clean");
+    expect((await read()).repos).toEqual(["~/src/app"]);
+    fs.mkdirSync(path.dirname(path.join(app, NAMED)), { recursive: true });
+    fs.writeFileSync(path.join(app, NAMED), "ADMINKEY");
+    git(app, "checkout", "-q", "--detach");
+    git(app, "add", "-A");
+    git(app, "commit", "-qm", "oops");
+    git(app, "tag", "old");
+    git(app, "checkout", "-q", "-");
+    const after = await read();
+    expect(after.repos).toEqual([]);
+    expect(after.reason).toContain("holds a file that must stay on this machine");
+  });
   test("every finding is planned or skipped with a reason, and the snapshot rules decide repo files", async () => {
     const home = path.join(tmp, "home-full");
     const app = repo(path.join(home, "src", "app"), { "package.json": "{}", "src/index.ts": "x", ".gitignore": "node_modules\n.env\nlocal.db\n" });

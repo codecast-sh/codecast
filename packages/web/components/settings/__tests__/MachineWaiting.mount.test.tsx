@@ -1,5 +1,6 @@
-// A machine sessions wait on: the one notice that names it, and the list of
-// those sessions on Settings → Machines, each opening itself.
+// A machine sessions wait on: the list of those sessions on Settings → Machines,
+// showing plain-English status (Offline / Overloaded / Not picked up) and
+// opening each session longest-wait first, and moving one to another machine.
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act } from "react";
@@ -10,13 +11,13 @@ import { closeDomWindow } from "../../../test-helpers/domGlobals";
 import { offlineConvexClient } from "../../../test-helpers/offlineConvex";
 
 const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://codecast.test/inbox", pretendToBeVisual: true });
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "MutationObserver", "Event", "sessionStorage", "localStorage"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "NodeFilter", "DocumentFragment", "MutationObserver", "Event", "MouseEvent", "KeyboardEvent", "FocusEvent", "CustomEvent", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "sessionStorage", "localStorage"]) {
   Object.defineProperty(globalThis, key, { value: (dom.window as any)[key], configurable: true, writable: true });
 }
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+(globalThis as any).PointerEvent ??= dom.window.MouseEvent;
+(globalThis as any).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 
-const { MachineWaitNotices } = await import("../../MachineWaitNotices");
-const { SidebarSlot, StatusNoticeStack } = await import("../../StatusNoticeStack");
 const { MachineWaitingSessions } = await import("../MachineWaitingSessions");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const convex = offlineConvexClient("https://example.convex.cloud");
@@ -47,8 +48,6 @@ async function show(rows: any[], roster = [device("desk")]) {
   await act(async () => root.render(
     <ConvexProvider client={convex}>
       <MemoryRouter>
-        <MachineWaitNotices />
-        <StatusNoticeStack />
         <MachineWaitingSessions deviceId="desk" />
       </MemoryRouter>
     </ConvexProvider>,
@@ -62,17 +61,17 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); });
 afterAll(() => closeDomWindow(dom));
 
-test("one line names the machine, the count and the longest wait, and opens Machines", async () => {
+test("labels a stalled, offline, or overloaded machine in plain English", async () => {
   await show([waiting("a", 5), waiting("b", 2)]);
-  expect(document.querySelectorAll("[role=status]")).toHaveLength(1);
-  expect(document.querySelector("[role=status]")!.textContent).toContain("Studio Mac isn't delivering2 sessions waiting, 5h");
-  await act(async () => button("See sessions").click());
-  expect(useInboxStore.getState().settingsModalSection).toBe("devices");
-});
+  expect(text()).toContain("Not picked up");
+  expect(text()).toContain("2 sessions waiting · 5h");
 
-test("an offline machine has the same line", async () => {
   await show([waiting("a", 5)], [device("desk", { online: false, last_seen: now - 6 * HOUR })]);
-  expect(document.querySelector("[role=status]")!.textContent).toContain("Studio Mac isn't delivering1 session waiting, 5h");
+  expect(text()).toContain("Offline");
+  expect(text()).toContain("1 session waiting · 5h");
+
+  await show([waiting("a", 5)], [device("desk", { online: true, loop_freeze_1h_ms: 180_000 })]);
+  expect(text()).toContain("Overloaded");
 });
 
 test("a short wait and another person's machine draw nothing", async () => {
@@ -80,37 +79,9 @@ test("a short wait and another person's machine draw nothing", async () => {
   expect(text()).toBe("");
 });
 
-test("closing one machine's notice leaves its list on Machines and every other machine's notice", async () => {
-  await show([waiting("a", 5), waiting("b", 2, { owner_device_id: "rack" })], [device("desk"), device("rack", { display_name: "Rack Mac" })]);
-  expect(document.querySelectorAll("[role=status]")).toHaveLength(2);
-  const desk = [...document.querySelectorAll("[role=status]")].find((n) => n.textContent!.includes("Studio Mac"))!;
-  await act(async () => (desk.querySelector("[aria-label=Dismiss]") as HTMLButtonElement).click());
-  expect([...document.querySelectorAll("[role=status]")].map((n) => n.textContent)).toEqual([expect.stringContaining("Rack Mac isn't delivering")]);
-  expect(text()).toContain("Session a");
-});
-
-test("an open sidebar carries the notice at its foot, under the list; a hidden one carries none", async () => {
-  await show([waiting("a", 5)]);
-  const slot = async (hidden: boolean) => act(async () => root.render(
-    <ConvexProvider client={convex}>
-      <MemoryRouter><MachineWaitNotices /><SidebarSlot hidden={hidden}><nav>Inbox</nav></SidebarSlot></MemoryRouter>
-    </ConvexProvider>,
-  ));
-  await slot(false);
-  const list = document.querySelector("nav")!.parentElement!;
-  const notices = document.querySelector("[data-status-notices]")!;
-  expect(notices.getAttribute("data-status-notices")).toBe("rail");
-  expect(notices.className).not.toContain("fixed");
-  expect(notices.textContent).toContain("Studio Mac isn't delivering");
-  expect(list.nextElementSibling).toBe(notices);
-  await slot(true);
-  expect(document.querySelector("nav")).not.toBeNull();
-  expect(document.querySelector("[data-status-notices]")).toBeNull();
-});
-
 test("the list opens each session, longest wait first, and unfolds past eight", async () => {
   await show(Array.from({ length: 10 }, (_, i) => waiting(`s${i}`, i + 1)));
-  const titles = () => [...document.querySelectorAll("[data-machine-waiting] li")].map((li) => li.textContent);
+  const titles = () => [...document.querySelectorAll("[data-machine-waiting] li")].map((li) => li.querySelector("button")!.textContent);
   expect(titles()).toHaveLength(8);
   expect(titles()[0]).toBe("Session s910h");
   await act(async () => button("Show all 10").click());
@@ -119,4 +90,22 @@ test("the list opens each session, longest wait first, and unfolds past eight", 
   await act(async () => button("Session s9").click());
   expect(useInboxStore.getState().settingsModalSection).toBeNull();
   expect(useInboxStore.getState().currentSessionId).toBe("s9");
+});
+
+test("Move opens the machine menu for that session and moves it there", async () => {
+  const calls: any[] = [];
+  const worker = device("ci-1", { display_name: "Union CI 1", platform: "linux", is_remote: true, reserved_for: "Union CI" });
+  await show([waiting("a", 5), waiting("b", 2)], [device("desk"), device("laptop", { display_name: "Laptop" }), worker]);
+  const owner = {};
+  useInboxStore.getState()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); return {}; }, { owner } as any);
+  try {
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Move Session b"]')!;
+    await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const items = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
+    expect(items.some((i) => i.textContent?.includes("Union CI 1"))).toBe(false);
+    await act(async () => items.find((i) => i.textContent?.startsWith("Move to Laptop"))!.click());
+    expect(calls.map((c) => [c.action, ...c.args.slice(1)])).toEqual([["moveSessionToDevice", "b", "laptop", false, "Laptop"]]);
+  } finally {
+    useInboxStore.getState()._clearDispatch(owner);
+  }
 });

@@ -2,6 +2,8 @@
 
 How anything written for Codecast should sound: site copy, docs, blog posts, social posts and replies, ads, outreach. What you may claim is in [facts.md](facts.md). Platform-specific operating rules (posting times, pacing, the account lock) stay with their runners, for example `~/social-codecast/x-replies/voice.md` for @codecastsh on X.
 
+Before writing anything for X, LinkedIn or another social site, launch and blog announcements included, read `~/src/family/x-growth/SOCIAL.md` on Ashot's Main Mac. It is the one brief for how every account writes and posts. On voice, replies, originals and memes it wins over this file; [facts.md](facts.md) still decides what may be claimed.
+
 ## Who is talking
 
 One developer who runs a lot of agent sessions every day and built a tool for it. A person, not a company. They know the product down to the code and talk about it the way they would to a colleague at the next desk.
@@ -13,7 +15,7 @@ One developer who runs a lot of agent sessions every day and built a tool for it
 - One thought, said once. Stop when it is done: no closing quip, moral or summary line.
 - A heading names what the section covers, in plain words. It is not a slogan.
 - Honest about what is early. If another tool fits someone better, say so.
-- On social: lowercase is fine, no hashtags, no emoji, no exclamation marks.
+- On social: lowercase on X, sentence case on LinkedIn, no hashtags, no emoji, no exclamation marks.
 
 ## Patterns that read as machine-written (never)
 
@@ -22,6 +24,7 @@ One developer who runs a lot of agent sessions every day and built a tool for it
 - "Not X, but Y" and "not X, it's Y" contrasts.
 - Colon reveals and slogans: "Reading is the agent's. Leaving a mark is yours."
 - Clever closing lines.
+- The two-beat build: a line that lays down a fact, then a line that turns it with a contrast, an irony or what it really means. Joining the halves with "and" or "but", or putting the turn first, leaves the build in place. Say the one thing worth saying and stop. Ashot flagged this reply on Dec 30, 2026: "yeah 34 is what got reported a day later, and that count came from a security firm. the companies themselves mostly stayed quiet". "yeah, wired had it at 34 the next day" is the whole reply.
 - Taglines in place of headings.
 
 ## Words we never use
@@ -49,7 +52,6 @@ Ashot's own, from X. Numbers are views when read.
 
 - 143,004 views, 47 bookmarks (Aug 7, 2026), quoting a lab announcing a feature Codecast already had: "If you want this and other features ~6 months before the labs implement them check out codecast.sh". The reach came from the quoted post: quote a big launch within the hour, with the page that shows ours.
 - 383 views (Nov 14): "the piece id add is each agent saying who acts next when it stops. me, nobody, or some event its sleeping on. otherwise the inbox fills with agents that just went quiet"
-- 141 views (Nov 13): "when flickr went down the page said "flickr is having a massage" and people loved it. outlook was down most of a day and microsoft went with "sustained traffic management imbalances""
 - "we went the other way, everything in one repo. backend, web, cli, mobile app. last 7 days 588 commits, 209 of them touched more than one package. agent just changes the backend and its callers in the same commit"
 - "tickets didnt go away for us, people just stopped writing them. last week our agents filed 96 and we filed 2"
 

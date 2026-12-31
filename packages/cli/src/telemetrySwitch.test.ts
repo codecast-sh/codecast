@@ -86,6 +86,14 @@ describe("the heartbeat flag", () => {
     expect(sent[0]!.body).toMatchObject({ api_token: "tok", level: "warn", message: "back on", cli_version: "1.0.0" });
   });
 
+  test("a secret in the CLI's own line or its metadata is redacted before the send", async () => {
+    const secret = `ghp_${"a1B2c3D4e5F6".repeat(3)}`;
+    await postCliLog("https://site.test", "tok", "error", `failed: ${secret}`, { metadata: { command: "x", error: secret }, cli_version: "1.0.0" });
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent)).not.toContain(secret);
+    expect(sent[0]!.body).toMatchObject({ api_token: "tok", metadata: { command: "x" }, cli_version: "1.0.0" });
+  });
+
   test("an answer without the flag (an older server) changes nothing", () => {
     noteHeartbeat({ telemetry_opt_out: true }, queueFile());
     expect(noteHeartbeat({ sync_mode: "all" }, queueFile())).toBe(false);

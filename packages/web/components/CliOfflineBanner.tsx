@@ -15,10 +15,6 @@ import {
 import { useLocalDaemonHealth } from "../hooks/useLocalDaemonHealth";
 import { useAppOffline } from "../hooks/useAppOffline";
 import { useStatusNotice, type StatusNotice } from "../hooks/useStatusNotice";
-import { useMachineWaits } from "../hooks/useMachineWaits";
-import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
-import { machineWaitDetail, machineWaitTitle } from "../lib/machineWait";
-import { OpenMachines } from "./MachineWaitNotices";
 
 const DISMISS_DURATION_MS = 30 * 60 * 1000;
 
@@ -105,8 +101,6 @@ function useCliOfflineNotice(): StatusNotice | null {
   // When this client itself has no connection, daemon_last_seen is stale
   // because WE can't sync — that's the ConnectionBanner's story, not the CLI's.
   const { offline: appOffline } = useAppOffline();
-  const { waits, now } = useMachineWaits();
-  const localId = useInboxStore(localDeviceIdOf);
 
   useMountEffect(() => { setMounted(true); });
 
@@ -134,10 +128,6 @@ function useCliOfflineNotice(): StatusNotice | null {
         (tier === "alert" && dismissedTier === "warn");
   if (dismissActive && !tierEscalated) return null;
 
-  // Sessions waiting on this machine: its own line (MachineWaitNotices) stands
-  // down for this notice, which then carries it.
-  const wait = waits.find((w) => w.deviceId === localId);
-
   const command = tier === "warn" ? "cast status" : "cast restart";
   const stale = formatDuration(offlineDuration);
   const who = health.device ? `CLI on ${health.device}` : "CLI";
@@ -150,14 +140,15 @@ function useCliOfflineNotice(): StatusNotice | null {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  // Sessions waiting on an offline or stuck machine are handled in the inbox's
+  // BlockedSessionsBanner (with Move/Kill/restart actions), so this notice stays
+  // focused on the local daemon's connection status and restart command.
   return {
     tone: TIER_TONE[tier],
     icon: Terminal,
-    title: wait ? machineWaitTitle(health.device ?? "CLI") : message,
-    action: wait ? <OpenMachines /> : undefined,
+    title: message,
     detail: (
       <>
-        {wait && <div>{machineWaitDetail(wait, now)}</div>}
         {action}
         <button
           onClick={handleCopy}

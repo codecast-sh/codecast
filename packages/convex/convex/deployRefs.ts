@@ -107,7 +107,7 @@ export const recentForTeam = query({
         const c = await convOf(id as Id<"conversations">);
         if (!c) continue;
         // The tasks this session's commits in the deploy name, every commit counted (not only the listed rows): how the
-        // page credits a flow's station session ("Review · ct-N") to the session that pressed Ship.
+        // page credits a flow's station session ("Review · <task name>") to the session that pressed Ship.
         const taskIdsHere = String(shipper) === id
           ? (shipRun?.task_id ? [String(shipRun.task_id)] : [])
           : [...new Set((d.commits ?? []).flatMap((x) => (String(x.conversation_id) === id ? (x.task_ids ?? []).map(String) : [])))];
@@ -119,7 +119,7 @@ export const recentForTeam = query({
         sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title: c.title, user_id: c.user_id, priority: c.priority, task_short_ids });
       }
       const taskIds = [...new Set([
-        ...d.carries.map((c) => String(c.task_id)),
+        ...d.carries.flatMap((c) => (c.task_id ? [String(c.task_id)] : [])),
         ...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)),
         ...(shipRun?.task_id ? [String(shipRun.task_id)] : []),
       ])];

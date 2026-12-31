@@ -12,7 +12,10 @@
 # No room is not a verdict, so it waits for one (ct-113748): an exit that says
 # no machine had room yet (75: a queue stayed full; 124: the pass outlived the
 # wait; 2 naming every machine tried) is asked again after a pause, and so is
-# a cast check something killed. 70 (a watcher died, bun or tsc missing) and
+# a cast check something killed. The pause counts from the start of the ask: one
+# that waited its minutes in the queue asks again at once, since a slot that
+# frees while nobody asks for it goes to whoever is next in line (ct-119430). Between asks this script's own process
+# holds its place there (CAST_QUEUE_HOLDER, checkPlaces.ts), until it ends. 70 (a watcher died, bun or tsc missing) and
 # any exit not named here get one more ask only: waiting does not install a
 # tool. A watcher that ran out of heap is asked again as cast check's
 # hint says, with the raised cap and --fresh. Asks stop at FLOW_CHECK_WAIT_S, inside
@@ -85,7 +88,7 @@ ask() {
   still_running && mark=""
   set -m
   : > "$err.out"
-  ( { { CAST_QUEUE_MARK="$mark" CAST_QUEUE_PASSED="$passed" cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
+  ( { { CAST_QUEUE_MARK="$mark" CAST_QUEUE_PASSED="$passed" CAST_QUEUE_STAY_FIRST=1 CAST_QUEUE_HOLDER=$$ cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
   local pid=$!
   set +m
   ( while kill -0 "$pid" 2>/dev/null; do
@@ -93,10 +96,17 @@ ask() {
       sleep 1
     done ) &
   local dog=$!
+  # Apart from the deadline's watch, which a slow post must not hold up.
+  ( on_page=""
+    while kill -0 "$pid" 2>/dev/null; do
+      say_first
+      sleep 1
+    done ) &
+  local page=$!
   wait "$pid"
   local code=$?
-  kill "$dog" 2>/dev/null
-  wait "$dog" 2>/dev/null
+  kill "$dog" "$page" 2>/dev/null
+  wait "$dog" "$page" 2>/dev/null
   local new
   new="$(grep '^cast: adopted: ' "$err")"
   [ -n "$new" ] && adopted+="${adopted:+$'\n'}$new"
@@ -106,14 +116,14 @@ ask() {
   local named p
   named="$(grep -o 'no machine could check.*' "$err" | tail -1)"
   [ -n "$named" ] && tried="$named"
-  for p in $(sed -n 's/^✓ \([A-Za-z0-9_-]*\): 0 errors.*/\1/p' "$err.out"); do
+  for p in $(sed -n 's/^✓ \([A-Za-z0-9_.-]*\): 0 errors.*/\1/p' "$err.out"); do
     [[ "$passed" == *" $p "* ]] || passed+="$p "
   done
   on_host+=" $(sed -n 's/^cast: still running on a host: //p' "$err" | tr '\n' ' ')"
   cut_short=0
   if [ "$code" -gt 128 ]; then
     cut_short=1
-    on_host+=" $(sed -n 's/.*checking \([A-Za-z0-9_ -]*\) on .*, since this machine gave it no verdict.*/\1/p' "$err" | tr '\n' ' ')"
+    on_host+=" $(sed -n 's/.*checking \([A-Za-z0-9_. -]*\) on .*, since this machine gave it no verdict.*/\1/p' "$err" | tr '\n' ' ')"
     # One killed in a queue leaves its mark behind.
     [ -z "$mark" ] || rm -f "$mark"
   fi
@@ -121,7 +131,7 @@ ask() {
   said="$(sed -n 's/^cast: unjudged: //p' "$err" | tail -1)"
   known=0
   pending=()
-  if [ -n "$said" ] && [[ "$said" =~ ^[A-Za-z0-9_\ -]+$ ]]; then
+  if [ -n "$said" ] && [[ "$said" =~ ^[A-Za-z0-9_.\ -]+$ ]]; then
     known=1
     for p in $said; do
       [[ "$passed" == *" $p "* ]] || pending+=("$p")
@@ -187,8 +197,51 @@ say_waiting() {
   cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 || true
 }
 
+# While an ask runs: that it stands first in line, where it can wait minutes with nothing else to show, and where it went
+# from there: a pass here (its own, or one another ask started), or another machine once the wait here is over. It reads what cast check last said of it
+# (checkCapacity.ts, checkBun.ts, checkCommand.ts, checkElsewhere.ts). The trap gives a post
+# 5 s to finish when the ask ends meanwhile, and then stops it, so none lands after the station has ended.
+say_first() {
+  [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
+  local now line=""
+  now="$(grep -oE 'queued: (waiting for [0-9]+ (cold build|bun check run)|[0-9]+ asks? ahead|the machine has less memory)|queued for (memory|the [0-9]+ typecheck slot|typecheck memory)|(sharing|waiting for) the [A-Za-z0-9_.-]+ (bun check|typecheck pass)( already running on an earlier tree)?|starting the [A-Za-z0-9_.-]+ typecheck watcher|running bun check for [A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+ got no answer here|checking .+ on .+, since this machine gave it no verdict' "$err" | tail -1)"
+  case "$now" in
+    "queued: waiting"*) now=first; line="First in line, waiting for the running check to finish" ;;
+    "queued for "*|"queued: the machine "*) now=first-room; line="First in line, waiting for room on this machine" ;;
+    *" already running on an earlier tree") now=earlier; line="Waiting for a check of an earlier version to finish" ;;
+    # A pass another ask started, which this one joined.
+    "sharing the "*|"waiting for the "*) now="${now#* the }"; now="${now%% *}"; line="Checking $now" ;;
+    "starting the "*) now="${now#starting the }"; now="${now%% *}"; line="Checking $now" ;;
+    "running bun check for "*) now="${now#running bun check for }"; line="Checking $now" ;;
+    "checking "*) now="${now#checking }"; now="${now% (*}"; line="Checking $now" ;;
+    *" got no answer here") now=elsewhere; line="No answer from this machine, looking for another" ;;
+    "") return 0 ;;
+    *) line="Waiting in line for this machine's typecheck" ;;
+  esac
+  [ "$now" = "$on_page" ] && return 0
+  # Only what stood first has something to take back.
+  if [[ "$now" == first* ]] || [ -n "$on_page" ]; then
+    local post="" waits
+    trap 'for waits in 1 2 3 4 5; do kill -0 "$post" 2>/dev/null || exit 0; sleep 1; done; kill "$post" 2>/dev/null; exit 0' TERM
+    # shellcheck disable=SC2086
+    cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 &
+    post=$!
+    wait "$post"
+    trap - TERM
+    on_page="$now"
+  fi
+}
+
+# The pause before the next ask: what is left of pause_s since the last one began, and at least a second of it.
+pause_left() {
+  local rest=$((pause_s - (SECONDS - asked_at)))
+  [ "$rest" -lt 1 ] && rest=$((pause_s > 0))
+  echo "$rest"
+}
+
 tries=1
 infra_asked=0
+asked_at=$SECONDS
 ask "$@"
 code=$?
 while :; do
@@ -198,10 +251,11 @@ while :; do
   if no_room_yet "$code"; then
     [ "$code" -gt 128 ] && last_killed=1 && killed=$((killed + 1))
     grep -q '^cast: no fit: ' "$err" && out_of_time
-    [ "$(left)" -le "$pause_s" ] && out_of_time
+    pause="$(pause_left)"
+    [ "$(left)" -le "$pause" ] && out_of_time
     why="no room yet"
     [ "$last_killed" -eq 1 ] && why="it was killed"
-    echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
+    echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${pause}s, $(($(left) / 60)) min left to wait" >&2
     [ "$last_killed" -eq 1 ] || [ -n "$waiting_since" ] || waiting_since=$SECONDS
     say_waiting
     # The mark is renamed into place, so whoever takes it reads it whole. One that cannot be written only means the
@@ -210,7 +264,7 @@ while :; do
     if [ -n "${FLOW_CHECK_QUEUED:-}" ] && ! still_running; then
       if { printf 'typecheck\n%s\n' "$passed" > "$FLOW_CHECK_QUEUED.new" && mv -f "$FLOW_CHECK_QUEUED.new" "$FLOW_CHECK_QUEUED"; } 2>/dev/null; then marked=1; else rm -f "$FLOW_CHECK_QUEUED.new"; fi
     fi
-    sleep "$pause_s"
+    sleep "$pause"
     if [ -n "$marked" ] && ! rm "$FLOW_CHECK_QUEUED" 2>/dev/null && [ ! -e "$FLOW_CHECK_QUEUED" ]; then
       stop "stopped while it waited for a machine with room"
     fi
@@ -236,6 +290,7 @@ while :; do
     exit "$code"
   fi
   tries=$((tries + 1))
+  asked_at=$SECONDS
   kept="${passed# }"
   kept="${kept% }"
   if [ "$known" -eq 1 ] && [ "${#pending[@]}" -eq 0 ]; then

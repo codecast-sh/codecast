@@ -12,7 +12,9 @@ import { slackComposerDelivery } from "../../lib/slackDelivery";
 import { useSlackConnect } from "../../hooks/useSlackConnect";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
 import { useChannelSlackLink } from "../../hooks/useChannelSlackLink";
-import { SlackConnectPrompt } from "./SlackConnectPrompt";
+import { useSlackConnected } from "../../hooks/useSlackConnected";
+import { SlackSyncDialog } from "./SlackSyncDialog";
+import { SlackConnectedNotice, SlackConnectPrompt } from "./SlackConnectPrompt";
 import type { ChatAttachment } from "../../store/chatSlice";
 import { chatDraftKey } from "../../lib/chatDraftKey";
 import { sentChatMessageId } from "../../store/chatSlice";
@@ -114,6 +116,9 @@ export const ChatComposer = memo(function ChatComposer({
   const canSendSlack = slack?.auth === "ready";
   const onlyHere = localOnly || (offerSlack && !canSendSlack);
   const slackConnect = useSlackConnect(slackLink?.team_id, `/chat/${channelId}${threadRootId ? `?m=${threadRootId}` : ""}`);
+  const [mirrorFor, setMirrorFor] = useState<string | null>(null);
+  const isDm = useInboxStore((st) => st.chatChannels[channelId]?.kind === "dm");
+  const slackConnected = useSlackConnected(channelId, draftKey, slack?.auth);
   // A DM Slack will not take replies in (Slackbot's) has nobody on this side
   // to talk to either, so the room only reads.
   if (slackLink?.kind === "dm" && slackLink.slack_read_only) {
@@ -125,12 +130,20 @@ export const ChatComposer = memo(function ChatComposer({
     );
   }
   return (
+    <>
     <div
       className="ch-composer"
       style={compact ? { margin: "0 12px 12px" } : undefined}
       onInput={typing.onTyping}
     >
-      {slack && <SlackConnectPrompt auth={slack.auth} busy={slackConnect.busy} started={slackConnect.started} error={slackConnect.error} onConnect={slackConnect.connect} />}
+      {slackConnected.connected && (!slack || canSendSlack) && (
+        <SlackConnectedNotice
+          room={isDm || slackLink?.kind === "dm" ? (canSendSlack ? "dm" : "local-dm") : slackLink ? "mirrored" : "unmirrored"}
+          onSetUpMirror={() => setMirrorFor(channelId)}
+          onDismiss={slackConnected.dismiss}
+        />
+      )}
+      {slack && <SlackConnectPrompt auth={slack.auth} connected={slackConnected.connected} busy={slackConnect.busy} started={slackConnect.started} error={slackConnect.error} onConnect={slackConnect.connect} />}
       <MessageInput
         // Remount on a channel or thread switch so the box never carries the
         // previous room's draft into the new one.
@@ -165,6 +178,7 @@ export const ChatComposer = memo(function ChatComposer({
             message.catch(() => {});
             setHanding({ clientId, message, content });
           }
+          slackConnected.dismiss();
           setBroadcast(false);
           setLocalOnly(false);
           setHandTo(false);
@@ -227,15 +241,19 @@ export const ChatComposer = memo(function ChatComposer({
           </Popover>
         </>}
       />
-      {handing && (
-        <HandToAgentReview
-          channelId={channelId}
-          rootKey={threadRootId ?? handing.clientId}
-          message={handing.message}
-          preview={threadRootId ? handing.content : undefined}
-          onClose={() => setHanding(null)}
-        />
-      )}
     </div>
+    {/* Dialogs sit beside the composer: React events bubble through a portal,
+        so typing in one inside it would report this person as typing here. */}
+    {mirrorFor === channelId && <SlackSyncDialog channelId={channelId} onClose={() => { setMirrorFor(null); slackConnected.dismiss(); }} />}
+    {handing && (
+      <HandToAgentReview
+        channelId={channelId}
+        rootKey={threadRootId ?? handing.clientId}
+        message={handing.message}
+        preview={threadRootId ? handing.content : undefined}
+        onClose={() => setHanding(null)}
+      />
+    )}
+    </>
   );
 });

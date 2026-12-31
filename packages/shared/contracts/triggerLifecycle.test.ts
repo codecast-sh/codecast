@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { formatScheduledTask, parseScheduledTask, type RoleCard } from "./machineMessages";
 import { ORG_REVIEW_FOCUSES } from "./orgReview";
-import { pendingEventsBlock, runOwnerOf, runOwnerWakeOf, runParentOf, runResultThreadOf, STASHED_RUN_NOTE, triggerLifecycleInstructions, triggerRunFrame } from "./triggerLifecycle";
+import { INLINE_REPLY_NOTE, pendingEventsBlock, runOwnerOf, runOwnerWakeOf, runParentOf, runResultThreadOf, STASHED_RUN_NOTE, triggerLifecycleInstructions, triggerRunFrame, withoutStashedRunNote } from "./triggerLifecycle";
 
 // A fresh run's owner is the session that armed a once trigger; every other
 // shape has none. The owner is woken for outcomes it must act on, and for a
@@ -85,6 +85,17 @@ describe("triggerLifecycleInstructions", () => {
   test("every trigger gets the defaults except a role's routine", () => {
     expect(triggerLifecycleInstructions({ _id: "t1", short_id: "tr-1" })).toContain("cast trigger complete tr-1");
     expect(triggerLifecycleInstructions({ _id: "t1", short_id: "tr-1", role_id: "role1" })).toBeNull();
+  });
+
+  test("only a run in a conversation its person reads is told what its reply there is for", () => {
+    const inline = { _id: "t1", short_id: "tr-1", title: "Watch the inbox", prompt: "Check mail.", originating_conversation_id: "home" };
+    const frame = (stashed: boolean) => triggerRunFrame(inline, { role: null, stashed });
+    expect(frame(false)).toContain(INLINE_REPLY_NOTE);
+    // Nobody has read a stashed session's last turns, so its asks are not to be left out.
+    expect(frame(true)).not.toContain(INLINE_REPLY_NOTE);
+    expect(frame(true)).toContain(STASHED_RUN_NOTE);
+    expect(triggerLifecycleInstructions({ _id: "t1", short_id: "tr-1" })).not.toContain(INLINE_REPLY_NOTE);
+    for (const stashed of [false, true]) expect(withoutStashedRunNote(parseScheduledTask(frame(stashed))!.body)).toBe("Check mail.");
   });
 });
 

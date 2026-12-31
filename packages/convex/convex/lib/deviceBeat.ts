@@ -85,6 +85,8 @@ export const daemonHeartbeatArgs = {
   managed_provider_ids: v.optional(v.array(v.string())),
   // What keeps this machine from reading each cloud agent provider (schema devices.cloud_agent_blocks).
   cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
+  // The agent CLIs installed on this machine (schema devices.agent_clis).
+  agent_clis: v.optional(v.array(v.string())),
   // Installed agent-feature snippets (by slug) + stable mode on this device.
   settings: v.optional(deviceSettingsValidator),
   // A newer release the daemon could update to; "" once it checked and found
@@ -99,6 +101,8 @@ export const daemonHeartbeatArgs = {
   can_self_update: v.optional(v.boolean()),
   distribution: v.optional(distributionValidator),
   update_status: v.optional(updateStatusValidator),
+  // The daemon keeps a session on its trigger's pin (schema devices.run_pins).
+  run_pins: v.optional(v.boolean()),
   // Live model inventory for dynamic clients (opencode/pi) — the daemon sends
   // it only when its hash changes.
   model_inventory: v.optional(modelInventoryValidator),
@@ -107,6 +111,12 @@ export const daemonHeartbeatArgs = {
   team_host: v.optional(v.object({ key: v.string(), linux_user: v.string() })),
   // This machine's place on a running tailnet; null when it is on none.
   tailnet: v.optional(v.union(v.null(), tailnetValidator)),
+  // True when this desktop's local Chrome extension bridge is live and paired.
+  browser_bridge_ready: v.optional(v.boolean()),
+  // True when the user turned off peer browser driving on this desktop.
+  peer_browser_off: v.optional(v.boolean()),
+  // Shared team host device ids explicitly opted in on this desktop.
+  peer_browser_allowed_devices: v.optional(v.array(v.string())),
 };
 
 /**

@@ -12,7 +12,8 @@ import { useSyncCollection } from "./useSyncCollection";
 import { useSyncTeamDeployRecords } from "./useSyncDeployTargets";
 import { workspaceRows } from "./useWorkspaceCollection";
 import { activeWorkspaceKeyOf, teamWorkspaceKey } from "../lib/workspaceScope";
-import { landedShas, sessionShips, type SessionShip } from "../lib/ship/sessionShip";
+import { landedShas, newestChangeRuns, sessionShips, type SessionShip } from "../lib/ship/sessionShip";
+import { withShipNows, type ShipNow, type ShipNowRows } from "../lib/ship/shipNow";
 import type { TeamDeployRow } from "../lib/deploys/targets";
 import { cachedAt, pinDetailRows } from "../lib/detailRows";
 import { useWatchEffect } from "./useWatchEffect";
@@ -67,7 +68,7 @@ export function useSyncLandedReach() {
   useWatchEffect(() => (refs.length ? pinDetailRows("deployReach", refs) : undefined), [key]);
 }
 
-export type ShipState = {
+export type ShipState = Pick<ShipNowRows, "codeChanges" | "codeChangeDetails"> & {
   workflowRuns?: Record<string, any>;
   teamDeploys?: Record<string, TeamDeployRow>;
   deployReach?: Record<string, DeployReachRow>;
@@ -77,15 +78,38 @@ export type ShipState = {
   sessionDecisions?: Record<string, any>;
 };
 
+// Decision and reach updates do not change which run is newest. Retain only
+// those runs until the immutable run table changes, so old history is not
+// rescanned for each question or deployment update.
+const newestRunsByTable = new WeakMap<object, Parameters<typeof sessionShips>[0]>();
+const NO_RUNS = {};
+function newestRuns(table: ShipState["workflowRuns"]) {
+  const source = table ?? NO_RUNS;
+  let runs = newestRunsByTable.get(source);
+  if (!runs) { runs = [...newestChangeRuns(Object.values(source)).values()]; newestRunsByTable.set(source, runs); }
+  return runs;
+}
+
 let memo: { runs: unknown; deploys: unknown; reach: unknown; decisions: unknown; workspace: string | null; viewer: string | null; map: Map<string, SessionShip> } | null = null;
+/** The same states with each change's own now on them: rebuilt when those move, or a change's row does. */
+let nowMemo: { base: unknown; changes: unknown; details: unknown; map: Map<string, SessionShip> } | null = null;
+
+/** Every session's ship state, a change's in its own word and tone. */
+export function sessionShipMap(s: ShipState): Map<string, SessionShip> {
+  const base = shipMap(s);
+  if (nowMemo?.base === base && nowMemo.changes === s.codeChanges && nowMemo.details === s.codeChangeDetails) return nowMemo.map;
+  const map = withShipNows(base, s, s.currentUser?._id ? String(s.currentUser._id) : null);
+  nowMemo = { base, changes: s.codeChanges, details: s.codeChangeDetails, map };
+  return map;
+}
 
 /** Every session's ship state, built once per change of the runs, deploys, reach or decisions: the ref holds still between. */
-export function sessionShipMap(s: ShipState): Map<string, SessionShip> {
+function shipMap(s: ShipState): Map<string, SessionShip> {
   const workspace = activeWorkspaceKeyOf(s);
   const viewer = s.currentUser?._id ? String(s.currentUser._id) : null;
   if (memo && memo.runs === s.workflowRuns && memo.deploys === s.teamDeploys && memo.reach === s.deployReach && memo.decisions === s.sessionDecisions && memo.workspace === workspace && memo.viewer === viewer) return memo.map;
   const deploys = workspaceRows<TeamDeployRow>("teamDeploys", s.teamDeploys ?? {}, workspace);
-  const map = sessionShips(Object.values(s.workflowRuns ?? {}), deploys, s.deployReach ?? {}, viewer, s.sessionDecisions ?? {});
+  const map = sessionShips(newestRuns(s.workflowRuns), deploys, s.deployReach ?? {}, viewer, s.sessionDecisions ?? {});
   memo = { runs: s.workflowRuns, deploys: s.teamDeploys, reach: s.deployReach, decisions: s.sessionDecisions, workspace, viewer, map };
   return map;
 }
@@ -93,14 +117,14 @@ export function sessionShipMap(s: ShipState): Map<string, SessionShip> {
 /** One session's ship state as a string, "" when nothing of its work is on its way or out: a dep for the card's subscription, so it wakes only when the words change. */
 export function sessionShipSig(s: ShipState, conversationId: string | null | undefined): string {
   const v = conversationId ? sessionShipMap(s).get(conversationId) : undefined;
-  return v ? `${v.tone}\u0000${v.words}\u0000${v.deploy ?? ""}\u0000${v.run ?? ""}\u0000${v.sha ?? ""}\u0000${v.team ?? ""}` : "";
+  return v ? `${v.tone}\u0000${v.words}\u0000${v.deploy ?? ""}\u0000${v.run ?? ""}\u0000${v.sha ?? ""}\u0000${v.team ?? ""}\u0000${v.change ?? ""}\u0000${v.now ? `${v.now.tone}\u0000${v.now.word}` : ""}` : "";
 }
 
 /** The ship state a signature from sessionShipSig spells, or null for "". */
 export function sessionShipFromSig(sig: string): SessionShip | null {
   if (!sig) return null;
-  const [tone, words, deploy, run, sha, team] = sig.split("\u0000");
-  return { tone: tone as SessionShip["tone"], words, deploy: deploy || null, run: run || null, sha: sha || null, team: team || null };
+  const [tone, words, deploy, run, sha, team, change, nowTone, word] = sig.split("\u0000");
+  return { tone: tone as SessionShip["tone"], words, deploy: deploy || null, run: run || null, sha: sha || null, team: team || null, change: change || null, now: word ? { word, tone: nowTone as ShipNow["tone"] } : null };
 }
 
 /** One session's ship state, for a list row that has no card subscription to fold it into (mobile's SessionItem). */

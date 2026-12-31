@@ -75,6 +75,22 @@ describe("provider-key web→daemon crypto", () => {
     }
   });
 
+  it("a store that cannot be read is changed by neither a set nor a remove, and the error does not quote it", async () => {
+    const dir = tmpDir();
+    try {
+      const damaged = '{"openai":"sk-made-up';
+      fs.writeFileSync(path.join(dir, "provider-keys.json"), damaged);
+      for (const args of [{ op: "remove", provider: "openai" }, { op: "set", payload: encryptProviderKey(getProviderKeyPublicKey(dir), "openrouter", "sk-new") }]) {
+        const res = await applyProviderKeyCommand(dir, JSON.stringify(args));
+        expect(res).toEqual({ ok: false, error: expect.stringContaining("not valid JSON") });
+        expect(JSON.stringify(res)).not.toContain("sk-");
+      }
+      expect(fs.readFileSync(path.join(dir, "provider-keys.json"), "utf-8")).toBe(damaged);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("the REAL web module (SubtleCrypto) round-trips against the daemon decrypt", async () => {
     // Import the actual web encrypt (not a node re-impl) so a one-sided change to
     // either crypto module breaks this test instead of silently breaking prod.

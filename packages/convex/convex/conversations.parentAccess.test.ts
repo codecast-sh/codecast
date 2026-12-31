@@ -51,6 +51,7 @@ const ctx = (db: any, user: string | null = ME) => ({
   db,
   auth: { getUserIdentity: async () => (user ? { subject: `${user}|session` } : null) },
   scheduler: { runAfter: async () => null },
+  runQuery: async () => false,
 });
 const run = (fn: any, c: any, args: any) => fn._handler(c, args);
 const flat = (node: any): string[] => [node.title, ...node.children.flatMap(flat)];
@@ -150,9 +151,9 @@ describe("debugConversationVisibility", () => {
     const db = await fixture();
     expect(await run(debugConversationVisibility, ctx(db), { conversation_id: "theirs" })).toEqual({ error: "Conversation not found" });
     const own = await run(debugConversationVisibility, ctx(db, THEM), { conversation_id: "theirs" });
-    expect(own.convOwner.email).toBe("them@x.test");
+    expect(own.convOwner).not.toHaveProperty("email");
     db._tables.users.find((u: any) => u._id === ME).staff = true;
     const staff = await run(debugConversationVisibility, ctx(db), { conversation_id: "theirs" });
-    expect(staff.convOwner.email).toBe("them@x.test");
+    expect(staff.convOwner).not.toHaveProperty("email");
   });
 });

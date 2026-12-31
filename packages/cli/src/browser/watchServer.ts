@@ -40,7 +40,7 @@ import { tmuxRunAsync } from "../tmux.js";
 import { cdpWatchEngine, WatchOpenError, type FrameSource, type WatchEngine, type WatchResolveError } from "./watchSource.js";
 import { RecentActions, WATCH_PROTOCOL_VERSION } from "./watchActions.js";
 import { cloudWatchEngine } from "./cloudWatch.js";
-import { isRemoteDevice } from "../remote/device.js";
+import { isCloudBrowserHost } from "./hostScreen.js";
 import { paneOwnerId } from "../tmuxRoute.js";
 import * as path from "node:path";
 
@@ -149,7 +149,7 @@ let realDeps: WatchServerDeps | null = null;
 export function defaultWatchDeps(): WatchServerDeps {
   if (realDeps) return realDeps;
   const base = cdpWatchEngine();
-  const engine = isRemoteDevice() ? cloudWatchEngine(base) : base;
+  const engine = isCloudBrowserHost() ? cloudWatchEngine(base) : base;
   return realDeps = { engine, loadSimEngine: loadRealSimEngine, paneIdFor: tmuxPaneId };
 }
 
@@ -363,7 +363,9 @@ export function runWatchSession(
 
   return {
     input(ev) {
-      if (!closed && opts.control && ev && typeof ev === "object") void source?.input?.(ev as any);
+      if (closed || !opts.control || !ev || typeof ev !== "object") return;
+      // What a viewer sends is only JSON: an event of the wrong shape is dropped, never thrown into the daemon.
+      try { source?.input?.(ev as any); } catch (err) { opts.log(`[WATCH] dropped a malformed input event: ${err instanceof Error ? err.message : err}`); }
     },
     stop: cleanup,
   };

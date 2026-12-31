@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- The browser itself refuses any request that would leave the page. -->
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; frame-src 'none'; form-action 'none'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+    <title>Sample data</title>
+    <!-- The dark theme starts dark, before any of the app is there. -->
+    <script>if (/[?&]mode=dark/.test(location.search)) document.documentElement.classList.add("dark");</script>
+    <style>html { background: #f8faf9; } html.dark { background: #1f242d; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./frame.tsx"></script>
+  </body>
+</html>

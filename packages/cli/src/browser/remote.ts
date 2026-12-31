@@ -16,13 +16,13 @@
  */
 
 import { execFileSync } from "node:child_process";
-import * as os from "node:os";
-import * as path from "node:path";
+import { homedir } from "node:os";
 import { spawn } from "../proc.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCdpAlive } from "./cdp.js";
-import { freePort } from "./instance.js";
-import { sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
+import { freePort, remoteChromePort, remotePortProbe } from "../portBlock.js";
+import { sshControlPath, sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
+import { sshSocketOption } from "../remote/sshSocket.js";
 
 /** The profile the remote browser uses. Never a copy of ours. `$HOME`, not
  *  `~`: a tilde after `--user-data-dir=` is not expanded, so Chrome took it
@@ -87,7 +87,7 @@ export function detectRemoteOs(host: RemoteHost): RemoteOs {
  * multiplexed calls run over a socket that is already authenticated.
  */
 function sshArgs(host: RemoteHost): string[] {
-  const socket = path.join(os.tmpdir(), `cast-ssh-${host.user}-${host.address.replace(/[^\w.]/g, "_")}`);
+  const socket = sshControlPath(host);
   return [
     ...sshIdentity(host),
     "-o", "IdentitiesOnly=yes",
@@ -99,7 +99,7 @@ function sshArgs(host: RemoteHost): string[] {
     "-o", "ServerAliveInterval=15",
     "-o", "ServerAliveCountMax=3",
     "-o", "ControlMaster=auto",
-    "-o", `ControlPath=${socket}`,
+    "-o", sshSocketOption(socket),
     "-o", "ControlPersist=60",
   ];
 }
@@ -165,9 +165,10 @@ export function remoteExecAsync(host: RemoteHost, command: string, opts: { input
  * checks directly.
  */
 function launchDetached(host: RemoteHost, command: string): void {
-  const child = spawn("ssh", [...sshArgs(host), "-n", sshDestination(host), command], {
+  const child = spawn("ssh", [...ownConnectionArgs(host), "-n", sshDestination(host), command], {
     stdio: ["ignore", "ignore", "ignore"],
     detached: true,
+    cwd: homedir(),
   });
   child.on("error", () => {});
   child.unref();
@@ -225,7 +226,6 @@ export async function startRemoteBrowser(
   host: RemoteHost,
   opts: { localPort: number; remotePort?: number; windowSize?: { width: number; height: number }; spawn?: typeof spawn },
 ): Promise<RemoteBrowser> {
-  const remotePort = opts.remotePort ?? 9222;
 
   let os: RemoteOs;
   let chromeVersion: string;
@@ -239,12 +239,17 @@ export async function startRemoteBrowser(
     const install =
       os === "darwin"
         ? "brew install --cask google-chrome"
-        : "wget -qO /tmp/c.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && sudo apt-get install -y /tmp/c.deb";
+        : "wget -qO ~/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && sudo apt-get install -y ~/chrome.deb";
     throw new Error(
       `Google Chrome is not installed on ${host.address}.\n` +
         `  Install it there first:  ssh ${host.user}@${host.address} '${install}'`,
     );
   }
+
+  // On a shared host, a port only this login can reach (portBlock.ts). One Chrome of ours runs there at a time.
+  const remotePort = os === "linux"
+    ? remoteChromePort(remoteExec(host, remotePortProbe(), 15_000), opts.remotePort)
+    : opts.remotePort ?? 9222;
 
   // Clear any Chrome left holding the profile: a second launch against a locked
   // user-data-dir forwards its arguments to the running instance and exits, so
@@ -277,7 +282,7 @@ export async function startRemoteBrowser(
     `--user-data-dir=${REMOTE_PROFILE} ${headlessFlag}${t.extraArgs}` +
     `--window-size=${size.width},${size.height} ` +
     `--no-first-run --no-default-browser-check --disable-sync ` +
-    `about:blank > /tmp/cast-browser.log 2>&1 < /dev/null &`;
+    `about:blank > ${REMOTE_PROFILE}.log 2>&1 < /dev/null &`;
   // Fire and forget, deliberately.
   //
   // ssh does not return until every descriptor on the session channel is
@@ -292,7 +297,7 @@ export async function startRemoteBrowser(
 
   // Bind the remote CDP port to loopback here. `-N` runs no command, so the
   // process exists only to hold the forward open.
-  const tunnel = (opts.spawn ?? spawn)("ssh", cdpTunnelArgs(host, opts.localPort, remotePort), { stdio: ["ignore", "ignore", "ignore"], detached: true });
+  const tunnel = (opts.spawn ?? spawn)("ssh", cdpTunnelArgs(host, opts.localPort, remotePort), { stdio: ["ignore", "ignore", "ignore"], detached: true, cwd: homedir() });
   tunnel.unref();
   if (!tunnel.pid) throw new Error("could not start the SSH tunnel");
 
@@ -312,7 +317,7 @@ export async function startRemoteBrowser(
   } catch {
     /* ignore */
   }
-  const log = remoteExec(host, `tail -5 /tmp/cast-browser.log 2>/dev/null || true`).slice(0, 400);
+  const log = remoteExec(host, `tail -5 ${REMOTE_PROFILE}.log 2>/dev/null || true`).slice(0, 400);
   throw new Error(
     `the remote Chrome never answered on port ${remotePort}.` +
       (log ? `\n  Its log said:\n  ${log.split("\n").join("\n  ")}` : ""),
@@ -320,17 +325,19 @@ export async function startRemoteBrowser(
 }
 
 /**
- * The argv of a CDP port forward to `host`: loopback on both ends, `-N`.
+ * SSH options for a process that lives as long as the remote browser: the CDP
+ * forward and the launch. NOT the multiplexed args, for two reasons:
  *
- * NOT the multiplexed args. A long-lived forward wants a connection of its
- * own: one that rides the shared master dies with the CLI process that made
+ * A forward that rides the shared master dies with the CLI process that made
  * it, and the browser then looks "not running" on the very next command,
- * having worked perfectly a second earlier. Short exec calls want
- * multiplexing; a forward does not. Shared by the remote browser launch
- * (which keeps its tunnel open past this process) and the cookie carry into
- * a cloud host's Chrome (withCdpTunnel, which closes it when done).
+ * having worked perfectly a second earlier.
+ *
+ * A launch that rides it keeps the master open past its idle limit, in the
+ * directory of whichever command opened it, and `cast ws destroy` refuses that
+ * worktree until the browser stops. The two start in the home directory for
+ * the same reason.
  */
-export function cdpTunnelArgs(host: RemoteHost, localPort: number, remotePort: number): string[] {
+function ownConnectionArgs(host: RemoteHost): string[] {
   return [
     ...sshIdentity(host),
     "-o", "IdentitiesOnly=yes",
@@ -340,6 +347,18 @@ export function cdpTunnelArgs(host: RemoteHost, localPort: number, remotePort: n
     // Notice a dead peer instead of holding a tunnel to nothing.
     "-o", "ServerAliveInterval=30",
     "-o", "ServerAliveCountMax=3",
+  ];
+}
+
+/**
+ * The argv of a CDP port forward to `host`: loopback on both ends, `-N`, on a
+ * connection of its own. Shared by the remote browser launch (which keeps its
+ * tunnel open past this process) and the cookie carry into a cloud host's
+ * Chrome (withCdpTunnel, which closes it when done).
+ */
+export function cdpTunnelArgs(host: RemoteHost, localPort: number, remotePort: number): string[] {
+  return [
+    ...ownConnectionArgs(host),
     "-N",
     // Bind the near end to IPv4 explicitly. Left to itself ssh may listen on
     // [::1] only, and every probe of 127.0.0.1 then misses a tunnel that is

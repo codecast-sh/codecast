@@ -1,6 +1,7 @@
 // Who and what a deploy request names: the project a line profile points at,
 // read through the caller's access, and the person asking. Split out of deploys.ts.
 
+import { personNameFor } from "./personNaming";
 import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessProject } from "./access";
 import { resolveWorkspaceProject } from "./projectRef";
@@ -33,5 +34,15 @@ export async function readableProjectFor(ctx: any, userId: Id<"users">, projectR
 /** The asker's display name on a deploy request. */
 export async function personName(ctx: any, userId: Id<"users">): Promise<string> {
   const u = await ctx.db.get(userId);
-  return u?.name ?? u?.github_username ?? u?.email ?? "someone";
+  return u ? personNameFor(u, null) : "someone";
+}
+
+/** The project and every project in its workspace whose line profile publishes from the same checkout. */
+export async function projectsSharingRoot(ctx: any, project: Doc<"projects">, workspace: string): Promise<Set<string>> {
+  const out = new Set([String(project._id)]);
+  const root = (project as any).line_profile?.root;
+  if (!root) return out;
+  const rows = await ctx.db.query("projects").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).take(500);
+  for (const p of rows) if (p.line_profile?.root === root) out.add(String(p._id));
+  return out;
 }

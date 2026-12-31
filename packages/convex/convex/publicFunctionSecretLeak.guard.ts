@@ -22,7 +22,7 @@ import type { Doc, TableNames } from "./_generated/dataModel";
 
 /** Credentials and ciphertexts, by table. Nothing here crosses a public boundary. */
 export const SECRET_FIELDS = {
-  users: ["github_access_token", "encryption_master_key", "push_token", "voip_push_token", "email_unsub_token"],
+  users: ["github_access_token", "encryption_master_key", "push_token", "voip_push_token", "email_unsub_token", "hidden_name"],
   github_installation_tokens: ["token"],
   cli_auth_requests: ["token"],
   vault_upload_tickets: ["token"],
@@ -32,6 +32,12 @@ export const SECRET_FIELDS = {
   secret_versions: ["value_enc"],
   mod_secrets: ["value_enc"],
   issue_sync_sources: ["webhook_secret_enc"],
+  app_installations: ["access_token_enc", "refresh_token_enc", "endpoint_enc", "pending_replacement"],
+  google_installations: ["access_token_enc", "refresh_token_enc"],
+  slack_installations: ["bot_token"],
+  slack_user_tokens: ["token"],
+  data_keys: ["wrapped", "recovery"],
+  refresh_secrets: ["hashes"],
 } as const satisfies { [T in TableNames]?: readonly (keyof Doc<T>)[] };
 
 type SecretTable = keyof typeof SECRET_FIELDS;

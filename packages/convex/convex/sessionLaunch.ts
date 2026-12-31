@@ -132,8 +132,8 @@ export async function findAgentBoxSessionCreatedBy(
 }
 
 const CLAUDE_PROFILE_NOT_CLAUDE = "claude_profile only applies to Claude Code sessions";
-type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model"> & Partial<CodexProfiledRow> & Partial<OpencodeProfiledRow>;
-type ProfileDevice = (Pick<Doc<"devices">, "claude_profiles"> & Partial<Exclude<CodexProfileDevice, null | undefined>> & Partial<Exclude<OpencodeProfileDevice, null | undefined>>) | null | undefined;
+type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model"> & Partial<Pick<Doc<"conversations">, "cc_pin_fixed">> & Partial<CodexProfiledRow> & Partial<OpencodeProfiledRow>;
+type ProfileDevice = (Pick<Doc<"devices">, "claude_profiles"> & Partial<Pick<Doc<"devices">, "run_pins">> & Partial<Exclude<CodexProfileDevice, null | undefined>> & Partial<Exclude<OpencodeProfileDevice, null | undefined>>) | null | undefined;
 
 async function deviceRow(ctx: { db: any }, userId: Id<"users">, deviceId: string | null | undefined) {
   if (!deviceId) return null;
@@ -206,6 +206,11 @@ export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"u
     : {};
 }
 
+/** What a session says of a refused profile: a trigger's pin (cc_pin_fixed) is its owner's, so whoever opens the session
+ *  reads no profile id (the caller keeps the full reason). */
+export const shownProfileRefusal = (conv: { cc_pin_fixed?: boolean }, refusal: string): string =>
+  conv.cc_pin_fixed === true ? "The profile this trigger is pinned to is not available on this machine" : refusal;
+
 /**
  * enqueueStartSession's profile step: a conversation created under a profile
  * starts under it or not at all. Null when there is no profile to apply. A
@@ -214,14 +219,14 @@ export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"u
 export async function claudeProfileStart(
   ctx: { db: any },
   userId: Id<"users">,
-  conv: Pick<Doc<"conversations">, "_id" | "claude_profile" | "claude_profile_model"> | null | undefined,
+  conv: Pick<Doc<"conversations">, "_id" | "claude_profile" | "claude_profile_model" | "cc_pin_fixed"> | null | undefined,
   agentType: string,
   deviceId: string | null,
 ): Promise<{ refused: boolean; model: string | undefined; args: { claude_profile: string } } | null> {
   if (!conv?.claude_profile || agentType !== "claude") return null;
   const device = await deviceRow(ctx, userId, deviceId);
   const refusal = claudeProfileRefusal(device, agentType, conv.claude_profile, conv.claude_profile_model);
-  if (refusal) await ctx.db.patch(conv._id, { session_error: refusal, updated_at: Date.now() });
+  if (refusal) await ctx.db.patch(conv._id, { session_error: shownProfileRefusal(conv, refusal), updated_at: Date.now() });
   return { refused: refusal !== null, model: conv.claude_profile_model, args: { claude_profile: conv.claude_profile } };
 }
 
@@ -247,11 +252,18 @@ export function runsOnClaudeProfile(conv: Pick<Doc<"conversations">, "agent_type
   return !!conv.claude_profile && fromConvexAgentType(conv.agent_type) === "claude";
 }
 
-/** Why `device` can't take over this session: it runs under a Claude provider
+/** What a run held to its trigger's pin (cc_pin_fixed) says of a machine whose daemon does not keep such pins: it would run
+ *  a pooled one on the account its store is on. It names no account, since whoever may open the session reads it. */
+export const PIN_NEEDS_NEWER_DAEMON = "The codecast on that machine is too old to keep the account or profile this run's trigger is pinned to. Update codecast there and try again";
+
+/** Why `device` can't take over this session: it is a trigger's run and that
+ *  machine would not keep its pin (a move, `live`: a restart is refused by
+ *  enqueueStartSession), it runs under a Claude provider
  *  profile that machine could not start, or (a move, `live`) one whose daemon
  *  predates reading a session's profile from the server and would resume it on
  *  the default account. Null when it can, or has no profile. */
 export function claudeProfileMoveRefusal(conv: ProfiledRow, device: ProfileDevice, live = true): string | null {
+  if (live && conv.cc_pin_fixed === true && !device?.run_pins) return PIN_NEEDS_NEWER_DAEMON;
   // A Codex profile is held to the same rule (codexProfileLaunch.ts).
   const codexRefusal = codexProfileMoveRefusal(conv as CodexProfiledRow, device as CodexProfileDevice, live);
   if (codexRefusal) return codexRefusal;

@@ -1,0 +1,26 @@
+{
+  "name": "guidance pass-worker-result",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:pass-worker-result"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:pass-worker-result",
+    "title": "guidance pass-worker-result"
+  },
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/pass-worker-result.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "9433403b-c88a-475e-99a4-bcafc0085ecc",
+  "createdAt": "2026-12-29T19:30:55.227Z"
+}

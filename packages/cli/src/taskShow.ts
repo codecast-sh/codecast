@@ -18,6 +18,7 @@ export interface RunRow {
   workflow_slug?: string;
   /** What a person reads as the flow's name (the graph's label), when it has one. */
   workflow_label?: string;
+  change_short_id?: string;
   task_short_id?: string;
   task_title?: string;
   plan_short_id?: string;
@@ -202,12 +203,12 @@ export function formatRunsTable(runs: RunRow[], now: number = Date.now(), opts: 
     formatAge(now - r.updated_at),
     r.status,
     runFlow(r),
-    r.task_short_id ?? r.plan_short_id ?? "-",
+    r.change_short_id ?? r.task_short_id ?? r.plan_short_id ?? "-",
     r.current_node_label ?? r.current_node_id ?? "-",
     r.gate_decision_short_id ?? "-",
     ...(opts.long ? [r.runner_device_name ?? r.runner_device?.slice(0, 12) ?? "-", r._id] : []),
   ]);
-  const header = ["age", "status", "workflow", "task", "node", "gate", ...(opts.long ? ["machine", "run"] : [])];
+  const header = ["age", "status", "workflow", "work", "node", "gate", ...(opts.long ? ["machine", "run"] : [])];
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i].length)));
   const line = (cols: string[]) => cols.map((col, i) => (i === cols.length - 1 ? col : col.padEnd(widths[i]))).join("  ");
   const out = [`${c.dim}${line(header)}${c.reset}`];

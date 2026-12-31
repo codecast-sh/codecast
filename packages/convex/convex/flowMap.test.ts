@@ -225,6 +225,14 @@ describe("rollup then forTeam", () => {
     expect(await rolledMap("users_outsider")).toBeNull();
   });
 
+  test("a run off the live flow counts when it carries a change and no task", async () => {
+    const off = async (change_id?: string) => {
+      const { db } = fixtures({ workflow_runs: [{ _id: "workflow_runs_c", workspace: WS, user_id: MATE, workflow_id: "workflows_line", change_id, status: "running", current_node_id: "rebase", created_at: NOW - H, updated_at: NOW - H }] });
+      return (await flowMap.flowMapView({ db } as any, WS, MATE, NOW)).off.running;
+    };
+    expect([await off("code_changes_1"), await off()]).toEqual([1, 0]);
+  });
+
   test("the live flow, its lanes, and runs at the step they stand at", async () => {
     const map = (await rolledMap())!;
     expect(map.rolledAt).toBe(NOW);

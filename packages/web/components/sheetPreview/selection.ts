@@ -11,7 +11,13 @@ export function rangeOf(sel: Sel): Range {
   return { r0: Math.min(sel.a.r, sel.b.r), r1: Math.max(sel.a.r, sel.b.r), c0: Math.min(sel.a.c, sel.b.c), c1: Math.max(sel.a.c, sel.b.c) };
 }
 
-/** The selected cells as tab-separated text, the way Excel and Sheets paste. A short row reads as empty cells. */
-export function rangeText(rows: string[][], r: Range): string {
-  return toTsv(rows.slice(r.r0 - 1, r.r1).map((row) => Array.from({ length: r.c1 - r.c0 + 1 }, (_, i) => row[r.c0 - 1 + i] ?? "")));
+/**
+ * The selected cells as tab-separated text, the way Excel and Sheets paste. A short row reads as empty cells.
+ * A cell in `copies` is drawn in a form a sheet would misread (06/01/2024 reads as June), so it goes out as the text there (2024-01-06).
+ */
+export function rangeText(rows: string[][], r: Range, copies?: Map<number, Map<number, string>>): string {
+  return toTsv(rows.slice(r.r0 - 1, r.r1).map((row, i) => {
+    const own = copies?.get(r.r0 + i);
+    return Array.from({ length: r.c1 - r.c0 + 1 }, (_, j) => own?.get(r.c0 + j) ?? row[r.c0 - 1 + j] ?? "");
+  }));
 }

@@ -834,6 +834,9 @@ export function assembleChangeCard(input: CardAssemblyInput): ChangeCard {
  *  The runner writes docs through it, and a page reads older docs through it. */
 export const gateDoc = (doc: string): string => doc.replace(/(^|\n)work_state:[^\n]*(?:\n|$)/g, "$1").trim();
 
+/** What stands in place of the title and text of a decision's document for a reader it is not open to (convex lib/limitedDoc). */
+export const CLOSED_DECISION_DOC = "a document limited to its owner";
+
 /** Everything a decision says about itself, as one markdown body: the short context the asker wrote, then its attached
  *  document (gateDoc), each once. Every card and page that previews or opens a decision reads it from here, so a
  *  decision whose words live only in its document never renders as a bare question. */

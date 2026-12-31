@@ -12,6 +12,7 @@ import { Text, TextInput } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import type { SessionOwnersChange } from '@codecast/web/store/sessionOwnersSlice';
 import { useOwnersMenu, type OwnerMenuRow } from '@codecast/web/hooks/useOwnersMenu';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { roleOwnerOf, type SessionOwnersView } from '@codecast/web/hooks/useSessionOwners';
 import { OwnerFace, ParentSessionFace, PersonFace, TeamFace } from './OwnerFace';
 import { applyOwnersWithUndo } from '@/lib/ownersGestures';
@@ -36,17 +37,17 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
     const sendTeam = () => {
       m.setTeamOwned(true).then(
         () => showNotice(`Team session: everyone on ${m.teamName} has it`),
-        (e) => showNotice(humanizeConvexError(e, 'Could not make it a team session')),
+        (e) => { if (!wasDispatchFailureReported(e)) showNotice(humanizeConvexError(e, 'Could not make it a team session')); },
       );
     };
     const sendPeople = (ids: string[]) => {
-      m.setOwners(ids).then(() => showNotice(words), (e) => showNotice(humanizeConvexError(e, 'Could not hand it over')));
+      m.setOwners(ids).then(() => showNotice(words), (e) => { if (!wasDispatchFailureReported(e)) showNotice(humanizeConvexError(e, 'Could not hand it over')); });
     };
     if (m.save((change, inverse) => apply(change, inverse, words), sendTeam, sendPeople)) onClose();
   };
   const takeFromTeam = () => {
     tap();
-    m.setTeamOwned(false).then(() => showNotice("It's yours now"), (e) => showNotice(humanizeConvexError(e, 'Could not take ownership')));
+    m.setTeamOwned(false).then(() => showNotice("It's yours now"), (e) => { if (!wasDispatchFailureReported(e)) showNotice(humanizeConvexError(e, 'Could not take ownership')); });
     onClose();
   };
   const addMe = () => {

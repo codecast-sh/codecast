@@ -18,9 +18,10 @@ import { requireTeamAdmin } from "./lib/access";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { sha256Hex } from "./lib/hash";
 import { listsSessionsToTeam, teamFloorScope } from "./privacy";
-import { needsHostedTitle } from "./assistant/backfills";
+import { settledTitle } from "./assistant/backfills";
 import { isAfter, pageNewestFirst, type StreamPosition } from "./feedPagination";
 import { windowSpent } from "./ipRateLimit";
+import { emailFor, teamKeyViewer } from "./lib/personNaming";
 import { cliSessionClassifier } from "./cliSessionClassifier";
 import { isProgramLaunched } from "./lib/userSend";
 import {
@@ -263,6 +264,7 @@ export const sessionsForKey = internalQuery({
     });
 
     const roster = new Map(floor.members.map((u) => [String(u._id), u]));
+    const keyViewer = await teamKeyViewer(ctx, key.team_id);
     const classifier = cliSessionClassifier(ctx, now);
     const sessions: TeamSessionRow[] = [];
     for (const c of page.rows) {
@@ -273,12 +275,13 @@ export const sessionsForKey = internalQuery({
           id: String(owner._id),
           name: owner.name ?? null,
           github_username: owner.github_username ?? null,
-          email: owner.name || owner.github_username ? null : (owner.email ?? null),
+          // The key is the team's own credential, minted by one of its admins: an address a member hides is never sent.
+          email: owner.name || owner.github_username ? null : emailFor(owner, keyViewer),
         },
         agent: c.agent_type,
         branch: c.git_branch ?? null,
         repo: repositoryFromRemote(c.git_remote_url),
-        title: (c.title_is_custom || c.subtitle !== undefined) && !needsHostedTitle(c) ? (c.title ?? null) : null,
+        title: settledTitle(c),
         summary: c.subtitle ?? null,
         sharing: floor.contentVisible(c) ? "full" : "summary",
         transcript_messages: c.message_count,

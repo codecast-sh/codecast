@@ -31,6 +31,19 @@ describe("planBulkMove", () => {
     expect(p.reassign.map((s) => s._id)).toEqual(["b"]);
   });
 
+  test("cloud host → team machine routes through cross-account reassign, never migration batch", () => {
+    const teamBox = dev({ device_id: "team-aivery", label: "Aivery", online: true });
+    const p = planBulkMove(
+      [row({ _id: "from-cloud", owner_device_id: "box" }), row({ _id: "from-laptop", owner_device_id: "desk" })],
+      teamBox,
+      devices,
+      { isTeam: true },
+    );
+    expect(p.batch).toEqual([]);
+    expect(p.reassign.map((s) => s._id)).toEqual(["from-cloud", "from-laptop"]);
+    expect(p.skipped).toEqual([]);
+  });
+
   test("skips name their reason: already there, mid-migration, not Claude, offline laptop", () => {
     const p = planBulkMove([
       row({ _id: "here" }),
@@ -46,7 +59,7 @@ describe("planBulkMove", () => {
       ["codex", "only Claude Code sessions can be transferred"],
     ]);
     const off = planBulkMove([row({ _id: "a" })], deskOff, [laptop, deskOff, box]);
-    expect(off.skipped).toEqual([{ session: expect.objectContaining({ _id: "a" }), reason: "Desk is offline" }]);
+    expect(off.skipped).toEqual([{ session: expect.objectContaining({ _id: "a" }), code: "target_offline", reason: "Desk is offline" }]);
   });
 
   test("an inbox row maps onto the migration candidate shape", () => {

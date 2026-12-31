@@ -1,6 +1,7 @@
 import { parseChangeGuide } from '@codecast/shared/contracts/changeGuide';
 
 import { briefBudget, briefBudgetWords, briefOverBudgetMessage } from '@codecast/shared/contracts/rolePlaybook';
+import { parseClockTime } from '@codecast/shared/time';
 
 import { patchBriefNarrative } from '../../../../cli/src/briefLines';
 import { parseFindings } from '../../../../cli/src/reviewFindings';
@@ -239,9 +240,16 @@ const triggerAdd: Handler = (p, ctx) => {
   const prompt = text(p.args[0]);
   const first = prompt.split('\n').find((l) => l.trim()) ?? prompt;
   const title = p.opts.title !== undefined ? text(p.opts.title) : first.trim().replace(/^[#*\s]+/, '').slice(0, 60);
+  // --at is read as the CLI reads it (parseAtFlag), against the world's clock when it has one.
+  const now = ctx.w.limits ? Date.parse(ctx.w.limits.now) : Date.now();
+  const given = p.opts.at !== undefined ? String(p.opts.at) : undefined;
+  if (given !== undefined && p.opts.in !== undefined) return fail('--in and --at both name the first run. Pass one.');
+  const at = given !== undefined ? parseClockTime(given, now) : undefined;
+  if (at === null) return fail(`--at "${given}" is not a time. Use 06:00, 6pm, "06:00 UTC", "09:00 America/New_York" or 2026-10-17T06:00:00Z.`);
+  if (at !== undefined && at <= now) return fail(`--at "${given}" is in the past.`);
   const id = mint(ctx.w, 'tr-');
-  // As prod prints it: --at falls through to "queued now", the receipt names only every, an event and in.
-  const schedule = p.opts.every ? `every ${p.opts.every}` : p.opts.in ? `in ${p.opts.in}` : 'queued now';
+  // As the CLI's receipt reads (index.ts, trigger add): every, then in, then the time --at names, else now.
+  const schedule = p.opts.every ? `every ${p.opts.every}` : p.opts.in ? `in ${p.opts.in}` : at !== undefined ? `at ${new Date(at).toLocaleString(undefined, { timeZoneName: 'short' })}` : 'queued now';
   ctx.w.triggers[id] = { id, title, schedule, status: 'active' };
   return ok(`+ Trigger ${id} ${schedule}: ${title}`);
 };

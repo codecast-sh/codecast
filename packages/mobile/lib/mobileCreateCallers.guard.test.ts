@@ -89,15 +89,11 @@ describe("mobile result-dependent create callers", () => {
   });
 
   test("label create exposes a retry instead of leaving a rejected promise", () => {
-    const picker = sourceBetween(
-      "const openLabelPicker",
-      "const handleSessionLongPress",
-      inboxSource,
-    );
-
+    expect(sourceBetween("const openLabelPicker", "const handleSessionLongPress", inboxSource)).toContain("promptNewLabel(session._id)");
+    const picker = readFileSync(`${import.meta.dir}/newLabelPrompt.ts`, "utf8");
     expect(picker).toContain("mobileCreateFailureDisposition");
     expect(picker).toContain('kind: "assignBucket"');
-    expect(picker).toContain("conversationIds: [session._id]");
+    expect(picker).toContain("conversationIds: [conversationId]");
     expect(picker).toContain("Couldn't create label");
     expect(picker).toContain("Retry");
     expect(picker).toMatch(/catch\s*\(/);
@@ -126,9 +122,12 @@ describe("mobile new-session launch options", () => {
     expect(sheetSource).toContain("devices.length > 0 &&");
 
     const builder = sourceBetween("const launchStampsForCreate", "const finishSessionCreate");
-    // A pick equal to the heuristic default is left to routing; intent is stamped.
-    expect(builder).toContain("(deviceId && deviceId !== defaultDeviceId ? deviceId : intendedDeviceId) ?? undefined");
-    expect(builder).toContain('model: model !== "default" ? model : undefined');
+    // newSessionMachine decides the target from the pick and the intent; its
+    // rules (a heuristic default is left to routing) are in newSessionMachine.test.ts.
+    expect(sheetSource).toMatch(/const \{[^}]*\btargetDeviceId\b[^}]*\} = useMemo\(\s*\(\) => newSessionMachine\(rawDevices, \{ picked: deviceId, intended: intendedDeviceId, projectPath \}\)/);
+    expect(builder).toContain("target_device_id: targetDeviceId,");
+    // An orchestrator's model is fixed; anything else stamps only a pick.
+    expect(builder).toContain('model: orchestrates ? PRIORITY_SESSION_MODEL : model !== "default" ? model : undefined');
     expect(builder).toContain('effort: effort !== "default" ? effort : undefined');
     expect(builder).toContain('stable_mode: stableMode !== "auto" ? stableMode : undefined');
     expect(builder).toContain("isolated: isolated || undefined");
@@ -175,8 +174,11 @@ describe("mobile new-session launch options", () => {
   // record itself to featuredModelOptions throws at render (inventory.filter is
   // not a function) the moment OpenCode or pi is selected on a machine that has
   // reported one.
+  // modelInventoryIds (shared/contracts/modelRail) is the one reader that indexes
+  // the record by client.
   test("the dynamic rail indexes the inventory by client, never passes the record", () => {
-    expect(sheetSource).toContain("model_inventory?.clients?.[");
+    expect(sheetSource).toContain("modelInventoryIds(");
+    expect(sheetSource).not.toContain("model_inventory?.clients");
     expect(sheetSource).not.toMatch(/featuredModelOptions\(inventory\b/);
   });
 
@@ -238,6 +240,15 @@ describe("mobile principal outbox binding", () => {
   test("memory clears on principal change, never on the boot subject transition", () => {
     expect(authSource).toContain("shouldClearMemoryFor(memoryPrincipal.current, trustedPrincipalId)");
     expect(authSource).not.toMatch(/lastTrustedSubject\.current !== trustedSubject\) \{\s*\n\s*clearProtectedInboxMemory/);
+  });
+
+  // A clear leaves the store reading as still loading. Nothing else marks it
+  // ready before the next launch, so a new account's inbox sat on placeholders.
+  test("persistence starts again for the account that signed in, after the old cache is purged", () => {
+    const purge = authSource.indexOf("purgeLocalCache({ keepPendingInputFor: trustedPrincipalId })");
+    const reboot = authSource.indexOf("if (memoryPrincipal.current === trustedPrincipalId) rebootPersistence({ outbox: false });");
+    expect(purge).toBeGreaterThan(0);
+    expect(reboot).toBeGreaterThan(purge);
   });
 
   test("surfaces an outbox-open failure with an in-place retry while writes stay gated", () => {

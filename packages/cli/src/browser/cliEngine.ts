@@ -33,10 +33,10 @@ import {
   ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, routedTab, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
   parseEngineJson, realSessionKey, runEngine, runEngineJson, type EngineRun,
 } from "./engine.js";
-import { engineBrowserFor, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
+import { engineBrowserFor, hostOwnsBrowser, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
 import { desktopPaneCtx, DesktopPaneUnavailable, PANE_TAB_NOTE } from "./desktopPane.js";
 import { modelJudge, registerBrowserSubscriptions, subscriptionSession, type BrowserSubDeps } from "./subscribe.js";
-import { registerHandoffCommand } from "./handoff.js";
+import { registerHandoffCommand, resolveHandoffSession } from "./handoff.js";
 import { bridgeEndpoint, grantTab, requestBrowserProfile } from "./bridge/host.js";
 import { readCdpJson, listTargets, type CdpEndpoint } from "./cdp.js";
 import { BROWSER_START_HELP, prepareRealBrowserStart, registerBridgeCommands, targetFlags } from "./bridge/commands.js";
@@ -74,11 +74,15 @@ import { tokenize } from "./batch.js";
 import { readStepPlan, stepLabel } from "../stepBatch.js";
 import { armVerbDeadline, deadlineSeconds, DEADLINE_ENV, DEFAULT_DEADLINE_S, setStage } from "./deadline.js";
 import { fitViewport, needsRefit, type PageSize, type ViewportEngine } from "./viewportFit.js";
+import { signInDevPage } from "./devSignIn.js";
+import { typedUrl } from "./url.js";
 import { connectToTab, grantPermissions, type PageCtx } from "./pageEval.js";
 import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
-import { isRemoteDevice } from "../remote/device.js";
+import { isCloudBrowserHost } from "./hostScreen.js";
+import { linkedLoopbackNote, recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
+import { deviceId, isRemoteDevice } from "../remote/device.js";
 import { inlineImageMarker } from "../inlineImage.js";
 import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
 import { secureTempFile } from "../tempFiles.js";
@@ -647,7 +651,7 @@ export function translate(verb: string, args: string[], lastFind: string | null)
     const newTab = a.includes("--new-tab");
     a = a.filter((x) => x !== "--no-wait" && x !== "--reload" && x !== "--wait" && x !== "--new-tab");
     const i = a.findIndex((x) => !x.startsWith("--"));
-    if (i >= 0 && !/^[a-z]+:/i.test(a[i]) && a[i] !== "about:blank") a[i] = `https://${a[i]}`;
+    if (i >= 0) a[i] = typedUrl(a[i]);
     // A second page for this session: bind a new tab and go there.
     if (newTab) return [{ args: ["tab", "new", ...a] }];
   }
@@ -810,7 +814,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (swept) console.log(fmt.muted(`  ${swept}`));
     // The pre-action hook ran before the browser existed on a cold start;
     // now that it does, bind this session's tab quietly (pinnedTab.ts).
-    const created = await ensurePinnedTab(session, url && (/^[a-z]+:/i.test(url) ? url : `https://${url}`));
+    const created = await ensurePinnedTab(session, url && typedUrl(url));
     if (opensATab(verb, args, created)) openedTab = true;
     if (created) args = args.filter((arg) => arg !== "--new-tab");
     applyPendingViewport(o);
@@ -909,7 +913,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (res.status !== 0 && /tab_gone/.test(res.stderr + res.stdout)) {
       const open = call.args[0] === "open";
       const goneUrl = open ? call.args.slice(1).find((a) => a && !a.startsWith("-")) : undefined;
-      const live = await recoverGoneTab(session, goneUrl && (/^[a-z]+:/i.test(goneUrl) ? goneUrl : `https://${goneUrl}`));
+      const live = await recoverGoneTab(session, goneUrl && typedUrl(goneUrl));
       if (open || live) res = await runCall();
       if (!open && res.status !== 0 && /tab_gone/.test(res.stderr + res.stdout)) {
         res = { ...res, stderr: `this session's tab is gone — \`cast browser open <url>\` starts a new one\n`, stdout: "" };
@@ -926,7 +930,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
       if (opening) {
         await closeSessionTab(session).catch(() => false);
         const url = call.args.slice(1).find((a) => a && !a.startsWith("-"));
-        if (url) await ensurePinnedTab(session, /^[a-z]+:/i.test(url) ? url : `https://${url}`).then((made) => { if (made) openedTab = true; }, () => false);
+        if (url) await ensurePinnedTab(session, typedUrl(url)).then((made) => { if (made) openedTab = true; }, () => false);
       } else {
         detachSessionDaemon(session);
       }
@@ -966,12 +970,17 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
     if (res.status !== 0) {
+      const note = linkedLoopbackNote(call.args, res.stderr + res.stdout);
+      if (note) console.error(`  ${note}`);
       const msg = engineFailureMessage(res.stderr, res.stdout);
       await emitFailureBlock(engineSource(o), msg, { disabled: !capture });
       return res.status;
     }
   }
 
+  if (verb === "open" || (verb === "tab" && args[0] === "new")) recordActiveBrowserPageOpened();
+  // Before the automatic screenshot, so the picture shows the page signed in.
+  if ((verb === "open" || verb === "goto") && !pane) await signInDevPage(o, args, (line) => console.log(fmt.muted(`  ${line}`)));
   // `tab new <url>`, `read <url>`, `pushstate`: loads the footer's landing audit never sees.
   auditExplicitLoads(verb, args, `engine:${o.session}`, owner, () => tabUrl(o));
 
@@ -1040,14 +1049,13 @@ async function checkChallenge(verb: string, o: Ctx, started: number): Promise<Ch
 export async function carryLogins(
   rawUrl: string,
   deps: { isRemote: () => boolean; readState: () => ReturnType<typeof readState>; provision: typeof provisionLocalLogins } =
-    { isRemote: isRemoteDevice, readState, provision: provisionLocalLogins },
+    { isRemote: isCloudBrowserHost, readState, provision: provisionLocalLogins },
 ): Promise<void> {
   if (deps.isRemote()) return;
   const state = deps.readState();
   if (!state || state.remote || !state.sourceProfile) return;
-  const url = /^[a-z]+:/i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
   try {
-    const r = await deps.provision(state.port, url, { profileDir: state.sourceProfile, channel: state.channel });
+    const r = await deps.provision(state.port, typedUrl(rawUrl), { profileDir: state.sourceProfile, channel: state.channel });
     if (r.injected) console.log(fmt.muted(`  carried ${r.injected} cookie${r.injected === 1 ? "" : "s"} for ${r.host} from your Chrome`));
   } catch {
     /* a courtesy: never fail the open over it */
@@ -1080,7 +1088,14 @@ export async function useVaultSignin(url: string, conversation: () => string | n
 export function landingSignInNote(url: string, o: { real: boolean; owner: string | null; signin: SecretMeta | null }): string | null {
   if (!url) return null;
   if (o.signin) return savedSigninFailedNote(url, o.signin);
-  return isRemoteDevice() ? cloudHostSignInHint(url) : signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
+  if (hostOwnsBrowser()) {
+    if (isRemoteDevice()) return cloudHostSignInHint(url);
+    const host = signInHost(url);
+    if (!host) return null;
+    const id = deviceId();
+    return `landed on a sign-in page (${host}) in this shared host's browser. Request a Vault saved sign-in (\`cast vault request ${host}-signin --kind signin --site ${host}\`), or ask your person to opt this host into their Mac's signed-in Chrome (\`cast browser extension peer allow ${id}\` on their Mac, then retry \`cast browser open\`).`;
+  }
+  return signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
 }
 
 /** The budget each verb, and each `do` step, gets (deadline.ts). */
@@ -1414,7 +1429,7 @@ export interface ShotOptions {
 
 /** Flags `shot` reads, with the spellings agents reach for. A value-taking
  *  flag maps to its option name; a bare one to true. */
-const SHOT_FLAGS: Record<string, { key: keyof ShotOptions; value: boolean }> = {
+export const SHOT_FLAGS: Record<string, { key: keyof ShotOptions; value: boolean }> = {
   "-o": { key: "out", value: true }, "--out": { key: "out", value: true }, "--path": { key: "out", value: true },
   "-s": { key: "selector", value: true }, "--selector": { key: "selector", value: true }, "--ref": { key: "selector", value: true },
   "--full": { key: "full", value: false }, "--full-page": { key: "full", value: false },
@@ -1645,6 +1660,8 @@ async function runFlow(
     if (!ok) {
       failed++;
       if (!o.keepGoing) break;
+    } else if (verb === "open" || (verb === "tab" && rest[0] === "new")) {
+      recordActiveBrowserPageOpened();
     }
   }
   if (!failed) printFooter(c, "batch", auditOwner());
@@ -1700,7 +1717,10 @@ export function registerEngineCommands(br: Command, deps: PublishDeps): void {
     ),
   };
   registerBrowserSubscriptions(br, subscriptionDeps);
-  registerHandoffCommand(br, subscriptionDeps);
+  registerHandoffCommand(br, {
+    ...subscriptionDeps,
+    resolveSession: (session) => resolveHandoffSession(session, { publishDeps: deps }),
+  });
 
   // Any verb that reaches the page can be the one that starts this session's
   // daemon, and a daemon attaching with no live bound tab creates one in the
@@ -1914,11 +1934,11 @@ frames are superseded before anyone reads them.`,
   targetFlags(br.command("sync [url]"))
     .description("Carry your Chrome's current logins into the running agent browser: one site, or every site with no URL (Google excepted — it signs in on its own); on the cloud host it asks your laptop to carry the login")
     .option("--all", "On the cloud host: carry every site (refused while a site allowlist is active)")
-    .option("--via <device-id>", "On the cloud host: the laptop that carries it (default: your most recently seen online laptop)")
+    .option("--via <device-id>", "On the cloud host: the laptop that carries it (default: the linked laptop, then the laptop that manages this host)")
     .option("--wait <seconds>", "On the cloud host: how long to wait for the laptop; 0 returns at once", String(DEFAULT_SYNC_WAIT_S))
     .action(async (url: string | undefined, o: { all?: boolean; via?: string; wait: string } & TargetChoice) => {
       const c = await ctxFor("sync", o);
-      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isRemoteDevice }));
+      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isCloudBrowserHost, isSingleOwnerRemote: isRemoteDevice }));
     });
 
   targetFlags(br.command("tabs"))
@@ -1939,7 +1959,7 @@ frames are superseded before anyone reads them.`,
         // may be frozen (stall.ts): once more after a stall, then one line.
         let raw: Array<{ id: string; title: string; url: string; cast?: boolean; sessions?: string[] }>;
         try {
-          raw = await retryOnStall(() => readCdpJson<typeof raw>({ port: bridge.port, token: bridge.token }, "/json/list"));
+          raw = await retryOnStall(() => readCdpJson<typeof raw>({ ...(bridge.host ? { host: bridge.host } : {}), port: bridge.port, token: bridge.token }, "/json/list"));
         } catch (err) {
           die((err as Error).message);
         }
@@ -2081,6 +2101,7 @@ sessions' tabs).`,
   targetFlags(br.command("viewport [size] [height]"))
     .description("Resize the page, or emulate a device: desktop, laptop, wide, tablet, mobile, mobile-small")
     .option("--reset", "Back to the default size")
+    .option("--no-shot", "Accepted like on the other verbs; a resize takes no screenshot")
     .addHelpText(
       "after",
       `

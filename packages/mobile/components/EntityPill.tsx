@@ -1,8 +1,8 @@
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, unstable_TextAncestorContext } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
-import { api } from '@codecast/convex/convex/_generated/api';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
+import { entityRead, ID_TYPE_QUERY } from '@codecast/web/lib/entityReads';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { findEntityInStore, entityTypeInStore } from '@codecast/web/lib/liveEntities';
 import { useSyncOrgProposal } from '@codecast/web/hooks/useSyncOrgProposals';
@@ -25,8 +25,10 @@ import { deployTitle } from '@codecast/web/lib/line/deployWords';
 import { repoObjectTitle } from '@codecast/web/lib/repoObjects';
 import { deployPillElapsed, deployPillState, deployPillSuffix, deployTone, runRefKey, type DeployTone } from '@codecast/web/lib/deploys/deployPill';
 import { usePrFace, useRefLifecycle } from '@codecast/web/hooks/useRefLifecycle';
+import { useChangeReference } from '@codecast/web/hooks/useChangeReference';
+import type { ChangeReference } from '@codecast/web/lib/changes/reference';
 import { accentVar } from '@codecast/web/lib/externalEvents';
-import { ChangeWords } from '@/components/ChangeText';
+import { ChangeWords, NBSP, PILL_GLYPH } from '@/components/ChangeText';
 import { PriorityPillMarks } from '@/components/priorities/PriorityPillMarks';
 import { useNowWhen } from '@codecast/web/hooks/useCoarseNow';
 
@@ -60,36 +62,23 @@ const TYPE_LABEL: Record<EntityType, string> = {
   secret: 'Secret',
   flow: 'Flow',
   priority: 'Priority',
+  change: 'Change',
 };
 
 // The pill's glyph is web's (components/marks): a kind's glyph and accent
 // (lib/entityCardAccent), a task's status disc, a decision's state, a pull
 // request's state (lib/prStateGlyph) and a deploy's (lib/deploys/deployLook).
-const PILL_GLYPH = 11;
-
-// A failure must be seen before it is read: about twice the tint every other pill wears.
-const FAILED_TINT = '33';
 export const toneColor = (t: Palette, tone: DeployTone) =>
   ({ green: t.green, yellow: t.yellow, red: t.red, orange: t.orange, muted: t.textMuted, dim: t.textDim })[tone];
-
-/**
- * Pick the right `webGet` argument for an id: a full Convex id resolves by
- * `{ id }`, a short id by `{ short_id }`. Sessions store a 7-char short id.
- * (Mirror of web EntityIdPill.entityQueryArgs.)
- */
-function entityQueryArgs(type: EntityType, id: string): { short_id?: string; id?: string } {
-  if (isConvexId(id)) return { id };
-  if (type === 'session') return { short_id: id.slice(0, 7).toLowerCase() };
-  if (type === 'task' || type === 'plan' || type === 'trigger') return { short_id: id.toLowerCase() };
-  return { id };
-}
 
 /**
  * Mobile twin of web's EntityIdPill: an object reference (jx… session, ct- task,
  * pl- plan, doc convex id) rendered as a colored, tappable pill. Sessions and
  * docs resolve their title server-side so the pill reads as the object's name,
- * not a bare id. Text-based so it sits inline in markdown prose as well as in
- * header rows. Tap navigates to the object's screen.
+ * not a bare id. It is text of the line it stands in: that line's face and size,
+ * in its kind's colour, with no block behind it, since a block behind text that
+ * wraps breaks into ragged pieces. Outside a text it sets its own small size.
+ * Tap navigates to the object's screen.
  */
 export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, neutral = false }: {
   shortId?: string;
@@ -104,6 +93,7 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
   neutral?: boolean;
 }) {
   const Theme = useTheme();
+  const inText = React.useContext(unstable_TextAncestorContext);
   const router = useRouter();
   const messageLongPress = useMessageLongPress();
   const rawId = (idProp ?? shortId ?? '').trim();
@@ -116,7 +106,7 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
     () => (!typeProp && looksConvex ? entityTypeInStore(useInboxStore.getState(), rawId) : undefined),
     [typeProp, looksConvex, rawId],
   );
-  const resolvedType = useQueryNoThrow(api.entities.resolveIdType, !typeProp && looksConvex && !storeType ? { id: rawId } : 'skip').data;
+  const resolvedType = useStoredQuery(ID_TYPE_QUERY, !typeProp && looksConvex && !storeType ? { id: rawId } : 'skip').data;
   const type: EntityType | null = typeProp ?? (looksConvex ? storeType ?? resolvedType ?? null : entityTypeFromId(rawId));
   const isSession = type === 'session';
   const prefs = useIdentityPrefs();
@@ -133,25 +123,14 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
     [type, rawId],
   ) as any;
   const named = !!(seed && (seed.title || seed.display_title || seed.name));
-  const queryArgs = type && !named ? entityQueryArgs(type, rawId) : null;
-  const task = useQueryNoThrow(api.tasks.webGet, type === 'task' && queryArgs ? queryArgs : 'skip').data;
-  const plan = useQueryNoThrow(api.plans.webGet, type === 'plan' && queryArgs ? queryArgs : 'skip').data;
-  const session = useQueryNoThrow(api.conversations.webGet, isSession && queryArgs ? queryArgs : 'skip').data;
-  const trigger = useQueryNoThrow(api.agentTasks.webGet, type === 'trigger' && queryArgs ? queryArgs : 'skip').data;
-  const doc = useQueryNoThrow(api.docs.webGet, type === 'doc' && looksConvex && !named ? { id: rawId } : 'skip').data;
-  // A call names its title; a stretch of one (`cl-42:15-25`) adds the lines,
-  // a moment (`cl-42@2:30`) the time, the way the web pill labels them.
+  // One query per reference, the same one web asks (web/lib/entityReads); its
+  // answer is kept in the store, so a reference this phone resolved once
+  // paints its name on the first frame from then on. A deploy's state is the
+  // point of its pill, so it reads live whatever the store holds.
   const callRef = type === 'call' ? parseCallRef(rawId) : null;
-  const call = useQueryNoThrow(api.transcripts.webGetCallRef, callRef && !named ? { ref: callRef.call } : 'skip').data;
-  const source = useQueryNoThrow(api.ingest.webGetSource, type === 'source' && !named ? { ref: rawId } : 'skip').data;
-  // A replay, or a moment of it (`rp-12@1:23`): the replay is the row, the time rides the label.
   const replayRef = type === 'replay' ? parseReplayRef(rawId) : null;
-  const replay = useQueryNoThrow(api.replays.webGetReplay, type === 'replay' && !named ? { ref: replayRef?.replay ?? rawId } : 'skip').data;
-  // An Ops issue (`eg-N`) and a metric watch (`mw-N`), named by their title and name.
-  const issue = useQueryNoThrow(api.ingest.webGetGroup, type === 'issue' && !named ? { ref: rawId } : 'skip').data;
-  const metric = useQueryNoThrow(api.metrics.webGetWatch, type === 'metric' && !named ? { ref: rawId } : 'skip').data;
-  // A deploy's state is the point of its pill, so it reads live whatever the store holds (`dp-N`, or its Actions run).
-  const deploy = useQueryNoThrow(api.deploys.get, type === 'deploy' ? { ref: rawId } : 'skip').data;
+  const read = type && (!named || type === 'deploy') ? entityRead(type, rawId) : null;
+  const answer = useStoredQuery(read?.query ?? ID_TYPE_QUERY, (read?.args ?? 'skip') as any, { keep: !seed });
 
   // A proposal (`op-N`, or one change `op-N#k`) is store-fed, as on the web:
   // the feeder syncs its row and changes, and the pill reads the row's title back.
@@ -167,14 +146,20 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
   const priorityRefused = type === 'priority' && priorityFeed.refused;
   const priority = priorityRefused ? null : priorityRow;
 
-  const served: any = type === 'priority' ? priority : type === 'proposal' ? proposal : type === 'task' ? task : type === 'plan' ? plan : isSession ? session : type === 'trigger' ? trigger : type === 'doc' ? doc : type === 'call' ? call : type === 'source' ? source : type === 'replay' ? replay : type === 'issue' ? issue : type === 'metric' ? metric : type === 'deploy' ? deploy : undefined;
+  // A code change (`chg-N`) is store-fed too, its facts live: the pill's track says where it stands, as the web's does.
+  const codeChangeRef = type === 'change' ? rawId : null;
+  const codeChange = useChangeReference(codeChangeRef, true);
+  const changeRefused = type === 'change' && codeChange.refused;
 
-  const entity: any = priorityRefused ? null : served ?? seed;
+  const served: any = type === 'change' ? codeChange.change : type === 'priority' ? priority : type === 'proposal' ? proposal : read ? (answer.live ? answer.data : seed ?? answer.data) : undefined;
+
+  const entity: any = priorityRefused || changeRefused ? null : served ?? seed;
   const deployState = type === 'deploy' && entity ? deployPillState(entity) : null;
   const ticks = deployState === 'waiting' || deployState === 'going_out';
   const now = useNowWhen((t) => (ticks ? deployPillElapsed(entity, t) ?? '' : ''), 15_000);
   // A commit says where it stands as its change: the web's track and glyph (changes.md CH4).
-  const change = useRefLifecycle(type === 'commit' ? type : null, entity);
+  const refChange = useRefLifecycle(type === 'commit' ? type : null, entity);
+  const change: ChangeReference | null = type === 'change' ? (entity ? codeChange.at : null) : refChange && { draws: 'track', lifecycle: refChange };
   // A pull request's glyph is its state: open, draft, merged or closed.
   // A pull request wears the face its web pill and chips wear (lib/prStateGlyph).
   const prFace = usePrFace(type === 'pr' ? entity : null);
@@ -221,7 +206,7 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
 
   return (
     <RNText
-      style={[styles.pill, { backgroundColor: neutral ? Theme.textDim + '1f' : color + (deployState === 'failed' ? FAILED_TINT : '1a'), color }, prFace?.settled && styles.settled]}
+      style={[styles.pill, !inText && styles.alone, { color }, prFace?.settled && styles.settled]}
       accessibilityLabel={deployState ? `${label}, ${deployPillSuffix(entity, now)}` : prFace ? `${label}, ${prFace.phrase}` : type === 'priority' && entity ? [label, entity.owner, entity.rank != null ? `rank ${entity.rank}` : null].filter(Boolean).join(', ') : undefined}
       onPress={to ? () => void openLink(to) : route ? () => router.push(route as any) : undefined}
       onLongPress={messageLongPress ? () => messageLongPress([{ label: 'Copy ID', text: entity?.short_id ?? rawId }]) : undefined}
@@ -244,27 +229,20 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
       ) : (
         <MobileIdentityFace row={identityRow} size={12} fallback={<EntityKindIcon type={type} size={PILL_GLYPH} color={color} />} />
       )}
-      {isSession && entity?.status === 'active' && <RNText style={{ color: neutral ? Theme.textDim : Theme.greenBright, fontSize: 8 }}>{' '}●</RNText>}
-      {/* NBSP so the icon never strands on the previous line when the pill wraps */}
-      {' '}{label}
+      {isSession && entity?.status === 'active' && <RNText style={{ color: neutral ? Theme.textDim : Theme.greenBright, fontSize: 8 }}>{NBSP}●</RNText>}
+      {/* So the icon never strands on the previous line when the pill wraps */}
+      {NBSP}{label}
       {/* The glyph and tone carry a deploy's state; only how long one still waits or goes out follows its name. */}
-      {ticks && ` ${deployPillElapsed(entity, now) ?? ''}`}
-      {prFace?.After && <>{' '}<WebIcon icon={prFace.After} color={neutral ? Theme.textDim : solColor(accentVar(prFace.accent), Theme)} size={PILL_GLYPH} /></>}
-      {change && <ChangeWords lifecycle={neutral ? { ...change, now: { ...change.now, tone: 'muted' } } : change} />}
+      {ticks && `${NBSP}${deployPillElapsed(entity, now) ?? ''}`}
+      {prFace?.After && <>{NBSP}<WebIcon icon={prFace.After} color={neutral ? Theme.textDim : solColor(accentVar(prFace.accent), Theme)} size={PILL_GLYPH} /></>}
+      {change && <ChangeWords at={neutral ? { ...change, lifecycle: { ...change.lifecycle, now: { ...change.lifecycle.now, tone: 'muted' } } } : change} />}
     </RNText>
   );
 }
 
 const styles = StyleSheet.create({
-  pill: {
-    fontFamily: 'JetBrainsMono-Regular',
-    fontSize: 11,
-    fontWeight: '600',
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 4,
-    overflow: 'hidden',
-  },
+  pill: { fontWeight: '500' },
+  alone: { fontSize: 13 },
   // A settled pull request dims, as on the web.
   settled: { opacity: 0.6 },
 });

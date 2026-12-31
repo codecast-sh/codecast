@@ -56,7 +56,7 @@ const B = "jx75sqw53801qvexsvem39mbhh88c8wt";
 
 const projectCounts: Array<[string, number]> = [
   ["a8c23c5c-46dd-4f1e-9a2b-3c4d5e6f7a8b", 50],
-  ["littlebird", 40],
+  ["meadowlark", 40],
   ["alexandergreen", 15],
   ["codecast", 12],
   ["infra", 9],
@@ -97,11 +97,11 @@ const row = (id: string, folder: string, team: boolean) => ({
   _id: id.padEnd(32, "0"), session_id: id, title: id, project_path: `/code/${folder}`, status: "active", started_at: now, updated_at: now, user_id: "u1",
   ...(team ? { owner_device_id: "m2", team_id: "t1", team_visibility: "full" } : {}),
 });
-const countRows = [row("c1", "codecast", true), row("c2", "codecast", true), row("c3", "codecast", true), row("i1", "infra", true), row("i2", "infra", false), row("l1", "littlebird", false)] as any[];
+const countRows = [row("c1", "codecast", true), row("c2", "codecast", true), row("c3", "codecast", true), row("i1", "infra", true), row("i2", "infra", false), row("l1", "meadowlark", false)] as any[];
 const NO_NESTING = new Map();
 const bucketByConv: Record<string, string> = { [countRows[0]._id]: A, [countRows[3]._id]: A };
 
-type Extra = Partial<Pick<Parameters<typeof RailFilterMenu>[0], "showTeam" | "teamScope" | "onTeamScope" | "oldCount" | "showOld" | "onShowOld">>;
+type Extra = Partial<Pick<Parameters<typeof RailFilterMenu>[0], "showTeam" | "teamScope" | "onTeamScope" | "oldCount" | "showOld" | "onShowOld" | "cardsFor">>;
 async function mount(priorityCounts: Array<[string, number]> = [], machineCounts: Array<[string, number]> = [], workspaceCounts: Array<[string, number]> = [], extra: Extra = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -118,7 +118,7 @@ async function mount(priorityCounts: Array<[string, number]> = [], machineCounts
           workspaceCounts={workspaceCounts}
           projectActivity={projectActivity}
           dropSessionOnLabel={() => {}}
-          cardsFor={(state) => countFilterMatches(countRows, state, bucketByConv, NO_NESTING)}
+          cardsFor={extra.cardsFor ?? ((state) => countFilterMatches(countRows, state, bucketByConv, NO_NESTING))}
           showTeam={extra.showTeam ?? false}
           teamScope={extra.teamScope ?? false}
           onTeamScope={extra.onTeamScope ?? (() => {})}
@@ -142,19 +142,28 @@ async function mount(priorityCounts: Array<[string, number]> = [], machineCounts
   return { container, button, open, folders };
 }
 
+test("closed filters calculate no row counts, and opening calculates them", async () => {
+  let calls = 0;
+  const m = await mount([], [], [], { cardsFor: () => { calls++; return 3; } });
+  expect(calls).toBe(0);
+  await m.open();
+  expect(calls).toBeGreaterThan(0);
+  expect(document.querySelector("[data-filter-count]")?.textContent).toBe("3");
+});
+
 test("the idle header is one Filter button, no chip row", async () => {
   const m = await mount();
   expect(m.button().textContent).toBe("Filter");
   expect(m.button().hasAttribute("data-active")).toBe(false);
   expect(m.container.querySelectorAll("button").length).toBe(1);
-  expect(m.container.textContent).not.toContain("littlebird");
+  expect(m.container.textContent).not.toContain("meadowlark");
   expect(m.container.querySelector("[data-sv-rail-filter-clear]")).toBeNull();
 });
 
 test("the short list caps at five and leaves out UUID and one-off prompt folders", async () => {
   const m = await mount();
   await m.open();
-  expect(m.folders()).toEqual(["littlebird", "alexandergreen", "codecast", "infra", "docs-site"]);
+  expect(m.folders()).toEqual(["meadowlark", "alexandergreen", "codecast", "infra", "docs-site"]);
   // Labels share the menu, with New label… kept.
   expect(document.querySelector(`[data-filter-label="${A}"]`)).toBeTruthy();
   expect(document.querySelector("[data-filter-new-label]")).toBeTruthy();
@@ -195,9 +204,9 @@ test("picking a folder filters to it, and the button names it with a clear ×", 
 });
 
 test("an exclusion and a multi-term label filter read on the button", async () => {
-  useInboxStore.setState({ activeProjectFilter: "littlebird", activeProjectPath: "/code/littlebird", projectFilterExclude: true } as any);
+  useInboxStore.setState({ activeProjectFilter: "meadowlark", activeProjectPath: "/code/meadowlark", projectFilterExclude: true } as any);
   const m = await mount();
-  expect(m.button().textContent).toBe("Not littlebird");
+  expect(m.button().textContent).toBe("Not meadowlark");
   await act(async () => {
     useInboxStore.setState({
       activeProjectFilter: null,
@@ -240,12 +249,12 @@ test("⇧-click adds a term and keeps the menu open; ⌥+Enter on the keyboard h
   // A plain keyboard pick with ⌥ held: "everything but this folder".
   await act(async () => {
     document
-      .querySelector<HTMLElement>('[data-filter-folder="littlebird"]')!
+      .querySelector<HTMLElement>('[data-filter-folder="meadowlark"]')!
       .dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true }));
   });
-  expect(useInboxStore.getState().activeProjectFilter).toBe("littlebird");
+  expect(useInboxStore.getState().activeProjectFilter).toBe("meadowlark");
   expect(useInboxStore.getState().projectFilterExclude).toBe(true);
-  expect(m.button().textContent).toBe("Not littlebird");
+  expect(m.button().textContent).toBe("Not meadowlark");
 });
 
 test("the menu reads Projects, Folders, Machines, Priorities, then Labels", async () => {
@@ -288,6 +297,18 @@ test("sessions across workspaces: a Workspaces section first, named by team, and
     });
     expect(useInboxStore.getState().activeProjectFilter).toBe("ws:team:t1");
     expect(m.button().textContent).toBe("Union");
+  } finally {
+    useInboxStore.setState({ teams: [], currentUser: null } as any);
+  }
+});
+
+test("a workspace with no sessions is listed too, at 0", async () => {
+  useInboxStore.setState({ teams: [{ _id: "t1", name: "Union" }, { _id: "t2", name: "Hambone" }], currentUser: { _id: "u1" } } as any);
+  const m = await mount([], [], [["ws:team:t1", 4]]);
+  try {
+    await m.open();
+    expect(m.folders().filter((f) => f?.startsWith("ws:"))).toEqual(["ws:team:t1", "ws:team:t2", "ws:user:u1"]);
+    expect(document.querySelector('[data-filter-folder="ws:team:t2"]')?.textContent).toBe("Hambone0");
   } finally {
     useInboxStore.setState({ teams: [], currentUser: null } as any);
   }

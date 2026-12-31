@@ -1,0 +1,5 @@
+/* The app asks Google for these two (index.html); a page that touches no network carries their Latin letters itself. */
+@font-face { font-family: "Fraunces"; font-weight: 100 900; src: url("./fonts/fraunces.woff2"); }
+@font-face { font-family: "Fraunces"; font-style: italic; font-weight: 100 900; src: url("./fonts/fraunces-italic.woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 100 800; src: url("./fonts/jetbrains.woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-style: italic; font-weight: 100 800; src: url("./fonts/jetbrains-italic.woff2"); }

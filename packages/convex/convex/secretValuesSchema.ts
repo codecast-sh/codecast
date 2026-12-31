@@ -33,10 +33,9 @@ export const secretValueTables = {
     .index("by_secret", ["secret_id", "rotated_at"])
     .index("by_expires_at", ["expires_at"]),
 
-  // Every ciphertext a secret holds, current or kept: the payload JSON
-  // encrypted under the deployment's connection key with the workspace in its
-  // derivation (secrets.ts), so a value moved to another workspace no longer
-  // decrypts. A row of its own so that a metadata read never loads up to
+  // Every ciphertext a secret holds, current or kept: the payload JSON sealed
+  // for its workspace and its secret (lib/secretCrypto.ts), so a value moved
+  // to another one no longer opens. A row of its own so that a metadata read never loads up to
   // SECRET_PAYLOAD_MAX of ciphertext per secret: only the value paths (reveal,
   // cliRead, the redaction feed, a rotate's merge) read it, by id. No query
   // returns it.
@@ -45,6 +44,32 @@ export const secretValueTables = {
     workspace: v.string(),
     value_enc: v.string(),
   }).index("by_secret", ["secret_id"]),
+
+  // A workspace's data keys, wrapped by the key service (dataKeys.ts,
+  // lib/sealed.ts). `scope` is the workspace key, or the outside account a
+  // provider token belongs to; `master` the key service's key that wrapped it.
+  // Kept for good: `recovery`, the same key encrypted to the offline recovery
+  // key, is the way to open a backup without the AWS account.
+  data_keys: defineTable({
+    scope: v.string(),
+    purpose: v.union(v.literal("value"), v.literal("digest")),
+    master: v.string(),
+    wrapped: v.string(),
+    recovery: v.optional(v.string()),
+    created_at: v.number(),
+  }).index("by_scope", ["scope", "purpose", "master"]),
+
+  // The hashes of the random parts of refresh tokens handed out for one row of
+  // the sign-in library (lib/refreshSecrets.ts). `used_at`: when one of them
+  // was first sent back, after which its session takes none from before.
+  refresh_secrets: defineTable({
+    refresh_token_id: v.id("authRefreshTokens"),
+    session_id: v.id("authSessions"),
+    hashes: v.array(v.string()),
+    used_at: v.optional(v.number()),
+  })
+    .index("by_token", ["refresh_token_id"])
+    .index("by_session", ["session_id", "used_at"]),
 
   // Ask first, per session: an agent's read of an ask_first secret files a
   // decision on its conversation (pending); a person's Approve makes it
@@ -61,10 +86,24 @@ export const secretValueTables = {
     approved_by: v.optional(v.id("users")),
     at: v.number(),
     via: v.optional(v.literal("give")), // a manager's Give for this session on an access ask (lib/secretAccessAsks.ts)
-    outside: v.optional(v.array(v.id("users"))), // whose input made this read ask (lib/outsideInput.ts); none may approve it
+    outside: v.optional(v.array(v.id("users"))), // no longer read or written; on rows from before 2026-12-28
+    // What the read was for and the reason it gave, so the card can be written again. Absent on rows from before 2026-12-27.
+    purpose: v.optional(v.union(v.literal("get"), v.literal("run"), v.literal("env"), v.literal("otp"), v.literal("signin"))),
+    why: v.optional(v.string()),
   })
     .index("by_secret_conversation", ["secret_id", "conversation_id"])
     .index("by_decision", ["decision_id"]),
+
+  // How often a secret was read, and last when and from which session: at most
+  // one row per secret, written by secrets.tallyUse (lib/secretUses.ts). Apart
+  // from the secret's row, which every read loads, so a count conflicts with no
+  // read. The same fields on `secrets` are LEGACY: read until the first count here.
+  secret_uses: defineTable({
+    secret_id: v.id("secrets"),
+    last_used_at: v.number(),
+    last_used_by_conversation: v.optional(v.id("conversations")),
+    use_count: v.number(),
+  }).index("by_secret", ["secret_id"]),
 
   // Vault's audit trail: every create, change, reveal, agent read and request
   // of a secret, with who and from which session. Kept after the secret is

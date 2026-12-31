@@ -14,8 +14,24 @@ export const BOT = "bot_abc";
 
 export const MEET = "https://meet.google.com/abc-defg-hij";
 
+const backends: any[] = [];
+
+/** Cancels what a test left scheduled. A send's create runs on a timer, so on a
+ *  busy machine it can start inside the next test and reach that test's fake Recall. */
+export async function cancelLeftoverJobs() {
+  for (const t of backends.splice(0)) {
+    await t.run(async (ctx: any) => {
+      for (const job of await ctx.db.system.query("_scheduled_functions").collect()) {
+        if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+      }
+    });
+    await t.finishInProgressScheduledFunctions();
+  }
+}
+
 export async function seed() {
   const t = convexTest(schema, allModules);
+  backends.push(t);
   const now = Date.now();
   const ids = await t.run(async (ctx) => {
     const team = await ctx.db.insert("teams", { name: "T", created_at: now, invite_code: "x", features: { calls: true } } as any);

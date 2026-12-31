@@ -3,6 +3,7 @@
 // gallery does not show: a new user-row kind, fence, tool family, `cast`
 // command card, system subtype or failure banner. Fix it by adding the row to
 // the gallery, not by loosening the test.
+import { buildPassRuns } from "../passRuns";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -15,6 +16,7 @@ import { normalizeCastCategory } from "../../components/castCommand";
 import type { UserMessageKind } from "../../components/conversation/types";
 import { CLOUD_AGENT_ACTION_SUBTYPE } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE } from "@codecast/shared/contracts/deliveryFailed";
+import { ANSWER_TOO_LATE_SUBTYPE } from "@codecast/shared/contracts/lateAnswer";
 import { LINE_FENCE_LANG } from "@codecast/shared/contracts/lineChat";
 import { VIEW_FENCE_LANG } from "../productViewRefs";
 import { FLOW_FENCE_LANG, readFlowFence } from "../line/flowFence";
@@ -23,6 +25,8 @@ import { editFromOutput } from "../line/flowEditFence";
 import { pipelineCommandRepo } from "../line/flowCommandOutput";
 import { CONVERSATION_FENCE_LANG } from "../conversationFence";
 import { DIFF_FENCE } from "../castDiff";
+import { planPlace } from "../planReview";
+import { gistSource, needsGist } from "@codecast/shared/contracts/messageGist";
 
 const ROOT = join(import.meta.dir, "../../..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -55,6 +59,7 @@ const USER_ROW_KINDS: Record<UserMessageKind["kind"], true | string> = {
   continuation: true,
   poll_response: true,
   scheduled_task: true,
+  task_wait: true,
   goal_round: true,
   role_brief: true,
   machine_move: true,
@@ -73,6 +78,30 @@ const toolNames = new Set(rows.flatMap((r) => r.tool_calls?.map((c) => c.name) ?
 const casts = rows.flatMap((r) => r.tool_calls ?? []).map((c) => parseCastCommand(c as any)).filter((c) => !!c);
 
 describe("render gallery", () => {
+  test("the gallery ends on a plan that waits on the person, with its real text", () => {
+    const exits = rows.flatMap((r) => (r.tool_calls ?? []).filter((c) => c.name === "ExitPlanMode"));
+    const newest = exits.at(-1)!;
+    const results = new Set(rows.flatMap((r) => (r.tool_results ?? []).map((t) => t.tool_use_id)));
+    expect(results.has(newest.id)).toBe(false);
+    expect(planPlace(rows, newest.id)).toBe("current");
+    const plan = JSON.parse(newest.input).plan as string;
+    expect(plan).toContain("| Step | Owner | Done when |");
+    expect(plan.split("\n").length).toBeGreaterThan(8);
+  });
+
+  test("a commit and its push sit together with no message between them", () => {
+    const now = 1_790_000_000_000;
+    const { externalEvents, commits } = renderGalleryRecords(now, "u1", "team:t1", "c1");
+    const linked = commits.find((c) => "conversation_id" in c)!;
+    expect(externalEvents.map((e) => e.kind)).toEqual(["commit", "push", "commit"]);
+    const messages = renderGalleryMessages(now);
+    const before = messages.filter((m) => m.timestamp < externalEvents[0].created_at);
+    expect(before.at(-1)!.content).toContain("Git activity");
+    expect(messages[before.length].timestamp).toBeGreaterThan(externalEvents.at(-1)!.created_at);
+    expect(linked.timestamp).toBeGreaterThan(externalEvents.at(-1)!.created_at);
+    expect(messages[before.length].timestamp).toBeGreaterThan(linked.timestamp);
+  });
+
   test("ids are unique and prefixed, timestamps ascend", () => {
     expect(new Set(rows.map((r) => r._id)).size).toBe(rows.length);
     expect(rows.every((r) => r._id.startsWith("gallery-"))).toBe(true);
@@ -85,6 +114,12 @@ describe("render gallery", () => {
     expect(missing, "add a gallery row of each kind").toEqual([]);
     const unreachable = Object.entries(USER_ROW_KINDS).filter(([k, v]) => v !== true && seen.has(k as UserMessageKind["kind"])).map(([k]) => k);
     expect(unreachable, "these became reachable: mark them true").toEqual([]);
+  });
+
+  test("shows passed turns folded, and a pass on its own", () => {
+    const timeline = rows.map((r) => ({ type: "message" as const, data: r as any, timestamp: r.timestamp }));
+    const counts = [...buildPassRuns(timeline, (id) => kinds.get(id), rows as any).runs.values()].map((r) => r.count);
+    expect(counts.some((c) => c > 1) && counts.includes(0)).toBe(true);
   });
 
   test("shows every fence renderFence draws", () => {
@@ -131,7 +166,15 @@ describe("render gallery", () => {
     const shared = new Set(["summary", "handoff", "context", "ask"]);
     expect(cardCategories.filter((c) => !shared.has(c) && !ran.has(c))).toEqual([]);
     // The dedicated cards: a session addressed by send/read, chat, decide, state.
-    for (const c of ["send", "read", "chat", "decide", "state"]) expect(ran.has(c), c).toBe(true);
+    for (const c of ["send", "read", "chat", "decide", "state", "change"]) expect(ran.has(c), c).toBe(true);
+  });
+
+  test("runs every verb of cast change, each on a change the gallery holds", () => {
+    const cli = read("cli/src/changeCommand.ts");
+    const verbs = [...cli.matchAll(/\.command\("(\w+)/g)].map((m) => m[1]).filter((v) => v !== "change");
+    expect(verbs.length).toBeGreaterThan(5);
+    const ran = casts.filter((c) => c!.category === "change").map((c) => c!.subcommand);
+    expect(verbs.filter((v) => !ran.includes(v))).toEqual([]);
   });
 
   test("shows every system subtype either app draws", () => {
@@ -142,7 +185,7 @@ describe("render gallery", () => {
       ...[...web.matchAll(/subtype === "(\w+)"/g)].map((m) => m[1]),
       ...[...mobile.matchAll(/message\.subtype === '(\w+)'/g)].map((m) => m[1]),
     ]);
-    for (const [name, subtype] of Object.entries({ CLOUD_AGENT_ACTION_SUBTYPE, DELIVERY_FAILED_SUBTYPE })) {
+    for (const [name, subtype] of Object.entries({ ANSWER_TOO_LATE_SUBTYPE, CLOUD_AGENT_ACTION_SUBTYPE, DELIVERY_FAILED_SUBTYPE })) {
       if (new RegExp(`subtype === ${name}\\b`).test(web)) named.add(subtype);
     }
     expect([...named].filter((s) => !subtypes.has(s))).toEqual([]);
@@ -186,5 +229,13 @@ describe("render gallery", () => {
     const drawn = flowDiagram(pushedFlow(records.workflows[0]));
     expect(drawn.steps.find((s) => s.slot)?.slot?.filled).toBe("generated");
     expect(records.workflowRuns.find((r) => r._id === GALLERY_FLOW.libraryRun)?.workflow_slug).toBe("check");
+  });
+
+  test("a long session message and a long trigger each carry a stored summary", () => {
+    const gists = renderGalleryRecords(1_790_000_000_000, "u1", "team:t1", "conv1").messageGists;
+    const summarized = gists.map((g) => rows.find((r) => r._id === g._id)!.content);
+    expect(summarized.filter((c) => c.startsWith("<session-message"))).toHaveLength(2);
+    expect(summarized.filter((c) => c.startsWith("<scheduled-task"))).toHaveLength(1);
+    for (const content of summarized) expect(needsGist(gistSource(content))).toBe(true);
   });
 });

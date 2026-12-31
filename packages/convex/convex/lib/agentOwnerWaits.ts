@@ -9,7 +9,7 @@
 // and the inbox and the needs-input push both read that one audience.
 import type { Id } from "../_generated/dataModel";
 import { formatScheduledTask, isClosedSession, waitReachedPeople, agentOwnerOfRow, type InboxAgentOwner } from "@codecast/shared/contracts";
-import { routeUpHears, routeUpWaitingSession } from "./roleRouteUp";
+import { routeUpHears, routeUpWaitingSession, waitEpisode, type RoutedWait } from "./roleRouteUp";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { inboxOwnersOf, unseatedChild } from "./inboxOwners";
 export { escalateWait } from "./inboxOwners";
@@ -50,6 +50,10 @@ export async function agentOwnerHears(ctx: any, conv: any, agent: InboxAgentOwne
   return (await reachableParent(ctx, agent.id)) ? "hears" : "unreachable";
 }
 
+/** What a session that owns another does about its wait, named by `ref`. */
+export const ownedWaitAdvice = (ref: string) =>
+  `You own it, so its waits are yours to answer: read it with cast read ${ref} and answer with cast send ${ref}. If a person must decide, pass it up with cast own ${ref} --pass-up.`;
+
 /** Deliver the wait to the agent owner, once per ask (the route up's own
  *  hand_wake_notified_key episode). A session waiting on its own open
  *  decision tells nobody: a decision goes to people (sessionDecisions
@@ -58,7 +62,7 @@ export async function routeWaitToAgentOwner(
   ctx: any,
   conv: any,
   agent: InboxAgentOwner,
-  wait: { why: string; since: number; stuck?: boolean },
+  wait: RoutedWait,
 ): Promise<AgentOwnerRoute> {
   if (agent.kind === "role") return routeUpWaitingSession(ctx, conv, wait);
   if (conv.inbox_killed_at || isClosedSession(conv)) return "nobody";
@@ -75,15 +79,19 @@ export async function routeWaitToAgentOwner(
   // (workerSettle.tellParent), stalls and blocks included.
   if (isSpawnedWorker(conv) && String(parent._id) === String(conv.parent_conversation_id) && String(parent.user_id) === String(conv.user_id)) return "told";
   const state = String(conv.thread_state ?? "").split("\n")[0].slice(0, 200);
-  const episode = `${conv.message_count ?? 0}:${state}`;
+  const episode = waitEpisode(conv);
   if (conv.hand_wake_notified_key === episode) return "already";
+  if (wait.reach) {
+    wait.reach.set(parent._id, "owner");
+    return "told";
+  }
   // The parent reads and answers by this ref: one that picks out this session even when another shares its short id.
   const shortId = await distinctShortRef(ctx, conv);
   await enqueuePendingMessage(ctx, parent, parent.user_id, {
     content: formatScheduledTask({
       title: `Session ${shortId} waits on you`,
       waiting: { short_id: shortId, title: (conv.title ?? "").slice(0, 80), why: wait.why, since: wait.since, state },
-      body: `You own it, so its waits are yours to answer: read it with cast read ${shortId} and answer with cast send ${shortId}. If a person must decide, pass it up with cast own ${shortId} --pass-up.`,
+      body: ownedWaitAdvice(shortId),
     }),
     origin: "scheduler",
     client_id: `owner-waits:${conv._id}:${episode}`,

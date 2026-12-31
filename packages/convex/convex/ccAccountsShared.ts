@@ -3,13 +3,16 @@
 
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { hasModelRoom, type ModelPin } from "./lib/modelRoom";
+import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./lib/blockedWorkers";
+import { hasModelRoom, pooledPinOffStore, type ModelPin } from "./lib/modelRoom";
 export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import {
-  isReservedDevice,
+  rankForMachine, type AccountChoice,
+  isReservedDevice, isUnattendedConversation,
   isCiReservation,
+  isRecordsReservation,
   blockedKindsForAgent,
   fallbackProfiles,
   isUsageExhausted,
@@ -34,6 +37,10 @@ import {
 export { isWindowRolled, livePercent, worstUsagePercent, isUsageExhausted, fallbackProfiles, switchUsagePercent, usageStanding, standingLabel, recoveryModeOf };
 export type { UsageStanding, RecoveryMode };
 export type { CcUsage };
+
+export function freshCodexMeter(usage: CcUsage | null | undefined, now: number): boolean {
+  return !!(usage && (usage.session || usage.weekly) && now - usage.fetched_at < 30 * 60_000);
+}
 
 // Per-account usage snapshot the daemon probes from the OAuth usage API
 // (percentages + reset times only — non-secret). Mirrors CcUsageSnapshot in
@@ -93,6 +100,8 @@ const ccAccountsFields = {
   waiting_for_restart: v.optional(v.array(v.string())),
   active_email: v.optional(v.string()),
   active_uuid: v.optional(v.string()),
+  // The daemon understands codex_switch and owns this login.
+  can_switch: v.optional(v.boolean()),
   // When the active account last changed on that machine. A usage snapshot
   // of the active account counts as evidence only if fetched after this;
   // a limit park stamped before it belongs to the previous login.
@@ -265,9 +274,9 @@ type FleetAccounts = {
  * keychain still names the old account while the fleet runs elsewhere. A
  * launch profile counts only while the inventory still shows it with a live
  * setup-token (the daemon drops the record when the token goes, but a stale
- * heartbeat must not pin sessions to a token nobody can source). On the fleet
- * store the launch profile is simply the account the store carries, and
- * nothing about it needs a restart (viaToken false). */
+ * heartbeat must not pin sessions to a token nobody can source), and never a
+ * pooled copy, which runs on the fleet store alone. On that store the launch
+ * profile is the account it carries, with no restart needed (viaToken false). */
 export function fleetAccount(
   accounts: FleetAccounts | undefined | null,
   now: number,
@@ -279,7 +288,7 @@ export function fleetAccount(
   }
   if (accounts.launch_profile) {
     const launch = accounts.profiles.find((p) => p.name === accounts.launch_profile);
-    if (profileHasSetupToken(launch, now)) return { email: launch!.email, profile: launch!.name, viaToken: true };
+    if (!launch?.pool_share_id && profileHasSetupToken(launch, now)) return { email: launch!.email, profile: launch!.name, viaToken: true };
   }
   return { email: accounts.active_email, viaToken: false };
 }
@@ -318,23 +327,6 @@ export function activeTokenProfile(accounts: FleetAccounts | undefined | null, n
   const fleet = fleetAccount(accounts, now);
   if (fleet.profile) return fleet.profile;
   return fleet.email ? tokenBackedProfile(accounts, { email: fleet.email }, now) : undefined;
-}
-
-/** Why `cast spawn --account <name>` cannot launch on a machine with this
- *  inventory, or null. Says nothing when the inventory cannot settle it (none
- *  reported, or a pool host); the machine's daemon refuses those itself. */
-export function accountSpawnProblem(accounts: FleetAccounts | undefined | null, name: string, now: number): string | null {
-  if (!accounts || accounts.fleet_store) return null;
-  const profile = accounts.profiles.find((p) => p.name === name);
-  if (!profile) {
-    const byEmail = accounts.profiles.find((p) => p.email?.toLowerCase() === name.toLowerCase());
-    if (byEmail) return `--account takes a profile name, not an email: that account is saved there as "${byEmail.name}"`;
-    const saved = accounts.profiles.map((p) => p.name).join(", ") || "none";
-    return `no saved account named "${name}" (saved there: ${saved}). Sign into it on that machine, then run: cast accounts save <name>`;
-  }
-  if (profile.pool_share_id || profile.token || profileHasSetupToken(profile, now)) return null;
-  if (name === accounts.launch_profile || (profile.email && profile.email === accounts.active_email)) return null;
-  return `account "${name}" has no launch credential there. Sign into it again on that machine from Settings, or run: cast accounts token ${name}`;
 }
 
 type ContinueDevice = {
@@ -378,11 +370,12 @@ export function continueTargetPin(device: ContinueDevice | undefined, now: numbe
  * (switch ahead moves it with nothing parked), and a running Claude Code keeps
  * the credential it started with, so a message retries the spent account. */
 export function continueNeedsRestart(
-  conv: { pending_api_error_kind?: string | null; cc_account?: string | null },
+  conv: { pending_api_error_kind?: string | null; cc_account?: string | null; agent_type?: string | null },
   device: ContinueDevice | undefined,
   now: number,
 ): boolean {
-  if (conv.pending_api_error_kind === "auth") return true;
+  // A Codex message opens on the login now on disk.
+  if (conv.pending_api_error_kind === "auth") return conv.agent_type !== "codex";
   if (runsPushedLogin(device)) return false;
   if (conv.pending_api_error_kind === "limit" && device?.cc_accounts?.fleet_store === true) return true;
   // An unpinned process runs on the keychain login. That is the fleet account
@@ -416,9 +409,22 @@ export function parkedOnActiveAccount(
   return !!pinned?.email && !!fleet.email && pinned.email === fleet.email;
 }
 
-// Codex logins are per machine and are never pushed to a remote, so a remote
-// device answers for its own panes exactly like a local one — no is_remote
-// exemption here, unlike the Claude pin.
+// Hosts can keep a separate ChatGPT login. Match both member and workspace
+// before relying on a host to follow the primary's next login.
+export type LoginDevice = {
+  device_id: string;
+  is_remote?: boolean;
+  codex_accounts?: { active_email?: string; active_uuid?: string } | null;
+};
+
+export function followsCodexLogin(owner: string | undefined | null, primary: LoginDevice, devices: readonly LoginDevice[]): boolean {
+  if (!owner || owner === primary.device_id) return true;
+  const host = devices.find(d => d.device_id === owner);
+  const login = primary.codex_accounts;
+  return !!host?.is_remote && !!login?.active_email && host.codex_accounts?.active_email === login.active_email &&
+    (!login.active_uuid || host.codex_accounts.active_uuid === login.active_uuid);
+}
+
 type CodexDevice = {
   codex_accounts?: { active_email?: string; profiles: Array<{ name: string; email?: string }> } | null;
 };
@@ -473,11 +479,15 @@ export function resumePinFor(
     cc_account?: string | null;
     cc_account_auto?: boolean | null;
     cc_account_model_pin?: ModelPin | null;
+    cc_pin_fixed?: boolean | null;
     model?: string | null;
   },
   device: ContinueDevice | undefined,
   now: number,
 ): string | undefined {
+  // A trigger's pin is who pays for its run: it holds on a parked or spent account too, and the run fails or waits.
+  if (conv.cc_pin_fixed === true && conv.cc_account) return conv.cc_account;
+  if (pooledPinOffStore(conv.cc_account, device?.cc_accounts?.profiles, fleetAccount(device?.cc_accounts, now).profile)) conv = { ...conv, cc_account: undefined };
   // A session moved alone onto an account with room on its model
   // (lib/modelLimitPins.ts) resumes there, not on the fleet's account.
   const held = heldModelPin(conv, device, now);
@@ -523,6 +533,30 @@ export function heldModelPin(
   return profile && profileHasToken(profile, now) && hasModelRoom(profile.usage, held.family, now) ? conv.cc_account : undefined;
 }
 
+// The recovery decision most recently taken or proposed, so the park card
+// and the notification can EXPLAIN what happened instead of the account
+// silently changing. Written by autoSwitchCheck on every switch, proposal
+// (ask-first mode) and exhaustion, and on every Claude continue.
+// `target_percent` is the chosen account's standing (usageStanding.percent);
+// absent means stale/unknown, the same "no confident number" the meters show.
+const recoveryDecisionValidator = v.object({
+  kind: v.union(
+    v.literal("switch"),
+    v.literal("propose"),
+    v.literal("continue"),
+    v.literal("exhausted"),
+  ),
+  at: v.number(),
+  target_email: v.optional(v.string()),
+  target_name: v.optional(v.string()),
+  target_percent: v.optional(v.number()),
+  from_email: v.optional(v.string()),
+  parked_count: v.optional(v.number()),
+  // The window whose limit pegged on the account being left, e.g.
+  // "Fable (7d)" — what the human sees on the meter that closed.
+  pegged_window: v.optional(v.string()),
+});
+
 // Auto-switch bookkeeping, stored on the primary device row. `attempts` is the
 // per-incident memory that stops the loop from re-trying an account that
 // already parked sessions this window; `exhausted_at` is the UI's "every
@@ -534,6 +568,13 @@ export const ccAutoSwitchStateValidator = v.object({
   attempts: v.optional(v.array(v.object({ profile: v.string(), at: v.number() }))),
   exhausted_at: v.optional(v.number()),
   next_check_at: v.optional(v.number()),
+  codex_proposal: v.optional(v.object({ profile: v.string(), from: v.string(), to: v.string(), count: v.number() })),
+  codex_unmetered_hosts: v.optional(v.array(v.string())),
+  codex_pending: v.optional(v.object({
+    decision: v.optional(recoveryDecisionValidator),
+    resume: v.optional(v.object({ id: v.id("conversations"), owner: v.string(), parked_at: v.number(), client_id: v.optional(v.string()) })),
+    command: v.id("daemon_commands"), at: v.number(), keys: v.array(v.string()), to: v.string(),
+  })),
   // A booked throttleContinueCheck (see accountSwitch.ts): a fresh throttle
   // park books one only when none is already booked for the future.
   throttle_check_at: v.optional(v.number()),
@@ -554,31 +595,9 @@ export const ccAutoSwitchStateValidator = v.object({
       bucket: v.number(),
     }),
   ),
-  // The recovery decision most recently taken or proposed, so the park card
-  // and the notification can EXPLAIN what happened instead of the account
-  // silently changing. Written by autoSwitchCheck on every switch, continue,
-  // proposal (ask-first mode) and exhaustion. `target_percent` is the chosen
-  // account's standing (usageStanding.percent); absent means stale/unknown,
-  // the same "no confident number" the meters show.
-  last_decision: v.optional(
-    v.object({
-      kind: v.union(
-        v.literal("switch"),
-        v.literal("propose"),
-        v.literal("continue"),
-        v.literal("exhausted"),
-      ),
-      at: v.number(),
-      target_email: v.optional(v.string()),
-      target_name: v.optional(v.string()),
-      target_percent: v.optional(v.number()),
-      from_email: v.optional(v.string()),
-      parked_count: v.optional(v.number()),
-      // The window whose limit pegged on the account being left, e.g.
-      // "Fable (7d)" — what the human sees on the meter that closed.
-      pegged_window: v.optional(v.string()),
-    }),
-  ),
+  last_decision: v.optional(recoveryDecisionValidator),
+  // A Codex switch must preserve Claude proposals and manual holds.
+  codex_decision: v.optional(recoveryDecisionValidator),
 });
 
 // Paced plain-continue recovery. Two park kinds (see apiErrorBanner.ts) are
@@ -595,6 +614,16 @@ export const PACED_CONTINUE_KINDS: ReadonlySet<string> = new Set(["throttle", "c
 export const THROTTLE_CONTINUE_DELAY_MS = 60 * 1000;
 export const THROTTLE_CONTINUE_BATCH = RESUME_BURST_BATCH;
 export const THROTTLE_CONTINUE_SPACING_MS = RESUME_BURST_SPACING_MS;
+
+type WakeRow = Parameters<typeof isUnattendedConversation>[0] & { fire_and_forget?: boolean; last_turn_origin?: string };
+
+/** Which stopped session to wake first: 0 when a person waits for it (a person's message started its latest turn), 2
+ *  when nobody watches it (workers, workflow stations, trigger runs, standing sessions), 1 for the rest. */
+export function wakeRank(conv: WakeRow): 0 | 1 | 2 {
+  if (isUnattendedConversation(conv)) return 2;
+  return conv?.last_turn_origin === "person" && !conv.fire_and_forget ? 0 : 1;
+}
+
 // A session that 429s again after our continue is not a new burst: wait longer
 // each time, capped, so a misread usage limit cannot be retried every minute.
 export const THROTTLE_CONTINUE_BACKOFF_CAP_MS = 15 * 60 * 1000;
@@ -626,8 +655,8 @@ export function throttleContinueDueAt(
 }
 
 /** The paced-continue sessions (PACED_CONTINUE_KINDS) to continue on this
- * tick: those whose due time has arrived, oldest park first, capped at the
- * batch. `waiting` counts the ones still inside the delay or backoff — a
+ * tick: those whose due time has arrived, the ones a person waits for first
+ * (wakeRank) and then the oldest park, capped at the batch (`size`). `waiting` counts the ones still inside the delay or backoff — a
  * caller with nothing to send now but some waiting books the next tick for
  * the soonest of them. */
 export function pickThrottleContinueBatch<
@@ -640,19 +669,19 @@ export function pickThrottleContinueBatch<
   // pass (default) waits out the delay and backoff per row; a staged limit
   // release (pickLimitReleaseBatch) has already waited for the reset and the
   // probe, so every row is due at once and only the batch size paces it.
-  opts: { kinds?: ReadonlySet<string>; dueAt?: (c: T) => number } = {},
-): { batch: T[]; remaining: number; waiting: number; nextDueAt: number | null } {
+  opts: { kinds?: ReadonlySet<string>; dueAt?: (c: T) => number; size?: number } = {},
+): { batch: T[]; remaining: number; next?: T; waiting: number; nextDueAt: number | null } {
   const parkedAt = blockedAt;
   const dueAt = opts.dueAt ?? ((c: T): number => throttleContinueDueAt(parkedAt(c), c._id, attempts, now));
   const kinds = opts.kinds ?? PACED_CONTINUE_KINDS;
   const throttled = blocked
     .filter((c) => kinds.has(c.pending_api_error_kind ?? ""))
-    .sort((a, b) => parkedAt(a) - parkedAt(b));
+    .sort((a, b) => wakeRank(a) - wakeRank(b) || parkedAt(a) - parkedAt(b));
   const due = throttled.filter((c) => now >= dueAt(c));
   const waitingRows = throttled.filter((c) => now < dueAt(c));
-  const batch = due.slice(0, THROTTLE_CONTINUE_BATCH);
+  const batch = due.slice(0, opts.size ?? THROTTLE_CONTINUE_BATCH);
   const nextDueAt = waitingRows.length > 0 ? Math.min(...waitingRows.map(dueAt)) : null;
-  return { batch, remaining: due.length - batch.length, waiting: waitingRows.length, nextDueAt };
+  return { batch, remaining: due.length - batch.length, next: due[batch.length], waiting: waitingRows.length, nextDueAt };
 }
 
 // Staged release after a usage-limit reset. The meter says the window rolled,
@@ -690,22 +719,24 @@ export const LIMIT_PROBE_SETTLE_MAX_MS = 5 * 60 * 1000;
  *  - settling: the probe row still carries its pre-probe park (the continue
  *    has not been answered yet) and the settle window is open: look again.
  *  - release: the probe cleared (or settling timed out): the rows to send now
- *    and how many are left for the next tick. */
+ *    (`size` at most), how many are left for the next tick and the first of
+ *    those. */
 export function limitProbeStep<
   T extends { _id?: string; pending_api_error_kind?: string | null; pending_api_error_at?: number | null; updated_at?: number },
 >(
   blocked: T[],
   probe: LimitProbe,
   now: number,
-): { step: "reparked" } | { step: "settling" } | { step: "release"; batch: T[]; remaining: number } {
+  size?: number,
+): { step: "reparked" } | { step: "settling" } | { step: "release"; batch: T[]; remaining: number; next?: T } {
   const parkedAt = blockedAt;
   const sameKind = blocked.filter((c) => (c.pending_api_error_kind ?? "") === probe.kind);
   if (sameKind.some((c) => parkedAt(c) > probe.at)) return { step: "reparked" };
   const probeRow = sameKind.find((c) => c._id === probe.conversation_id);
   if (probeRow && now - probe.at < LIMIT_PROBE_SETTLE_MAX_MS) return { step: "settling" };
   const rest = sameKind.filter((c) => c._id !== probe.conversation_id);
-  const { batch, remaining } = pickThrottleContinueBatch(rest, now, [], { kinds: new Set([probe.kind]), dueAt: () => 0 });
-  return { step: "release", batch, remaining };
+  const { batch, remaining, next } = pickThrottleContinueBatch(rest, now, [], { kinds: new Set([probe.kind]), dueAt: () => 0, size });
+  return { step: "release", batch, remaining, next };
 }
 
 // The browser sign-in round trip, stored on the device row that runs it. The
@@ -745,6 +776,8 @@ export const LOGIN_FLOW_STALE_MS = 6 * 60 * 1000;
 // An account that parked sessions is spent for its rolling 5h window; after
 // that it becomes a candidate again even without fresh usage data.
 export const AUTO_SWITCH_SESSION_WINDOW_MS = 5 * 60 * 60 * 1000;
+// How soon another account must have room for a machine with a dead login to wait for it instead of its person's sign-in.
+export const DEAD_LOGIN_WAIT_MS = 24 * 60 * 60 * 1000;
 // A usage snapshot can overrule an attempt's blackout only if it was fetched
 // this long after the attempt: by then the switch has settled (kill + resume
 // + continue takes a couple of minutes) and a limit the fleet hit right away
@@ -832,12 +865,12 @@ export function recoveryFlags(mode: RecoveryMode) {
 /** A machine row carrying its person's recovery mode. The mode belongs to the
  * person (users.cc_recovery_mode), so every machine they run recovers the same
  * way; a person who never chose one keeps the flags their machine row holds.
- * Remote rows pass through: a cloud host's recovery is recoveryFleet's. */
+ * The roster and the recovery worker both read this projection. */
 export function withPersonRecovery<T extends { is_remote?: boolean | null }>(
   device: T,
   user: { cc_recovery_mode?: RecoveryMode } | null | undefined,
 ): T {
-  if (!user?.cc_recovery_mode || device.is_remote) return device;
+  if (!user?.cc_recovery_mode) return device;
   return { ...device, ...recoveryFlags(user.cc_recovery_mode) };
 }
 
@@ -1039,6 +1072,7 @@ export function decideAutoSwitch(input: {
   // The models the parked sessions run. An account's model-scoped week
   // ("Fable") is spent only for sessions on that model (limitWindows).
   models?: readonly string[];
+  choice?: AccountChoice; // who is on each account, and which are kept for this machine
 }): AutoSwitchDecision {
   const { now, parkedAt, activeEmail, activeSince, profiles, attempts, models } = input;
   const allowSwitch = input.allowSwitch !== false;
@@ -1117,7 +1151,7 @@ export function decideAutoSwitch(input: {
   }
 
   if (allowSwitch) {
-    const candidates = fallbackProfiles(profiles, activeEmail, now, models).filter((p) => {
+    const candidates = rankForMachine(fallbackProfiles(profiles, activeEmail, now, models), input.choice, now).filter((p) => {
       const att = lastAttemptAt(p.name);
       if (att && att >= parkedAt) return false; // switch in flight — wait
       if (att && now - att < AUTO_SWITCH_SESSION_WINDOW_MS) {
@@ -1159,26 +1193,30 @@ export async function listOnlineDevices(
   ctx: { db: any },
   userId: string,
   now: number,
-): Promise<{ online: Doc<"devices">[]; primary: Doc<"devices"> | undefined }> {
+): Promise<{ devices: Doc<"devices">[]; online: Doc<"devices">[]; primary: Doc<"devices"> | undefined }> {
   const devices: Doc<"devices">[] = await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
   const user = await ctx.db.get(userId);
   const online = devices.filter((d) => isDeviceOnline(d, now)).map((d) => withPersonRecovery(d, user));
+  return { devices, online, primary: primaryOnlineDevice(online) };
+}
+
+export function primaryOnlineDevice(online: Doc<"devices">[]) {
   // A reservation keeps automatic placement off a machine, so an unreserved
   // machine is preferred. It does not take away the keychain: when every
   // local machine is reserved (a person reserving their own laptop against
   // line work), one of them still runs account switches, the one with a
   // signed-in account first, while insertSwitchCommands keeps it from
   // reclaiming an offline machine's sessions. A CI reservation holds no
-  // credentials and never qualifies.
+  // credentials and never qualifies, and a machine kept for its records keeps
+  // its account and starts nothing (lib/recordsHold.ts).
   const rank = (d: Doc<"devices">) =>
     (isReservedDevice(d) ? 2 : 0) + ((d.cc_accounts as any)?.active_email ? 0 : 1);
-  const primary = online
-    .filter((d) => !d.is_remote && !isCiReservation(d))
+  return online
+    .filter((d) => !d.is_remote && !isCiReservation(d) && !isRecordsReservation(d))
     .sort((a, b) => rank(a) - rank(b) || b.last_seen - a.last_seen)[0];
-  return { online, primary };
 }
 
 // The named device, if its daemon can still take a sign-in or mint flow. Both
@@ -1293,11 +1331,11 @@ export function isCurrentBlock(conv: { pending_api_error_at?: number | null; upd
  * so limit-kind and local owners are out of scope). Callers pre-filter with
  * isBlockedConversation, which carries the dismissed/agent-type gates. */
 export function isRemoteAuthBlocked(
-  conv: { pending_api_error_kind?: string | null; owner_device_id?: string | null },
+  conv: { pending_api_error_kind?: string | null; owner_device_id?: string | null; agent_type?: string | null },
   remoteDeviceIds: ReadonlySet<string>,
 ): boolean {
   return (
-    conv.pending_api_error_kind === "auth" &&
+    conv.pending_api_error_kind === "auth" && conv.agent_type !== "codex" &&
     !!conv.owner_device_id &&
     remoteDeviceIds.has(conv.owner_device_id)
   );
@@ -1308,7 +1346,7 @@ export function isRemoteAuthBlocked(
 // dismiss button (acknowledgeBlocked), by leaving workers out of a revive
 // (dismissSkippedWorkers), or the daemon made it by refusing a worker's
 // continue (cancelPendingMessage). Only a NEW banner re-flags a cleared row.
-export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
+export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined, session_limit: undefined, recovery_until: undefined } as const;
 
 // A worker that runs inside its parent's process (a Task subagent, a workflow
 // agent) and is parked on a limit takes no message of its own once its parent
@@ -1321,93 +1359,10 @@ export const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_
 export async function releaseUnreachableWorkerPark(ctx: { db: any }, conversationId: any) {
   const conversation = await ctx.db.get(conversationId);
   if (!conversation?.pending_api_error || !runsInParentProcess(conversation)) return;
-  await ctx.db.patch(conversation._id, BLOCKED_FLAG_CLEAR);
+  await ctx.db.patch(conversation._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conversation) });
 }
 
-export { actedBlockedConversations, skippedBlockedWorkers } from "./lib/blockedWorkers";
-
-// The one-line cause a blocked FLEET is reported on — the banner headline and
-// the blocked-notification title both read it here, so a push and the banner
-// can never name different causes for the same incident.
-//
-// Two rules earn their own definition. It is computed over the WHOLE blocked
-// set, the same set whose size the headline states: deriving it from the
-// ACTED set (subagent workers are held out by default) named a cause nothing
-// was in — 44 workers parked on a usage limit left every acted count at zero,
-// and the label fell through to the first entry, "safety review". And the
-// order breaks ties toward the ordinary cause, so "safety review" leads only
-// when it is strictly the largest slice.
-export function blockedHeadlineCause<T extends { pending_api_error_kind?: string | null }>(blocked: T[]): string {
-  const of = (kind: string) => blocked.filter((c) => c.pending_api_error_kind === kind).length;
-  const auth = of("auth");
-  const conn = of("connection");
-  const fatal = of("fatal");
-  const throttle = of("throttle");
-  const safety = of("safety");
-  const context = of("context");
-  // A park with no kind recorded is a usage limit — the original park shape.
-  const limit = blocked.length - auth - conn - fatal - throttle - safety - context;
-  return ([
-    [limit, "usage limits"],
-    [auth, "login"],
-    [throttle, "rate-limit bursts"],
-    [conn, "dropped connections"],
-    [fatal, "api errors"],
-    [context, "full context windows"],
-    [safety, "safety review"],
-  ] as const).reduce((best, cur) => (cur[0] > best[0] ? cur : best))[1];
-}
-
-/** A child that answers to the session or run it works for (its subagent
- *  flag or parent link), until a person takes it over (parent_released_at):
- *  from then on it is theirs, heard like any session they own. Who HEARS a
- *  child reads this; whether it has a process of its own is
- *  runsInParentProcess, a separate question. */
-export function answersToParent(conv: {
-  is_subagent?: boolean | null;
-  parent_conversation_id?: unknown;
-  parent_released_at?: number | null;
-}): boolean {
-  return (conv.is_subagent === true || !!conv.parent_conversation_id) && conv.parent_released_at == null;
-}
-
-/** The blocked-incident push: what parked, counted over the sessions the
- *  person answers for, and the newest park it covers, or null when none is
- *  parked. A child that answers to a parent or a run (answersToParent: a Task
- *  subagent, a `cast spawn --subagent` worker, a flow station) belongs to the
- *  session that started it, which reads its state and revives or drops it;
- *  pushing its park asked the person to act on work they never started (a
- *  Codex reviewer's safety stop read "1 needs safety review (1 subagent)" on
- *  the lock screen). The inbox still lists parked workers under their parent. */
-export function blockedIncidentNotice<
-  T extends { pending_api_error_kind?: string | null; updated_at?: number; is_subagent?: boolean | null; parent_conversation_id?: unknown; parent_released_at?: number | null },
->(blocked: T[]): { title: string; message: string; anchor: T; newestPark: number } | null {
-  const owned = blocked.filter((c) => !answersToParent(c));
-  if (owned.length === 0) return null;
-  const of = (kind: string) => owned.filter((c) => c.pending_api_error_kind === kind).length;
-  const auth = of("auth");
-  const safety = of("safety");
-  const counts: Array<[number, string]> = [
-    [auth, "signed out"],
-    [of("connection"), "dropped mid-response"],
-    [of("fatal"), "failed on an api error"],
-    [of("throttle"), "rate limited by a burst"],
-    [of("context"), "filled their context"],
-    [safety, "stopped for safety review"],
-  ];
-  const limit = owned.length - counts.reduce((n, [c]) => n + c, 0);
-  const parts = [[limit, "hit a usage limit"] as [number, string], ...counts]
-    .filter(([n]) => n > 0)
-    .map(([n, label]) => `${n} ${label}`);
-  const hint = safety > 0 ? "safety stops wait for you" : auth > 0 ? "sign in to revive them" : "revive them from the inbox";
-  const anchor = [...owned].sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0];
-  return {
-    title: `${owned.length} session${owned.length === 1 ? "" : "s"} blocked on ${blockedHeadlineCause(owned)}`,
-    message: `${parts.join(" · ")}. ${hint[0].toUpperCase()}${hint.slice(1)}.`,
-    anchor,
-    newestPark: anchor.updated_at ?? 0,
-  };
-}
+export { actedBlockedConversations, skippedBlockedWorkers, answersToParent, blockedHeadlineCause, blockedIncidentNotice } from "./lib/blockedWorkers";
 
 // The parent-link fields every inbox session row MUST carry so the client can
 // tell a subagent from a top-level session and nest it under its parent;
@@ -1490,9 +1445,10 @@ export function isAgentSpawnedConversation(conv: {
 // Stale-flag sweep: past the revive window the flag stops meaning "current
 // incident" and just pollutes badges/selection — clear it.
 export function shouldSweepStaleFlag(
-  conv: { pending_api_error?: boolean; pending_api_error_at?: number | null; updated_at?: number },
+  conv: { pending_api_error?: boolean; pending_api_error_at?: number | null; updated_at?: number; session_error?: string | null },
   now: number,
 ): boolean {
-  return conv.pending_api_error === true && !isCurrentBlock(conv, now);
+  // A session kept stopped with its machine still says so, however long that lasts.
+  return conv.pending_api_error === true && !isCurrentBlock(conv, now) && conv.session_error !== RECORDS_KEPT_NOTE;
 }
 

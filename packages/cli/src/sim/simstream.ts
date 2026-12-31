@@ -285,6 +285,8 @@ export async function startSimStream(
   // A write after the helper died is an EPIPE on the socket, not a crash.
   child.stdin?.on("error", () => {});
   const write = (line: string) => {
+    // One line is one command: a value holding a line break would be a second one.
+    if (/[\x00-\x1f]/.test(line)) return;
     if (!stopped && child.stdin?.writable) child.stdin.write(`${line}\n`);
   };
   return {

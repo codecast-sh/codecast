@@ -512,7 +512,7 @@ export async function flowMapView(ctx: Ctx, workspace: string, viewer: string, n
       const c = m.get(node) ?? m.set(node, zeroStep()).get(node)!;
       countRun(c, r, now, waiting);
       countRun(flowTotal, r, now, waiting);
-    } else if (r.task_id) {
+    } else if (r.task_id || r.change_id) {
       const c = offLive.get(node) ?? offLive.set(node, { ...zeroStep(), label: (r.graph_nodes ?? []).find((n: any) => n.id === node)?.label ?? stationWords(node) }).get(node)!;
       countRun(c, r, now, waiting);
       countRun(offTotal, r, now, waiting);

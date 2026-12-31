@@ -38,9 +38,12 @@ export async function reconcilePendingMessageCoverage(options: {
       if (result.access !== "granted" || result.coverage?.kind !== "command-ids") continue;
       const confirmed = [...new Set([...result.coverage.commandIds, ...(result.delivery?.settled ?? [])])]
         .filter(id => requested.includes(id));
-      if (confirmed.length) options.settle(conversationId, confirmed);
-      const cancelled = result.delivery?.cancelled?.filter(id => requested.includes(id) && !result.coverage!.commandIds.includes(id));
-      if (cancelled?.length) options.drop?.(conversationId, cancelled);
+      // The server lists a cancelled send as settled too. It is only dropped here: a settled row says the send went,
+      // and the plan card lets go of the person's notes on that.
+      const cancelled = (result.delivery?.cancelled ?? []).filter(id => requested.includes(id) && !result.coverage!.commandIds.includes(id));
+      const went = confirmed.filter(id => !cancelled.includes(id));
+      if (went.length) options.settle(conversationId, went);
+      if (cancelled.length) options.drop?.(conversationId, cancelled);
       const failed = result.delivery?.failed.filter(id => requested.includes(id) && !confirmed.includes(id)) ?? [];
       // Never received, past the grace, in no outbox: the send was lost on
       // the way, and the person must see it failed (and retry) rather than

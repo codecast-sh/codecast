@@ -17,6 +17,7 @@ import {
   normalizeGithubIssue,
 } from "../issueMapping";
 import type { IssueProviderAdapter } from "./types";
+import { getInstallationToken } from "../githubAppToken";
 
 export const githubAdapter: IssueProviderAdapter = {
   id: "github",
@@ -27,10 +28,10 @@ export const githubAdapter: IssueProviderAdapter = {
     if (!repo) return null;
     const installation = teamId
       ? (await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository: repo, team_id: teamId })) ??
-        (await ctx.runQuery(internal.githubApp.getPersonalInstallationForRepo, { repository: repo, user_id: userId }))
+        (await ctx.runQuery(internal.githubApp.getPersonalInstallationForRepo, { repository: repo, user_id: userId, team_id: teamId }))
       : await ctx.runQuery(internal.githubApp.getInstallationForRepo, { repository: repo, user_id: userId });
     if (!installation) return null;
-    const token = await ctx.runAction(internal.githubApp.getInstallationToken, {
+    const token = await getInstallationToken(ctx, {
       installation_id: installation.installation_id,
     });
     return token?.token ? { token: token.token } : null;
@@ -128,7 +129,7 @@ export const githubAdapter: IssueProviderAdapter = {
     for (const installation of installations) {
       let repos: Array<{ full_name: string; html_url?: string }> = installation.repositories ?? [];
       if (installation.repository_selection === "all") {
-        const token = await ctx.runAction(internal.githubApp.getInstallationToken, {
+        const token = await getInstallationToken(ctx, {
           installation_id: installation.installation_id,
         });
         repos = await scrubbingErrors(undefined, [token.token], () => githubIssuesApi.listInstallationRepos(token.token));

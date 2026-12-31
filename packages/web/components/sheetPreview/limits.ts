@@ -3,8 +3,7 @@
 // Past a cap the grid shows the part that fits and says how much is missing
 // (rows, columns), or declines the file (bytes) and leaves Download.
 
-/** Bytes of the file itself, refused before anything is fetched or parsed. */
-export const SHEET_PREVIEW_MAX_FILE_BYTES = 10 * 1024 * 1024;
+// The size of the file, the parse budget and the stall limit are shared by every kind of preview: filePreview/limits.ts.
 /** Rows and columns the grid keeps; the rest is counted so the footer can say how many. */
 export const SHEET_PREVIEW_MAX_ROWS = 5_000;
 export const SHEET_PREVIEW_MAX_COLS = 100;
@@ -34,7 +33,3 @@ export const SHEET_PREVIEW_MAX_LINKS = 5_000;
  * read together. An ordinary 10 MB workbook inflates to a few times that.
  */
 export const SHEET_PREVIEW_ZIP = { entries: 1_000, entryBytes: 48 * 1024 * 1024, totalBytes: 96 * 1024 * 1024 } as const;
-/** A parse that runs this long is cut off; the tab never waits on a file. */
-export const SHEET_PREVIEW_PARSE_TIMEOUT_MS = 30_000;
-/** A download that sends no byte for this long is given up on. */
-export const SHEET_PREVIEW_STALL_MS = 30_000;

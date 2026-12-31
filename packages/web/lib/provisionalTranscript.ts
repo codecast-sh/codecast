@@ -14,6 +14,7 @@ export type ProvisionalRowFacts = {
   message_count?: number | null;
   started_at?: number | null;
   updated_at?: number | null;
+  has_pending?: boolean | null;
   fork_status?: string | null;
 };
 
@@ -27,6 +28,13 @@ export type ProvisionalUserRow = {
 
 export const PROVISIONAL_ROW_PREFIX = "provisional-last-user:";
 
+/** Whether a session has begun although no message of it counts yet: its first
+ *  one is on the server's rail, waiting for the agent to take it. Such a row
+ *  is not a blank session, whichever window or device started it. */
+export function firstMessageOnItsWay(row: Pick<ProvisionalRowFacts, "message_count" | "has_pending"> | undefined | null): boolean {
+  return !!row && !(row.message_count ?? 0) && !!row.has_pending;
+}
+
 export function provisionalLastUserRow(
   convId: string,
   row: ProvisionalRowFacts | undefined | null,
@@ -35,7 +43,7 @@ export function provisionalLastUserRow(
   if (!convId || !row || loadedCount > 0) return null;
   if (row.fork_status === "copying") return null;
   const content = row.last_user_message?.trim();
-  if (!content || !(row.message_count ?? 0)) return null;
+  if (!content || !((row.message_count ?? 0) || firstMessageOnItsWay(row))) return null;
   return {
     _id: `${PROVISIONAL_ROW_PREFIX}${convId}`,
     role: "user",

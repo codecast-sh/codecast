@@ -72,6 +72,7 @@ describe("entityUrl", () => {
     expect(entityUrl(site, { entity_type: "task", entity_id: "t1" })).toBe("https://codecast.sh/tasks/t1");
     expect(entityUrl(site, { entity_type: "doc", entity_id: "d1" })).toBe("https://codecast.sh/docs/d1");
     expect(entityUrl(site, { entity_type: "plan", entity_id: "p1" })).toBe("https://codecast.sh/plans/p1");
+    expect(entityUrl(site, { entity_type: "change", entity_id: "chg-7" })).toBe("https://codecast.sh/changes/chg-7");
   });
   test("chat deep-links to the message", () => {
     expect(entityUrl(site, { entity_type: "chat_channel", entity_id: "c1", chat_message_id: "m9" })).toBe("https://codecast.sh/chat/c1?m=m9");
@@ -362,7 +363,7 @@ describe("digest sweep", () => {
       user_id: ADA,
       status: "pending",
       question: "Which buyer first?",
-      options: [{ label: "Lloyds" }, { label: "Marex" }],
+      options: [{ label: "Northgate" }, { label: "Harbour" }],
       blocking: false,
       conversation_id: "conversations_1",
       created_at: now - 20 * MIN,

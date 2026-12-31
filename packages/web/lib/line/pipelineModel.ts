@@ -28,6 +28,9 @@ export type PipelineRun = {
   project_path?: string | null;
   current_node_id?: string | null;
   task_title?: string | null;
+  /** The change it is an attempt at, when that has a record. */
+  change_title?: string | null;
+  change_short_id?: string | null;
   task_short_id?: string | null;
   node_statuses?: ReadonlyArray<{ node_id: string; status: string; outcome?: string; session_id?: string; started_at?: number; completed_at?: number }> | null;
   created_at: number;
@@ -217,7 +220,7 @@ export function changesHere(flow: PipelineFlow, runs: readonly PipelineRun[]): M
   for (const r of runs) {
     if (!LIVE.has(r.status) || !r.current_node_id) continue;
     const at = ids.has(r.current_node_id) ? r.current_node_id : segmentTopOf(r.current_node_id);
-    if (ids.has(at)) out.set(at, [...(out.get(at) ?? []), { name: r.task_title || "a change", id: r._id }]);
+    if (ids.has(at)) out.set(at, [...(out.get(at) ?? []), { name: r.change_title || r.task_title || "a change", id: r._id }]);
   }
   return out;
 }

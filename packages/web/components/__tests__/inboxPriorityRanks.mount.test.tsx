@@ -40,7 +40,7 @@ afterAll(() => {
 const { getFunctionName } = await import("convex/server");
 const asked: string[] = [];
 // One-shot reads (the host's polled priorities feeder) are recorded with the subscriptions.
-const client = { query: async (ref: unknown) => { try { asked.push(getFunctionName(ref as never)); } catch {} return null; }, mutation: async () => null };
+const client = { query: async (ref: unknown) => { try { asked.push(getFunctionName(ref as never)); } catch {} return null; }, mutation: async () => null, connectionState: () => ({ isWebSocketConnected: true }), subscribeToConnectionState: () => () => {} };
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({
   ...convexReact,

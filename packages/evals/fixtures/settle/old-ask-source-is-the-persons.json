@@ -1,0 +1,137 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "an ask from an older check that named no wording: the agent's question to the person is read back from then, 28 messages ago",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The hinge packs arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe hinge packs arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The curtain rails arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe curtain rails arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The timber boards arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe timber boards arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The sand paper arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe sand paper arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The drill bits arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe drill bits arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The glue tubes arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe glue tubes arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The wall hooks arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe wall hooks arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The cable ties arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe cable ties arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The floor tiles arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe floor tiles arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The light bulbs arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe light bulbs arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The shelf brackets arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe shelf brackets arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The window film arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe window film arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The door handles arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe door handles arrived.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The paint samples arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe paint samples arrived.\n</session-message>"
+      }
+    ],
+    "rowsThen": [
+      {
+        "role": "assistant",
+        "content": "The disk alarm is built and passed its trial on the spare machine. Installing it on the live server restarts the shop's till for about a minute. Shall I install it tonight, yes or no? I won't touch the live server until you say."
+      }
+    ],
+    "context": {
+      "requests": [
+        "set up an alarm for when the shop's server disk fills"
+      ],
+      "people": [
+        "Mara Lind"
+      ]
+    }
+  }
+}

@@ -1,4 +1,6 @@
+import { connectionEnc } from "../credentials.testkit";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "../lib/publicDns.testkit";
 import { getFunctionName } from "convex/server";
 import schema from "../schema";
 import { makeFakeDb, schemaIndexes } from "../testDb";
@@ -6,10 +8,11 @@ import * as ingest from "../ingest";
 import * as tokenConnectors from "../tokenConnectors";
 import * as app from "./app";
 import { appHttp } from "../lib/appHttp";
-import { encryptConnectionSecret } from "../tokenConnectors";
 import { hashToken } from "../apiTokens";
 import { publishedKeys } from "../lib/codecastSigning";
 import { generateSigningKey, pathAndQueryOf, verifyCodecastRequest } from "@codecast/shared/contracts/codecastSignature";
+
+beforeEach(() => knowPublicHosts("api.union.example", "app.acme.dev", "app.example.com", "api.acme.com", "api.x.example", "app.test"));
 
 const h = (fn: any) => fn._handler;
 const KEY = "test-connection-secrets-key";
@@ -68,7 +71,7 @@ async function world(opts: { manifest?: unknown; routes?: Record<string, (call: 
           provider: "app",
           team_id: "team_1",
           connected_by: "u1",
-          access_token_enc: await encryptConnectionSecret(SECRET, KEY),
+          access_token_enc: await connectionEnc(SECRET, KEY),
           config: { base_url: BASE },
           granted_scopes: [],
           created_at: 1,
@@ -271,6 +274,16 @@ describe("read", () => {
     expect(audit).toMatchObject({ status: "ok", http_status: 200, conversation_id: "c1", workspace: "team:team_1" });
     expect(audit.args_hash).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(audit)).not.toContain("PII");
+  });
+
+  test("a person who hides their address reaches the product by id, shown or hidden after the fact", async () => {
+    const w = await world({ routes: { [`GET ${BASE}/codecast/history/c1`]: () => Response.json({}) } });
+    const call = () => app.appCall(w.actionCtx("u1"), "read", { ...TEAM, conversation_id: "sess-1", source: "union", name: "history.timeline", args_json: '{"contact_id":"c1"}' }, w.fetchImpl);
+    await call();
+    expect(header(w.calls.at(-1)!, "x-codecast-actor")).toBe("person=ada@acme.io; session=jx7abcd");
+    await w.db.patch("u1", { hide_email: true });
+    await call();
+    expect(header(w.calls.at(-1)!, "x-codecast-actor")).toBe("person=u1; session=jx7abcd");
   });
 
   test("a response over 256 KB is refused; a hang is cut off", async () => {

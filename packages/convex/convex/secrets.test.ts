@@ -2,13 +2,13 @@
 // the workspaces the caller holds, a ciphertext is bound to its workspace, an
 // agent's read is recorded against its session, and a request filled by a
 // person wakes the asking session without the value in the message.
+import { vaultDec, vaultEnc } from "./credentials.testkit";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
 import { hashToken } from "./apiTokens";
-import { decryptSecret, encryptSecret } from "./secrets";
 import { SECRET_APPROVAL_TTL_MS, isPresenceRequired } from "@codecast/shared/contracts/secrets";
 import { formatVaultDeclined, parseVaultReady } from "@codecast/shared/contracts";
-import { ANA_TOKEN, BEN_TOKEN, CAT_TOKEN, STRIPE, answer, api, read, seed, tallyUses, touch, useVaultTestEnv } from "./secrets.testkit";
+import { ANA_TOKEN, BEN_TOKEN, CAT_TOKEN, STRIPE, answer, api, read, seed, tallyUses, touch, useVaultTestEnv, daemonFeed } from "./secrets.testkit";
 import { isHumanOnlyCategory } from "./lib/decisionCategory";
 
 setDefaultTimeout(60_000);
@@ -64,7 +64,7 @@ test("another team's member cannot list, read, reveal, change or delete a team s
   await expect(as(cat).action(api.secrets.create, { name: "x", kind: "key", payload: { value: "x-value-1" }, team_id: acme })).rejects.toThrow(/Forbidden/);
   // The redaction feed holds only what the caller can read.
   await as(cat).action(api.secrets.create, { name: "beta-key", kind: "key", payload: { value: "beta-value-123456" }, team_id: beta });
-  const red = await t.action(api.secrets.redactionValues, { api_token: CAT_TOKEN });
+  const red = await daemonFeed(t, CAT_TOKEN);
   expect(red.values).toEqual([{ name: "beta-key", value: "beta-value-123456" }]);
 });
 
@@ -79,9 +79,9 @@ test("a personal secret is its owner's alone", async () => {
 test("a ciphertext moved to another workspace does not decrypt", async () => {
   const { t, as, ana, acme, beta } = await seed();
   const made = await as(ana).action(api.secrets.create, { name: "stripe-test", kind: "key", payload: { value: STRIPE }, team_id: acme });
-  const enc = await encryptSecret({ value: STRIPE }, `team:${acme}`);
-  expect(await decryptSecret(enc, `team:${acme}`)).toEqual({ value: STRIPE });
-  expect(await decryptSecret(enc, `team:${beta}`)).toBeNull();
+  const enc = await vaultEnc({ value: STRIPE }, `team:${acme}`);
+  expect(await vaultDec(enc, `team:${acme}`)).toEqual({ value: STRIPE });
+  expect(await vaultDec(enc, `team:${beta}`)).toBeNull();
   // Re-keyed in place: the row now claims Ana's personal workspace, which she holds.
   await t.run(async (ctx: any) => ctx.db.patch(ctx.db.normalizeId("secrets", made.id), { workspace: `user:${ana}` }));
   const r = await as(ana).action(api.secrets.reveal, { ref: made.short_id });
@@ -96,13 +96,14 @@ test("cliRead records one read per secret naming the session, and bumps use", as
   const r = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test", "staging"], conversation: "jx7ana1", purpose: "run" });
   expect(r.secrets.map((s: any) => [s.name, s.payload])).toEqual([["stripe-test", { value: STRIPE }], ["staging", { username: "admin", password: "pw-staging-1" }]]);
   await tallyUses(t);
-  const { rows, reads } = await t.run(async (ctx: any) => ({
-    rows: await ctx.db.query("secrets").collect(),
+  const { uses, reads } = await t.run(async (ctx: any) => ({
+    uses: await ctx.db.query("secret_uses").collect(),
     reads: (await ctx.db.query("secret_events").collect()).filter((e: any) => e.kind === "read"),
   }));
   expect(reads).toHaveLength(2);
   for (const e of reads) expect(e).toMatchObject({ conversation_id: conv, purpose: "run", actor_user_id: ana });
-  for (const row of rows) expect(row).toMatchObject({ use_count: 1, last_used_by_conversation: conv, last_used_at: expect.any(Number) });
+  expect(uses).toHaveLength(2);
+  for (const row of uses) expect(row).toMatchObject({ use_count: 1, last_used_by_conversation: conv, last_used_at: expect.any(Number) });
   const evs = await as(ana).query(api.secrets.events, { ref: "stripe-test" });
   expect(evs[0]).toMatchObject({ kind: "read", session_short_id: "jx7ana1", session_title: "Wire up billing", actor_name: "Ana" });
   expect(await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["nope"], purpose: "get" })).toMatchObject({ error: expect.stringMatching(/cast vault request nope/) });
@@ -199,7 +200,7 @@ test("the redaction version moves on every value write and delete, and the event
   const v3 = (await t.query(api.secrets.redactionVersion, { api_token: ANA_TOKEN })).version;
   expect(new Set([v0, v1, v2]).size).toBe(3);
   expect(v3).toBe(v2);
-  const red = await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+  const red = await daemonFeed(t, ANA_TOKEN);
   // The rotated-away value stays in the feed while it is restorable.
   expect(red).toEqual({ version: v2, values: [{ name: "k", value: "value-two-12345" }, { name: "k", value: "value-one-12345" }] });
 
@@ -207,7 +208,7 @@ test("the redaction version moves on every value write and delete, and the event
   await as(ana).mutation(api.secrets.updateMeta, { ref: "k", name: "k2" });
   const v4 = (await t.query(api.secrets.redactionVersion, { api_token: ANA_TOKEN })).version;
   expect(v4).not.toBe(v3);
-  expect((await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values[0]).toEqual({ name: "k2", value: "value-two-12345" });
+  expect((await daemonFeed(t, ANA_TOKEN)).values[0]).toEqual({ name: "k2", value: "value-two-12345" });
 
   expect(await as(ana).mutation(api.secrets.remove, { ref: made.short_id })).toMatchObject({ removed: true });
   expect((await t.query(api.secrets.redactionVersion, { api_token: ANA_TOKEN })).version).not.toBe(v4);
@@ -230,8 +231,9 @@ test("Ask first: an agent's read files one decision for the session, Approve let
   expect(held.message).toContain(`dormant naming ${held.needs_approval.decision}`);
   expect(JSON.stringify(held)).not.toContain(STRIPE);
   const decision = await t.run(async (ctx: any) => ctx.db.query("session_decisions").first());
-  expect(decision.question).toBe("Wire up billing asks to use stripe-live");
-  expect(decision.context_md).toStartWith("Why: refund order 123\n\n");
+  expect(decision.question).toBe("Allow a protected key? “refund order 123” (the session's words)");
+  expect(decision.context_md).toStartWith("**Risk:** ");
+  expect(decision.context_md).toMatch(/Asked for: stripe-live \(sec-\d+\), by “Wire up billing” \(jx7ana1\)\.$/);
   expect(decision.options.map((o: any) => o.label)).toEqual(["Approve for this session", "Deny"]);
   expect(decision.conversation_id).toBe(conv);
   // Proposed as access, which only a person holds.
@@ -242,12 +244,11 @@ test("Ask first: an agent's read files one decision for the session, Approve let
   expect((await read(t, ["stripe-live"])).needs_approval.decision).toBe(held.needs_approval.decision);
   expect(await t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).length)).toBe(1);
   // A repeat without a why keeps the asked one; a newer why rewrites the open decision's context.
-  expect((await t.run(async (ctx: any) => ctx.db.query("session_decisions").first())).context_md).toStartWith("Why: refund order 123\n\n");
+  expect((await t.run(async (ctx: any) => ctx.db.query("session_decisions").first())).question).toContain("“refund order 123”");
   expect((await read(t, ["stripe-live"], { why: "refund order 456 too" })).needs_approval.decision).toBe(held.needs_approval.decision);
   const rewritten = await t.run(async (ctx: any) => ctx.db.query("session_decisions").collect());
   expect(rewritten.length).toBe(1);
-  expect(rewritten[0].context_md).toStartWith("Why: refund order 456 too\n\n");
-  expect(rewritten[0].question).toBe("Wire up billing asks to use stripe-live");
+  expect(rewritten[0].question).toBe("Allow a protected key? “refund order 456 too” (the session's words)");
   // No session to approve: refused, never silently read.
   expect(await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-live"], purpose: "get" })).toMatchObject({ error: expect.stringMatching(/Ask first/) });
   // A person's reveal on the web takes a passkey, one grant per reveal.
@@ -442,8 +443,8 @@ test("a redaction fetch is not a read: it counts no use and records one copy per
   await as(ana).action(api.secrets.create, { name: "a", kind: "key", payload: { value: "value-a-123456" }, team_id: acme });
   await as(ana).action(api.secrets.create, { name: "b", kind: "login", payload: { username: "u", password: "value-b-123456" }, sites: ["example.com"], team_id: acme });
   await as(ana).action(api.secrets.create, { name: "c", kind: "key", payload: { value: "value-c-123456" }, personal: true });
-  expect((await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values).toHaveLength(3);
-  await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+  expect((await daemonFeed(t, ANA_TOKEN)).values).toHaveLength(3);
+  await daemonFeed(t, ANA_TOKEN);
   const evs = await t.run(async (ctx: any) => ctx.db.query("secret_events").collect());
   expect(evs.filter((e: any) => e.kind !== "created").map((e: any) => [e.kind, e.secret_name]).sort()).toEqual([["redaction_sync", "a"], ["redaction_sync", "b"], ["redaction_sync", "c"]]);
   expect((await as(ana).query(api.secrets.list, {})).map((r: any) => r.use_count ?? 0)).toEqual([0, 0, 0]);
@@ -499,7 +500,7 @@ test("the redaction feed holds an Ask first value only once a person approved on
   await as(ana).action(api.secrets.create, { name: "plain", kind: "key", payload: { value: "plain-value-123456" }, team_id: acme });
   await as(ana).action(api.secrets.create, { name: "stripe-live", kind: "key", payload: { value: STRIPE }, team_id: acme });
   await as(ana).mutation(api.secrets.setAskFirst, { ref: "stripe-live", ask_first: true });
-  const before = await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+  const before = await daemonFeed(t, ANA_TOKEN);
   expect(before.values).toEqual([{ name: "plain", value: "plain-value-123456" }]);
   expect(JSON.stringify(before)).not.toContain(STRIPE);
 
@@ -508,41 +509,19 @@ test("the redaction feed holds an Ask first value only once a person approved on
   await answer(t, as, ana, held.needs_approval.decision, 0);
   // The approval moves the version, so the daemon refetches and now holds it.
   expect((await t.query(api.secrets.redactionVersion, { api_token: ANA_TOKEN })).version).not.toBe(v0);
-  const after = await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+  const after = await daemonFeed(t, ANA_TOKEN);
   expect(after.values).toContainEqual({ name: "stripe-live", value: STRIPE });
   const syncs = async (name: string) => (await t.run(async (ctx: any) => ctx.db.query("secret_events").collect())).filter((e: any) => e.kind === "redaction_sync" && e.secret_name === name);
   expect(await syncs("stripe-live")).toHaveLength(1);
   // Every rotate in the workspace makes the daemon refetch; a value it already holds is no new copy, so the trail keeps its approvals and reads.
   for (let i = 0; i < 3; i++) {
     await as(ana).action(api.secrets.rotate, { ref: "plain", payload: { value: `plain-value-${i}-123456` } });
-    await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+    await daemonFeed(t, ANA_TOKEN);
   }
   expect(await syncs("stripe-live")).toHaveLength(1);
   const kinds = (await as(ana).query(api.secrets.events, { ref: "stripe-live" })).map((e: any) => e.kind);
   expect(kinds).toContain("approved");
   expect(kinds).toContain("approval_requested");
-});
-
-test("concurrent reads of one secret never write its row, and one later tally counts them all", async () => {
-  const { t, as, ana, acme, conv } = await seed();
-  await as(ana).action(api.secrets.create, { name: "plain", kind: "key", payload: { value: "plain-value-123456" }, team_id: acme });
-  const before = await t.run(async (ctx: any) => (await ctx.db.query("secrets").first()));
-  const got = await Promise.all(Array.from({ length: 5 }, () => t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["plain"], conversation: "jx7ana1", purpose: "get" })));
-  for (const r of got) expect(r.secrets[0].payload).toEqual({ value: "plain-value-123456" });
-  // The reads left the row as it was: concurrent reads have nothing to conflict on.
-  expect(await t.run(async (ctx: any) => ctx.db.get(before._id))).toEqual(before);
-  const id = before._id;
-  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(5);
-  // The burst's other scheduled tallies find nothing new and write nothing.
-  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(0);
-  expect(await t.run(async (ctx: any) => ctx.db.get(id))).toMatchObject({ use_count: 5, last_used_by_conversation: conv });
-  // The tally above ran at once, where production waits USE_TALLY_DELAY_MS for reads to commit, so a
-  // read in the same millisecond as the burst's last would sit at last_used_at and go uncounted.
-  const tallied = (await t.run(async (ctx: any) => ctx.db.get(id))).last_used_at;
-  while (Date.now() <= tallied) await new Promise((r) => setTimeout(r, 1));
-  await read(t, ["plain"]);
-  await tallyUses(t);
-  expect((await as(ana).query(api.secrets.show, { ref: "plain" })).use_count).toBe(6);
 });
 
 test("a read naming one secret twice, by name and by short id, reads, counts, logs and asks once", async () => {
@@ -710,7 +689,7 @@ test("an Ask first approval ends with a new value, after its TTL, and with its s
   };
   const decision = async () => t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).at(-1));
   await approve();
-  expect((await decision()).context_md).toMatch(/12 hours at most/);
+  expect((await decision()).context_md).toMatch(/for 12 hours, whichever is sooner/);
 
   // A rotate is a value the person never approved: the session asks again.
   await as(ana).action(api.secrets.rotate, { ref: "stripe-live", payload: { value: "sk_" + "live_rotatedVALUE1234567890" } });
@@ -726,7 +705,7 @@ test("an Ask first approval ends with a new value, after its TTL, and with its s
   await t.run(async (ctx: any) => {
     for (const a of await ctx.db.query("secret_approvals").collect()) await ctx.db.patch(a._id, { at: Date.now() - SECRET_APPROVAL_TTL_MS - 1 });
   });
-  expect((await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values).toContainEqual({ name: "stripe-live", value: STRIPE });
+  expect((await daemonFeed(t, ANA_TOKEN)).values).toContainEqual({ name: "stripe-live", value: STRIPE });
   expect((await read(t, ["stripe-live"])).needs_approval).toBeDefined();
   await answer(t, as, ana, (await decision()).short_id, 0);
 
@@ -734,7 +713,7 @@ test("an Ask first approval ends with a new value, after its TTL, and with its s
   await t.run(async (ctx: any) => ctx.db.patch(conv, { status: "completed" }));
   expect((await read(t, ["stripe-live"])).error).toMatch(/your own live agent session/);
   // Its last transcript lines still sync after it ends, so the value stays redacted.
-  expect((await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values).toContainEqual({ name: "stripe-live", value: STRIPE });
+  expect((await daemonFeed(t, ANA_TOKEN)).values).toContainEqual({ name: "stripe-live", value: STRIPE });
 });
 
 test("switching Ask first clears its approvals, withdraws an open decision and moves the redaction version; remove withdraws too", async () => {
@@ -748,7 +727,7 @@ test("switching Ask first clears its approvals, withdraws an open decision and m
   await as(ana).mutation(api.secrets.setAskFirst, { ref: "stripe-live", ask_first: false, grant: off });
   // The daemon refetches at once, and the value is redacted from now on.
   expect(await version(t)).not.toBe(v0);
-  expect((await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values).toContainEqual({ name: "stripe-live", value: STRIPE });
+  expect((await daemonFeed(t, ANA_TOKEN)).values).toContainEqual({ name: "stripe-live", value: STRIPE });
   expect(await decisionStatus(t, open)).toBe("withdrawn");
   expect(await t.run(async (ctx: any) => (await ctx.db.query("secret_approvals").collect()).length)).toBe(0);
   expect((await read(t, ["stripe-live"])).secrets[0].payload).toEqual({ value: STRIPE });
@@ -817,14 +796,14 @@ test("the redaction feed carries a rotated-away value while it is restorable, an
   const { t, as, ana, acme } = await seed();
   await as(ana).action(api.secrets.create, { name: "k", kind: "key", payload: { value: "leaked-value-123456" }, team_id: acme });
   await as(ana).action(api.secrets.rotate, { ref: "k", payload: { value: "fresh-value-1234567" } });
-  const red = await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+  const red = await daemonFeed(t, ANA_TOKEN);
   expect(red.values).toEqual([{ name: "k", value: "fresh-value-1234567" }, { name: "k", value: "leaked-value-123456" }]);
   await t.run(async (ctx: any) => {
     for (const r of await ctx.db.query("secret_versions").collect()) await ctx.db.patch(r._id, { expires_at: Date.now() - 1 });
   });
   await t.mutation((anyApi as any).secrets.purgeExpiredVersions, {});
   expect(await version(t)).not.toBe(red.version);
-  expect((await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values).toEqual([{ name: "k", value: "fresh-value-1234567" }]);
+  expect((await daemonFeed(t, ANA_TOKEN)).values).toEqual([{ name: "k", value: "fresh-value-1234567" }]);
   // The value went with its version.
   expect(await t.run(async (ctx: any) => (await ctx.db.query("secret_values").collect()).length)).toBe(1);
 });
@@ -849,12 +828,12 @@ test("a row written before the split reads from its inline ciphertext, and moveV
   const workspace = `team:${acme}`;
   const now = Date.now();
   const id = await t.run(async (ctx: any) => {
-    const row = await ctx.db.insert("secrets", { workspace, team_id: acme, short_id: "sec-901", name: "old", kind: "key", status: "ready", value_enc: await encryptSecret({ value: "old-current-123456" }, workspace), created_by: ana, created_at: now, updated_at: now, version_count: 1 });
-    await ctx.db.insert("secret_versions", { secret_id: row, workspace, value_enc: await encryptSecret({ value: "old-previous-12345" }, workspace), rotated_at: now, rotated_by: ana, expires_at: now + 60_000 });
+    const row = await ctx.db.insert("secrets", { workspace, team_id: acme, short_id: "sec-901", name: "old", kind: "key", status: "ready", value_enc: await vaultEnc({ value: "old-current-123456" }, workspace), created_by: ana, created_at: now, updated_at: now, version_count: 1 });
+    await ctx.db.insert("secret_versions", { secret_id: row, workspace, value_enc: await vaultEnc({ value: "old-previous-12345" }, workspace), rotated_at: now, rotated_by: ana, expires_at: now + 60_000 });
     return row;
   });
   expect(await as(ana).action(api.secrets.reveal, { ref: "old" })).toEqual({ payload: { value: "old-current-123456" } });
-  expect((await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values.map((x: any) => x.value)).toEqual(["old-current-123456", "old-previous-12345"]);
+  expect((await daemonFeed(t, ANA_TOKEN)).values.map((x: any) => x.value)).toEqual(["old-current-123456", "old-previous-12345"]);
 
   await t.mutation((anyApi as any).secrets.moveValuesOut, {});
   await t.mutation((anyApi as any).secrets.moveValuesOut, { table: "secret_versions" });
@@ -982,12 +961,12 @@ test("every value the redaction feed sends is on its secret's trail, once per us
   await as(ana).action(api.secrets.create, { name: "plain", kind: "key", payload: { value: "plain-value-123456" }, team_id: acme });
   const trail = async () => (await as(ana).query(api.secrets.events, { ref: "plain" })).filter((e: any) => e.kind === "redaction_sync").map((e: any) => e.actor_name);
   // Any holder of the token can call the feed; the copy it takes is named.
-  for (let i = 0; i < 3; i++) await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
-  await t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN });
+  for (let i = 0; i < 3; i++) await daemonFeed(t, ANA_TOKEN);
+  await daemonFeed(t, BEN_TOKEN);
   expect((await trail()).sort()).toEqual(["Ana", "Ben"]);
   // A new value is a new copy.
   await as(ben).action(api.secrets.rotate, { ref: "plain", payload: { value: "plain-value-654321" } });
-  await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+  await daemonFeed(t, ANA_TOKEN);
   expect(await trail()).toHaveLength(3);
   // Loading a value to redact is not a use.
   expect((await as(ana).query(api.secrets.show, { ref: "plain" })).use_count).toBeUndefined();
@@ -999,23 +978,23 @@ test("an Ask first value its user already holds stays in their feed until a new 
   // Read while ordinary, then switched to Ask first after a suspected leak.
   expect((await read(t, ["stripe-live"])).secrets).toHaveLength(1);
   await as(ana).mutation(api.secrets.setAskFirst, { ref: "stripe-live", ask_first: true });
-  expect((await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values).toContainEqual({ name: "stripe-live", value: STRIPE });
+  expect((await daemonFeed(t, ANA_TOKEN)).values).toContainEqual({ name: "stripe-live", value: STRIPE });
   // Ben never read it: the feed his token reaches does not hold it.
-  expect(JSON.stringify(await t.action(api.secrets.redactionValues, { api_token: BEN_TOKEN }))).not.toContain(STRIPE);
+  expect(JSON.stringify(await daemonFeed(t, BEN_TOKEN))).not.toContain(STRIPE);
   // A person replaces the value after the leak: the new one has reached nobody yet, the leaked one stays redacted.
   await as(ana).action(api.secrets.rotate, { ref: "stripe-live", payload: { value: "sk_" + "test_rotatedVALUE000111222333" } });
-  const after = (await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values.map((x: any) => x.value);
+  const after = (await daemonFeed(t, ANA_TOKEN)).values.map((x: any) => x.value);
   expect(after).toEqual([STRIPE]);
   // A person's passkey reveal reaches their screen, not their agents: the feed, which the agent's token reads, still lacks it.
   const v0 = await version(t);
   const grant = await touch(t, as, ana, "reveal", "stripe-live");
   expect((await as(ana).action(api.secrets.reveal, { ref: "stripe-live", grant })).payload).toEqual({ value: "sk_" + "test_rotatedVALUE000111222333" });
   expect(await version(t)).toBe(v0);
-  expect(JSON.stringify(await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN }))).not.toContain("sk_" + "test_rotatedVALUE000111222333");
+  expect(JSON.stringify(await daemonFeed(t, ANA_TOKEN))).not.toContain("sk_" + "test_rotatedVALUE000111222333");
   // An agent's read of it does put it there.
   await answer(t, as, ana, (await read(t, ["stripe-live"])).needs_approval.decision, 0);
   expect((await read(t, ["stripe-live"])).secrets[0].payload).toEqual({ value: "sk_" + "test_rotatedVALUE000111222333" });
-  expect((await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values).toContainEqual({ name: "stripe-live", value: "sk_" + "test_rotatedVALUE000111222333" });
+  expect((await daemonFeed(t, ANA_TOKEN)).values).toContainEqual({ name: "stripe-live", value: "sk_" + "test_rotatedVALUE000111222333" });
 });
 
 test("a value the feed sent in the millisecond of a rotate counts for the value it sent, not the new one", async () => {
@@ -1027,9 +1006,9 @@ test("a value the feed sent in the millisecond of a rotate counts for the value 
   const frozen = realNow() + 60_000;
   Date.now = () => frozen;
   try {
-    await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+    await daemonFeed(t, ANA_TOKEN);
     await as(ana).action(api.secrets.rotate, { ref: "stripe-tie", payload: { value: "sk_" + "test_tieVALUE000111222333" } });
-    const after = (await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN })).values.map((x: any) => x.value);
+    const after = (await daemonFeed(t, ANA_TOKEN)).values.map((x: any) => x.value);
     expect(after).toEqual([STRIPE]);
   } finally {
     Date.now = realNow;
@@ -1041,7 +1020,7 @@ test("the redaction feed pairs every value with its secret when the ciphertexts 
   // More than CIPHER_BATCH * CIPHER_READS_IN_FLIGHT values, so several readers each take several batches.
   const n = 70;
   for (let i = 0; i < n; i++) await as(ana).action(api.secrets.create, { name: `k${i}`, kind: "key", payload: { value: `value-${i}-abcdef` }, team_id: acme });
-  const red = await t.action(api.secrets.redactionValues, { api_token: ANA_TOKEN });
+  const red = await daemonFeed(t, ANA_TOKEN);
   expect(red.values).toHaveLength(n);
   for (const v of red.values) expect(v.value).toBe(`value-${v.name.slice(1)}-abcdef`);
 });

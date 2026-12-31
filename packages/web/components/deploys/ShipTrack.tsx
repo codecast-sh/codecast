@@ -8,6 +8,9 @@ import { Check, Loader2, X } from "lucide-react";
 import type { RunState, Step, StepState } from "../../lib/deploys/board";
 import "./deploys.css";
 
+/** What each mark says to a reader who cannot see it. */
+const STEP_WORDS: Record<StepState, string> = { done: "done", active: "in progress", waiting: "waiting", failed: "failed", idle: "not begun", unknown: "not recorded" };
+
 export function ShipTrack({ track, steps, state, word }: {
   /** The steps drawn, in order. */
   track: readonly Step[];
@@ -19,10 +22,10 @@ export function ShipTrack({ track, steps, state, word }: {
 }) {
   return (
     <div className="dpp-track">
-      <ol className="dpp-stepper" aria-label={state.word}>
+      <ol className="dpp-stepper" aria-label="Steps">
         {track.map((s, i) => (
-          <li key={s.word} className="dpp-step" data-state={steps[i]}>
-            <i aria-hidden>{steps[i] === "done" ? <Check strokeWidth={3} /> : steps[i] === "failed" ? <X strokeWidth={3} /> : steps[i] === "active" ? <Loader2 className="animate-spin" /> : null}</i>{s.word}
+          <li key={s.word} className="dpp-step" data-state={steps[i]} aria-label={`${s.word}: ${STEP_WORDS[steps[i] ?? "idle"]}`} title={steps[i] === "unknown" ? "Not recorded" : undefined}>
+            <i aria-hidden>{steps[i] === "done" ? <Check strokeWidth={3} /> : steps[i] === "failed" ? <X strokeWidth={3} /> : steps[i] === "active" ? <Loader2 className="animate-spin" /> : steps[i] === "unknown" ? "?" : null}</i>{s.word}
           </li>
         ))}
       </ol>
@@ -34,7 +37,7 @@ export function ShipTrack({ track, steps, state, word }: {
 
 /** Where a stopped change stands, in its own words: folded to three lines until the reader asks for the rest (a stopped
  *  run's reason can be a whole review). Measured, not guessed: a short one shows whole with no toggle. */
-function Detail({ text }: { text: string }) {
+export function Detail({ text }: { text: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);

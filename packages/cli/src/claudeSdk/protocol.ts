@@ -44,6 +44,7 @@ export type SdkPermissionAnswer =
 
 /** The host's whole state, sent on every hello and after each change. */
 export interface SdkHostState {
+  exitReason?: string;
   /** The session the host was started for; its files are named after it. */
   sessionId: string;
   /** The session Claude is in now. A /clear starts a new one inside the same process. */

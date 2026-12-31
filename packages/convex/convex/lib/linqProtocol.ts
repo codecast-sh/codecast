@@ -8,6 +8,7 @@
 // gateway/strangers.ts, gateway/pairing.ts).
 import { hmacSha256Hex, timingSafeEqualHex } from "./hmac";
 import { sha256Hex } from "./awsSigV4";
+import { memberHandle } from "@codecast/shared/chat";
 import { PROTECTED_CATEGORIES } from "@codecast/shared/contracts/decisionCategory";
 
 // ── Webhook signatures ──────────────────────────────────────────────────────
@@ -162,8 +163,45 @@ export function pairCodeIn(text: string): string | null {
   return /^\d{6}$/.test(clean) ? clean : null;
 }
 
-export const PAIRED_REPLY = "You're paired. Agents text you here when they need you, and when you reply, the answer goes back to the agent that asked. Anything else you text reaches your personal agent. Text STOP any time to turn texts off.";
-export const PAIR_CODE_BAD_REPLY = "That code has expired or doesn't match. Open Settings > Phone in codecast for a new one.";
+// The prefix distinguishes tokens from ordinary words in texts to agents.
+// Twelve independent symbols from 30 choices give over 58 random bits.
+const TOKEN_ALPHABET = "23456789ABCDEFGHJKMNPQRTUVWXYZ";
+
+export function newPairToken(): string {
+  let token = "CC7";
+  while (token.length < 15) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(16))) {
+      if (byte >= 240) continue; // Eight equally likely values per symbol.
+      token += TOKEN_ALPHABET[byte % TOKEN_ALPHABET.length];
+      if (token.length === 15) break;
+    }
+  }
+  return token.replace(/^CC7(.{4})(.{4})(.{4})$/, "CC7-$1-$2-$3");
+}
+
+/** Allow whitespace between any characters, including within the prefix. */
+export function pairTokenIn(text: string): string | null {
+  const match = /\bC\s*C\s*7(?:[\s‐‑–-]*[A-Z0-9]){12}\b/i.exec(text);
+  return match ? match[0].toUpperCase().replace(/[^A-Z0-9]/g, "") : null;
+}
+
+export function hashPairToken(token: string): Promise<string> {
+  return sha256Hex(`linq-token:${token.replaceAll("-", "")}`);
+}
+
+export function pairedReply(user: { _id?: string; name?: string; email?: string; github_username?: string }): string {
+  const email = user.email?.trim();
+  const masked = email?.match(/^([^@])[^@]*(@[^@]+)$/);
+  const name = user.name?.replace(/\S+@\S+/g, "").trim();
+  const address = masked && `${masked[1]}***${masked[2]}`;
+  // Never derive a fallback handle from the unmasked email local part.
+  const handle = memberHandle({ _id: user._id, github_username: user.github_username, hide_email: true });
+  const account = name && address ? `${name} (${address})` : name || address || (handle ? `@${handle}` : "a codecast account");
+  return `This phone is paired with ${account} on codecast. A reply goes back to the agent that asked. Anything else reaches your personal agent. Text UNPAIR to disconnect this phone or STOP to turn off texts.`;
+}
+
+export const PAIR_CONFLICT_REPLY = "This phone is paired with another codecast account. Text UNPAIR to free it, then send the pairing text again.";
+export const PAIR_CODE_BAD_REPLY = "That pairing code is invalid or expired. Open Settings > Text messages in codecast for a new one.";
 
 export function appOrigin(): string {
   return (process.env.SITE_URL || "https://codecast.sh").replace(/\/+$/, "");
@@ -171,7 +209,7 @@ export function appOrigin(): string {
 
 /** The one reply a number with no pairing gets. */
 export function strangerReply(): string {
-  return `Hi, this is codecast. This number only talks to people who paired their phone. Sign in and open Settings > Phone to pair yours: ${appOrigin()}/settings/phone`;
+  return `Hi, this is codecast. This number only talks to people who paired their phone. Sign in to pair yours at ${appOrigin()}/settings/phone`;
 }
 
 // ── Decisions by text ───────────────────────────────────────────────────────

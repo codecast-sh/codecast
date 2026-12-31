@@ -90,6 +90,7 @@ describe("a stopped turn releases the queue", () => {
   function fixture(agent_status: string) {
     const db = makeFakeDb({
       users: [{ _id: "owner" }],
+      authSessions: [{ _id: "auth-session", userId: "owner", expirationTime: Date.now() + 60_000 }],
       conversations: [{ _id: "conv", user_id: "owner", session_id: "session" }],
       managed_sessions: [{ _id: "managed", user_id: "owner", conversation_id: "conv", session_id: "session", agent_status, agent_status_updated_at: 100, last_heartbeat: 100 }],
       pending_messages: [{ _id: "pm1", conversation_id: "conv", from_user_id: "owner", owner_user_id: "owner", content: "instead", created_at: 1, status: "held", queued: true, retry_count: 0 }],

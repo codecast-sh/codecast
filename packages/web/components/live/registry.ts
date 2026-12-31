@@ -1,6 +1,7 @@
 // Product views for live artifacts, one per doc type. A product registers its
 // view here (a one-line lazy import) and receives LiveViewProps.
-import { lazy, type ComponentType, type ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
+import { lazy } from "../../lib/lazyNamed";
 import type { ArtifactElement, ArtifactPosition, ArtifactType } from "@codecast/shared/artifacts";
 import type { LiveHandle } from "./useLiveArtifact";
 

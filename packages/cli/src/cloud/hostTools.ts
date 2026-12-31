@@ -37,6 +37,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { lastErrorLine, spawnSync } from "../proc.js";
 import { isCodecastHookCommand, isCodecastOwnedHomePath } from "../codecastOwned.js";
+import { AGY_INSTALL_KEPT_SH, AGY_NO_UPDATES_SH } from "../agyUpdates.js";
 import { INSTALLABLE_CLIENTS, parseClientVersion, readInstalledClientVersions, type InstallableClient } from "../remote/agentAuth.js";
 import { remoteHome, shq, sshBase, sshDestination, type RemoteHost } from "../remote/session-move.js";
 import { ghWrapperInstallSnippet, realGhFunction, REAL_GH_REL } from "./ghWrapper.js";
@@ -929,8 +930,9 @@ export function clientInstallSnippet(client: InstallableClient, version: string 
     // pi is the node script of @mariozechner/pi-coding-agent (daemon.ts matches its process by that path).
     case "pi": return `command -v pi >/dev/null 2>&1 || bun install -g @mariozechner/pi-coding-agent${ver ? `@${ver}` : ""} >/dev/null 2>&1`;
     // Antigravity CLI: Google's installer writes ~/.local/bin/agy and takes no
-    // version (agy updates itself), so it installs unpinned.
-    case "agy": return `command -v agy >/dev/null 2>&1 || (curl ${CURL_LIMITS} https://antigravity.google/cli/install.sh | bash) >/dev/null 2>&1`;
+    // version (agy updates itself), so it installs unpinned. A machine with a
+    // never-touch list keeps a file already there (agyUpdates.ts).
+    case "agy": return `command -v agy >/dev/null 2>&1 || ${AGY_INSTALL_KEPT_SH} || (curl ${CURL_LIMITS} https://antigravity.google/cli/install.sh | bash) >/dev/null 2>&1`;
   }
 }
 
@@ -962,6 +964,7 @@ ${code}
 umask 022
 exec </dev/null
 ${HOST_TOOLS_PATH}
+${AGY_NO_UPDATES_SH}
 INSTALL=${install ? 1 : 0}
 ${install ? MAC_BREW_SH : "BREW=0"}
 [ "$(uname -s)" = Linux ] || INSTALL=0

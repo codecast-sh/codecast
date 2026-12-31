@@ -326,6 +326,11 @@ describe("orgProposals.withdraw and list", () => {
     const listed = await listProposals(ctx, ME as any, { team_id: TEAM });
     expect(listed.map((p: any) => [p.short_id, p.status, p.counts.total])).toEqual([["op-2", "open", 1], ["op-1", "withdrawn", 1]]);
     expect((await listProposals(ctx, ME as any, { team_id: TEAM, status: "open" })).map((p: any) => p.short_id)).toEqual([b.short_id]);
+    // Asked for, an open proposal brings its changes as get sends them; a settled one never does.
+    const [open, settled] = await listProposals(ctx, ME as any, { team_id: TEAM, open_changes: true });
+    expect(open.changes).toEqual((await readProposal(ctx, ME as any, b.short_id)).changes);
+    expect(settled.changes).toBeUndefined();
+    expect(listed[0].changes).toBeUndefined();
     // A team member reads the team's proposals; a personal read finds none.
     expect((await readProposal(ctx, MATE as any, b.short_id)).changes[0].line).toBe("retire @growth");
     expect(await listProposals(ctx, ME as any, {})).toEqual([]);

@@ -14,14 +14,13 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as net from "node:net";
-import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
 import { HLS_PORT, NOVNC_PORT, RTSP_PORT, SCREEN_DISPLAY } from "./hostScreen.js";
 import { SHOT_TEMP_KIND } from "./shotFile.js";
-import { freePort } from "./instance.js";
+import { freePort, ownPortBlock } from "../portBlock.js";
+import { sshSocketOption, sshSocketPath } from "../remote/sshSocket.js";
 import { agentTempPath } from "../tempFiles.js";
 import { hostScreenUrl } from "@codecast/shared/contracts";
 
@@ -36,7 +35,7 @@ export const TUNNEL_IDLE_SECONDS = 600;
 
 /** The control socket for one kind of tunnel to one host, and the file naming its local ports. */
 export function tunnelSocket(host: RemoteHost, kind: string): string {
-  return path.join(os.tmpdir(), `cast-${kind}-${host.user}-${host.address.replace(/[^\w.]/g, "_")}`);
+  return sshSocketPath(kind, host);
 }
 
 /**
@@ -65,14 +64,15 @@ export async function ensureHostTunnel(
     spawnSync("ssh", ["-S", socket, "-O", "exit", target], { stdio: "ignore", timeout: 5_000 });
   }
   const localPorts: number[] = [];
-  for (const p of remotePorts) localPorts.push((await portAnswers(p)) ? await freePort() : p);
+  // On a shared machine the forward goes on a port only this user can reach, so never on the host's own number.
+  for (const p of remotePorts) localPorts.push(ownPortBlock() || (await portAnswers(p)) ? await freePort() : p);
   const r = spawnSync(
     "ssh",
     [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
      "-o", "ConnectTimeout=20", "-o", "BatchMode=yes",
      "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
      "-o", "ExitOnForwardFailure=yes",
-     "-o", "ControlMaster=yes", "-o", `ControlPath=${socket}`, "-o", `ControlPersist=${TUNNEL_IDLE_SECONDS}`,
+     "-o", "ControlMaster=yes", "-o", sshSocketOption(socket), "-o", `ControlPersist=${TUNNEL_IDLE_SECONDS}`,
      "-f", "-N",
      ...remotePorts.flatMap((p, i) => ["-L", `127.0.0.1:${localPorts[i]}:127.0.0.1:${p}`]),
      target],

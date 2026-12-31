@@ -1229,6 +1229,39 @@ div.ch-reaction-tip {
   cursor: wait;
 }
 
+.ch-slack-connected {
+  background: color-mix(in srgb, var(--sol-green) 7%, transparent);
+}
+
+.ch-slack-connected-check {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin: -2px 5px 0 0;
+  vertical-align: middle;
+  color: var(--sol-green);
+}
+
+.ch-slack-connected-close {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  color: var(--sol-text-dim);
+}
+
+.ch-slack-connected-close:hover {
+  background: var(--sol-bg-highlight);
+  color: var(--sol-text);
+}
+
+.ch-slack-connected-close:focus-visible {
+  outline: 2px solid var(--sol-blue);
+  outline-offset: 2px;
+}
+
 .ch-slack-connect-checking {
   color: var(--sol-text-dim);
   background: transparent;

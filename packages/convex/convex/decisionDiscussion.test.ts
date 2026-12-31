@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { decisionOwner, discussionTurns } from "./decisionDiscussion";
+import { decisionOwner, discussion, discussionTurns } from "./decisionDiscussion";
 import { formatDecisionDiscussion, parseDecisionDiscussion } from "@codecast/shared/contracts";
 
 // Every decision has a session to discuss it with (ct-58330): the session
@@ -214,5 +214,21 @@ describe("discussionTurns", () => {
     const seeded = seed({ messages: [msg(1, "user", collapsed), msg(2, "assistant", "Because of the cap.")] });
     const [turn] = await discussionTurns(seeded.ctx, { _id: "session_decisions_d1" as any, short_id: "sd-9", discussion: [ask] });
     expect(turn.reply?.text).toBe("Because of the cap.");
+  });
+});
+
+describe("who asked", () => {
+  const asker = async (hide: boolean) => {
+    const MATE = "users_mate" as any;
+    const { ctx, tables } = seed();
+    tables.users.push({ _id: MATE, email: "samvit@acme.dev", ...(hide ? { hide_email: true } : {}) });
+    tables.team_memberships.push({ _id: "m2", user_id: MATE, team_id: TEAM, role: "member" });
+    tables.session_decisions.push(decision({ discussion: [{ conversation_id: "conversations_lead" as any, user_id: MATE, text: "Why?", client_id: "c1", at: NOW }] }));
+    const as = { ...ctx, auth: { async getUserIdentity() { return { subject: `${HOST}|session` }; } } };
+    return ((await (discussion as any)._handler(as, { decision_id: "sd-9" })) as any).turns.map((t: any) => t.by);
+  };
+  test("a nameless person who shows their address reads as the part before the @, and one who hides it as the neutral word", async () => {
+    expect(await asker(false)).toEqual(["samvit"]);
+    expect(await asker(true)).toEqual(["Teammate"]);
   });
 });

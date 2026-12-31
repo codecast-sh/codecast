@@ -107,7 +107,7 @@ describe("the line per machine", () => {
   const on = (deviceId: string, r: Row) => ({ ...r, owner_device_id: deviceId });
   const waitAt = (t: number) => (r: any) => machineWaitSince({ ...r, ...deriveLiveAt(r, t) });
 
-  test("every session the rule keeps out of Needs You is in its machine's count, over the generated rows", () => {
+  test("every session the rule keeps out of Needs You is in its machine's count once it has waited 15 minutes, over the generated rows", () => {
     let kept = 0;
     for (let seed = 1; seed <= 200; seed++) {
       const rows = genProjectableRows(seed, 80, EPOCH).map((r) => on("mac", r));
@@ -120,17 +120,18 @@ describe("the line per machine", () => {
       const [line] = machineWaits(rows as any[], (r) => machineWaitSince(r), EPOCH);
       if (!line) continue;
       const counted = new Set(line.rows.map((w) => (w.row as any)._id));
-      for (const r of heldOut as any[]) expect(counted.has(r._id), `s${seed} ${r._id}`).toBe(true);
+      for (const r of heldOut as any[]) expect(counted.has(r._id), `s${seed} ${r._id}`).toBe(EPOCH - machineWaitSince(r)! >= MACHINE_WAIT_SHOWN_MS);
       kept += heldOut.length;
     }
     expect(kept).toBeGreaterThan(100);
   });
 
-  test("it shows once a wait passes 15 minutes, with every waiting session, longest first", () => {
-    const rows = [on("mac", row({ _id: "new", pending_since: EPOCH - MIN })), on("mac", row({ _id: "old", pending_since: EPOCH - MACHINE_WAIT_SHOWN_MS + 1 }))];
+  test("it shows once a wait passes 15 minutes, with the sessions that waited that long, longest first", () => {
+    const rows = [on("mac", row({ _id: "new", pending_since: EPOCH - MIN })), on("mac", row({ _id: "next", pending_since: EPOCH - MACHINE_WAIT_SHOWN_MS + 2 })), on("mac", row({ _id: "old", pending_since: EPOCH - MACHINE_WAIT_SHOWN_MS + 1 }))];
     expect(machineWaits(rows, waitAt(EPOCH), EPOCH)).toEqual([]);
     const [line] = machineWaits(rows, waitAt(EPOCH + 1), EPOCH + 1);
-    expect(line.rows.map((w) => w.row._id)).toEqual(["old", "new"]);
+    expect(line.rows.map((w) => w.row._id)).toEqual(["old"]);
+    expect(machineWaits(rows, waitAt(EPOCH + 2), EPOCH + 2)[0].rows.map((w) => w.row._id)).toEqual(["old", "next"]);
     expect(line.since).toBe(EPOCH - MACHINE_WAIT_SHOWN_MS + 1);
   });
 

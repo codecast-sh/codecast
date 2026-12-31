@@ -28,6 +28,7 @@ export function answerBubbleShape(row: Doc<"session_decisions">) {
     answer_index: row.answer_index,
     answer_text: row.answer_text,
     answer_json: row.answer_json,
+    answer_unconfirmed: row.answer_unconfirmed,
     answered_by: row.answered_by,
     task_id: row.task_id,
     station: row.station,

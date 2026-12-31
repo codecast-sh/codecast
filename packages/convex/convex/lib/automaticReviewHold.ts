@@ -17,6 +17,7 @@ import type { CallScope } from "../modelCalls";
 import { gateOf, isPrAuthor } from "./changeApprovalRows";
 import { AUTOMATIC_REVIEW_CLAIM_MS, reviewHead, type AutomaticReview } from "./automaticReview";
 import { GITHUB, encodePath, rest } from "./githubRest";
+import { runBehindPullRequest } from "./runRepository";
 
 /** A pull request this new waits for its automatic review: a codecast run opening it reports it in that time. */
 const AUTOMATIC_REVIEW_GRACE_MS = 2 * 60_000;
@@ -37,7 +38,7 @@ export type Claim =
 export async function claimHead(ctx: { db: any }, args: { repository: string; pr_number: number; head_sha: string }): Promise<Claim> {
   const repository = normalizeRepository(args.repository);
   const now = Date.now();
-  const run = await ctx.db.query("workflow_runs").withIndex("by_pr", (q: any) => q.eq("pr.repository", repository).eq("pr.number", args.pr_number)).first();
+  const run = await runBehindPullRequest(ctx, repository, args.pr_number);
   if (run) return { action: "run_behind" };
   const rows: Doc<"pull_requests">[] = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", repository).eq("number", args.pr_number)).collect();
   if (!rows.length) return { action: "no_record" };

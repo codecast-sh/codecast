@@ -97,7 +97,7 @@ export interface CastScanDeps {
 async function defaultBridgeTabs(): Promise<BridgeTab[] | null> {
   const ep = await bridgeEndpointIfConfigured();
   if (!ep) return null;
-  const unscoped: CdpEndpoint = typeof ep === "number" ? ep : { port: ep.port, token: ep.token };
+  const unscoped: CdpEndpoint = typeof ep === "number" ? ep : { ...(ep.host ? { host: ep.host } : {}), port: ep.port, token: ep.token };
   return readCdpJson<BridgeTab[]>(unscoped, "/json/list", 10_000);
 }
 

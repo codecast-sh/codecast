@@ -28,6 +28,7 @@ import { withCiRun } from "@codecast/shared/contracts/volumeWatch";
 import { announceDeploy, releaseSha } from "./ingestDeploys";
 import { withoutOptedOut } from "./lib/ingestOptOut";
 import { purgeOptedOutPage } from "./lib/optOutPurge";
+import { retentionProblem } from "./lib/momentText";
 import { purgeReplayMoments } from "./lib/optOutMoments";
 import { countKey, moveGroupCount, type GroupCounts } from "./lib/groupCounts";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
@@ -105,7 +106,7 @@ export const createSource = mutation({
   handler: async (ctx, args) => {
     const { userId, db, workspaceKey } = await scopeOf(ctx, args);
     if (args.base_url !== undefined && args.provider !== "app") invalidScope("A base url belongs to an app source");
-    const configProblem = sourceConfigProblem(args.provider, args.config);
+    const configProblem = sourceConfigProblem(args.provider, args.config) ?? retentionProblem(args.config);
     if (configProblem) invalidScope(configProblem);
     const name = normalizeSourceName(args.name);
     if (!name || name.length > INGEST_LIMITS.name_chars) invalidScope("A source needs a name");
@@ -240,7 +241,7 @@ export const updateSource = mutation({
     if (args.project !== undefined) patch.project_id = (await resolveWorkspaceProject(ctx, row.workspace, args.project))?._id;
     if (args.fingerprint_prefix !== undefined) patch.fingerprint_prefix = args.fingerprint_prefix.trim() || undefined;
     if (args.config) {
-      const configProblem = sourceConfigProblem(row.provider, args.config);
+      const configProblem = sourceConfigProblem(row.provider, args.config) ?? retentionProblem(args.config);
       if (configProblem) invalidScope(configProblem);
       // A setting not named stays as it was (`cast sources set` names one at a time).
       patch.config = { ...row.config, ...args.config };

@@ -191,9 +191,9 @@ export function lastSaid(graph: Pick<WorkflowGraph, "nodes">, completed: readonl
 }
 
 /** How a run ended, said to the session it came from; `detail` (what the last round found) follows the stop's words. */
-export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; endLabel: string; failed: boolean; failReason?: string; lastOutput?: string; landed?: boolean; whole?: boolean; detail?: string }): string {
+export function runEndMessage(graph: WorkflowGraph, opts: { ref?: string; endLabel: string; failed: boolean; failReason?: string; lastOutput?: string; landed?: boolean; whole?: boolean; detail?: string }): string {
   const flow = graph.label || graph.name;
-  const on = opts.taskId ? ` on ${opts.taskId}` : "";
+  const on = opts.ref ? ` on ${opts.ref}` : "";
   const handed = opts.failed ? null : handedRole(opts.lastOutput);
   // Handed to the role behind the run: nothing merged, and the server ends the run at Live once the role's merge is.
   if (handed) return `The ${flow} run${on} handed its merge to @${handed}: @${handed}'s merge is off, so @${handed} merges the change itself. The run ends at Live once that merge goes live; nothing is waiting on this session for it meanwhile.`;
@@ -202,8 +202,14 @@ export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; end
     const said = (opts.lastOutput ?? "").replace(ANSI, "").replace(/^\s*```[^\n]*\n[\s\S]*?(^\s*```\s*$|(?![\s\S]))/gm, "").split("\n").map((l) => l.trim()).filter(Boolean).pop();
     // Words that open with the end's own name ("Live: e180ae0 on …") say it once.
     const words = !said || said.startsWith("{") ? `${opts.endLabel}.` : said.startsWith(`${opts.endLabel}:`) ? (/[.!?]$/.test(said) ? said : `${said}.`) : `${opts.endLabel}. ${said}`;
+    // When a change reaches Live, the owning session wakes to monitor and validate it in production before pinning done,
+    // even if the output also carries a follow-up command (such as republishing a line profile).
+    if (opts.endLabel === "Live") {
+      return `The ${flow} run${on} is over: ${words} Monitor and validate the change in production (check the live surface, logs, events, or arm a trigger if validation needs a soak window), then pin done once validated.`;
+    }
     // Words that leave a step to someone (a command to run) are not "nothing more is waiting".
-    return /`[^`]+`/.test(words) ? `The ${flow} run${on} is over: ${words}` : `The ${flow} run${on} is over: ${words} Nothing more is waiting on this session for it.`;
+    if (/`[^`]+`/.test(words)) return `The ${flow} run${on} is over: ${words}`;
+    return `The ${flow} run${on} is over: ${words} Nothing more is waiting on this session for it.`;
   }
   const why = (opts.failReason ?? "it failed").replace(/^Stopped:\s*/, "").replace(/\.$/, "");
   // A stop that says all of it (whole_stop, or the runner's own words naming its restart) stands as it is.
@@ -229,14 +235,14 @@ export function sentBackWords(stage: string, times: number): string {
 
 /**
  * A gate's answer, said to the session whose change it was about. A note that only repeats the choice says nothing.
- * It names the change (its task, else its branch): a session with several runs in flight hears every run's answer in
+ * It names the change (its id, else its task, else its branch): a session with several runs in flight hears every run's answer in
  * the same words, and one that cannot tell them apart spends turns matching each to its run.
  */
-export function gateAnswerMessage(gateLabel: string, choice: string, note: string | undefined, change?: { taskId?: string; branch?: string }): string {
+export function gateAnswerMessage(gateLabel: string, choice: string, note: string | undefined, change?: { ref?: string; branch?: string }): string {
   const words = choice.replace(/^\[.\]\s*/, "").replace(/\s*::.*$/, "").trim();
   const said = (note ?? "").trim();
   const plain = (s: string) => s.replace(/[.!\s]+$/, "").toLowerCase();
   const own = said && plain(said) !== plain(words) ? ` Their note: ${/[.!?]$/.test(said) ? said : `${said}.`}` : "";
-  const on = change?.taskId || change?.branch ? ` on ${change.taskId || change.branch}` : "";
+  const on = change?.ref || change?.branch ? ` on ${change.ref || change.branch}` : "";
   return `${gateLabel}: ${words}${on}.${own} The run goes on; this session will hear how it ends.`;
 }

@@ -24,9 +24,10 @@ describe("cast flow merge", () => {
       expect(merge.slice(0, 6)).toEqual(["pr", "merge", String(PR), "--squash", "--match-head-commit", head]);
       expect(merge).not.toContain("--admin");
       // Every merge takes its turn under the repository's lease, asked again before the merge and released after it.
-      expect(s.posts.map((p) => p.path === "/cli/repo-lease" ? `lease ${p.body.op}` : p.path)).toEqual(["/cli/workflow-runs/merge-proof", "/cli/workflow-runs/clear", "/cli/line/merge/check", "lease take", "lease renew", "/cli/line/merge/record", "lease release"]);
+      expect(s.posts.map((p) => p.path === "/cli/repo-lease" ? `lease ${p.body.op}` : p.path)).toEqual(["/cli/workflow-runs/merge-proof", "/cli/workflow-runs/clear", "/cli/line/merge/check", "lease take", "lease renew", "/cli/workflow-runs/ask-landing", "/cli/line/merge/record", "lease release"]);
+      expect([s.posts[2].body, s.posts[5].body]).toEqual([{ run_id: "run_1", head_sha: head }, { run_id: "run_1", head_sha: head, going: true }]);
       expect(s.posts[1].body).toEqual({ run_id: "run_1", head_sha: head, why: `CI green on ${head.slice(0, 10)} against ${s.main().slice(0, 10)} and the review said ship` });
-      expect(s.posts[5].body).toEqual({ run_id: "run_1", sha: r.line, branch: BRANCH, into: "main", pr_url: PR_URL });
+      expect(s.posts[6].body).toEqual({ run_id: "run_1", sha: r.line, branch: BRANCH, into: "main", pr_url: PR_URL });
       expect(s.trees.every((t) => !existsSync(t))).toBe(true);
     } finally { s.done(); }
   }, T);
@@ -189,6 +190,19 @@ describe("cast flow merge", () => {
     } finally { s.done(); }
   }, T);
 
+  test("a Ship that reaches the head only by a rebase git does not find merges nothing, and the mark is taken back", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("b.txt", "bee\n"), other = s.main();
+      s.ci(head);
+      s.answers["/cli/workflow-runs/ask-landing"] = (b) => ({ refused: null, shown: b.going ? { head_sha: other, rebases: [{ from: other, to: head }] } : null });
+      const r = await s.run();
+      expect(r.code).toBe(2);
+      expect(r.line).toContain(`the Ship covers ${other.slice(0, 10)}, and git does not confirm that ${head.slice(0, 10)} is a rebase of it`);
+      expect([s.merged(), s.posts.filter((p) => p.path === "/cli/workflow-runs/ask-landing").map((p) => p.body.going)]).toEqual([false, [true, false]]);
+    } finally { s.done(); }
+  }, T);
+
   test("a change that edits CI sends that to the server, whose refusal without a person's Ship comes back verbatim", async () => {
     const s = setup();
     try {
@@ -206,6 +220,73 @@ describe("cast flow merge", () => {
       expect(existsSync(join(s.runDir, "ci-approved.json"))).toBe(false);
     } finally { s.done(); }
   }, T);
+
+  test("another run's approval of the CI edit that reaches the head only by a rebase git does not find clears nothing, whoever started this run", async () => {
+    const s = setup();
+    try {
+      const head = s.branch(".github/workflows/ci.yml", "on: push\n"), other = s.main();
+      s.ci(head, s.main(), { ci_changed: true });
+      s.proof.ci_held = { held: true, why: "w", card: "sd-1", shown: { head_sha: other, rebases: [{ from: other, to: head }] } };
+      const r = await s.run();
+      expect(r.code).toBe(2);
+      expect(r.line).toContain(`the Ship covers ${other.slice(0, 10)}, and git does not confirm that ${head.slice(0, 10)} is a rebase of it`);
+      expect([s.merged(), s.posts.map((p) => p.path)]).toEqual([false, ["/cli/workflow-runs/merge-proof"]]);
+      // One that showed this very commit has no rebase to confirm.
+      s.proof.ci_held = { held: true, why: "w", card: "sd-1" };
+      expect((await s.run()).code).toBe(0);
+    } finally { s.done(); }
+  }, T);
+
+  test("a pull request a person merged before Merge is cleared as the commit it landed as, also by a server that does not know the field", async () => {
+    for (const older of [false, true]) {
+      const s = setup();
+      try {
+        const head = s.branch("b.txt", "bee\n");
+        s.ci(head);
+        s.exec("gh", ["pr", "merge", String(PR), "--match-head-commit", head], s.work);
+        const landed = s.gh().mergeCommit!;
+        const asked: any[] = [];
+        for (const path of ["/cli/workflow-runs/clear", "/cli/line/merge/check"]) {
+          const answer = s.answers[path]!;
+          s.answers[path] = (body) => { if (older && "merged_sha" in body) throw new Error("Object contains extra field `merged_sha` that is not in the validator"); asked.push(body.merged_sha); return answer(body); };
+        }
+        expect(await s.run()).toEqual({ code: 0, line: landed });
+        expect(asked).toEqual(older ? [undefined, undefined] : [landed, landed]);
+        expect(s.posts.find((p) => p.path === "/cli/line/merge/record")!.body).toMatchObject({ run_id: "run_1", sha: landed });
+        expect(s.gh().calls.filter((c) => c[1] === "merge")).toHaveLength(1);
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("a pull request a person merges while Merge waits its turn is recorded and goes on, also when its commits no longer replay", async () => {
+    for (const commits of [["bee\n"], ["bee\n", "wasp\n"]]) {
+      const s = setup();
+      try {
+        s.git(s.work, "checkout", "-q", "-b", BRANCH);
+        const head = commits.map((text, i) => s.commit("b.txt", text, `change ${i}`)).at(-1)!;
+        s.git(s.work, "push", "-q", "origin", BRANCH);
+        s.git(s.work, "checkout", "-q", "main");
+        s.ci(head);
+        const lease = s.answers["/cli/repo-lease"]!;
+        s.answers["/cli/repo-lease"] = (body) => { if (s.gh().state === "OPEN") s.exec("gh", ["pr", "merge", String(PR), "--match-head-commit", head], s.work); return lease(body); };
+        s.answers["/cli/workflow-runs/ask-landing"] = () => ({ refused: "chg-1 has landed" });
+        const r = await s.run();
+        const landed = s.gh().mergeCommit!;
+        expect(r).toEqual({ code: 0, line: landed });
+        expect(JSON.parse(readFileSync(join(s.runDir, "merge.json"), "utf-8")).sha).toBe(landed);
+        expect(s.posts.filter((p) => p.path === "/cli/line/merge/record").map((p) => p.body.sha)).toEqual([landed]);
+        expect(s.gh().calls.filter((c) => c[1] === "merge")).toHaveLength(1);
+      } finally { s.done(); }
+    }
+    // Still open, a no is a no.
+    const s = setup();
+    try {
+      s.ci(s.branch("b.txt", "bee\n"));
+      s.answers["/cli/workflow-runs/ask-landing"] = () => ({ refused: "chg-1 was dropped" });
+      expect(await s.run()).toEqual({ code: 2, line: "chg-1 was dropped, so nothing of it lands" });
+      expect(s.merged()).toBe(false);
+    } finally { s.done(); }
+  }, { timeout: 120_000 });
 
   test("a conflict with main exits 1 naming the file and main's commit that touched it, and merges nothing", async () => {
     const s = setup();
@@ -264,7 +345,7 @@ describe("cast flow merge", () => {
       s.ci(head);
       const r = await s.run();
       expect(r.code).toBe(1);
-      expect(r.line).toMatch(/^change would set back what main changed after it was built: a\.txt from [0-9a-f]+ profile; rebuild the change on main$/);
+      expect(r.line).toMatch(/^change would set back what main changed after it was built: a\.txt from [0-9a-f]+ profile; rebuild the change on main, or, .*: This reverts commit [0-9a-f]{40}\.$/);
       expect(s.merged()).toBe(false);
     } finally { s.done(); }
   }, T);
@@ -342,11 +423,14 @@ describe("cast flow merge", () => {
     try {
       const head = s.branch("b.txt", "bee\n");
       s.ci(head);
+      s.answers["/cli/workflow-runs/ask-landing"] = () => ({ refused: null, mark: 7 });
       const r = await s.run();
       expect(r.code).toBe(2);
       expect(r.line).toBe(`gh says ${PR} merged as ${head.slice(0, 10)}, but origin/main does not hold that commit`);
       expect(existsSync(join(s.runDir, "merge.json"))).toBe(false);
       expect(s.posts.some((p) => p.path === "/cli/line/merge/record")).toBe(false);
+      // The run is no longer on its way onto main, so a Drop does not wait for it.
+      expect(s.posts.filter((p) => p.path === "/cli/workflow-runs/ask-landing").map((p) => p.body)).toEqual([{ going: true }, { going: false, mark: 7 }].map((said) => ({ run_id: "run_1", head_sha: head, ...said })));
     } finally { s.done(); }
   }, T);
 

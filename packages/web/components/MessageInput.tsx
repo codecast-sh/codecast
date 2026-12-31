@@ -1,4 +1,5 @@
 import { captureException } from "@sentry/react";
+import { ReadAloudComposerSlot } from "./readAloud/ReadAloudPill";
 import { awaitingOkIds } from "../lib/decisionQueue";
 import { hostedComposerWords, hostedLastExchange, type HostedLast } from "../lib/hostedComposer";
 import { HostedStatusLine } from "./conversation/HostedStatusLine";
@@ -13,6 +14,7 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 import { isMac, hasOpenModal, altChordDirection } from "../shortcuts";
 import { armJointSend, disarmJointSend, jointSendReady, takeJointSend } from "../lib/jointSend";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { createPortal } from "react-dom";
 import { compressImage } from "../lib/compressImage";
 import { seedComposer } from "../lib/composerPrefill";
@@ -20,10 +22,10 @@ import { captureError } from "../lib/analytics";
 import { uploadBlobToStorage } from "../lib/uploadBlob";
 import { classifyApiErrorBanner, ACTIVE_AGENT_STATUSES, isHostedAgentType, type AgentStatus } from "@codecast/shared/contracts";
 import { useRunnerSilence } from "../hooks/useRunnerSilence";
-import { HOSTED_IMAGE_REFUSAL } from "@codecast/shared/contracts/assistant";
+import { HOSTED_FILE_REFUSAL, HOSTED_IMAGE_REFUSAL } from "@codecast/shared/contracts/assistant";
 import { useLimitRecovery } from "../hooks/useLimitRecovery";
 import { useCoarseNow, useNowWhen } from "../hooks/useCoarseNow";
-import { formatCountdown, HIBERNATED_COPY, personalSettingOn } from "@codecast/shared/contracts";
+import { formatCallTime, formatCountdown, HIBERNATED_COPY, personalSettingOn } from "@codecast/shared/contracts";
 import { parseLimitResetAt } from "../lib/limitReset";
 import { pendingImageUploads, persistDraftImages, restoreDraftImages, settleDraftImageUpload, staleDraftPreviewIds } from "../lib/draftImages";
 import { cancelPendingSend } from "../lib/cancelPendingSend";
@@ -32,7 +34,7 @@ import { isResentCopyOfSentMessage } from "../lib/staleDraft";
 import { forgetSacred, readSacred, writeSacred } from "../lib/composerSacredInput";
 import type { SkillItem } from "../lib/conversationProcessor";
 import { KeyCap, ShortcutTooltip } from "./KeyboardShortcutsHelp";
-import { QUEUE_CHORD } from "../shortcuts/sendChords";
+import { SendAndHideButton } from "./SendAndHideButton";
 import { toast } from "sonner";
 import { refuseSignedOutSend } from "../lib/signInToSend";
 import { toastWriteError } from "../lib/dispatchBinding";
@@ -54,12 +56,12 @@ import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
 import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
 import { usePendingMessageStatus, useStuckSendGate } from "../hooks/useSyncPendingPermissions";
 import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
+import { afterSendsOwnedElsewhere } from "../store/sendsOwnedElsewhere";
 import { useChangedState } from "../hooks/useChangedState";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { soundSend } from "../lib/sounds";
 import type { MentionItem } from "./editor/MentionList";
-import { Maximize2, Minimize2, Split, Archive, ArrowRightLeft, MonitorPlay, Paperclip } from "lucide-react";
-import { formatCallTime } from "@codecast/shared/contracts";
+import { Maximize2, Minimize2, Split, ArrowRightLeft, MonitorPlay, Paperclip } from "lucide-react";
 import { isRecordingFile, useScreenRecordingAttach } from "../hooks/useScreenRecordingAttach";
 import { useFileAttach } from "../hooks/useFileAttach";
 import { ComposerAttachButton } from "./chat/ComposerAttachButton";
@@ -67,7 +69,7 @@ import { DictateControls } from "./dictation/DictateControls";
 import { composerChord, isReplayedKey, replayKey, useComposerDictation } from "../lib/dictation/useDictation";
 import type { ComposeEditorHandle } from "./editor/ComposeEditor";
 import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } from "../hooks/useComposerAutocomplete";
-import { inFlightPending, isAliveIdleStatus, pendingRowHoldReason, type LiveAgentStatus } from "../lib/pendingBanner";
+import { deliverableAt, inFlightPending, isAliveIdleStatus, pendingRowHoldReason, type LiveAgentStatus } from "../lib/pendingBanner";
 import { ghostRestartContextFor, deriveRestartStage, restartPhaseOf } from "../hooks/useSessionRestart";
 import { useConversationCommands } from "../hooks/useSessionCommands";
 import { latestRestartRow, recoveryProgressSince, requestSessionRestart, sessionCommandStartedAt } from "../lib/sessionCommands";
@@ -202,7 +204,7 @@ function commitDraftText(conversationId: string, text: string) {
   else store.setDraft(conversationId, { ...existing, draft_message: text || null });
 }
 
-export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, onDidSend, branchControl, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; onDidSend?: (info: { conversationId: string; content: string; clientId: string }) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
+export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, imageRefusal, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, branchControl, branchMapNode, threadStateNode, goalNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, sharedDraftSeed = true, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Why this box takes no pictures; set, a send holding one is refused with it and nothing leaves the box. */ imageRefusal?: string; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; /** The pinned state's line, on the status line. */ threadStateNode?: React.ReactNode; /** The session's goal, above the box. */ goalNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** Whether this box's words replace a leftover shared draft nobody is in (the owner's do, a teammate's do not). */ sharedDraftSeed?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
   const t = useT();
   const sacredKey = sessionId || conversationId;
   const sacredKeyRef = useRef(sacredKey);
@@ -266,7 +268,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const row = s.sessions[conversationId];
     return row?.pending_api_error && row.pending_api_error_kind === "limit" ? (row.pending_api_error_at ?? 0) : null;
   });
-  const limitResetAt = useInboxStore((s) => {
+  const printedResetAt = useInboxStore((s) => {
     if (limitParkedAt == null) return undefined;
     const msgs = s.messages[conversationId];
     for (let i = (msgs?.length ?? 0) - 1; i >= 0; i--) {
@@ -279,7 +281,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   });
   // A recovery acting on the park (the same phase the park card shows): the
   // status line follows it instead of counting down a window nobody waits on.
-  const { phase: limitPhase } = useLimitRecovery(conversationId, limitParkedAt || undefined, limitParkedAt != null);
+  const { phase: limitPhase, resetAt: limitResetAt } = useLimitRecovery(conversationId, limitParkedAt || undefined, limitParkedAt != null, undefined, printedResetAt);
   // Re-render only when the countdown's printed minutes change.
   const limitNow = useNowWhen(
     (t) => (limitParkedAt == null ? "" : limitResetAt != null ? formatCountdown(limitResetAt - t) + (t >= limitResetAt ? "!" : "") : "parked"),
@@ -305,9 +307,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // Any other file dropped, pasted or picked is uploaded and reaches the agent
   // as a path on its own machine (hooks/useFileAttach).
   const fileAttach = useFileAttach();
-  // A hosted conversation whose month is used up, or a new session with no folder,
+  // A hosted conversation whose month is used up, or a new session with no folder or an agent its machine lacks,
   // holds Send rather than letting a message travel only to come back refused.
-  const { allowanceOut, sendHeldReason } = useSendHold(hostedConversation, conversationId, !onGateSend && !onWorkflowLaunch);
+  const { allowanceOut, pickFolder, sendHeldReason } = useSendHold(hostedConversation, conversationId, !onGateSend && !onWorkflowLaunch);
   // A send pressed while held says why at the composer (the conversation it
   // was pressed in); it goes once the hold lifts. Set per press, never per key.
   const [heldPressIn, setHeldPressIn] = useState<string | null>(null);
@@ -455,7 +457,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       autoRestartTriggeredRef.current = false;
       return;
     }
-    const age = Date.now() - existingPending.created_at;
+    const age = Date.now() - deliverableAt(existingPending);
     // Stale pendings from old sessions are noise — only banner for recent messages
     if (age > 10 * 60_000) return;
     if (isExistingMessageDead) {
@@ -523,7 +525,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const ids = staleDraftPreviewIds(pastedImages);
     return ids.length > 0 ? ids : null;
   }, [pastedImages]);
-  const resolvedImageUrls = useQueryNoThrow(
+  const resolvedImageUrls = useStoredQuery(
     api.images.getImageUrls,
     staleImageIds ? { storageIds: staleImageIds as Id<"_storage">[] } : "skip"
   ).data;
@@ -542,7 +544,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       return updated;
     });
   }, [resolvedImageUrls, conversationId]);
-  const shared = useSharedDraft({ conversationId, enabled: !!sharedDraft && !composeMode, seed: true, text: message, setText: setMessage, inputRef: textareaRef });
+  const shared = useSharedDraft({ conversationId, enabled: !!sharedDraft && !composeMode, seed: sharedDraftSeed, text: message, setText: setMessage, inputRef: textareaRef });
   // Root of the composer, used to find the stacking context the image lightbox
   // must portal into. In the regular conversation the lightbox goes to
   // document.body (z-10001) and the composer raises itself above it (z-10002).
@@ -982,19 +984,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
 
   // "Message to resume" speaks of a process; a hosted conversation has none.
   const isInactive = status && status !== "active" && !pendingMessageId && !hostedConversation;
-  // Queued messages live in the inbox store (persisted to IDB like drafts) so
-  // they survive navigating away and reloads — a queued user message must never
-  // be lost. Read reactively here; write through the store. The wrapper keeps the
-  // prior useState call signature (a new array or a functional updater) so every
-  // existing call site stays unchanged.
+  // Nothing holds a message back any more: every send goes out at once. An
+  // earlier build kept ⌘↵ texts in this window until the turn ended, and any it
+  // left behind (persisted to IDB) go out as soon as their session is open.
   const queuedMessages = useInboxStore((s) => s.queuedMessages[conversationId]) ?? EMPTY_QUEUE;
-  const setQueuedMessages = useCallback((updater: string[] | ((prev: string[]) => string[])) => {
-    const store = useInboxStore.getState();
-    const prev = store.getQueuedMessages(conversationId);
-    const next = typeof updater === "function" ? updater(prev) : updater;
-    store.setQueuedMessagesFor(conversationId, next);
-  }, [conversationId]);
-  const [selectedQueueIndex, setSelectedQueueIndex] = useState<number | null>(null);
   // The ghost suggestion in the empty composer (components/ComposerSuggestion):
   // the composer drives it through this handle from its keydown (Tab accepts)
   // and blanks its own placeholder while the ghost is showing.
@@ -1002,14 +995,14 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const [ghostText, setGhostText] = useState<string | null>(null);
   const ghostVisible = ghostText !== null;
   // Tell the host (compose popup) when Escape is spoken for by inner UI — the
-  // lightbox, an image/queue chip selection, or the slash-command menu — so its
+  // lightbox, an image selection, or the slash-command menu — so its
   // document-capture Escape listener stands down and the textarea handler above
   // gets to unwind that state instead of the whole dialog closing.
   useWatchEffect(() => {
     if (escapeOwnedRef) {
-      escapeOwnedRef.current = ac.trigger !== null || selectedImageIndex !== null || selectedQueueIndex !== null || lightboxImageIndex !== null || handoffOpen || dictation.active;
+      escapeOwnedRef.current = ac.trigger !== null || selectedImageIndex !== null || lightboxImageIndex !== null || handoffOpen || dictation.active;
     }
-  }, [escapeOwnedRef, ac.trigger, selectedImageIndex, selectedQueueIndex, lightboxImageIndex, handoffOpen, dictation.active]);
+  }, [escapeOwnedRef, ac.trigger, selectedImageIndex, lightboxImageIndex, handoffOpen, dictation.active]);
   const setSessionHasQueuedMessages = useInboxStore((s) => s.setSessionHasQueuedMessages);
   useWatchEffect(() => {
     setSessionHasQueuedMessages(conversationId, queuedMessages.length > 0);
@@ -1026,7 +1019,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // composer attaches: a comment composer inside the same view never does.
   const reviewComposer = useReviewComposer();
   const attachSend = reviewComposer?.conversationId === conversationId ? reviewComposer.attachSend : undefined;
-  const handleSubmitRef = useRef<((e: React.FormEvent, forkTail?: boolean) => Promise<unknown>) | null>(null);
+  const handleSubmitRef = useRef<((e: React.FormEvent, forkTail?: boolean, afterSend?: () => void) => Promise<unknown>) | null>(null);
   const handleKeyDownRef = useRef<((e: React.KeyboardEvent<HTMLTextAreaElement>) => void) | null>(null);
   const sendFormRef = useRef<((e: React.FormEvent) => void) | null>(null);
   useWatchEffect(() => {
@@ -1034,10 +1027,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     attachSend(() => { void handleSubmitRef.current?.({ preventDefault: () => {} } as unknown as React.FormEvent); });
     return () => attachSend(null);
   }, [attachSend]);
-  const hasContent = (composeMode ? composeHasContent : message.trim().length > 0) || pastedImages.length > 0 || !!screenRec.recording || fileAttach.files.length > 0 || queuedMessages.length > 0;
+  const hasContent = (composeMode ? composeHasContent : message.trim().length > 0) || pastedImages.length > 0 || !!screenRec.recording || fileAttach.files.length > 0;
   // A showing ghost suggestion is content too: it can run several lines, and
   // the collapsed pill (narrow, fully rounded) bends that into an ellipse.
-  const isExpanded = !!hero || composeMode || !!onSubmitWithIntent || !!onSendAndAdvance || isFocused || message.length > 0 || ghostVisible || pastedImages.length > 0 || fileAttach.files.length > 0 || queuedMessages.length > 0 || reviewCount > 0 || !!branchMapNode;
+  const isExpanded = !!hero || composeMode || !!onSubmitWithIntent || !!onSendAndAdvance || isFocused || message.length > 0 || ghostVisible || pastedImages.length > 0 || fileAttach.files.length > 0 || reviewCount > 0 || !!branchMapNode;
 
   const switchCompose = useCallback(() => {
     if (composeMode) {
@@ -1383,7 +1376,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       return;
     }
     if (hostedConversation) {
-      toast.error("The assistant can't read files. Paste the text instead.", { id: "hosted-file-refusal" });
+      toast.error(HOSTED_FILE_REFUSAL, { id: "hosted-file-refusal" });
       return;
     }
     fileAttach.attach(file);
@@ -1464,14 +1457,15 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // The hosted assistant reads no images. Intake already refuses a new one,
   // but a restored draft can still carry some: a send holding any is refused
   // whole and the composer keeps everything, so nothing is dropped silently.
-  const refuseHostedImages = (count: number): boolean => {
-    if (!hostedConversation || count === 0) return false;
-    toast.error(HOSTED_IMAGE_REFUSAL, { id: "hosted-image-refusal" });
+  const refuseImages = (count: number): boolean => {
+    const refusal = hostedConversation ? HOSTED_IMAGE_REFUSAL : imageRefusal;
+    if (!refusal || count === 0) return false;
+    toast.error(refusal, { id: "composer-image-refusal" });
     submitRefusedRef.current = true;
     return true;
   };
   // `/btw <question>` (onSideQuestion): asked beside the conversation, never
-  // sent. Every way out of the composer (send, ⌘↵ queue, ⇧Esc stop and send)
+  // sent. Every way out of the composer (send, ⇧Esc stop and send)
   // asks this first. The text empties as on a send; pasted images stay, in
   // memory and in the stored draft; a refused question comes back to the box
   // unless something new was typed meanwhile.
@@ -1493,10 +1487,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     return true;
   };
 
-  const handleSubmit = async (e: React.FormEvent, forkTail = false): Promise<unknown> => {
+  const handleSubmit = async (e: React.FormEvent, forkTail = false, afterSend?: () => void): Promise<unknown> => {
     e.preventDefault();
-    // Every send (Send and stash, fork, the review panel's) waits for a recording's last words, then runs as pressed.
-    if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail))));
+    // Every send (Send and hide, fork, the review panel's) waits for a recording's last words, then runs as pressed.
+    if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail, afterSend))));
     if (sendHeldReason) { setHeldPressIn(conversationId); submitRefusedRef.current = true; return false; }
     // No one is signed in: nothing is emptied or painted, the words stay here.
     if (refuseSignedOutSend()) { submitRefusedRef.current = true; return false; }
@@ -1508,7 +1502,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       : messageRef.current;
     if (onGoalCommand?.(message)) return false;
     if (holdForCredential(message, () => {
-      void handleSubmitRef.current?.({ preventDefault: () => {} } as unknown as React.FormEvent, forkTail);
+      void handleSubmitRef.current?.({ preventDefault: () => {} } as unknown as React.FormEvent, forkTail, afterSend);
       if (!submitRefusedRef.current) onSubmitWithIntent?.(false);
     })) return false;
     if (takeSideQuestion(message)) {
@@ -1537,6 +1531,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         row => row.storageId && !gateMemory.some(img => img.storageId === row.storageId)
       ) as typeof gateMemory;
       const gatePictures = [...gateMemory, ...gateDraftOnly];
+      // Refused before anything is taken: the words, quotes, files and pictures all stay.
+      if (refuseImages(gatePictures.length)) return false;
       // Notes pinned on these pictures name them by place, and each pinned
       // picture goes as its marked copy, as on the main send.
       const gateMarked = composerMarkers(conversationId, gatePictures);
@@ -1551,7 +1547,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       // Over the receiver's limit: nothing is taken, so the text is still in
       // the box to trim. The count beside send says by how much.
       if (maxLength != null && text.length > maxLength) return;
-      if (refuseHostedImages(gateImages.length)) return;
       sendingRef.current = true;
       cancelPendingDraft();
       setMessage("");
@@ -1612,7 +1607,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       row => row.storageId && !memoryImages.some(img => img.storageId === row.storageId)
     ) as typeof memoryImages;
     const submitImages = [...memoryImages, ...draftOnlyImages];
-    if (refuseHostedImages(submitImages.length)) return false;
     // Auto-attach any pending review quotes/comments so a plain send carries them —
     // no separate "add to message" step. They prepend the typed reply and the batch
     // is cleared. (The gate path above takes it the same way; workflow does not.) Images
@@ -1627,6 +1621,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // Notes pinned on the composer's own pictures ride with those pictures,
     // in their places: each goes as a copy with its markers drawn on.
     const quoted = forking ? [] : quotedImages(conversationId, submitImages);
+    // Every picture this send would carry, before the batch is taken: a refusal leaves the words and quotes.
+    if (refuseImages(submitImages.length + quoted.length)) return false;
     const marked = composerMarkers(conversationId, submitImages);
     // The quotes it takes ride the send as ids too, so the server stamps their
     // records sent (lib/quoteDraftWire; empty unless the person turned it on).
@@ -1696,7 +1692,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     soundSend();
     setMessage("");
     messageRef.current = "";
-    setSelectedQueueIndex(null);
     // When images are still uploading their blobs now belong to the pending
     // bubble; the background task revokes them once the upload resolves.
     clearAllImages(!hasUploadingImages);
@@ -1724,12 +1719,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
             useInboxStore.getState().stampPendingDispatchContent(resolvedId, clientId, expandedContent);
           }
         }
+        await afterSendsOwnedElsewhere(() => useInboxStore.getState().pendingMessages[resolvedId], clientId);
         // typed: what the person typed in this box, before quotes, mentions and attachments (server composerChannel).
         sendMessage(resolvedId, expandedContent, ids.length > 0 ? ids : undefined, clientId, quoteIds.length > 0 ? quoteIds : undefined, typedWords);
-        // Hand the resolved id + the send's clientId to the popup so it can paint
-        // this same message optimistically in the MAIN window (send & open) without
-        // a second send — same clientId means it dedupes against the server echo.
-        onDidSend?.({ conversationId: resolvedId, content: expandedContent, clientId });
         setSentAt(Date.now());
         sentContentRef.current = trimmed;
         setShowStuckBanner(false);
@@ -1742,7 +1734,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         }
         toast.error(error instanceof Error ? error.message : "Failed to send message");
         useInboxStore.getState().markOptimisticAsFailed(targetConvId, clientId);
+        return;
       }
+      // A human send clears a stash. Queue it first, even when uploads
+      // outlive the form submission. A fork leaves the original session alone.
+      if (!forking) afterSend?.();
     };
 
     if (hasUploadingImages) {
@@ -1796,48 +1792,39 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const queueDrainingRef = useRef(false);
   useWatchEffect(() => {
     if (queuedMessages.length === 0 || queueDrainingRef.current) return;
-    const isIdle = agentStatus === "idle" || (!agentStatus && !isWaitingForResponse && !isThinking && !isConversationLive && !isSessionStarting);
-    if (!isIdle) return;
     queueDrainingRef.current = true;
-    const queueTargetConvId = conversationId;
-    const queueCanQuery = canQueryServer;
-    let queued: { content: string; clientId: string } | undefined;
-    try {
-      queued = useInboxStore.getState().takeQueuedMessage(queueTargetConvId);
-    } catch (error) {
-      captureException(error);
-      queueDrainingRef.current = false;
-      toast.error(error instanceof Error ? error.message : "Could not save the queued message.");
-      return;
-    }
-    if (!queued) { queueDrainingRef.current = false; return; }
-    const { content: next, clientId } = queued;
-    setSelectedQueueIndex(null);
-    soundSend();
-    onMessageSent?.();
+    const targetConvId = conversationId;
+    const canQuery = canQueryServer;
     (async () => {
       try {
-        const expanded = await expandMentionsInMessage(next);
-        const resolvedId = queueCanQuery ? queueTargetConvId : await waitForConvexId(queueTargetConvId);
-        // Same dispatch-bytes stamp as finishSend: redrives must replay exactly.
-        if (expanded !== next) {
-          useInboxStore.getState().stampPendingDispatchContent(queueTargetConvId, clientId, expanded);
-          if (resolvedId !== queueTargetConvId) {
-            useInboxStore.getState().stampPendingDispatchContent(resolvedId, clientId, expanded);
+        // In order, one after the other: each leaves the saved list as it goes.
+        for (let left = useInboxStore.getState().takeQueuedMessage(targetConvId); left; left = useInboxStore.getState().takeQueuedMessage(targetConvId)) {
+          const { content: next, clientId } = left;
+          try {
+            const expanded = await expandMentionsInMessage(next);
+            const resolvedId = canQuery ? targetConvId : await waitForConvexId(targetConvId);
+            // Same dispatch-bytes stamp as finishSend: redrives must replay exactly.
+            if (expanded !== next) {
+              useInboxStore.getState().stampPendingDispatchContent(targetConvId, clientId, expanded);
+              if (resolvedId !== targetConvId) {
+                useInboxStore.getState().stampPendingDispatchContent(resolvedId, clientId, expanded);
+              }
+            }
+            await afterSendsOwnedElsewhere(() => useInboxStore.getState().pendingMessages[resolvedId], clientId);
+            sendMessage(resolvedId, expanded, undefined, clientId, undefined, next);
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Failed to send your message");
+            useInboxStore.getState().markOptimisticAsFailed(targetConvId, clientId);
           }
         }
-        sendMessage(resolvedId, expanded, undefined, clientId, undefined, next);
-        setSentAt(Date.now());
-        sentContentRef.current = next;
-        setShowStuckBanner(false);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Failed to send queued message");
-        useInboxStore.getState().markOptimisticAsFailed(queueTargetConvId, clientId);
+        captureException(error);
+        toast.error(error instanceof Error ? error.message : "Could not save your message. Please try again.");
       } finally {
         queueDrainingRef.current = false;
       }
     })();
-  }, [queuedMessages, agentStatus, isWaitingForResponse, isThinking, isConversationLive, isSessionStarting, conversationId, canQueryServer]);
+  }, [queuedMessages, conversationId, canQueryServer]);
 
   const flashModeLabel = useCallback(() => {
     setShowModeLabel(true);
@@ -1845,16 +1832,20 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     modeLabelTimerRef.current = setTimeout(() => setShowModeLabel(false), 1500);
   }, []);
 
+  // "Send and hide": deliver, then hide the session while the agent keeps
+  // working. Same handler the Alt+Shift+Enter chord fires.
+  const canHideAfterSend = onSendAndDismiss && !onGateSend && !onWorkflowLaunch && !isSelectionActive;
+  const handleSendAndHide = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSendAndDismiss) return;
+    // A gate or a workflow launch takes the text itself: its page leaves once that is done.
+    if (onGateSend || onWorkflowLaunch) void handleSubmit(e).then(saved => { if (saved !== false) onSendAndDismiss(); });
+    else void handleSubmit(e, false, onSendAndDismiss);
+  };
+
   // Fork-and-send: branch the session from its latest message and deliver the
   // composed text into the fork, leaving the parent thread untouched. Shared by
   // the Cmd/Ctrl+Shift+Enter combo and the fork button beside the send arrow.
-  // "Send and stash": deliver, then set the session aside with the agent
-  // still running. Same handler the Alt+Shift+Enter chord fires.
-  const handleSendAndStash = () => {
-    if (!onSendAndDismiss) return;
-    void handleSubmit({ preventDefault: () => {} } as unknown as React.FormEvent).then(saved => { if (saved !== false) onSendAndDismiss(); });
-  };
-
   const handleForkSend = () => {
     if (!onForkTail) return;
     void handleSubmit({ preventDefault: () => {} } as unknown as React.FormEvent, true);
@@ -1904,13 +1895,12 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     if (!open) requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
-  // The image strip and the queue take keys while the caret stays in the
-  // textarea, so any sign the user is back on the text (a click in it, an
-  // edit) ends that selection before a key meant for words reaches it. The
-  // lightbox stays up so the image can be read while typing about it.
+  // The image strip takes keys while the caret stays in the textarea, so any
+  // sign the user is back on the text (a click in it, an edit) ends that
+  // selection before a key meant for words reaches it. The lightbox stays up so
+  // the image can be read while typing about it.
   const leaveStripSelection = () => {
     setSelectedImageIndex(null);
-    setSelectedQueueIndex(null);
   };
   // A turn this composer can stop: the agent is mid-turn and Escape reaches it.
   const turnRunning = turnIsRunning({ canEscape: !!onSendEscape, hosted: hostedConversation, agentStatus, isThinking, isConversationLive });
@@ -1924,45 +1914,21 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const stopAndSendComposerText = () => {
     if (!canStopAndSend || !messageRef.current.trim()) return;
     if (takeSideQuestion(messageRef.current)) return;
-    confirmStop(() => queueComposerText(true), true);
+    confirmStop(stopAndSendNow, true);
   };
-
-  // ⌘↵ in a session: queue the composer's text behind the running turn.
-  // `stop` also stops that turn, so the text goes in as soon as it has.
-  const queueComposerText = (stop = false): void => {
-    if (dictation.running()) return dictation.finishThen(() => queueComposerText(stop));
+  const stopAndSendNow = (): void => {
+    if (dictation.running()) return dictation.finishThen(stopAndSendNow);
     const text = messageRef.current.trim();
     if (!text || takeSideQuestion(text)) return;
     sendingRef.current = true;
-    try {
-      // A real session queues on the server, in the line everyone in it
-      // sees and steers (SharedQueue). A session still being created, or
-      // a hosted one (its turn engine takes input its own way), keeps the
-      // queue in this window.
-      const clientId = `queued_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-      if (stop) {
-        void useInboxStore.getState().stopAndSend(conversationId, text, clientId).catch((err) => toast.error(err instanceof Error ? err.message : "Could not stop and send"));
-        onMessageSent?.();
-      } else if (canQueryServer && !hostedConversation) useInboxStore.getState().queueMessage(conversationId, text, clientId, text);
-      else setQueuedMessages(prev => [...prev, text]);
-    } catch (error) {
-      captureException(error);
-      sendingRef.current = false;
-      toast.error(error instanceof Error ? error.message : "Could not save the queued message.");
-      return;
-    }
+    const clientId = `stopsend_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    void useInboxStore.getState().stopAndSend(conversationId, text, clientId).catch((err) => toast.error(err instanceof Error ? err.message : "Could not stop and send"));
+    onMessageSent?.();
     cancelPendingDraft();
     setMessage("");
     messageRef.current = "";
     useInboxStore.getState().clearDraftFinal(conversationId);
     sendingRef.current = false;
-    setSelectedQueueIndex(null);
-  };
-
-  // Queue for the end of the turn, from the chord or the pill's button alike;
-  // a credential in the text is held first, as a plain send holds it.
-  const queueFromComposer = () => {
-    if (!holdForCredential(messageRef.current, queueComposerText)) queueComposerText();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2006,19 +1972,16 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // target at its last chunk, and the same ↑/↓ (or ⌥K/⌥J) then walk the
     // quotable chunks across replies; ↓ past the last one lands back here.
     // Reached from the top rung of whatever sits above the text — the image
-    // strip, then the queue — and from the caret at the very start of the
-    // text (matching how those rungs take ↑). ⌥K / ⌥↑ climb from anywhere.
+    // strip — and from the caret at the very start of the text (matching how
+    // that rung takes ↑). ⌥K / ⌥↑ climb from anywhere.
     const climbIntoTranscript = () => {
       if (!enterReviewFromComposer()) return false;
       leaveStripSelection();
       setLightboxImageIndex(null);
       return true;
     };
-    // Only a bare Backspace/Delete removes a queue item. ⌥/⌘/Ctrl+Backspace
-    // are word and line deletes in the text, so they leave the queue alone.
     // Images have no delete key: a Backspace meant for words would lose one,
     // so only the thumbnail's × removes an image.
-    const isStripDelete = (e.key === "Backspace" || e.key === "Delete") && !e.altKey && !e.metaKey && !e.ctrlKey;
     if (altChordDirection(e.nativeEvent) === "up" && climbIntoTranscript()) {
       e.preventDefault();
       return;
@@ -2061,15 +2024,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        // ↑ from the image strip climbs to the queue row above it, or on into
-        // the transcript when there is no queue.
-        if (queuedMessages.length > 0) {
-          setSelectedImageIndex(null);
-          setLightboxImageIndex(null);
-          setSelectedQueueIndex(queuedMessages.length - 1);
-        } else {
-          climbIntoTranscript();
-        }
+        // ↑ from the image strip climbs on into the transcript.
+        climbIntoTranscript();
         return;
       }
       if (e.key === "ArrowDown") {
@@ -2080,68 +2036,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       }
     }
 
-    if (selectedQueueIndex !== null && queuedMessages.length > 0) {
-      if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-        e.preventDefault();
-        // ↑ from the top queue row climbs on into the transcript.
-        if (selectedQueueIndex === 0 && e.key === "ArrowUp") climbIntoTranscript();
-        else setSelectedQueueIndex(Math.max(0, selectedQueueIndex - 1));
-        return;
-      }
-      if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-        e.preventDefault();
-        if (selectedQueueIndex < queuedMessages.length - 1) {
-          setSelectedQueueIndex(selectedQueueIndex + 1);
-        } else {
-          setSelectedQueueIndex(null);
-          textareaRef.current?.focus();
-        }
-        return;
-      }
-      if (isStripDelete) {
-        e.preventDefault();
-        setQueuedMessages(prev => prev.filter((_, i) => i !== selectedQueueIndex));
-        const newLen = queuedMessages.length - 1;
-        if (newLen === 0) {
-          setSelectedQueueIndex(null);
-          textareaRef.current?.focus();
-        } else {
-          setSelectedQueueIndex(Math.min(selectedQueueIndex, newLen - 1));
-        }
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setSelectedQueueIndex(null);
-        textareaRef.current?.focus();
-        return;
-      }
-      if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        const text = queuedMessages[selectedQueueIndex];
-        setQueuedMessages(prev => prev.filter((_, i) => i !== selectedQueueIndex));
-        setSelectedQueueIndex(null);
-        setMessage(text);
-        requestAnimationFrame(() => textareaRef.current?.focus());
-        return;
-      }
-    }
-
     if (e.key === "ArrowUp" && pastedImages.length > 0) {
       const textarea = textareaRef.current;
       if (textarea && textarea.selectionStart === 0 && textarea.selectionEnd === 0) {
         e.preventDefault();
         setSelectedImageIndex(pastedImages.length - 1);
-        return;
-      }
-    }
-
-    if (e.key === "ArrowUp" && queuedMessages.length > 0 && selectedImageIndex === null) {
-      const textarea = textareaRef.current;
-      if (textarea && textarea.selectionStart === 0 && textarea.selectionEnd === 0) {
-        e.preventDefault();
-        setSelectedQueueIndex(queuedMessages.length - 1);
         return;
       }
     }
@@ -2175,7 +2074,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       // A hosted conversation has no agent to send Escape to: an empty
       // composer hands the keys back to the app, so its single-key layer
       // (?, j/k, c) works without the mouse.
-      if (hostedConversation && !hasText && queuedMessages.length === 0) {
+      if (hostedConversation && !hasText) {
         textareaRef.current?.blur();
         return;
       }
@@ -2183,7 +2082,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       // at once, and a quick second press (a double tap to be sure) stops
       // nothing more and opens nothing. The double press that opens the branch
       // map is for a session at rest.
-      if (turnRunning && !hasText && queuedMessages.length === 0) {
+      if (turnRunning && !hasText) {
         interruptTurn();
         escapeQuietUntilRef.current = Date.now() + 400;
         return;
@@ -2191,11 +2090,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       if (escapeTimerRef.current) {
         clearTimeout(escapeTimerRef.current);
         escapeTimerRef.current = null;
-        if (hasText) { setMessage(""); } else if (queuedMessages.length > 0) { setQueuedMessages([]); setSelectedQueueIndex(null); } else { onOpenNavigator?.(); }
+        if (hasText) { setMessage(""); } else { onOpenNavigator?.(); }
       } else {
         if (hasText) {
-          escapeTimerRef.current = setTimeout(() => { escapeTimerRef.current = null; }, 250);
-        } else if (queuedMessages.length > 0) {
           escapeTimerRef.current = setTimeout(() => { escapeTimerRef.current = null; }, 250);
         } else {
           escapeTimerRef.current = setTimeout(() => { escapeTimerRef.current = null; interruptTurn(); }, 250);
@@ -2210,7 +2107,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     }
     // Compose-popup intent: Enter fires-and-forgets, Cmd/Ctrl+Enter sends & opens.
     // Only active when onSubmitWithIntent is provided (the new-session window);
-    // normal inputs fall through to the queue/send behavior below.
+    // normal inputs fall through to the send behavior below.
     if (onSubmitWithIntent && e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       const navigate = e.metaKey || e.ctrlKey;
@@ -2241,21 +2138,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       handleForkSend();
       return;
     }
-    // ⌘↵ QUEUES for a busy session, and the queue drains when the agent frees
-    // up. A gated composer — a comment on a commit, a thread on a diff line —
-    // has no session behind it, so nothing ever drains that queue and the same
-    // chord swallowed the comment with no error. There it posts instead, which
-    // is what the composer's own hint promised and what anyone arriving from
-    // GitHub presses.
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      if (onGateSend) { void handleSubmit(e); return; }
-      queueFromComposer();
-      return;
-    }
     if (e.key === "Enter" && e.altKey && e.shiftKey && onSendAndDismiss) {
-      e.preventDefault();
-      handleSubmit(e).then(saved => { if (saved !== false) onSendAndDismiss(); });
+      handleSendAndHide(e);
       return;
     }
     if (e.key === "Enter" && e.altKey && !e.shiftKey && onSendAndAdvance) {
@@ -2263,6 +2147,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       handleSubmit(e).then(saved => { if (saved !== false) onSendAndAdvance(); });
       return;
     }
+    // ⌘↵ sends as Enter does, a comment composer (onGateSend) included.
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSubmit(e);
@@ -2312,15 +2197,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     onStopAndSend: stopAndSendComposerText,
     wrap: (square: ReactElement) => <ShortcutTooltip label="Stop the turn, then send" action="msg.stopSend" side="top">{square}</ShortcutTooltip>,
   } : undefined;
-  // The same pill's middle choice: hold the text for the end of the turn
-  // (the shared queue, the same as its chord) rather than send it into the turn now. A session
-  // the server queues for; a hosted one keeps its queue in this window.
-  // The queue holds words only, so it is offered for words only.
-  const queueSend = stopAndSend && canSubmit && canQueryServer && !hostedConversation && !!message.trim() && pastedImages.length === 0 ? {
-    onQueue: queueFromComposer,
-    wrap: (button: ReactElement) => <ShortcutTooltip label={t("Send when this turn ends")} accel={QUEUE_CHORD} side="top">{button}</ShortcutTooltip>,
-  } : undefined;
-  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title={t("Too long to send")} className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={sendHeldReason ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
+  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title={t("Too long to send")} className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={sendHeldReason ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
   // Expand, stash, hand off and fork: beside the text, or in the surface's foot
   // row next to send when it brings one.
   const rowActions = (
@@ -2350,18 +2227,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           </button>
         </ShortcutTooltip>
       )}
-      {onSendAndDismiss && canSubmit && !onGateSend && !onWorkflowLaunch && (
-        <ShortcutTooltip label={t("Send and stash")} action="msg.sendDismiss" hint={t("the agent keeps running out of the inbox")} side="top">
-          <button
-            type="button"
-            onClick={handleSendAndStash}
-            className="w-7 h-7 rounded-full transition-colors flex items-center justify-center text-[color-mix(in_srgb,var(--sol-text-dim)_40%,transparent)] hover:text-sol-yellow hover:bg-sol-yellow/10"
-            aria-label={t("Send and stash")}
-          >
-            <Archive className="w-3.5 h-3.5" />
-          </button>
-        </ShortcutTooltip>
-      )}
+      {canHideAfterSend && canSubmit && <SendAndHideButton onClick={handleSendAndHide} />}
       {canHandoff && (
         <HandoffPicker owners={owners} conversationId={conversationId} note={composeMode && composeRef.current ? composeRef.current.getMarkdown() : message} open={handoffOpen} onOpenChange={openHandoff} onPick={handleHandoffPick}>
           <ShortcutTooltip label={t("Hand off to a teammate")} action="msg.handoff" hint={t("your message goes along as the note")} side="top">
@@ -2389,7 +2255,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         </ShortcutTooltip>
       )}
       {/* Just before send, in whichever row holds it; the rich editor has no mic. */}
-      {!composeMode && <DictateControls dictation={dictation} size={bareComposer ? "bare" : "dock"} onMenuClosed={focusComposerBox} />}
+      {!composeMode && <DictateControls dictation={dictation} size={bareComposer ? "bare" : "dock"} />}
     </>
   );
 
@@ -2406,6 +2272,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       onSubmit={handleFormSubmit}
       foot={composerFoot && !composeMode ? <ComposerFoot start={composerFoot} end={<>{rowActions}{sendButton}</>} /> : undefined}
       before={<>
+          <ReadAloudComposerSlot conversationId={conversationId} className={`mx-auto mb-1.5 ${inline ? "" : "px-4"} ${colWidth}`} />
           {stopDialog}
           {serverDeleted && !isRestarting && canResume && (
             <div className={`mx-auto mb-2 ${inline ? "" : "px-4"} ${colWidth} ${lightboxImageIndex !== null ? "hidden" : ""}`}>
@@ -2439,17 +2306,18 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
               <div role="status" data-cc-send-held className="flex items-center gap-2 rounded-lg border border-sol-yellow/40 bg-sol-yellow/10 px-3 py-1.5 text-[12px] text-sol-text">
                 <span>{t("Not sent yet")}</span>
                 <span aria-hidden className="text-sol-text-dim">·</span>
-                {allowanceOut ? <span>{allowanceOut}</span> : (
+                {!pickFolder ? <span>{heldNotice}</span> : (
                   <button
                     type="button"
                     onClick={() => { focusComposerBox(); requestFolderPick(conversationId); }}
                     className="font-medium text-sol-cyan underline underline-offset-2 hover:text-sol-text"
-                  >{t("Pick a folder first")}</button>
+                  >{t(heldNotice)}</button>
                 )}
               </div>
             </div>
           )}
       </>}
+      state={threadStateNode}
       meta={hostedConversation ? (
                   <HostedStatusLine
                     conversationId={conversationId}
@@ -2461,14 +2329,14 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     awaitsOk={hostedAwaitsOk}
                     stopInDisc={!!hostedStop && !bareComposer}
                   />
+                ) : pendingRowHoldReason(existingPending) ? (
+                  // Held on purpose: the message's bubble says why, and nothing is being processed.
+                  null
                 ) : ((isSessionStarting && !agentStatus) || isAgentStarting) && !showStuckBanner ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
                     {queuedToStart ? "Waiting to start" : "Starting session..."}
                   </span>
-                ) : pendingRowHoldReason(existingPending) ? (
-                  // Held on purpose: the message's bubble says why, and nothing is being processed.
-                  null
                 ) : (pendingMessageId || existingPending) && !showStuckBanner && (isAgentStarting || isAgentDelivering) ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
@@ -2503,7 +2371,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                         : "Usage limit · parked until the window resets"}
                   </span>
                 ) : isSessionReady && !showStuckBanner && (!agentStatus || agentStatus === "idle" || agentStatus === "connected") ? (
-                  <span className="flex items-center gap-1.5">
+                  <span data-quiet className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-400" />
                     Ready
                   </span>
@@ -2546,7 +2414,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                 ) : agentStatus === "hibernated" ? (
                   /* The parked session's one home in the conversation: the
                      header and the inbox row stay quiet about it. */
-                  <span data-hibernated-marker className="flex items-center gap-1.5 text-sol-blue">
+                  <span data-hibernated-marker data-quiet className="flex items-center gap-1.5 text-sol-blue">
                     <span className="w-2 h-2 rounded-full bg-sol-blue/70" />
                     {HIBERNATED_COPY}
                   </span>
@@ -2571,12 +2439,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     Connected
                   </span>
                 ) : agentStatus === "working" ? (
-                  <WorkingStatusLine startedAt={workingSinceTs} phrase={workingPhrase} conversationId={conversationId} stopHint={!!onSendEscape && !onEscapeClose && !message.trim() && queuedMessages.length === 0} />
-                ) : agentStatus === "idle" && queuedMessages.length > 0 ? (
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                    Sending queued ({queuedMessages.length})...
-                  </span>
+                  <WorkingStatusLine startedAt={workingSinceTs} phrase={workingPhrase} conversationId={conversationId} stopHint={!!onSendEscape && !onEscapeClose && !message.trim()} />
                 ) : agentStatus === "idle" ? (
                   "\u00A0"
                 ) : isThinking ? (
@@ -2590,7 +2453,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     Connecting...
                   </span>
                 ) : isConversationLive ? (
-                  <WorkingStatusLine startedAt={workingSinceTs} phrase={workingPhrase} conversationId={conversationId} stopHint={!!onSendEscape && !onEscapeClose && !message.trim() && queuedMessages.length === 0} />
+                  <WorkingStatusLine startedAt={workingSinceTs} phrase={workingPhrase} conversationId={conversationId} stopHint={!!onSendEscape && !onEscapeClose && !message.trim()} />
                 ) : isSessionDisconnected ? (
                   isResuming ? (
                     <span className="flex items-center gap-1.5 text-sol-text-dim">
@@ -2598,7 +2461,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                       Restarting...
                     </span>
                   ) : (
-                    <span className="flex items-center gap-1.5 text-sol-text-dim/50">
+                    <span data-quiet className="flex items-center gap-1.5 text-sol-text-dim/50">
                       <span className="w-2 h-2 rounded-full bg-sol-text-dim/30" />
                       Session idle
                     </span>
@@ -2678,25 +2541,20 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                            permissionMode === "dontAsk" ? "don't ask" :
                            permissionMode}
                         </span>
-                        <span className="flex items-center gap-1 text-sol-text-dim/50">
+                        {onCycleMode && <span className="flex items-center gap-1 text-sol-text-dim/50">
                           <KeyCap size="xs">{isMac ? "⇧" : "Shift"}</KeyCap>
                           <KeyCap size="xs">Tab</KeyCap>
-                        </span>
+                        </span>}
                       </div>
                     )}
                   </div>
                 )}
               </>}
       between={<>
-          {/* The pinned thread state slots between the status line and the
-              box: the status line says what the session is doing right now,
-              the pinned state says where the work stands, the box is where you
-              answer. Reading top to bottom, that is the order a person needs
-              them in. */}
           {/* An opened picture lifts the whole composer over its backdrop; the
-              pinned state steps back with the rest of the chrome, or its band
-              paints across the backdrop. */}
-          {threadStateNode && <div className={lightboxImageIndex !== null ? "hidden" : undefined}>{threadStateNode}</div>}
+              goal steps back with the rest of the chrome, or its band paints
+              across the backdrop. */}
+          {goalNode && <div className={lightboxImageIndex !== null ? "hidden" : undefined}>{goalNode}</div>}
           {composerNode}
           {ac.menu}
       </>}
@@ -2712,49 +2570,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
               {branchMapNode}
               {/* Hidden under the image preview, which a growing tray shrank; AttachedImageNotes lists its notes instead. */}
               {!bareComposer && lightboxImageIndex === null && <ReviewBar conversationId={conversationId} />}
-              {!bareComposer && queuedMessages.length > 0 && (
-                <div className="flex flex-col gap-1 pb-2 mb-2 border-b border-sol-border/50">
-                  {queuedMessages.map((qMsg, idx) => (
-                    <div
-                      key={idx}
-                      className={`group flex items-center gap-1.5 px-2 py-1 rounded text-meta cursor-pointer transition-colors ${
-                        selectedQueueIndex === idx
-                          ? "bg-sol-blue/15 border border-sol-blue/40 text-sol-text"
-                          : "bg-sol-bg/50 border border-sol-border/30 text-sol-text-secondary hover:border-sol-border/60"
-                      }`}
-                      onClick={() => {
-                        setSelectedQueueIndex(selectedQueueIndex === idx ? null : idx);
-                        textareaRef.current?.focus();
-                      }}
-                    >
-                      <span className="text-sol-text-dim text-meta font-mono shrink-0">{idx + 1}</span>
-                      <span className="truncate flex-1 font-mono">{qMsg}</span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setQueuedMessages(prev => prev.filter((_, i) => i !== idx));
-                          if (selectedQueueIndex === idx) setSelectedQueueIndex(null);
-                          else if (selectedQueueIndex !== null && selectedQueueIndex > idx) setSelectedQueueIndex(selectedQueueIndex - 1);
-                        }}
-                        className="shrink-0 w-4 h-4 flex items-center justify-center rounded text-sol-text-dim hover:text-sol-text opacity-0 group-hover:opacity-100 transition-opacity"
-                      >
-                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
-                  ))}
-                  {selectedQueueIndex !== null && (
-                    <span className="text-meta text-sol-text-dim flex items-center gap-2 pl-1">
-                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">↑</KeyCap><KeyCap size="xs">↓</KeyCap> {t("navigate")}</span>
-                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">Del</KeyCap> {t("remove")}</span>
-                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">Enter</KeyCap> {t("edit")}</span>
-                      <span className="inline-flex items-center gap-1"><KeyCap size="xs">Esc</KeyCap> {t("deselect")}</span>
-                    </span>
-                  )}
-                </div>
-              )}
               {screenRec.recording && (
                 <div className="flex items-center gap-2 pb-2 mb-2 border-b border-sol-border/50">
                   <div className="group relative flex h-16 items-center gap-2 rounded-lg bg-sol-bg px-3 ring-1 ring-sol-border/40" title={screenRec.recording.file.name}>

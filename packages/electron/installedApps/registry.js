@@ -8,6 +8,12 @@
 //   Electron safeStorage when the OS offers it (the Keychain on macOS, DPAPI
 //   on Windows); `gateOf(slug)` opens them. A value stored where sealing was
 //   unavailable stays plain, and is sealed the next time the gate is written.
+// - `page` is set only for an install from a self-hosted server: {base, server,
+//   own, proxy}. `base` is where its page opens from (an origin and any path
+//   before the slug, https), asked of `server` at install and never changed by
+//   a later switch of servers; `own` says the base is the backend's own origin;
+//   `proxy` says access headers were saved for `server` at install. A record
+//   without it is a codecast.sh install, as before (serverPages.js).
 // - `facts` is the last appInfo answer for the slug (without its `gate`):
 //   the version, relation and policy the engine decides by
 //   (docs "Facts: version, relation and policy").
@@ -89,7 +95,7 @@ function createRegistry({ settings, sealer, now = Date.now }) {
     get: (slug) => all()[slug] || null,
 
     /** Adds (or replaces) an install. `gate` is given plain and stored sealed. */
-    add({ slug, name, gate, facts, iconPath = null }) {
+    add({ slug, name, gate, facts, iconPath = null, page = null }) {
       if (!isSlug(slug)) throw new Error(`not a page slug: ${slug}`);
       const apps = all();
       const prev = apps[slug] || {};
@@ -105,6 +111,7 @@ function createRegistry({ settings, sealer, now = Date.now }) {
         installedAt: prev.installedAt || now(),
         gate: sealGate(gate),
         facts: factsOf(facts) || prev.facts || null,
+        ...(page ? { page: { base: page.base, server: page.server, own: !!page.own, proxy: !!page.proxy } } : {}),
       };
       write(slug, { ...apps });
       return apps[slug];

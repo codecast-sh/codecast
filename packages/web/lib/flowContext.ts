@@ -42,7 +42,7 @@ export type FlowStation = {
 export type StationItem = { kind: "one"; index: number } | { kind: "group"; name: string; from: number; to: number; state: StationState; done: number };
 
 /** Where the run's work came from, read before its first station: the session the task was filed from, then the task. */
-export type FlowOrigin = { key: "session" | "task"; label: string; ref?: string; href: string };
+export type FlowOrigin = { key: "session" | "change" | "task"; label: string; ref?: string; href: string };
 
 export type FlowFocus = { conversationId?: string | null; decisionId?: string | null; nodeId?: string | null };
 
@@ -225,15 +225,16 @@ export function stepTarget(ctx: FlowContext, from: number, dir: -1 | 1): number 
   return i >= 0 && i < ctx.stations.length ? i : -1;
 }
 
-/** Where the run's work came from: the session its task was filed from (with its title when known), then the task. */
+/** Where the run's work came from: the session its task was filed from (with its title when known), then the change it is an attempt at, else the task. */
 export function flowOrigin(
-  run: { task_short_id?: string; task_title?: string; task_origin_conversation_id?: string } | null | undefined,
+  run: { task_short_id?: string; task_title?: string; change_short_id?: string | null; change_title?: string | null; task_origin_conversation_id?: string } | null | undefined,
   originTitle?: string | null,
 ): FlowOrigin[] {
   const out: FlowOrigin[] = [];
   if (!run) return out;
   if (run.task_origin_conversation_id) out.push({ key: "session", label: originTitle?.trim() || "Where it started", href: `/conversation/${run.task_origin_conversation_id}` });
-  if (run.task_short_id) out.push({ key: "task", label: run.task_title?.trim() || run.task_short_id, ref: run.task_short_id, href: `/tasks/${run.task_short_id}` });
+  if (run.change_short_id) out.push({ key: "change", label: run.change_title?.trim() || run.change_short_id, ref: run.change_short_id, href: `/changes/${run.change_short_id}` });
+  else if (run.task_short_id) out.push({ key: "task", label: run.task_title?.trim() || run.task_short_id, ref: run.task_short_id, href: `/tasks/${run.task_short_id}` });
   return out;
 }
 

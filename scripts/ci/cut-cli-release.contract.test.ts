@@ -10,6 +10,7 @@
 // identity, and refused by finalize when that record is missing, foreign, or
 // disagrees between the two darwin builds.
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
 
 type Workflow = { jobs: Record<string, { steps: any[] }> };
 const read = async (file: string) =>
@@ -117,6 +118,33 @@ describe("finalize refuses a manifest that misdescribes the helper", () => {
 });
 
 describe("only darwin is built on the Mac; finalize builds the rest on Linux", () => {
+  test("GitHub overlaps Swift with install, waits for both and propagates either failure", () => {
+    const run = step("Install dependencies").run;
+    expect(run).toContain("bun install --frozen-lockfile");
+    for (const scenario of ["success", "install", "swift", "codecast"]) {
+      const result = Bun.spawnSync(["bash", "-c", `
+        bun() {
+          if [[ "$1" == install ]]; then
+            if [[ "$RELEASE_RUNNER" != codecast ]]; then
+              [[ -n "$helper_pid" ]] || return 3
+              echo "install alongside helper"
+            fi
+            [[ "$SCENARIO" != install ]]
+          elif [[ "$1" == packages/cli/scripts/compile-computer-helper.ts ]]; then
+            echo "compiled"
+            [[ "$SCENARIO" != swift ]]
+          else
+            return 4
+          fi
+        }
+        ${run}
+      `], { env: { SCENARIO: scenario, RELEASE_RUNNER: scenario === "codecast" ? "codecast" : "" } });
+      expect(result.exitCode === 0).toBe(scenario === "success" || scenario === "codecast");
+      const lines = result.stdout.toString().trim().split("\n").sort();
+      expect(lines).toEqual(scenario === "codecast" ? [""] : ["compiled", "install alongside helper"]);
+    }
+  });
+
   test("the imsg and Darwin uploads overlap and both must finish successfully", async () => {
     const { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -165,8 +193,8 @@ describe("only darwin is built on the Mac; finalize builds the rest on Linux", (
     expect(step(BUILD).run).toContain('CODECAST_BUILD_TARGETS="darwin-arm64 darwin-x64" ./scripts/build-binaries.sh');
     expect(step(MANIFEST).run).toContain("for artifact in codecast-darwin-arm64 codecast-darwin-x64; do");
     const upload = step("Upload the staging objects to R2").run;
-    expect(upload).toContain('r2-put.ts "$R2_BUCKET" --zstd');
-    expect(upload).toContain('"$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64"');
+    expect(upload).toContain("staging-delta.ts pack codecast-darwin-arm64 codecast-darwin-x64");
+    expect(upload).toContain('"$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64.zst"');
     expect(upload).not.toMatch(/linux|windows/);
   });
 
@@ -252,8 +280,24 @@ describe("the builder builds the commit it was dispatched on", () => {
 });
 
 describe("only main ships", () => {
-  test("a dispatch from another branch runs only as a dry run", () => {
-    expect((cut.jobs.build as any).if).toBe("github.ref == 'refs/heads/main' || inputs.dry_run");
+  // Every workflow that names a secret, so a new one is held to it as well.
+  const dir = new URL("../../.github/workflows/", import.meta.url);
+  const holding = readdirSync(dir).filter((f) => /\$\{\{\s*secrets\./.test(readFileSync(new URL(f, dir), "utf8")));
+
+  test("the workflows that hold secrets are the release ones", () => {
+    expect(holding.sort()).toEqual([
+      "build-mdm-pkg.yml", "cut-cli-release.yml", "cut-desktop-release.yml", "cut-extension-release.yml", "finalize-cli-release.yml",
+    ]);
+  });
+
+  test("a job in one runs on main alone, dry runs too, and takes its secrets from the release environment", () => {
+    for (const file of holding) {
+      const jobs = (Bun.YAML.parse(readFileSync(new URL(file, dir), "utf8")) as { jobs: Record<string, any> }).jobs;
+      for (const [name, job] of Object.entries(jobs)) {
+        expect(job.if, `${file} ${name}`).toBe("github.ref == 'refs/heads/main'");
+        expect(job.environment, `${file} ${name}`).toBe("release");
+      }
+    }
   });
 });
 

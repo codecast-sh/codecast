@@ -1,4 +1,5 @@
-import { StyleSheet, TouchableOpacity, View as RNView, Modal, Pressable, Platform } from 'react-native';
+import { StyleSheet, TouchableOpacity, View as RNView, Pressable, Platform } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { Text as RNText } from '@/components/Themed';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as Haptics from 'expo-haptics';
@@ -47,7 +48,7 @@ export function MessageActionsSheet({
   const mine = new Set((message.reactions ?? []).filter((r) => r.mine).map((r) => r.emoji));
   const reactors = (message.reactions ?? []).filter((r) => r.names?.length);
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    <CoverModal visible transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
         <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
           <RNView style={styles.handle} />
@@ -99,7 +100,7 @@ export function MessageActionsSheet({
           )}
         </Pressable>
       </Pressable>
-    </Modal>
+    </CoverModal>
   );
 }
 

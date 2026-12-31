@@ -5,6 +5,7 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { isStubDoc } from "../components/live/liveStub";
 import { useInboxStore, DocDetail } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
+import { refetchDecisionsOfDocs } from "./useSyncDecisionDetail";
 import { useBootstrapCollection } from "./useBootstrapCollection";
 import { countLogMissedRows, crawlResetsFor, runReconcileCrawl, syncMetaKey } from "./reconcileCrawl";
 import { track } from "../lib/analytics";
@@ -84,7 +85,7 @@ export function useSyncDocsPaginated(wsArgs: WorkspaceArgs) {
   );
   // The bodies to hold: the workspace's newest docs from the store, so a doc
   // opened from the list, a task, a plan or a decision paints at once.
-  const workspaceDocs = useWorkspaceCollection<any>("docs", (d) => `${d.updated_at ?? 0}`);
+  const workspaceDocs = useWorkspaceCollection<any>("docs");
   const results = useMemo(
     () => workspaceDocs
       .filter((d) => d?._id && !isStubDoc(String(d._id)))
@@ -267,25 +268,29 @@ export function useSyncMentionDocs() {
 const CACHED_AT_GRAIN_MS = 6 * 60 * 60 * 1000;
 
 /** Store one doc's detail (taskMining.webGetDocDetail shape), or drop the
- *  cached body when the server answers null. */
-export function ingestDocDetail(id: string, d: any): void {
+ *  cached body when the server answers null and ask again for the decisions it is attached to. */
+export function ingestDocDetail(id: string, d: any, convex: Parameters<typeof refetchDecisionsOfDocs>[0]): void {
   const store = useInboxStore.getState();
   if (d) {
     // The detail row spreads the whole doc, embedding included — dead weight
     // for a cache that now persists (the registry hydrateRow sheds it at
     // boot; shedding here keeps it out of memory and disk in the first place).
     const { embedding: _m, ...row } = d;
+    // The server shows this doc again: an exclude left from when it did not must not hide it.
+    if ((store.pending as any)[`docDetails:${id}`]?.type === "exclude") store.clearFeedExcludes("docs", [id]);
     const prev = store.docDetails[id]?._cachedAt ?? 0;
     row._cachedAt = Date.now() - prev < CACHED_AT_GRAIN_MS ? prev : Date.now();
     store.syncRecord("docDetails", id, row as unknown as DocDetail);
-  } else if (d === null && store.docDetails[id]) {
+  } else if (d === null) {
     // Deleted or access revoked — a persisted body must not outlive the
     // server's answer, or the page renders stale content forever.
     store.dropDocDetail(id);
+    void refetchDecisionsOfDocs(convex, [id]);
   }
 }
 
 export function useSyncDocDetail(id?: string) {
+  const convex = useConvex();
   const data = useQueryNoThrow(
     api.taskMining.webGetDocDetail,
     // A placeholder doc (a new artifact the server hasn't made yet) has no detail to ask for.
@@ -293,8 +298,8 @@ export function useSyncDocDetail(id?: string) {
   ).data;
 
   useConvexSync(data, useCallback((d: any) => {
-    if (id) ingestDocDetail(id, d);
-  }, [id]));
+    if (id) ingestDocDetail(id, d, convex);
+  }, [id, convex]));
 
   return data as DocDetail | null | undefined;
 }

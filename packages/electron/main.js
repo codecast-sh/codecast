@@ -68,7 +68,7 @@ const { createComposeShot } = require("./composeShot");
 const { createRendererLog } = require("./rendererLog");
 // The desktop's apps (Chat, Work): which routes live in a window of their own.
 // An ES module the web bundle imports too, so both sides read one table.
-const { appForRoute, placeRoute, isDesktopApp, DESKTOP_APPS } = require("./appWindows.mjs");
+const { appForRoute, placeRoute, isDesktopApp, DESKTOP_APPS, isShellWindowRoute } = require("./appWindows.mjs");
 const {
   shouldHideCallWindow,
   callWindowChrome,
@@ -80,6 +80,7 @@ const {
   normalizeCallWindowSize,
   callWindowTitle,
 } = require("./callWindowPolicy");
+const { createVoiceHostWatch } = require("./voiceHostWatch");
 const {
   mergeMeetingDetect,
   meetingAppList,
@@ -208,7 +209,11 @@ const serverSwitch = createServerSwitch({
   settings: settingsFile,
   relaunch: relaunchApp,
   clearStorage,
-  refresh: () => buildAppMenu(),
+  // A server forgotten without a restart takes its saved headers with it: its open apps stop.
+  refresh: () => {
+    buildAppMenu();
+    appsHost.accessChanged();
+  },
   current: CUSTOM_SERVER,
   local: !process.env.CODECAST_URL && BASE_URL === LOCAL_DEV_URL,
   envUrl: process.env.CODECAST_URL,
@@ -245,7 +250,11 @@ const headersEditor = require("./accessHeadersWindow").createHeadersEditor({
   BrowserWindow,
   dialog,
   settings: settingsFile,
-  relaunch: relaunchApp,
+  // Headers saved or removed: open apps of this server stop or load again at once, until the restart that applies them.
+  relaunch: () => {
+    appsHost.accessChanged();
+    return relaunchApp();
+  },
   vault: headerVault,
   customServer: CUSTOM_SERVER,
 });
@@ -390,6 +399,8 @@ const { createRegistry, safeStorageSealer } = require("./installedApps/registry"
 const { createConsentWindows } = require("./installedApps/consentWindow");
 const { nativeImaging } = require("./installedApps/icons");
 const { createAskAgent } = require("./installedApps/agentAsk");
+const { createServerPages } = require("./installedApps/serverPages");
+const { openAccessHeadersFor } = require("./installedApps/accessHeadersLink");
 const APPS_HOST = process.platform === "darwin" && process.env.CODECAST_APPS_HOST !== "electron" ? "mac" : "electron";
 // A from-source run may serve pages from elsewhere (installedApps/e2e) and
 // keep its bundles and host apart; a packaged build takes none of that from
@@ -420,6 +431,9 @@ const appsHost = createAppsHost({
     for (const win of BrowserWindow.getAllWindows()) if (shellAuthority.isShell(win.webContents)) win.webContents.send(channel, data);
   },
   pageOrigin: APPS_PAGE_ORIGIN,
+  // With a self-hosted server chosen, installs open from the address that server names, and use the headers saved for it.
+  serverPages: createServerPages({ server: CUSTOM_SERVER, settings: settingsFile, vault: headerVault, defaultOrigin: APPS_PAGE_ORIGIN }),
+  openAccessHeaders: (slug) => openAccessHeadersFor({ record: appsRegistry.get(slug), customServer: CUSTOM_SERVER, known: knownServers(settingsFile.load()), headersEditor, serverSwitch, dialog }),
   appsDir: path.join(app.getPath("userData"), "apps"),
   imaging: nativeImaging(nativeImage),
   shell,
@@ -432,7 +446,7 @@ const appsHost = createAppsHost({
   // cast.app.openInCodecast: the click came from the app's own process, so Codecast takes the foreground itself.
   openRoute: (route) => {
     const clean = sanitizeTabPath(route);
-    if (!clean) throw new Error("not a codecast path");
+    if (!clean || isShellWindowRoute(clean)) throw new Error("not a codecast path");
     routeToWindow(clean);
     if (process.platform === "darwin") app.focus({ steal: true });
   },
@@ -1419,6 +1433,51 @@ let callWindowSize = "idle";
 // The last state the host mirrored to the other windows, replayed to a window
 // that opens later so it does not start from a blank.
 let lastVoiceMirror = null;
+// Whether the page in the window still answers (voiceHostWatch.js). A page
+// that stopped is no host: presses in the other windows are answered there
+// until it is back.
+const voiceHostWatch = createVoiceHostWatch({
+  onLost: (reason, first) => {
+    dropVoiceHost();
+    if (first) reportProcessGone({ type: "voice-host", reason }, "call-panel", !!callWindow && !callWindow.isDestroyed() && callWindow.isVisible());
+  },
+  reload: () => {
+    if (appIsQuitting || !callWindow || callWindow.isDestroyed()) return;
+    callWindow.loadURL(callPanelUrl(null, {}));
+  },
+});
+
+// Nothing is listening in the voice window any more: no window may go on
+// sending presses there, or showing the call it held.
+function dropVoiceHost() {
+  callWindowHost = false;
+  callWindowState = null;
+  lastVoiceMirror = null;
+  if (callWindow && !callWindow.isDestroyed()) {
+    windowStates.delete(callWindow.webContents.id);
+    callWindowSize = "idle";
+    applyCallWindowSize(callWindow, "idle");
+  }
+  broadcastWindowRole();
+}
+
+function watchVoiceHost(win) {
+  const wc = win.webContents;
+  wc.on("did-start-navigation", (details) => {
+    if (!details?.isMainFrame || details.isSameDocument) return;
+    voiceHostWatch.loading();
+  });
+  // -3 is a load another one replaced.
+  wc.on("did-fail-load", (_e, code, _desc, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) voiceHostWatch.lost(`load${code}`);
+  });
+  wc.on("did-navigate", (_e, _url, status) => {
+    if (status >= 400) voiceHostWatch.lost(`http-${status}`);
+  });
+  wc.on("render-process-gone", (_e, details) => {
+    if (details?.reason !== "clean-exit") voiceHostWatch.lost("crashed");
+  });
+}
 // The app is going away. Every window gets `close` during a quit, including
 // this one, and hiding it then would keep the process alive.
 let appIsQuitting = false;
@@ -1755,6 +1814,7 @@ function ensureCallWindow(roomKey, opts) {
 
   applyCallWindowSize(win, callWindowSize, { reveal: false });
   pinWindowTitle(win, callWindowTitle(callWindowSize));
+  watchVoiceHost(win);
   win.loadURL(callPanelUrl(roomKey, opts));
   win.once("ready-to-show", () => {
     if (win.isDestroyed() || callWindowSize === "idle") return;
@@ -1808,6 +1868,7 @@ function ensureCallWindow(roomKey, opts) {
   });
   win.on("closed", () => {
     if (callWindow === win) {
+      voiceHostWatch.stop();
       callWindow = null;
       callWindowState = null;
       callWindowEnded = false;
@@ -2067,6 +2128,9 @@ function raiseCallWindow() {
 shellIpc.on("report-call-panel-state", (e, state) => {
   if (!senderIsCallWindow(e)) return;
   if (!state || typeof state !== "object") return;
+  // A page that never declares itself (an older web build) is alive all the
+  // same, and reloading it would hang up on its call.
+  voiceHostWatch.ready();
   const before = callWindowHostsRoom();
   callWindowState = {
     room: typeof state.room === "string" ? state.room : null,
@@ -2085,6 +2149,7 @@ shellIpc.on("report-call-panel-state", (e, state) => {
 // that a host exists, and starts sending its gestures here.
 shellIpc.on("voice-host-ready", (e) => {
   if (!senderIsCallWindow(e)) return;
+  voiceHostWatch.ready();
   if (callWindowHost) return;
   callWindowHost = true;
   broadcastWindowRole();
@@ -2118,6 +2183,14 @@ shellIpc.handle("voice-command", (_e, cmd, args) => {
   if (typeof cmd !== "string" || !cmd) return false;
   callWindow.webContents.send("voice-command", { cmd, args: Array.isArray(args) ? args : [] });
   return true;
+});
+
+// Another window sent the host a command and heard nothing back: the page is up
+// as far as the shell can tell, and dead. One holding a call is left alone,
+// since a reload would hang up on it.
+shellIpc.handle("voice-host-silent", () => {
+  if (!callWindow || callWindow.isDestroyed() || callWindowHostsRoom()) return false;
+  return voiceHostWatch.silent();
 });
 
 // The host mirrors its walkie and call facts to every other window, so a talk
@@ -3389,13 +3462,8 @@ function toggleEnvironment(path) {
   // Same rule for the voice window. A reload drops the host declaration: the
   // page coming up on the other origin declares itself again.
   if (callWindow && !callWindow.isDestroyed()) {
-    callWindowHost = false;
-    callWindowState = null;
-    lastVoiceMirror = null;
-    callWindowSize = "idle";
-    applyCallWindowSize(callWindow, "idle");
+    dropVoiceHost();
     callWindow.loadURL(callPanelUrl(null, {}));
-    broadcastWindowRole();
   }
 }
 
@@ -3687,8 +3755,6 @@ const DESKTOP_BASE = "https://dl.codecast.sh/desktop";
 const DESKTOP_FEED = `${DESKTOP_BASE}/latest-mac.yml`;
 const WIN_FEED = `${DESKTOP_BASE}/latest.yml`;
 const IS_WIN = process.platform === "win32";
-// Our Apple Developer Team ID — the swapped bundle MUST be signed by us.
-const EXPECTED_TEAM_ID = "WRG9THCK9Q";
 
 // Most recent {status,version,percent}, replayed to any window that loads after
 // it was emitted (boot/reload) so the banner never misses the download.
@@ -3731,7 +3797,7 @@ function installLocation() {
 
 // Which feed entries and bundles the updater accepts (zip name, version
 // floor, bundle version equal to the feed's) lives in updatePolicy.js.
-const { cmpVersions, parseFeed, parseWinFeed, plistVersion, bundleRefusal } = require("./updatePolicy");
+const { bundleSignatureArgs, cmpVersions, parseFeed, parseWinFeed, plistVersion, bundleRefusal } = require("./updatePolicy");
 const { installerLaunch, signatureCheck, signatureAccepted, EXPECTED_PUBLISHER: EXPECTED_WIN_PUBLISHER } = require("./winInstaller");
 
 // Network layer (redirect-following GET, feed fetch, resumable download with
@@ -3749,10 +3815,7 @@ function execFileP(cmd, args, opts = {}) {
 
 // The extracted bundle must be a valid, untampered signature from our team.
 async function verifyBundleSignature(appPath) {
-  const verify = await execFileP("/usr/bin/codesign", ["--verify", "--strict", "--deep", appPath]);
-  if (!verify.ok) return false;
-  const info = await execFileP("/usr/bin/codesign", ["-dvv", appPath]);
-  return `${info.stdout}${info.stderr}`.includes(`TeamIdentifier=${EXPECTED_TEAM_ID}`);
+  return (await execFileP("/usr/bin/codesign", bundleSignatureArgs(appPath))).ok;
 }
 
 function rmrf(p) {
@@ -4311,7 +4374,8 @@ app.on("web-contents-created", (_event, contents) => {
 
 serverStorageReady.then(() => {
   // Before any window loads the server, so its first request carries them.
-  accessHeaders.installInjection(session.defaultSession, accessHeaders.resolveAccess({ settings: loadFullSettings(), customServer: CUSTOM_SERVER, vault: headerVault }));
+  const serverAccess = accessHeaders.resolveAccess({ settings: loadFullSettings(), customServer: CUSTOM_SERVER, vault: headerVault });
+  accessHeaders.installInjection(session.defaultSession, serverAccess);
 
   // Electron's notification presenter makes itself the notification center's
   // delegate the moment it is created, which happens lazily: the first web
@@ -4376,6 +4440,8 @@ serverStorageReady.then(() => {
   createBrowserPanes({
     WebContentsView, session, ipcMain: shellIpc, BrowserWindow, isTrusted: isTrustedOrigin,
     cdpPort: CDP_PORT, registryPath: defaultPaneRegistryPath(),
+    // A page of the person's own server opens in a pane as it does in a window. Any other site gets nothing.
+    prepareSession: (ses) => accessHeaders.installInjection(ses, serverAccess, { pagesOnly: true }),
   }).install();
 
   // The web layer extends host policy: {permissions?: string[]}.

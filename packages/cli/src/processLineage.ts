@@ -15,7 +15,11 @@
 // (setsid, `detached: true`): that is how every shared service starts (the
 // tsc watchers, the browser bridge, `cast dev` servers, the daemon itself),
 // and those outlive the session that happened to launch them on purpose. The
-// one detach followed is the agent's own: its tool shells are its work.
+// one detach followed is the agent's own: its tool shells are its work. Codex's
+// shared server is the exception: a pane's agent starts it, and it runs every
+// pane's sessions, so ancestry stops at it. A tmux server is another: whoever
+// ran the first tmux command on its socket started it, and every session on the
+// socket runs in it.
 //
 // A process group is remembered the same way, because a group keeps its id
 // after its leader exits and every process born into it later inherits it. A
@@ -31,6 +35,8 @@
 import * as fs from "node:fs";
 import { noTerminal } from "./psTerminal.js";
 import { sameStartedAt, type ProcessInfo } from "./resourceMonitor.js";
+import { isTmuxServerProcess } from "./tmuxServerProcess.js";
+import { isSharedCodexServer } from "./codexSharedServer.js";
 import type { ProcRow } from "./processTable.js";
 
 type Ancestors = Map<number, number>;
@@ -71,7 +77,7 @@ export class ProcessLineage {
       let child = p;
       for (let hops = 0; hops < 64; hops++) {
         const parent = snapshot.get(child.ppid);
-        if (!parent || parent.pid <= 1 || parent.startedAt === undefined) break;
+        if (!parent || parent.pid <= 1 || parent.startedAt === undefined || isSharedCodexServer(child.command ?? "") || isTmuxServerProcess(child)) break;
         if (detachedFrom(child, parent) && !isAgent(parent)) break;
         ancestors.set(parent.pid, parent.startedAt);
         child = parent;

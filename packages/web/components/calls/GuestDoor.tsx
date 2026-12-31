@@ -14,7 +14,7 @@ import { sayRefusal } from "../../lib/calls/sayRefusal";
 import { useGuestDoor } from "../../hooks/useGuestDoor";
 import { GUEST_LINK_TTL_CHOICES, guestLinkExpiry, meetingTitle } from "../../lib/calls/roomGuests";
 import { firstName } from "./speakers";
-import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover";
+import { AnchoredPanel } from "./AnchoredPanel";
 import { Button } from "../ui/button";
 
 // THE ROOM'S SIDE OF A GUEST (callGuests.ts has the rules).
@@ -137,13 +137,10 @@ export function GuestRemoveButton({
 // ── The link ─────────────────────────────────────────────────────────────────
 
 /**
- * The guest link button and its panel. The trigger is the caller's (each
- * surface draws its own chrome) and toggles `open` itself, so the popover
- * only anchors to it. The panel is portaled to the body so a clipped header
- * (the stage's left group clips, on purpose) cannot cut it; Radix flips it
- * above the trigger when below would run off the screen, holds it inside
- * the viewport, follows a scroll, and dismisses on Escape or a press
- * outside. It wears the theme of wherever the trigger sits.
+ * The guest link button and its panel (AnchoredPanel). The trigger is the
+ * caller's (each surface draws its own chrome) and toggles `open` itself, so
+ * the panel only anchors to it. It hides while its trigger is scrolled or
+ * clipped out of sight.
  */
 export function GuestInvite({
   roomKey,
@@ -157,55 +154,27 @@ export function GuestInvite({
 }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLSpanElement>(null);
-  // A press elsewhere already put focus where the person meant it; only a
-  // close from inside (Escape, the close button) hands focus back.
-  const pressedOutside = useRef(false);
   const close = useCallback(() => setOpen(false), []);
   // Offered only to somebody who may make a link here (the same feed the
   // panel lists from answers null for anybody else).
   const { canInvite } = useGuestLinks(roomKey);
   if (!canInvite) return null;
-  const dark = open && !!anchorRef.current?.closest(".dark");
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverAnchor asChild>
-        <span ref={anchorRef} className="relative inline-flex shrink-0">
-          {trigger({ open, toggle: () => setOpen((o) => !o) })}
-        </span>
-      </PopoverAnchor>
-      <PopoverContent
-        align={align === "end" ? "end" : "start"}
+    <span ref={anchorRef} className="relative inline-flex shrink-0">
+      {trigger({ open, toggle: () => setOpen((o) => !o) })}
+      <AnchoredPanel
+        open={open}
+        onClose={close}
+        anchorRef={anchorRef}
+        label="Invite someone outside the team"
+        align={align}
         sideOffset={6}
-        collisionPadding={8}
         hideWhenDetached
-        aria-label="Invite someone outside the team"
-        tabIndex={-1}
-        className={`${dark ? "dark " : ""}z-[260] w-[min(340px,calc(100vw-16px))] rounded-xl border-0 bg-sol-bg-alt p-3 text-sol-text shadow-2xl ring-1 ring-black/10 duration-150 dark:ring-white/[0.08] motion-reduce:animate-none`}
-        // Focus lands on the panel itself as it opens, so Esc closes it
-        // rather than the stage behind it, with no ring on its first button.
-        onOpenAutoFocus={(e) => {
-          pressedOutside.current = false;
-          e.preventDefault();
-          (e.currentTarget as HTMLElement | null)?.focus?.();
-        }}
-        onCloseAutoFocus={(e) => {
-          e.preventDefault();
-          if (!pressedOutside.current) anchorRef.current?.querySelector<HTMLElement>("button, [tabindex]")?.focus();
-        }}
-        // Radix closes on Escape; the stage behind must not hear it too.
-        onKeyDown={(e) => {
-          if (e.key === "Escape") e.stopPropagation();
-        }}
-        // A press on the trigger is the toggle's job, not a dismissal:
-        // otherwise the outside press closes and the toggle reopens.
-        onInteractOutside={(e) => {
-          if (anchorRef.current?.contains(e.target as Node)) e.preventDefault();
-          else pressedOutside.current = true;
-        }}
+        className="w-[min(340px,calc(100vw-16px))] p-3"
       >
         <GuestInvitePanel roomKey={roomKey} onClose={close} />
-      </PopoverContent>
-    </Popover>
+      </AnchoredPanel>
+    </span>
   );
 }
 

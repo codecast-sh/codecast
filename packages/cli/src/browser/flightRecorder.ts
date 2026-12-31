@@ -21,10 +21,12 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
+import * as os from "node:os";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
 import { resolveCastInvocation } from "../castInvocation.js";
 import { spawn } from "../proc.js";
+import { listenPrivately } from "../privateSocket.js";
 import { CdpConnection, type CdpClient } from "./cdp.js";
 import { imageSize } from "./shotFile.js";
 import type { Command } from "commander";
@@ -364,8 +366,7 @@ export async function runRecorder(cfg: RecorderConfig, connect: (url: string) =>
     });
     sock.on("error", () => {});
   });
-  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(cfg.sock, () => resolve()));
-  fs.chmodSync(cfg.sock, 0o600);
+  await listenPrivately(server, cfg.sock);
   fs.writeFileSync(cfg.state, JSON.stringify(state), { mode: 0o600 });
 
   await done;
@@ -419,7 +420,7 @@ export async function launchRecorder(cfg: RecorderConfig, log: string, timeoutMs
   fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
   const out = fs.openSync(log, "a", 0o600);
   const { cmd, prefixArgs } = resolveCastInvocation();
-  const child = spawn(cmd, [...prefixArgs, "browser", "flight", "run"], { detached: true, stdio: ["pipe", out, out], env: process.env });
+  const child = spawn(cmd, [...prefixArgs, "browser", "flight", "run"], { detached: true, stdio: ["pipe", out, out], env: process.env, cwd: os.homedir() }); // it outlives this command, so it must not hold the caller's worktree
   child.stdin!.end(JSON.stringify(cfg));
   child.unref();
   fs.closeSync(out);

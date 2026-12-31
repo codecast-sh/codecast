@@ -68,9 +68,10 @@ export const NAV_PAGES: ReadonlyArray<{
   { label: "Priorities", path: "/priorities", icon: "map", keywords: "priorities driving at focus goals progress critical path steps sessions mine", feature: "priorities" },
   { label: "Projects", path: "/projects", icon: "grid", keywords: "project leads progress status active planning paused" },
   { label: "Deploys", path: "/deploys", icon: "rocket", aliases: ["Releases"], keywords: "deploy ship release live waiting rollback roll back ci backend web cli mobile desktop" },
-  { label: "Changes", path: "/changes", icon: "newspaper", keywords: "open changes edition shipped released landed today commits stories what changed changelog", feature: "changes" },
-  { label: "Changes: yesterday", path: () => `/changes?d=${localDay(-1)}`, icon: "newspaper", keywords: "edition shipped landed commits stories what changed", feature: "changes", secondary: true },
-  { label: "Changes: risks only", path: "/changes?risk=1", icon: "newspaper", keywords: "edition risky risk flags deploy shipped what changed", feature: "changes", secondary: true },
+  { label: "Changes", path: "/changes", icon: "change", keywords: "open changes code diffs branches pull requests in flight waiting shipping shipped landed closed mine chg" },
+  { label: "Daily edition", path: "/edition", icon: "newspaper", keywords: "edition shipped released landed today commits stories what changed changelog changes", feature: "changes" },
+  { label: "Daily edition: yesterday", path: () => `/edition?d=${localDay(-1)}`, icon: "newspaper", keywords: "edition shipped landed commits stories what changed", feature: "changes", secondary: true },
+  { label: "Daily edition: risks only", path: "/edition?risk=1", icon: "newspaper", keywords: "edition risky risk flags deploy shipped what changed", feature: "changes", secondary: true },
   { label: "Search", path: "/search", icon: "search", keywords: "find query" },
   { label: "Settings", path: "/settings", icon: "settings", keywords: "preferences config profile general" },
   { label: "Workflows", path: "/routines", icon: "workflow", keywords: "orchestration runs graph dot gates routines", secondary: true },
@@ -108,7 +109,7 @@ function modernNavPages(): ReadonlyArray<NavPage> {
   return (modernPages ??= buildModernNavPages(NAV_PAGES));
 }
 
-/** A page's address: a dated address is still its page (/changes?d=... is /changes). */
+/** A page's address: a dated address is still its page (/edition?d=... is /edition). */
 export function pagePath(page: NavPage): string {
   return typeof page.path === "string" ? page.path : page.path();
 }

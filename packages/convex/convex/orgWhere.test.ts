@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { computeOrgWhere, orgWhereTeam } from "./orgWhere";
 import { sessionProject } from "./projectContext";
+import { provisionalTitle } from "./lib/provisionalTitle";
 import { orgContextBlock } from "@codecast/shared/contracts/orgWhere";
 
 const ME = "u".repeat(31) + "m";
@@ -29,8 +30,8 @@ function db() {
       { _id: "m2", user_id: SAM, team_id: TEAM, role: "member", joined_at: 1 },
     ],
     projects: [{ _id: P, user_id: ME, team_id: TEAM, workspace: WS, short_id: "pr-1", title: "Growth", goal: "Reach 1k teams", status: "active", created_at: 1, updated_at: 1 }],
-    plans: [{ _id: PLAN, team_id: TEAM, workspace: WS, project_id: P, short_id: "pl-1", title: "Search", status: "active", created_at: 1, updated_at: 1 }],
-    tasks: [{ _id: "tasks_t1", team_id: TEAM, workspace: WS, plan_id: PLAN, short_id: "ct-1", title: "Fix sitemap", status: "open", created_at: 1, updated_at: 1 }],
+    plans: [{ _id: PLAN, user_id: ME, team_id: TEAM, workspace: WS, project_id: P, short_id: "pl-1", title: "Search", status: "active", created_at: 1, updated_at: 1 }],
+    tasks: [{ _id: "tasks_t1", user_id: ME, team_id: TEAM, workspace: WS, plan_id: PLAN, short_id: "ct-1", title: "Fix sitemap", status: "open", created_at: 1, updated_at: 1 }],
     org_roles: [
       role({ _id: GROWTH, short_id: "or-1", handle: "growth", name: "Growth lead", reports_to: { kind: "user", user_id: ME }, scope: { project_ids: [P], plan_ids: [] } }),
       role({ _id: SEO, short_id: "or-2", handle: "seo", name: "SEO lead", reports_to: { kind: "role", role_id: GROWTH }, scope: { project_ids: [], plan_ids: [PLAN] } }),
@@ -43,7 +44,7 @@ function db() {
       { _id: "initiatives_win", workspace: WS, short_id: "in-2", title: "Win search", status: "active", project_ids: [P], parent_initiative_id: "initiatives_top", metrics: [] },
     ],
     conversations: [
-      conv({ _id: "conversations_bound", short_id: "jx1", title: "Sitemap fix", active_task_id: "tasks_t1", project_path: "/repo/growth" }),
+      conv({ _id: "conversations_bound", short_id: "jx1", title: "Sitemap fix", subtitle: "Repairs the sitemap", active_task_id: "tasks_t1", project_path: "/repo/growth" }),
       conv({ _id: "conversations_worker", short_id: "jx2", title: "Sitemap worker", parent_conversation_id: "conversations_bound", project_path: "/repo/growth" }),
       conv({ _id: "conversations_standing", short_id: "jx3", title: "Growth lead", standing_role_id: GROWTH }),
     ],
@@ -56,6 +57,23 @@ const read = async (id: string | null) => {
 };
 
 describe("org.where", () => {
+  test("a title that is only the brief's cut opening is never read back as context", async () => {
+    const ctx = { db: db() };
+    const brief = "Before anything else, and over anything your brief recommends: Open no folder outside your checkout, call neither cast vault nor cast remote, and run no tests.";
+    const cut = provisionalTitle(brief) as { title: string };
+    expect(cut.title).toEndWith("call neither cast vault nor cast");
+    const block = async (over: any) => orgContextBlock((await computeOrgWhere(ctx, ME as any, TEAM, conv({ _id: "conversations_reader", short_id: "jx7", first_prompt: brief, ...cut, ...over })))!);
+    expect(await block({})).toContain("\nThis session: jx7, Ashot's session\n");
+    // Its workers are told of it the same way.
+    await ctx.db.insert("conversations", conv({ _id: "conversations_reader", short_id: "jx7", first_prompt: brief, ...cut }) as any);
+    const worker = await block({ _id: "conversations_under", short_id: "jx8", parent_conversation_id: "conversations_reader" });
+    expect(worker).toContain("Spawned by: jx7. That session is your lead.");
+    expect(worker).not.toContain("cast vault");
+    // A name the title pass or a person gave stands.
+    expect(await block({ title: "Prompt economy review", subtitle: "Reads the prompt" })).toContain("This session: jx7 Prompt economy review, Ashot's session");
+    expect(await block({ title: "Economy reader", title_is_custom: true })).toContain("This session: jx7 Economy reader, Ashot's session");
+  });
+
   test("a bound session sits under the most specific role, with the chain to a person and the goals it serves", async () => {
     const w = (await read("conversations_bound"))!;
     expect(w.work.task?.short_id).toBe("ct-1");
@@ -94,6 +112,17 @@ describe("org.where", () => {
     const text = orgContextBlock(w);
     expect(text).toContain("Spawned by: jx1 Sitemap fix. That session is your lead.");
     expect(text).toContain("it answers to Ashot");
+  });
+
+  test("the task, the plan and the lead are named only when the person may open them", async () => {
+    const ctx = { db: db() };
+    for (const id of ["tasks_t1", PLAN]) await ctx.db.patch(id as any, { workspace: `user:${SAM}`, user_id: SAM });
+    await ctx.db.patch("conversations_bound" as any, { user_id: SAM, is_private: true, team_visibility: "private" });
+    await ctx.db.patch("conversations_worker" as any, { active_task_id: "tasks_t1" });
+    const w = (await computeOrgWhere(ctx, ME as any, TEAM, await ctx.db.get("conversations_worker" as any)))!;
+    expect(w.work).toMatchObject({ task: null, plan: null });
+    expect(w.session).toMatchObject({ short_id: "jx2", lead: null });
+    expect(JSON.stringify([w.work, w.session])).not.toMatch(/Fix sitemap|Search|Sitemap fix/);
   });
 
   test("a standing session is its role, and its card carries what the area serves", async () => {

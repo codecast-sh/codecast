@@ -6,6 +6,7 @@ import { Button } from "../ui/button";
 import { TeamIcon } from "../TeamIcon";
 import { ShareImpactBand } from "../team/ShareImpactBand";
 import { TeamVisibilityControl } from "./TeamVisibilityControl";
+import { RepositoryChangesStay, SessionsChangesStay } from "./ChangesStay";
 import { useShareImpact } from "../../hooks/useShareImpact";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { formatShortDate } from "../../lib/utils";
@@ -88,15 +89,15 @@ export function ShareTrigger({ name, current, open, onClick }: {
  * how much, read what that exposes, then apply. Nothing is written until the
  * button is pressed, and the button names the change.
  */
-export function SharePanel({ name, paths, isRepository = false, local, syncsOnShare = false, projects, teams, current, busy, onApply, onClose }: {
+export function SharePanel({ name, paths, repository, local, syncsOnShare = false, projects, teams, current, busy, onApply, onClose }: {
   name: string;
   /** Each session's last activity on this machine, for a folder the server has
    *  not seen: the counts then come from here. */
   local?: number[];
   /** The folder is not syncing; sharing it turns its sync on. */
   syncsOnShare?: boolean;
-  /** A git repository: its rule also reaches its other clones and worktrees. */
-  isRepository?: boolean;
+  /** `owner/name` when it is a git repository: its rule also reaches its other clones and worktrees. */
+  repository?: string;
   /** Every checkout and worktree the rule covers. */
   paths: string[];
   projects: ProjectCounts[];
@@ -149,6 +150,10 @@ export function SharePanel({ name, paths, isRepository = false, local, syncsOnSh
     return out;
   }, [list, since, keep]);
   const kept = [...fates.entries()].filter(([, f]) => f === "kept").map(([id]) => id as Id<"conversations">);
+  // A kept session leaves the team only when the team can open it now.
+  const leaving = (list?.rows ?? []).filter((row) => !row.is_private && kept.includes(row._id)).map((row) => String(row._id));
+  // Every session under the row leaves the team it is shared with, whoever the row goes to next.
+  const leftTeam = current.kind === "team" && pick !== String(current.teamId) ? String(current.teamId) : null;
   const toggleKeep = (id: string) => setKeep((prev) => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -272,10 +277,13 @@ export function SharePanel({ name, paths, isRepository = false, local, syncsOnSh
       ) : (
         <p className="text-xs text-sol-text-muted">
           {pick === "lock"
-            ? `No rule can ever share ${count}${isRepository ? ", a share on another clone of this repository included" : ""}.`
+            ? `No rule can ever share ${count}${repository ? ", a share on another clone of this repository included" : ""}.`
             : `Only you can open ${count}.`}
         </p>
       )}
+
+      {unchanged ? null : leftTeam && repository ? <RepositoryChangesStay key={leftTeam} teamId={leftTeam} repository={repository} />
+        : leaving.length ? <SessionsChangesStay ids={leaving} /> : null}
 
       <div className="flex items-center justify-end gap-2">
         <Button variant="outline" size="sm" onClick={onClose} disabled={busy}>{unchanged ? "Close" : "Cancel"}</Button>

@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileMachineStop } from "./machineOwner.js";
 import { parseWorkflowFile } from "./parser.js";
-import { repoFlowAtDefault } from "./repoFlowAtDefault.js";
+import { fetchDefaultBranch, repoFlowAtDefault } from "./repoFlowAtDefault.js";
 import type { ResumeRow } from "./runResume.js";
 import type { WorkflowGraph } from "./types.js";
 
@@ -24,6 +24,7 @@ export type GoneRun = {
   /** The flow's slug as the run's row has it. */
   flow: string;
   taskId?: string;
+  changeId?: string;
   branch?: string;
   /** The session the change came from, else the one that started the run. */
   session?: string;
@@ -60,9 +61,12 @@ export function answerWords(answer: string, picked: string | null | undefined, c
   return option && note && note !== option ? `${option} (their note: ${note})` : option || note;
 }
 
+/** The flags that put a run on the same work: its change, else its task. */
+const onWork = (run: Pick<GoneRun, "taskId" | "changeId">): string[] => (run.changeId ? ["--change", run.changeId] : run.taskId ? ["--task", run.taskId] : []);
+
 /** The `cast flow run` that starts today's flow on what the run carried. */
-export function freshRunArgs(run: Pick<GoneRun, "flow" | "taskId" | "branch" | "session" | "row">): string[] {
-  return ["flow", "run", run.flow, "--task", run.taskId!, "--branch", run.branch!, "--device", "here", "--json", // its worktree is on this machine
+export function freshRunArgs(run: Pick<GoneRun, "flow" | "taskId" | "changeId" | "branch" | "session" | "row">): string[] {
+  return ["flow", "run", run.flow, ...onWork(run), "--branch", run.branch!, "--device", "here", "--json", // its worktree is on this machine
     ...(run.row.team_id ? ["--team", run.row.team_id] : []),
     ...(run.row.no_subject ? ["--no-subject"] : run.session ? ["--session", run.session] : [])];
 }
@@ -73,11 +77,12 @@ export function freshRunArgs(run: Pick<GoneRun, "flow" | "taskId" | "branch" | "
  * often a worktree cut before the flow was rewritten, so its own graph still has the station: today's flow is the one
  * `cast flow run` would start here (repoFlowAtDefault.ts). One this cast cannot parse says nothing.
  */
-export function flowWithoutStation(run: { current_node_id?: string | null }, wf: { slug?: string | null; origin?: { file: string } | null; library?: unknown } | null | undefined, cwd: string): WorkflowGraph | null {
+export async function flowWithoutStation(run: { current_node_id?: string | null }, wf: { slug?: string | null; origin?: { file: string } | null; library?: unknown } | null | undefined, cwd: string): Promise<WorkflowGraph | null> {
   const rel = `.codecast/flows/${wf?.slug}.cast`;
   if (!run.current_node_id || !wf?.slug || wf.library || wf.origin?.file !== rel) return null;
   const here = path.join(cwd, rel);
   try {
+    await fetchDefaultBranch(cwd);
     const at = repoFlowAtDefault(wf.slug, cwd, fs.existsSync(here) ? here : null);
     const file = at.use === "default" ? at.file : at.use !== "unparsed" && fs.existsSync(here) ? here : null;
     const graph = file ? parseWorkflowFile(file) : null;
@@ -89,7 +94,8 @@ export function flowWithoutStation(run: { current_node_id?: string | null }, wf:
 
 /** Ends the run and does what its person answered. */
 export async function settleGoneStation(run: GoneRun, deps: GoneDeps): Promise<void> {
-  const { row, taskId, branch } = run;
+  const { row, taskId, changeId, branch } = run;
+  const ref = changeId ?? taskId;
   const at = row.current_node_id ?? "no node";
   const gone = `the run stands at ${at}, which this graph does not have`;
   const refused = `cannot resume on this machine: ${gone}`;
@@ -101,10 +107,10 @@ export async function settleGoneStation(run: GoneRun, deps: GoneDeps): Promise<v
   const open = !answer && row.status === "paused" && (!!row.gate_decision_id || !!row.gate_card) && row.gate_node_id === at;
   if (open && (answer = await deps.answer()) === null) return;
 
-  // Which run is the task's newest, and the card's short id. Unread, nothing is ended: the next sweep asks again.
-  const runs: any[] | undefined = taskId ? (await deps.call("/cli/workflow-runs/list", { task_id: taskId, limit: 20, slim: true }))?.runs : [];
+  // Which run is the newest of its change (of its task, for a run with no change), and the card's short id. Unread, nothing is ended: the next sweep asks again.
+  const runs: any[] | undefined = ref ? (await deps.call("/cli/workflow-runs/list", { ...(changeId ? { change_id: changeId } : { task_id: taskId }), limit: 20, slim: true }))?.runs : [];
   const own = runs?.find((r) => String(r._id) === run.runId);
-  if (taskId && !own) return;
+  if (ref && !own) return;
   const card = own?.gate_decision_short_id ?? row.gate_card ?? "its card";
   const newer = own && runs!.find((r) => r.created_at > own.created_at);
   // The option's words as the server has them now: a card answered while this waited was not answered in `row`.
@@ -119,23 +125,23 @@ export async function settleGoneStation(run: GoneRun, deps: GoneDeps): Promise<v
   if (answer && !answerShips(answer, picked, choices)) {
     if (!(await deps.end(`Not merged: ${card} was answered "${said}"`))) return;
     const text = `${card} was answered: ${said}\n\nThe ${flow} run it stopped was from before the flow changed, so that run is over and nothing was landed or started.`;
-    if (taskId) {
-      if (!newer) await deps.call("/cli/work/update", { short_id: taskId, status: "open" });
+    if (ref) {
+      if (taskId && !newer) await deps.call("/cli/work/update", { short_id: taskId, status: "open" });
       await deps.comment("note", text);
     }
-    if (run.session) await deps.tell(run.session, `${text}${branch ? ` The change is on ${branch}. If it should still land once the answer is dealt with, run it again with \`cast flow run ${run.flow}${taskId ? ` --task ${taskId}` : ""} --branch ${branch}\`.` : ""}`);
+    if (run.session) await deps.tell(run.session, `${text}${branch ? ` The change is on ${branch}. If it should still land once the answer is dealt with, run it again with \`cast flow run ${run.flow}${onWork(run).map((w) => ` ${w}`).join("")} --branch ${branch}\`.` : ""}`);
     return;
   }
 
   if (newer) {
-    if ((await deps.end(`${refused}; a newer run of ${taskId} has taken its place`)) && answer) await deps.comment("note", `${card} was answered: ${said}. Its run is over, since the step it waited at is gone from today's flow. Nothing new was started, because ${taskId} already has a newer run (${newer.status}): ${run.runUrl.replace(run.runId, String(newer._id))}`);
+    if ((await deps.end(`${refused}; a newer run of ${ref} has taken its place`)) && answer) await deps.comment("note", `${card} was answered: ${said}. Its run is over, since the step it waited at is gone from today's flow. Nothing new was started, because ${ref} already has a newer run (${newer.status}): ${run.runUrl.replace(run.runId, String(newer._id))}`);
     return;
   }
 
-  // Ended before the fresh run starts: a task holds one live run, and only the resume whose report ends it starts one.
+  // Ended before the fresh run starts: a change holds one live run, and only the resume whose report ends it starts one.
   if (!(await deps.end(refused))) return;
-  let why = `${gone}, and it names no ${!taskId ? "task" : "branch"} to start a fresh run on`;
-  if (taskId && branch) {
+  let why = `${gone}, and it names no ${!ref ? "change or task" : "branch"} to start a fresh run on`;
+  if (ref && branch) {
     const started = await deps.start(freshRunArgs(run));
     const id = /"run_id"\s*:\s*"([^"]+)"/.exec(started.out)?.[1];
     if (started.code === 0 && id) {
@@ -145,8 +151,8 @@ export async function settleGoneStation(run: GoneRun, deps: GoneDeps): Promise<v
     why = `${gone}, and a fresh run on ${branch} did not start: ${(started.err || started.out).trim().slice(-800) || `exit ${started.code}`}`;
   }
 
-  const text = `The ${flow} run${taskId ? ` on ${taskId}` : ""} stopped, and nothing landed${answer ? ` though ${card} was answered: ${said}` : ""}. ${why[0].toUpperCase()}${why.slice(1)}. Run: ${run.runUrl}`;
-  if (taskId) await deps.comment("blocker", text);
+  const text = `The ${flow} run${ref ? ` on ${ref}` : ""} stopped, and nothing landed${answer ? ` though ${card} was answered: ${said}` : ""}. ${why[0].toUpperCase()}${why.slice(1)}. Run: ${run.runUrl}`;
+  if (ref) await deps.comment("blocker", text);
   if (run.session) await deps.tell(run.session, text);
   if (run.graph.machine_owner) {
     await fileMachineStop(deps.call, { owner: run.graph.machine_owner, flow: run.graph.name, flowLabel: run.graph.label, stopId: "station_gone", stopLabel: "a waiting run's step is gone", why, taskId, projectPath: run.projectPath, workspace: row.workspace, runUrl: run.runUrl });

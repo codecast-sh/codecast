@@ -1,7 +1,7 @@
 // /priorities' controls: one row, drawn as the inbox rail's header draws its
 // own (components/RailFilterMenu, InboxArrangeMenus, InboxViewOptions).
 // Filter names what narrows or widens the list on its face ("‘eval’, You,
-// Not Society Library") with one × that clears it all; its menu lists each
+// Not Harbor Library") with one × that clears it all; its menu lists each
 // facet with its faceted count (lib/priorityFilters). Group and Sort are menus of their own;
 // on the right, Search opens a field across the row, and View options holds
 // one line per priority, Show history, Expand recent history, Expand history and Collapse all. Every control is the rail's size at

@@ -1,23 +1,25 @@
 "use client";
 
+import { compareMachineChips, listedDeviceNames, machinePools, type MachinePool } from "@codecast/shared/contracts";
+import { useT } from "../../../hooks/useI18n";
 import { copyToClipboard } from "../../../lib/utils";
 import { useMemo, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
-import { Archive, ArrowRightLeft, ChevronRight, Cloud, MonitorSmartphone, Terminal } from "lucide-react";
+import { Archive, ArrowRightLeft, ChevronRight, Cloud, Hourglass, MonitorSmartphone, Terminal, TriangleAlert } from "lucide-react";
 import { RemoteMachineSetup } from "../../../components/settings/RemoteMachineSetup";
 import { useInboxStore } from "../../../store/inboxStore";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { SettingsLinkRow, SettingsPanel, SettingsSection } from "../../../components/settings/ui";
-import { DevicePanelHeader } from "../../../components/settings/DevicePanelHeader";
 import { useDevices, deviceDisplayName, deviceKindLabel, deviceWakesOnUse, relativeSeen, DeviceDot, DeviceIcon, type Device } from "../../../components/DeviceBadge";
 import { TEAM_COLORS, TEAM_ICONS, TeamIcon, colorBgClassMap, iconLabelMap } from "../../../components/TeamIcon";
 import { cn } from "../../../lib/utils";
 import { ConfirmButton } from "../../../components/integrations/parts";
 import { canRemoveMachine, splitStaleMachines } from "../../../lib/staleMachines";
 import { describeDeviceFreeze } from "../../../lib/daemonHealthCopy";
+import { machineAttention, repoBase } from "../../../lib/machineAttention";
 import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
@@ -26,13 +28,14 @@ import { ManagedDevicePill } from "../../../components/settings/ManagedDevicePil
 import { useSharedWithLabel } from "../../../hooks/useDeviceSharing";
 import { AgentProfileLooks, ClaudeProfileLooks } from "../../../components/settings/ClaudeProfileLooks";
 import { CloudHostPanel } from "../../../components/settings/CloudHostPanel";
+import { CloudAutoscale } from "../../../components/settings/CloudAutoscale";
 import { TeamMachineCard } from "../../../components/settings/TeamMachineCard";
 import { MachineTailnet } from "../../../components/settings/MachineTailnet";
 import { MachineWaitingSessions } from "../../../components/settings/MachineWaitingSessions";
-import { useSyncTeamMachines } from "../../../hooks/useSyncTeamMachines";
 import { useMachineWaits } from "../../../hooks/useMachineWaits";
 import { waitingFirst } from "../../../lib/machineWait";
-import { checkoutMeasured } from "@codecast/shared/contracts";
+import { useSyncTeamMachines } from "../../../hooks/useSyncTeamMachines";
+import { checkoutMeasured, syncHoldOf } from "@codecast/shared/contracts";
 
 type RepoPlane = NonNullable<Device["git_plane"]>[number];
 
@@ -43,10 +46,6 @@ function repoTone(r: RepoPlane): { dot: string; label: string; labelClass: strin
   if (!r.origin_ok) return { dot: "bg-sol-red", label: "no usable origin", labelClass: "text-sol-red" };
   if (r.fetch_ok === false) return { dot: "bg-sol-red", label: "fetch failing", labelClass: "text-sol-red" };
   return { dot: "bg-sol-green", label: "ok", labelClass: "text-sol-text-dim" };
-}
-
-function repoBase(root: string): string {
-  return root.split("/").filter(Boolean).pop() ?? root;
 }
 
 /** One repo's git health on a device: dot, name, branch, drift, identity. */
@@ -365,6 +364,8 @@ function SshHostField({
 // never drift.
 function DeviceFreezeLine({ d }: { d: Device }) {
   const freeze = describeDeviceFreeze(d);
+  const hold = d.online ? syncHoldOf(d) : undefined;
+  if (hold) return <div className="mt-1 text-meta text-sol-yellow">{hold}</div>;
   if (!freeze) return null;
   return (
     <div className="mt-1 text-meta font-mono truncate" style={{ color: `var(${freeze.colorVar})` }}>
@@ -381,7 +382,7 @@ function removeMachines(gone: Device[]) {
 }
 
 /**
- * Offered only once a machine is offline. The question says what removal costs:
+ * Offered only once a machine is offline and not reserved. The question says what removal costs:
  * nothing for a machine that is gone, and a cloud box keeps its instance, which
  * codecast never created and so never deletes.
  */
@@ -402,12 +403,17 @@ function RemoveMachineButton({ d }: { d: Device }) {
   );
 }
 
+/** The job a machine is kept for, without the note in brackets that follows it; the full text is in its reservation. */
+const reservedJob = (d: Device) => d.reserved_for?.split(/\s*[(;]/)[0].trim();
+
 /**
- * A machine that has gone quiet: one line, since the usual thing to do with it
- * is remove it. The name opens the same details an active machine shows, so its
- * SSH host and checkouts stay reachable.
+ * One expandable row per machine. Configuration stays behind its name so
+ * the roster remains scannable as hosts are added; what needs the person is
+ * said on the closed row, and what to do about it comes first once it is open.
+ * An inactive machine says nothing: nobody can act on it.
  */
-function InactiveDeviceRow({ d }: { d: Device }) {
+function MachineSummaryRow({ d, distinction, waiting, inactive }: { d: Device; distinction?: string; waiting?: boolean; inactive?: boolean }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const sharedWith = useSharedWithLabel(d);
   return (
@@ -423,21 +429,72 @@ function InactiveDeviceRow({ d }: { d: Device }) {
           className="group min-w-0 flex-1 text-left"
         >
           <div className="flex items-center gap-1.5 text-sm text-sol-text-muted group-hover:text-sol-text">
-            <span className="truncate">{deviceDisplayName(d)}</span>
+            <span className="truncate">{deviceDisplayName(d)}{distinction ? ` · ${distinction}` : ""}</span>
+            <DeviceDot online={d.online} />
             <ChevronRight className={`h-3 w-3 shrink-0 text-sol-text-dim transition-transform ${open ? "rotate-90" : ""}`} />
             <ManagedDevicePill d={d} />
           </div>
-          <div className="truncate font-mono text-meta text-sol-text-dim">
-            {deviceKindLabel(d)} · last seen {relativeSeen(d.last_seen)}{sharedWith ? ` · ${sharedWith}` : ""} · {d.device_id.slice(0, 8)}
+          <div className="truncate text-meta text-sol-text-dim">
+            {[reservedJob(d) || (d.is_remote ? t("Any work") : deviceKindLabel(d)), d.online ? null : `last seen ${relativeSeen(d.last_seen)}`, sharedWith].filter(Boolean).join(" · ")}
           </div>
+          {!open && !inactive && machineAttention(d).map((a) => (
+            <div key={a.text} data-machine-attention className="mt-0.5 flex items-center gap-1 text-meta" style={{ color: `var(${a.colorVar})` }}>
+              <TriangleAlert className="h-3 w-3 shrink-0" />
+              <span className="truncate">{a.text}</span>
+            </div>
+          ))}
         </button>
         <RemoveMachineButton d={d} />
       </div>
+      {waiting && <MachineWaitingSessions deviceId={d.device_id} />}
       {open && (
         <div className="pb-1.5 pl-9">
+          <DeviceFreezeLine d={d} />
+          <GrantAccessCard d={d} blocked={(d.git_plane ?? []).filter((r) => r.needs_access)} />
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
+          <MachineTailnet device={d} />
           <DeviceDetails d={d} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+type RowNames = ReturnType<typeof listedDeviceNames>;
+
+/** One pool of numbered machines ("Codecast Worker"): how many are up, how many
+ *  need the person, and its machines behind it. The pool autoscale copies carries that control. */
+export function MachinePoolRow({ pool, names }: { pool: MachinePool<Device>; names: RowNames }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const online = pool.machines.filter((d) => d.online).length;
+  const template = pool.machines.find((d) => d.cloud_autoscale?.enabled);
+  const attention = pool.machines.filter((d) => machineAttention(d).length > 0).length;
+  const attentionLabel = attention === 1 ? t("1 needs attention") : t("{count} need attention", { count: attention });
+  return (
+    <div data-machine-pool={pool.name}>
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="group flex w-full items-center gap-3 px-4 py-3 text-left sm:px-5">
+        <span className="min-w-0 truncate text-sm text-sol-text">{pool.name}</span>
+        <ChevronRight className={`h-3 w-3 shrink-0 text-sol-text-dim transition-transform ${open ? "rotate-90" : ""}`} />
+        {template && !open && <span className="shrink-0 text-meta text-sol-green">{t("Autoscale")}</span>}
+        {attention > 0 && !open && (
+          <span data-pool-attention role="img" aria-label={attentionLabel} title={attentionLabel} className="flex shrink-0 items-center gap-1 text-meta tabular-nums text-sol-yellow">
+            <TriangleAlert className="h-3 w-3" />
+            {/* A narrow screen keeps the pool's name whole: the count alone. */}
+            <span className="sm:hidden">{attention}</span>
+            <span className="hidden sm:inline">{attentionLabel}</span>
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-meta tabular-nums text-sol-text-muted">
+          <DeviceDot online={online > 0} />
+          {t("{online} of {total} online", { online, total: pool.machines.length })}
+        </span>
+      </button>
+      {open && (
+        <div className="divide-y divide-sol-border/40 border-t border-sol-border/40 bg-sol-bg-alt/30">
+          {template && <div className="px-4 py-2.5 sm:px-5"><CloudAutoscale d={template} /></div>}
+          {pool.machines.map((d) => <MachineSummaryRow key={d.device_id} d={d} distinction={names.get(d.device_id)?.host} />)}
         </div>
       )}
     </div>
@@ -446,8 +503,7 @@ function InactiveDeviceRow({ d }: { d: Device }) {
 
 const CHECKOUTS_SHOWN = 30;
 
-/** Everything a machine reports plus what a person set on it. Shared by the
- *  full card and by an inactive row once it is opened. */
+/** Everything a machine reports plus what a person set on it, shown once its row is opened. */
 function DeviceDetails({ d }: { d: Device }) {
   const measured = (d.git_plane ?? []).filter(checkoutMeasured);
   return (
@@ -464,7 +520,6 @@ function DeviceDetails({ d }: { d: Device }) {
         </span>
         <span className="font-mono opacity-60">{d.device_id.slice(0, 12)}</span>
       </div>
-      <DeviceFreezeLine d={d} />
       {d.is_remote && <CloudHostPanel d={d} />}
       {measured.length > 0 && (
         <ul className="mt-2 space-y-1">
@@ -473,7 +528,6 @@ function DeviceDetails({ d }: { d: Device }) {
           ))}
         </ul>
       )}
-      <GrantAccessCard d={d} blocked={(d.git_plane ?? []).filter((r) => r.needs_access)} />
       {d.local_project_roots.length > 0 && (
         <details className="mt-2 group">
           <summary className="cursor-pointer text-meta text-sol-text-muted hover:text-sol-text select-none">
@@ -495,30 +549,6 @@ function DeviceDetails({ d }: { d: Device }) {
       )}
       <SshHostField d={d} />
     </>
-  );
-}
-
-function DeviceRow({ d }: { d: Device }) {
-  const accent = d.is_remote ? "text-sol-violet" : /linux/i.test(d.platform) ? "text-sol-orange" : "text-sol-blue";
-  return (
-    <div className="px-4 py-4 sm:px-5">
-      <div className="flex items-start gap-4">
-        <div className={`mt-0.5 ${accent}`}>
-          <DeviceIcon d={d} className="h-5 w-5" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <DevicePanelHeader selected={d} note="seen" />
-          <MachineWaitingSessions deviceId={d.device_id} />
-          <DeviceShareControl d={d} />
-          <DeviceReservationControl d={d} />
-          <MachineTailnet device={d} />
-          <DeviceDetails d={d} />
-          <div className="mt-3 flex justify-end empty:hidden">
-            <RemoveMachineButton d={d} />
-          </div>
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -587,72 +617,62 @@ function TeamMachineRow({ box }: { box: TeamMachine }) {
 }
 
 function TeamMachinesSection() {
+  const t = useT();
   const boxes = (useSettingsData("agentBoxes").data ?? []) as TeamMachine[];
   useSyncTeamMachines();
   const machines = useInboxStore((s) => s.teamMachines);
   if (boxes.length === 0 && machines.length === 0) return null;
   return (
-    <SettingsSection
-      title="Team machines"
-      icon={Users}
-      description="Machines your teams run sessions on: shared boxes you join as yourself, teammates' computers they lent, and agent boxes."
-    >
-      {machines.map((m) => <TeamMachineCard key={m._id} m={m} showTeam />)}
-      {boxes.map((b) => (
-        <TeamMachineRow key={`${b.owner_user_id}:${b.device_id}`} box={b} />
-      ))}
-    </SettingsSection>
+    <details className="rounded-lg border border-sol-border">
+      <summary className="cursor-pointer px-4 py-3 text-sm text-sol-text-muted">
+        <Users className="mr-1.5 inline h-4 w-4" />{t("Team machines")} <span className="text-sol-text-dim">{machines.length + boxes.length}</span>
+      </summary>
+      <div className="divide-y divide-sol-border/40 border-t border-sol-border/40">
+        {machines.map((m) => <TeamMachineCard key={m._id} m={m} showTeam />)}
+        {boxes.map((b) => (
+          <TeamMachineRow key={`${b.owner_user_id}:${b.device_id}`} box={b} />
+        ))}
+      </div>
+    </details>
   );
 }
 
 const openCliSection = () => useInboxStore.getState().openSettingsModal("cli");
 
 export default function DevicesSettingsPage() {
+  const t = useT();
   const { devices } = useDevices();
   const [remoteSetupOpen, setRemoteSetupOpen] = useState(false);
   const sorted = useMemo(
     () =>
       [...devices].sort(
-        (a, b) => Number(b.online) - Number(a.online) || Number(a.is_remote) - Number(b.is_remote) || b.last_seen - a.last_seen,
+        (a, b) => compareMachineChips(a, b),
       ),
     [devices],
   );
-  const onlineCount = sorted.filter((d) => d.online).length;
-  const sharedCount = sorted.filter((d) => (d.shared_team_ids?.length ?? 0) > 0).length;
   const { waits } = useMachineWaits();
-  // A machine sessions wait on leads the list, however long it has been gone.
-  const { current, stale } = useMemo(() => {
-    const split = splitStaleMachines(sorted, Date.now());
+  const { computers, pools, stale, waiting } = useMemo(() => {
     const waited = new Set(waits.map((w) => w.deviceId));
+    const split = splitStaleMachines(sorted, Date.now(), waited);
     return {
-      current: waitingFirst([...split.current, ...split.stale.filter((d) => waited.has(d.device_id))], waits),
-      stale: split.stale.filter((d) => !waited.has(d.device_id)),
+      ...machinePools(split.current),
+      stale: split.stale,
+      waiting: waitingFirst(sorted.filter((d) => waited.has(d.device_id)), waits),
     };
   }, [sorted, waits]);
+  const names = listedDeviceNames(sorted);
+  const pooled = pools.flatMap((p) => p.machines);
 
   return (
     <SettingsPanel>
+      {waiting.length > 0 && (
+        <SettingsSection title={t("Sessions waiting")} icon={Hourglass}>
+          {waiting.map((d) => <MachineSummaryRow key={d.device_id} waiting d={d} distinction={names.get(d.device_id)?.host} />)}
+        </SettingsSection>
+      )}
       <SettingsSection
-        title="Machines"
+        title={t("Your computers")}
         icon={MonitorSmartphone}
-        description={
-          <>
-            Machines running the codecast daemon. A session runs on exactly one device. New sessions and
-            messages from your phone route to your most-recently-active laptop or desktop — a{" "}
-            <span className="text-sol-violet">cloud box</span> only runs a session you explicitly move there,
-            and wakes from sleep when you do. Share a machine with a team and teammates can start sessions on
-            it too. A machine can be removed once it is offline; stop its daemon with{" "}
-            <code className="font-mono text-sol-text">cast stop</code> first, or it lists itself again.
-          </>
-        }
-        actions={
-          sorted.length > 0 ? (
-            <span className="text-meta text-sol-text-muted">
-              {onlineCount} of {sorted.length} online
-              {sharedCount > 0 && <span className="text-sol-cyan"> · {sharedCount} shared</span>}
-            </span>
-          ) : undefined
-        }
       >
         {sorted.length === 0 ? (
           <div className="px-4 py-6 text-center text-sm text-sol-text-muted sm:px-5">
@@ -663,7 +683,7 @@ export default function DevicesSettingsPage() {
             . Already installed? Start it with <code className="font-mono text-sol-text">cast start</code>.
           </div>
         ) : (
-          current.map((d) => <DeviceRow key={d.device_id} d={d} />)
+          computers.map((d) => <MachineSummaryRow key={d.device_id} d={d} distinction={names.get(d.device_id)?.host} />)
         )}
         <SettingsLinkRow
           icon={Terminal}
@@ -672,23 +692,33 @@ export default function DevicesSettingsPage() {
           onClick={openCliSection}
         />
         <SettingsLinkRow
-          icon={Cloud}
-          label="Add a cloud machine"
-          description="Set up Linux or Mac in your AWS account"
-          onClick={() => setRemoteSetupOpen(true)}
-        />
-        <SettingsLinkRow
           icon={ArrowRightLeft}
           label="Migrate sessions between machines"
           description="Move many sessions to a cloud host, or bring them back, in one batch"
           onClick={() => useInboxStore.getState().openSettingsModal("migrate")}
         />
       </SettingsSection>
+      <SettingsSection
+        title={t("Cloud")}
+        icon={Cloud}
+        actions={pooled.length > 0 && (
+          <span className="text-meta tabular-nums text-sol-text-muted">
+            {t("{online} of {total} online", { online: pooled.filter((d) => d.online).length, total: pooled.length })}
+          </span>
+        )}
+      >
+        {pools.map((pool) => <MachinePoolRow key={pool.name} pool={pool} names={names} />)}
+        <SettingsLinkRow
+          icon={Cloud}
+          label={t("Add a cloud machine")}
+          description={t("Set up Linux or Mac in your AWS account")}
+          onClick={() => setRemoteSetupOpen(true)}
+        />
+      </SettingsSection>
       {stale.length > 0 && (
         <SettingsSection
-          title="Inactive"
+          title={t("Inactive")}
           icon={Archive}
-          description="Not seen in the last day. Removing a machine only clears it from your lists: its sessions and transcripts stay, and it lists itself again if its daemon ever runs."
           actions={
             stale.length > 1 ? (
               <ConfirmButton
@@ -700,9 +730,7 @@ export default function DevicesSettingsPage() {
             ) : undefined
           }
         >
-          {stale.map((d) => (
-            <InactiveDeviceRow key={d.device_id} d={d} />
-          ))}
+          {stale.map((d) => <MachineSummaryRow key={d.device_id} inactive d={d} distinction={names.get(d.device_id)?.host} />)}
         </SettingsSection>
       )}
       <TeamMachinesSection />

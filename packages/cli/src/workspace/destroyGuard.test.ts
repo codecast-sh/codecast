@@ -8,8 +8,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { procReading } from "../processCwds.js";
-import { DestroyRefused, readDestroyMark, readTreeProcesses, reapDestroyed, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
+import { DestroyRefused, readDestroyMark, readTreeProcesses, reapDestroyed, reapPatiently, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
 import { sweepLockPath, sweepTrashDetached } from "./trash.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 
 let base: string;
 let repoRoot: string;
@@ -81,6 +82,32 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(git("worktree", "list")).not.toContain("clean");
     await make("clean");
   }, 60_000);
+
+  // pruneWorktrees.test.ts does the same to a prune. The git here fails one listing of the destroy, a later one each round.
+  test("a clean tree goes though another prune drops an entry during any one of its worktree listings", async () => {
+    const realPath = process.env.PATH;
+    const [bin, calls, at] = ["bin", "calls", "at"].map((n) => path.join(base, n));
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh
+case "$*" in *"worktree list"*)
+  echo x >> "${calls}"
+  if [ "$(wc -l < "${calls}")" -eq "$(cat "${at}")" ]; then echo "fatal: failed to read '.git/worktrees/other/locked': No such file or directory" >&2; exit 128; fi;;
+esac
+exec "${Bun.which("git")}" "$@"
+`, { mode: 0o755 });
+    let listings = 1;
+    for (let n = 1; n <= listings; n++) {
+      const tree = await make(`clean-${n}`);
+      fs.writeFileSync(calls, "");
+      fs.writeFileSync(at, String(n));
+      process.env.PATH = `${bin}:${realPath}`;
+      try { expect(await destroyWorkspace(repoRoot, `clean-${n}`)).toBe("released"); } finally { process.env.PATH = realPath; }
+      expect(fs.existsSync(tree)).toBe(false);
+      // The run again of the listing that failed is one more call than the destroy makes.
+      listings = fs.readFileSync(calls, "utf-8").length / 2 - 1;
+    }
+    expect(listings).toBeGreaterThanOrEqual(2);
+  }, 120_000);
 
   // Setup writes its log into the tree; a repository that does not ignore .codecast/logs lists it as untracked.
   test("what codecast writes into a tree itself (its setup log) is no work; an edit to a tracked file there is", async () => {
@@ -185,6 +212,82 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(await refusal("busy")).toContain(`1 process with a working directory or an open file in it: pid ${child.pid} (sleep)`);
   }, 60_000);
 
+  // A `find .` from the main checkout walks every worktree. Nine trees were refused for two of them (Dec 25).
+  test("a search passing through holds nothing; a file open for writing, or kept open for reading, does", async () => {
+    const tree = await make("searched");
+    // Holds the tree open as a directory and opens one file after another to read, as a search does.
+    const holder = async (body: string) => {
+      const child = spawn("bun", ["-e", `const fs = require("fs"); const t = process.argv[1]; ${body}; console.log("up"); setInterval(() => {}, 1000);`, tree], { cwd: base, stdio: ["ignore", "pipe", "inherit"] });
+      children.push(child);
+      await new Promise((r) => child.stdout!.once("data", r));
+      return child;
+    };
+    fs.mkdirSync(path.join(tree, "node_modules"));
+    for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(tree, "node_modules", `${i}`), "x");
+    const search = await holder(`fs.openSync(t, "r"); let n = 0, fd, walk; const step = () => { if (fd) fs.closeSync(fd); try { fd = fs.openSync(t + "/node_modules/" + (n++ % 40), "r"); } catch { clearInterval(walk); } }; step(); walk = setInterval(step, 100)`);
+    expect(await readTreeProcesses([tree])).toEqual([]);
+    const reader = await holder(`fs.openSync(t + "/README.md", "r")`);
+    expect((await readTreeProcesses([tree]))!.map((p) => p.pid)).toEqual([reader.pid!]);
+    reader.kill("SIGKILL");
+    await new Promise((r) => reader.once("exit", r));
+    const writer = await holder(`fs.openSync(t + "/node_modules/0", "a")`);
+    expect(await refusal("searched")).toContain(`1 process with a working directory or an open file in it: pid ${writer.pid} (`);
+    writer.kill("SIGKILL");
+    await new Promise((r) => writer.once("exit", r));
+    expect(search.exitCode).toBeNull();
+    expect(await destroyWorkspace(repoRoot, "searched")).toBe("released");
+  }, 60_000);
+
+  // What the leniency above must never let through: someone at work in the tree.
+  test("an agent in one of its folders, an editor with a file open from outside, or a program run from it still stops it", async () => {
+    const tree = await make("worked");
+    const folder = path.join(tree, "node_modules", "dep"); // git ignores it, so only the process is in the way
+    fs.mkdirSync(folder, { recursive: true });
+    const start = async (cwd: string, body: string, program = "bun") => {
+      const child = spawn(program, ["-e", `const fs = require("fs"); ${body}; console.log("up"); setInterval(() => {}, 1000);`, folder], { cwd, stdio: ["ignore", "pipe", "inherit"] });
+      children.push(child);
+      await new Promise((r) => child.stdout!.once("data", r));
+      return child;
+    };
+    const stop = async (child: ChildProcess) => { child.kill("SIGKILL"); await new Promise((r) => child.once("exit", r)); };
+    const stops = async (child: ChildProcess) => expect(await refusal("worked")).toContain(`1 process with a working directory or an open file in it: pid ${child.pid} (`);
+
+    // An idle agent has no file open: its working directory alone counts, below the tree's root too.
+    const agent = await start(folder, "");
+    await stops(agent);
+    await stop(agent);
+    // An editor started elsewhere keeps its swap file open to read and write, the directory beside it.
+    const editor = await start(base, `fs.openSync(process.argv[1], "r"); fs.openSync(process.argv[1] + "/.index.js.swp", "w+")`);
+    await stops(editor);
+    await stop(editor);
+    // A program that lives in the tree, run from elsewhere.
+    const program = path.join(folder, "tool");
+    fs.copyFileSync(process.execPath, program, fs.constants.COPYFILE_FICLONE);
+    const tool = await start(base, "", program);
+    await stops(tool);
+    await stop(tool);
+    expect(await destroyWorkspace(repoRoot, "worked")).toBe("released");
+  }, 60_000);
+
+  test("a process that starts work in the tree while a reader is looked at again is named too", async () => {
+    const tree = await make("joined");
+    const reader = spawn("tail", ["-f", path.join(tree, "README.md")], { cwd: base, stdio: ["ignore", "pipe", "ignore"] });
+    children.push(reader);
+    await new Promise((r) => reader.stdout!.once("data", r)); // it prints the file once it has it open
+    let joined: ChildProcess | undefined;
+    const real = globalThis.setTimeout;
+    // The wait between the two readings is the one timer of a second.
+    const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 1_000 && !joined) children.push((joined = spawn("sleep", ["60"], { cwd: tree, stdio: "ignore" })));
+      return real(fn, ms);
+    }) as typeof setTimeout);
+    try {
+      const pids = (await readTreeProcesses([tree]))!.map((p) => p.pid);
+      expect(joined).toBeDefined();
+      expect(pids.sort()).toEqual([reader.pid!, joined!.pid!].sort());
+    } finally { timer.mockRestore(); }
+  }, 60_000);
+
   // The reading Macs use, run on any machine: there it outlasted the tests' waits looking up each connection's host name.
   test("lsof is asked for no host or port names, and one cut off part way is no answer", async () => {
     const tree = await make("mac");
@@ -265,6 +368,26 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(forced.stdout).toEndWith("destroyed: forced");
     expect(fs.existsSync(tree)).toBe(false);
     expect(readDestroyMark(trash()[0])?.forced).toBe(true);
+  }, 60_000);
+});
+
+describe("a destroy that fails after its tree was moved", () => {
+  for (const sameName of [false, true]) test(`gives the tree back to git where it stands${sameName ? ", a worktree added under its name meanwhile left alone" : ""}`, async () => {
+    const tree = await make("back");
+    const other = path.join(base, "elsewhere", "back");
+    const real = fs.renameSync;
+    // The workspace's record is dropped last, after git's own.
+    const rename = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (!String(to).includes("_released-")) return real(from, to);
+      if (sameName) git("worktree", "add", "-q", "-b", "other", other, "main");
+      throw new Error("the last step failed");
+    });
+    try { await expect(destroyWorkspace(repoRoot, "back")).rejects.toThrow(/the last step failed/); } finally { rename.mockRestore(); }
+    git("worktree", "prune");
+    expect(run(tree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("codecast/back");
+    expect(run(tree, "status", "--porcelain")).toBe("");
+    expect(git("worktree", "list", "--porcelain")).toContain(`worktree ${tree}\n`);
+    if (sameName) expect(run(other, "rev-parse", "--abbrev-ref", "HEAD")).toBe("other");
   }, 60_000);
 });
 
@@ -426,6 +549,72 @@ describe("the check again just before the delayed delete", () => {
     expect(fs.existsSync(t)).toBe(false);
     expect(fs.existsSync(lock)).toBe(false);
   }, 60_000);
+
+  test("the recheck waits as long as another delete runs, its claim kept young, and then deletes", async () => {
+    await make("met");
+    await destroyWorkspace(repoRoot, "met");
+    const [t] = trash();
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const longAgo = new Date(Date.now() - 60 * 60_000);
+    let waits = 0;
+    const wait = async () => {
+      if (waits++) expect(Date.now() - fs.statSync(t).mtimeMs).toBeLessThan(60_000);
+      fs.utimesSync(t, longAgo, longAgo);
+      if (waits === 20) fs.rmSync(lock);
+    };
+    expect(await reapPatiently(t, { tell, processes: async () => [], wait })).toEqual({ deleted: true });
+    expect(waits).toBe(20);
+    expect(fs.existsSync(t)).toBe(false);
+  }, 60_000);
+
+  test("work that appears while the recheck waits for another delete still brings the tree back", async () => {
+    const tree = await make("late");
+    await destroyWorkspace(repoRoot, "late");
+    const [t] = trash();
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const wait = async () => { fs.writeFileSync(path.join(t, "late.txt"), "new"); fs.rmSync(lock); };
+    expect(await reapPatiently(t, { tell, processes: async () => [], wait })).toMatchObject({ deleted: false, keptAt: tree });
+    expect(fs.readFileSync(path.join(tree, "late.txt"), "utf-8")).toBe("new");
+  }, 60_000);
+
+  test("the recheck leaves the tree to a later sweep when its checks keep failing, and stops when its claim is gone", async () => {
+    await make("unread");
+    await destroyWorkspace(repoRoot, "unread");
+    const [t] = trash();
+    let waits = 0;
+    const kept = await reapPatiently(t, { tell, processes: async () => null, wait: async () => { waits++; } });
+    expect(kept).toEqual({ deleted: false, deferred: ["which processes work in it could not be read"] });
+    expect(waits).toBe(4);
+    expect(fs.existsSync(t)).toBe(true);
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const taken = await reapPatiently(t, { tell, processes: async () => [], wait: async () => fs.renameSync(t, `${t}-taken`) });
+    expect(taken).toEqual({ deleted: false, deferred: ["it is no longer there"] });
+    expect(fs.existsSync(`${t}-taken`)).toBe(true);
+    fs.rmSync(lock);
+  }, 60_000);
+
+  // One sweep, both kinds of trash: its own rm holds the lock while the recheck it started runs. No second sweep or reap.
+  test("a destroyed tree goes after the slow delete its own sweep started, with nothing else asking", async () => {
+    await make("mixed");
+    await destroyWorkspace(repoRoot, "mixed");
+    fs.mkdirSync(path.join(worktrees(), "_trash-plain"));
+    const longAgo = new Date(Date.now() - 60 * 60_000);
+    for (const t of trash()) fs.utimesSync(t, longAgo, longAgo);
+    let ended = 0;
+    const claimed = sweepTrashDetached(worktrees(), () => {
+      const slow = spawn("sleep", ["12"], { stdio: "ignore" });
+      children.push(slow);
+      slow.on("exit", () => { ended = Date.now(); });
+      return slow.pid;
+    });
+    const checking = claimed.find((c) => path.basename(c).startsWith("_trash-checking-"))!;
+    await pollUntil(() => ended > 0, "the slow delete ends", { ms: 20_000 });
+    expect(fs.existsSync(checking)).toBe(true);
+    await pollUntil(() => !fs.existsSync(checking), "the destroyed tree is deleted", { ms: 15_000 });
+  }, 90_000);
 
   test("the sweep hands a destroyed tree to the recheck and deletes other trash as before", async () => {
     await make("swept");

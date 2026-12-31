@@ -39,21 +39,25 @@ export function parseTable(text: string): string[][] {
   return parseDelimited(start ? text.slice(start) : text, sep);
 }
 
-/** What a capped read counted of the whole text, so a caller can say how much it did not keep. */
-export type DelimitedCap = { rows: number; cols: number; stats?: { rows: number; cols: number } };
+/** What a capped read counted of the whole text, so a caller can say how much it did not keep. `steps` is the read's own work: its turns round the loop, which follow the fields and quoted runs and never the characters. */
+export type DelimitedCap = { rows: number; cols: number; stats?: { rows: number; cols: number }; steps?: number };
 
 /**
  * Rows of fields split on a delimiter; a field may be quoted ("a, b", "say ""hi""", line breaks inside).
  * With a cap, only that many rows and columns are kept while the whole text is still read, and
  * `cap.stats` is set to the rows and columns the text has, each up to the last one with anything in it (empty fields on the end of a line are not columns).
+ * A field is cut out of the text whole: one made a character at a time keeps a string object for every character.
  */
 export function parseDelimited(text: string, sep: string, cap?: DelimitedCap): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
   let i = 0;
-  const src = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+  // A line break is \n, \r\n or \r. Text with no \r is read as it is.
+  const unified = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+  const src = unified.endsWith("\n") ? unified.slice(0, -1) : unified;
   let atFieldStart = true;
+  let steps = 0;
   // What a capped read counts while it keeps only the part that fits.
   let rowCount = 0, lastFilled = 0, maxCols = 0, fields = 0, lastCol = 0, filled = false;
   const pushField = () => {
@@ -75,27 +79,30 @@ export function parseDelimited(text: string, sep: string, cap?: DelimitedCap): s
     row = [];
   };
   while (i < src.length) {
+    steps++;
     const ch = src[i];
     if (atFieldStart && ch === '"') {
-      // Quoted field: runs to the closing quote not followed by another.
+      // Quoted field: runs to the closing quote not followed by another. Its text is cut out between the quotes, a doubled one kept as one.
       let j = i + 1;
-      let val = "";
+      let from = j;
+      const pieces: string[] = [];
       let closed = false;
-      while (j < src.length) {
-        if (src[j] === '"') {
-          if (src[j + 1] === '"') {
-            val += '"';
-            j += 2;
-            continue;
-          }
-          closed = true;
-          j++;
-          break;
+      for (;;) {
+        steps++;
+        const q = src.indexOf('"', j);
+        if (q < 0) break;
+        if (src[q + 1] === '"') {
+          pieces.push(src.slice(from, q + 1));
+          j = from = q + 2;
+          continue;
         }
-        val += src[j++];
+        pieces.push(src.slice(from, q));
+        j = q + 1;
+        closed = true;
+        break;
       }
       if (closed && (j >= src.length || src[j] === sep || src[j] === "\n")) {
-        field = val;
+        field = pieces.length === 1 ? pieces[0] : pieces.join("");
         i = j;
         atFieldStart = false;
         continue;
@@ -112,14 +119,22 @@ export function parseDelimited(text: string, sep: string, cap?: DelimitedCap): s
       field = "";
       atFieldStart = true;
     } else {
-      field += ch;
+      // The rest of the field, up to the next separator or line break, cut out in one piece.
+      let end = i + 1;
+      while (end < src.length && src[end] !== sep && src[end] !== "\n") end++;
+      field = src.slice(i, end);
       atFieldStart = false;
+      i = end;
+      continue;
     }
     i++;
   }
   pushField();
   endRow();
-  if (cap) cap.stats = { rows: lastFilled, cols: maxCols };
+  if (cap) {
+    cap.stats = { rows: lastFilled, cols: maxCols };
+    cap.steps = steps;
+  }
   return rows;
 }
 

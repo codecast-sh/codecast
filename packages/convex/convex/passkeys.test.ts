@@ -422,7 +422,7 @@ test("an Ask first read is an access decision whatever the asking session is cal
   });
   await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-live"], conversation: "jx7ana1", purpose: "get" });
   const row = await t.run((ctx: any) => ctx.db.query("session_decisions").order("desc").first());
-  expect(row.question).toBe("Deploy and rebase main asks to use stripe-live");
+  expect(row.question).toBe("Allow a protected key? The session gave no reason.");
   expect(row.category).toBe("access");
   expect(approvesSecretRead(row, 0)).toBe(true);
 });

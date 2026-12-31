@@ -2,20 +2,17 @@
 
 import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useDecisionAnswer } from "../../hooks/useDecisionAnswer";
 import { useLocale, useT } from "../../hooks/useI18n";
-import { useOneAnswer } from "../../hooks/useOneAnswer";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useRecap, type RecapBulletView } from "../../hooks/useRecap";
 import { useRecapSettings, useSessionRecapEnabled } from "../../hooks/useRecapSettings";
 import { useSessionWaiting } from "../../hooks/useSessionWaiting";
-import type { QueueItem } from "../../lib/decisionQueue";
 import { openSessionAtMessage } from "../../lib/openSessionAtMessage";
 import { recapDue } from "../../lib/recapSetting";
 import { messageTime, recapTileView } from "../../lib/recapTileView";
 import { newCountLabel, type StoppedHere } from "../../lib/stoppedHere";
-import { Button } from "../ui/button";
 import { MsgChip } from "./MsgChip";
+import { WaitingRow } from "./WaitingRow";
 
 /** The "Since you looked" tile, right under the "you stopped here" line: what is
  *  waiting on the person, what the agent did, what changed. Drawn only when the
@@ -96,37 +93,6 @@ function Bullet({ bullet, conversationId }: { bullet: RecapBulletView; conversat
     <li className="flex items-baseline gap-2 text-ui leading-snug text-sol-text" data-recap-bullet>
       <span className="min-w-0 flex-1">{bullet.text}</span>
       <MsgChip messageId={bullet.message_id} onJump={(id) => openSessionAtMessage(conversationId, id)}>{label}</MsgChip>
-    </li>
-  );
-}
-
-/** Scroll to this session's own card (the dock or the decision card): a split view holds several, and only this session's is the one meant. */
-function openCard(conversationId: string): void {
-  [...document.querySelectorAll("[data-session-decision]")].find((el) => el.getAttribute("data-session-decision") === conversationId)?.scrollIntoView({ block: "center" });
-}
-
-/** One open question or decision with its own answer controls: the same answer model the decision card and the dock use. */
-function WaitingRow({ item }: { item: QueueItem }) {
-  const t = useT();
-  const { question, options, answer, held, isPermissionCard, isInfraDialog } = useDecisionAnswer(item);
-  const { answered, pick } = useOneAnswer(answer);
-  const answerable = options.length > 0 && !isPermissionCard && !isInfraDialog;
-  return (
-    <li className="flex flex-col gap-1.5" data-recap-waiting={item.key}>
-      <span className="text-ui font-medium leading-snug text-sol-text">{question || item.question}</span>
-      <span className="flex flex-wrap gap-1.5">
-        {answerable
-          ? options.map((o) => (
-              <Button key={o.index} type="button" size="sm" variant="outline" data-option={o.index} disabled={answered || !!held(o.index)} title={held(o.index) ?? o.description} onClick={() => pick(o.index)}>
-                {o.label.replace(" (Recommended)", "")}
-              </Button>
-            ))
-          : (
-              <Button type="button" size="sm" variant="outline" onClick={() => openCard(item.conversationId)}>
-                {t("Open")}
-              </Button>
-            )}
-      </span>
     </li>
   );
 }

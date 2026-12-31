@@ -24,8 +24,8 @@ const SCOPE_LABELS: Record<string, string> = {
   docs: "Docs",
   projects: "Projects",
   plans: "Plans",
-  dismissed: "Dismissed sessions",
-  stashed: "Stashed sessions",
+  dismissed: "Archived sessions",
+  stashed: "Hidden sessions",
 };
 const scopeLabel = (scope: string) => SCOPE_LABELS[scope] ?? scope;
 

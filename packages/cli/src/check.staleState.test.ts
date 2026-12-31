@@ -16,7 +16,7 @@ import * as check from "./check.js";
 import { buildInfoPath, checkProject, outputPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type CheckProject, type WatchState } from "./check.js";
 import { seedBuildInfo } from "./checkSeed.js";
 import { tscFileVersion } from "./tscFileVersion.js";
-import { machineMemoryProbe } from "./watcherMemory.js";
+import { machineMemoryProbe, readPeaks } from "./watcherMemory.js";
 import { isPidAlive } from "./workspace/chrome.js";
 
 let isolation: IsolatedCodecastDir;
@@ -131,7 +131,49 @@ function leftovers(root: string): string {
     return dir;
 }
 
+/** A bin folder whose tsc finishes one clean pass, after printing the NODE_OPTIONS it was given into the pass's output. */
+function fakeTsc(root: string): string {
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "tsc"), "#!/bin/sh\necho \"$NODE_OPTIONS\"\necho 'Found 0 errors. Watching for file changes.'\nexec sleep 60\n", { mode: 0o755 });
+  return bin;
+}
+
+test("a watcher runs tsc with the heap its project is given in check.toml, and its state and peaks say so", async () => {
+  const root = makeTree();
+  fs.mkdirSync(path.join(root, ".codecast"));
+  fs.writeFileSync(path.join(root, ".codecast/check.toml"), `[projects]\napp = "${project.tsconfig}"\n[heap_gb]\napp = 12\n`);
+  const bin = fakeTsc(root);
+  const dir = watchDir(root, project.name);
+  const w = Bun.spawn([process.execPath, "-e", `await (await import(${JSON.stringify(path.join(import.meta.dir, "check.ts"))})).runWatcher(${JSON.stringify(root)}, "app", ${JSON.stringify(project.tsconfig)})`],
+    { env: { ...process.env, NODE_OPTIONS: "", PATH: `${bin}:${process.env.PATH}` }, stdout: "ignore", stderr: "ignore" });
+  procs.push(w);
+  await pollUntil(() => !!readWatchState(dir)?.finishedAt, "the watcher's first pass");
+  expect(fs.readFileSync(outputPath(dir), "utf-8").trim()).toBe("--max-old-space-size=12288");
+  expect(readWatchState(dir)!.heapMb).toBe(12288);
+  expect(readPeaks(check.repoOf(root), "app").at(-1)!.heapMb).toBe(12288);
+  w.kill("SIGTERM");
+  await w.exited;
+}, 20_000);
+
 describe("--fresh", () => {
+  test("an ask waiting on the watcher another --fresh stops follows the new one and gets its answer", async () => {
+    const root = makeTree();
+    const dir = watchDir(root, project.name);
+    const pid = await standInWatcher(root);
+    writeWatchState(dir, { ...finishedState(root, pid), inProgress: true, finishedAt: undefined, firstFinishedAt: undefined });
+    const { seen, start: startNow } = recordingStart(root);
+    // A real watcher takes a moment to write its state, and the waiting ask sees none meanwhile.
+    const start = (r: string, p: CheckProject) => void setTimeout(() => startNow(r, p), 1_000);
+    let waiting = false;
+    const first = checkProject(project, root, { start, budgetMs: 15_000, onUp: () => { waiting = true; } });
+    await pollUntil(() => waiting, "the first ask to wait on the watcher");
+    const second = checkProject(project, root, { start, fresh: true, budgetMs: 15_000 });
+    expect((await Promise.all([first, second])).map((r) => r.errors)).toEqual([0, 0]);
+    expect(isPidAlive(pid)).toBe(false);
+    expect(seen.starts).toBe(1);
+  }, 20_000);
+
   test("after a watcher was stopped to make room, the next one starts without the build info it left", async () => {
     const root = makeTree();
     const dir = leftovers(root);

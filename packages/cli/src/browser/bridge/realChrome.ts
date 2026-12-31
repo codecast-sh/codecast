@@ -105,7 +105,8 @@ function spawnChrome(browser: HumanBrowser, args: string[]): boolean {
   const launch = chromeLaunchCommand(isWSL() ? null : humanBrowserBinary(browser), [...keychainArgs(), ...args]);
   if (!launch) return false;
   try {
-    const child = spawn(launch.command, launch.args, { stdio: "ignore", detached: true, cwd: launch.cwd });
+    // In the home directory: this Chrome outlives the command, and one left in a worktree keeps `cast ws destroy` from removing it.
+    const child = spawn(launch.command, launch.args, { stdio: "ignore", detached: true, cwd: launch.cwd ?? os.homedir() });
     child.on("error", () => {});
     child.unref();
     return !!child.pid;

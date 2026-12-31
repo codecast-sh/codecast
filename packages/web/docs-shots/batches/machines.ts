@@ -162,7 +162,7 @@ export const MACHINES_SHOTS: Shot[] = [
   {
     name: "vault/ask-first-decision",
     route: "/decisions",
-    viewport: { width: 1280, height: 900 },
+    viewport: { width: 1280, height: 1300 },
     steps: [scene(`askFirst(), history.pushState(null, "", "/decisions/sd-4120"), dispatchEvent(new PopStateEvent("popstate"))`), { wait: "body", text: "Approve for this session" }, { sleep: 1000 }],
     crop: { selector: ".decision-doc .max-w-4xl", pad: 8 },
     frame: "element",

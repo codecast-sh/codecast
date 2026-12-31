@@ -261,10 +261,10 @@ describe("an OpenCode profile is the owner's alone", () => {
   const PROFILE = { opencode_profile: "go", opencode_profile_model: MODEL };
 
   test("a teammate, a summary viewer and a share link never get it", () => {
-    const conversation = { _id: "c", title: "x", ...PROFILE };
-    expect(conversationForAccess(conversation, "owner")).toMatchObject(PROFILE);
+    const conversation = { _id: "c", title: "x", user_id: "u1", ...PROFILE };
+    expect(conversationForAccess(conversation, "owner", "u1")).toMatchObject(PROFILE);
     for (const access of ["team", "summary", "shared"] as const) {
-      const seen = conversationForAccess(conversation, access) as Record<string, unknown>;
+      const seen = conversationForAccess(conversation, access, "u2") as Record<string, unknown>;
       expect(seen).not.toHaveProperty("opencode_profile");
       expect(seen).not.toHaveProperty("opencode_profile_model");
       expect(seen.title).toBe("x");

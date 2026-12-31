@@ -16,6 +16,8 @@
 //   user the signed state names (storeGithubGrant checks the id).
 //
 // The OAuth client is the sign-in one (AUTH_GITHUB_ID / AUTH_GITHUB_SECRET).
+import { sealToken } from "./sealed";
+import { githubUserPlace } from "./sealedPlaces";
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { signStateWith, verifyStateWith } from "./hmac";
@@ -144,7 +146,7 @@ export const githubConnectCallbackHandler = async (ctx: any, request: Request): 
     stored = await ctx.runMutation(internal.githubApi.storeGithubGrant, {
       user_id: st.user_id,
       github_id: githubId,
-      token,
+      token: await sealToken(ctx, token, githubUserPlace(githubId)),
       scopes,
     });
   } catch {

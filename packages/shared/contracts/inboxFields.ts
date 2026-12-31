@@ -68,7 +68,7 @@ export const INBOX_FACT_FIELDS = [
 // again. A convex test pins this set to what those three functions write.
 export const INBOX_ROW_FIELDS = [
   "_id", "session_id", "user_id", "team_id", "status", "tool_call_open_at", "is_private", "team_visibility", "team_answered_by", "team_answered_at",
-  "title", "subtitle", "started_at", "history_import", "agent_type", "model", "effort", "cc_account", "codex_account", "transcript_revision",
+  "title", "subtitle", "started_at", "history_import", "agent_type", "model", "effort", "transcript_revision",
   "project_path", "git_root", "git_branch", "git_remote_url", "worktree_name", "worktree_branch",
   // A staged "Rewind to here" in the checkout (treeSnapshots.reportRewindStaged): the
   // conversation header reads it live from the row, for a fork's parent too.
@@ -82,8 +82,10 @@ export const INBOX_ROW_FIELDS = [
   "implementation_session",
   "inbox_pinned_at", "is_pinned", "inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden", "fire_and_forget", "inbox_dimmed_at",
   "inbox_snoozed_until", "inbox_killed_at", "temporary_expired_at", "inbox_closed_at", "inbox_adopted_at", "inbox_stash_ride", "headless_launch", "runs_in_parent", "is_deferred", "inbox_deferred_at", "inbox_rest", "inbox_rest_at", "user_rest",
-  "settle_verdict", "is_favorite",
-  "has_pending", "pending_since", "person_waiting_since", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "session_error", "hosted_stop", "tool_blocker",
+  "settle_verdict", "settle_verdict_at", "settle_ask", "is_favorite", "clean_chat",
+  "has_pending", "pending_since", "person_waiting_since", "send_held", "pending_hold_reason", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "recovery_until", "session_error", "hosted_stop", "tool_blocker",
+  // Started on the promise that nothing reaches it after its brief: the recovery card leaves it out.
+  "one_brief",
   "idle_summary", "thread_state", "thread_state_at", "thread_state_msg_count", "thread_state_status",
   "open_comment_threads", "last_comment_at", "last_comment_author", "last_comment_author_id", "last_comment_excerpt",
   "active_plan", "active_task", "agent_task_id", "armed_trigger_kind", "parked_wake_kind", "waiting_on", "last_turn_at", "pin_predates_user_message", "owner_told", "loop_state", "pr_status",
@@ -98,11 +100,12 @@ export const INBOX_ROW_FIELDS = [
   // applies to (underOwnersModel): the marker, the implicit starter (the one
   // owner a row can name without reading owner rows), the session that owns
   // it, whether a role started it, the last owner write (an ENRICH trigger),
+  // the turn a finished subagent took since (finishedChild),
   // when a person dragged it under a parent (its placement in the inbox),
   // and its current wait's escalation: when, the message count it covers, and
   // the person it reached that no owner row names (waitReachedPeople). Who
   // else owns it is the owners read, never the row.
-  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at", "adopted_at", "wait_up_at", "wait_up_count", "wait_up_person",
+  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at", "pin_reopened_at", "adopted_at", "wait_up_at", "wait_up_count", "wait_up_person",
   // When a person took it over from its parent, on or off the model: from
   // then on it is theirs to hear (shared answersToParent), and under the
   // model it takes the nested seat.
@@ -110,6 +113,8 @@ export const INBOX_ROW_FIELDS = [
   // The waiting episode the needs-input push last covered ("<count>:<kind>"):
   // an escalated wait's kind (shared escalatedAsks).
   "needs_input_notified_key",
+  // The terminal's own dialog it shows (shared openDialogOf).
+  "dialog_count", "dialog_key", "dialog_machine", "dialog_at",
   "author_avatar", "local_mirror", "migration_batch_id",
   "cloud_placement", "cloud_seed", "cloud_workspace", "cloud_context_too_large", "cloud_placement_progress",
   "subagent_slot", "subagent_slot_at", "subagent_slot_device", "subagent_caps", "merge_back",
@@ -119,22 +124,27 @@ export const INBOX_ROW_FIELDS = [
   "owned_by_me", "team_session", "author_name", "author_email", "assigned_ping", "owner_name", "owner_email",
 ] as const;
 
-// The fields only the session's OWNER's row carries (stampInboxViewerFields):
-// the Claude provider profile and its model are the owner's machine-local
-// setup, so a teammate's row for the same session has neither. They are not
-// INBOX_ROW_FIELDS on purpose: sync-log cargo fans a raw column change out to
-// everyone who can see the session, and would land them on a teammate's row.
-// The server strips both from a non-owner's cargo (syncLog.projectAction), and
-// the client is a second layer: a change to either refetches the row instead
-// (planSessions), which is viewer-aware.
-export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model"] as const;
+// The Claude and Codex account a session runs on. A profile is often named for the
+// login's address, so a row carries them for the session's own person, and for anyone
+// else who may read the session only while that person hides no email, as that reader may
+// read them (readsSessionAccount, stampInboxViewerFields).
+export const INBOX_ACCOUNT_ROW_FIELDS = ["cc_account", "codex_account"] as const;
+
+// The fields whose presence on a row depends on who reads it (stampInboxViewerFields):
+// the accounts above, and the provider profiles with their models, which are the owner's
+// machine-local setup and on the owner's row alone. They are not INBOX_ROW_FIELDS on
+// purpose: sync-log cargo fans a raw column change out to everyone who can see the
+// session. The server strips from each reader's cargo what they may not read
+// (syncLog.projectAction), and the client never lands one: a change refetches the
+// viewer-aware row instead (planSessions).
+export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", ...INBOX_ACCOUNT_ROW_FIELDS] as const;
 
 // The row fields only a row under the owners model carries (underOwnersModel),
 // so an un-flagged row has exactly the shape it had before the model: the
 // list omits them off the model, and cargo never lands them there. A missing
 // field reads as null everywhere (underOwnersModel is `=== true`).
 export const INBOX_MODEL_ONLY_ROW_FIELDS: ReadonlySet<string> = new Set([
-  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at",
+  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at", "pin_reopened_at",
   "adopted_at", "wait_up_at", "wait_up_count", "wait_up_person", "needs_input_notified_key",
 ]);
 

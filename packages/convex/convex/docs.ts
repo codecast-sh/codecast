@@ -1,4 +1,4 @@
-import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText } from "@codecast/shared/contracts";
+import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText, neutralizeFrameTags } from "@codecast/shared/contracts";
 import { refuseArtifactBodyWrite, requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { ARTIFACT_SPECS, isArtifactDocType } from "@codecast/shared/artifacts";
 import { makeFunctionReference } from "convex/server";
@@ -7,6 +7,7 @@ import { FOREIGN_PLAN_CAPS, foreignProse, referenceGuidance, foreignTaskSource }
 import type { RegisteredQuery } from "convex/server";
 import { resolveActor } from "./lib/actor";
 import { afterRoleDocWrite } from "./orgRoles";
+import { isLimitedToOwner } from "./lib/docLimit";
 import { v, type ObjectType } from "convex/values";
 import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } from "./functions";
 import { Id, type Doc } from "./_generated/dataModel";
@@ -42,6 +43,8 @@ import {
   makePermanent,
   nameOutside,
 } from "./lib/access";
+import { planReadersReadDoc } from "./lib/planDoc";
+import { publicPersonName } from "./lib/personNaming";
 import { notFound } from "./lib/auth";
 import { claimShareToken } from "./lib/shareToken";
 import { cliDocWriter, docLiveState, docRevision, markdownToDoc, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
@@ -51,6 +54,7 @@ import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { conversationProjectRoot, knownCheckoutRoots } from "./projectPaths";
 import { refuseRoleCharterWrite } from "./lib/roleCharter";
 import { publicPersonLabel } from "./lib/personLabel";
+import { emailFor, teamViewer } from "./lib/personNaming";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessDoc };
 
@@ -457,7 +461,7 @@ async function syncDocToPlanEntity(
   if (doc?.plan_id) {
     const plan = await ctx.db.get(doc.plan_id);
     if (plan) {
-      await ctx.db.patch(plan._id, { title, goal, updated_at: now });
+      if (!isLimitedToOwner(doc)) await ctx.db.patch(plan._id, { title, goal, updated_at: now });
       if (conversationId && !plan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
         await makePermanent(ctx, conversationId, "plan");
         await ctx.db.patch(plan._id, { session_ids: [...(plan.session_ids || []), conversationId] });
@@ -481,7 +485,7 @@ async function syncDocToPlanEntity(
     .withIndex("by_doc_id", (q: any) => q.eq("doc_id", docId))
     .first();
   if (existingPlan) {
-    await ctx.db.patch(existingPlan._id, { title, goal, updated_at: now });
+    if (!isLimitedToOwner(doc)) await ctx.db.patch(existingPlan._id, { title, goal, updated_at: now });
     if (!doc?.plan_id) await ctx.db.patch(docId, { plan_id: existingPlan._id });
     if (conversationId && !existingPlan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
       await makePermanent(ctx, conversationId, "plan");
@@ -499,6 +503,9 @@ async function syncDocToPlanEntity(
     }
     return existingPlan.short_id;
   }
+
+  // A new plan takes its readers from the session: none is made from a doc limited to its owner.
+  if (isLimitedToOwner(doc)) return undefined;
 
   const short_id = generatePlanShortId();
   const planId = await ctx.db.insert("plans", {
@@ -779,7 +786,7 @@ export const patch = mutation({
       const plan = await ctx.db.get(doc.plan_id);
       if (plan) {
         const { title, goal } = extractPlanInfo(newContent);
-        if (title) await ctx.db.patch(plan._id, { title, goal, updated_at: Date.now() });
+        if (title && !isLimitedToOwner(doc)) await ctx.db.patch(plan._id, { title, goal, updated_at: Date.now() });
       }
     }
 
@@ -1580,6 +1587,7 @@ export const mentionSearch = query({
         .withIndex("by_team_id", (tm: any) => tm.eq("team_id", teamId))
         .collect();
       let count = 0;
+      const viewer = await teamViewer(ctx, userId, teamId); // the team's own members, listed to a member
       for (const m of memberships) {
         if (count >= perType) break;
         const u = await ctx.db.get(m.user_id);
@@ -1591,7 +1599,7 @@ export const mentionSearch = query({
           id: String(u._id),
           type: "person",
           label: u.name || u.github_username || "Unknown",
-          sublabel: u.github_username ? `@${u.github_username}` : u.email,
+          sublabel: u.github_username ? `@${u.github_username}` : emailFor(u, viewer) ?? undefined,
           image: u.image || u.github_avatar_url,
           shortId: u.github_username ? `@${u.github_username}` : undefined,
         });
@@ -1629,7 +1637,8 @@ export const mentionSearch = query({
           .order("desc")
           .take(perType * 5);
       }
-      tasks = teamId ? await readable("tasks", tasks) : personalOnly(tasks);
+      // A task that only carries a change's run is not one to name: the change is.
+      tasks = (teamId ? await readable("tasks", tasks) : personalOnly(tasks)).filter((t) => !t.carrier_of);
       for (const task of tasks.sort(byUpdated).slice(0, perType)) {
         results.push({
           id: String(task._id),
@@ -1985,7 +1994,7 @@ export const expandMentions = query({
               const doc: any = await ctx.db.get((plan as any).doc_id);
               if (
                 doc
-                && isSameWorkspace(doc, workspaceForResource(plan))
+                && planReadersReadDoc(plan, doc)
                 && (await canAccessDoc(ctx, userId, doc))
                 && (doc as any).content
               ) {
@@ -2060,11 +2069,16 @@ export const expandMentions = query({
         } else if (mention.type === "doc" && mention.id) {
           const doc = await ctx.db.get(mention.id as Id<"docs">);
           if (doc && (await canAccessDoc(ctx, userId, doc))) {
-            let md = `\n\n---\n### Doc: ${doc.title}\n`;
+            let md = `\n\n---\n### Doc: ${inlineForeignText(doc.title)}\n`;
             md += `Type: ${doc.doc_type || "note"}`;
-            if ((doc as any).labels?.length) md += ` | Labels: ${(doc as any).labels.join(", ")}`;
+            if ((doc as any).labels?.length) md += ` | Labels: ${inlineForeignText((doc as any).labels.join(", "))}`;
             md += `\n\n`;
-            if (doc.content) md += `${renderDocMentionExcerpt(doc.content, String(doc._id))}\n`;
+            if (doc.content) {
+              const excerpt = renderDocMentionExcerpt(doc.content, String(doc._id));
+              // Their own doc may be the brief itself; one somebody else wrote is marked as theirs.
+              const own = String(doc.user_id) === String(userId);
+              md += `${own ? excerpt : fenceForeignText(excerpt, `a doc ${publicPersonName(await ctx.db.get(doc.user_id)) ?? "someone else"} wrote`)}\n`;
+            }
             // Related conversations
             const linkedConvs = await ctx.db.query("conversations")
               .withIndex("by_user_updated", (c: any) => c.eq("user_id", userId))
@@ -2074,7 +2088,7 @@ export const expandMentions = query({
             if (docSessions.length > 0) {
               md += `#### Related Sessions\n\n`;
               for (const s of docSessions) {
-                md += `- **${s.title || "Untitled"}** \`${(s as any).short_id}\` (${(s as any).message_count || 0} msgs)\n`;
+                md += `- **${inlineForeignText(s.title) || "Untitled"}** \`${(s as any).short_id}\` (${(s as any).message_count || 0} msgs)\n`;
               }
               md += `\n`;
             }
@@ -2107,8 +2121,8 @@ export const expandMentions = query({
             let md = `\n\n---\n### Label: ${(bucket as any).name}\n`;
             md += `${convs.length} session${convs.length === 1 ? "" : "s"} filed under this label\n\n`;
             for (const s of convs as any[]) {
-              md += `- **${s.title || "Untitled"}** \`${s.short_id}\` (${s.message_count || 0} msgs${s.project_path ? `, ${s.project_path}` : ""})`;
-              if (s.idle_summary) md += ` — ${s.idle_summary.slice(0, 150)}`;
+              md += `- **${inlineForeignText(s.title) || "Untitled"}** \`${s.short_id}\` (${s.message_count || 0} msgs${s.project_path ? `, ${s.project_path}` : ""})`;
+              if (s.idle_summary) md += ` — ${inlineForeignText(s.idle_summary.slice(0, 150))}`;
               md += `\n`;
             }
             md += `\n> \`cast sessions --label "${(bucket as any).name}" -a\` for live state · \`cast read <id>\` for a transcript\n---\n`;
@@ -2120,6 +2134,8 @@ export const expandMentions = query({
         }
       } catch {}
     }
+    // The composer puts this under the person's own words: no text in it opens or ends a frame there.
+    for (const r of results) r.markdown = neutralizeFrameTags(r.markdown, ["untrusted"]);
     return results;
   },
 });
@@ -2358,6 +2374,9 @@ export const webPromoteToPlan = mutation({
       }
       notFound("Plan not found");
     }
+
+    // Its title would stand on the plan, which is a row of its own with readers of its own.
+    if (isLimitedToOwner(doc)) throw new Error("This doc is limited to its owner, so no plan can be made from it. Open it again first: cast doc limit <doc> --off");
 
     const { nextShortId } = await import("./counters");
     const short_id = await nextShortId(ctx.db, "pl");

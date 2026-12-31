@@ -538,7 +538,7 @@ export type CruxMap = {
 };
 
 const CRUX_SECTION = /^(agreed|settle|ways to settle it)\s*:\s*$/i;
-const CRUX_REF = /^(?:(?:ct|pl|pri|in)-\d+|jx[0-9a-z]{5,}|doc:\S+|#\d+)$/i;
+const CRUX_REF = /^(?:(?:ct|pl|pri|in|chg)-\d+|jx[0-9a-z]{5,}|doc:\S+|#\d+)$/i;
 
 /** Trailing `@handle`s off a line: the words and the lowercased handles. */
 function faces(line: string): { text: string; who: string[] } {

@@ -52,7 +52,7 @@ const shimBefore = (globalThis as any).__CODECAST_TEST_KV_STORAGE__;
 
 // Its own copy of the module: another suite in the same process may have
 // loaded it over a plain map.
-const { writePatchesToIDB, loadCache, loadCacheSync, flushPersistence, setHydrating, _resetPersistedShadow, _setReadSliceBytes, persistSplitRows, loadSplitRows } =
+const { writePatchesToIDB, loadCache, loadCacheSync, flushPersistence, setHydrating, _resetPersistedShadow, _setReadSliceBytes, persistSplitRows, loadSplitRows, deviceStorage, purgeLocalCache } =
   await import("../idbCache.native?sqlite" as string) as typeof import("../idbCache.native");
 
 const sessions = (n: number, title = "row"): Record<string, any> =>
@@ -131,6 +131,45 @@ describe("the phone cache on a real SQLite table", () => {
     expect(statements.filter((s) => s.startsWith("DELETE FROM storage"))).toHaveLength(1);
     expect(Object.keys(cached!.sessions).sort()).toEqual(Object.keys(without).sort());
     expect(perKeyWrites).toEqual([]);
+  });
+
+  it("signing out leaves nothing of the inbox filter for the next account", async () => {
+    const { clearProtectedInboxMemory, useInboxStore } = await import("../inboxStore");
+    const { readSavedRailFilter, watchRailFilter } = await import("../railFilterPersist");
+    db.run(upsert, ["catchup:watermark", "{}"]);
+    const stop = watchRailFilter(useInboxStore as any, deviceStorage());
+    try {
+      useInboxStore.getState().setActiveProjectFilter("secret-client", "/src/secret-client");
+      await flushPersistence();
+      expect(readSavedRailFilter(deviceStorage())?.projects[0]?.id).toBe("secret-client");
+      // The two calls mobile's signOut makes (lib/auth.tsx).
+      clearProtectedInboxMemory();
+      await purgeLocalCache();
+      await flushPersistence();
+      expect(readSavedRailFilter(deviceStorage())).toBeNull();
+      expect(allKeys()).toEqual(["catchup:watermark"]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("after an account change the store becomes ready again, without the phone's outbox being replaced", async () => {
+    const { clearProtectedInboxMemory, rebootPersistence, useInboxStore } = await import("../inboxStore");
+    clearProtectedInboxMemory();
+    await purgeLocalCache();
+    expect(useInboxStore.getState().clientStateInitialized).toBe(false);
+    // The phone binds its own outbox per account (mobile lib/auth), so nothing may bind one here.
+    const bound: any[] = [];
+    const setOutbox = (useInboxStore.getState() as any)._setOutbox;
+    useInboxStore.setState({ _setOutbox: (...args: any[]) => { bound.push(args); return setOutbox(...args); } } as any);
+    try {
+      rebootPersistence({ outbox: false });
+      for (let i = 0; i < 200 && !useInboxStore.getState().clientStateInitialized; i++) await new Promise((done) => setTimeout(done, 10));
+      expect(useInboxStore.getState().clientStateInitialized).toBe(true);
+      expect(bound).toEqual([]);
+    } finally {
+      useInboxStore.setState({ _setOutbox: setOutbox } as any);
+    }
   });
 
   it("a meta value written beside rows comes back with them", async () => {

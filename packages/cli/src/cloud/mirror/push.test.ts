@@ -4,9 +4,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { sshBase, type RemoteHost } from "../../remote/session-move";
 import { mirrorForPrepare } from "../prepare";
+import type { MirrorStamp } from "./apply";
+import { MIRROR_RECEIVER_CAPABILITIES, SAFE_RECEIVER_VERSION, unsafeReceiver } from "./receiver";
 import { MIRROR_MAGIC, buildMirrorBundle, parseMirrorBundle, type BuiltBundle } from "./bundle";
 import {
-  BUILD_CACHE_CAP, buildCacheSize, MIRROR_APPLY_COMMAND, MIRROR_REFUSAL_RETRY_MS, MIRROR_RETRY_MS, MirrorSourceCache, NOT_LOGGED_IN_REASON, OLDER_HOST_REASON, buildHomeMirror, failureRetryDelayMs, hostKey, mirrorHomeToHost, pushMirrorToHostAsync, readLocalStamps, resetBuildCache, runMirrorTick,
+  BUILD_CACHE_CAP, buildCacheSize, MIRROR_APPLY_COMMAND, MIRROR_REFUSAL_RETRY_MS, MIRROR_RETRY_MS, MirrorSourceCache, NOT_LOGGED_IN_REASON, OLDER_HOST_REASON, buildHomeMirror, failureRetryDelayMs, hostKey, mirrorHomeToHost, pushMirrorToHostAsync, readLocalStamps, readRemoteMirrorStamp, resetBuildCache, runMirrorTick,
   writeLocalStamps, type BuildHomeMirrorOptions, type LocalMirrorStamps, type MirrorDeps, type MirrorPushOutcome,
 } from "./push";
 
@@ -22,7 +24,7 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 const command = args.at(-1);
 const wire = fs.readFileSync(0);
-const input = require("node:zlib").gunzipSync(wire);
+const input = wire.length ? require("node:zlib").gunzipSync(wire) : wire;
 fs.writeFileSync(process.env.PUSH_TEST_ARGV, JSON.stringify(args));
 fs.writeFileSync(process.env.PUSH_TEST_ARGV + ".pid", String(process.pid));
 fs.writeFileSync(process.env.PUSH_TEST_STDIN, input);
@@ -31,6 +33,7 @@ else if (process.env.PUSH_TEST_MODE === "hang") { setTimeout(() => {}, 600000); 
 else if (process.env.PUSH_TEST_MODE === "inherited-pipes") { const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { stdio: ["ignore", 1, 2] }); fs.writeFileSync(process.env.PUSH_TEST_ARGV + ".child", String(child.pid)); setTimeout(() => {}, 600000); }
 else if (process.env.PUSH_TEST_MODE === "refuse") { fs.writeSync(1, '{"hash":"h","applied":[],"unchanged":0,"host_edited":[],"pruned":[],"errors":[],"refused":"other_device"}\\n'); process.exit(3); }
 else if (process.env.PUSH_TEST_MODE === "kept") { fs.writeSync(1, JSON.stringify({ hash: "h", applied: [], unchanged: 3, host_edited: [".claude/projects/p/memory/MEMORY.md"], pruned: [], errors: [] }) + "\\n"); process.exit(1); }
+else if (process.env.PUSH_TEST_MODE === "verify") { fs.writeSync(1, process.env.PUSH_TEST_REPLY || ""); fs.writeSync(2, process.env.PUSH_TEST_STDERR || ""); process.exit(Number(process.env.PUSH_TEST_CODE || 0)); }
 else if (process.env.PUSH_TEST_MODE === "old") { fs.writeSync(2, "error: unknown command 'mirror-apply'\\n"); process.exit(1); }
 else if (process.env.PUSH_TEST_MODE === "nocast") { fs.writeSync(2, "bash: line 1: cast: command not found\\n"); process.exit(127); }
 else if (process.env.PUSH_TEST_MODE === "fail") { fs.writeSync(1, "SECRET_STDOUT"); fs.writeSync(2, "boom: SECRET_STDERR_LINE\\n"); process.exit(7); }
@@ -117,6 +120,9 @@ describe("local stamps", () => {
   });
 });
 
+/** What a current host that was never mirrored answers. */
+const NEVER_MIRRORED: MirrorStamp = { version: 1, complete: false, hash: "", source_device_id: "", source_user_id: "", applied_at: "", files: {}, managed_roots: [], capabilities: [...MIRROR_RECEIVER_CAPABILITIES] };
+
 function fakeBuild(hash: string): BuiltBundle {
   const built = buildMirrorBundle([{ path: ".claude/CLAUDE.md", kind: "claude-md", mode: "0600", bytes: Buffer.from(hash) }], {
     source: { device_id: "d", user_id: "u", home: "/Users/a", platform: "darwin", cast_version: "1" }, target_home: "/home/ubuntu", managed_roots: [".claude"],
@@ -131,7 +137,7 @@ describe("mirrorHomeToHost", () => {
       readLocalStamps: () => stamps,
       writeLocalStamps: (s) => { Object.assign(stamps, s); },
       push: async (h) => { pushes.push(hostKey(h)); return outcome; },
-      readStamp: async (h) => { stampReads.push(hostKey(h)); return remoteHash ? { version: 1, complete: true, hash: remoteHash, source_device_id: "d", source_user_id: "u", applied_at: "", files: {}, managed_roots: [] } : null; },
+      readStamp: async (h) => { stampReads.push(hostKey(h)); return remoteHash ? { version: 1, complete: true, hash: remoteHash, source_device_id: "d", source_user_id: "u", applied_at: "", files: {}, managed_roots: [], capabilities: [...MIRROR_RECEIVER_CAPABILITIES] } : NEVER_MIRRORED; },
       readConfig: () => ({ user_id: "u" }),
       now: () => new Date("2026-09-06T00:00:00Z"),
     };
@@ -267,7 +273,7 @@ describe("runMirrorTick", () => {
     const logs: string[] = [];
     const deps: Partial<MirrorDeps> = {
       listHosts: async () => opts.hosts ?? [hostA, hostB],
-      readStamp: async (h) => { stampReads.push(hostKey(h)); const r = opts.remote?.[hostKey(h)]; return r ? { version: 1, complete: true, hash: r, source_device_id: "d", source_user_id: "u", applied_at: "", files: {}, managed_roots: [] } : null; },
+      readStamp: async (h) => { stampReads.push(hostKey(h)); const r = opts.remote?.[hostKey(h)]; return r ? { version: 1, complete: true, hash: r, source_device_id: "d", source_user_id: "u", applied_at: "", files: {}, managed_roots: [], capabilities: [...MIRROR_RECEIVER_CAPABILITIES] } : NEVER_MIRRORED; },
       push: async (h) => { pushes.push(hostKey(h)); return opts.outcome ? opts.outcome(h) : { pushed: true, hash: opts.hash ?? "H1", result: { hash: opts.hash ?? "H1", applied: ["a"], unchanged: 0, host_edited: [], pruned: [], errors: [] } }; },
       build: async () => fakeBuild(opts.hash ?? "H1"),
       readLocalStamps: () => stamps,
@@ -382,7 +388,7 @@ describe("the change ledger between ticks", () => {
       listHosts: async () => [hostA, hostB],
       build: async (o) => { builds.push(o); const b = await buildHomeMirror({ ...o, home, deviceId: "d", gitEnv }); lastHash = b.hash; return b; },
       push: async (h) => { pushes.push(hostKey(h)); return { pushed: true, hash: lastHash, result: { hash: lastHash, applied: ["a"], unchanged: 0, host_edited: [], pruned: [], errors: [] } }; },
-      readStamp: async () => null,
+      readStamp: async () => ({ ...NEVER_MIRRORED, capabilities: [], cast_version: SAFE_RECEIVER_VERSION }),
       readLocalStamps: () => stamps,
       writeLocalStamps: (s) => { Object.assign(stamps, s); },
       readConfig: () => ({ user_id: "u" }),
@@ -565,7 +571,7 @@ test("partial results and false hashes never make a local stamp current; source 
     readLocalStamps: () => structuredClone(stamps),
     writeLocalStamps: (next) => { stamps = next; },
     build: async () => fakeBuild("H1"),
-    readStamp: async () => null,
+    readStamp: async () => NEVER_MIRRORED,
   };
   for (const result of [
     { hash: "H1", applied: [], unchanged: 0, host_edited: [], pruned: [], errors: [{ path: "x", error: "blocked" }] },
@@ -581,6 +587,96 @@ test("partial results and false hashes never make a local stamp current; source 
   expect(stamps[hostKey(host)]!.last_failure?.reason).toBe("unreadable input");
 });
 
+// ct-117974: the receiver is what protects the host's files, so the laptop sends only to one that has the protection.
+test("a push goes only to a host whose cast keeps tracked files and uncommitted work", async () => {
+  const stamp = { version: 1 as const, hash: "old", source_device_id: "d", source_user_id: "u", applied_at: "", files: {}, managed_roots: [], capabilities: ["keeps-tracked"] };
+  const cases: Array<[MirrorStamp | null, boolean]> = [
+    [{ ...stamp, cast_version: "1.1.633" }, false],
+    [{ ...stamp, cast_version: "1.1.673" }, false],
+    [{ ...stamp, cast_version: "1.1.674" }, true],
+    [{ ...stamp, cast_version: "1.2.0" }, true],
+    [stamp, false],
+    [null, false],
+    // A cast run from source without release tags reports the frozen package version.
+    [{ ...stamp, cast_version: "1.1.541", capabilities: [...MIRROR_RECEIVER_CAPABILITIES] }, true],
+  ];
+  for (const [answer, sends] of cases) for (const force of [false, true]) {
+    resetBuildCache();
+    let stamps: LocalMirrorStamps = {};
+    const calls: string[] = [];
+    const r = await mirrorHomeToHost(host, { force, deps: {
+      readConfig: () => ({ user_id: "u" }), readProjects: () => [], build: async () => fakeBuild("H1"), readStamp: async () => answer,
+      readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (next) => { stamps = next; },
+      pullMemory: async () => { calls.push("memory"); return { written: 0, reconciled: [] }; },
+      push: async () => { calls.push("push"); return { pushed: true, hash: "H1", result: { hash: "H1", applied: [], unchanged: 0, host_edited: [], pruned: [], errors: [] } }; },
+    } });
+    expect([answer?.cast_version, r.pushed, calls]).toEqual([answer?.cast_version, sends, sends ? ["memory", "push"] : []]);
+    if (!sends) expect(stamps[hostKey(host)]).toMatchObject({ hash: "", last_failure: { reason: r.reason!, hash: "H1" } });
+  }
+  expect(unsafeReceiver({ ...stamp, cast_version: "1.1.633" })).toBe("host cast older than 1.1.674 (1.1.633) can delete or overwrite work there, so nothing was sent — cast hosts provision");
+});
+
+test("an old host is named once in the log, and gets its push once it is updated", async () => {
+  let now = new Date("2026-12-24T00:00:00Z");
+  let version = "1.1.633";
+  let stamps: LocalMirrorStamps = {};
+  const logs: string[] = [];
+  let pushes = 0;
+  const deps: Partial<MirrorDeps> = {
+    readConfig: () => ({ user_id: "u" }), listHosts: async () => [host], readProjects: () => [], loggedFailures: new Set(), log: (m) => { logs.push(m); }, now: () => now,
+    readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (next) => { stamps = next; }, build: async () => fakeBuild("H1"),
+    readStamp: async () => ({ ...NEVER_MIRRORED, capabilities: ["keeps-tracked"], cast_version: version }),
+    push: async () => { pushes++; return { pushed: true, hash: "H1", result: { hash: "H1", applied: [], unchanged: 0, host_edited: [], pruned: [], errors: [] } }; },
+  };
+  for (let i = 0; i < 3; i++) { await runMirrorTick({ reason: "tick", onlyIfChanged: true }, deps); now = new Date(now.getTime() + 60_001); }
+  expect(pushes).toBe(0);
+  expect(logs.filter((l) => l.includes("nothing was sent"))).toHaveLength(1);
+  version = "1.1.674";
+  expect((await runMirrorTick({ reason: "tick", onlyIfChanged: true }, deps)).pushed).toEqual([hostKey(host)]);
+  expect(pushes).toBe(1);
+});
+
+test("the read before a push asks the installed cast for its version, and noise before the reply is not taken for one", async () => {
+  process.env.PUSH_TEST_MODE = "verify";
+  const reply = JSON.stringify(NEVER_MIRRORED) + "\n";
+  process.env.PUSH_TEST_REPLY = "1.1.674\n" + reply;
+  expect(await readRemoteMirrorStamp(host)).toEqual({ ...NEVER_MIRRORED, cast_version: "1.1.674" });
+  expect(JSON.parse(fs.readFileSync(process.env.PUSH_TEST_ARGV!, "utf8")).at(-1)).toEndWith("; cast --version; cast cloud mirror-apply --verify");
+  process.env.PUSH_TEST_REPLY = "Welcome to Ubuntu 24.04.1\n1.1.633\n" + reply;
+  expect((await readRemoteMirrorStamp(host))?.cast_version).toBe("1.1.633");
+  process.env.PUSH_TEST_REPLY = reply;
+  expect((await readRemoteMirrorStamp(host))?.cast_version).toBeUndefined();
+});
+
+test("a read that failed keeps its own error and is not taken for an old cast; a missing or too old cast is", async () => {
+  process.env.PUSH_TEST_MODE = "verify";
+  let stamps: LocalMirrorStamps = {};
+  let pushes = 0;
+  const logs: string[] = [];
+  const deps: Partial<MirrorDeps> = {
+    readConfig: () => ({ user_id: "u" }), listHosts: async () => [host], readProjects: () => [], loggedFailures: new Set(), log: (m) => { logs.push(m); },
+    readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (next) => { stamps = next; }, build: async () => fakeBuild("H1"),
+    push: async () => { pushes++; return { pushed: true, hash: "H1" }; },
+  };
+  const denied = "nobody@cloud-test.invalid: Permission denied (publickey).";
+  const cases: Array<[code: string, stdout: string, stderr: string, expected: string]> = [
+    ["255", "", denied, `reading the host's mirror stamp failed (exit 255): ${denied}`],
+    ["255", "", "ssh: Could not resolve hostname x: Name or service not found", "reading the host's mirror stamp failed (exit 255): ssh: Could not resolve hostname x: Name or service not found"],
+    ["1", "1.1.674\n", "mirror lock is held", "reading the host's mirror stamp failed (exit 1): mirror lock is held"],
+    ["127", "", "bash: cast: command not found", "host cast older than 1.1.674 (it did not say its version)"],
+    ["1", "1.1.200\n", "error: unknown command 'mirror-apply'", "host cast older than 1.1.674"],
+  ];
+  for (const [code, stdout, stderr, expected] of cases) {
+    Object.assign(process.env, { PUSH_TEST_CODE: code, PUSH_TEST_REPLY: stdout, PUSH_TEST_STDERR: stderr });
+    stamps = {}; logs.length = 0; deps.loggedFailures!.clear(); resetBuildCache();
+    expect((await runMirrorTick({ reason: "tick" }, deps)).failed).toEqual([hostKey(host)]);
+    expect(stamps[hostKey(host)]!.last_failure!.reason).toStartWith(expected);
+    expect(logs.filter((l) => l.includes(expected))).toHaveLength(1);
+    await expect(mirrorForPrepare(host, "i-1", () => {}, { config: { user_id: "u" }, mirror: (h, o) => mirrorHomeToHost(h, { ...o, deps }) })).rejects.toThrow(expected);
+  }
+  expect(pushes).toBe(0);
+});
+
 // ct-56327: what a receiver can do is what the receiver installed now says.
 test("the bundle narrows only on the --verify read before the push, and keeps_tracked follows the receiver's last answer", async () => {
   let stamps: LocalMirrorStamps = {};
@@ -591,7 +687,7 @@ test("the bundle narrows only on the --verify read before the push, and keeps_tr
     readConfig: () => ({ user_id: "u" }), readProjects: () => [],
     readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (next) => { stamps = next; },
     build: async (opts) => { builds.push(!!opts.narrowProjects); return fakeBuild(opts.narrowProjects ? "narrow" : "wide"); },
-    readStamp: async () => ({ version: 1, complete: true, hash: "old", source_device_id: "d", source_user_id: "u", applied_at: "", files: {}, managed_roots: [], ...(capabilities ? { capabilities } : {}) }),
+    readStamp: async () => ({ version: 1, complete: true, hash: "old", source_device_id: "d", source_user_id: "u", applied_at: "", files: {}, managed_roots: [], cast_version: SAFE_RECEIVER_VERSION, ...(capabilities ? { capabilities } : {}) }),
     push: async (_h, bytes) => {
       if (reply === "throw") throw new Error("ssh dropped");
       const hash = (await parseMirrorBundle(bytes)).files[0]!.bytes.toString();
@@ -628,7 +724,7 @@ test("disabled mirror skips all work and unchanged bundles recover from an older
   const deps: Partial<MirrorDeps> = {
     readConfig: () => ({ user_id: "u" }), listHosts: async () => [host], readProjects: () => [],
     readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (s) => { stamps = s; },
-    build: async () => fakeBuild("H1"), now: () => now, readStamp: async () => null,
+    build: async () => fakeBuild("H1"), now: () => now, readStamp: async () => NEVER_MIRRORED,
     push: async () => { attempts++; return attempts === 1 ? { pushed: false, reason: OLDER_HOST_REASON } : { pushed: true, hash: "H1", result: { hash: "H1", applied: [], unchanged: 0, host_edited: [], pruned: [], errors: [] } }; },
   };
   const disabled = { ...deps, readConfig: () => ({ user_id: "u", cloud_mirror_enabled: false }) };
@@ -647,7 +743,7 @@ test("concurrent targets retain each stamp and concurrent writes to one target s
   const active = new Set<string>();
   const deps: Partial<MirrorDeps> = {
     readConfig: () => ({ user_id: "u" }), readProjects: () => [], build: async () => fakeBuild("H1"),
-    readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (next) => { stamps = next; }, readStamp: async () => null,
+    readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (next) => { stamps = next; }, readStamp: async () => NEVER_MIRRORED,
     push: async (target) => {
       expect(active.has(hostKey(target))).toBe(false);
       active.add(hostKey(target));

@@ -48,6 +48,12 @@ const LIST_READ_MAX_BYTES = 2 * 1024 * 1024;
  * recording ran it out of its 64 MB, which kills the action without an error.
  */
 export const SNAPSHOT_PART_BYTES = 8 * 1024 * 1024;
+/**
+ * The same part once inflated: the text received plus what posthog-js's own gzip inside it expands to. A dense page's
+ * 2 MB received inflates to 16 MB of mutations, whose event objects overrun the action's 64 MB. Halving to
+ * fit costs a dense part five or six calls, not replayRest's usual four; a chain past PostHog's limit waits out its 429.
+ */
+export const SNAPSHOT_PART_INFLATED_BYTES = 8 * 1024 * 1024;
 const SNAPSHOT_MAX_BLOBS = 60;
 /**
  * blob_v2 keys read in one call. PostHog refuses a wider range from a personal
@@ -535,6 +541,23 @@ export function parseSnapshotJsonl(text: string, inflate: Inflate = inflateCappe
   return out;
 }
 
+/** One answer's events and what they inflated to, or null once that passes `room`: it stops there, before the rest is held. */
+function parseWithin(text: string, room: number): { events: RrwebEvent[]; inflated: number } | null {
+  let inflated = text.length;
+  const over = new Error("over the part's inflated size");
+  try {
+    const events = parseSnapshotJsonl(text, (bytes) => {
+      const out = inflateCapped(bytes);
+      if ((inflated += out?.length ?? 0) > room) throw over;
+      return out;
+    });
+    return inflated > room ? null : { events, inflated };
+  } catch (err) {
+    if (err === over) return null;
+    throw err;
+  }
+}
+
 /** How many blobs one read covers: a blob_v2 range is every key in it. */
 function blobsIn(read: SnapshotRead): number {
   if (read.end_blob_key === undefined || read.blob_key === undefined) return 1;
@@ -543,7 +566,7 @@ function blobsIn(read: SnapshotRead): number {
 
 /**
  * The rrweb events of one part of a recording: blob by blob from `from`, up to
- * the byte and blob caps. A recording past the caps is read part by part
+ * the byte, inflated and blob caps. A recording past the caps is read part by part
  * (sources/replayRest.ts): `next_blob` is where the next part starts, and
  * `blobs` how many the recording has. A recording still in progress
  * (realtime, not flushed to blobs) has no later parts to read.
@@ -554,6 +577,7 @@ export async function fetchRecordingEvents(
   fetchImpl: FetchLike = fetch,
   from = 0,
   maxBytes = SNAPSHOT_PART_BYTES,
+  room = SNAPSHOT_PART_INFLATED_BYTES,
 ): Promise<{ ok: true; events: RrwebEvent[]; truncated: boolean; next_blob: number; blobs: number; realtime: boolean } | PostHogFailure> {
   const listed = parseJson(await posthogRequest(conn, `/session_recordings/${recordingId}/snapshots`, { maxBytes: LIST_READ_MAX_BYTES }, fetchImpl));
   if (!listed.ok) return listed;
@@ -567,7 +591,7 @@ export async function fetchRecordingEvents(
   const queue = snapshotReads(sources.slice(from, from + SNAPSHOT_MAX_BLOBS));
   while (queue.length) {
     const read = queue.shift()!;
-    if (budget <= 0) {
+    if (budget <= 0 || room <= 0) {
       truncated = true;
       break;
     }
@@ -592,9 +616,18 @@ export async function fetchRecordingEvents(
       }
       return answer;
     }
+    let parsed = parseWithin(answer.text, room);
+    if (!parsed) {
+      // Too much once inflated: the next part starts here, or a part's first range is halved. One blob cannot be split, so alone in its part it is read whole.
+      if (read_blobs > 0) { truncated = true; break; }
+      if (blobsIn(read) > 1) { queue.unshift(...halveRead(read)); continue; }
+      parsed = parseWithin(answer.text, Infinity)!;
+    }
     budget -= answer.text.length;
+    room -= parsed.inflated;
     read_blobs += blobsIn(read);
-    events.push(...parseSnapshotJsonl(answer.text));
+    // Not push(...events): a spread of a long part's events can pass the engine's argument limit.
+    for (const event of parsed.events) events.push(event);
   }
   return { ok: true, events, truncated, next_blob: from + read_blobs, blobs: sources.length, realtime };
 }

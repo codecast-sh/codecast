@@ -4,7 +4,8 @@
 // exporting `warmTabRoutes` alongside its components remounted every tab on an
 // unrelated edit. The registry has to live here too — `warmTabRoutes` walks the
 // same map `lazyPage` fills, and a second copy would warm nothing.
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import type { ComponentType, LazyExoticComponent } from "react";
+import { lazy } from "./lazyNamed";
 import { isChunkLoadError } from "./chunkReloadGuard";
 import { errorSummary } from "./errorCause";
 

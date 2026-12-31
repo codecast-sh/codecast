@@ -3,11 +3,12 @@
 import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { decisionAnswerLabel } from "@codecast/shared/contracts";
+import { answerWords } from "@codecast/shared/contracts/decisionForm";
 import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Layers, X } from "lucide-react";
 import { useInboxStore, useTrackedStore, type DecisionStackItem, type SessionDecisionItem } from "../../store/inboxStore";
 import { stackCursor, advisoryDefaults } from "../../lib/decisionGroups";
 import { DecisionCompactCard } from "./DecisionCompactCard";
+import { UnconfirmedMark } from "./DecisionFormFields";
 import { decisionHref } from "../../lib/decisionLinks";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
@@ -23,7 +24,7 @@ import { modernButton } from "../ui/modernLook";
 // stack page's controls (`editable`).
 export function StackChecklist({ stack, editable = false, keys = false }: { stack: DecisionStackItem; editable?: boolean; keys?: boolean }) {
   const s = useTrackedStore([
-    (st) => stack.decision_ids.map((id) => `${id}:${st.sessionDecisions[id]?.status ?? "?"}`).join("|"),
+    (st) => stack.decision_ids.map((id) => `${id}:${st.sessionDecisions[id]?.status ?? "?"}:${st.sessionDecisions[id]?.answer_unconfirmed ?? ""}`).join("|"),
   ]);
   const members = useMemo(
     () => stack.decision_ids.map((id) => s.sessionDecisions[id]).filter(Boolean) as SessionDecisionItem[],
@@ -121,7 +122,7 @@ export function StackChecklist({ stack, editable = false, keys = false }: { stac
                 <span className="font-mono text-meta w-5 shrink-0">{i + 1}.</span>
                 {resolved ? <Check className="w-3.5 h-3.5 text-sol-green shrink-0" /> : <span className="w-1.5 h-1.5 rounded-full bg-sol-yellow shrink-0" />}
                 <Link href={decisionHref(d)} onClick={(e) => e.stopPropagation()} className={`min-w-0 flex-1 truncate ${resolved ? "line-through decoration-sol-border" : "hover:text-sol-text"}`}>{d.question}</Link>
-                {resolved && d.status === "answered" && <span className="text-meta truncate max-w-[12rem]">{decisionAnswerLabel(d, d)}</span>}
+                {d.status === "answered" && <><span className="text-meta truncate max-w-[12rem]" title={answerWords(d)}>{answerWords(d)}</span><UnconfirmedMark decision={d} /></>}
                 {editRail}
               </li>
             );

@@ -16,6 +16,7 @@ const GLOB_TOOL_IDS = new Set(["Glob", "glob", "list_dir"]);
 const TODO_TOOL_IDS = new Set(["TodoWrite", "todo_write", "todowrite", "write_todos"]);
 const ASK_TOOL_IDS = new Set(["AskUserQuestion", "ask_user_question"]);
 const PLAN_MODE_TOOL_IDS = new Set(["EnterPlanMode", "ExitPlanMode", "enter_plan_mode", "exit_plan_mode"]);
+const EXIT_PLAN_TOOL_IDS = new Set(["ExitPlanMode", "exit_plan_mode"]);
 const AGENT_TOOL_IDS = new Set(["Task", "Agent", "spawn_subagent"]);
 
 export const isShellTool = (name: string) => SHELL_TOOL_IDS.has(name);
@@ -27,4 +28,6 @@ export const isGlobTool = (name: string) => GLOB_TOOL_IDS.has(name);
 export const isTodoTool = (name: string) => TODO_TOOL_IDS.has(name);
 export const isAskTool = (name: string) => ASK_TOOL_IDS.has(name);
 export const isPlanModeTool = (name: string) => PLAN_MODE_TOOL_IDS.has(name);
+/** A plan handed in for approval. */
+export const isExitPlanTool = (name: string) => EXIT_PLAN_TOOL_IDS.has(name);
 export const isAgentTool = (name: string) => AGENT_TOOL_IDS.has(name);

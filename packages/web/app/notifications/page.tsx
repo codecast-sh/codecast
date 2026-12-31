@@ -1,5 +1,4 @@
-import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useSyncNotifications } from "../../hooks/useSyncNotifications";
 import { AuthGuard } from "../../components/AuthGuard";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { useRouter } from "next/navigation";
@@ -8,7 +7,6 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore } from "../../store/inboxStore";
 import { inAppPath } from "../../lib/openIntent";
 import { linkOpenUrl } from "../../lib/publishedPageUrls";
-import { useConvexSync } from "../../hooks/useConvexSync";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import {
   NotificationGroupRow,
@@ -42,8 +40,7 @@ const NOTIFICATION_ROWS = {
 export default function NotificationsPage() {
   const router = useRouter();
   // Local-first: sync the server list into the store, read + mutate the store.
-  const notifsList = useQueryNoThrow(api.notifications.list, {}).data;
-  useConvexSync(notifsList, useCallback((d: any) => useInboxStore.getState().syncTable("notifications", d), []));
+  const { ready } = useSyncNotifications();
   const notifications = useCollectionRows<any>("notifications", NOTIFICATION_ROWS);
   const markAsRead = useInboxStore((s) => s.markNotificationRead);
   const markAllAsRead = useInboxStore((s) => s.markAllNotificationsRead);
@@ -159,7 +156,7 @@ export default function NotificationsPage() {
     <AuthGuard>
       <DashboardLayout>
         <PageFrame header={header} legacyColumn="max-w-2xl mx-auto" column="mx-auto box-content max-w-2xl px-4 py-6 sm:px-6">
-          {notifsList === undefined && notifications.length === 0 ? (
+          {!ready && notifications.length === 0 ? (
             <div className="space-y-3">
               {[...Array(5)].map((_, i) => (
                 <div key={i} className="flex items-start gap-3 p-4 rounded-lg bg-sol-bg-alt/30 animate-pulse">

@@ -22,6 +22,11 @@ describe("sessionActivityWords", () => {
     expect(sessionActivityWords(parked("blocker"), NOW)).toBe("waiting on a blocker landing");
   });
 
+  test("an open prompt an agent answers names that agent", () => {
+    expect(sessionActivityWords(sleeping({ flavor: "asking", by: "@release", wake: null }), NOW)).toBe("waiting on @release to answer");
+    expect(sessionActivityWords(sleeping({ flavor: "asking", by: null, wake: null }), NOW)).toBe("waiting on its lead to answer");
+  });
+
   test("a trigger counts down; an event trigger names its event; a stalled row says when it comes back", () => {
     const trigger = (task: unknown, others = 0) => sleeping({ flavor: "scheduled", wake: { kind: "trigger", row: { task }, others } });
     expect(sessionActivityWords(trigger({ status: "scheduled", run_at: NOW + 3 * HOUR }, 1), NOW)).toBe("wakes in 3h · +1 more");

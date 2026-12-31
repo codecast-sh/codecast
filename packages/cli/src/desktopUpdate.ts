@@ -14,21 +14,17 @@ import * as fs from "fs";
 import * as path from "path";
 import { compareVersions, isBelowMinimum } from "@platform/cli-kit/update";
 import { defaultConfigDir } from "./config/configDir.js";
-import { execFileAsync, execFileSync, spawnSync } from "./proc.js";
+import { execFileAsync, execFileSync } from "./proc.js";
 import { isDevMode } from "./update.js";
 // The desktop app's own updater rules (zip name, version floor), shared so
 // this out-of-band path accepts exactly what the app would.
-import { bundleRefusal, parseFeed } from "../../electron/updatePolicy.js";
+import { bundleRefusal, bundleSignatureArgs, parseFeed } from "../../electron/updatePolicy.js";
 import { liveCallFilePath } from "../../electron/liveCallFile.js";
 
 const DESKTOP_FEED = "https://dl.codecast.sh/desktop/latest-mac.yml";
 const DESKTOP_BASE = "https://dl.codecast.sh/desktop";
 const APP_PATH = "/Applications/Codecast.app";
 const APP_PLIST = path.join(APP_PATH, "Contents", "Info.plist");
-// Our Apple Developer Team ID. The swapped bundle MUST be signed by this team,
-// otherwise we refuse to install it (this replaces an app in /Applications from
-// a downloaded artifact, so signer authenticity is mandatory).
-const EXPECTED_TEAM_ID = "WRG9THCK9Q";
 
 const CONFIG_DIR = defaultConfigDir();
 const STATE_FILE = path.join(CONFIG_DIR, "desktop-update-state.json");
@@ -175,21 +171,18 @@ export interface DesktopUpdateOpts {
   warn?: Logger;
 }
 
-function plistValue(plistPath: string, key: string): string | null {
+// The daemon asks these two every few minutes. On a loaded Mac each has taken
+// up to 18 seconds, so they run off its event loop.
+async function plistValue(plistPath: string, key: string): Promise<string | null> {
   try {
-    const out = execFileSync(
-      "/usr/libexec/PlistBuddy",
-      ["-c", `Print :${key}`, plistPath],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-    );
-    const v = out.trim();
-    return v || null;
+    const { stdout } = await execFileAsync("/usr/libexec/PlistBuddy", ["-c", `Print :${key}`, plistPath], { encoding: "utf8" });
+    return stdout.trim() || null;
   } catch {
     return null;
   }
 }
 
-function plistVersion(plistPath: string): string | null {
+function plistVersion(plistPath: string): Promise<string | null> {
   return plistValue(plistPath, "CFBundleShortVersionString");
 }
 
@@ -217,11 +210,9 @@ export function macosMeetsMinimum(current: string | null, minimum: string | null
 // don't contain this substring; killing main tears them down anyway).
 const APP_PROC_PATTERN = "Codecast.app/Contents/MacOS/Codecast";
 
-function isDesktopAppRunning(): boolean {
+export async function isDesktopAppRunning(): Promise<boolean> {
   try {
-    execFileSync("/usr/bin/pgrep", ["-f", APP_PROC_PATTERN], {
-      stdio: ["ignore", "ignore", "ignore"],
-    });
+    await execFileAsync("/usr/bin/pgrep", ["-f", APP_PROC_PATTERN]);
     return true; // exit 0 => at least one match
   } catch {
     return false; // exit 1 => no match
@@ -232,8 +223,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Poll up to `tries` × 500ms for the app process to disappear.
 async function waitForExit(tries: number): Promise<boolean> {
-  for (let i = 0; i < tries && isDesktopAppRunning(); i++) await sleep(500);
-  return !isDesktopAppRunning();
+  for (let i = 0; i < tries && (await isDesktopAppRunning()); i++) await sleep(500);
+  return !(await isDesktopAppRunning());
 }
 
 function signalApp(extraArgs: string[]): void {
@@ -251,7 +242,7 @@ function signalApp(extraArgs: string[]): void {
 // so an osascript-only quit left always-open clients stranded forever. Escalate
 // quit → SIGTERM → SIGKILL so the forced/min-version rollout can't stall.
 async function ensureAppNotRunning(force: boolean, log: Logger): Promise<boolean> {
-  if (!isDesktopAppRunning()) return true;
+  if (!(await isDesktopAppRunning())) return true;
   if (!force) return false;
 
   log("desktop update: quitting running app to apply (forced)");
@@ -316,19 +307,11 @@ async function sha512Base64(filePath: string): Promise<string> {
 // Verify the extracted bundle is a valid, untampered signature from our team.
 function verifyBundleSignature(appPath: string, log: Logger): boolean {
   try {
-    execFileSync("/usr/bin/codesign", ["--verify", "--strict", "--deep", appPath], {
+    execFileSync("/usr/bin/codesign", bundleSignatureArgs(appPath), {
       stdio: ["ignore", "ignore", "ignore"],
     });
   } catch {
-    log("desktop update: codesign --verify failed; refusing to install");
-    return false;
-  }
-  // `codesign -dvv` writes its details (Authority, TeamIdentifier) to stderr,
-  // so use spawnSync and read both streams.
-  const r = spawnSync("/usr/bin/codesign", ["-dvv", appPath], { encoding: "utf8" });
-  const info = `${r.stdout || ""}${r.stderr || ""}`;
-  if (!info.includes(`TeamIdentifier=${EXPECTED_TEAM_ID}`)) {
-    log("desktop update: unexpected TeamIdentifier; refusing to install");
+    log("desktop update: not a valid bundle signed by our team; refusing to install");
     return false;
   }
   return true;
@@ -398,7 +381,7 @@ export async function checkForDesktopUpdate(
   // forced request, or an app below the floor) can say WHY it did nothing at a
   // level the server sees. Silent gates are how a client sits on a broken
   // build for weeks with every dashboard reading "up to date".
-  const installed = fs.existsSync(APP_PATH) ? plistVersion(APP_PLIST) : null;
+  const installed = fs.existsSync(APP_PATH) ? await plistVersion(APP_PLIST) : null;
   const belowFloor = installed != null && isBelowMinimum(installed, opts.minVersion);
   const bail: Logger = force || belowFloor ? (opts.warn ?? log) : log;
 
@@ -418,7 +401,7 @@ export async function checkForDesktopUpdate(
   try {
     // A damaged bundle cannot launch to update itself, and its version may
     // still read as current, so it takes the reinstall path.
-    const damaged = !installed || (!isDesktopAppRunning() && !installedBundleIntact());
+    const damaged = !installed || (!(await isDesktopAppRunning()) && !installedBundleIntact());
     if (!fs.existsSync(APP_PATH)) log("desktop update: the app is not installed; installing");
     else if (damaged) bail(`desktop update: the installed app ${installed ? `v${installed} ` : ""}fails its signature or has no readable version; reinstalling`);
     const current = installed ?? "0.0.0";
@@ -460,12 +443,12 @@ export async function checkForDesktopUpdate(
     // new bundle FIRST, then stops + swaps just-in-time (below). Stopping only
     // once a good bundle is in hand means a failed download can never leave the
     // user with no app (and then get throttled out of retrying for hours).
-    if (!applyWhileRunning && isDesktopAppRunning()) {
+    if (!applyWhileRunning && (await isDesktopAppRunning())) {
       log(`desktop update: v${version} available (installed v${installed}); deferring — app is running`);
       return false;
     }
 
-    if (applyWhileRunning && holdForLiveCall({ force, appRunning: isDesktopAppRunning(), inLiveCall: appInLiveCall() })) {
+    if (applyWhileRunning && holdForLiveCall({ force, appRunning: await isDesktopAppRunning(), inLiveCall: appInLiveCall() })) {
       log(`desktop update: v${version} waits; the app is in a live call`);
       return false;
     }
@@ -516,7 +499,7 @@ export async function checkForDesktopUpdate(
       return false;
     }
 
-    const refusal = archiveRefusal(version, plistVersion(path.join(newApp, "Contents", "Info.plist")), installed);
+    const refusal = archiveRefusal(version, await plistVersion(path.join(newApp, "Contents", "Info.plist")), installed);
     if (refusal) {
       bail(`desktop update: ${refusal}; aborting`);
       rmrf(WORK_DIR);
@@ -526,7 +509,7 @@ export async function checkForDesktopUpdate(
       rmrf(WORK_DIR);
       return false;
     }
-    const minimumOs = plistValue(path.join(newApp, "Contents", "Info.plist"), "LSMinimumSystemVersion");
+    const minimumOs = await plistValue(path.join(newApp, "Contents", "Info.plist"), "LSMinimumSystemVersion");
     const currentOs = macosVersion();
     if (!macosMeetsMinimum(currentOs, minimumOs)) {
       bail(`desktop update: v${version} needs macOS ${minimumOs}; this Mac runs ${currentOs}; keeping v${installed}`);
@@ -538,14 +521,14 @@ export async function checkForDesktopUpdate(
     // time. Forced/below-floor: graceful quit → SIGTERM → SIGKILL. Routine: this
     // bails if the app launched mid-download (we'll swap on a later closed check).
     // A call may have started during the download.
-    if (applyWhileRunning && holdForLiveCall({ force, appRunning: isDesktopAppRunning(), inLiveCall: appInLiveCall() })) {
+    if (applyWhileRunning && holdForLiveCall({ force, appRunning: await isDesktopAppRunning(), inLiveCall: appInLiveCall() })) {
       log(`desktop update: v${version} downloaded; the swap waits, the app is in a live call`);
       // Not a failed attempt: the next check after the call must not be throttled.
       writeState({ ...readState(), lastAttemptAt: undefined });
       rmrf(WORK_DIR);
       return false;
     }
-    const relaunch = shouldRelaunch({ running: isDesktopAppRunning(), installed: fs.existsSync(APP_PATH) });
+    const relaunch = shouldRelaunch({ running: await isDesktopAppRunning(), installed: fs.existsSync(APP_PATH) });
     if (!(await ensureAppNotRunning(applyWhileRunning, log))) {
       bail("desktop update: could not stop the app; deferring swap");
       rmrf(WORK_DIR);
@@ -555,7 +538,7 @@ export async function checkForDesktopUpdate(
     if (!(await waitForAppSwap(APP_PATH))) log("desktop update: the app's own staged bundle never moved; removed it");
     try {
       // The app's quit helper may have installed this very version already.
-      if (plistVersion(APP_PLIST) === version && verifyBundleSignature(APP_PATH, () => {})) {
+      if ((await plistVersion(APP_PLIST)) === version && verifyBundleSignature(APP_PATH, () => {})) {
         log(`desktop update: the app installed v${version} itself on quit`);
       } else {
         swapInBundle(newApp, APP_PATH);

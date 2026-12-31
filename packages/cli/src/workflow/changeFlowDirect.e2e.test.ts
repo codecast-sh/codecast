@@ -112,6 +112,8 @@ function server(w: ReturnType<typeof world>, o: { endAt?: string } = {}) {
       endAt = undefined;
       return reply({ ended: { status: "failed", reason: "stopped by a person" } });
     }
+    // The change's own record, and the run whose row holds the verdict.
+    if (route === "/cli/code-changes/get") return reply({ short_id: "chg-7", title: "Make a.txt good", summary: "a.txt said bad.", notes: [], runs: [{ _id: "run-9", status: "running", ...(verdict ? { review_verdict: { verdict: verdict.verdict === "approve" ? "ship" : verdict.verdict, head_sha: git(w.wt, "rev-parse", "HEAD"), at: verdict.at } } : {}) }] });
     if (route === "/cli/work/get") return reply({ title: "Make a.txt good", status: "in_progress", ...(verdict ? { review_verdict: verdict } : {}) });
     if (route === "/cli/spawn") {
       spawned.push(body);
@@ -138,6 +140,7 @@ function server(w: ReturnType<typeof world>, o: { endAt?: string } = {}) {
   return {
     spawned,
     sent,
+    calls,
     briefs: () => sent().filter((m) => m.to === CONV && isBrief(m.body)).map((m) => m.body as string),
     progressNodes: () => new Set(calls.filter((c) => c.route === "/cli/workflow-runs/progress").map((c) => c.body.node_id).filter(Boolean)),
     /** How many times a station started. */
@@ -145,12 +148,12 @@ function server(w: ReturnType<typeof world>, o: { endAt?: string } = {}) {
   };
 }
 
-async function run(w: ReturnType<typeof world>, resume?: ResumeRow) {
+async function run(w: ReturnType<typeof world>, resume?: ResumeRow, change?: { changeId: string }) {
   const tip = git(w.root, "rev-parse", "feat");
-  if (!resume) writeFrozenChange(w.runDir, { source: "branch", session: CONV.slice(0, 7), conversation: CONV, base: git(w.root, "rev-parse", "main"), tip, branch: "feat", worktree: "change-ct-9", paths: ["a.txt"], shared: [], held: [] });
+  if (!resume) writeFrozenChange(w.runDir, { source: "branch", session: CONV.slice(0, 7), conversation: CONV, base: git(w.root, "rev-parse", "main"), tip, branch: "feat", worktree: "change-ct-9", paths: ["a.txt"], shared: [], held: [], ...(change ? { change: change.changeId } : {}) });
   console.log = process.env.SHOW_RUN ? origLog : () => {};
   try {
-    return await runWorkflow(parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change), { cwd: w.root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, ...(resume ? { resume } : {}) });
+    return await runWorkflow(parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change), { cwd: w.root, ...(change ?? { taskId: "ct-9" }), runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, ...(resume ? { resume } : {}) });
   } finally {
     console.log = origLog;
   }
@@ -190,6 +193,36 @@ describe("the shipped change flow, in a repository that ships straight to main",
     expect(s.starts("land__ship")).toBe(2);
     expect(s.starts("land__rebase")).toBe(1);
     expect(git(w.origin, "rev-parse", "main")).toBe(git(w.root, "rev-parse", "feat"));
+  }, 120_000);
+
+  // Land asks what the review covers (changes.md CH10): exit 8 lands nothing and gets the head read again.
+  test("a Land no review covers goes back to the reviewer, and lands once it is read", async () => {
+    const ship = `if [ ! -f "$FAKE_STATE/unread" ]; then touch "$FAKE_STATE/unread"; echo "no review covers $(git rev-parse --short HEAD)"; exit 8; fi; git push -q origin HEAD:main && echo "Landed $(git rev-parse --short HEAD) on main"`;
+    const w = world({ check: "test -f a.txt", verdicts: ["approve", "approve"], ship });
+    const s = server(w);
+    expect(await run(w)).toBe("completed");
+    expect(s.spawned).toHaveLength(2);
+    expect(s.starts("land__ship")).toBe(2);
+    // Nothing is wrong with the change, so its session is not briefed.
+    expect(s.briefs()).toEqual([]);
+    expect(git(w.origin, "rev-parse", "main")).toBe(git(w.root, "rev-parse", "feat"));
+  }, 120_000);
+
+  test("a change with no task runs the whole way: its reviewer files on the run, a finding goes back, and nothing is asked of a task", async () => {
+    const w = world({ check: "test -f a.txt", verdicts: ["changes", "approve"] });
+    const s = server(w);
+    // Frozen by an earlier run that a task named: the change keeps that worktree and directory.
+    expect(await run(w, undefined, { changeId: "chg-7" })).toBe("completed");
+    expect(s.calls.filter((c) => c.route.startsWith("/cli/work/")).map((c) => c.route)).toEqual([]);
+    expect(s.briefs()).toHaveLength(1);
+    const asked = JSON.stringify(s.spawned[0]);
+    expect(asked).toContain("change chg-7");
+    expect(asked).toContain("cast flow review-verdict --verdict approve|changes|reject --head");
+    expect(asked).not.toContain("cast task verdict");
+    expect(JSON.stringify([s.spawned, s.sent()])).not.toMatch(/\$(run_ref|work_ref|verdict_command|change_id|task_id)/);
+    expect(git(w.origin, "show", "main:a.txt")).toBe("good");
+    expect(fs.existsSync(path.join(w.runDir, "merge.json"))).toBe(true);
+    expect(s.sent().at(-1).body).toMatch(/The Ship run on chg-7 is over: Live[.:] /);
   }, 120_000);
 
   test("the checkout's own edits pick neither the path nor the land command: main's ship command lands the change", async () => {

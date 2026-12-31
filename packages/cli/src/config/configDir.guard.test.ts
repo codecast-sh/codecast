@@ -26,6 +26,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { codeLines } from "../test-helpers/sourceRegion.js";
+import { homeConfigDir } from "./configDir.js";
 import { defaultConfigDir, readAuthConfig } from "./readAuthConfig.js";
 import { readSharedConfig } from "./sharedConfig.js";
 import { autoShotsEnabled, setAutoShots } from "../browser/autoShot.js";
@@ -141,6 +142,13 @@ describe("defaultConfigDir", () => {
     process.env.HOME = tmp();
     process.env.CODECAST_DIR = dir;
     expect(defaultConfigDir()).toBe(dir);
+  });
+
+  test("a home folder's own directory ignores CODECAST_DIR", () => {
+    process.env.CODECAST_DIR = tmp();
+    process.env.HOME = tmp();
+    expect(homeConfigDir()).toBe(path.join(process.env.HOME, ".codecast"));
+    expect(homeConfigDir("/home/ada")).toBe("/home/ada/.codecast");
   });
 
   test("falls back to $HOME/.codecast", () => {

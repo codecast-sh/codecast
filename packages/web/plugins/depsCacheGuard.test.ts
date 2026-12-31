@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { metadataPathFor, watchOptimizerCache } from "./depsCacheGuard";
+import { until } from "../test-helpers/until";
 
 function tmpMetadata(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deps-guard-"));
@@ -14,14 +15,6 @@ function tmpMetadata(): string {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(cond: () => boolean, timeoutMs = 3000): Promise<boolean> {
-  const until = Date.now() + timeoutMs;
-  while (Date.now() < until) {
-    if (cond()) return true;
-    await sleep(10);
-  }
-  return cond();
-}
 
 describe("watchOptimizerCache", () => {
   test("fires once the metadata file stays missing past the grace period", async () => {
@@ -34,7 +27,7 @@ describe("watchOptimizerCache", () => {
       graceMs: 60,
     });
     fs.rmSync(path.dirname(path.dirname(file)), { recursive: true, force: true });
-    expect(await waitFor(() => fired === 1)).toBe(true);
+    expect(await until(() => fired === 1)).toBe(true);
     // Fires once, not on every later poll.
     await sleep(150);
     stop();

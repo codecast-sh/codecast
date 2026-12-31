@@ -5,8 +5,9 @@
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { normalizeRepository } from "./lib/gitRefs";
+import { deployNews, noteNews } from "./lib/githubNews";
 import { resolveTeamForRepository } from "./githubWebhooks";
-import { commitBySha, mainCommitsAfter, targetDeploys } from "./deployTargetsState";
+import { awaitsPlace, commitBySha, liveDeploysSince, mainCommitsAfter, targetDeploys } from "./deployTargetsState";
 import { onDeployStatus, recordDeployMarker } from "./deploys";
 import { deploysOfRun, DISPATCH_SKEW_MS, OPEN } from "./lib/deployRows";
 import { deployRunSteps } from "./deploySendHold";
@@ -31,6 +32,7 @@ export type CommitCiInput = {
   /** A landing run's: whether it ran under its sha's own runner config. */
   same_config?: boolean;
   jobs?: NonNullable<Doc<"commit_ci">["jobs"]>;
+  recorded_by?: Doc<"commit_ci">["recorded_by"];
   /** A workflow run's file (`.github/workflows/ci.yml`). */
   path?: string;
   status: string;
@@ -66,6 +68,7 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
     ...(row.run_kind ? { run_kind: row.run_kind } : {}),
     ...(row.same_config !== undefined ? { same_config: row.same_config } : {}),
     ...(row.jobs ? { jobs: row.jobs } : {}),
+    ...(row.recorded_by ? { recorded_by: row.recorded_by } : {}),
     started_at: row.started_at,
     updated_at: now,
   };
@@ -204,6 +207,17 @@ export async function ciOf(ctx: any, workspace: string, repository: string, sha:
 // ── main's order ─────────────────────────────────────────────────────────────
 
 /**
+ * Where a push to the default branch goes in main's order: at the time it was pushed, and always after the commit it
+ * was pushed onto (`before`), which settles two pushes of one second. When that commit has no place yet, its own push is
+ * still on its way (one batch may be processed in either order), so this one goes at the end of its second and leaves room.
+ */
+export async function mainPlaceOf(ctx: any, repository: string, before: string | undefined, pushedAt: number): Promise<number> {
+  if (!before) return pushedAt;
+  const onto = await commitBySha(ctx, repository, before);
+  return onto?.main_at != null ? Math.max(pushedAt, onto.main_at + 1) : Math.floor(pushedAt / 1000) * 1000 + 999;
+}
+
+/**
  * A push to the default branch orders its commits on main: each a millisecond
  * after the one before, from the push's time, each naming the push's head
  * (main_push), the commit its CI runs on. A commit already ordered keeps its
@@ -212,6 +226,8 @@ export async function ciOf(ctx: any, workspace: string, repository: string, sha:
 export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: number): Promise<number> {
   let stamped = 0;
   let repository: string | undefined;
+  let last = 0;
+  const shas: string[] = [];
   const head = commitIds.length ? (await ctx.db.get(commitIds[commitIds.length - 1]))?.sha : undefined;
   for (const [i, id] of commitIds.entries()) {
     const c = await ctx.db.get(id);
@@ -219,6 +235,13 @@ export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: n
     await ctx.db.patch(id, { main_at: at + i, ...(head ? { main_push: head } : {}) });
     stamped++;
     repository = c.repository;
+    last = at + i;
+    shas.push(c.sha);
+  }
+  // A deploy live by now may have taken these out already: one at a newer push heard first, or at one of these.
+  const newer = repository && (await ctx.db.query("commits").withIndex("by_repository_main", (q: any) => q.eq("repository", repository).gt("main_at", last)).first());
+  if (repository && (newer || (await liveDeploysSince(ctx, repository, at)).some((d) => awaitsPlace(d, shas)))) {
+    await ctx.scheduler.runAfter(0, internal.deploysBackfill.takeLateCommits, { repository, commits: commitIds });
   }
   // Main moved: a commit whose CI finished before its push was read goes now.
   if (repository) await kickAutoDeploy(ctx, repository);
@@ -242,11 +265,14 @@ const SKIPPED_DEPLOY = /no deployment needed|watched paths not modified/i;
 /**
  * A commit status (`status` webhook) or a deployment status on a repository's
  * default branch, as a deploy of every target whose reader names its context
- * or environment: pending is running, success is live, failure is failed.
+ * or environment: pending is running, success is live, failure is failed. One
+ * older than the last recorded changes nothing; one that records nothing (an
+ * `inactive`, no target yet) does not count as the last. `arrived`: when it came.
  */
 export async function recordGithubDeployStatus(
   ctx: any,
   e: { repository: string; sha: string; context: string; state: string; url?: string; at: number; on_default_branch: boolean; actor?: string; description?: string },
+  arrived = Date.now(),
 ): Promise<string[]> {
   // Railway reports a deploy it skipped (no watched path changed) as a success: nothing went out, so it is cancelled.
   const skipped = e.state === "success" && SKIPPED_DEPLOY.test(e.description ?? "");
@@ -255,6 +281,7 @@ export async function recordGithubDeployStatus(
   const repository = normalizeRepository(e.repository);
   const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50))
     .filter((r: Doc<"deploy_targets">) => !r.retired_at && r.live.kind === "github-status" && r.live.context === e.context);
+  if (!rows.length || (await noteNews(ctx, { about: deployNews(repository, e.sha, e.context), said_at: e.at }, arrived)).old) return [];
   const out: string[] = [];
   for (const t of rows) {
     const deploy = await recordDeployMarker(ctx, {
@@ -546,7 +573,8 @@ async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: Workflow
   if (cut && d.dispatch.then) return null;
   const now = Date.now();
   const { passed_at: _p, ...dispatch } = d.dispatch;
-  const passedAt = r.status !== "live" ? undefined : d.workflow_run === r.run && d.dispatch.passed_at ? d.dispatch.passed_at : now;
+  const previousPass = d.workflow_run === r.run ? d.dispatch.passed_at : undefined;
+  const passedAt = r.status === "live" ? previousPass ?? now : undefined;
   const patch: Partial<Doc<"deploys">> = {
     url: r.url,
     workflow_run: r.run,
@@ -557,6 +585,11 @@ async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: Workflow
   else if (r.status === "live") {
     patch.status = "running";
     patch.note = `${r.name} passed: live once ${t.name}'s release is published`;
+    // Finalize has published. Check the manifest now so the next send needn't wait for the five-minute poll.
+    // A duplicate completion keeps the original passed_at and needs no second read.
+    if (!cut && t.live.kind === "json" && !previousPass) {
+      await ctx.scheduler.runAfter(0, internal.deployTargets.pollLiveReaders, { workspace: t.workspace });
+    }
   } else Object.assign(patch, { status: r.status, finished_at: now, note: r.status === "failed" ? failedRunNote(r, noRunner) : `${r.name} run ended ${r.conclusion ?? r.status}.`, ...(r.status === "failed" && noRunner ? { no_runner: true } : {}) });
   await ctx.db.patch(d._id, patch);
   if (patch.status !== d.status) await onDeployStatus(ctx, d._id);

@@ -37,6 +37,11 @@ describe("openaiFetch", () => {
     expect(sent).toEqual([{ url: "https://gateway.example/openai/v1/embeddings", auth: "Bearer test-key" }]);
   });
 
+  test("a request nothing answers ends at its limit, even one that ignores being stopped", async () => {
+    globalThis.fetch = (() => new Promise(() => {})) as unknown as typeof fetch;
+    await expect(openaiFetch(NO_TEAM_CONTENT_GATE, "/v1/embeddings", { method: "POST" }, { timeout_ms: 30 })).rejects.toThrow("no answer within");
+  });
+
   test("sends nothing without a key", async () => {
     delete process.env.OPENAI_API_KEY;
     process.env.OPENAI_BASE_URL = "https://gateway.example";

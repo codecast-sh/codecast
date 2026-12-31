@@ -66,6 +66,7 @@ describe("serving a page to an installed host", () => {
     expect(host.headers.get("Content-Security-Policy")).toContain("allow-same-origin");
     expect(host.headers.get("Content-Security-Policy")).toContain("sandbox allow-scripts");
     expect(host.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(host.headers.has("Allow-CSP-From")).toBe(false);
     expect(host.headers.get("Vary")).toBe("User-Agent");
     expect(host.headers.get("X-Cast-Version")).toBe("1");
     expect(hostHtml).toContain("<h1>vitals</h1>");
@@ -77,6 +78,7 @@ describe("serving a page to an installed host", () => {
     const browserHtml = await browser.text();
     expect(browser.headers.get("Content-Security-Policy")).not.toContain("allow-same-origin");
     expect(browser.headers.get("Cache-Control")).toContain("public");
+    expect(browser.headers.get("Allow-CSP-From")).toBe("*");
     expect(browserHtml).toContain("__cc_bar");
     expect(browser.headers.get("X-Cast-Version")).toBe("1");
   });

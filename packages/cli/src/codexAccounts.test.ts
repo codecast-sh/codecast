@@ -5,6 +5,9 @@ import * as path from "path";
 import {
   decodeCodexAuth,
   saveCodexProfile,
+  switchCodexAccount,
+  reserveCodexProfile,
+  enrollCodexLogin,
   autoSaveActiveCodexProfile,
   migrateLegacyCodexProfileNames,
   resnapshotIfActiveCodexFresher,
@@ -97,6 +100,66 @@ describe("codexAccounts", () => {
     });
   });
 
+  it("enrolls a separate login without touching the active one", () => {
+    writeActiveAuth(authJson());
+    autoSaveActiveCodexProfile();
+    expect(() => enrollCodexLogin(authJson())).toThrow("already active");
+    const other = authJson({ email: "other@example.org", accountId: "acct-2" });
+    const name = enrollCodexLogin(other);
+    expect(enrollCodexLogin(other)).toBe(name);
+    expect(resolveCodexAccount(name).active).toBe(false);
+    expect(resolveCodexAccount().account).toBe("acct-1");
+    expect(Object.keys(readProfileIndex().profiles)).toHaveLength(2);
+  });
+
+  it("moves the live login, preserves the outgoing rotation and rejects stale commands", () => {
+    const first = authJson({ email: "first@example.org" });
+    const second = authJson({ email: "other@example.org", accountId: "acct-2" });
+    writeActiveAuth(first);
+    saveCodexProfile("first");
+    writeActiveAuth(second);
+    saveCodexProfile("second");
+    const rotated = second.replace("rt-1", "rt-2");
+    writeActiveAuth(rotated);
+    const expected = { from: "other@example.org", to: "first@example.org" };
+    reserveCodexProfile("first", "reviews");
+    expect(() => switchCodexAccount("first", expected)).toThrow("reserved");
+    expect(getCodexAccountsHeartbeatPayload()?.profiles[0]?.reserved_for).toBe("reviews");
+    reserveCodexProfile("first");
+    switchCodexAccount("first", expected);
+    expect(getCodexAccountsHeartbeatPayload()?.active_uuid).toBe("acct-1");
+    expect(() => switchCodexAccount("first", expected)).toThrow();
+    switchCodexAccount("second");
+    const live = path.join(tmp, "codex", "auth.json");
+    expect(fs.readFileSync(live, "utf8")).toBe(rotated);
+    expect(fs.statSync(live).mode & 0o777).toBe(0o600);
+    fs.writeFileSync(path.join(profileDir("first"), "auth.json"), second);
+    expect(() => switchCodexAccount("first")).toThrow();
+    expect(() => switchCodexAccount("../first")).toThrow();
+    expect(fs.readFileSync(live, "utf8")).toBe(rotated);
+  });
+
+  it("probes each member of a workspace and restarts on a member change", async () => {
+    const { codexAuthIdentity } = await import("./codexAuthDecode.js");
+    writeActiveAuth(authJson());
+    saveCodexProfile("one");
+    const before = codexAuthIdentity();
+    const other = enrollCodexLogin(authJson({ email: "second@example.org" }));
+    await refreshCodexUsageSnapshots({ now: NOW, rpcFetch: async home => rpcResult(home === profileDir(other) ? 5 : 100) });
+    expect(resolveCodexAccount(other).usage?.weekly?.percent).toBe(5);
+    expect(resolveCodexAccount().usage?.weekly?.percent).toBe(100);
+    switchCodexAccount(other);
+    expect(codexAuthIdentity()).not.toBe(before);
+  });
+
+  it("keeps workspaces with the same email separate", () => {
+    writeActiveAuth(authJson());
+    saveCodexProfile("one");
+    writeActiveAuth(authJson({ accountId: "acct-2" }));
+    expect(resolveCodexAccount("one").active).toBe(false);
+    expect(autoSaveActiveCodexProfile()?.account_id).toBe("acct-2");
+  });
+
   describe("profiles", () => {
     it("saveCodexProfile snapshots auth.json + index metadata", () => {
       writeActiveAuth(authJson());
@@ -144,7 +207,7 @@ describe("codexAccounts", () => {
   describe("refreshCodexUsageSnapshots", () => {
     it("probes the active account via the real home, dormant via snapshot dirs, and skips the covered profile", async () => {
       // Dormant profile for a second account.
-      writeActiveAuth(authJson({ email: "dev@footage.com", accountId: "acct-2", plan: "plus" }));
+      writeActiveAuth(authJson({ email: "dev@footage.example", accountId: "acct-2", plan: "plus" }));
       saveCodexProfile("footage");
       // Active login is a different account (auto-enrolled by the refresh).
       writeActiveAuth(authJson());
@@ -169,7 +232,7 @@ describe("codexAccounts", () => {
     });
 
     it("never starts a second app-server in a profile home that has one: the pooled profile is read through its server, the others are probed as before", async () => {
-      writeActiveAuth(authJson({ email: "dev@footage.com", accountId: "acct-2", plan: "plus" }));
+      writeActiveAuth(authJson({ email: "dev@footage.example", accountId: "acct-2", plan: "plus" }));
       saveCodexProfile("footage");
       writeActiveAuth(authJson({ email: "dev@work.com", accountId: "acct-3" }));
       saveCodexProfile("work");

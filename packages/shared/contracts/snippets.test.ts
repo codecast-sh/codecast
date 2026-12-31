@@ -167,4 +167,18 @@ describe("usage limits guidance", () => {
     expect(LIMITS_SNIPPET).not.toContain("shows every account spent");
     expect(LIMITS_SNIPPET).not.toContain("shows the pool's headroom");
   });
+
+  it("tells a lead agent to read the headroom where it reads about starting several workers: first in its paragraph, naming the command and what to do with it", () => {
+    expect(FORKS_SNIPPET).toContain("\n\nBefore several workers, run `cast usage --all --json`: put each where there is room. Multi-line prompts go through");
+    // The one place, not two: the limits section does not repeat it.
+    expect(LIMITS_SNIPPET).not.toContain("Before several workers");
+    expect(LIMITS_SNIPPET).not.toContain("--json");
+  });
+
+  it("does not claim the section turns on by itself", () => {
+    const detail = SNIPPET_CATALOG.find((d) => d.slug === "limits")!.detail;
+    expect(detail).not.toContain("automatically");
+    expect(detail).toContain("Never turned on for you");
+    expect(detail).toContain("saving a Claude account, a usage key or a usage source prints a one-line tip");
+  });
 });

@@ -13,7 +13,7 @@ import {
   PROVIDER_KEY_GCM_TAG_BYTES,
   type EncryptedProviderKeyPayload,
 } from "@codecast/shared/contracts";
-import { readProviderKeyStore, writeProviderKeyStore } from "./providerKeyStore.js";
+import { readProviderKeyStoreForUpdate, writeProviderKeyStore } from "./providerKeyStore.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 
 const PRIV_FILE = ".provider-key-ecdh"; // base64 raw private scalar, 0600
@@ -115,11 +115,22 @@ export async function applyProviderKeyCommand(
 ): Promise<({ ok: true; op: "set" | "remove"; provider: string } & ProviderKeyFacts) | { ok: false; error: string }> {
   let parsed: any;
   try { parsed = argsJson ? JSON.parse(argsJson) : {}; } catch { return { ok: false, error: "bad JSON args" }; }
-  const store = readProviderKeyStore(configDir);
+  // A store that cannot be read is changed by nobody: what is written here travels to the person's other machines.
+  const change = (provider: string, key: string | null): string | null => {
+    try {
+      const store = readProviderKeyStoreForUpdate(configDir);
+      if (key === null && !(provider in store)) return null;
+      if (key === null) delete store[provider]; else store[provider] = key;
+      writeProviderKeyStore(configDir, store);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  };
   if (parsed.op === "remove") {
     if (typeof parsed.provider !== "string" || !parsed.provider) return { ok: false, error: "remove without a provider" };
-    delete store[parsed.provider];
-    writeProviderKeyStore(configDir, store);
+    const failed = change(parsed.provider, null);
+    if (failed) return { ok: false, error: failed };
     return { ok: true, op: "remove", provider: parsed.provider };
   }
   if (parsed.op === "set" && parsed.payload) {
@@ -131,8 +142,8 @@ export async function applyProviderKeyCommand(
     // A key the provider refuses is never stored, so it cannot shadow a good one.
     const verdict = verify ? await verify(provider, apiKey) : { ok: true as const };
     if (!verdict.ok) return { ok: false, error: verdict.error };
-    store[provider] = apiKey;
-    writeProviderKeyStore(configDir, store);
+    const failed = change(provider, apiKey);
+    if (failed) return { ok: false, error: failed };
     const { ok: _ok, ...facts } = verdict;
     return { ok: true, op: "set", provider, ...facts };
   }

@@ -14,13 +14,13 @@ import {
   describeDecision,
   recoveryModeOf,
   RESUME_BURST_SPACING_MS,
-  pendingProposal,
   peggedWindow,
   peggedWindowLabel,
   planTypeLabel,
   exhaustedLabel,
   type CcUsage,
 } from "./usageLimits";
+import { pendingProposal } from "./recoveryProposal";
 
 const now = 1_000_000_000_000;
 
@@ -126,8 +126,8 @@ describe("model-scoped windows cap their model, not the account", () => {
     }),
   };
   const nearlySpent = {
-    name: "joannagerkin",
-    email: "joanna@x.com",
+    name: "pool-extra",
+    email: "extra@x.com",
     usage: usage({
       session: { percent: 0 },
       weekly: { percent: 97, resets_at: now + 2 * 86_400_000 },
@@ -144,7 +144,7 @@ describe("model-scoped windows cap their model, not the account", () => {
 
   test("the switch picks the account with the most room in its own week", () => {
     const picks = fallbackProfiles([nearlySpent, fablePegged, { name: "active", email: "a@x.com" }], "a@x.com", now);
-    expect(picks.map((p) => p.name)).toEqual(["claude2", "joannagerkin"]);
+    expect(picks.map((p) => p.name)).toEqual(["claude2", "pool-extra"]);
   });
 
   test("the meters still show the Fable window, and name it when it is the one pegged", () => {
@@ -249,6 +249,16 @@ describe("describeDecision — why the account changed", () => {
   test("no decision recorded yet explains nothing", () => {
     expect(describeDecision(undefined)).toBeNull();
   });
+
+  test("a text for anyone but the machine's owner names no account and says the owner decides", () => {
+    for (const kind of ["switch", "propose", "continue", "exhausted"] as const) {
+      const s = describeDecision({ kind, at: now, from_email: "claude6@x.com", target_email: "fresh@x.com", target_name: "fresh@x.com", pegged_window: "Session (5h)", parked_count: 2 }, { owner: false })!;
+      expect(s).not.toMatch(/@x\.com|fresh/);
+      expect(s).toContain("the active account");
+    }
+    const ask = describeDecision({ kind: "propose", at: now, from_email: "claude6@x.com", target_email: "fresh@x.com", parked_count: 1 }, { owner: false })!;
+    expect(ask).toContain("waiting for the machine's owner to approve the switch");
+  });
 })
 
 describe("recoveryModeOf — off is the default", () => {
@@ -348,6 +358,17 @@ describe("pendingProposal — the ask the banner and the card surface", () => {
     expect(decision?.target_percent).toBe(20);
     // The timestamp stays, so a snooze of the original ask is not reset.
     expect(decision?.at).toBe(5);
+  });
+  test("the server's count of machines on each account orders the card too", () => {
+    const profile = (name: string, percent: number, extra = {}) => ({ name, email: `${name}@x.com`, usage: usage({ weekly: { percent, resets_at: now + 1000 } }), ...extra });
+    const target = (profiles: any[]) => pendingProposal([{
+      online: true, ask_first: true, active_email: "spent@x.com", profiles,
+      auto_switch_state: { last_decision: { kind: "propose", at: 5, target_email: "idle@x.com" } },
+    }], now)?.target_email;
+    expect(target([profile("busy", 10, { on_machines: 6 }), profile("idle", 20, { on_machines: 0 })])).toBe("idle@x.com");
+    // The recommended account filled up since: the next one, not the stored one.
+    expect(target([profile("busy", 10, { on_machines: 6 }), profile("idle", 100, { on_machines: 0 })])).toBe("busy@x.com");
+    expect(target([profile("open", 10, { on_machines: 0 }), profile("mine", 60, { on_machines: 3, kept: true })])).toBe("mine@x.com");
   });
   test("a stored ask is dropped when every other account is spent", () => {
     expect(

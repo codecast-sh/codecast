@@ -9,11 +9,12 @@
 // fields, the PR and the review verdict.
 import { v } from "convex/values";
 import { query } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { linkedSessionsFor } from "./tasks";
-import { sessionImages, storageUrl, type SessionImage } from "./lib/sessionMedia";
+import { pagePictureUrl, sessionImages, type SessionImage } from "./lib/sessionMedia";
+import { mayNamePage } from "./lib/cardPages";
 import type { ChangeGuide } from "@codecast/shared/contracts/changeGuide";
 
 
@@ -93,6 +94,13 @@ export async function resolveEvidenceBinding(
   return { binding, error: null };
 }
 
+/** Whether this binding would move someone else's page off the work it is on. The binding decides the page's workspace, so
+ *  moving a page that has one is its owner's to do. */
+export function movesOthersPage(page: Pick<Doc<"artifacts">, "user_id" | "task_id" | "plan_id">, userId: Id<"users">, binding: EvidenceBinding): boolean {
+  if (page.user_id === userId) return false;
+  return page.task_id ? page.task_id !== binding.task_id : !!page.plan_id && page.plan_id !== binding.plan_id;
+}
+
 /** The stored fields of a binding, for a patch or an insert. */
 export function evidencePatch(binding: EvidenceBinding): { task_id?: Id<"tasks">; plan_id?: Id<"plans">; station?: string } {
   const out: { task_id?: Id<"tasks">; plan_id?: Id<"plans">; station?: string } = {};
@@ -159,6 +167,7 @@ export async function computeTaskEvidence(ctx: Ctx, viewerId: Id<"users">, task:
   pagesRaw.sort((a, b) => b.updated_at - a.updated_at);
   const pages: EvidencePage[] = [];
   for (const a of pagesRaw) {
+    if (!(await mayNamePage(ctx, a, viewerId))) continue;
     pages.push({
       id: String(a._id),
       slug: a.slug,
@@ -166,7 +175,7 @@ export async function computeTaskEvidence(ctx: Ctx, viewerId: Id<"users">, task:
       version: a.version,
       kind: a.kind ?? "html",
       station: a.station ?? null,
-      thumbnail_url: (a.kind === "image" ? await storageUrl(ctx, a.storage_id) : await storageUrl(ctx, a.thumb_storage_id)) ?? null,
+      thumbnail_url: (await pagePictureUrl(ctx, a)) ?? null,
       href: `/a/${a.slug}`,
       updated_at: a.updated_at,
     });

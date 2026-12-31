@@ -123,6 +123,17 @@ describe("a run resumed past its gate", () => {
     expect(run.gate_choices[tables.session_decisions[0].answer_index].target).toBe("land__card__ship");
   });
 
+  test("keeps and binds back no Ship from someone outside the card's owners", async () => {
+    for (const cleared of [false, true]) {
+      const { ctx, tables } = await shippedThenFailedAtApproved();
+      tables.session_decisions[0].answered_by = { kind: "user", id: MATE };
+      if (cleared) Object.assign(tables.workflow_runs[0], { gate_decision_id: undefined, gate_response: undefined });
+      await resumeRunAt(ctx, HOST, tables.workflow_runs[0], "land__approved", Date.now() + 60_000);
+      expect(tables.workflow_runs[0].gate_decision_id).toBeUndefined();
+      expect(tables.workflow_runs[0].gate_response).toBeUndefined();
+    }
+  });
+
   test("binds nothing back when the gate has a newer card still open, or the card was never routed", async () => {
     const { ctx, tables, card } = await shippedThenFailedAtApproved();
     const clear = () => Object.assign(tables.workflow_runs[0], { status: "failed", gate_decision_id: undefined, gate_response: undefined });

@@ -45,8 +45,11 @@ export type ComposeContext = {
  *  `task_start`: the session is started to do its linked task (a composer
  *  opened on the task), so it starts as the task's Start does: the brief, the
  *  task's model and effort, the note on its issue (dispatch createSession). A
- *  chat about a task (ContextChatInput) links it without this. */
-export type SessionStart = { priority?: string; task_start?: boolean };
+ *  chat about a task (ContextChatInput) links it without this.
+ *  `orchestrator`: the session is started as `priority`'s orchestrator (its
+ *  goal line's Start): the server fixes what it runs on, where and who reads
+ *  it, and gives its first message the brief. */
+export type SessionStart = { priority?: string; task_start?: boolean; orchestrator?: boolean };
 export type ComposeInstance = {
   id: number;
   mode: "modal" | "dock";

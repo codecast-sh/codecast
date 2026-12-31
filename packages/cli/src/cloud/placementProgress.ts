@@ -9,10 +9,12 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { mayDelete } from "../workspace/recordHold.js";
 import { codecastPath } from "../codecastDir.js";
 import {
   CLOUD_PLACEMENT_LINE_CHARS,
   CLOUD_PLACEMENT_LINES_MAX,
+  type CloudNoRoom,
   type CloudPlacementProgress,
   type CloudPlacementStep,
 } from "@codecast/shared/contracts";
@@ -22,6 +24,8 @@ const LINE_FLUSH_MS = 5_000;
 export interface PlacementReporter {
   host(hostId: string, hostDeviceId?: string, movedFrom?: CloudPlacementProgress["moved_from"]): void;
   step(step: CloudPlacementStep): void;
+  /** The host is full and the session goes nowhere else: who has room, for whoever picks next. */
+  noRoom(noRoom: CloudNoRoom): void;
   line(text: string): void;
   /** Send whatever is unsent and stop the timer. */
   flush(): Promise<void>;
@@ -69,6 +73,10 @@ export function placementReporter(
       };
       push();
     },
+    noRoom(noRoom) {
+      if (record) record = { ...record, no_room: noRoom };
+      push();
+    },
     step(step) {
       const last = pendingSteps.at(-1)?.step ?? record?.steps.at(-1)?.step;
       if (last === step) return;
@@ -103,7 +111,8 @@ export function savePlacementTimings(conversationId: string, record: CloudPlacem
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ conversation_id: conversationId, ...kept }));
   fs.renameSync(tmp, file);
-  // This machine keeps its newest 50 placements.
+  // This machine keeps its newest 50 placements, and all of them while it is held.
+  if (!mayDelete(dir)) return;
   const all = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => ({ f, at: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.at - a.at);
   for (const old of all.slice(50)) fs.rmSync(path.join(dir, old.f), { force: true });
 }

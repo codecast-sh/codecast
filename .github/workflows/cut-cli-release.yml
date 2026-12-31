@@ -67,9 +67,16 @@ env:
 
 jobs:
   build:
-    # A dispatch from any other branch builds that branch's commit; only a dry
-    # run may do that, so a branch never signs and stages release binaries.
-    if: github.ref == 'refs/heads/main' || inputs.dry_run
+    # Applies to actions/checkout too, before any repository config exists.
+    env:
+      GIT_HTTP_LOW_SPEED_LIMIT: "1"
+      GIT_HTTP_LOW_SPEED_TIME: "60"
+    # A dispatch from any other branch would build that branch's code with the
+    # signing identity in reach, so a dry run is main's too.
+    if: github.ref == 'refs/heads/main'
+    # Holds the release secrets. Its branch rule in the repository's settings admits main alone, so a run of any other
+    # branch's copy of this file never reads them (docs/architecture/cli-releases.md).
+    environment: release
     # Intel on purpose. GitHub's arm64 Macs ran short on Dec 22 2026: 15 of 27 of this repository's macos-15 jobs after
     # 11:50Z never got one, while an Intel Mac started in 3 seconds. Either host builds and signs both darwin binaries,
     # and the checks that start one use the host's own (HOST_ARTIFACT). So a cut on GitHub never starts the arm64
@@ -140,6 +147,10 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
             echo "::error::tag v$version already exists"
             exit 1
+          else
+            status=$?
+            # Only exit 2 proves the tag is free. A failed lookup cannot allocate it.
+            [[ $status -eq 2 ]] || exit "$status"
           fi
           {
             echo "RELEASE_VERSION=$version"
@@ -152,7 +163,20 @@ jobs:
       # A new import from another workspace fails the build with "Could not resolve"; add that workspace here.
       - name: Install dependencies
         shell: bash
-        run: bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared
+        env:
+          RELEASE_RUNNER: ${{ vars.CLI_RELEASE_RUNNER }}
+        run: |
+          set -euo pipefail
+          # The disposable Mac starts cold. Compile without signing while Bun installs.
+          # The signing Mac already keeps its compiler output between releases.
+          if [[ "$RELEASE_RUNNER" != codecast ]]; then
+            bun packages/cli/scripts/compile-computer-helper.ts &
+            helper_pid=$!
+          fi
+          failed=0
+          bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared || failed=1
+          if [[ -n "${helper_pid:-}" ]]; then wait "$helper_pid" || failed=1; fi
+          exit "$failed"
 
       # Codecast's release signs on Ashot's Main Mac, whose login keychain holds
       # the Developer ID identity; the certificate is never exported. The runner
@@ -417,13 +441,14 @@ jobs:
           # Python disagree about libexpat (packages/cli/scripts/r2-put.ts).
           # Under the version's own staging prefix, so a cut that overlaps the previous release's finalize never
           # writes the keys that finalize reads.
-          # zstd-compressed (.zst, about 43% of the bytes): this Mac's uplink sets the upload's time, and finalize unpacks
-          # them and checks the manifest's sha256 on the unpacked bytes.
+          # Packed by staging-delta.ts, as a delta against the published binary when this Mac still holds it: this Mac's
+          # uplink sets the upload's time. Finalize rebuilds them and checks the manifest's sha256.
           staging="cli/staging/v$RELEASE_VERSION"
           cd packages/web/binaries
-          bun ../../cli/scripts/r2-put.ts "$R2_BUCKET" --zstd \
-            "$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64" \
-            "$staging/codecast-darwin-x64.zst=codecast-darwin-x64" &
+          (bun ../../cli/scripts/staging-delta.ts pack codecast-darwin-arm64 codecast-darwin-x64 &&
+            bun ../../cli/scripts/r2-put.ts "$R2_BUCKET" \
+              "$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64.zst" \
+              "$staging/codecast-darwin-x64.zst=codecast-darwin-x64.zst") &
           darwin_pid=$!
           failed=0
           for pid in "$imsg_pid" "$darwin_pid"; do wait "$pid" || failed=1; done

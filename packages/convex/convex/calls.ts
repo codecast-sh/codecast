@@ -1,24 +1,20 @@
 // Huddles control plane. Convex owns everything except media: rooms (leased
 // call_members rows), ringing (call_invites), authorization (callRooms.ts) and
-// LiveKit access-token minting. Media itself flows browser ↔ LiveKit; if the
-// LIVEKIT_* env vars are absent every query here still answers and the UI
+// LiveKit access-token minting. Media itself flows browser ↔ LiveKit; if the LIVEKIT_* env vars are absent every query here still answers and the UI
 // simply hides call affordances (getCallConfig.enabled === false).
+import { namerFor, personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation as rawMutation, query } from "./_generated/server";
+import { liveSignInMutation } from "./lib/auth";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
   authorizeRoom, authorizeRoomInviter, authorizeRoomMembership, clearRoomState,
-  expireRoomGrants, isSeat, liveMembers, readRoomState, upsertRoomState, liveSeat, openRoomDoor,
+  expireRoomGrants, isSeat, liveMembers, readRoomState, upsertRoomState, liveSeat, openRoomDoor, seatStands,
 } from "./callRooms";
 import {
-  CALL_INVITE_TTL_MS,
-  CALL_KNOCK_TTL_MS,
-  CALL_MEMBER_STALE_MS,
-  MAX_ROOM_MEMBERS,
-  isRecRoomKey,
-  parseRoomKey,
+  CALL_INVITE_TTL_MS, CALL_KNOCK_TTL_MS, CALL_MEMBER_STALE_MS, MAX_OCCUPANCY_ROOMS, MAX_ROOM_MEMBERS, isRecRoomKey, parseRoomKey,
 } from "@codecast/shared/contracts";
 import { callTeamsOf, isOwnerOnlyRoom } from "./callRoomOwnership";
 import { isTeamMember } from "./privacy";
@@ -35,9 +31,10 @@ import { kickShareFeed } from "./callShareFeed";
 import { grantRoomBoard } from "./callStage";
 import { admittedGuests, guestKnocks, projectGuest } from "./callGuests";
 import { endGuestAdmissions } from "./lib/callGuestAdmission";
+import { issueMediaGrant, MEMBER_TOKEN_SECONDS, standingSeat } from "./lib/callSeatEnd";
 import { signLivekitJwt } from "./lib/livekitJwt";
 import { livekitConfigFromEnv, removeParticipant } from "./lib/livekitServer";
-import { publicPersonLabel, teammateLabel } from "./lib/personLabel";
+import { publicPersonLabel } from "./lib/personLabel";
 import {
   CALL_PUSH_CATEGORY,
   CALL_PUSH_SOUND,
@@ -46,6 +43,8 @@ import {
   channelHuddleMemberIds,
   seatAnswersRing,
 } from "@codecast/shared/contracts";
+
+const mutation = liveSignInMutation(rawMutation);
 
 export {
   CALL_HEARTBEAT_MS,
@@ -88,7 +87,7 @@ export const getRoomOccupancy = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return {};
     const now = Date.now();
-    const keys = [...new Set(args.room_keys)].slice(0, 50);
+    const keys = [...new Set(args.room_keys)].slice(0, MAX_OCCUPANCY_ROOMS);
     const out: Record<string, ReturnType<typeof projectMember>[]> = {};
     for (const key of keys) {
       const auth = await authorizeRoom(ctx, userId, key);
@@ -130,13 +129,13 @@ export const getMyCalls = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return { incoming: [], outgoing: [], membership: null };
     const now = Date.now();
-
     const ringingAtMe = await ctx.db
       .query("call_invites")
       .withIndex("by_to_status", (q) =>
         q.eq("to_user", userId).eq("status", "ringing"),
       )
       .collect();
+    const namer = personNamer(ctx, userId);
     const incoming = await Promise.all(
       ringingAtMe.filter((i) => inviteAlive(i, now)).map(async (i) => {
         const from = await ctx.db.get(i.from_user);
@@ -144,14 +143,13 @@ export const getMyCalls = query({
           _id: i._id,
           room_key: i.room_key,
           from_user: i.from_user,
-          from_name: teammateLabel(from),
+          from_name: await namer.name(from),
           from_image: from?.image ?? from?.github_avatar_url,
           anchor_title: i.anchor_title,
           created_at: bucketTs(i.created_at),
         };
       }),
     );
-
     const myRings = await ctx.db
       .query("call_invites")
       .withIndex("by_from_status", (q) =>
@@ -185,7 +183,7 @@ export const getMyCalls = query({
           _id: i._id,
           room_key: i.room_key,
           to_user: i.to_user,
-          to_name: teammateLabel(to),
+          to_name: await namer.name(to),
           to_image: to?.image ?? to?.github_avatar_url,
           status: i.status,
           created_at: bucketTs(i.created_at),
@@ -410,7 +408,6 @@ export const joinRoom = mutation({
       if (m.room_key === args.room_key) existing = m;
       else await ctx.db.delete(m._id);
     }
-
     const startScribe = async () => {
       if (args.deliberate || args.walkie_join) await reserveScribe(ctx, args.room_key, auth.teamId, userId);
     };
@@ -420,7 +417,6 @@ export const joinRoom = mutation({
     await noteRecordedPeople(ctx, args.room_key, [userId]);
     // And sitting down in a private huddle lets you open its board.
     await grantRoomBoard(ctx, args.room_key, [userId]);
-
     const languages = stampedLanguages(args.languages);
     if (existing) {
       await ctx.db.patch(existing._id, {
@@ -477,12 +473,7 @@ export const heartbeat = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
-    const row = await ctx.db
-      .query("call_members")
-      .withIndex("by_user_room", (q) =>
-        q.eq("user_id", userId).eq("room_key", args.room_key),
-      )
-      .unique();
+    const row = await standingSeat(ctx, userId, args.room_key, seatStands);
     const now = Date.now();
     // A heartbeat for a row the sweep already removed is a no-op, not an
     // error: the client will notice via getMyCalls and reconnect or leave.
@@ -683,7 +674,6 @@ export const invite = mutation({
 
     const now = Date.now();
     const from = await ctx.db.get(userId);
-    const fromName = from?.name || from?.email || "A teammate";
     // Whoever already holds a seat needs no ring — a toast for the room you
     // are sitting in is noise (the picker excludes them client-side; the
     // server rule is what makes every entry point behave).
@@ -708,21 +698,20 @@ export const invite = mutation({
     // a hostile length cannot sink the APNs payload.
     const cap = (t: string | undefined) => t && t.slice(0, 140);
     const parsed = parseRoomKey(args.room_key);
-    const roomNames = new Map<string, string>();
-    if (parsed?.kind === "dm") {
-      for (const id of parsed.users) {
-        const u = await ctx.db.get(id as Id<"users">);
-        // Split only real names — "a teammate".split would read as "a".
-        roomNames.set(id, u?.name?.trim().split(/\s+/)[0] || u?.email || "a teammate");
-      }
-    }
-    const lineFor = (toUser: Id<"users">): string | undefined => {
+    const roomPeople = new Map<string, any>();
+    if (parsed?.kind === "dm") for (const id of parsed.users) roomPeople.set(id, await ctx.db.get(id as Id<"users">));
+    // Split only real names — "a teammate".split would read as "a". Each recipient reads the others as they may.
+    const roomName = async (id: string, toUser: Id<"users">) => {
+      const u = roomPeople.get(id);
+      return u?.name?.trim().split(/\s+/)[0] || (u ? await namerFor(ctx, toUser).name(u) : "a teammate");
+    };
+    const lineFor = async (toUser: Id<"users">): Promise<string | undefined> => {
       if (parsed?.kind !== "dm") return cap(channelTitle ?? args.anchor_title);
       const others = parsed.users.filter(
         (id) => id !== String(toUser) && id !== String(userId),
       );
       if (others.length === 0) return undefined;
-      return cap(`with ${others.map((id) => roomNames.get(id)).join(", ")}`);
+      return cap(`with ${(await Promise.all(others.map((id) => roomName(id, toUser)))).join(", ")}`);
     };
 
     // Every ring the caller has out or recently settled, read once for the
@@ -786,8 +775,8 @@ export const invite = mutation({
         toUser,
         roomKey: args.room_key,
         teamId: callerAuth.teamId,
-        anchorTitle: lineFor(toUser),
-        fromName,
+        anchorTitle: await lineFor(toUser),
+        fromName: await namerFor(ctx, toUser).name(from), // the one who reads the ring is the recipient
         fromImage: from?.image ?? from?.github_avatar_url ?? undefined,
         priorFromMe: priorFromMe.filter((inv) => String(inv.to_user) === String(toUser)),
         now,
@@ -920,7 +909,7 @@ export const sweepMissedInvite = internalMutation({
     if (target?.push_token && target.notifications_enabled) {
       await ctx.scheduler.runAfter(0, internal.notifications.sendPushNotification, {
         push_token: target.push_token,
-        title: `Missed huddle from ${from?.name || from?.email || "a teammate"}`,
+        title: `Missed huddle from ${await namerFor(ctx, inv.to_user).name(from)}`,
         body: inv.anchor_title || "They rang while you were away",
         data: { type: CALL_PUSH_TYPE_MISSED, room_key: inv.room_key },
         user_id: inv.to_user,
@@ -1137,6 +1126,7 @@ export const getRoomKnocks = query({
       .query("call_knocks")
       .withIndex("by_room", (q) => q.eq("room_key", args.room_key))
       .collect();
+    const namer = personNamer(ctx, userId);
     const waiting = await Promise.all(
       rows
         .filter((k) => now - k.created_at < CALL_KNOCK_TTL_MS)
@@ -1144,7 +1134,7 @@ export const getRoomKnocks = query({
           const u = await ctx.db.get(k.from_user);
           return {
             from_user: k.from_user,
-            from_name: teammateLabel(u),
+            from_name: await namer.name(u),
             from_image: u?.image ?? u?.github_avatar_url ?? undefined,
             // NOT bucketed, unlike every other timestamp on a room
             // subscription. Bucketing exists to keep a result byte-identical
@@ -1202,7 +1192,6 @@ export const getLiveRooms = query({
         else byRoom.set(row.room_key, [row]);
       }
     }
-
     const out = [];
     const recordingUnavailable = byRoom.size ? ((await recordingOutage(ctx))?.reason ?? null) : null;
     for (const roomKey of [...byRoom.keys()].sort()) {
@@ -1325,13 +1314,14 @@ export const getLiveRooms = query({
 // authorizeRoom as joinRoom, then we sign a token scoped to that one room.
 // Signed with Web Crypto HMAC-SHA256 — no server SDK dependency.
 
-export const authForToken = internalQuery({
+export const authForToken = internalMutation({
   args: { room_key: v.string() },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const auth = await authorizeRoom(ctx, userId, args.room_key);
     if (!auth.ok) return null;
+    await issueMediaGrant(ctx, userId, args.room_key, auth.teamId);
     const user = await ctx.db.get(userId);
     return {
       user_id: String(userId),
@@ -1375,7 +1365,7 @@ export const mintAccessToken = action({
     const livekit = livekitConfigFromEnv();
     if (!livekit) throw new Error("Calling is not configured");
     const { url, apiKey, apiSecret } = livekit;
-    const grant = await ctx.runQuery(internal.calls.authForToken, {
+    const grant = await ctx.runMutation(internal.calls.authForToken, {
       room_key: args.room_key,
     });
     if (!grant) throw new Error("Not authorized for this room");
@@ -1392,7 +1382,7 @@ export const mintAccessToken = action({
       // Short-lived: the SFU trusts the JWT alone, so a long token would keep
       // working after team removal or the session going private. livekit-client
       // reconnects re-mint (callManager), so 15 minutes costs nothing.
-      ttlSeconds: 15 * 60,
+      ttlSeconds: MEMBER_TOKEN_SECONDS,
     });
     return { url, token };
   },

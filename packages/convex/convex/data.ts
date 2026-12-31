@@ -81,6 +81,17 @@ export function resolveWorkspaceKeyBatch(record: any, convMap: Map<string, any>)
   return computeWorkspaceKey(record, conv ?? null);
 }
 
+/** The rows whose access key is this owner's workspace. Only a row from before the key was stored needs its session read. */
+export async function rowsOfWorkspace<T>(ctx: { db: any }, owner: { userId: Id<"users">; teamId?: Id<"teams"> }, rows: T[]): Promise<T[]> {
+  const key = workspaceKey(owner.teamId ? { type: "team", teamId: owner.teamId } : { type: "personal", userId: owner.userId });
+  const convs = new Map<string, any>();
+  for (const r of rows as any[]) {
+    const cid = r.workspace ? undefined : linkedConversationId(r);
+    if (cid && !convs.has(cid)) convs.set(cid, await ctx.db.get(cid as any));
+  }
+  return rows.filter((r) => resolveWorkspaceKeyBatch(r, convs) === key);
+}
+
 // The team a row's ACCESS key names, or undefined for personal / unknown
 // variants. Kept for callers that still think in "effective team" terms; new
 // code should compare workspace keys directly.

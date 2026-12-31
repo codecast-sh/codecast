@@ -15,6 +15,10 @@ const realShip = { ...(await import("../ShipControl")) };
 mock.module("../ShipControl", () => ({ ...realShip, ShipControl: () => <button data-ship-control>Ship</button> }));
 const realPill = { ...(await import("../EntityIdPill")) };
 mock.module("../EntityIdPill", () => ({ ...realPill, EntityIdPill: ({ shortId, id }: any) => <span data-pill>{shortId ?? id}</span> }));
+// A change as the store holds it: the strip's own feed needs a client, and components/changes/__tests__ mounts that.
+let held: any;
+const realChanges = { ...(await import("../../hooks/useCodeChanges")) };
+mock.module("../../hooks/useCodeChanges", () => ({ ...realChanges, useCodeChange: (ref: string | null) => ({ change: ref && held?.short_id === ref ? held : undefined, ready: true, refused: false, error: null }) }));
 
 const { renderToStaticMarkup } = await import("react-dom/server");
 const { PRShipStrip } = await import("./PRShipStrip");
@@ -42,6 +46,31 @@ describe("the PR page's shipping strip", () => {
     expect(html).not.toContain("data-ship-control");
     expect(html).toContain('href="/deploys?team=T1&amp;repo=acme%2Fapp&amp;target=cli&amp;pr=101"');
     expect(html).toContain("ct-9");
+  });
+
+  test("a run bound to a change names the change, and so does a change no run carries", () => {
+    runs = [run({ change_short_id: "chg-4", change_title: "Say why it stopped" })];
+    const bound = strip({});
+    expect(bound).toContain('href="/changes/chg-4"');
+    expect(bound).toContain("Say why it stopped");
+    expect(bound).not.toContain("Ship run for");
+    runs = [];
+    expect(renderToStaticMarkup(<PRShipStrip pr={{ _id: "p1", number: 101 }} model={model()} shepherd={null} authed change="chg-5" />)).toContain('href="/changes/chg-5"');
+  });
+
+  test("a change that holds the pull request draws one track, its own, whether a run carries it or not", () => {
+    held = { _id: "c4", short_id: "chg-4", user_id: "u", workspace: "team:T1", title: "Say why it stopped", title_source: "writer", source: "pr", repository: "acme/app", pr_number: 101, started_at: 1, created_at: 1, updated_at: 2 };
+    const shows = (html: string) => {
+      expect(html).toContain("data-deploy-change-track");
+      expect(html).not.toContain("dpp-stepper");
+      expect(html.split("chg-track").length - 1).toBe(1);
+    };
+    runs = [run({ change_id: "c4", change_short_id: "chg-4" })];
+    shows(strip({}));
+    expect(strip({})).toContain('href="/decisions/dc-7"');
+    runs = [];
+    shows(renderToStaticMarkup(<PRShipStrip pr={{ _id: "p1", number: 101, state: "open", updated_at: 3 }} model={model()} shepherd={null} authed change="chg-4" />));
+    held = undefined;
   });
 
   test("a run that recorded no PR stands for the PR naming its task", () => {

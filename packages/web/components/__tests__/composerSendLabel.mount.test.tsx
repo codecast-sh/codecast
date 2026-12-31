@@ -84,30 +84,26 @@ test("the stylesheet's round send rules are scoped to the icon form", () => {
   }
 });
 
-test("while a turn runs with text, the pill offers stop and send, send when the turn ends, and send now, each doing its own thing", async () => {
+test("while a turn runs with text, the pill offers stop and send, and send, each doing its own thing", async () => {
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   const did: string[] = [];
   const tips: string[] = [];
   try {
     await act(() => root.render(
-      <form onSubmit={(e) => { e.preventDefault(); did.push("send now"); }}>
+      <form onSubmit={(e) => { e.preventDefault(); did.push("send"); }}>
         <ComposerSendButton
           canSubmit
           stopAndSend={{ onStopAndSend: () => did.push("stop and send") }}
-          queueSend={{ onQueue: () => did.push("queue") }}
           tip={(b, words) => { tips.push(words); return b; }}
         />
       </form>,
     ));
     const buttons = [...host.querySelectorAll<HTMLButtonElement>("button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Stop and send", "Send when this turn ends", "Send now"]);
-    expect(tips).toEqual(["Send now"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Stop and send", "Send"]);
+    expect(tips).toEqual(["Send"]);
     for (const b of buttons) await act(() => { b.click(); });
-    expect(did).toEqual(["stop and send", "queue", "send now"]);
-    // Without a queue the pill is the two buttons it was.
-    await act(() => root.render(<ComposerSendButton canSubmit stopAndSend={{ onStopAndSend: () => {} }} />));
-    expect(host.querySelectorAll("[data-cc-queue-send]").length).toBe(0);
+    expect(did).toEqual(["stop and send", "send"]);
   } finally {
     act(() => root.unmount());
     host.remove();

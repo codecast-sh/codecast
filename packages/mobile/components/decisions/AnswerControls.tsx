@@ -122,6 +122,8 @@ export function AnswerControls({
 }) {
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
   const [error, setError] = useState<string | null>(null);
+  // Set by a press on a form that is not whole yet: its unanswered fields are marked until they are answered.
+  const [pressedFor, setPressedFor] = useState<string | null>(null);
   const { options } = decision;
   const kind = decision.kind ?? 'single';
   const view = answerView(decision, draft);
@@ -147,11 +149,14 @@ export function AnswerControls({
   };
   const boxPlaceholder = wordsBox ? WORDS_PLACEHOLDER : GATE_NOTE_PLACEHOLDER;
 
+  const built = buildDecisionAnswer(decision, view);
+  const incomplete = !!built && 'missing' in built && built.missing.length > 0;
+  const missing = incomplete && pressedFor === decisionId ? built.missing : [];
   const submit = () => {
-    const built = buildDecisionAnswer(decision, view);
     if (!built) return;
-    if ('error' in built) return setError(built.error);
-    onAnswer(built.input);
+    if ('input' in built) return onAnswer(built.input);
+    setError(built.missing.length ? null : built.error);
+    setPressedFor(decisionId);
   };
 
   return (
@@ -257,18 +262,21 @@ export function AnswerControls({
 
       {kind === 'form' ? (
         <View style={styles.options}>
-          {(decision.form?.fields ?? []).map((f) => (
+          {(decision.form?.fields ?? []).map((f) => {
+            const miss = missing.includes(f.key);
+            return (
             <View key={f.key} style={styles.field}>
-              <Text style={[styles.fieldLabel, { color: look.muted }]}>{f.label}</Text>
+              <Text style={[styles.fieldLabel, { color: miss ? look.danger : look.muted }]}>{f.label}</Text>
               {f.type === 'bool' || f.type === 'select' ? (
                 <View style={styles.chips}>
                   {(f.type === 'bool' ? [true, false] : f.options ?? []).map((v) => (
-                    <Chip key={String(v)} look={look} label={v === true ? ANSWER_WORDS.yes : v === false ? ANSWER_WORDS.no : String(v)} on={view.values[f.key] === v} onPress={() => setValue(f.key, v)} />
+                    <Chip key={String(v)} look={look} label={v === true ? ANSWER_WORDS.yes : v === false ? ANSWER_WORDS.no : String(v)} on={view.values[f.key] === v} missing={miss} onPress={() => setValue(f.key, v)} />
                   ))}
                 </View>
               ) : (
                 <TextInput
-                  style={[styles.input, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
+                  style={[styles.input, { color: look.text, backgroundColor: look.surface, borderColor: miss ? look.danger : look.border }]}
+                  accessibilityLabel={f.label}
                   value={String(view.values[f.key] ?? '')}
                   keyboardType={f.type === 'number' ? 'numeric' : 'default'}
                   onChangeText={(v) => setValue(f.key, v)}
@@ -276,11 +284,12 @@ export function AnswerControls({
                 />
               )}
             </View>
-          ))}
+            );
+          })}
         </View>
       ) : null}
 
-      {kind !== 'single' ? <AnswerButton look={look} label={ANSWER_WORDS.send} onPress={submit} /> : null}
+      {kind !== 'single' ? <AnswerButton look={look} label={ANSWER_WORDS.send} waiting={incomplete} onPress={submit} /> : null}
       {error ? <Text style={{ fontSize: 13, color: look.danger }}>{error}</Text> : null}
     </View>
   );
@@ -291,10 +300,10 @@ const GATE_NOTE_PLACEHOLDER = 'What should change? This goes back as Revise.';
 const REVISE_PLACEHOLDER = 'What should the builder change?';
 const REVISE_SEND = 'Send back with this note';
 
-/** The filled send button, in the caller's accent. */
-export function AnswerButton({ label, onPress, look, disabled }: { label: string; onPress: () => void; look: AnswerLook; disabled?: boolean }) {
+/** The filled send button, in the caller's accent. `waiting`: reads as not ready, and a press says what is missing. */
+export function AnswerButton({ label, onPress, look, disabled, waiting }: { label: string; onPress: () => void; look: AnswerLook; disabled?: boolean; waiting?: boolean }) {
   return (
-    <Press look={look} accessibilityRole="button" accessibilityState={disabled ? { disabled } : undefined} disabled={disabled} style={[styles.primary, { borderRadius: look.radius, backgroundColor: look.accent }, disabled && { opacity: 0.4 }]} onPress={onPress}>
+    <Press look={look} accessibilityRole="button" accessibilityState={disabled || waiting ? { disabled: true } : undefined} disabled={disabled} style={[styles.primary, { borderRadius: look.radius, backgroundColor: look.accent }, (disabled || waiting) && { opacity: 0.4 }]} onPress={onPress}>
       <Text style={[styles.primaryText, { color: look.onAccent }]}>{label}</Text>
     </Press>
   );
@@ -308,14 +317,14 @@ function RankButton({ look, icon, label, disabled, onPress }: { look: AnswerLook
   );
 }
 
-function Chip({ look, label, on, onPress }: { look: AnswerLook; label: string; on: boolean; onPress: () => void }) {
+function Chip({ look, label, on, missing, onPress }: { look: AnswerLook; label: string; on: boolean; missing?: boolean; onPress: () => void }) {
   return (
     <Press
       look={look}
       accessibilityRole="radio"
       accessibilityState={{ selected: on }}
       onPress={onPress}
-      style={[styles.chip, { borderColor: look.border, backgroundColor: look.surface }, on && { borderColor: look.accent, backgroundColor: mixColor(look.accent, 9, 'transparent') }]}
+      style={[styles.chip, { borderColor: missing ? look.danger : look.border, backgroundColor: look.surface }, on && { borderColor: look.accent, backgroundColor: mixColor(look.accent, 9, 'transparent') }]}
     >
       <Text style={[styles.chipText, { color: on ? look.accent : look.text }]}>{label}</Text>
     </Press>
