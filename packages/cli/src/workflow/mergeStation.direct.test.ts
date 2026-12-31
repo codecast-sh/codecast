@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { T, setup } from "./mergeStation.testkit";
+import { defaultExec, type Exec } from "../lineMerge";
 import { landExit } from "./mergeStation";
 
 // `cast ship land`: the Merge station with no pull request, a direct repository's ship command. It lands the commit
@@ -68,6 +69,38 @@ describe("cast ship land", () => {
       expect(s.git(s.work, "show", `${r.line}:feature.txt`)).toBe("new");
     } finally { s.done(); }
   }, T);
+
+  // chg-64 and chg-65, 2026-12-31: a loaded machine's fetch hit its 2 minute limit, and both read "Not merged".
+  for (const where of ["under the lease", "before it asks for the lease"] as const) {
+    test(`main cannot be fetched ${where}: the run asks again in its place, three visits at most, and lands once it can`, async () => {
+      const s = setup();
+      try {
+        const head = s.branch("feature.txt", "new\n");
+        const usual = s.answers["/cli/repo-lease"];
+        s.answers["/cli/repo-lease"] = (body) => (body.op === "park" ? { parked: true, until: Date.now() + 600_000 } : usual?.(body) ?? { granted: true });
+        const visit = async () => {
+          const from = s.posts.length;
+          const lease = () => s.posts.slice(from).filter((p) => p.path === "/cli/repo-lease").map((p) => p.body);
+          const slow: Exec = (cmd, args, cwd, env) => cmd === "git" && args[0] === "fetch" && args[2] === "main" && (where !== "under the lease" || lease().some((b) => b.op === "take"))
+            ? { status: 1, stdout: "", stderr: "git fetch was stopped at its 120s limit" } : defaultExec(cmd, args, cwd, env);
+          return { r: await s.land(head, { exec: slow }), lease: lease() };
+        };
+        const tokens = new Set<unknown>();
+        for (let i = 1; i <= 3; i++) {
+          const { r, lease } = await visit();
+          expect(r.code).toBe(4);
+          expect(r.line).toContain("nothing landed, and the run asks again in the same place");
+          if (where === "under the lease") { expect(lease.at(-1)).toMatchObject({ op: "park" }); tokens.add(lease.at(-1)!.token); } else expect(lease).toEqual([]);
+        }
+        expect(tokens.size).toBe(where === "under the lease" ? 1 : 0);
+        const last = await visit();
+        expect(last.r.code).toBe(2);
+        expect(last.r.line).toContain("git fetch origin main failed 4 times");
+        if (where === "under the lease") expect(last.lease.at(-1)).toMatchObject({ op: "release" });
+        expect((await s.land(head)).code).toBe(0);
+      } finally { s.done(); }
+    }, T);
+  }
 
   test("main changed the same lines and a model judges the changes interact: check again (exit 3), nothing pushed", async () => {
     const s = setup();

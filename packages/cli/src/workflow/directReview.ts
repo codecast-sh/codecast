@@ -5,6 +5,7 @@
 import { fetchOrigin, type Exec } from "../lineMerge.js";
 import { commitUrl, message, short, tail, type MergeStationArgs, type MergeStationResult } from "./mergeStation.js";
 import { confirmInGit, postWithHead, uncoveredShip, type Confirm, type Shown } from "./landingAsk.js";
+import { fetchFailed } from "./fetchVisits.js";
 import { verifyRebaseChain, type RebaseLink } from "./rebaseRecord.js";
 
 /** What a station cleared to land: the commit, where it reads, whether the default branch holds it already (and as what, when a pull request's merge made another commit of it), and how the last question's rebases up to it are checked. */
@@ -35,7 +36,7 @@ export async function clearDirect(args: MergeStationArgs, exec: Exec): Promise<C
   const head = args.head?.trim() ?? "";
   if (!/^[0-9a-f]{40}$/.test(head)) return { code: 2, line: `no commit to land: ${head ? `${head} is not a full sha` : "pass the checked commit"}` };
   const fetch = fetchOrigin(exec, args.cwd, [args.into], args.wait);
-  if (fetch.status !== 0) return { code: 2, line: `git fetch origin ${args.into} failed: ${tail(fetch.stderr)}` };
+  if (fetch.status !== 0) return fetchFailed(args.runDir, args.into, tail(fetch.stderr));
   if (exec("git", ["cat-file", "-e", `${head}^{commit}`], args.cwd).status !== 0) return { code: 2, line: `${short(head)} is not in ${args.cwd}` };
   const merged = exec("git", ["merge-base", "--is-ancestor", head, `origin/${args.into}`], args.cwd).status === 0;
   try {
