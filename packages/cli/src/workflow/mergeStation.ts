@@ -79,12 +79,12 @@ import { landingMarks } from "./landingAsk";
 import { stationRef } from "./runNoteCmd";
 import type { LandingCiArgs } from "./landingCi";
 import { gateCameOn, judgeLanding, landingRound } from "./landSplit";
-import { passed, readGate } from "./landingCi";
-import { checkCi, type CheckCi } from "./checkCi";
+import { readGate } from "./landingCi";
+import type { CheckCi } from "./checkCi";
 import { fetchFailed } from "./fetchVisits.js";
-import { trainFor, type Train } from "./trainCi";
+import { judgeInLine, type Train } from "./trainCi";
 import { noteCommand } from "./runNoteCmd";
-import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, nameTop, runName, testedWaits, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
+import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, nameTop, runName, testedWaits, waitingLanding, withRunTrailer, type LineOutcome, type OwnCi, type ShipPassBatch, type StackedMate } from "./landBatch";
 
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7 | 8; line: string };
 
@@ -214,33 +214,21 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   // The change flow's Merge timeout is this budget plus the hour the merge itself had.
   const tokenFile = path.join(runDir, LINE_TOKEN_FILE);
   const kept = takeKeptPlace(tokenFile);
-  // CI on the change while it waits in line (landBatch.ts), on top of the landings ahead of it (trainCi.ts). Red there is
-  // the change's own when CI passed what it sits on; else it is tested by itself, which says whose. Its red brief goes on
-  // the change here, as a holder's does.
-  let train: Train | null = null;
-  const ownCi = async (stopped: AbortSignal): Promise<CheckCi> => {
+  // CI on the change while it waits in line (landBatch.ts), on top of the landings ahead of it and by itself (trainCi.ts
+  // judgeInLine). Its red brief goes on the change here, as a holder's does.
+  const trains: Train[] = [];
+  const ownCi = async (stopped: AbortSignal): Promise<OwnCi> => {
     const repository = args.repository!;
     const gate = await readGate(args.post, repository);
     if ("refused" in gate || !gate.on) return { verdict: "none", line: "refused" in gate ? gate.refused : `${repository}'s landing gate is off, so CI is not asked about the change while it waits` };
-    const ended = new Promise<never>((_, no) => stopped.addEventListener("abort", () => no(new Error("the wait in line ended")), { once: true }));
-    ended.catch(() => {});
-    const sleep = (ms: number) => Promise.race([ended, (args.landingCi?.sleep ?? Bun.sleep)(ms)]);
-    const judge = (sha: string) => checkCi({ repository, sha, onto: first, runId: args.runId, at: args.cwd, exec, post: args.post, log, sleep });
-    const ask = { post: args.post, repository, exec, at: args.cwd, into, runId: args.runId, head, sleep, log };
-    train = await trainFor(ask).catch(() => null);
-    if (stopped.aborted) return { verdict: "none", line: "the wait in line ended" };
-    let found = await judge(train?.tip ?? head);
-    if (train && !train.alone && found.verdict === "red" && !passed(await args.post("/cli/ci/show", { repository, sha: train.below }).catch(() => ({})), gate.name)) {
-      log(`CI failed on ${short(train.tip)}, this change on top of the landings ahead of it, which CI has not passed; testing it by itself`);
-      // On main as it is now: where it started, a pass would not cover the commit it lands as, and its turn ran CI again.
-      train = await trainFor({ ...ask, byItself: true }).catch(() => null);
-      found = await judge(train?.tip ?? head);
-    }
-    if (train && !train.alone && found.verdict === "red") found = { ...found, line: `${found.line}\n\n${short(train.tip)} is this change (${short(head)}) on top of the landings ahead of it in line (${short(train.below)}), which CI passed without it.` };
+    const found = await judgeInLine({ post: args.post, repository, exec, at: args.cwd, into, runId: args.runId, head, onto: first, runner: gate.name, stopped, trains, sleep: args.landingCi?.sleep ?? Bun.sleep, log });
     const on = stationRef();
-    if (found.verdict === "red" && on && !stopped.aborted) exec("cast", noteCommand(on, found.line, "blocker"), args.cwd);
-    return found;
+    const brief = (r: CheckCi | null) => { if (r?.verdict === "red" && on && !stopped.aborted) exec("cast", noteCommand(on, r.line, "blocker"), args.cwd); return r; };
+    brief(found);
+    return found.rest ? { ...found, rest: found.rest.then(brief) } : found;
   };
+  /** Whether CI runs on the very tree its turn would land. */
+  const onTrain = () => { const main = trains.length ? git(args.cwd, "ls-remote", "origin", `refs/heads/${into}`).stdout.split(/\s/)[0] : ""; return trains.some((t) => t.below === main); };
   // A landing that waits in line leaves its head for the holder to land in its batch, and watches for that (landBatch.ts).
   const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: stationRef(), log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}), ownCi }) : null;
   let named = false; // whether origin may hold the commit this turn lands (landBatch.ts nameTop)
@@ -287,7 +275,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       const stopped = new Promise<void>((over) => stopping.signal.addEventListener("abort", () => over(), { once: true }));
       lease = await takeTurn({
         // Tested as the very tree its turn would land, it keeps its turn: those behind are tested on top of it.
-        take, testing: () => !!line?.testing() && !(train && git(args.cwd, "ls-remote", "origin", `refs/heads/${into}`).stdout.split(/\s/)[0] === train.below), testedWaits: () => testedWaits(args.post, repository),
+        take, testing: () => !!line?.testing() && !onTrain(), testedWaits: () => testedWaits(args.post, repository),
         keep: (place) => (place ? keepPlaceIn(tokenFile, place) : fs.rmSync(tokenFile, { force: true })),
         until: lineUntil, now: Date.now, sleep: (ms) => Promise.race([stopped, wait(ms)]), signal: stopping.signal, log,
       }, kept);

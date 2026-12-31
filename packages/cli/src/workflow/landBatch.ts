@@ -155,18 +155,21 @@ export function nameTop(exec: Exec, at: string, runId: string, top: string | nul
   if (r.status !== 0 && top) log(`could not name ${short(top)} on ${topBranch(runId)} for the landings behind to be tested on (${tail(r.stderr)})`);
 }
 
+/** CI's answer on a waiting change. `rest`: a run that goes on after it, whose answer is a red of the change's own, or null. */
+export type OwnCi = CheckCi & { rest?: Promise<CheckCi | null> };
+
 /**
  * A Land's watch over origin while it waits in line, `whileWaiting` handed to holdRepoLease: the first time it is told
  * to wait it pushes `head` to land/<runId> and gives the line the note; then, at most every `checkMs`, it looks for its
  * landing and a red marker (`check`), and leaves the line when it finds one (`outcome` says which). `cleanup` takes
  * land/<runId> off origin once the run no longer waits: it landed, failed, or gave up its place.
  *
- * `ownCi` is CI on the change, on top of the landings ahead of it (trainCi.ts) or by itself, started with the wait and run beside it, so that a change joins the line as soon as
+ * `ownCi` is CI on the change, on top of the landings ahead of it and by itself (trainCi.ts), started with the wait and run beside it, so that a change joins the line as soon as
  * its review is done rather than after a CI run of its own (2026-12-30: 7 minutes before every landing). While it runs
  * the note says so (`testing`), red it ends the wait with its brief, keeping the place, and with any other answer the
  * change can be stacked. A Land that gets the lease at once never asks for it: the landing's own run judges it.
  */
-export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into: string; head: string; task?: string; log: (line: string) => void; checkMs?: number; now?: () => number; ownCi?: (stopped: AbortSignal) => Promise<CheckCi> }) {
+export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into: string; head: string; task?: string; log: (line: string) => void; checkMs?: number; now?: () => number; ownCi?: (stopped: AbortSignal) => Promise<OwnCi> }) {
   const git = (...a: string[]) => o.exec("git", a, o.cwd);
   const now = o.now ?? Date.now;
   const branch = landBranch(o.runId), red = redBranch(o.runId);
@@ -177,7 +180,7 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
   let noted = false, onOrigin = false, waited = false, searched = "", lastLook = -Infinity, told = "";
   let outcome: LineOutcome | null = null;
   const stopOwn = new AbortController();
-  let own: "none" | "running" | "done" = "none", noteCi = false, ownRun: Promise<void> = Promise.resolve();
+  let own: "none" | "running" | "done" = "none", noteCi = false, ownRun: Promise<void> = Promise.resolve(), restRun: Promise<void> = Promise.resolve();
   const say = (line: string) => { if (line !== told) { told = line; o.log(line); } };
 
   /** The brief a red marker holds for this run, taken off origin once read; null when the marker is about another
@@ -232,8 +235,9 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
   const testOwn = () => {
     if (!o.ownCi || own !== "none") return;
     own = "running";
-    ownRun = o.ownCi(stopOwn.signal).catch((err): CheckCi => ({ verdict: "none", line: `CI could not be asked about ${short(o.head)} (${err instanceof Error ? err.message : String(err)})` })).then((r) => {
+    ownRun = o.ownCi(stopOwn.signal).catch((err): OwnCi => ({ verdict: "none", line: `CI could not be asked about ${short(o.head)} (${err instanceof Error ? err.message : String(err)})` })).then((r) => {
       own = "done";
+      restRun = (r.rest ?? Promise.resolve(null)).then((late) => { if (late && !stopOwn.signal.aborted) outcome ??= { red: late.line }; }, () => {});
       if (stopOwn.signal.aborted) return;
       o.log(r.verdict === "red" ? `CI went red on ${short(o.head)} while it waited in line` : r.line);
       if (r.verdict === "red") outcome ??= { red: r.line };
@@ -267,7 +271,7 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     /** Whether CI on the head by itself still runs. */
     testing: () => own === "running",
     /** Stops waiting for it, and answers once its branch is off origin (or after a few seconds, when the server hangs). */
-    stopTesting: async () => { stopOwn.abort(); await within(5_000, ownRun).catch(() => {}); },
+    stopTesting: async () => { stopOwn.abort(); await within(5_000, ownRun.then(() => restRun)).catch(() => {}); },
     cleanup: () => {
       stopOwn.abort();
       if (!onOrigin) return;

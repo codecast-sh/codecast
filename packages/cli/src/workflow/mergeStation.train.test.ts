@@ -207,24 +207,51 @@ describe("cast ship land tested while it waits in line", () => {
     } finally { s.done(); }
   }, T);
 
-  test("red on top of a landing CI has not passed: it is tested on main as it is now, and lands on that pass; on top of one CI passed, the red is its own", async () => {
-    for (const passedBelow of [false, true]) {
-      const s = setup();
-      try {
-        const head = s.branch("feature.txt", "new\n"), moved = holderClone(s);
-        s.git(moved, "commit", "-q", "--allow-empty", "-m", "main moved on");
-        s.git(moved, "push", "-q", "origin", "HEAD:main");
-        const h = holderTests(s);
-        const w = whileInLine(s, () => (w.seen.at(-1)!.ci === "answered" ? held() : inLine), (sha) => ((sha === h.top && passedBelow) ? "success" : w.asked.length < 2 ? "failure" : "success"));
-        const show = s.answers["/cli/ci/show"]!;
-        s.answers["/cli/ci/show"] = (b) => (b.sha === h.top && passedBelow ? { requests: [{ run_kind: "landing", status: "completed", conclusion: "success" }] } : show(b));
-        s.answers["/cli/repo-lease/history"] = () => inTrain(s, head, [], h.note);
-        const r = await s.land(head, w.args);
-        expect(r.code).toBe(passedBelow ? 7 : 0);
-        expect(w.asked.slice(1)).toEqual(passedBelow ? [] : [r.line]);
-        expect(w.asked).not.toContain(head);
-      } finally { s.done(); }
-    }
+  /** A landing in line behind a holder CI has not answered on (unless `below` says so), main one commit past where it
+   *  started: CI's word on it on top of the holder (`stack`, the first ask) and by itself on main (`own`). */
+  const bothWays = async (stack: (w: { asked: string[] }) => "running" | "success" | "failure", own: (w: { asked: string[] }) => "running" | "success" | "failure", below = false) => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n"), moved = holderClone(s);
+      s.git(moved, "commit", "-q", "--allow-empty", "-m", "main moved on");
+      s.git(moved, "push", "-q", "origin", "HEAD:main");
+      const main = s.originMain(), h = holderTests(s);
+      const w: ReturnType<typeof whileInLine> = whileInLine(s, () => (w.seen.at(-1)!.ci === "answered" ? held() : inLine), (sha) => (sha === h.top ? (below ? "success" : "running") : sha === w.asked[0] ? stack(w) : own(w)));
+      const show = s.answers["/cli/ci/show"]!;
+      s.answers["/cli/ci/show"] = (b) => (b.sha === h.top && below ? { requests: [{ run_kind: "landing", status: "completed", conclusion: "success" }] } : show(b));
+      s.answers["/cli/repo-lease/history"] = () => inTrain(s, head, [], h.note);
+      const r = await s.land(head, w.args);
+      expect(w.asked).not.toContain(head);
+      expect(s.git(s.work, "ls-remote", "origin", "refs/heads/land-check/*")).toBe("");
+      return { ...r, asked: w.asked, stackOn: s.git(s.work, "rev-parse", `${w.asked[0]}~1`), onMain: r.code === 0 && s.git(s.work, "rev-parse", `${s.originMain()}~1`) === main, top: h.top };
+    } finally { s.done(); }
+  };
+
+  test("on top of a landing CI has not passed it is tested by itself at the same time: that pass lands it while the other run still goes", async () => {
+    const r = await bothWays(() => "running", () => "success");
+    expect(r.code).toBe(0);
+    expect(r.stackOn).toBe(r.top);
+    expect(r.asked.slice(1)).toEqual([r.line]);
+    expect(r.onMain).toBe(true);
+  }, T);
+
+  test("red on top of a landing CI has not passed: its pass by itself lands it; on top of one CI passed, the red is its own", async () => {
+    const other = await bothWays(() => "failure", () => "success");
+    expect(other.code).toBe(0);
+    expect(other.asked.slice(1)).toEqual([other.line]);
+    const its = await bothWays(() => "failure", () => "success", true);
+    expect(its.code).toBe(7);
+    expect(its.asked.length).toBe(1);
+  }, T);
+
+  test("red by itself: it is the change's own once the run on top of the others is red too, and none when that one passes", async () => {
+    let looks = 0;
+    const late = (verdict: "success" | "failure") => () => (++looks > 12 ? verdict : "running");
+    const red = await bothWays(late("failure"), () => "failure");
+    expect(red.code).toBe(7);
+    looks = 0;
+    const passes = await bothWays(late("success"), (w) => (w.asked.length < 3 ? "failure" : "success"));
+    expect(passes.code).toBe(0);
   }, T);
 
   test("its turn comes while CI still runs on the very tree it would land: it keeps its turn and waits for that run", async () => {
