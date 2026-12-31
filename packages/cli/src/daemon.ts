@@ -28902,24 +28902,35 @@ function isSyncPaused(): boolean {
 // queued behind the ones that mattered. The server's answer is stable for a
 // given (session, path, git root), so remember what it confirmed and send only
 // what changed: a new transcript, a moved checkout, or a row the earlier boot
-// never reached.
+// never reached. A session the server said it has no row for is remembered too
+// (unknownToServer), and sent again once this daemon holds a conversation for
+// it. Until 2026-12-31 those went out on every start: 5,956 calls to repair 2.
 export function projectPathRepairKey(projectPath: string, gitRoot?: string, gitRemoteUrl?: string): string {
   return `${projectPath}\n${gitRoot ?? ""}\n${gitRemoteUrl ?? ""}`;
 }
 
+/** What is kept for a session the server had no row for when it was sent `key`. */
+export const unknownToServer = (key: string) => `no row\n${key}`;
+
 // Decide whether a transcript's path still needs to go to the server.
 // `confirmed` is the previous boot's session -> key map; a matching key means
 // the server already holds this exact path and git root for the session.
+// `keep` is what the next boot should compare against when nothing is sent.
 export function projectPathRepairNeeded(
   confirmed: Record<string, string>,
   sessionId: string,
   projectPath: string,
   gitRoot?: string,
   gitRemoteUrl?: string,
-): { key: string; send: boolean } {
+  hasConversation = true,
+): { key: string; send: boolean; keep: string } {
   const key = projectPathRepairKey(projectPath, gitRoot, gitRemoteUrl);
-  return { key, send: confirmed[sessionId] !== key };
+  const keep = confirmed[sessionId] === unknownToServer(key) && !hasConversation ? unknownToServer(key) : key;
+  return { key, send: confirmed[sessionId] !== keep, keep };
 }
+
+/** How many answers a sweep gathers between saves: a start every ten minutes (a release each) never finished one. */
+const PATH_REPAIRS_SAVE_EVERY = 250;
 
 function readProjectPathRepairs(): Record<string, string> {
   try {
@@ -28947,9 +28958,9 @@ export async function repairProjectPaths(syncService: SyncService, config: Confi
   // Rebuilt from this boot's transcripts only, so entries for deleted
   // transcripts fall away instead of accumulating forever.
   const nextConfirmed: Record<string, string> = {};
-  // Only sessions this daemon has a conversation for can be marked confirmed:
-  // for an unknown session the server answers { updated: false } whether the
-  // row is right or missing, and a row created later must still get swept.
+  // A server from before `known` answers { updated: false } whether the row is
+  // right or missing, so from it only a session this daemon has a conversation
+  // for can be marked confirmed: a row created later must still get swept.
   const knownConversations = readConversationCache();
   let skipped = 0;
   let sent = 0;
@@ -28994,15 +29005,18 @@ export async function repairProjectPaths(syncService: SyncService, config: Confi
     if (transcriptScopeRefusal(projectPath, config)) return;
     checked++;
     const { root: gitRoot, remote } = await resolveRepoRoot(projectPath);
-    const plan = projectPathRepairNeeded(confirmed, sessionId, projectPath, gitRoot, remote);
+    const plan = projectPathRepairNeeded(confirmed, sessionId, projectPath, gitRoot, remote, !!knownConversations[sessionId]);
     if (!plan.send) {
       skipped++;
-      nextConfirmed[sessionId] = plan.key;
+      nextConfirmed[sessionId] = plan.keep;
       return;
     }
     sent++;
     const result = await syncService.updateProjectPath(sessionId, projectPath, gitRoot, remote);
-    if (result && knownConversations[sessionId]) nextConfirmed[sessionId] = plan.key;
+    if (result?.known === false) nextConfirmed[sessionId] = unknownToServer(plan.key);
+    else if (result && (result.known || result.updated || knownConversations[sessionId])) nextConfirmed[sessionId] = plan.key;
+    // The transcripts not reached yet keep what an earlier boot learned of them.
+    if (sent % PATH_REPAIRS_SAVE_EVERY === 0) persistProjectPathRepairs({ ...confirmed, ...nextConfirmed });
     if (result?.updated) {
       repaired++;
       log(`Repaired path for ${sessionId.slice(0, 8)}: ${projectPath}`);

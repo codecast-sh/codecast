@@ -1872,7 +1872,7 @@ export class SyncService {
     } catch {}
   }
 
-  async updateProjectPath(sessionId: string, projectPath: string, gitRoot?: string, gitRemoteUrl?: string): Promise<{ updated: boolean } | null> {
+  async updateProjectPath(sessionId: string, projectPath: string, gitRoot?: string, gitRemoteUrl?: string): Promise<{ updated: boolean; known?: boolean } | null> {
     try {
       const result = await this.mutate("conversations:updateProjectPath" as any, {
         session_id: sessionId,
@@ -1882,7 +1882,7 @@ export class SyncService {
         device_id: deviceId(),
         api_token: this.apiToken,
       });
-      return result as { updated: boolean } | null;
+      return result as { updated: boolean; known?: boolean } | null;
     } catch {
       return null;
     }
