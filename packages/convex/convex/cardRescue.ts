@@ -6,7 +6,7 @@
 //     left it is listed on its task. A day without an answer from the role or the task ends in its person seeing it;
 //   - a reader that can no longer give a verdict is replaced on the same version, three times at most, spaced out so a
 //     sleeping machine has time to come back, on a machine whose Claude account has room (lib/readerMachine.ts); with
-//     none the card waits and no try is used. One waiting on a person's answer keeps its seat for a
+//     none the card waits, a day at most, and no try is used. One waiting on a person's answer keeps its seat for a
 //     night, and then the card goes on without it. A start counts within the daily limit of the asker's role, like the
 //     asker's own; with no room for all it owes, none starts and no try is used: the card waits for midnight UTC, and
 //     its asker and that role's session are told so, once a day (holdAtLimit);
@@ -67,13 +67,15 @@ export const STALE_MS = 72 * HOUR;
 export const STALE_ASKER_MS = 24 * HOUR;
 /** How long its role, or whoever reads the task it is listed on, has before its person sees it. */
 export const STALE_LAST_MS = 24 * HOUR;
+/** How long a card waits for a machine with room before it goes on as if its starts were used up. */
+export const NO_ROOM_MS = 24 * HOUR;
 const CARDS_READ = 200;
 
 type AskerOwner = { to: "asker"; session: Conv };
 type RoleOwner = { to: "role"; role: Doc<"org_roles"> };
 type Owner = AskerOwner | { to: "holder"; session: Conv } | RoleOwner;
 export type Step =
-  | { kind: "wait"; why: string }
+  | { kind: "wait"; why: string; noRoom?: true }
   | { kind: "start"; angles: ReaderAngle[]; role?: Doc<"org_roles">; refused?: string }
   | { kind: "limit"; role: Doc<"org_roles"> }
   /** Asks whether an old card is still needed; without an owner it is listed on its task. */
@@ -145,6 +147,7 @@ async function stillTheirs(ctx: any, card: Card, told: NonNullable<NonNullable<C
 type Pass = { planned: Map<string, number>; reads: Map<string, Promise<number>>; machines: Map<string, Promise<ReaderMachine[]>> };
 
 const NO_ROOM = "no online machine with its folder has room on its Claude account";
+const waitForRoom: Step = { kind: "wait", why: NO_ROOM, noRoom: true };
 
 const refusedByReaders = (card: Card) => (card.checks ?? []).some((c) => c.verdict !== "pass");
 
@@ -187,10 +190,10 @@ async function machineFor(ctx: any, asker: Conv, now: number, pass?: Pass): Prom
  *  the next try that is due starts once a person has changed it. */
 async function startStep(ctx: any, asker: Conv, angles: ReaderAngle[], now: number, pass?: Pass): Promise<Step> {
   const role: Doc<"org_roles"> | undefined = (await roleOfStart(ctx, asker))?.role;
-  if (!role) return (await machineFor(ctx, asker, now, pass)) ? { kind: "start", angles } : { kind: "wait", why: NO_ROOM };
+  if (!role) return (await machineFor(ctx, asker, now, pass)) ? { kind: "start", angles } : waitForRoom;
   const refusal = await startRefusal(ctx, role, { count: angles.length, planned: pass?.planned.get(String(role._id)), reads: pass?.reads });
   if (refusal?.limit) return { kind: "limit", role };
-  if (!refusal && !(await machineFor(ctx, asker, now, pass))) return { kind: "wait", why: NO_ROOM };
+  if (!refusal && !(await machineFor(ctx, asker, now, pass))) return waitForRoom;
   return { kind: "start", angles, role, ...(refusal ? { refused: refusal.message } : {}) };
 }
 
@@ -220,7 +223,9 @@ export async function nextStep(ctx: any, card: Card, now: number, pass?: Pass): 
   if (reads) {
     const asker: Conv | null = states.has("unanswered") || rescue.starts >= RESTART_AFTER_MS.length ? null : await ctx.db.get(card.conversation_id);
     if (asker) {
-      return now - (rescue.started_at ?? 0) >= RESTART_AFTER_MS[rescue.starts] ? startStep(ctx, asker, gone, now, pass) : { kind: "wait", why: "its readers start again later" };
+      if (now - (rescue.started_at ?? 0) < RESTART_AFTER_MS[rescue.starts]) return { kind: "wait", why: "its readers start again later" };
+      const step = await startStep(ctx, asker, gone, now, pass);
+      if (step.kind !== "wait" || !step.noRoom || now - (rescue.no_room_since ?? now) < NO_ROOM_MS) return step;
     }
     if (!refused) return { kind: "show", why: "unread" };
   }
@@ -256,7 +261,7 @@ async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): 
 async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: number): Promise<void> {
   const rescue = card.read_rescue ?? { starts: 0 };
   // Counted before anything can refuse the start, so a card whose starts always fail still moves on.
-  await ctx.db.patch(card._id, { read_rescue: { ...rescue, starts: rescue.starts + 1, started_at: now }, ...limitWaitOver(card) });
+  await ctx.db.patch(card._id, { read_rescue: { ...rescue, starts: rescue.starts + 1, started_at: now, no_room_since: undefined }, ...limitWaitOver(card) });
   const asker: Conv = await ctx.db.get(card.conversation_id);
   const start = await gateStart(ctx, asker, angles.length);
   const machine = await machineFor(ctx, asker, now);
@@ -492,10 +497,15 @@ function startsByRole(plan: Planned[]): Record<string, number> {
 export const sweep = internalMutation({
   args: { dry: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
-    const plan = await planPass(ctx, Date.now(), args.dry);
+    const now = Date.now();
+    const plan = await planPass(ctx, now, args.dry);
     if (!args.dry) {
       for (const { card, step, picked } of plan) {
         if (step.kind !== "limit" && card.read_waits_until) await ctx.db.patch(card._id, limitWaitOver(card));
+        // Kept from the first pass that found no room until a machine has some again.
+        const rescue = card.read_rescue ?? { starts: 0 };
+        const noRoom = step.kind === "wait" && !!step.noRoom;
+        if (noRoom ? !rescue.no_room_since : step.kind === "limit" && rescue.no_room_since) await ctx.db.patch(card._id, { read_rescue: { ...rescue, no_room_since: noRoom ? now : undefined } });
         if (picked) await ctx.scheduler.runAfter(0, internal.cardRescue.move, { decision_id: card._id, picked: step.kind });
       }
     }
