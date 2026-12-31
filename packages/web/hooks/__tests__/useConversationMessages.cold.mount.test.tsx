@@ -30,7 +30,8 @@ function query(transport: string, fn: any, args: any): Promise<any> {
 }
 const client = { query: (fn: any, args: any) => query("socket", fn, args) };
 const convexReal = { ...(await import("convex/react")) };
-mock.module("convex/react", () => ({ ...convexReal, useConvex: () => client }));
+let signedIn = true;
+mock.module("convex/react", () => ({ ...convexReal, useConvex: () => client, useConvexAuth: () => ({ isAuthenticated: signedIn, isLoading: false }) }));
 const httpReal = { ...(await import("../../lib/httpQuery")) };
 mock.module("../../lib/httpQuery", () => ({ ...httpReal, httpQuery: (fn: any, args: any) => query("http", fn, args) }));
 const queryReal = { ...(await import("../useQueryNoThrow")) };
@@ -192,5 +193,34 @@ test("the live metadata settles a session opened from its saved row", async () =
     await view.rerender();
     expect(useInboxStore.getState().sessions[CONV]).toBeUndefined();
     expect(useInboxStore.getState().messages[CONV]?.length ?? 0).toBe(0);
+  } finally { meta = undefined; await view.close(); }
+});
+test("a null that came while the sign-in was lost never drops a saved session, also once it is back", async () => {
+  token = "test-reader";
+  meta = undefined;
+  const view = await mount(true);
+  try {
+    await act(async () => useInboxStore.setState({ sessions: { [CONV]: { _id: CONV, title: "Saved", message_count: 1, _fromHeld: true } } as any }));
+    signedIn = false;
+    meta = null;
+    await view.rerender();
+    signedIn = true; // the stranger's null is still in hand
+    await view.rerender();
+    expect(useInboxStore.getState().sessions[CONV]).toMatchObject({ title: "Saved" });
+    expect(view.node.textContent).toBe("The existing reply");
+  } finally { meta = undefined; signedIn = true; await view.close(); }
+});
+test("a role the server has since taken off leaves the saved session", async () => {
+  token = "test-reader";
+  meta = undefined;
+  const view = await mount(true);
+  try {
+    const held = { _id: CONV, title: "Saved", message_count: 1, org_role_id: "r1", standing_role_id: "r2" };
+    await act(async () => useInboxStore.setState({ sessions: { [CONV]: { ...held, _fromHeld: true } }, conversations: { [CONV]: held } } as any));
+    meta = { _id: CONV, title: "Live", user_id: "u1" };
+    await view.rerender();
+    for (const row of [useInboxStore.getState().sessions[CONV], useInboxStore.getState().conversations[CONV]]) {
+      expect(row).toMatchObject({ title: "Live", org_role_id: null, standing_role_id: null });
+    }
   } finally { meta = undefined; await view.close(); }
 });
