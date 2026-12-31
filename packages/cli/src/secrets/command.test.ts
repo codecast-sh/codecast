@@ -22,8 +22,11 @@ describe("cast vault on the wire", () => {
   // This machine's real daemon must not hear the reads a test makes.
   const realConfigDir = process.env.CODECAST_DIR;
   let configDir = "";
+  // The session a Vault call names is its process's own, the first of these set.
+  const realSession = process.env.CLAUDE_CODE_SESSION_ID;
   beforeEach(() => {
     clearWorkspaceCache();
+    process.env.CLAUDE_CODE_SESSION_ID = "s1";
     // Where a session's write lands is writeWorkspace.test.ts's; these name the workspace as a person's shell does.
     h.callingSession = undefined;
     stdout = "";
@@ -32,6 +35,8 @@ describe("cast vault on the wire", () => {
     process.env.CODECAST_DIR = configDir;
   });
   afterEach(() => {
+    if (realSession === undefined) delete process.env.CLAUDE_CODE_SESSION_ID;
+    else process.env.CLAUDE_CODE_SESSION_ID = realSession;
     if (realConfigDir === undefined) delete process.env.CODECAST_DIR;
     else process.env.CODECAST_DIR = realConfigDir;
   });
