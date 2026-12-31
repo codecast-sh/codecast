@@ -6,7 +6,7 @@
 //
 // No imports: the phone's bundle reaches this through hooks/pageEmbedQuery.
 
-type Row = { slug: string; gated?: boolean; missing?: true; version?: number; expires_at?: number };
+type Row = { slug: string; gated?: boolean; missing?: true; version?: number; kind?: string; expires_at?: number };
 
 /** HELD_BOUND_MS in packages/convex/convex/lib/heldCopies.ts: how long a copy may outlive a page's access. */
 const BOUND_MS = 360_000;
@@ -16,9 +16,10 @@ const confirmed = new Set<string>();
 const waiting = new Set<() => void>();
 let onClosed: ((slugs: string[]) => void) | undefined;
 
-/** The version of a page that may be kept and drawn here, or undefined. */
+/** The version of a page that may be kept and drawn here, or undefined. A bundle is several files at an address of
+ *  its own, so it is never asked for. */
 export function keepableVersion(row: Row | undefined): number | undefined {
-  return row && row.gated === false && !row.missing && !row.expires_at && row.version ? row.version : undefined;
+  return row && row.gated === false && !row.missing && !row.expires_at && row.kind !== "bundle" && row.version ? row.version : undefined;
 }
 
 /** Every answer the server gives about pages passes here, whichever feed asked. */
