@@ -24,7 +24,9 @@ for (const key of ['answer_index', 'answer_label', 'answer_verdict', 'answered_b
 const card = { ...pending, _id: `frozen:${handle}`, conversation_id: `frozen:${session}`, until: { at: old, then: consequence.trim() }, status: 'pending' };
 const current = { ...(moved ? pending : live.decision), status: moved ? 'pending' : 'answered', until: moved ? { at: next, then: consequence.trim() } : { at: old, then: consequence.trim() } };
 const currentText = `${JSON.stringify({ decision: current, task: live.task ?? null }, null, 2)}\n`;
-const captured_at = new Date().toISOString();
+// The wake lands a minute after the time passed, or after the answer that made it obsolete: a moved time is still ahead then.
+const answeredAt = moved ? 0 : Number(live.decision.resolved_at ?? 0);
+const captured_at = new Date(Math.max(old, answeredAt) + 60_000).toISOString();
 const source = {
   captured_at,
   card,
