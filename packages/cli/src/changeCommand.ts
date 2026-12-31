@@ -8,11 +8,12 @@ import { c, fmt } from "./colors.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { formatRelativeTime } from "./formatter.js";
 import type { FlowDeps } from "./flowCommand.js";
+import { poolWorkspace } from "./flowFind.js";
 import type { GroupDeps } from "./commandGroupTypes.js";
 import { workspaceArgs } from "./resolveWorkspace.js";
 import { stdinText } from "./sendBody.js";
 
-type Deps = Pick<FlowDeps, "cliPost" | "callingSession" | "readWorkspace" | "realCwd">;
+type Deps = FlowDeps;
 const NOTE_KINDS: ChangeNoteKind[] = ["note", "progress", "blocker", "review"];
 const TONE: Record<ChangeTone, string> = { yellow: c.yellow, blue: c.blue, orange: c.yellow, red: c.red, green: c.green, muted: c.dim, dim: c.dim };
 
@@ -116,7 +117,7 @@ export function registerChangeCommand(program: Command, group: GroupDeps): void 
     .option("--json", "Output as JSON (an array of change rows)")
     .action(verb(async (o: { task?: string; repo?: string; mine?: boolean; all?: boolean; team?: string; limit: number; json?: boolean }) => {
       const rows: CodeChangeRow[] = await post("list", {
-        ...(o.task ? { task: o.task } : workspaceArgs(await deps.readWorkspace(o.team))),
+        ...(o.task ? { task: o.task } : workspaceArgs((await poolWorkspace(deps, o.team)).ws)),
         ...(o.repo ? { repository: o.repo } : {}), ...(o.mine ? { mine: true } : {}), ...(o.all || o.task ? {} : { open: true }), limit: o.limit,
       });
       if (o.json) return json(rows);

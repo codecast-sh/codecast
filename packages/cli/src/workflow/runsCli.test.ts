@@ -120,6 +120,9 @@ test("the detail names each station with its label, time, outcome and session, a
   const out = formatRunDetail(run, new Map([["triage", "Triage"], ["build", "Build"]]), now);
   expect(out).toContain("Fix flow ct-9  running  r1");
   expect(out).toContain("machine dev-123");
+  const forChange = { ...run, change_short_id: "chg-2", task_short_id: "ct-9" };
+  expect(formatRunDetail({ ...forChange, task_title: "The task" }, new Map(), now)).toContain(" chg-2 for ct-9 ");
+  expect(formatRunDetail(forChange, new Map(), now)).not.toContain("ct-9");
   const named = formatRunDetail({ ...run, runner_device_name: "jb-m5-max" }, new Map(), now);
   expect(named).toContain("machine jb-m5-max");
   expect(named).not.toContain("dev-123");

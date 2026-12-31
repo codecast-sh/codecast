@@ -1,5 +1,6 @@
 // A carrier: the task a run of a change rides on when its flow needs a task and it has none (docs/architecture/changes.md
-// CH8). It is never its change's task; `carrier_of` on it names the change, and it ends with it.
+// CH8). It is never its change's task; `carrier_of` on it names the change, and it ends with it. It is bookkeeping
+// (`ephemeral`, task-graph.md TG9), which is what keeps it out of lists, counts and notifications.
 import type { Doc } from "../_generated/dataModel";
 import { nextShortId } from "../counters";
 import { parseWorkspaceKey } from "./accessKeys";
@@ -16,7 +17,7 @@ export async function carrierFor(ctx: Ctx, change: Change, now: number): Promise
   const id = await ctx.db.insert("tasks", {
     user_id: change.user_id, workspace: change.workspace, ...(ws?.type === "team" ? { team_id: ws.teamId } : {}), carrier_of: change._id,
     short_id: await nextShortId(ctx.db, "ct"), title: `Run of ${change.short_id}`, description: "", task_type: "chore", status: "open", priority: "medium",
-    source: "agent", attempt_count: 0, created_at: now, updated_at: now,
+    source: "agent", ephemeral: true, attempt_count: 0, created_at: now, updated_at: now,
   });
   return (await ctx.db.get(id))!;
 }
