@@ -14,6 +14,7 @@ import type { OrgTree } from '@codecast/web/components/org/orgTypes';
 import { canEditRole } from '@codecast/web/lib/scopePage';
 import { ledgerLines, moveRoleBackLedger } from '@codecast/web/components/consequential/roleOnline';
 import { ROLE_STAYS_LABEL, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, roleFailoverStays, roleFailoverTag, roleHostUpdateWords, roleMoveNowBillsUnder } from '@codecast/shared/contracts/roleFailover';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { useRoleMoveBack } from '@codecast/web/hooks/useRoleMoveBack';
 import { useRoleHostUpdate } from '@codecast/web/hooks/useRoleHostUpdate';
 import { appAlert } from '@/lib/popups';
@@ -66,7 +67,7 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
           <Text style={styles.note}>{facts}</Text>
           <View style={styles.acts}>
             {update && (update.state === 'ok' || update.state === 'failed') && (
-              <Pressable onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); update.press().catch((e) => appAlert('Not updated', e instanceof Error ? e.message : 'Try again')); }} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-update">
+              <Pressable onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); update.press().catch((e) => { if (!wasDispatchFailureReported(e)) appAlert('Not updated', e instanceof Error ? e.message : 'Try again'); }); }} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-update">
                 <Text style={styles.actText}>{update.state === 'failed' ? 'Retry' : 'Update'}</Text>
               </Pressable>
             )}

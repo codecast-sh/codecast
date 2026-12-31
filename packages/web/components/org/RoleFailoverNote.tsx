@@ -12,7 +12,7 @@ import { ArrowRight, Check, Download, MonitorUp, TriangleAlert, Undo2 } from "lu
 import { ROLE_STAYS_LABEL, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, roleFailoverStays, roleFailoverTag, roleHostUpdateWords, roleMoveNowBillsUnder, type MoveBackState, type RoleFailover } from "@codecast/shared/contracts/roleFailover";
 import { useRoleHostUpdate, type RoleHostUpdate } from "../../hooks/useRoleHostUpdate";
 import { useRoleMoveBack } from "../../hooks/useRoleMoveBack";
-import { toast } from "sonner";
+import { toastWriteError } from "../../lib/dispatchBinding";
 import { cn } from "../../lib/utils";
 import { OrgButton } from "./OrgButton";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
@@ -74,7 +74,7 @@ export function RoleFailoverNote({ role, failover: f, viewerId, nameOf, onMoveBa
         <OrgButton size="sm" onClick={press} disabled={back === "offline"} title={back === "offline" ? moveBackRefusal(f, back, nameOf) : undefined} data-failover-back={back}><Undo2 className="w-3 h-3" /> Move back</OrgButton>
       )}
       {f.to && onKeep && <OrgButton size="sm" onClick={onKeep} data-failover-keep><Check className="w-3 h-3" /> Keep here</OrgButton>}
-      {update && (update.state === "ok" || update.state === "failed") && <OrgButton size="sm" onClick={() => update.press().catch((e) => toast.error(e instanceof Error ? e.message : "The update could not be asked for"))} title={`Update Codecast on ${f.from.label}`} data-failover-update={update.state}><Download className="w-3 h-3" /> {update.state === "failed" ? "Retry" : "Update"}</OrgButton>}
+      {update && (update.state === "ok" || update.state === "failed") && <OrgButton size="sm" onClick={() => update.press().catch((e) => toastWriteError(e, "The update could not be asked for"))} title={`Update Codecast on ${f.from.label}`} data-failover-update={update.state}><Download className="w-3 h-3" /> {update.state === "failed" ? "Retry" : "Update"}</OrgButton>}
       {next && <OrgButton size="sm" onClick={() => (nextUnder ? setReviewing(true) : onMoveNow!(next.device_id))} title={`Move to ${next.label}`} data-failover-now={next.device_id}><MonitorUp className="w-3 h-3" /> Move now</OrgButton>}
       {reviewing && next && (
         <SwitchReview
