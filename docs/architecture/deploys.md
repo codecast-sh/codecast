@@ -1236,3 +1236,19 @@ Landings vary little, so they show a clock time; the way there varies by hours
 with each round of fixes, so it shows the middle half as a span. Fewer than
 five trips to compare, or a change that waits on a person, an account, a press,
 a pause or red CI, has no time.
+
+## DP23. Track is the second view of the same changes
+
+List and Track switch at the top of the page (`view=track` in the address, kept
+per viewer with the page's other filters). Both read one hook
+(`components/deploys/useOnTheWay.ts`) and open the same detail (`RunBody.tsx`),
+so a change is never in two states at once.
+
+Track (`TrackView.tsx`) draws one rail from Not sent through Check, Review, Fix
+and Merge line to `main`, then a line to every target. Across says where a
+change is (`lib/deploys/track.ts stationOfChange`); height says how it does:
+stuck above the rail, moving on it under its session, on hold below. Not sent
+holds open changes and pull requests that no Ship run carries. A count on top
+dims everything else. A press opens a change beside the rail, and a target
+opens its board (DP12). Below 1080px of room the stations stack in the same
+order.

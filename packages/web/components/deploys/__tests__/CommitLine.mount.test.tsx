@@ -1,4 +1,4 @@
-// The Deploys page's commit list, mounted on the real store: each change once with its person, session, steps and time,
+// The Deploys page's two views of every change, mounted on the real store: each change once with its person, session, steps and time,
 // read down toward live, and what is in one behind a press. Only Convex is faked.
 import { afterAll, expect, mock, test } from "bun:test";
 import { act } from "react";
@@ -23,6 +23,7 @@ const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { CommitLine } = await import("../CommitLine");
+const { TrackView } = await import("../TrackView");
 afterAll(() => { closeDomWindow(dom); restore(); });
 
 const MIN = 60_000, NOW = Date.now(), TEAM = "team1", sha = (c: string) => c.repeat(40);
@@ -38,13 +39,13 @@ const runs = [
 ];
 const shippers = [1, 2, 3, 4, 5, 6, 7].map((i) => ({ run_id: `s${i}`, task_short_id: null, merged_sha: null, spawner_conversation_id: null, user_id: null, stand_in: false, created_at: NOW - i * 1000 * MIN, merged_at: NOW - i * 1000 * MIN + 60 * MIN, landing_at: NOW - i * 1000 * MIN + 52 * MIN }));
 
-function mount(props: object = {}) {
+function mount(props: object = {}, View: any = CommitLine) {
   useInboxStore.setState({ currentUser: { _id: "u2" }, clientState: { ui: { active_team_id: TEAM } }, teamMembers: [{ _id: "u1", name: "Ana Ruiz", roster_team: TEAM }] } as any);
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   const deploys = [...[1, 2, 3, 4, 5, 6].map((i) => deploy(`dp-${i}`, NOW - i * 1000 * MIN)), deploy("dp-9", NOW - 30 * MIN, { commit_rows: [{ sha: sha("c"), subject: "Went out", author: "Ben Oak" }] })];
-  act(() => root.render(<MemoryRouter><CommitLine targets={[target] as any} deploys={deploys as any} productions={[]} shipping={{ runs, shippers } as any} pulse={pulse as any} checkouts={[{ path: "/r", repository: "o/r", branch: "main", upstream: null } as any]} me="u2" now={NOW} {...props} /></MemoryRouter>));
+  act(() => root.render(<MemoryRouter><View targets={[target] as any} deploys={deploys as any} productions={[]} shipping={{ runs, shippers } as any} pulse={pulse as any} checkouts={[{ path: "/r", repository: "o/r", branch: "main", upstream: null } as any]} me="u2" now={NOW} {...props} /></MemoryRouter>));
   return { host, group: (g: string) => host.querySelector(`[data-commit-group="${g}"]`)!, unmount: () => act(() => root.unmount()) };
 }
 const click = (el: Element | null) => act(() => (el as HTMLElement).click());
@@ -115,4 +116,49 @@ test("everything read and nothing waiting says so; a failed read of the Ship run
   expect(host.querySelectorAll('[data-commit-group="way"] [data-commit-run]')).toHaveLength(3);
   expect(host.textContent).toContain("Ship runs can't be read right now");
   unmount();
+});
+
+test("the track stands each change at its station once, opens it beside the rail, and acts on nothing", () => {
+  const picked: string[] = [];
+  const pr = { repository: "o/r", number: 7, title: "Open pull", state: "open", created_at: NOW - MIN, updated_at: NOW - MIN };
+  const { host, unmount } = mount({ prs: [pr], onTarget: (x: any) => picked.push(x.name) }, TrackView);
+  const stage = (s: string) => host.querySelector(`[data-stage="${s}"]`)!;
+  expect(host.querySelectorAll('[data-track-run="Early"], [data-track-run="Landing"], [data-track-run="Broken"]')).toHaveLength(3);
+  expect(stage("land").querySelector('[data-track-run="Landing"]')).not.toBeNull();
+  expect(stage("fix").querySelector('[data-track-run="Broken"]')).not.toBeNull();
+  expect(stage("unsent").querySelector("[data-track-pile]")).not.toBeNull();
+  expect(stage("live").textContent).toContain("1 not live yet");
+  expect(host.querySelector('[data-track-run="Old"]')).toBeNull();
+
+  click(host.querySelector('[data-track-filter="moving"]'));
+  expect(host.querySelector('[data-track-run="Landing"]')!.hasAttribute("data-dim")).toBe(false);
+  click(host.querySelector('[data-track-run="Early"]'));
+  const panel = host.querySelector("[data-track-panel]")!;
+  expect(panel.textContent).toContain("Two findings left");
+  expect(panel.querySelector("[data-commit-forecast]")!.textContent).toContain("On main in");
+  act(() => { panel.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(host.querySelector("[data-track-panel]")).toBeNull();
+
+  click(host.querySelector('[data-track-target="web"]'));
+  expect(picked).toEqual(["web"]);
+  expect(host.querySelector("[data-deploy-go], [data-deploy-rollback], [data-deploy-pause]")).toBeNull();
+  unmount();
+});
+
+test("the track counts nothing before the shipping list is read", () => {
+  const { host, unmount } = mount({ shipping: null, prs: null, onTarget: () => {} }, TrackView);
+  expect(host.querySelector(".trk-sum")!.textContent).toBe("–stuck");
+  unmount();
+});
+
+test("the track names a target it could not read, and never calls everything live over it", () => {
+  const empty = { ...target.queue, commits: 0, shown: 0, groups: [] };
+  const targets = (state: object) => [{ ...target, queue: empty }, { ...target, _id: "backend", name: "backend", queue: { ...empty, ...state } }];
+  const blind = mount({ targets: targets({ known: false }), prs: [], onTarget: () => {} }, TrackView);
+  expect(blind.host.querySelector('[data-track-unread="backend"]')).not.toBeNull();
+  expect(blind.host.querySelector(".trk-main")!.textContent).toBe("main");
+  blind.unmount();
+  const read = mount({ targets: targets({}), prs: [], onTarget: () => {} }, TrackView);
+  expect(read.host.querySelector(".trk-main")!.textContent).toBe("mainall live");
+  read.unmount();
 });
