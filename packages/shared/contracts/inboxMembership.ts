@@ -191,8 +191,9 @@ export function liftsAskingSession(d: StackedAskRow & { priority_card?: unknown 
 // on the answer), a command run (it already ran), an access approval (the
 // action on the person's accounts already happened), a silent card (it
 // delivers nothing), an approval card (it is answered once: its answer merges,
-// revises or drops the change), and a role's answer under a grant (reopened
-// through its own path). ONE rule for the dispatch guard, the server's settle hook and the
+// revises or drops the change), a plan review (it names one round, and a
+// change of mind is said on the next), and a role's answer under a grant
+// (reopened through its own path). ONE rule for the dispatch guard, the server's settle hook and the
 // web store, so no rail accepts what another refuses.
 export interface ChangeableAnswerRow {
   status: string;
@@ -202,10 +203,11 @@ export interface ChangeableAnswerRow {
   category?: string;
   silent?: boolean;
   approval_card?: boolean;
+  plan_review?: unknown;
 }
 
 export function answerOpenToChange(d: ChangeableAnswerRow): boolean {
-  return d.status === "answered" && !d.workflow_run_id && !d.run && d.category !== "access" && !d.silent && !d.approval_card && d.answered_by?.kind !== "role";
+  return d.status === "answered" && !d.workflow_run_id && !d.run && d.category !== "access" && !d.silent && !d.approval_card && !d.plan_review && d.answered_by?.kind !== "role";
 }
 
 // ── The owners model (team feature session_owners) ─────────────────────────

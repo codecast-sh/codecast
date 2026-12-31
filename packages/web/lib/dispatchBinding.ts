@@ -16,6 +16,7 @@ import { CODE_CHANGE_ACTIONS } from "../store/codeChangesSlice";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
 import { offerRollbackToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
+import { settlePlanPress } from "./planReviewPress";
 import { deadRecordingPress } from "./calls/recordingPress";
 import { storableActionArgs } from "./tabSafePath";
 import { getWriteLog, recordWrite } from "../store/writeLog";
@@ -98,6 +99,8 @@ export function makeDispatchBinding(
         // the server answers since (store settleAckedLocks).
         const settled = locksSettledByAck(action, meta?.locks);
         if (settled.length) useInboxStore.getState().settleAckedLocks(settled);
+        // A refused plan answer comes back as a result, from the outbox too, when nobody waits for it.
+        if (action === "answerPlanReview") settlePlanPress(args, res);
         return res;
       },
       (err) => { settle({ err }); throw err; },
@@ -174,6 +177,8 @@ const CALLER_REPORTED_ACTIONS = new Set([
   // Re-ask: the button reads "Re-ask refused" with the server's words on hover (components/line/widgets/ReaskRun).
   "reaskDecision",
   "trialReask",
+  // A plan card's answer: its bar takes the press back and says why (components/PlanReviewBar).
+  "answerPlanReview",
   // Live artifact writes: the live layer puts the rows back and says "Not saved: <why>" once per write.
   "applyLiveOps",
   "liveSendOps",
@@ -183,9 +188,10 @@ const CALLER_REPORTED_ACTIONS = new Set([
 // composer's batch is the person's state and works the same without them, so
 // a refusal (a backend from before quoteDrafts, a conversation since lost) is
 // news to nobody: no toast, no failure mark, no error report.
+// A plan's notes (savePlanNotes / removePlanNotes) are kept the same way, for a server from before plan rounds.
 // A thread's read mark is bookkeeping too: a refusal (the room or the message
 // is gone) leaves the old mark standing.
-const QUIET_ACTIONS = new Set(["saveQuoteDrafts", "removeQuoteDrafts", "markChatThreadViewed"]);
+const QUIET_ACTIONS = new Set(["saveQuoteDrafts", "removeQuoteDrafts", "markChatThreadViewed", "savePlanNotes", "removePlanNotes"]);
 
 // chat.markRead's refusal of a marker that was deleted or sits in another
 // room, from servers deployed before markRead stopped refusing it.
@@ -227,6 +233,7 @@ export function toastWriteError(error: unknown, fallback: string): void {
 /** The handler `_setDispatchError` takes: a dispatch gave up after its retries. */
 export function applyDispatchFailure(action: string, error: unknown, args?: unknown): void {
   if (action === "answerDecision" && Array.isArray(args) && isPermanentDispatchError(error)) releaseHeldAnswer(args[0], false);
+  if (action === "answerPlanReview" && isPermanentDispatchError(error)) settlePlanPress(args, { error: dispatchRefusalReason(humanizeConvexError(error, "")) }, false);
   if (QUIET_ACTIONS.has(action)) {
     console.warn(`[sync] ${action} not recorded`, error);
     return;

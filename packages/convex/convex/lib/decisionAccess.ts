@@ -16,6 +16,8 @@ import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer"
 import { verdictOfOption } from "@codecast/shared/contracts/changeCard";
 import { matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateReply";
 
+export { planReviewRefusal, sameReviewCard } from "./planReview";
+
 type DecisionRow = Doc<"session_decisions">;
 type Ctx = { db: any };
 

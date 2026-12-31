@@ -11,6 +11,9 @@ import { useApproveGate } from "../lib/passkeyPresence";
 import { useHeldOption } from "../lib/agentTabGuard";
 import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
 import { toast } from "sonner";
+import { useRouter } from "next/navigation";
+import { tActive } from "@codecast/shared/i18n";
+import { planCardOptions, planCardRoute } from "../lib/planReview";
 
 // What a queue item asks and the three gestures that settle it: answer an
 // option, answer in words, or dismiss. One model for every surface that
@@ -33,6 +36,10 @@ export function useDecisionAnswer(item: QueueItem | null) {
   // card, key or dock answers it for the person (lib/agentTabGuard).
   const held = useHeldOption(decisionRow);
 
+  // A plan's review card is answered on the plan's page, where its text and notes are: the card offers Open.
+  const planId = decisionRow?.plan_review?.plan_id ? String(decisionRow.plan_review.plan_id) : null;
+  const router = useRouter();
+
   const conversationId = item?.conversationId ?? null;
   const needsMessages = !!item && item.source !== "decide";
   const messages = useInboxStore((s) => (conversationId ? s.messages[conversationId] : undefined));
@@ -52,9 +59,11 @@ export function useDecisionAnswer(item: QueueItem | null) {
   const question = poll?.question.question ?? (item?.source === "decide" ? item.question : "");
   const options = useMemo(() => {
     if (!item) return [];
+    const plan = planCardOptions(planId, tActive("Open"));
+    if (plan) return plan;
     if (item.source === "decide") return item.options.map((o, index) => ({ label: o.label, description: o.description, index }));
     return poll ? visibleOptions(poll.question) : [];
-  }, [item, poll]);
+  }, [item, poll, planId]);
 
   // A usage/billing interstitial is not a decision about the work, and its
   // options commit real money: rendered un-answerable everywhere.
@@ -62,13 +71,18 @@ export function useDecisionAnswer(item: QueueItem | null) {
   // A terminal dialog (pollTakesWords), a permission card and a usage prompt
   // take only their options, never typed words.
   const isTerminalDialog = (!!poll && !pollTakesWords(poll.question)) || !!item?.isConfirmation;
-  const takesWords = !!item && !isPermissionCard && !isInfraDialog && !isTerminalDialog;
+  const takesWords = !!item && !planId && !isPermissionCard && !isInfraDialog && !isTerminalDialog;
 
   // A decision's answer hands back its dispatch, so a card that held its
   // buttons can tell a refusal from a write still on its way; NOT_CONFIRMED
   // when its passkey check was cancelled and nothing was sent.
   const answer = useCallback((index: number): Promise<unknown> | undefined => {
     if (!item) return;
+    const route = planCardRoute(planId);
+    if (route) {
+      router.push(route);
+      return Promise.resolve();
+    }
     if (item.source === "decide" && item.decisionId) {
       const id = item.decisionId;
       const why = held(index);
@@ -80,7 +94,7 @@ export function useDecisionAnswer(item: QueueItem | null) {
     } else if (poll) {
       sendToSession(item.conversationId, buildSingleAnswerPayload(poll.question, index, poll.toolUseId));
     }
-  }, [item, poll, answerDecision, gatedAnswer, held]);
+  }, [item, poll, planId, router, answerDecision, gatedAnswer, held]);
 
   // True when the words went out as the answer, so a surface says "sent" only then.
   const answerFreeText = useCallback((text: string): boolean => {

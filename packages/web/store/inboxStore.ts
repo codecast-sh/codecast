@@ -395,7 +395,8 @@ import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/setting
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
-import { isRecordedQuote, mirrorQuoteBatch, refileComments, type QuoteDraftWire } from "../lib/quoteDraftWire";
+import { isMirroredQuote, isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
+import { withPlanRound, writeBody, type PlanReviewActions, type PlanReviewMark } from "../lib/planReviewNotes";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
@@ -431,6 +432,7 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
+import { createPlanReviewSlice } from "./planReviewSlice";
 import { workingSetRowOf } from "./workingSetRow";
 import { createSessionTagSlice, type SessionTagSliceActions } from "./sessionTagSlice";
 import { adoptDecisionDraft } from "./decisionAnswering";
@@ -1657,7 +1659,7 @@ export type DecisionHop = { role_id: string; recommendation?: number; note?: str
 // `agent_tab`: the recorded route (convex lib/answerRoute.ts).
 export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?: string; agent_tab?: boolean };
 
-export type SessionDecisionItem = {
+export type SessionDecisionItem = PlanReviewMark & {
   _id: string;
   short_id?: string;
   conversation_id: string;
@@ -6519,7 +6521,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, CodeChangesSliceActions, TrialSliceActions, ExpectationsSliceActions, ClosedDocsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, PlanReviewActions, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, CodeChangesSliceActions, TrialSliceActions, ExpectationsSliceActions, ClosedDocsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -6731,8 +6733,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   commitReviewComment: (conversationId: string, id: string, body: string) => void;
   /** `sent`: the item rides a message that stamps its record, so the record stays. */
   removeReviewComment: (conversationId: string, id: string, sent?: boolean) => void;
-  /** Re-file the comments of one message key under another, in one write: each keeps its id, so an editor open on one carries on. */
-  moveReviewComments: (conversationId: string, from: string, to: string) => void;
   applyReviewVerdict: (conversationId: string, item: PendingComment) => void;
   clearReviewVerdict: (conversationId: string, id: string) => void;
   /** `sent`: ids riding a message that stamps their records, which stay. */
@@ -10693,7 +10693,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // Each one then hands what it touched to the quote record once the write
   // commits (mirrorQuoteBatch: nothing unless the person turned it on).
   addReviewComment: sync(function (this: Draft, conversationId: string, comment: PendingComment) {
-    (this.reviewComments[conversationId] ??= []).push(comment);
+    (this.reviewComments[conversationId] ??= []).push(withPlanRound(this, conversationId, comment));
     afterCommit(() => mirrorQuoteBatch(get(), conversationId, [comment.id]));
   }),
   // Set a comment's note (may be empty → stays a bare quote). This is what the
@@ -10701,7 +10701,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   commitReviewComment: sync(function (this: Draft, conversationId: string, id: string, body: string) {
     const c = this.reviewComments[conversationId]?.find((c) => c.id === id);
     if (!c || c.body === body) return;
-    c.body = body;
+    writeBody(conversationId, c, body);
     afterCommit(() => mirrorQuoteBatch(get(), conversationId, [id]));
   }),
   // A typed verdict on a block: lands on the block's existing quote when it
@@ -10726,7 +10726,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const list = this.reviewComments[conversationId] ?? [];
     const removed = list.find((c) => c.id === id);
     if (!removed) return;
-    if (!sent && isRecordedQuote(conversationId, removed)) afterCommit(() => mirrorQuoteBatch(get(), conversationId, [], [id]));
+    if (!sent && isMirroredQuote(get(), conversationId, removed)) afterCommit(() => mirrorQuoteBatch(get(), conversationId, [], [id]));
     const next = list.filter((c) => c.id !== id);
     if (next.length) this.reviewComments[conversationId] = next;
     else delete this.reviewComments[conversationId];
@@ -10741,10 +10741,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.reviewActiveBlock = 0;
       this.reviewEditingId = null;
     }
-  }),
-  moveReviewComments: sync(function (this: Draft, conversationId: string, from: string, to: string) {
-    const ids = refileComments(this.reviewComments[conversationId], from, to);
-    if (ids.length) afterCommit(() => mirrorQuoteBatch(get(), conversationId, ids));
   }),
   clearReviewComments: sync(function (this: Draft, conversationId: string, sent?: string[]) {
     const list = this.reviewComments[conversationId];
@@ -16836,6 +16832,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   ...createAgentConnectionsSlice(),
   // Session owners under the session_owners model (store/sessionOwnersSlice.ts).
   ...createSessionOwnersSlice(),
+  ...createPlanReviewSlice(get),
   ...createSessionTagSlice(),
   ...createClaudeProfileSlice(),
   ...createAgentProfileSlice(),
@@ -16936,7 +16933,9 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   const row = draft.sessionDecisions[decisionId];
   // Open (pending, or still with its readers, whose people the page lets answer: takesAnswerFrom), or an answer on
   // record a person is changing (answerOpenToChange): the new pick is one more message, naming the answer it replaces.
-  if (!row || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row))) || (!("dismiss" in answer) && leavesFieldsOut(row, answer))) return;
+  // A plan review's card is answered by answerPlanReview alone (it names the round and carries the notes): a pick or words from any
+  // other screen would tell the agent "approved" with neither. Only a dismissal is the card's own.
+  if (!row || (row.plan_review && !("dismiss" in answer)) || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row))) || (!("dismiss" in answer) && leavesFieldsOut(row, answer))) return;
   const replaced = row.status === "answered" ? decisionAnswerLabel(row, { answer_index: row.answer_index, answer_text: row.answer_text, answer_json: row.answer_json }) : undefined;
   // A typed answer still waiting for its pause must not write the draft back.
   cancelDraftWrite(decisionDraftKey(decisionId));

@@ -84,6 +84,7 @@
     "./contracts/passReply": "./contracts/passReply.ts",
     "./contracts/passTurns": "./contracts/passTurns.ts",
     "./contracts/commandRun": "./contracts/commandRun.ts",
+    "./contracts/planReview": "./contracts/planReview.ts",
     "./contracts/lineSlug": "./contracts/lineSlug.ts",
     "./contracts/convexErrors": "./contracts/convexErrors.ts",
     "./contracts/orgChange": "./contracts/orgChange.ts",

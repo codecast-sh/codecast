@@ -185,6 +185,21 @@ describe("coverage map", () => {
     }
   });
 
+  test("the rows of a plan's review rounds (plan_rounds, plan_notes) go with the session, the plan, a whole team and the account", () => {
+    const steps = teamDeletionSteps();
+    for (const [table, index] of [["plan_rounds", "by_conversation"], ["plan_notes", "by_conversation"]] as const) {
+      expect({ table, session: CONVERSATION_ROW_TABLES.some(([t, i]) => t === table && i === index) }).toEqual({ table, session: true });
+    }
+    // The plan's own delete, whichever of the team's two plan indexes the delete reaches it by.
+    for (const by of ["by_team_id", "by_workspace"]) {
+      const step = steps.find((n) => n.table === "plans" && n.index === by)!;
+      for (const table of ["plan_rounds", "plan_notes"]) {
+        expect({ by, table, reached: step.children!.some((c) => c.table === table && c.field === "plan_id") }).toEqual({ by, table, reached: true });
+      }
+    }
+    // The account sweep is in accountDelete.test.ts. Leaving a team deletes no note: it belongs to the session, as a review comment does, and its writer loses sight of it with the access.
+  });
+
   test("a retired table whose rows were never purged stays defined and deleted with its workspace", () => {
     // priority_rechecks (pl-1199): milestones went, its rows did not.
     expect(tables.priority_rechecks).toBeDefined();

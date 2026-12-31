@@ -5,6 +5,9 @@ import { useParams, useRouter } from "next/navigation";
 import { useInboxStore, DocDetail, type DocItem } from "../../../store/inboxStore";
 import { useWorkspaceCollection } from "../../../hooks/useWorkspaceCollection";
 import { useSyncDocDetail } from "../../../hooks/useSyncDocs";
+import { usePlanDocReview } from "../../../hooks/useSyncPlanReview";
+import { PlanReviewBar } from "../../../components/PlanReviewBar";
+import { planUnderRevision } from "../../../lib/planReview";
 import { useOpenLinkedSession } from "../../../hooks/useOpenLinkedSession";
 import { DetailSplitLayout } from "../../../components/DetailSplitLayout";
 import { AuthGuard } from "../../../components/AuthGuard";
@@ -116,6 +119,10 @@ function DocDetailContent() {
   // open, whatever a cache still holds.
   const notADoc = detailResult === null;
   const data = notADoc ? undefined : detail || listItem;
+  // A plan document an agent waits on is read only and draws the round, as the plan page does (one rule: lib/planReview).
+  const planOfDoc = (data as any)?.plan_id ? String((data as any).plan_id) : undefined;
+  const planReview = usePlanDocReview(planOfDoc, planOfDoc ? String(data!._id) : undefined);
+  const underRevision = planUnderRevision(planReview.review?.standing);
 
   // The id may be a conversation's (malformed /docs/<conversationId> link).
   // When the server says "not a doc" and the id is a session we know, land in
@@ -218,7 +225,9 @@ function DocDetailContent() {
         <DocumentDetailLayout
           docId={doc._id}
           title={(doc as any).display_title ?? doc.title}
-          markdownContent={listItem?.content || doc.content || ""}
+          markdownContent={underRevision ? (planReview.roundText ?? detail?.content ?? "") : (listItem?.content || doc.content || "")}
+          editable={!underRevision}
+          reviewBar={planReview.review ? <PlanReviewBar review={planReview.review} reviewKey={`doc:${doc._id}`} shownHash={planReview.shownHash} /> : undefined}
           titleInBody
           backHref="/docs"
           linkedObjectId={doc._id}

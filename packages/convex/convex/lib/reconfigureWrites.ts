@@ -1,4 +1,5 @@
-// dispatch.ts: a gesture's patch as the server writes it, by the action that sent it.
+// dispatch.ts: a gesture's patch as the server writes it, by the action that sent it: a convCommand's reconfigure fields,
+// and nothing of a plan review's card.
 import type { Id } from "../_generated/dataModel";
 import { checkConversationAccess } from "../privacy";
 
@@ -9,6 +10,12 @@ import { checkConversationAccess } from "../privacy";
 const RECONFIGURE_WRITES = ["project_path", "git_root", "claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", "model", "effort", "agent_type"];
 
 export function withoutCommandWrites(action: string, actionArgs: unknown, patches: any): any {
+  // A plan review's card is answered by answerPlanReview alone (it writes the round, the notes and the one message): the
+  // paint the web makes of the answer rides no patch, which dispatch would refuse, since the answer carries no plan mark.
+  if (action === "answerPlanReview") {
+    const { session_decisions: _paint, ...rest } = patches ?? {};
+    return rest;
+  }
   if (action !== "convCommand" || !Array.isArray(actionArgs) || actionArgs[1] !== "reconfigureSession") return patches;
   const convId = actionArgs[0];
   const fields = typeof convId === "string" ? patches?.conversations?.[convId] : undefined;
