@@ -404,12 +404,11 @@ export function registerCloudCommand(program: Command): void {
       // Autoscale (Settings > Machines) lets a full fleet wake or launch a
       // host; a shared checkout is about one host and never scales.
       // A backend from before pools names no members: every host stays open.
-      const membersOf = (t: any): ReadonlySet<string> | undefined => (t.eligible_hosts ? new Set<string>(t.eligible_hosts) : undefined);
-      const eligible = membersOf(target);
-      const otherPools = new Set<string>(target.other_pool_hosts ?? []);
-      const autoscale = mode === "shared" || stay ? undefined : await autoscalePlanFor(client, api, token, askedHost, eligible);
-      const pick = (members = eligible, policy = autoscale) => chooseCloudHost(askedHost, say, {
-        fallback: mode !== "shared", stay, autoscale: policy, need, eligible: members, otherPools,
+      const scopeOf = (t: any): PoolScope => ({ ...(t.eligible_hosts ? { eligible: new Set<string>(t.eligible_hosts) } : {}), otherPools: new Set<string>(t.other_pool_hosts ?? []) });
+      const scope = scopeOf(target);
+      const autoscale = mode === "shared" || stay ? undefined : await autoscalePlanFor(client, api, token, askedHost, scope);
+      const pick = (within = scope, policy = autoscale) => chooseCloudHost(askedHost, say, {
+        fallback: mode !== "shared", stay, autoscale: policy, need, ...within,
       });
       let chosen: ReturnType<typeof chooseCloudHost>;
       try {
@@ -423,10 +422,10 @@ export function registerCloudCommand(program: Command): void {
                 live.routing_pool?.team !== target.routing_pool?.team || live.routing_pool?.name !== target.routing_pool?.name) {
               throw new Error("Placement changed while waiting for capacity");
             }
-            const members = membersOf(live);
-            const policy = await autoscalePlanFor(client, api, token, askedHost, members);
+            const within = scopeOf(live);
+            const policy = await autoscalePlanFor(client, api, token, askedHost, within);
             if (!policy) throw new Error("Autoscale is no longer available");
-            const again = pick(members, policy);
+            const again = pick(within, policy);
             if (!again.launch) return again;
             progress.step("launch");
             progress.host(`new ${again.launch.size}`, undefined, { host_id: again.from!.id, ...(again.from!.deviceId ? { host_device_id: again.from!.deviceId } : {}), why: again.why ?? "no room" });
@@ -589,16 +588,20 @@ export function registerCloudCommand(program: Command): void {
     }));
 }
 
+/** The machines a session may be placed on, and those of pools it is not in (convex placementScope). */
+type PoolScope = { eligible?: ReadonlySet<string>; otherPools: ReadonlySet<string> };
+
 /**
  * The autoscale plan a placement runs under: the user's policy whose template
  * is the asked host, else any policy that is on. Its template must be a host
  * this laptop manages (its registry holds the key that launches a copy). An
  * older backend without the query means no autoscale.
  */
-async function autoscalePlanFor(client: any, api: any, token: string, askedHost: string | undefined, eligible?: ReadonlySet<string>): Promise<import("./hostHeadroom.js").AutoscalePlan | undefined> {
+async function autoscalePlanFor(client: any, api: any, token: string, askedHost: string | undefined, scope: PoolScope): Promise<import("./hostHeadroom.js").AutoscalePlan | undefined> {
   let policies: Array<{ device_id: string; max_extra: number; size: string }> = [];
   try { policies = await client.query(api.cloud.autoscalePolicies, { api_token: token }); } catch { return undefined; }
-  const plans = policies.filter((p) => !eligible || eligible.has(p.device_id)).flatMap((p) => {
+  const { policiesInScope } = await import("./hostHeadroom.js");
+  const plans = policiesInScope(policies, scope).flatMap((p) => {
     const template = hostForDevice(p.device_id);
     return template ? [{ template, maxExtra: p.max_extra, size: p.size }] : [];
   });

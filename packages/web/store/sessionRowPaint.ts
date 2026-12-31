@@ -2,10 +2,12 @@
 // inside a store action's draft (inboxStore).
 import { paintClaudeProfile } from "./claudeProfileSlice";
 import { paintAgentProfile } from "./agentProfileSlice";
+import { folderTeam } from "../lib/recentProjectPaths";
 
 // A session row's folder: a stub's own (updateSessionProject), or a server row's through its reconfigureSession.
 export function paintSessionProject(draft: any, id: string, projectPath: string, gitRoot = projectPath, opts: { onlyExisting?: boolean } = {}) {
   dropFolderBoundTeamPick(draft, id, projectPath);
+  dropFolderBoundPoolPick(draft, id, projectPath);
   if (!draft.conversations[id] && !opts.onlyExisting) draft.conversations[id] = { _id: id } as any;
   for (const row of [draft.sessions[id], draft.conversations[id]] as any[]) {
     if (!row) continue;
@@ -38,6 +40,18 @@ export function paintReconfigure(draft: any, convId: string, args: Record<string
 export function dropFolderBoundTeamPick(draft: any, id: string, path: string) {
   for (const row of [draft.sessions[id], draft.conversations[id]] as any[]) {
     if (row?._team === "team" && (row.git_root || row.project_path) !== path) delete row._team;
+  }
+}
+
+// A pool takes one team's sessions, so a folder of another team drops the pick,
+// with the member it stamped: the server refuses a pool of another team. A
+// machine picked by name is binding and stays.
+export function dropFolderBoundPoolPick(draft: any, id: string, path: string) {
+  for (const row of [draft.sessions[id], draft.conversations[id]] as any[]) {
+    if (!row?.picked_pool || (row.git_root || row.project_path) === path || folderTeam(draft.recentProjects ?? [], path) === row.picked_pool.team) continue;
+    if (row.target_device_id === row.picked_device_id) row.target_device_id = null;
+    row.picked_device_id = null;
+    row.picked_pool = undefined;
   }
 }
 

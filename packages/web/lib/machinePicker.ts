@@ -355,6 +355,11 @@ export function initialMachinePick(row?: { owner_device_id?: string | null; pick
   return row?.owner_device_id ? null : (row?.picked_device_id ?? null);
 }
 
+/** The composer's own pick. One made by choosing a pool holds only while the row still carries the pool: a folder of another team drops it (sessionRowPaint). */
+export function pickInForce(pick: { id: string | null; pool: boolean }, row?: { picked_pool?: unknown }): string | null {
+  return pick.pool && row && !row.picked_pool ? null : pick.id;
+}
+
 /**
  * Where a session stranded on a dead machine can move with one click, or null
  * when it is not stranded. Stranded means its owner is offline and cannot be

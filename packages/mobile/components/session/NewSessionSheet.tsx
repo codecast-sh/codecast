@@ -18,10 +18,10 @@ import {
   AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
   poolChoices,
-  samePool,
   teamMachines,
   type RoutingPool,
 } from '@codecast/shared/contracts';
+import { folderTeam } from '@codecast/web/lib/recentProjectPaths';
 import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
 import { intendedMachineId, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
 import { lacksAgent, missingAgentReason } from '@codecast/web/lib/installedAgents';
@@ -273,15 +273,16 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // The folder's team, which decides whose pools and shared machines are offered (web's rule, sessionControls).
   const activeTeam = useInboxStore((s) => s.clientState.ui?.active_team_id ?? null);
   // A folder no project lists has no known team, so it is offered no pool.
-  const listedProject = recentProjects.find((p) => p.path === projectPath || p.checkouts?.includes(projectPath));
-  const sessionTeam = projectPath ? listedProject?.team_id : activeTeam;
+  const poolTeam = folderTeam(recentProjects, projectPath);
+  const sessionTeam = projectPath ? poolTeam : activeTeam;
+  // A pool picked for one team's folder does not follow to another team's, nor does the member it chose.
+  const pool = poolPick && poolPick.team === poolTeam ? poolPick : null;
+  const pickedId = poolPick && !pool ? null : deviceId;
   const { defaultDeviceId, devices, selectedDevice, selectedDeviceId, targetDeviceId } = useMemo(
-    () => newSessionMachine(teamMachines(rawDevices, sessionTeam, [deviceId, intendedDeviceId]), { picked: deviceId, intended: intendedDeviceId, projectPath }),
-    [rawDevices, sessionTeam, deviceId, intendedDeviceId, projectPath],
+    () => newSessionMachine(teamMachines(rawDevices, sessionTeam, [pickedId, intendedDeviceId]), { picked: pickedId, intended: intendedDeviceId, projectPath }),
+    [rawDevices, sessionTeam, pickedId, intendedDeviceId, projectPath],
   );
-  const pools = useMemo(() => poolChoices(teamMachines(rawDevices, sessionTeam)), [rawDevices, sessionTeam]);
-  // A pick made for one team's folder does not follow to another team's.
-  const pool = poolPick && poolPick.team === sessionTeam && selectedDevice && samePool(selectedDevice.routing_pool, poolPick) ? poolPick : null;
+  const pools = useMemo(() => (poolTeam ? poolChoices(teamMachines(rawDevices, poolTeam)) : []), [rawDevices, poolTeam]);
 
   // Deliver every launch choice to the session the sheet creates. They must ride
   // the CREATE itself, never a follow-up reconfigure: the create's server side
@@ -740,7 +741,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             // "Last used" for the next new session, on every device.
             useInboxStore.getState().updateClientUI({ last_picked_device_id: id });
             const picked = devices.find((d) => d.device_id === id);
-            if (picked && currentProject) setProjectPath(projectPathOnPick(picked, currentProject));
+            if (picked && currentProject && !inPool) setProjectPath(projectPathOnPick(picked, currentProject));
             setSubmitError(null);
           }}
         />

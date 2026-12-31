@@ -46,6 +46,7 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
+import { newSessionRepository } from "./lib/checkoutRepository";
 import { resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
@@ -1383,6 +1384,12 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       }
     }
     if (opts.target_pool) {
+      // The composer offers a pool by the project list's team, which a second clone gets from its repository's
+      // rule. Routing only: who reads the session was settled above, by the folder or the person's own pick.
+      if (!resolvedTeamId) {
+        const repository = await newSessionRepository(ctx, userId, mappings, conversationPath);
+        if (repository) resolvedTeamId = resolveTeamForPath(mappings, conversationPath, undefined, undefined, repository).teamId;
+      }
       if (!opts.target_device_id || runnerUserId !== userId || opts.target_pool.team !== resolvedTeamId ||
           (opts.cloud_device_id && opts.cloud_device_id !== opts.target_device_id)) throw new Error("Choose a pool for this project’s team");
       const member = await ctx.db.query("devices").withIndex("by_user_device", (q: any) =>

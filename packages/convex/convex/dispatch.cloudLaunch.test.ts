@@ -48,6 +48,20 @@ describe("createSession — dropdown-targeted cloud host launches (ct-49427)", (
     expect(commands(db)).toEqual(["cloud_spawn"]);
   });
 
+  test("a second clone takes the pool of its repository's team, and stays private to its owner", async () => {
+    const db = cloudDb();
+    const pool = { team: TEAM, name: "Workers" };
+    await db.patch("dev_host", { routing_pool: pool });
+    await db.insert("directory_team_mappings", { user_id: ME, path_prefix: "/Users/me/src/app", team_id: TEAM, auto_share: true, repository: "acme/app" });
+    const clone = { project_path: "/Users/me/src/app-2", git_root: "/Users/me/src/app-2" };
+    const args = { ...clone, target_device_id: HOST, cloud_device_id: HOST, target_picked: true, target_pool: pool };
+    await expect(create(db, args)).rejects.toThrow("Choose a pool");
+    await db.insert("conversations", { user_id: ME, ...clone, git_remote_url: "git@github.com:acme/app.git", started_at: 1, updated_at: 1 });
+    const row = await db.get(await create(db, args));
+    expect(row).toMatchObject({ team_id: TEAM, is_private: true, owner_device_id: HOST });
+    expect(row.auto_shared).toBeFalsy();
+  });
+
   test("the mobile shape (target_device_id = own host, no cloud_device_id, a /Users path) parks; isolated is dropped", async () => {
     const db = cloudDb();
     const id = await create(db, { target_device_id: HOST, isolated: true });
