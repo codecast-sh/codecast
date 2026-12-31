@@ -45,6 +45,22 @@ describe("cast trigger add: the agent and its pin", () => {
     expect(seen).toEqual(["opencode", "claude"]);
   });
 
+  it("does not check a profile on this machine while it cannot tell whose it is: an edit with no agent, or a definition it could not read", async () => {
+    const seen: string[] = [];
+    const deps = { profileProblem: (id: string, kind: string) => { seen.push(kind); return `${kind} profile "${id}" is not on this machine`; } };
+    expect((await run({ profile: "go", update: true }, deps)).said).toEqual([]);
+    const unread = await run({ profile: "go", as: "scout" }, { ...deps, definition: async () => { throw new Error("offline"); } });
+    expect(unread.said.join("\n")).not.toContain("is not on this machine");
+    expect(seen).toEqual([]);
+    await run({ agent: "opencode", profile: "go", update: true }, deps);
+    expect(seen).toEqual(["opencode"]);
+  });
+
+  it("names no command that does not exist when a profile id is wrong", async () => {
+    expect((await run({ profile: "Not An Id" })).error).toBe('"Not An Id" is not a profile id');
+    expect((await run({ agent: "opencode", profile: "Not An Id" })).error).toContain("cast opencode profile list");
+  });
+
   it("refuses --safe where the client has no fence", async () => {
     expect((await run({ agent: "cursor", safe: true })).error).toContain("cannot be fenced read-only");
     expect((await run({ agent: "cursor", mode: "propose" })).error).toContain("cannot be fenced read-only");

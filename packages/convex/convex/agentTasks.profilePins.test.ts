@@ -6,7 +6,11 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { OLD_DAEMON_PIN_ERROR } from "@codecast/shared/contracts/triggerAgent";
-import { parkedRunDroppedBy } from "./lib/agentTaskRows";
+import { stampInboxViewerFields } from "./conversations";
+import { parkedRunDroppedBy, runPinsOf } from "./lib/agentTaskRows";
+import { collectLiveActivitySessions } from "./lib/liveActivitySessions";
+import { ACCOUNT_ERROR_TEXT } from "./lib/poolLogins";
+import { projectAction } from "./syncLog";
 import { T0, TOKEN, pinWorld, taskOf } from "./pinWorld.testkit";
 
 setDefaultTimeout(60_000);
@@ -52,6 +56,23 @@ describe("--profile on a new trigger is the profile of the client it runs", () =
     await expect(create(w, { agent_type: "claude", profile: "claude-go", cc_account: "work" })).rejects.toThrow(/one of --account and --profile/);
     await expect(create(w, { agent_type: "opencode", opencode_profile: "go", claude_profile: "claude-go" })).rejects.toThrow(/runs under one profile/);
     expect(await stored(w)).toHaveLength(0);
+  });
+
+  test("spaces around a profile are dropped, on a create as on an edit", async () => {
+    const w = await pinWorld([]);
+    const id = idOf(await create(w, { agent_type: "opencode", profile: " go " }));
+    expect((await taskIn(w, id)).opencode_profile).toBe("go");
+    await edit(w, id, { profile: " two " });
+    expect((await taskIn(w, id)).opencode_profile).toBe("two");
+  });
+
+  test("profile beside a client's own profile field is refused, on a create and on an edit, and nothing changes", async () => {
+    const w = await pinWorld([]);
+    await expect(create(w, { agent_type: "opencode", profile: "go", opencode_profile: "two" })).rejects.toThrow(/Pass profile or opencode_profile, not both/);
+    expect(await stored(w)).toHaveLength(0);
+    const id = idOf(await create(w, { agent_type: "opencode", profile: "go" }));
+    await expect(edit(w, id, { profile: "two", claude_profile: "claude-go" })).rejects.toThrow(/Pass profile or claude_profile, not both/);
+    expect(pinsOf(await taskIn(w, id))).toEqual([undefined, undefined, undefined, "go"]);
   });
 
   test("a trigger that runs inside a session takes no profile, because it runs on the account that session runs on", async () => {
@@ -168,6 +189,41 @@ describe("a teammate who may see an OpenCode trigger", () => {
     // The owner reads the name, as before.
     expect(((await w.t.query(api.agentTasks.listTasks, { api_token: TOKEN, refs: [String(id)] })) as any[])[0].opencode_profile).toBe("go-two");
     expect(JSON.stringify(await w.t.query(api.agentTasks.listRevisions, { api_token: TOKEN, task_id: id }))).toContain("go-zen");
+  });
+});
+
+describe("the run of a trigger pinned to an OpenCode profile, read by a teammate who may read the owner's accounts", () => {
+  const task = { opencode_profile: "go-zen" } as any;
+  const failed = 'OpenCode could not start "go-zen": no such login';
+
+  test("carries the marker that keeps the profile's name with its owner, whether or not the machine had already put the profile on it", () => {
+    expect(runPinsOf(task, {})).toEqual({ opencode_profile: "go-zen", cc_pin_fixed: false });
+    expect(runPinsOf(task, { opencode_profile: "go-zen" })).toEqual({ cc_pin_fixed: false });
+    expect(runPinsOf(task, { opencode_profile: "go-zen", cc_pin_fixed: false })).toEqual({});
+    expect(runPinsOf({} as any, {})).toEqual({}); // a run nobody pinned is not marked
+  });
+
+  test("its start error names no profile in the inbox row, the sync log and the phone's live activity, and the owner reads it as written", async () => {
+    const now = Date.now();
+    const w = await pinWorld([{ session_id: "run", agent_type: "opencode", status: "active", session_error: failed }]);
+    const id = w.ids.convs[0];
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(id, runPinsOf(task, await ctx.db.get(id)));
+      for (const user_id of [w.ids.user, w.ids.mate]) await ctx.db.insert("managed_sessions", { session_id: `ms-${user_id}`, conversation_id: id, user_id, pid: 1, started_at: now, last_heartbeat: now, agent_status: "working", agent_status_updated_at: now });
+    });
+    const strip = async (viewer: any) => (await w.t.run((ctx: any) => collectLiveActivitySessions(ctx, viewer, now))).map((r: any) => r.detail);
+    expect([await strip(w.ids.mate), await strip(w.ids.user)]).toEqual([[ACCOUNT_ERROR_TEXT], [failed]]);
+    const conv = await w.row(id);
+    const inbox = async (viewer: any) => {
+      const row: any = { session_error: conv.session_error };
+      await stampInboxViewerFields(row, conv, viewer, null, async () => ({ name: "A", email: "a@x.com" }) as any);
+      return row.session_error;
+    };
+    expect([await inbox(w.ids.mate), await inbox(w.ids.user)]).toEqual([ACCOUNT_ERROR_TEXT, failed]);
+    const logged = { position: 1, entity_type: "conversations", entity_id: "c1", op: "upsert", access_owner: String(w.ids.user), access_grants: ["team:t1"], patch: { session_error: failed, opencode_profile: "go-zen", cc_pin_fixed: conv.cc_pin_fixed } } as any;
+    const cargo = (viewer: any) => projectAction(logged, { userId: String(viewer), heldKeys: new Set([`user:${viewer}`, "team:t1"]) }, true, {}).patch;
+    expect(cargo(w.ids.mate)).toEqual({ session_error: ACCOUNT_ERROR_TEXT, cc_pin_fixed: false });
+    expect(cargo(w.ids.user)).toMatchObject({ session_error: failed });
   });
 });
 

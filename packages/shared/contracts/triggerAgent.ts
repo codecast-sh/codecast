@@ -190,7 +190,7 @@ export function triggerRefusalOf(choice: TriggerAgentChoice): TriggerRefusal | n
       };
     }
     const ok = profile.kind === "claude" ? /^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile.id) : profile.kind === "codex" ? isCodexProfileId(profile.id) : isOpencodeProfileId(profile.id);
-    if (!ok) return { kind: "profile_name", cli: `"${profile.id}" is not a profile id: see ${profile.kind === "opencode" ? "cast opencode profile list" : "cast profiles ls"}`, plain: `"${profile.id}" is not a profile id` };
+    if (!ok) return { kind: "profile_name", cli: `"${profile.id}" is not a profile id${profile.kind === "opencode" ? ": see cast opencode profile list" : ""}`, plain: `"${profile.id}" is not a profile id` };
   }
   const def = choice.definition;
   const defName = def?.name ? ` "${def.name}"` : "";

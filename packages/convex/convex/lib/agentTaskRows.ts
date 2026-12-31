@@ -247,10 +247,12 @@ export function runPinsOf(
   conv: Pick<Doc<"conversations">, "cc_account" | "claude_profile" | "codex_profile" | "opencode_profile" | "cc_pin_fixed" | "cc_account_auto">,
 ): Record<string, unknown> {
   // A Codex or OpenCode run is no Claude account's: its profile goes on the row unless the row already has one, which
-  // is the one the run launched under and keeps whatever a later edit of the trigger says. cc_pin_fixed is the
-  // Claude account rules' marker, so it stays unset.
+  // is the one the run launched under and keeps whatever a later edit of the trigger says. cc_pin_fixed is false: no
+  // Claude account rule holds the run, and a reader who is not the trigger's owner is told no profile name (pinKeptFrom).
   if (!task.originating_conversation_id && !task.claude_profile && !task.cc_account) {
-    return Object.fromEntries((["codex_profile", "opencode_profile"] as const).filter((f) => task[f] && !conv[f]).map((f) => [f, task[f]]));
+    const pinned = (["codex_profile", "opencode_profile"] as const).filter((f) => task[f]);
+    if (!pinned.length || conv.cc_pin_fixed !== undefined) return {};
+    return { ...Object.fromEntries(pinned.filter((f) => !conv[f]).map((f) => [f, task[f]])), cc_pin_fixed: false };
   }
   // The pin a run started with is the pin it keeps: a later edit of the trigger, or taking its pin away, changes the
   // next run and leaves this one on what it was launched under.

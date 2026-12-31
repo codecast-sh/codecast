@@ -59,12 +59,20 @@ export function pinsOf(args: TriggerPins): { [K in PinField]?: string } {
 export const PIN_ARGS = { cc_account: v.optional(v.string()), claude_profile: v.optional(v.string()), codex_profile: v.optional(v.string()), opencode_profile: v.optional(v.string()), profile: v.optional(v.string()) };
 export type PinArgs = TriggerPins & { profile?: string };
 
+/** `profile` and a named client's profile in one write are two answers to one question, so neither is picked. */
+function refuseTwoProfiles(args: PinArgs): void {
+  const named = args.profile === undefined ? undefined : TRIGGER_PROFILE_FIELDS.find((f) => args[f] !== undefined);
+  if (named) throw new Error(`Pass profile or ${named}, not both`);
+}
+
 /** A create's `profile` (`--profile <id>`) as the field of the client the trigger runs: claude's, opencode's or codex's
  *  own, by the agent it names or the definition it runs as. A client with no profiles gets claude's, which the refusal
  *  then says is for claude runs. */
 export async function withProfileField<T extends PinArgs & { agent_type?: string | null; agent_definition?: string | null }>(ctx: { db: any }, userId: Id<"users">, args: T): Promise<Omit<T, "profile">> {
-  const { profile, ...rest } = args;
-  if (!profile?.trim()) return rest;
+  refuseTwoProfiles(args);
+  const { profile: given, ...rest } = args;
+  const profile = given?.trim();
+  if (!profile) return rest;
   const agent = args.agent_type || (args.agent_definition ? await definitionClientOf(ctx, userId, args.agent_definition) : undefined);
   return { ...rest, [triggerProfileFieldOf(agent)]: profile };
 }
@@ -74,6 +82,7 @@ export async function withProfileField<T extends PinArgs & { agent_type?: string
  *  profiles of the others, so changing the agent and the profile in one edit leaves nothing of the old client behind.
  *  An edit of the agent alone keeps the old client's profile, which the refusal then names. */
 export async function pinPatchOf(ctx: { db: any }, task: Pick<Doc<"agent_tasks">, "user_id" | "agent_type" | "agent_definition">, args: PinArgs & { agent_type?: string; agent_definition?: string }): Promise<{ [K in PinField]?: string | undefined }> {
+  refuseTwoProfiles(args);
   const patch: { [K in PinField]?: string | undefined } = {};
   for (const field of PIN_FIELDS) if (args[field] !== undefined) patch[field] = args[field]!.trim() || undefined;
   if (args.profile === undefined) return patch;

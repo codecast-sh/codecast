@@ -16153,7 +16153,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--device <name>", "Machine whose daemon runs this trigger (device id prefix, label or hostname, e.g. studio). Default: this machine. Runs wait while it is offline, and happen in that machine's copy of this folder unless --project-path names one")
   .option("--agent <type>", `Agent: ${Object.keys(LOCAL_AGENT_CLIENTS).join(", ")} (default: claude, or the --as definition's)`)
   .option("--account <name>", "Run on this saved Claude account (cast accounts ls), claude only. A machine that no longer has it fails the run on the trigger's log. A run never starts on another account")
-  .option("--profile <id>", "Run under this profile: a Claude provider profile (cast profiles ls) for a claude run, an OpenCode profile (cast opencode profile list) for an opencode run. Same rule as --account: a profile the machine lacks fails the run. A codex run cannot take one yet")
+  .option("--profile <id>", "Run under this profile: a Claude provider profile for a claude run, an OpenCode profile (cast opencode profile list) for an opencode run. Same rule as --account: a profile the machine lacks fails the run. A codex run cannot take one yet")
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
   .option("--max-runtime <duration>", "Max runtime (default: 10m)")
@@ -16845,7 +16845,7 @@ withMessageEventOptions(trigger.command("update"))
     else if (options.mode !== undefined) body.mode = options.mode;
     if ((options.projectPath ?? options.project) !== undefined) body.project_path = options.projectPath ?? options.project;
     // The same check as `cast trigger add`, so an edit cannot save what an add would refuse.
-    const agentType = await (await import("./triggerAgentCli.js")).triggerAgentOrExit({ ...options, safe: body.mode === "propose" });
+    const agentType = await (await import("./triggerAgentCli.js")).triggerAgentOrExit({ ...options, safe: body.mode === "propose", update: true });
     if (options.agent !== undefined) body.agent_type = agentType ?? options.agent;
     if (options.account !== undefined) body.cc_account = options.account;
     if (options.profile !== undefined) body.profile = options.profile; // which kind it is follows the agent the trigger runs

@@ -13,6 +13,8 @@ export interface TriggerAgentFlags {
   safe?: boolean;
   mode?: string;
   device?: string;
+  /** An edit: an agent that was not typed is the stored one, which only the server knows. */
+  update?: boolean;
 }
 
 export interface TriggerAgentDeps {
@@ -34,11 +36,13 @@ export async function checkTriggerAgent(
   const agent = flags.agent ? flags.agent.toLowerCase().replace(/^claude[_-]code$/, "claude") : undefined;
   let effective = agent;
   let definition: (TriggerDefinitionLimits & { agent?: string }) | undefined;
+  let agentKnown = !!agent || !flags.update; // whose profile --profile is, for the check of this machine's
   if (flags.as && deps.definition) {
     try {
       definition = await deps.definition(flags.as);
       if (!agent) effective = definition?.agent;
     } catch (err) {
+      if (!agent) agentKnown = false;
       say(`could not read the definition "${flags.as}" to check what its client can do: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -59,7 +63,7 @@ export async function checkTriggerAgent(
     if (problem) say(`warning: ${problem}. A run fails on a machine that lacks its pin, and never starts on another account`);
   }
   const kind = triggerProfileKindOf(triggerClientOf(effective));
-  if (flags.profile && !flags.device && deps.profileProblem && (kind === "claude" || kind === "opencode")) {
+  if (flags.profile && agentKnown && !flags.device && deps.profileProblem && (kind === "claude" || kind === "opencode")) {
     const problem = await deps.profileProblem(flags.profile, kind);
     if (problem) say(`warning: ${problem}. A run fails on a machine that lacks its pin, and never starts on the fleet account`);
   }
