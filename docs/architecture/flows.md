@@ -678,7 +678,11 @@ The holder names the commit it is landing, its batch included, on
 `land-top/<run>` until its turn ends (`landBatch.ts` `nameTop`). When the guess was
 wrong, its turn runs CI on the batch.
 A change granted the lease at once is judged by the landing's own run alone. So
-codecast's `change` has no CI step of its own: its review leads straight to Land.
+no step of codecast's `change` waits for CI before Land. Its Ask CI step asks the
+pool about the change on the default branch as the review starts (`cast ci early`,
+`earlyCi.ts`) and goes on at once. Land reads the answer: a pass lands the change
+with no other run when the default branch has not moved, and otherwise lets a holder
+stack it at once; a red sends it back before it waits in line.
 A change that has come to conflict with the
 default branch, or that CI finds red at its turn or in a batch ahead of it,
 goes back to the session and keeps its place in line for four hours, so the

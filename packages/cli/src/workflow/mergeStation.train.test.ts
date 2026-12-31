@@ -324,6 +324,24 @@ describe("cast ship land tested while it waits in line", () => {
     } finally { delete process.env.task_id; s.done(); }
   }, T);
 
+  test("asked beside the review and red, but landed in a batch since: it reads as landed, with no blocker on it", async () => {
+    const s = setup();
+    process.env.task_id = "ct-1";
+    try {
+      const head = s.branch("feature.txt", "new\n"), w = whileInLine(s, () => inLine, () => "failure");
+      await early(s, w, head);
+      mainMoves(s);
+      const dir = holderClone(s);
+      s.git(dir, "fetch", "-q", "origin", "change");
+      const batch = carryCommits(defaultExec, dir, s.originMain(), [head], RUN);
+      if (!("tip" in batch)) throw new Error("the change could not be carried");
+      s.git(dir, "push", "-q", "origin", `${batch.tip}:main`);
+      const r = await s.land(head, w.args);
+      expect([r.code, r.line]).toEqual([0, batch.tip]);
+      expect(w.casts.filter((c) => c.includes("blocker"))).toEqual([]);
+    } finally { delete process.env.task_id; s.done(); }
+  }, T);
+
   test("fixed since it was asked: the answer is about other code, and is not used", async () => {
     const s = setup();
     try {
