@@ -159,6 +159,13 @@ function sealingGithubToken<C extends { providers: any[] }>(config: C): C {
   return config;
 }
 
+/** Drops the library's count of failed sign-ins for one account. */
+async function forgetFailedSignIns(ctx: any, accountId: string, provider: string): Promise<void> {
+  const account = await ctx.db.query("authAccounts").withIndex("providerAndAccountId", (q: any) => q.eq("provider", provider).eq("providerAccountId", accountId)).unique();
+  if (!account) return;
+  for (const row of await ctx.db.query("authRateLimits").withIndex("identifier", (q: any) => q.eq("identifier", account._id)).collect()) await ctx.db.delete(row._id);
+}
+
 const library = convexAuth(codecastAuthConfig());
 export const { auth, signOut, isAuthenticated } = library;
 const libraryStore = (library.store as any)._handler;
@@ -187,6 +194,8 @@ export const store = internalMutationGeneric({
       for (const s of await ctx.db.query("authSessions").withIndex("userId", (q: any) => q.eq("userId", args.userId)).collect()) sessions.push(s._id);
     }
     const result = await libraryStore(ctx, { args });
+    // Only a completed reset changes a password. The failed tries before it were against the old one.
+    if (args.type === "modifyAccount") await forgetFailedSignIns(ctx, args.account.id, args.provider);
     await forgetEndedSessions(ctx, sessions);
     const tokens: StoredTokens | null | undefined = args.type === "refreshSession" ? result : result?.tokens;
     if (!tokens?.refreshToken) return result;
