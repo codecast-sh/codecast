@@ -940,6 +940,9 @@ export type AcquiredRemoteWorkspace = RemoteWorkspace & { head: string; seed: Cl
  * `origin_main` seed (or none) pre-creates the branch from
  * `refs/remotes/origin/main` so the worktree's base is origin/main whatever
  * the root's HEAD is; `cast ws acquire` attaches to that branch.
+ *
+ * A host whose worktrees hold every dev server port still takes the session:
+ * the worktree is made with none, and the progress log says so.
  */
 export async function acquireRemoteWorkspace(
   host: RemoteHost,
@@ -960,23 +963,29 @@ export async function acquireRemoteWorkspace(
     const detail = lastErrorLine(result.stderr);
     return new Error(`cast ws acquire ${name} failed on the host (${result.signal ?? `exit ${result.status}`})${detail ? `: ${detail}` : ""}; workspace retained for inspection`);
   };
+  // The host refuses for want of a port before it makes anything, so the same command runs again without one.
+  const acquire = (command: string): RemoteWorkspace => {
+    let result = sshRun(command);
+    if (!result.error && result.status !== 0 && /no free port for workspace/.test(result.stderr ?? "")) {
+      opts.onProgress?.("every dev server port on the host is taken by its other worktrees: this one gets none");
+      result = sshRun(`${command} --no-ports`);
+    }
+    if (result.error || result.status !== 0) throw failed(result);
+    return parseAcquireOutput(name, result.stdout);
+  };
   let ws: RemoteWorkspace;
   let effective: CloudSeed;
   if (seed?.source === "checkout" && names) {
     effective = pushLaptopSeed(host, seedCwd, repoPath, name, seed);
     try {
-      const result = sshRun(`${HOST_PATH}; export CODECAST_CLOUD_WORKSPACE=1; cd ${shq(repoPath)} && cast ws acquire ${shq(name)} ${acquireArgs} --branch ${shq(names.primary)}${names.alt ? ` --alt-branch ${shq(names.alt)}` : ""} --start-point ${shq(effective.ref!)}`);
-      if (result.error || result.status !== 0) throw failed(result);
-      ws = parseAcquireOutput(name, result.stdout);
+      ws = acquire(`${HOST_PATH}; export CODECAST_CLOUD_WORKSPACE=1; cd ${shq(repoPath)} && cast ws acquire ${shq(name)} ${acquireArgs} --branch ${shq(names.primary)}${names.alt ? ` --alt-branch ${shq(names.alt)}` : ""} --start-point ${shq(effective.ref!)}`);
       finishSeededWorktree(host, ws.path, effective);
     } catch (err) {
       dropLaptopSeed(host, repoPath, name);
       throw err;
     }
   } else {
-    const result = sshRun(`${HOST_PATH}; export CODECAST_CLOUD_WORKSPACE=1; cd ${shq(repoPath)} && git branch --no-track ${shq(`codecast/${name}`)} refs/remotes/origin/main 2>/dev/null || true; cast ws acquire ${shq(name)} ${acquireArgs}`);
-    if (result.error || result.status !== 0) throw failed(result);
-    ws = parseAcquireOutput(name, result.stdout);
+    ws = acquire(`${HOST_PATH}; export CODECAST_CLOUD_WORKSPACE=1; cd ${shq(repoPath)} && git branch --no-track ${shq(`codecast/${name}`)} refs/remotes/origin/main 2>/dev/null || true; cast ws acquire ${shq(name)} ${acquireArgs}`);
     effective = seed ?? { source: "origin_main", base: originMainHead(host, repoPath) };
   }
   await mirrorProjectContext(host, seedCwd, ws.path, opts.onProgress ?? (() => {}));
