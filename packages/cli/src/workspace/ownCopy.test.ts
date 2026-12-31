@@ -111,14 +111,19 @@ async function setUpAgain(c: Copy, writes: () => void, install = "true") {
   Bun.sleepSync(30);
 }
 
+/** Marks the copy as it is now, apart on the clock from what was written before and what comes after. */
+function markAgain(c: Copy) {
+  Bun.sleepSync(30);
+  markOwnCopy(c.record, { run: "run-1", tree: c.tree, made: madeTree(c.tree) });
+  Bun.sleepSync(30);
+}
+
 /** A folder of results older than the marker, moved among the packages: from the copy's own file system, so the move leaves the files' own times alone. */
 function moveOldIn(c: Copy, to = "node_modules/p/old") {
   const old = path.join(c.repo, "notes-old");
   fs.mkdirSync(old);
   fs.writeFileSync(path.join(old, "results.json"), "mine");
-  Bun.sleepSync(30);
-  markOwnCopy(c.record, { run: "run-1", tree: c.tree, made: madeTree(c.tree) });
-  Bun.sleepSync(30);
+  markAgain(c);
   fs.renameSync(old, path.join(c.tree, to));
 }
 
@@ -164,8 +169,7 @@ describe("a run's own copy goes", () => {
     const c = setup();
     fs.mkdirSync(path.join(c.tree, "node_modules/own"));
     fs.linkSync(path.join(c.tree, "a.txt"), path.join(c.tree, "node_modules/own/a.txt"));
-    markOwnCopy(c.record, { run: "run-1", tree: c.tree, made: madeTree(c.tree) });
-    Bun.sleepSync(30);
+    markAgain(c);
     fs.rmSync(path.join(c.tree, "a.txt"));
     c.write("a.txt", "newer\n");
     git(c.tree, "commit", "-q", "-am", "two");
@@ -484,8 +488,7 @@ describe("a run's own copy stays", () => {
     const head = git(c.tree, "rev-parse", "HEAD");
     fs.chmodSync(stuck, 0o555);
     // As if the setup had left it so: a package folder changed after it keeps the copy.
-    Bun.sleepSync(30);
-    markOwnCopy(c.record, { run: "run-1", tree: c.tree, made: madeTree(c.tree) });
+    markAgain(c);
     try {
       const r = await remove(c);
       expect(r).toMatchObject({ removed: false, partly: true });
