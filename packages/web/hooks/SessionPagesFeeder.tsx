@@ -39,10 +39,11 @@ function WarmPages({ viewer }: { viewer: string }) {
     const sharing = setInterval(share, 60_000);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let cancel: (() => void) | undefined;
+    // Hidden or not: the window that syncs is often a tab behind the one being read.
     function refresh() {
       timeout = undefined;
       const st = useInboxStore.getState();
-      if (st.currentUser?._id !== viewer || document.hidden) return;
+      if (st.currentUser?._id !== viewer) return;
       const ids = pageSessions(st.recentVisits, st.warmProtectedIds).filter(isConvexId);
       const slugs = new Set<string>();
       const counts = new Map<string, number>();
@@ -62,7 +63,7 @@ function WarmPages({ viewer }: { viewer: string }) {
       void documents.update(pages);
     }
     function schedule() {
-      if (timeout !== undefined || document.hidden) return;
+      if (timeout !== undefined) return;
       timeout = setTimeout(() => { cancel = whenInputQuiet(refresh, 3000); }, 750);
     }
     const unsubscribe = useInboxStore.subscribe((s, prev) => {
@@ -70,7 +71,6 @@ function WarmPages({ viewer }: { viewer: string }) {
           (s.sessions !== prev.sessions && messageCounts(s.sessions) !== messageCounts(prev.sessions)) || (s as any).conversationPages !== (prev as any).conversationPages ||
           (s as any).pageEmbeds !== (prev as any).pageEmbeds) schedule();
     });
-    document.addEventListener("visibilitychange", schedule);
     const renew = setInterval(schedule, 300_000);
     schedule();
     return () => {
@@ -79,7 +79,6 @@ function WarmPages({ viewer }: { viewer: string }) {
       documents.stop();
       queue.stop();
       unsubscribe();
-      document.removeEventListener("visibilitychange", schedule);
       clearTimeout(timeout);
       cancel?.();
     };

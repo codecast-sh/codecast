@@ -10,7 +10,7 @@ type Row = { slug: string; gated?: boolean; missing?: true; version?: number; ex
 
 /** HELD_BOUND_MS in packages/convex/convex/lib/heldCopies.ts: how long a copy may outlive a page's access. */
 const BOUND_MS = 360_000;
-const SHARED = "codecast:pages-open:v1";
+const SHARED = "codecast:pages-open:v2";
 
 const confirmed = new Set<string>();
 const waiting = new Set<() => void>();
@@ -31,7 +31,14 @@ export function confirmPages(rows: Row[]) {
       closed.push(row.slug);
     }
   }
-  if (closed.length) onClosed?.(closed);
+  if (closed.length) {
+    const held = shared();
+    if (closed.some((slug) => Object.hasOwn(held, slug))) {
+      for (const slug of closed) delete held[slug];
+      writeShared(held);
+    }
+    onClosed?.(closed);
+  }
   for (const wake of [...waiting]) wake();
 }
 
@@ -40,22 +47,32 @@ export function whenPagesClose(fn: (slugs: string[]) => void) {
   onClosed = fn;
 }
 
-/** The syncing window, while connected, tells the others what it holds as open. */
-export function shareConfirmed(slugs: string[]) {
+/** When each page was last known open by a connected syncing window, those within the bound. */
+function shared(): Record<string, number> {
   try {
-    localStorage.setItem(SHARED, JSON.stringify({ at: Date.now(), slugs: slugs.filter((s) => confirmed.has(s)) }));
-  } catch { /* no storage: each window asks for itself */ }
+    const now = Date.now();
+    const held = Object.entries(JSON.parse(localStorage.getItem(SHARED) ?? "{}") as Record<string, number>);
+    return Object.fromEntries(held.filter(([, at]) => now - at >= 0 && now - at < BOUND_MS));
+  } catch {
+    return {};
+  }
+}
+
+function writeShared(held: Record<string, number>) {
+  try { localStorage.setItem(SHARED, JSON.stringify(held)); } catch { /* no storage: each window asks for itself */ }
+}
+
+/** The syncing window, while connected, tells the others what it holds as open. A page it has no answer about yet keeps
+ *  the time an earlier window gave it: a window that just took over must not empty the list. */
+export function shareConfirmed(slugs: string[]) {
+  const mine = slugs.filter((s) => confirmed.has(s));
+  if (!mine.length) return;
+  const now = Date.now();
+  writeShared({ ...shared(), ...Object.fromEntries(mine.map((s) => [s, now])) });
 }
 
 export function isPageConfirmed(slug: string): boolean {
-  if (confirmed.has(slug)) return true;
-  try {
-    const { at, slugs } = JSON.parse(localStorage.getItem(SHARED) ?? "null") ?? {};
-    const age = Date.now() - at;
-    return age >= 0 && age < BOUND_MS && Array.isArray(slugs) && slugs.includes(slug);
-  } catch {
-    return false;
-  }
+  return confirmed.has(slug) || Object.hasOwn(shared(), slug);
 }
 
 /** Resolves once the server has confirmed the page; `signal` gives up. */

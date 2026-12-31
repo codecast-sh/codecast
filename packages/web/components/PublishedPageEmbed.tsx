@@ -520,6 +520,8 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   // once that info says it was the right address.
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const srcRef = useRef("");
+  const loadedRef = useRef<string | null>(null);
+  loadedRef.current = loadedSrc;
   const onLoad = useCallback(() => {
     onThemeLoad();
     notes?.onLoad();
@@ -547,7 +549,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   // A page kept on this machine draws from its body. One already started at the bare address, or parked, goes on.
   // Decided once per address: claiming the parked frame empties its place in the pool.
   const parked = useMemo(() => hasParkedFrame(poolKey), [src]); // eslint-disable-line react-hooks/exhaustive-deps
-  const kept = usePageBody(slug, src.endsWith(`&r=v${version}`) && !parked ? keepableVersion(meta) : undefined);
+  const kept = usePageBody(slug, src.endsWith(`&r=v${version}`) && !parked ? keepableVersion(meta) : undefined, () => loadedRef.current === src);
   const frameContent = useMemo(() => (kept ? { src, srcDoc: keptDocument(kept, src) } : { src }), [src, kept]);
   // A frame started before the page's info arrived shows the moment it loads, unless what loaded was a gate (it says
   // so: PAGE_GATE_MESSAGE): then it waits for the info, which brings the tokens past it or says the reader has none.
