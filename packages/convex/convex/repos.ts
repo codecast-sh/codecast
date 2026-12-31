@@ -520,15 +520,30 @@ export const pendingLocalReads = query({
       .query("repo_sources")
       .withIndex("by_user_root", (q: any) => q.eq("user_id", userId))
       .collect();
-    const out: { _id: Id<"repo_read_requests">; repository: string; root: string; kind: string; ref: string; path: string; params: any; created_at: number }[] = [];
-    for (const source of sources) {
-      if (!source.enabled || !(await stillPublishes(ctx, source))) continue;
-      const requests = await ctx.db
+    // Every daemon holds this open and almost always nothing waits, so the
+    // requests come first, once per repository and team, and whether a checkout
+    // still publishes is asked only where one waits. That answer reads the
+    // user's row, which every daemon heartbeat writes: asked for each of 800
+    // checkouts it re-read 2,500 documents a minute per daemon to say "none".
+    const keyOf = (source: any) => `${source.repository}|${source.team_id}`;
+    const waiting = new Map<string, Promise<any[]>>();
+    const enabled = sources.filter((source: any) => source.enabled);
+    for (const source of enabled) {
+      if (waiting.has(keyOf(source))) continue;
+      waiting.set(keyOf(source), ctx.db
         .query("repo_read_requests")
         .withIndex("by_repository_status_team", (q: any) => q.eq("repository", source.repository).eq("status", "pending").eq("team_id", source.team_id))
-        .collect();
+        .collect());
+    }
+    const out: { _id: Id<"repo_read_requests">; repository: string; root: string; kind: string; ref: string; path: string; params: any; created_at: number }[] = [];
+    const publishes = new Map<string, Promise<boolean>>();
+    for (const source of enabled) {
+      const requests = (await waiting.get(keyOf(source))!).filter((request: any) => !request.declined_by?.includes(userId));
+      if (!requests.length) continue;
+      const team = String(source.team_id);
+      if (!publishes.has(team)) publishes.set(team, stillPublishes(ctx, source));
+      if (!(await publishes.get(team)!)) continue;
       for (const request of requests) {
-        if (request.declined_by?.includes(userId)) continue;
         out.push({ _id: request._id, repository: request.repository, root: source.root, kind: request.kind, ref: request.ref, path: request.path, params: request.params ?? {}, created_at: request.created_at });
       }
     }
