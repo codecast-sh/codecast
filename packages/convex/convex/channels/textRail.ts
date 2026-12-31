@@ -12,7 +12,6 @@ import { queueRowWaits, ringsPhone, sessionLabel } from "../lib/decisionRing";
 import { agentTextBody, decisionText } from "../lib/linqProtocol";
 import { matchHandle, teamRoster } from "../lib/mentionResolve";
 import { memberHandle } from "@codecast/shared/chat";
-import { threadStateAskRow, threadStateCardLine, threadStateRows } from "@codecast/shared/contracts";
 import { sendTextNow, textablePhoneLink } from "../lib/textRail";
 import { verifyApiToken } from "../apiTokens";
 import { bumpWindow } from "../ipRateLimit";
@@ -46,16 +45,14 @@ export async function performTextFlush(ctx: any, messageId: Id<"channel_messages
     if (!d) return skip("decision no longer waits on this person");
     body = decisionText(d, sessionLabel(await ctx.db.get(d.conversation_id)));
   }
-  // A blocked session texts what it asks now, once per ask: a pin rewritten
-  // around the same ask is not news. Stamped only when a text goes, so an ask
-  // that was skipped can still be sent when it comes back.
+  // A blocked session texts its ask (the row's body, lib/textRail) once: a pin
+  // rewritten around the same ask is not news. Stamped only when a text goes,
+  // so an ask that was skipped can still be sent when it comes back.
   let ask: string | null = null;
   if (row.kind === "blocked" && row.conversation_id) {
     const conv = await ctx.db.get(row.conversation_id);
     if (!conv || conv.thread_state_status !== "blocked") return skip("session no longer blocked");
-    // The ask whole: a card gives a command that ends it a line of its own, a text has none.
-    const pin = conv.thread_state ?? "";
-    ask = threadStateAskRow(threadStateRows(pin))?.text.replace(/`/g, "") ?? threadStateCardLine(pin);
+    ask = row.body as string;
     if (conv.texted_ask === ask) return skip("already texted this ask");
     body = `${sessionLabel(conv)} needs you: ${ask}`;
   }
