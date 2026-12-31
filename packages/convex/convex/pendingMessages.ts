@@ -20,7 +20,7 @@ import { mutation, query, internalMutation, internalQuery, internalAction } from
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@codecast/shared/contracts/assistant";
 import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere, nameTwins, otherShortIdMatches } from "./conversationSessionLookup";
@@ -61,7 +61,7 @@ export { DONE_SEND_REFUSAL, headOfEachQueue, isControlMessage, refusedAsDone };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
 import { jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withStartBrief } from "./lib/startBrief";
-import { cancelPendingMessageForUser } from "./lib/cancelMessages";
+import { cancelPendingMessageForUser, humanSendEndsQuietTurn } from "./lib/cancelMessages";
 import { closedOrchestratorOf } from "./lib/prioritySessionRow";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
@@ -390,6 +390,7 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
+    pressed_at?: number;
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -457,6 +458,8 @@ export async function enqueuePendingMessage(
       .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", fields.client_id)).first();
     if (existing) return existing._id;
   }
+
+  if (fields.human) await humanSendEndsQuietTurn(ctx, conversation, fields.pressed_at);
 
   // After Done, an owner's own words reopen the session. Another person's are
   // refused out loud, so they are never lost (a note that waits for the next
