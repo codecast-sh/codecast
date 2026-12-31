@@ -281,7 +281,7 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
       treePath = (await acquireWorkspace(repo, name, { branch, startPoint: at, purpose, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true })).workspace.path;
     }
     fs.writeFileSync(headFile, `${at}\n`);
-    copyFiles(manifest, repo, treePath, { log: () => {}, overwrite: true });
+    for (const file of copyFiles(manifest, repo, treePath, { log: () => {}, overwrite: true }).held) console.error(file.message);
     const setUpAt = fs.existsSync(setupMark) ? fs.readFileSync(setupMark, "utf8").trim() : "";
     const changed = setUpAt ? await gitTry(repo, ["diff", "--name-only", setUpAt, at]) : null;
     let needsSetup = changed === null || changed.split("\n").some((f) => SETUP_INPUT.test(f.trim()));

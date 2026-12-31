@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type { Command } from "commander";
 import { commandGroup } from "../commandGroupLookup.js";
 import { defaultHostOf, dialsWithoutWakingNow, ensureUp, hostReservations, hostsOpenToRuns, pickedUnnamed, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
@@ -5,6 +7,7 @@ import { currentCheckHosts, readCheckHosts } from "../hosts/adopt.js";
 import { remoteRepoPath } from "../remote/session-move.js";
 import { resolveSeedRoots } from "../cloud/prepare.js";
 import { createWipSnapshotStrict, CLOUD_SEED_EXCLUDES } from "../wipSnapshot.js";
+import { setupPathsStay } from "../workspace/leftOut.js";
 import { heldBack } from "../snapshotFiles.js";
 import { EXIT_BUSY, EXIT_CANCELLED, EXIT_INFRA, EXIT_WAIT_ELAPSED, formatHint } from "../infraExit.js";
 import {
@@ -23,6 +26,7 @@ import {
   dropRecord,
   reportInfra,
   flushAndExit,
+  runExcludes,
   runnerCommand as runnerCmd,
   runnerProgram,
   saveRecord,
@@ -322,11 +326,12 @@ async function mainAction(args: string[]): Promise<number> {
   const log = (m: string) => { if (!flags.quiet) process.stderr.write(`cast: ${m}\n`); };
 
   // A checkout git cannot read fails at the snapshot, which says why.
-  const held = (await heldBack(plan.seedCwd, CLOUD_SEED_EXCLUDES).catch(() => [])).join(", ");
-  const heldWhy = "named like credentials; one git tracks goes as committed";
+  const setup = setupPathsStay(plan.seedCwd).filter((p) => fs.existsSync(path.join(plan.seedCwd, p)));
+  const held = [...new Set([...(await heldBack(plan.seedCwd, CLOUD_SEED_EXCLUDES).catch(() => [])), ...setup])].join(", ");
+  const heldWhy = `named like credentials${setup.length ? " or setup files of a project that leaves settings out" : ""}; one git tracks goes as committed`;
 
   if (flags.dryRun) {
-    const snap = await createWipSnapshotStrict(plan.seedCwd, { exclude: CLOUD_SEED_EXCLUDES });
+    const snap = await createWipSnapshotStrict(plan.seedCwd, { exclude: runExcludes(plan.seedCwd) });
     if (!snap) throw new InfraError(`${plan.seedCwd} has no commits to snapshot`);
     const est = estimateUpload(plan.seedCwd, snap.sha);
     const limit = flags.maxUploadMb ?? plan.spec.maxUploadMb;

@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultExec } from "../lineMerge.js";
 import { copyFileMode } from "../workspace/copy.js";
+import { copyNew, HeldBack, leftOutNames } from "../workspace/leftOut.js";
 import { detectProject } from "../workspace/detect.js";
 import { MANIFEST_REL_PATH, parseManifest } from "../workspace/manifest.js";
 import { mergeManifests } from "../workspace/resolver.js";
@@ -135,13 +136,20 @@ export function syncCopies(manifest: WorkspaceManifest, repo: string, tree: stri
     // On record before the first write, so a landing killed part way still knows every file it made.
     writeCopies(record, Object.fromEntries([...sources].map(([rel, kind]) => [rel, WRITING[kind]])));
     const put: Copies = {};
+    const names = leftOutNames(repo);
     for (const [rel, kind] of sources) {
       const from = path.join(repo, rel), to = path.join(tree, rel);
       fs.mkdirSync(path.dirname(to), { recursive: true });
       // Removed and made new, never written through: a link there now would lead the write elsewhere.
       drop(rel);
-      if (kind === "link") fs.symlinkSync(path.resolve(path.dirname(from), fs.readlinkSync(from)), to);
-      else fs.copyFileSync(from, to, copyFileMode() | fs.constants.COPYFILE_EXCL);
+      // Under a leave-out list a link is followed: kept as one it would lead back to the whole file.
+      if (kind === "link" && !names.length) fs.symlinkSync(path.resolve(path.dirname(from), fs.readlinkSync(from)), to);
+      else if (kind === "link" && !fs.statSync(from, { throwIfNoEntry: false })?.isFile()) continue;
+      else try { copyNew(from, to, rel, names, copyFileMode()); } catch (err) {
+        if (!(err instanceof HeldBack)) throw err;
+        console.error(err.message);
+        continue;
+      }
       put[rel] = stampOf(fs.lstatSync(to));
     }
     writeCopies(record, put);

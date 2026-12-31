@@ -159,7 +159,7 @@ export async function handleSyncRequest(args: SyncRequestArgs, deps: SyncRequest
     case "diff": return diff(args, deps, host, where);
     case "pull":
       if (args.ref) return pullRef(args, host);
-      if (args.paths?.length) return pullPaths(args, host, where);
+      if (args.paths?.length) return pullPaths(args, host, where, scope);
       return syncNow(args, deps, host, scope, "pull");
     case "push":
       return args.paths?.length ? pushPaths(args, deps, host) : syncNow(args, deps, host, scope, "push");
@@ -302,7 +302,7 @@ function refuseLeftBehind(m: { asked: string; from: string }, gits?: string[]): 
   if (held) throw new Error(held === m.from ? `${m.asked} stays on the laptop; a sync never carries it` : `${held} stays on the laptop; a sync never carries it, so name the parts of ${m.asked} you need`);
 }
 
-async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Parameters<typeof mapPath>[1]): Promise<SyncAnswer> {
+async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Parameters<typeof mapPath>[1], scope?: SyncScope): Promise<SyncAnswer> {
   const mapped = args.paths!.map((p) => ({ asked: p, ...mapPath(p, where) }));
   const sizes = await runSide<LsEntry[]>({ op: "ls", cwd: args.local_root, paths: mapped.map((m) => m.from) });
   const missing = mapped.filter((_, i) => sizes[i]!.kind === "missing");
@@ -311,6 +311,11 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
   if (total > PULL_HARD_CAP_BYTES) throw new Error(`that is ${mb(total)}, over the ${mb(PULL_HARD_CAP_BYTES)} a pull carries; name smaller parts`);
   const gits: string[] = [];
   for (const m of mapped) refuseLeftBehind(m, gits);
+  for (const m of present.filter((m) => !m.outside)) {
+    const rel = m.rel.split(path.sep).join("/");
+    const setup = scope?.setup?.find((p) => rel === "." || p === rel || rel.startsWith(`${p}/`) || (p.startsWith(`${rel}/`) && fs.existsSync(path.join(m.fromRoot, p))));
+    if (setup) throw new Error(`${setup} stays on the laptop: this project leaves settings out of its copies, and a pull carries a file whole`);
+  }
   // One tar stream per root, unpacked in the matching place on the host.
   const groups = new Map<string, { fromRoot: string; toRoot: string; rels: string[]; outside: boolean }>();
   for (const m of present) {

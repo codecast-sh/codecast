@@ -89,6 +89,8 @@ export const SYNC_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 export interface SyncScope {
   always?: string[];
   never?: string[];
+  /** Setup files of a project that leaves settings out of its copies (workspace/leftOut.ts). A sync and a start's seed carry a file whole, so these stay like files named like a credential, and no always pattern lifts either. */
+  setup?: string[];
   maxFileBytes?: number;
   maxTotalBytes?: number;
 }
@@ -222,7 +224,8 @@ const isSentApart = (rel) => sentApart.some((p) => rel === p || rel.startsWith(p
 const namesFile = (scope.always || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "")).filter((p) => !/^\**$/.test(p.split("/").pop()))
   .map((p) => ({ whole: globRe(p), last: globRe(p.split("/").pop()), base: !p.includes("/") }));
 const isNamed = (rel) => { const name = rel.split("/").pop(); return namesFile.some((m) => m.last.test(name) && (m.base || m.whole.test(rel))); };
-const isCredentialName = (rel) => !!nameRe && nameRe.test(rel) && !isNamed(rel);
+const setupStays = (rel) => (scope.setup || []).some((p) => rel === p || rel.startsWith(p + "/"));
+const isCredentialName = (rel) => !!nameRe && (setupStays(rel) || (nameRe.test(rel) && (!!scope.setup || !isNamed(rel))));
 const heldOut = (rel) => !!req.held && isCredentialName(rel);
 // A folder named like a credential is walked when an always pattern names it on the way to something inside, or
 // the caller sends a file in it itself; a bare * or ** names no folder. What is inside is still judged one by one.
