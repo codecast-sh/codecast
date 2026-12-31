@@ -28,7 +28,6 @@ export const temporaryZhCN: Record<string, string> = {
   "Delete after sitting idle": "闲置一段时间后删除",
   "Sending brings it back, still temporary": "发送消息可将其恢复，仍为临时会话",
   "less than a minute": "不到 1 分钟",
-  "{count} min": "{count} 分钟",
   "{count} hr": "{count} 小时",
   "{count} d": "{count} 天",
   "<1 min": "不到 1 分钟",
