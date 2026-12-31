@@ -14,7 +14,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isLowSignalPrompt } from "./lib/titleText";
 import { approxMessageBytes, isNavigableUserMessage, stripContextTags } from "./userMessagesFilter";
-import { ACTIVE_AGENT_STATUSES, classifyApiErrorBanner, fnv1a32, isMachineDeliveredMessage } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, classifyApiErrorBanner, fnv1a32, isMachineDeliveredMessage, userRestOf } from "@codecast/shared/contracts";
 import { parseSettleNeed, type SettleAsk, type SettleNeed } from "@codecast/shared/contracts/settleAsk";
 import { callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, MODEL_CALL_MS, MODEL_JOB_MS, modelCallMs, type SurfaceRequest } from "./lib/anthropic";
 import { roleDocLimited } from "./lib/roleDocs";
@@ -464,7 +464,7 @@ export function buildSettlePrompt(messages: SettleTailMessage[], context?: Settl
   const pin = context?.pin ? `The status the agent pinned${context.pin.status ? ` (${context.pin.status})` : ""}\n${context.pin.text}\n\n` : "";
 
   const who = context?.people?.join(" or ") || "the person";
-  const people = context?.people?.length ? `The person is ${who}: "you" in what the agent writes means them, except when its latest turn answers another agent: there "you" and "your go" are that agent's. Anyone else it names is someone they work with.\n\n` : "";
+  const people = context?.people?.length ? `The person is ${who}: "you" in what the agent writes means them, except when its latest turn answers another agent: there "you" and "your go" are that agent's. Anyone else it names is someone they work with.${context.people.length > 1 ? ` They share this session. A decision card (sd-N) that waits on one of them is already in that one's own queue, so waiting for its answer is a wait on a colleague (machine_wait), and only a need no card carries is needs_input.` : ""}\n\n` : "";
   const openAsk = context?.openAsk ? `Asked of the person earlier, and they have not written since\n${context.openAsk}\n\n` : "";
   // Rules for this evidence go with the instructions: the model is told to take nothing below the line as one.
   const asks = [context?.pin?.status === "blocked" ? "the pinned status, which says blocked: the agent waits on the person for what it asks there" : "", context?.openAsk ? "what was asked of the person earlier" : ""].filter(Boolean);
@@ -476,7 +476,7 @@ Work out two things first. ASKED: what the person asked this agent for. Someone 
 
 VERDICT follows from LEFT. When LEFT is nothing it is done, whatever is scheduled, offered or happens next. When the final message closes by saying that nothing needs the person now, it is not needs_input: an answer it lists as still to come is one that will be put to them later, and the wait is machine_wait.
 - done: nothing is left. The question was answered, the report or review was handed in (a review that asks for changes is a finished review), the change was made, or it turned out nothing needed doing. Choices a finished report leaves about acting on its findings are new work, even when it calls them the person's to make. So is a pass of standing coaching: once the feedback is given nothing is left, however urgent the calls and replies it tells the person to make.
-- needs_input: something is left and only ${who} can move it: a choice, a fact, an approval, access or a step taken by hand. This holds however the need is phrased, and also when the agent has other work running meanwhile. An agent that reports it is stuck waits on the person. So does a fix or an option the agent proposes for the work, in a meeting too, until someone picks it. When the person asked why something is slow or broken and the agent names the cause and a fix it has not made, they still have to say go. An audit or report they asked for is not that case: it is done when it lands.
+- needs_input: something is left and only ${who} can move it: a choice, a fact, an approval, access or a step taken by hand. This holds however the need is phrased, and also when the agent has other work running meanwhile. An agent that reports it is stuck waits on the person. So does a fix or an option the agent proposes for the work, in a meeting too, until someone picks it. So does the choice the agent asks for when they wanted an idea thought through. When the person asked why something is slow or broken and the agent names the cause and a fix it has not made, they still have to say go. An audit or report they asked for is not that case: it is done when it lands.
 - machine_wait: something is left, and the next event belongs to a machine, a schedule, another agent or a colleague the agent names as the one to answer or approve. The person has nothing to do before it.
 - stalled: something is left, and it is the agent's own to do. It announced its next step, left part of the request broken, or wrote a plan for a change it was asked to make, and then it stopped with nothing running and nothing set to bring it back.
 
@@ -503,7 +503,7 @@ ${messageText}`;
 }
 
 /** Names the current wording: it changes with the prompt, so a sharper classifier corrects what it judged before. */
-export const SETTLE_WORDING = fnv1a32(buildSettlePrompt([], { requests: [""], pin: { status: "blocked", text: "" }, openAsk: "-", people: [""] }) + CHEAP_MODEL);
+export const SETTLE_WORDING = fnv1a32(buildSettlePrompt([], { requests: [""], pin: { status: "blocked", text: "" }, openAsk: "-", people: ["", ""] }) + CHEAP_MODEL);
 
 /** Room for the thinking (about 700 tokens at low effort) and the five lines. */
 export const SETTLE_MAX_TOKENS = 4000;
@@ -634,10 +634,16 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
   return null;
 }
 
-/** Why the catch-up pass leaves a session alone, or null when it waits on its person with no word on what for. */
+/** Why the catch-up pass leaves a session alone, or null when it waits on its person with no word on what for, or rests on a verdict this wording never gave. */
 export async function missedSettleCheck(ctx: any, conv: any): Promise<string | null> {
   const refusal = await settleCheckRefusal(ctx, conv, { catch_up: true });
-  return refusal?.reason ?? ((await placedNeedsInput(ctx, conv)) ? null : "not_waiting");
+  if (refusal) return refusal.reason;
+  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+  const { state } = await deriveConversationVerdict(ctx, conv, session, Date.now());
+  if (state === "needs_input") return null;
+  // One at rest can hold a question too, under a verdict an earlier wording gave or none (jx7aeaf). A person's own filing stands.
+  const filed = userRestOf(conv) || conv.inbox_dismissed_at || conv.inbox_stashed_at || (conv.inbox_snoozed_until ?? 0) > Date.now();
+  return !filed && (state === "done" || state === "dormant") ? null : "not_waiting";
 }
 
 export const classifySettle = internalMutation({
