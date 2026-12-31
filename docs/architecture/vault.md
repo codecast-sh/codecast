@@ -217,7 +217,12 @@ inherit this.
   one holds a known value. A file goes in whole and in the pieces a command
   prints of it: each dotenv or INI value, each YAML value that is one token
   or sits under a credential name (`token: …`), each .netrc password, each
-  JSON string, each one-token line. A multi-line key goes in those pieces
+  JSON string, each one-token line. The one line left out is a relative path
+  of ordinary lowercase words (`services/backend`, `isPlainPath`), and only in
+  a file whose other lines name no credential; the file as a whole still
+  matches. So a passphrase or a `user/password` pair written with slashes, on
+  a line of its own in a file that never says what it is, is not matched by
+  itself: store it as a key or a login. A multi-line key goes in those pieces
   too. A key, a file or a piece longer than `SECRET_REDACTION_MAX` (8192)
   goes in as consecutive 64-character chunks, so printed whole it is redacted
   chunk by chunk. A key needs at least `SECRET_REDACTION_MIN` (6) characters,

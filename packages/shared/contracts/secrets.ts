@@ -11,6 +11,7 @@
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
 import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
+import { isPlainPath, namesCredential, NETRC_ENTRY_RE } from "./plainPath";
 export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
 
 export const SECRET_KINDS = ["key", "login", "signin", "file"] as const;
@@ -512,7 +513,7 @@ const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\
  *  match whole goes in as redactionChunks. Usernames and urls are not secret,
  *  nor is the word a program writes for a missing value (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 5;
+export const REDACTION_RULES_VERSION = 6;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -537,7 +538,7 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
   } else if (kind === "file") {
     const content = (payload as FilePayload).content;
     pushLong(content.trim());
-    for (const piece of filePieces(content)) pushLong(piece);
+    for (const piece of filePieces(content, namesCredential(content) ? undefined : isPlainPath)) pushLong(piece);
   } else {
     const p = payload as SigninPayload;
     for (const c of p.cookies) if (holdsSession(c)) push(c.value);
@@ -584,8 +585,6 @@ const isPersonalProse = (name: string, value: string) => {
 const YAML_PAIR_RE = /^\s*(?:-\s+)?([\w.-]+)\s*:\s+(.+)$/;
 /** The value after a .netrc `password` or `account` keyword, wherever it sits on the line. */
 const NETRC_SECRET_RE = /(?:^|\s)(?:password|account)\s+(\S+)/g;
-/** A .netrc entry starts `machine <host>` or `default`. Only such a text gets NETRC_SECRET_RE: in prose it reads "a password manager" as the password `manager`. */
-const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
 
 /**
  * The parts of a file secret a command prints on their own: each dotenv or
@@ -595,9 +594,10 @@ const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
  * is one token (a base64 line of a PEM). A value under a credential name
  * counts from SECRET_REDACTION_MIN, any dotenv value from DOTENV_VALUE_MIN,
  * anything else from FILE_PIECE_MIN. PEM armour and urls are the same in
- * every file, so they are left out.
+ * every file, so they are left out. So is a line of the file itself that
+ * `isPublicLine` accepts; a value under a name or in a JSON string is always kept.
  */
-function filePieces(content: string): string[] {
+function filePieces(content: string, isPublicLine: (line: string) => boolean = () => false): string[] {
   const out: string[] = [];
   const keep = (raw: string, min = FILE_PIECE_MIN) => {
     const v = raw.trim();
@@ -632,7 +632,7 @@ function filePieces(content: string): string[] {
         continue;
       }
       if (netrc) for (const m of line.matchAll(NETRC_SECRET_RE)) keep(m[1]!, SECRET_REDACTION_MIN);
-      if (!/\s/.test(line.trim())) keep(line);
+      if (!/\s/.test(line.trim()) && !(text === content && isPublicLine(line.trim()))) keep(line);
     }
   }
   return out;
