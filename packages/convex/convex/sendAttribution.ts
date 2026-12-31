@@ -1,5 +1,5 @@
 import type { Doc, Id } from "./_generated/dataModel";
-import { cleanFrameLabel, decisionAnswerLabel, formatUserMessage, neutralizeFrameTags, parseDecisionAnswer, restoreFrameTags } from "@codecast/shared/contracts";
+import { COMPOSER_KEEPS, cleanFrameLabel, decisionAnswerLabel, formatDecisionAnswer, formatUserMessage, neutralizeFrameTags, parseDecisionAnswer, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import { unconfirmedNote } from "@codecast/shared/contracts/decisionForm";
 import type { AccessLevel } from "./privacy";
@@ -57,15 +57,34 @@ const partVouched = (fresh: any[], own: Set<string>, part: { from: string; body:
 
 const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-message>/g;
 
-/** An app's send of a decision's answer (formatDecisionAnswer) with the note under it; any other message as it came.
+/** One line for the session a decision's answer reaches: pages that were open until this decision took them up
+ *  (lib/cardPageClose.ts) and are closed still, or null. */
+export async function closedPagesNote(ctx: { db: any }, row: Pick<Doc<"session_decisions">, "closed_pages">): Promise<string | null> {
+  let closed = 0;
+  for (const { slug } of row.closed_pages ?? []) {
+    const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first();
+    if (page?.card_gate) closed++;
+  }
+  if (!closed) return null;
+  return closed === 1
+    ? "This decision's page was open to anyone with its link before and is closed now; if it is meant for someone outside, open it now (Open up, in the page's own settings)."
+    : `${closed} of this decision's pages were open to anyone with their link before and are closed now; if one is meant for someone outside, open it now (Open up, in the page's own settings).`;
+}
+
+/** What goes under a decision's answer, whichever path sends it: the fields to confirm and the pages closed. `row` holds the answer. */
+export async function answerNotes(ctx: { db: any }, row: Parameters<typeof unconfirmedNote>[0] & Pick<Doc<"session_decisions">, "closed_pages">): Promise<string[]> {
+  return [unconfirmedNote(row), await closedPagesNote(ctx, row)].filter((note): note is string => !!note);
+}
+
+/** An app's send of a decision's answer (formatDecisionAnswer) with the notes under it; any other message as it came.
  *  Here, on the shared rules alone, because every entry that shows a message loads this file (entryClosure.test.ts). */
-async function withUnconfirmedNote(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<string> {
+async function withAnswerNotes(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<string> {
   const said = parseDecisionAnswer(content);
   const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
   const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
-  if (!row || String(row.conversation_id) !== String(conversationId) || said!.answer !== decisionAnswerLabel(row, row)?.trim()) return content;
-  const note = unconfirmedNote(row);
-  return note ? `${content}\n\n${note}` : content;
+  if (!row || String(row.conversation_id) !== String(conversationId)) return content;
+  const current = said!.answer === decisionAnswerLabel(row, row)?.trim();
+  return [content, ...(await answerNotes(ctx, current ? row : { ...row, answer_unconfirmed: undefined }))].join("\n\n");
 }
 
 /**
@@ -80,8 +99,9 @@ async function withUnconfirmedNote(ctx: { db: any }, conversationId: Id<"convers
  * form answer it could not vouch for first gains the fields to confirm.
  */
 export async function composerSendContent(ctx: { db: any }, conversationId: Id<"conversations">, senderUserId: Id<"users">, content: string): Promise<string> {
-  content = await withUnconfirmedNote(ctx, conversationId, content);
-  if (neutralizeFrameTags(content) === content) return content;
+  content = await withAnswerNotes(ctx, conversationId, content);
+  const plain = (text: string) => neutralizeFrameTags(text, COMPOSER_KEEPS);
+  if (plain(content) === content) return content;
   const sender: any = await ctx.db.get(senderUserId);
   const own = ownSignatures(sender);
   const label = sender ? publicPersonName(sender) ?? NEUTRAL_TEAMMATE : undefined;
@@ -91,10 +111,20 @@ export async function composerSendContent(ctx: { db: any }, conversationId: Id<"
   for (const m of content.matchAll(USER_PART_RE)) {
     const part = { from: restoreFrameTags(m[1].trim()), body: restoreFrameTags(m[2].trim()) };
     const from = label && own.has(part.from) ? label : part.from;
-    out += neutralizeFrameTags(content.slice(at, m.index)) + (partVouched(fresh, own, part) ? formatUserMessage(from, part.body) : neutralizeFrameTags(m[0]));
+    out += plain(content.slice(at, m.index)) + (partVouched(fresh, own, part) ? formatUserMessage(from, part.body) : plain(m[0]));
     at = m.index! + m[0].length;
   }
-  return out + neutralizeFrameTags(content.slice(at));
+  return out + plain(content.slice(at));
+}
+
+/** Whether `content` is the answer this session's own decision already holds: the server vouches for it, whoever pressed. */
+export async function isSettledAnswer(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<boolean> {
+  const said = parseDecisionAnswer(content);
+  const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
+  const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
+  const answer = row?.status === "answered" && String(row.conversation_id) === String(conversationId) ? decisionAnswerLabel(row, row) : undefined;
+  // Letter for letter what the app writes for it, so nothing rides along.
+  return !!answer && content.trim() === formatDecisionAnswer({ id: said!.id, question: row!.question, answer }).trim();
 }
 
 type Named = { name?: string | null; email?: string | null; github_username?: string | null } | null | undefined;

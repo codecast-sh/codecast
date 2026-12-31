@@ -3,7 +3,7 @@ import Foundation
 /// Whether the app can work right now, from the shim's side. An installed app
 /// works only while Codecast is installed, running and signed in, and while
 /// its page loads; anything else covers the page with what is wrong and the
-/// one thing to do. Foundation only, so Tests/hoststate compiles it alone.
+/// one thing to do. Foundation only (with ProxyCookies.swift, which it names), so Tests/hoststate compiles it alone.
 enum HostState: Equatable {
     case ready
     /// No app with the host bundle id on this Mac.
@@ -16,6 +16,9 @@ enum HostState: Equatable {
     case offline
     /// The page did not load for another reason (its server did not answer).
     case pageFailed
+    /// An app from a self-hosted server behind an access proxy: Codecast stopped it, or the
+    /// proxy refuses it, and says why in its own words (ProxyCookies.swift).
+    case proxy(ProxyNotice)
 
     var title: String {
         switch self {
@@ -25,6 +28,7 @@ enum HostState: Equatable {
         case .signedOut: return "Codecast is signed out"
         case .offline: return "You're offline"
         case .pageFailed: return "The page didn't load"
+        case .proxy(let notice): return notice.title
         }
     }
 
@@ -36,6 +40,7 @@ enum HostState: Equatable {
         case .signedOut: return "Sign in to Codecast to use \(name)."
         case .offline: return "\(name) loads again when your Mac is back online."
         case .pageFailed: return "\(name) tries again every few seconds."
+        case .proxy(let notice): return notice.detail
         }
     }
 
@@ -43,6 +48,7 @@ enum HostState: Equatable {
         switch self {
         case .missing: return "Get Codecast"
         case .offline, .pageFailed: return "Try Again"
+        case .proxy(let notice): return notice.headers ? "Open Access Headers" : "Try Again"
         default: return "Open Codecast"
         }
     }

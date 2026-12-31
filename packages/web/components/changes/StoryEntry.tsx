@@ -15,6 +15,7 @@ import { PublishedPageEmbed } from "../PublishedPageEmbed";
 import { MarkdownImageSize } from "../../lib/markdownImageSize";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { plural } from "./format";
+import { StoryChanges } from "./StoryChanges";
 import { Byline, FadeText, KindGlyph, People, RiskLine, Timing, clockOf, waitingOn } from "./StoryParts";
 import { useIsOpen, useStoryAttrs, useStoryCtx } from "./storyContext";
 import { extraScreens, leadMedia, mediaOf, type StoryMedia } from "./storyMedia";
@@ -133,6 +134,7 @@ function Opened({ story, media }: { story: Story; media: ReturnType<typeof useSt
       <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-sol-border/20 pt-3 font-mono text-meta tabular-nums text-sol-text-muted">
         <Timing story={story} live={ctx.live} />
         {story.commit_shas.length > 0 && <Size story={story} />}
+        <StoryChanges story={story} />
         {story.conversation_ids.slice(0, 4).map((id) => <EntityIdPill key={String(id)} type="session" id={String(id)} compact />)}
         {story.conversation_ids.length > 4 && <span className="text-sol-text-dim">+{story.conversation_ids.length - 4}</span>}
         {story.pr_ids.map((id) => <EntityIdPill key={String(id)} type="pr" id={String(id)} compact />)}

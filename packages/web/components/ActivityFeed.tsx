@@ -16,7 +16,7 @@ import { cleanTitle } from "../lib/conversationProcessor";
 import { feedActorId, derivePeople, type FeedPerson } from "../lib/liveEntities";
 import { useInboxStore, useTrackedStore, sessionsWakeSig, sortSessions } from "../store/inboxStore";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useSettingsData } from "../hooks/useSyncSettings";
 import { ExternalEventGroupRow } from "./feed/ExternalEventGroupRow";
 import { externalEventGroupActor, groupExternalEvents, isQuietExternalEvent, mergeExternalEventGroups, type ExternalEventGroup, type ExternalEventRecord } from "../lib/externalEvents";
 import { useExternalEvents, externalEventsNewestFirst } from "../hooks/useSyncExternalEvents";
@@ -872,10 +872,7 @@ function TeamFeed({ compact, directoryFilter, onNavigate, initialActorId, hidePe
 
   // Enrichment only (the feed renders fine without it), so noThrow: a failure
   // means no nudge, never a broken feed.
-  const mappings = useQueryNoThrow(
-    api.users.getDirectoryTeamMappings,
-    activeTeamId && !stubTeam ? {} : "skip",
-  ).data as { team_id?: Id<"teams">; auto_share?: boolean }[] | undefined;
+  const mappings = useSettingsData("directoryMappings").data as { team_id?: Id<"teams">; auto_share?: boolean }[] | undefined;
   const sharesNone =
     !!activeTeamId && !stubTeam && Array.isArray(mappings) &&
     !mappings.some((m) => m.team_id?.toString() === activeTeamId.toString() && m.auto_share);

@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { defaultExec, type Exec } from "../lineMerge.js";
 import { reviewedHeads } from "./changeVerdicts.js";
+import type { Shown } from "./landingAsk.js";
 import { chainBetween, recordRebase, type RebaseLink } from "./rebaseRecord.js";
 import { readFrozenChange } from "./flowChangeFile.js";
 import { unpushedBody } from "./unpushedCommits.js";
@@ -32,9 +33,10 @@ export type StandingReview = { verdict: "ship"; head_sha: string };
 
 /**
  * A person's approval of a CI edit as the server reads it: `card` the approval read (absent when none was ever given),
- * `head_sha` the head it was asked on, `grown` the CI files the change edits now that it did not then.
+ * `head_sha` the head it was asked on, `grown` the CI files the change edits now that it did not then, `shown` the
+ * recorded rebases it holds through, which Merge checks in git.
  */
-export type CiApproval = { held: boolean; why: string; card?: string; head_sha?: string; grown?: string[] };
+export type CiApproval = { held: boolean; why: string; card?: string; head_sha?: string; grown?: string[]; shown?: Shown };
 
 /** What the server holds for the run's current attempt (`/cli/workflow-runs/merge-proof`): the review Merge clears on. */
 export type MergeProof = {

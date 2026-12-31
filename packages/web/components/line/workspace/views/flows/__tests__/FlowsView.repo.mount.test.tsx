@@ -15,7 +15,7 @@ afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 const realSyncCollection = { ...(await import("../../../../../../hooks/useSyncCollection")) };
 mock.module("../../../../../../hooks/useSyncCollection", () => ({ ...realSyncCollection, useSyncCollection: () => ({ ready: true }) }));
 const realPress = { ...(await import("../../../../../../hooks/usePressApproval")) };
-mock.module("../../../../../../hooks/usePressApproval", () => ({ ...realPress, usePressApproval: () => ({ files: null, record: async () => {} }) }));
+mock.module("../../../../../../hooks/usePressApproval", () => ({ ...realPress, usePressApproval: () => ({ files: null, record: async () => ({ recorded: false, refused: null }) }) }));
 const realQuery = { ...(await import("../../../../../../hooks/useQueryNoThrow")) };
 mock.module("../../../../../../hooks/useQueryNoThrow", () => ({ ...realQuery, useQueryNoThrow: () => ({ data: undefined }) }));
 const realJourneyViewer = { ...(await import("../../../../../../hooks/useJourneyViewer")) };

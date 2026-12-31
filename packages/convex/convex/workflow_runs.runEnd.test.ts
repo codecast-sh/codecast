@@ -10,6 +10,7 @@ import { closeEndedRunStations } from "./migrations";
 import { hashToken } from "./apiTokens";
 import { recordDeployMarker } from "./deploys";
 import { closeStoppedRunDeploys } from "./deployRepairs";
+import { GATE_PRESENT_AGAIN } from "./lib/runLive";
 
 const OWNER = "users_owner";
 const TOKEN = "run-end-token";
@@ -54,6 +55,18 @@ describe("a run that ends closes the stations it still marks running", () => {
     await cancelCore(ctx, tables.workflow_runs[0], 5_000);
     expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user" });
     expect(node(tables, "deploy__wait")).toMatchObject({ status: "failed", outcome: "stopped", completed_at: 5_000 });
+    // The run's end is its status: workflow_runs has no field for when.
+    expect(tables.workflow_runs[0]).not.toHaveProperty("ended_at");
+  });
+
+  test("a cancel also ends a run that waits to present its card again, with or without a change, and rewrites no run that is over", async () => {
+    // Its runner is about to take it back to the station that asks, so "failed" there is not an end (changes.md CH10).
+    const { ctx, tables } = await makeCtx({ status: "failed", fail_reason: GATE_PRESENT_AGAIN });
+    await cancelCore(ctx, tables.workflow_runs[0], 5_000);
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user", updated_at: 5_000 });
+    const over = await makeCtx({ status: "failed", fail_reason: "Stopped: the tests fail" });
+    await cancelCore(over.ctx, over.tables.workflow_runs[0], 5_000);
+    expect(over.tables.workflow_runs[0]).toMatchObject({ fail_reason: "Stopped: the tests fail", updated_at: 1 });
   });
 
   // dp-4951: a mobile send hung on a host, its line-deploy run was cancelled, and the deploy read running for hours.

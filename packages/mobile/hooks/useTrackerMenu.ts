@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { useTrackerSources } from '@codecast/web/hooks/useSyncIssueSyncSources';
 import { parseTrackerFilter, rowTrackerMarks, type TrackerTask } from '@codecast/web/lib/taskTracker';
 import { showActionSheet, showPickSheet } from '@/lib/popups';
-import { scopeAfterPick, scopeChoices, toggleTracker, trackerChipLabel, trackerChoices } from '@/lib/taskTrackerView';
+import { scopeAfterPick, scopeChoices, sheetSignature, toggleTracker, trackerChipLabel, trackerChoices } from '@/lib/taskTrackerView';
 
 export type TrackerPick = { filter: string; scope: string };
 
@@ -34,23 +34,42 @@ export function useTrackerMenu({ rows, counted, shown, pick, setPick, grouped, m
   // Several trackers can be picked, so the sheet stays up until Done. It draws
   // from the rows of that moment, not the ones it opened on.
   const latest = useRef({ rows, sources, counted });
-  useEffect(() => { latest.current = { rows, sources, counted }; }, [rows, sources, counted]);
+  // The open sheet: who asked to hear about changes (only while it is mounted),
+  // the pick it shows, and the numbers and labels it last drew.
+  const sheet = useRef({ listeners: new Set<() => void>(), filter: '', drawn: '' });
+  useEffect(() => {
+    latest.current = { rows, sources, counted };
+    const open = sheet.current;
+    if (open.listeners.size === 0) return;
+    // A change to a task field the sheet does not draw leaves this the same.
+    if (sheetSignature(trackerChoices({ rows, sources, counted, filter: open.filter }), open.filter) !== open.drawn) open.listeners.forEach((redraw) => redraw());
+  }, [rows, sources, counted]);
   const openTrackers = useCallback(() => {
     let { filter, scope } = pick;
+    const open = sheet.current;
+    open.filter = filter;
     const choose = (next: string) => {
       scope = scopeAfterPick(filter, next, scope);
       filter = next;
+      open.filter = next;
       setPick({ filter, scope });
     };
-    showPickSheet('Tracker', () => [
-      { label: 'Any', selected: !filter, onPress: () => choose('') },
-      ...trackerChoices({ ...latest.current, filter }).map((c) => ({
-        label: `${c.label} (${c.count})`,
-        mark: markOf?.(c.key),
-        selected: c.selected,
-        onPress: () => choose(toggleTracker(filter, c.key)),
-      })),
-    ]);
+    showPickSheet('Tracker', () => {
+      const choices = trackerChoices({ ...latest.current, filter });
+      open.drawn = sheetSignature(choices, filter);
+      return [
+        { label: 'Any', selected: !filter, onPress: () => choose('') },
+        ...choices.map((c) => ({
+          label: `${c.label} (${c.count})`,
+          mark: markOf?.(c.key),
+          selected: c.selected,
+          onPress: () => choose(toggleTracker(filter, c.key)),
+        })),
+      ];
+    }, (redraw) => {
+      open.listeners.add(redraw);
+      return () => { open.listeners.delete(redraw); };
+    });
   }, [pick, setPick, markOf]);
 
   const pickScope = useCallback(() => {

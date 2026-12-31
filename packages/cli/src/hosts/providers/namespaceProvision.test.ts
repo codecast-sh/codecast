@@ -18,7 +18,7 @@ const remote: RemoteHost = {
   address: "cast-box", user: "devbox", keyPath: "/k/cast-box.key", remoteBaseDir: "/home/devbox/work", homeDir: "/home/devbox",
   proxyCommand: "/b/devbox ssh-proxy cast-box",
 };
-const host: CloudHost = { id: "box123", provider: "namespace", region: "iad", platform: "linux", user: "devbox", keyPath: remote.keyPath, address: "cast-box", proxyCommand: remote.proxyCommand };
+const host: CloudHost = { id: "box123", provider: "namespace", region: "iad", platform: "linux", user: "devbox", keyPath: remote.keyPath, address: "cast-box", proxyCommand: remote.proxyCommand, reservationReadAt: 1 };
 const DAEMON_SCRIPT = `export CODECAST_REMOTE_DEVICE='1' CODECAST_CLOUD='1' HOME='/home/devbox' PATH='/usr/local/bin:/usr/bin:/bin:/home/devbox/.local/bin'; while :; do p=$(cat "$HOME/.codecast/daemon.pid" 2>/dev/null); [ -n "$p" ] && tr '\\0' ' ' 2>/dev/null < /proc/$p/cmdline | grep -q _daemon || /usr/local/bin/cast _daemon; sleep 5; done`;
 const IDLE_SCRIPT = "sleep 300; while :; do sudo -n /usr/local/bin/cast-idle-check; sleep 120; done";
 
@@ -137,6 +137,44 @@ describe("provisioning a Namespace host", () => {
     ]);
   });
 
+  describe("from a machine that keeps its records", () => {
+    const READ_BACK = { cast: "1.1.770", auto_update: false, cleanup_days: 3650, hold: "records" };
+    const holdHere = () => {
+      fs.mkdirSync(process.env.CODECAST_DIR!, { recursive: true });
+      fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), JSON.stringify({ hold: { host: "records" } }));
+    };
+    const scripts = () => fake.stdins().filter(Boolean).map((s) => (/echo (PROVISION-BASE-OK|DAEMON-LEFT|RECORDS-HOLD-SET|DAEMON-PREP-OK)/.exec(s)?.[1] ?? (s.includes("cleanup_days=read") ? "READ-BACK" : s.includes("cast stop") ? "STOP" : "other")));
+
+    test("a new box has its daemon service taken away first, and gets one only after the settings read back", async () => {
+      holdHere();
+      fake.set("held", JSON.stringify(READ_BACK));
+      fake.set("services", "codecast-daemon\n");
+      const { lines } = await provision();
+      expect(scripts()).toEqual(["PROVISION-BASE-OK", "DAEMON-LEFT", "STOP", "RECORDS-HOLD-SET", "READ-BACK", "DAEMON-PREP-OK"]);
+      const daemon = devboxServiceCalls().filter((c) => c[1] !== "list" && c.includes("codecast-daemon")).map((c) => c[1]);
+      expect(daemon).toEqual(["delete", "create"]);
+      expect(lines).toContain("keeping every record there, as here: setting it and reading it back…");
+    });
+
+    test("a setting that did not take stops the setup before the daemon service exists", async () => {
+      holdHere();
+      fake.set("held", JSON.stringify({ ...READ_BACK, auto_update: null }));
+      await expect(provision()).rejects.toThrow("automatic updates are not off");
+      expect(devboxServiceCalls().some((c) => c[1] === "create" && c.includes("codecast-daemon"))).toBe(false);
+      expect(scripts().at(-1)).toBe("STOP");
+    });
+
+    test("a box already in use keeps its daemon until the usual restart", async () => {
+      holdHere();
+      fake.set("in-use");
+      fake.set("held", JSON.stringify({ ...READ_BACK, auto_update: null }));
+      fake.set("services", "codecast-daemon\n");
+      await expect(provision()).rejects.toThrow("automatic updates are not off");
+      expect(devboxServiceCalls().some((c) => c[1] === "delete" && c.includes("codecast-daemon"))).toBe(false);
+      expect(scripts()).not.toContain("STOP");
+    });
+  });
+
   test("the daemon is stopped on the host between deleting its service and creating it", async () => {
     fake.set("services", "codecast-daemon\ncast-idle\n");
     await provision();
@@ -205,10 +243,10 @@ describe("restarting a Namespace host's daemon", () => {
     expect(sshCommands().join("\n")).not.toContain("systemctl");
   });
 
-  test("a wake or placement that finds the host behind restarts the daemon the same way", () => {
+  test("a wake or placement that finds the host behind restarts the daemon the same way", async () => {
     running();
     const versions = ["1.2.0", "1.2.3"];
-    const line = castForPrepare(remote, "devbox", () => {}, { laptop: () => "1.2.3", read: () => versions.shift() ?? "1.2.3", release: () => ({ version: "1.2.3", binaries: {} }) });
+    const line = await castForPrepare(remote, "devbox", () => {}, {}, { updates: () => "on", heldBy: async () => null, note: () => {}, laptop: () => "1.2.3", read: () => versions.shift() ?? "1.2.3", release: () => ({ version: "1.2.3", binaries: {} }) });
     expect(line).toBe("host cast updated to 1.2.3 and its daemon restarted onto it");
     expect(devboxServiceCalls()).toEqual([]);
   });

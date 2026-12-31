@@ -1,0 +1,10 @@
+[Unit]
+Description=Report free disk space every ten minutes
+
+[Timer]
+OnCalendar=*:0/10
+RandomizedDelaySec=60
+AccuracySec=30
+
+[Install]
+WantedBy=timers.target

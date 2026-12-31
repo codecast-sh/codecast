@@ -18,6 +18,7 @@ import type { Id } from "../_generated/dataModel";
 import { startHostedConversationFor } from "./start";
 import { wakeCauseValidator } from "../assistantSchema";
 import { leaseTurn, leaseExpired, resumeAfterNotice, runTurn, stopRunningTurn } from "./turns";
+import { checkConversationAccess } from "../privacy";
 import { confirmEmailCode, sendEmailCode } from "../lib/emailProof";
 import { turnsIn } from "./input";
 import { TURN_DEADLINE_MS } from "@codecast/shared/contracts/assistant";
@@ -139,15 +140,16 @@ export const wakeNow = internalMutation({
 });
 
 /** The person's Stop on a hosted conversation that is working
- *  (turns.ts stopRunningTurn). Only the conversation's owner may stop it;
- *  false when nothing was running. */
+ *  (turns.ts stopRunningTurn). Only an owner may stop it, the one it is
+ *  assigned to included, as only an owner may send into it; false when
+ *  nothing was running. */
 export const stop = mutation({
   args: { conversation_id: v.id("conversations") },
   handler: async (ctx, args): Promise<boolean> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const conversation = await ctx.db.get(args.conversation_id);
-    if (!conversation || conversation.user_id !== userId) return false;
+    if (!conversation || (await checkConversationAccess(ctx, userId, conversation)) !== "owner") return false;
     return await stopRunningTurn(ctx, args.conversation_id);
   },
 });

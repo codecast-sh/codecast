@@ -14,6 +14,8 @@
 // email below, the auto-switch toggle, and the path to Settings.
 
 import { useRef, useState, type ReactNode } from "react";
+import { SwitchReview } from "./consequential/ConsequentialSwitch";
+import { useT } from "../hooks/useI18n";
 import { useRouter } from "next/navigation";
 import { KeyRound, Zap, ZapOff } from "lucide-react";
 import { ClaudeIcon, OpenAIIcon } from "./BrandIcons";
@@ -188,6 +190,11 @@ export function AccountUsageChip() {
   const recovery = useAccountRecoveryToggles(
     device ?? { auto_switch: false, auto_continue: undefined },
   );
+  const t = useT();
+  const [review, setReview] = useState<{ profile: string; email: string; from: string; device: string } | null>(null);
+  const codexSwitch = useMachineAccountSwitch({
+    deviceId: device?.device_id, activeEmail: device?.codex_accounts?.active_email, codex: true,
+  });
   const sw = useMachineAccountSwitch({
     deviceId: device?.device_id,
     activeEmail: device?.active_email,
@@ -265,7 +272,8 @@ export function AccountUsageChip() {
   const mode = recovery.recovery.mode;
   const autoOn = mode === "auto" || mode === "ask";
   const state = device.auto_switch_state;
-  const awaitingApproval = state?.last_decision?.kind === "propose";
+  const proposal = device.codex_proposal;
+  const awaitingApproval = !!proposal || state?.last_decision?.kind === "propose";
   // Only a re-check clears the stamp, so an old one keeps claiming "everything
   // is spent" after the windows rolled — read it against the clock.
   const exhausted = isExhaustionCurrent(state?.exhausted_at, [...profiles, ...codexProfiles], now);
@@ -313,7 +321,7 @@ export function AccountUsageChip() {
                 {profileLabel(e.p.name)}
                 {(e.p.subscription ?? e.p.tier) ? ` · ${e.p.subscription ? planTypeLabel(e.p.subscription) : e.p.tier}` : ""}
               </span>
-              {e.provider === "claude" && sw.switching === e.p.name ? (
+              {(e.provider === "claude" ? sw.switching === e.p.name : codexSwitch.switching === "codex:" + e.p.name) ? (
                 <span className="inline-flex shrink-0 items-center gap-1 text-meta font-medium text-sol-cyan">
                   <span className="h-2 w-2 animate-spin rounded-full border-2 border-sol-cyan/30 border-t-sol-cyan" aria-hidden />
                   switching…
@@ -330,8 +338,6 @@ export function AccountUsageChip() {
                   {e.provider === "claude" && device.launch_profile === e.p.name && !device.fleet_store ? "active · token" : "active"}
                 </span>
               ) : e.provider === "claude" ? (
-                // Codex rows are display-only for now — switching the
-                // machine's Codex account is the follow-up (auth.json swap).
                 <ClaudeSwitchControl
                   profile={e.p.name}
                   email={e.p.email}
@@ -342,6 +348,16 @@ export function AccountUsageChip() {
                   switching={sw.switching !== null}
                   onSwitch={handleSwitch}
                 />
+              ) : device.codex_switchable !== false && device.online && e.p.email && !e.p.reserved_for && device.codex_accounts?.active_email && e.p.email !== device.codex_accounts.active_email ? (
+                <button type="button" disabled={!!codexSwitch.switching}
+                  data-codex-switch={e.p.name}
+                  className="shrink-0 text-meta font-medium text-sol-cyan hover:underline disabled:opacity-50"
+                  onClick={() => {
+                    setOpen(false);
+                    setReview({ profile: e.p.name, email: e.p.email!, from: device.codex_accounts!.active_email!, device: device.device_id });
+                  }}>
+                  {proposal?.profile === e.p.name ? t("Review switch") : t("Switch")}
+                </button>
               ) : null}
             </div>
             {/* Status chips get their own wrapping line: the panel is too narrow to
@@ -462,6 +478,23 @@ export function AccountUsageChip() {
           )
         )}
       </TopbarChip>
+      {review && review.device === device.device_id && review.from === device.codex_accounts?.active_email && (
+        <SwitchReview ledger={{
+          name: t("Switch Codex account"), subject: review.email, shift: null,
+          figures: proposal?.profile === review.profile ? [{ value: String(proposal.count), label: t("Parked sessions") }] : [],
+          rows: [
+            { k: t("Current login"), v: review.from },
+            { k: t("Applies to"), v: t("This machine and managed hosts") },
+            { k: t("In progress"), v: t("Current turns finish first") },
+            { k: t("Undo"), v: t("Switch back in this menu") },
+          ],
+          blocked: device.codex_switchable ? undefined : t("Waiting for machine update"),
+          confirm: t("Switch Codex account"), keep: t("Cancel"),
+        }} onClose={() => setReview(null)} onConfirm={() => {
+          setReview(null);
+          if (device.codex_switchable) void codexSwitch.switchTo(review.profile, review.email);
+        }} />
+      )}
       {panelOpen && (
         <div data-flyout className="absolute right-0 top-full z-50 pt-1.5">
           <div className="flex max-h-[calc(100dvh-4rem)] w-[320px] flex-col rounded-md border bg-popover text-popover-foreground shadow-md">

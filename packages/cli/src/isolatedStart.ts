@@ -31,6 +31,9 @@ const KEEP_MS = 30 * 86_400_000;
 /** This daemon's own starts, for when the file cannot be written (the full disk that refused the worktree). */
 const recorded = new Map<string, string>();
 
+/** Why each conversation's last isolated start here was refused, for the delivery held behind it to repeat. */
+const refusals = new Map<string, string>();
+
 type Starts = Record<string, { worktree: string; at: number }>;
 
 function startsFile(): string {
@@ -64,8 +67,18 @@ export function isolatedStartOf(conversationId: string): string | null {
 }
 
 /**
+ * The checkout the worktree `name` was made from, when `top` already is that worktree, else null. A cloud spawn makes
+ * the worktree over ssh and then starts the session in it, and under a definition that isolates (`--as implementer`)
+ * that start is an isolated one too: making `name` inside it was refused by git, its branch being checked out (ct-117011).
+ */
+function checkoutOfWorktree(top: string, name: string): string | null {
+  const at = `${path.sep}${path.join(WORKTREES_DIR, name)}`;
+  return top.endsWith(at) && linkedWorktree(top) ? top.slice(0, -at.length) : null;
+}
+
+/**
  * The worktree an isolated start runs in, made (or found whole) by `create` in the checkout `cwd` belongs to, or why
- * it cannot be, which refuses the start. A folder outside git has nothing to isolate from and starts where it is (null).
+ * it cannot be, which refuses the start. A start already placed in that worktree keeps it. A folder outside git has nothing to isolate from and starts where it is (null).
  */
 export async function isolatedWorktree(
   cwd: string,
@@ -82,16 +95,22 @@ export async function isolatedWorktree(
     return { error: `could not read the checkout at ${cwd} to make worktree ${name}: ${said.split("\n")[0] || (err as Error).message}` };
   }
   if (conversationId) recordIsolatedStart(conversationId, name);
+  root = checkoutOfWorktree(root, name) ?? root;
   const made = await create(root, name);
-  if (!("error" in made)) return made;
+  if (!("error" in made)) {
+    if (conversationId) refusals.delete(conversationId);
+    return made;
+  }
   const said = `could not make worktree ${name}: ${made.error}`;
-  return { error: diskFullFailReason(root, said) ?? said };
+  const error = diskFullFailReason(root, said) ?? said;
+  if (conversationId) refusals.set(conversationId, error);
+  return { error };
 }
 
 /** Why a delivery may not start `conversationId` blank here: it runs only in a worktree its start makes. */
 export function blankStartRefusal(conversationId: string): string | null {
   const name = isolatedStartOf(conversationId);
-  return name ? `it runs only in its worktree ${name}, which a delivery cannot make` : null;
+  return name ? refusals.get(conversationId) ?? `it runs only in its worktree ${name}, which a delivery cannot make` : null;
 }
 
 /**
@@ -185,14 +204,18 @@ async function remakeWorktree(repoRoot: string, name: string, create: CreateWork
   return create(repoRoot, name);
 }
 
+/** Whether `top` is a whole linked worktree: its .git is a file, where the checkout it was made from holds a directory. */
+function linkedWorktree(top: string): boolean {
+  return !!fs.statSync(path.join(top, ".git"), { throwIfNoEntry: false })?.isFile() && ownCheckout(top);
+}
+
 /** Whether a resume may run `conversationId` in `cwd`: inside its own whole worktree, for one an isolated start gave one. */
 export function resumableIn(conversationId: string | undefined, cwd: string): boolean {
   const name = conversationId ? isolatedStartOf(conversationId) : null;
   if (!name) return true;
   try {
     const top = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    // A linked worktree's .git is a file; the checkout it was made from holds a .git directory.
-    return path.basename(top) === name && fs.statSync(path.join(top, ".git")).isFile() && ownCheckout(top);
+    return path.basename(top) === name && linkedWorktree(top);
   } catch {
     return false;
   }

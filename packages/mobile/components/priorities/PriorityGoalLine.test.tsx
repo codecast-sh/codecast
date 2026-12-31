@@ -1,5 +1,5 @@
 // A priority its own session runs, on the phone (design doc pl-1202;
-// ct-110189, ct-110988), drawn over host stand-ins for React Native: its goal
+// ct-110189, ct-110988, ct-120892), drawn over host stand-ins for React Native: its goal
 // line, one line led by its own flag (never the session's state), dashed with
 // "No goal agreed yet" while none is written, opening the priority's screen, for its
 // owner and a teammate alike, saying the goal's brief when one is written and
@@ -21,6 +21,10 @@ mock.module('expo-router', () => ({ useRouter: () => ({ push: (to: string) => { 
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
 mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.2, useTheme: () => palette, themedStyles: (build: (t: unknown) => unknown) => build(palette) }));
+const opened: any[] = [];
+mock.module('@/lib/compose', () => ({ openCompose: (...args: unknown[]) => { opened.push(args); } }));
+let onlyHosted = false;
+mock.module('../../../web/hooks/usePinnedAgents', () => ({ useOnlyHostedAgent: () => onlyHosted }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
 mock.module('@/components/marks/WebGlyph', () => ({ SvgGlyph: host('SvgGlyph') }));
 mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
@@ -51,9 +55,11 @@ beforeAll(async () => {
 const SESSION = 'conv-prises';
 const DONE_WHEN = 'Changes deploy with no one watching';
 const DAY = 86_400_000;
-beforeEach(() => { pushed.length = 0; });
+beforeEach(() => { pushed.length = 0; opened.length = 0; onlyHosted = false; });
 
-const own = { short_id: 'pri-1', session_run: true, done_when: DONE_WHEN };
+const own = { short_id: 'pri-1', mine: true, status: 'active' as const, session_run: true, session_id: SESSION, done_when: DONE_WHEN };
+/** One of the owner's with no orchestrator ever started. */
+const fresh = { short_id: 'pri-2', mine: true, status: 'active' as const };
 const session = (mark: string) => ({ id: SESSION, mark, href: `/conversation/${SESSION}` }) as any;
 const textOf = (n: import('react-test-renderer').ReactTestInstance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
 function render(node: React.ReactElement) {
@@ -80,7 +86,7 @@ describe('the goal line', () => {
   });
 
   test('with no goal written: No goal agreed yet beside the dashed flag, still opening the priority', () => {
-    const r = render(<lines.PriorityGoalLine row={{ short_id: 'pri-1', session_run: true }} />);
+    const r = render(<lines.PriorityGoalLine row={{ ...own, done_when: undefined }} />);
     const [line] = byId(r.root, 'priorities-goal-line-pri-1');
     expect(textOf(line)).toBe('No goal agreed yet');
     expect(dashed(byId(r.root, 'priorities-no-goal')[0])).toBe(true);
@@ -125,8 +131,57 @@ describe('the goal line', () => {
     expect(byId(unset.root, 'priorities-check-at')).toHaveLength(0);
   });
 
-  test('a priority no session runs draws nothing', () => {
-    expect(render(<lines.PriorityGoalLine row={{ short_id: 'pri-2', done_when: DONE_WHEN }} />).toJSON()).toBeNull();
+  test('none started and no goal: its owner reads Start orchestrator, which opens the new session sheet on it and starts nothing', () => {
+    const [line] = byId(render(<lines.PriorityGoalLine row={fresh} />).root, 'priorities-start-orchestrator-pri-2');
+    expect(textOf(line)).toBe('Start orchestrator');
+    expect(line.findByType('Feather' as any).props.name).toBe('edit');
+    press(line);
+    expect(opened).toEqual([[null, [], { priority: 'pri-2', orchestrator: true }]]);
+    expect(pushed).toEqual([]);
+  });
+
+  test('none started, with a goal kept: the goal, and Start orchestrator at its end', () => {
+    const r = render(<lines.PriorityGoalLine row={{ ...fresh, done_when: DONE_WHEN }} />);
+    expect(textOf(byId(r.root, 'priorities-goal-line-pri-2')[0])).toBe(DONE_WHEN);
+    const [start] = byId(r.root, 'priorities-start-orchestrator-pri-2');
+    expect([start.props.accessibilityLabel, start.findByType('Feather' as any).props.name]).toEqual(['Start orchestrator', 'edit']);
+    press(start);
+    expect(opened).toEqual([[null, [], { priority: 'pri-2', orchestrator: true }]]);
+    expect(pushed).toEqual([]);
+  });
+
+  test('with an orchestrator, running or closed, goal or none: its owner has Discuss with orchestrator at the end, opening its session', () => {
+    for (const row of [own, { ...own, done_when: undefined }, { ...own, session_run: undefined }]) {
+      pushed.length = 0;
+      delete drafts[SESSION];
+      const r = render(<lines.PriorityGoalLine row={row} session={session('idle')} />);
+      const [discuss] = byId(r.root, 'priorities-discuss-pri-1');
+      expect([discuss.props.accessibilityLabel, discuss.findByType('Feather' as any).props.name]).toEqual(['Discuss with orchestrator', 'message-square']);
+      expect(byId(r.root, 'priorities-start-orchestrator-pri-1')).toHaveLength(0);
+      press(discuss);
+      expect(pushed).toEqual([`/session/${SESSION}`]);
+      expect(drafts[SESSION]?.draft_message).toBe(row.done_when ? 'About the goal: ' : "Let's agree on a goal: ");
+      expect(kept[SESSION]).toBeUndefined();
+    }
+  });
+
+  test("a teammate's line has no icon", () => {
+    const r = render(<lines.PriorityGoalLine row={{ ...own, mine: false }} session={session('idle')} />);
+    expect(byId(r.root, 'priorities-goal-line-pri-1')).toHaveLength(1);
+    expect(r.root.findAllByType('Feather' as any)).toHaveLength(0);
+  });
+
+  test('a closed one keeps its line, and is never offered a start', () => {
+    const closed = { ...own, session_run: undefined, done_when: undefined };
+    expect(textOf(byId(render(<lines.PriorityGoalLine row={closed} />).root, 'priorities-goal-line-pri-1')[0])).toBe('No goal agreed yet');
+    expect(render(<lines.StartOrchestratorButton row={closed} />).toJSON()).toBeNull();
+  });
+
+  test("a teammate's, a done one, and an account with no machine to run it draw nothing", () => {
+    expect(render(<lines.PriorityGoalLine row={{ ...fresh, mine: false }} />).toJSON()).toBeNull();
+    expect(render(<lines.PriorityGoalLine row={{ ...fresh, status: 'done' }} />).toJSON()).toBeNull();
+    onlyHosted = true;
+    expect(render(<lines.PriorityGoalLine row={fresh} />).toJSON()).toBeNull();
   });
 });
 
@@ -160,6 +215,16 @@ describe("the priority screen's Goal", () => {
     const [flag] = byId(render(<lines.GoalSection goal="Deploys run unwatched" evaluating />).root, 'priority-goal-evaluating');
     expect(flag.props.root.fill).toBe('currentColor');
     expect(byId(render(<lines.GoalSection goal="Deploys run unwatched" />).root, 'priority-goal-evaluating')).toHaveLength(0);
+  });
+});
+
+describe("the priority screen's Start orchestrator", () => {
+  test('is there for its owner while none was started, a goal kept or not, and opens the sheet on it', () => {
+    const [button] = byId(render(<lines.StartOrchestratorButton row={fresh} />).root, 'priority-start-orchestrator');
+    expect(textOf(button)).toBe('Start orchestrator');
+    press(button);
+    expect(opened).toEqual([[null, [], { priority: 'pri-2', orchestrator: true }]]);
+    expect(render(<lines.StartOrchestratorButton row={{ ...fresh, mine: false }} />).toJSON()).toBeNull();
   });
 });
 

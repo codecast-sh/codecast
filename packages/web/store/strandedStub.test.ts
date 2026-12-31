@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach } from "bun:test";
 import { useInboxStore, isConvexId, retryPendingSend } from "./inboxStore";
 import { DispatchNotWiredError, StaleDispatchBindingError } from "./mutativeMiddleware";
+import { until } from "../test-helpers/until";
 
 // Regression coverage for ct-37441 — a "New Session" whose createSession was
 // given up (offline / outage / createConversation rate-limit) strands a stub
@@ -142,6 +143,7 @@ describe("healStrandedStub", () => {
       updated_at: Date.now(),
     } as any]);
 
+    await until(() => calls.some((c) => c.action === "sendMessage"));
     await new Promise((resolve) => setTimeout(resolve, 10));
     const sends = calls.filter((c) => c.action === "sendMessage");
     expect(sends).toHaveLength(1);
@@ -195,6 +197,7 @@ describe("healStrandedStub", () => {
 
     // A later redrive (boot, Retry) now replays the row with its image id.
     useInboxStore.getState().redrivePendingMessages();
+    await until(() => calls.some((c) => c.action === "sendMessage"));
     await new Promise((resolve) => setTimeout(resolve, 10));
     const sends = calls.filter((c) => c.action === "sendMessage");
     expect(sends).toHaveLength(1);
@@ -345,7 +348,7 @@ describe("healStrandedStub", () => {
       updated_at: Date.now(),
     } as any]);
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => calls.some((c) => c.action === "convCommand" && c.args[1] === "reconfigureSession"));
     const reconfigure = calls.find(
       (c) => c.action === "convCommand" && c.args[1] === "reconfigureSession",
     );
@@ -396,7 +399,7 @@ describe("healStrandedStub", () => {
       updated_at: Date.now(),
     } as any]);
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => calls.some((c) => c.action === "convCommand" && c.args[1] === "reconfigureSession"));
     const reconfigure = calls.find(
       (call) =>
         call.action === "convCommand" &&
@@ -443,7 +446,7 @@ describe("healStrandedStub", () => {
       has_pending: false,
       updated_at: Date.now(),
     } as any]);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => calls.some((c) => c.action === "assignSessionToBucket"));
 
     const assignment = calls.find(
       (call) => call.action === "assignSessionToBucket",
@@ -679,7 +682,7 @@ describe("healStrandedStub", () => {
       updated_at: Date.now(),
     } as any]);
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => calls.some((c) => c.action === "flushResolvedSessionFields"));
     const flush = calls.find((c) => c.action === "flushResolvedSessionFields");
     expect(flush?.args[0]).toBe(REAL_ID);
     expect(flush?.args[1]).toMatchObject({
@@ -823,7 +826,7 @@ describe("sendMessageWhenReady", () => {
     const clientId = store.addOptimisticMessage(started.stubId, "first message");
     store.sendMessageWhenReady(started.stubId, "first message", undefined, clientId);
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await until(() => calls.some((c) => c.action === "sendMessage"));
 
     const sends = calls.filter((c) => c.action === "sendMessage");
     expect(sends.some((c) => c.args[0] === started.stubId)).toBe(false);

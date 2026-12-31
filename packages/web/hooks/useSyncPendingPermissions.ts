@@ -88,15 +88,23 @@ export function usePendingMessageStatus(conversationId: string | null | undefine
  * until a machine has room (pendingMessages canDeliverPendingMessage), so the
  * wait is no stuck send, and the banner's resume or restart would start it
  * past the queue. Read off the row's start_queue_key, which every viewer of
- * the row holds, not the viewer's own queue. `raised`: the banner as the
- * composer would show it otherwise.
+ * the row holds, not the viewer's own queue. A message held on a screen a
+ * person must answer (send_held) keeps it down too: its bubble says what holds
+ * it, and a resume would only meet the same screen. `raised`: the banner as
+ * the composer would show it otherwise.
  */
 export function useStuckSendGate(conversationId: string, raised: boolean): { showStuckBanner: boolean; queuedToStart: boolean } {
   const queuedToStart = useInboxStore((s) => queuedToStartIn(s, conversationId));
-  return { showStuckBanner: raised && !queuedToStart, queuedToStart };
+  const held = useInboxStore((s) => sendHeldIn(s, conversationId));
+  return { showStuckBanner: raised && !queuedToStart && !held, queuedToStart };
 }
 
-type QueueKeyRow = { start_queue_key?: number | null } | undefined;
+type QueueKeyRow = { start_queue_key?: number | null; send_held?: string | null } | undefined;
+
+/** Whether a conversation's message is held on a screen a person must answer, read as queuedToStartIn reads the queue. */
+export function sendHeldIn(s: { sessions: Record<string, unknown>; conversations: Record<string, unknown> }, conversationId: string): boolean {
+  return !!((s.sessions[conversationId] ?? s.conversations[conversationId]) as QueueKeyRow)?.send_held;
+}
 
 /** Whether a conversation waits in the work queue, by its inbox row or, for one off the inbox, the opened conversation's row. */
 export function queuedToStartIn(s: { sessions: Record<string, unknown>; conversations: Record<string, unknown> }, conversationId: string): boolean {

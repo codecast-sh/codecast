@@ -1,10 +1,13 @@
 import { PRESENCE_REQUIRED } from "@codecast/shared/contracts/secrets";
+import { tActive } from "@codecast/shared/i18n";
 
 /**
  * The person-facing reason inside a server refusal: the last refusal in a
  * (possibly nested, convCommand-wrapped) Convex error message, minus the
  * client tag, request id, stack frames and routing context. "Not authorized"
- * reads as the session access it is.
+ * reads as the session access it is, and a Convex resource limit ("Too many
+ * reads in a single function execution… paginating your queries") is the
+ * server's own failure, never advice for the person.
  */
 export function dispatchRefusalReason(message: string, fallback = "rejected by the server"): string {
   const reason =
@@ -16,7 +19,9 @@ export function dispatchRefusalReason(message: string, fallback = "rejected by t
       .replace(/\s+Called by client.*$/, "")
       .replace(`${PRESENCE_REQUIRED}: `, "")
       .trim() || fallback;
-  return /not authorized/i.test(reason) ? "you don't have access to that session" : reason;
+  if (/not authorized/i.test(reason)) return "you don't have access to that session";
+  if (/single function execution|Convex limit/i.test(reason)) return tActive("the server couldn't finish it");
+  return reason;
 }
 
 // Actions whose own name reads as something else in a sentence: "Keep temporary didn't go through" says the opposite of the Keep pressed.

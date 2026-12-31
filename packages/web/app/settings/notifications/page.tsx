@@ -1,7 +1,7 @@
 import { teamMembersOf } from "../../../lib/activeTeam";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useInboxStore } from "../../../store/inboxStore";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { AvatarImg } from "../../../lib/avatarCache";
 import { memberDisplayName } from "../../../lib/liveEntities";
 import { Switch } from "../../../components/ui/switch";
@@ -9,7 +9,11 @@ import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import {
   Bell, BellOff, Users, MessageSquare, Laptop, CheckCircle, Terminal, Mail, MessagesSquare,
 } from "lucide-react";
-import { SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection } from "../../../components/settings/ui";
+import { PhoneDialog } from "../../../components/settings/PhoneSettings";
+import { useMyPhone } from "../../../hooks/useMyPhone";
+import { useT } from "../../../hooks/useI18n";
+import { phoneDeliveryLabel } from "../../../lib/phoneSettings";
+import { SettingsLinkRow, SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection } from "../../../components/settings/ui";
 import { useOsPermission } from "../../../hooks/useOsPermissions";
 import { PermissionRow } from "../../../components/permissions/PermissionRow";
 import { peopleOf } from "@codecast/shared/team/memberKind";
@@ -23,6 +27,18 @@ import { PriorityFocusRows } from "../../../components/settings/PriorityFocusRow
 function DevicePermissionRow() {
   const { readiness, refresh } = useOsPermission("notifications");
   return <PermissionRow kind="notifications" readiness={readiness} onChange={refresh} />;
+}
+
+function TextDeliveryRow() {
+  const phone = useMyPhone();
+  const [open, setOpen] = useState(false);
+  const t = useT();
+  return (
+    <>
+      <SettingsLinkRow icon={MessageSquare} label={t("Text messages")} value={t(phoneDeliveryLabel(phone))} onClick={() => setOpen(true)} />
+      <PhoneDialog source="notifications" open={open} onOpenChange={setOpen} />
+    </>
+  );
 }
 
 type NotifType = "team_session_start" | "mention" | "permission_request" | "session_idle" | "session_idle_digest" | "session_error" | "task_activity" | "doc_activity" | "plan_activity" | "artifact_activity" | "chat_activity" | "email_notifications" | "task_status_changes" | "machine_alerts" | "decision" | "decision_areas" | "agent_notice";
@@ -152,6 +168,7 @@ export default function NotificationsSettingsPage() {
         actions={<Switch checked={enabled} onCheckedChange={handleGlobalToggle} aria-label="Push notifications" />}
       >
         <DevicePermissionRow />
+        <TextDeliveryRow />
         {/* Email digest — its own channel, deliberately not gated behind the
             push toggle: the unsubscribe link in every digest lands here. */}
         <SettingsRow

@@ -196,6 +196,27 @@ async function runsAgentIn(
   return false;
 }
 
+/**
+ * May this session be handed the room's lines? One of the people behind it
+ * (who runs it, who owns it) has to be able to open the room now. A session
+ * keeps its thread and its seat in a room after its person was removed or
+ * left the team, and the lines would go on reaching their machine.
+ */
+export async function sessionMayHear(ctx: ReadCtx, channel: Doc<"chat_channels">, conversation: Doc<"conversations">): Promise<boolean> {
+  const owners = await ctx.db.query("session_owners").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversation._id)).collect();
+  const people = new Set([conversation.user_id, conversation.owner_user_id, ...owners.map((o: any) => o.user_id)].filter((id): id is Id<"users"> => !!id));
+  for (const id of people) if (await canAccessChannel(ctx, id, channel)) return true;
+  return false;
+}
+
+/** Take out of a room the sessions one person runs or owns: they let that person in (runsAgentIn). */
+export async function removeSessionsOf(ctx: MutationCtx, channelId: Id<"chat_channels">, userId: Id<"users">): Promise<void> {
+  for (const row of await channelAgentRows(ctx, channelId)) {
+    const conversation = row.conversation_id ? await ctx.db.get(row.conversation_id) : null;
+    if (conversation && (await isConversationOwner(ctx as any, userId, conversation as any))) await ctx.db.delete(row._id);
+  }
+}
+
 // The host or personal owner of an anchor, or of a role (whose standing
 // session runs on its host's machine): both rows carry the same two fields.
 function isRunner(row: Pick<Doc<"anchors">, "host_user_id" | "scope_user_id">, userId: Id<"users">): boolean {

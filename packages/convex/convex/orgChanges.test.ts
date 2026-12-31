@@ -499,7 +499,7 @@ test("a gesture continued after a later edit still finds that edit as a dependen
 // its ended status, and that is the one way the restored state may differ. A
 // kind whose way back is not the log's says so here, with the contract's words.
 const ORG_STATE: Record<string, string[]> = {
-  org_roles: ["status", "name", "handle", "avatar", "tenure", "review_backend", "reports_to", "scope", "caps", "trust", "anchor_id", "authority", "given_name", "previous_handles", "line_workflow_slug", "hires_freely", "keeps_reports_inside"],
+  org_roles: ["status", "name", "handle", "avatar", "tenure", "review_backend", "reports_to", "scope", "caps", "trust", "anchor_id", "authority", "given_name", "previous_handles", "line_workflow_slug", "hires_freely", "keeps_reports_inside", "stays_put"],
   conversations: ["org_role_id", "standing_role_id", "anchor_id", "acting_user_id", "title", "title_is_custom", "seat_previous", "persistent", "status", "inbox_pinned_at", "owner_user_id"],
   anchors: ["org_role_id", "status"],
   agent_tasks: ["status"],

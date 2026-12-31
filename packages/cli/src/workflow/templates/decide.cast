@@ -5,7 +5,7 @@
 // its own and stays as the session the person talks it over with. The gate
 // adopts that card (asker=present) and asks nothing of its own. A presenter
 // that finds nothing here a person must decide posts nothing and the run stops
-// for the flow's machine owner (machine_owner=), who corrects why the flow asks:
+// as a machine stop, told to the run's owner, who corrects why the flow asks:
 // the change does not go on unasked, since the flow that composed this segment
 // asks on purpose (a CI edit merges only on a person's Ship).
 digraph decide {

@@ -41,7 +41,7 @@ describe("updateProjectPath", () => {
     const fromLaptop = await (updateProjectPath as any)._handler(ctx, {
       session_id: "sess-1", project_path: "/Users/ashot/src/shorty", device_id: "laptop", api_token: "t",
     });
-    expect(fromLaptop).toEqual({ updated: false });
+    expect(fromLaptop).toEqual({ updated: false, known: true });
     expect(ctx.db._patched).toHaveLength(0);
     const fromOwner = await (updateProjectPath as any)._handler(ctx, {
       session_id: "sess-1", project_path: "/Users/codecast/work/shorty-2", device_id: "mac-host", api_token: "t",
@@ -54,14 +54,19 @@ describe("updateProjectPath", () => {
     const result = await (updateProjectPath as any)._handler(ctx, {
       session_id: "sess-1", project_path: "/p", git_root: "/g", git_remote_url: "https://github.com/o/lb.git", api_token: "t",
     });
-    expect(result).toEqual({ updated: false });
+    expect(result).toEqual({ updated: false, known: true });
     expect(ctx.db._patched).toHaveLength(0);
+  });
+
+  test("a session with no row says so, so the daemon stops asking on every start", async () => {
+    const result = await (updateProjectPath as any)._handler(ctxFor({}), { session_id: "never-synced", project_path: "/p", api_token: "t" });
+    expect(result).toEqual({ updated: false, known: false });
   });
 
   test("an older daemon that sends no origin neither clears nor blocks on it", async () => {
     const ctx = ctxFor({ project_path: "/p", git_root: "/g", git_remote_url: "https://github.com/o/lb.git" });
     const unchanged = await (updateProjectPath as any)._handler(ctx, { session_id: "sess-1", project_path: "/p", git_root: "/g", api_token: "t" });
-    expect(unchanged).toEqual({ updated: false });
+    expect(unchanged).toEqual({ updated: false, known: true });
     const moved = await (updateProjectPath as any)._handler(ctx, { session_id: "sess-1", project_path: "/p/sub", git_root: "/g", api_token: "t" });
     expect(moved).toMatchObject({ updated: true });
     expect(ctx.db._patched[0].patch.git_remote_url).toBeUndefined();

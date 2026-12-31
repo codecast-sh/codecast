@@ -10,17 +10,20 @@
 // discovering the wall as a failed tool call.
 
 import {
+  UNSAVED_LOGIN_NAME,
   USAGE_WARN_PERCENT,
   describeLimitRecovery,
-  fallbackProfiles,
   formatAgo,
   formatCountdown,
+  mergeReadings,
   nextPressuredReset,
+  switchTargets,
   isUsageExhausted,
   isWindowRolled,
   isWindowUnmeasured,
   labeledUsageWindows,
   livePercent,
+  type AccountPlacement,
   type CcUsage,
   type RecoveryMode,
 } from "@codecast/shared/contracts";
@@ -29,7 +32,7 @@ import { accountTokenInfo, activeAccountSummary, launchProfileName, listProfiles
 import { poolShown } from "./poolDisplay.js";
 import type { UsageRetryState } from "./usageRetry.js";
 
-export interface UsageProfile {
+export interface UsageProfile extends AccountPlacement {
   name: string;
   email?: string;
   active?: boolean;
@@ -138,7 +141,7 @@ export function loadLocalUsageProfiles(credential: string | null = readActiveCre
   const activeKey = active?.uuid || active?.email;
   if (active && activeKey && !profiles.some((p) => p.active)) {
     profiles.push({
-      name: "(active login)",
+      name: UNSAVED_LOGIN_NAME,
       email: active.email,
       active: true,
       usage: cache[activeKey],
@@ -148,10 +151,13 @@ export function loadLocalUsageProfiles(credential: string | null = readActiveCre
   return profiles;
 }
 
-/** One pool copy as the server ranks it (accountPool.poolMetersForDevice, read through poolUsageOverlay). */
-export interface PoolMeter {
+/** One of this machine's accounts as the server ranks it (accountPool.poolMetersForDevice, read through poolUsageOverlay). */
+export interface PoolMeter extends AccountPlacement {
   name: string;
   usage: CcUsage | null;
+  /** Whose reading it is: the share of a pool copy, the address of a login saved here. */
+  pool_share_id?: string;
+  email?: string;
 }
 
 /** This machine's profiles with each pool copy's meter taken from the server,
@@ -159,23 +165,34 @@ export interface PoolMeter {
  * fleet runs on it (ccUsagePoll.ts), and auto-switch ranks copies on the
  * server's overlay. A copy the server leaves out is one this person may no
  * longer draw, so it is left out here too. When the server could not be
- * asked, each copy says why it has no meter. */
-export function withServerPoolMeters(profiles: UsageProfile[], meters: readonly PoolMeter[] | { error: string }): UsageProfile[] {
+ * asked, each copy says why it has no meter. An account saved here is read from
+ * both (mergeReadings): a session refused on another machine is news this
+ * one's meter does not have, which a newer reading of the week alone leaves
+ * standing. A reading is taken
+ * for the account it names and never for a profile name alone, which can be on
+ * another account since the machine last reported. */
+export function withServerPoolMeters(profiles: UsageProfile[], meters: readonly PoolMeter[] | { error: string }, now = Date.now()): UsageProfile[] {
   if ("error" in meters) return profiles.map((p) => (p.pool_share_id ? { ...p, pool_unread: meters.error } : p));
-  const byName = new Map(meters.map((m) => [m.name, m]));
+  const address = (email?: string) => email?.trim().toLowerCase();
   return profiles.flatMap((p) => {
-    if (!p.pool_share_id) return [p];
-    const m = byName.get(p.name);
-    if (!m) return [];
+    const m = meters.find((x) => p.pool_share_id
+      ? x.pool_share_id === p.pool_share_id && x.name === p.name
+      : !x.pool_share_id && !!p.email && address(x.email) === address(p.email));
+    if (!m) return p.pool_share_id ? [] : [p];
+    const placed = { ...(m.on_machines !== undefined ? { on_machines: m.on_machines } : {}), ...(m.kept ? { kept: true } : {}) };
+    if (!p.pool_share_id) {
+      const usage = mergeReadings(p.usage, m.usage, now);
+      return [{ ...p, ...placed, ...(usage ? { usage } : {}) }];
+    }
     const { retry: _local, usage: _local2, ...rest } = p;
-    return [m.usage ? { ...rest, usage: m.usage } : rest];
+    return [{ ...rest, ...placed, ...(m.usage ? { usage: m.usage } : {}) }];
   });
 }
 
-/** loadLocalUsageProfiles with each pool copy's meter from the server (withServerPoolMeters). */
+/** loadLocalUsageProfiles with what the server knows of each account (withServerPoolMeters). */
 export async function loadUsageProfiles(): Promise<UsageProfile[]> {
   const profiles = loadLocalUsageProfiles();
-  if (!profiles.some((p) => p.pool_share_id)) return profiles;
+  if (!profiles.some((p) => p.email)) return profiles;
   let meters: PoolMeter[] | { error: string };
   try {
     const { convexClient } = await import("./remote/convexClient.js");
@@ -225,7 +242,7 @@ export function buildUsageReport(
     // A reading that is missing, stale or failed says nothing about room, so exhausted is not "false" then.
     exhausted: !active ? false : read!.reason ? null : isUsageExhausted(usage, now),
     next_reset,
-    fallbacks: fallbackProfiles(profiles, active?.email, now).map((p) => {
+    fallbacks: switchTargets(profiles, active?.email, now).map((p) => {
       const reading = claudeReading(p, now);
       return { ...poolShown(p), worst: reading.worst, reading: reading.reason ? "unknown" : "known" };
     }),
@@ -424,8 +441,8 @@ function claudeReading(p: UsageProfile, now: number): ReturnType<typeof assessRe
 /** Every saved account with its windows, from the daemon's cache: what `cast usage` says for the active one, for all of them. */
 export function buildAccountUsage(profiles: UsageProfile[], now: number): AccountUsageRow[] {
   const activeEmail = profiles.find((p) => p.active)?.email;
-  // The daemon's order (rankByHeadroom): it ranks on the snapshot alone and never sees a failing poll.
-  const rank = new Map(fallbackProfiles(profiles, activeEmail, now).map((p, i) => [p.name, i + 1]));
+  // The server's order: it ranks on the snapshot alone and never sees a failing poll.
+  const rank = new Map(switchTargets(profiles, activeEmail, now).map((p, i) => [p.name, i + 1]));
   return profiles.map((p) => {
     const tokenLive = !!p.setup_token && p.setup_token.expires_at > now;
     const read = claudeReading(p, now);

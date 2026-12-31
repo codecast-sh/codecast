@@ -7,6 +7,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
+import { hashToken } from "./apiTokens";
 import type { PurgeNode } from "./lib/purgeTree";
 import { revOf } from "./lib/temporaryPress";
 import { pressTail } from "./lib/temporaryTail";
@@ -136,3 +137,28 @@ export async function pressNow(w: World, conv: unknown, over: Record<string, unk
 /** Delete now and Make temporary as a window that looks at the session right now presses them. */
 export const deleteNow = async (w: World, conv: unknown, window?: string) => w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv as any, press: await pressNow(w, conv, {}, window) as any });
 export const markNow = async (w: World, conv: unknown, window?: string) => w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv as any, press: await pressNow(w, conv, {}, window) as any });
+
+/** The session ids a conversation left, as recorded (left_session_ids), sorted. */
+export const leftIds = async (t: any, conv: Id<"conversations">): Promise<string[]> =>
+  (await t.run((ctx: any) => ctx.db.query("left_session_ids").withIndex("by_conversation", (q: any) => q.eq("conversation_id", String(conv))).collect())).map((r: any) => r.session_id).sort();
+
+/** An api token of a person, for the mutations the daemon calls. */
+export const token = async (w: World, user: any = w.me, seed = "7") => {
+  const t = seed.repeat(64);
+  await w.t.run(async (ctx: any) => ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(t), name: "cli", created_at: 1, last_used_at: 1 }));
+  return t;
+};
+export const plain = (w: World, id: string, extra: Record<string, unknown> = {}) =>
+  w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, agent_type: "claude_code", session_id: id, started_at: 1, updated_at: Date.now(), message_count: 1, status: "active", ...extra }));
+export const relink = (w: World, tok: string, conv: any, id: string) => w.t.mutation(api.conversations.updateSessionId, { api_token: tok, conversation_id: conv, session_id: id } as any);
+export const listPages = async (w: World, user: any = w.me): Promise<any[]> => {
+  const out: any[] = [];
+  let cursor: string | null = null;
+  for (let i = 0; i < 20; i++) {
+    const page: any = await w.as(user).query(api.sessionDelete.temporaryTombstones, { limit: 500, ...(cursor ? { cursor } : {}) } as any);
+    out.push(...page.deleted);
+    cursor = page.next;
+    if (!cursor) return out;
+  }
+  throw new Error("never ended");
+};

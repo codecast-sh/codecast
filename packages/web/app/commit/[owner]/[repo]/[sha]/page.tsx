@@ -35,13 +35,14 @@ import { useDiffAddress } from "../../../../../hooks/useDiffAddress";
 import { useFollowScroll } from "../../../../../hooks/useFollowSurface";
 import { LoadingSkeleton } from "../../../../../components/LoadingSkeleton";
 import { PRLineThread } from "../../../../../components/pr/PRThread";
+import { useCommitChange } from "../../../../../hooks/useChangeOfCode";
 import { CommitLinks } from "../../../../../components/repo/CommitLinks";
 import { CiMark } from "../../../../../components/ci/CiMark";
 import { Button } from "../../../../../components/ui/button";
 import { useCodeComments, useSyncRefCodeComments } from "../../../../../hooks/useSyncCodeComments";
 import { useAttributedSession, useLineComments } from "../../../../../hooks/useLineComments";
 import { useCoarseNow } from "../../../../../hooks/useCoarseNow";
-import { useQueryNoThrow } from "../../../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../../../hooks/useStoredQuery";
 import { commitCarriesDiffs } from "@codecast/shared/contracts/commitDiffs";
 import { useEnsureCommitFiles } from "../../../../../hooks/useEnsureCommitFiles";
 import { useWatchEffect } from "../../../../../hooks/useWatchEffect";
@@ -161,6 +162,7 @@ function CommitHeader({
   const { message: shownMessage, session: trailerSession } = useSessionTrailer(commit.message);
   const { subject, body } = splitCommitMessage(shownMessage);
   const joins = trailerSession && !commit.conversation_id ? { ...commit, conversation_id: trailerSession } : commit;
+  const change = useCommitChange(repository, commit.sha, commit.pr_number);
   const [owner, name] = repository.split("/");
 
   const pageUrl = sharePageUrl(commitPageHref(repository, commit.sha, family));
@@ -238,7 +240,7 @@ function CommitHeader({
           </div>
 
           <div className="repo-rise mt-2" style={{ ["--d" as string]: "160ms" }}>
-            <CommitLinks repository={repository} joins={joins} />
+            <CommitLinks repository={repository} joins={joins} change={change} />
           </div>
         </div>
         </div>
@@ -398,7 +400,7 @@ function CommitContent({
   // does, or when this build's backend is older than the page, the arrows
   // fall back to whatever of this repository's commits the store holds.
   const family = useRepoFamily();
-  const neighbourQuery = useQueryNoThrow(api.commits.neighbours, { repository, sha });
+  const neighbourQuery = useStoredQuery(api.commits.neighbours, { repository, sha });
   const repoCommits = useCommits(useCallback((c: any) => c.repository === repository, [repository]));
   const neighbours: Neighbours = useMemo(() => {
     const served = neighbourQuery.data as Neighbours | null | undefined;

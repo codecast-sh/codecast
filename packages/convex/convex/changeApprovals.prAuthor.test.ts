@@ -33,7 +33,7 @@ async function approve(db: any, userId: string) {
     approval_card: true, status: "pending", options: [{ label: "Approve merge" }, { label: "Revise" }], asked_user_ids: asked,
     approval: { asked, repository: REPO, pr_number: 7, reason: "held" },
   };
-  return approvalCardRefusal({ db }, card, { kind: "user", user_id: userId as any }, { status: "answered", answer_index: 0 });
+  return approvalCardRefusal({ db }, card, { kind: "user", user_id: userId as any, signed_in: true }, { status: "answered", answer_index: 0 });
 }
 
 describe("who the author is", () => {

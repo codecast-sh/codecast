@@ -8,6 +8,7 @@ import { reviewConnected, startDeleteNow } from '@codecast/web/store/temporaryRe
 import { tActive } from '@codecast/shared/i18n';
 import { useKeepOnExpiredNote } from '@codecast/web/hooks/useKeepOnExpiredNote';
 import { useExpiredOwnerMark, useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark } from '@codecast/web/hooks/useTemporarySessions';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -20,7 +21,8 @@ type SessionLike = { user_id?: unknown; parent_conversation_id?: unknown; is_sub
 type Translate = ReturnType<typeof useI18n>['t'];
 type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'settleDeleteNow' | 'markTemporary' | 'dismissTemporaryNotice' | 'leaveDeletedSession'>;
 
-setTemporaryMarkFailureReporter((e) => appAlert(tActive('Could not make this session temporary'), temporaryErrorText(e)));
+// One telling per refusal: what the app's own line (lib/dispatchFailureNotice) already said is not said again in an alert.
+setTemporaryMarkFailureReporter((e) => { if (!wasDispatchFailureReported(e)) appAlert(tActive('Could not make this session temporary'), temporaryErrorText(e)); });
 
 // A Delete now the outbox sent again after its press was gone: the answer's refusal is told here, in the press's own words.
 setDeleteNowRefusalReporter((outcome, _id, title) => appAlert(
@@ -37,12 +39,12 @@ setDeletedReporter((title, undo) => appAlert(
 ));
 
 const fail = (t: Translate) => (e: unknown) => {
-  if (!isParkedDispatchError(e)) appAlert(t('Could not change this session'), temporaryErrorText(e, t));
+  if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) appAlert(t('Could not change this session'), temporaryErrorText(e, t));
 };
 
 // A Delete now that did not go through is titled for what was asked, whatever the reason (a refusal, a transport failure).
 const failDelete = (t: Translate) => (e: unknown) => {
-  if (isParkedDispatchError(e)) return;
+  if (isParkedDispatchError(e) || wasDispatchFailureReported(e)) return;
   // Nothing was refused: the press stopped waiting, and the answer is told when it comes.
   if (e instanceof NoAnswerError) appAlert(t('Delete now'), e.message);
   else appAlert(t('Not deleted'), temporaryErrorText(e, t));

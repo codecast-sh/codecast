@@ -41,7 +41,7 @@ afterEach(() => { globalThis.fetch = realFetch; });
 
 /** cli, sent by codecast through its fallback cut: the deploy of 02 is running as GitHub run 51000. */
 async function cutting(workflow: Record<string, unknown> = { fallback_workflow: "cut.yml" }) {
-  const t = await seed();
+  const t = await seed("admin");
   Object.assign(t, { github_webhook_events: [], github_check_suites: [], pull_requests: [] });
   const ctx = ctxFor(t);
   const scheduled: Array<{ ms: number; args: any }> = [];

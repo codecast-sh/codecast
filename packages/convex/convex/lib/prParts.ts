@@ -20,6 +20,7 @@
 // A leaf: no Convex function definitions, so any module may import it.
 
 import type { Doc, Id } from "../_generated/dataModel";
+import { prByNumber } from "./gitRefs";
 
 export const PR_PARTS = {
   merge: ["behind_by", "base_sha"],
@@ -134,4 +135,35 @@ export async function moveRowPartFields(ctx: Ctx, pr: Row, override: Partial<Rec
 /** Remove a pull request's parts (the row is being deleted). */
 export async function deletePrParts(ctx: Ctx, prId: Id<"pull_requests">): Promise<void> {
   for (const row of await partRows(ctx, prId)) await ctx.db.delete(row._id);
+}
+
+/**
+ * The pull requests a check or a commit status belongs to.
+ *
+ * GitHub names the pull requests on a check_run when it can, but leaves the
+ * list empty for forks and for checks on a branch with no PR yet. head_sha is
+ * the fallback, and a sha that matches nothing simply has no PR to update.
+ */
+export async function prsForSha(
+  ctx: { db: any },
+  repository: string,
+  prRefs: Array<{ number: number }> | undefined,
+  headSha: string | undefined,
+): Promise<Doc<"pull_requests">[]> {
+  const found: Doc<"pull_requests">[] = [];
+  for (const ref of prRefs ?? []) {
+    const pr = await prByNumber(ctx, repository, ref.number);
+    if (pr) found.push(pr);
+  }
+  const withChecks = (prs: Doc<"pull_requests">[]) => Promise.all(prs.map((pr) => withPrParts(ctx, pr, ["checks"])));
+  if (found.length) return await withChecks(found);
+  if (!headSha) return [];
+
+  // By head, not by scanning the repository's open PRs: CI on a base branch
+  // names no PR, and a busy repository sends hundreds of those per commit.
+  const atHead: Doc<"pull_requests">[] = await ctx.db
+    .query("pull_requests")
+    .withIndex("by_repository_head", (q: any) => q.eq("repository", repository).eq("head_sha", headSha))
+    .collect();
+  return await withChecks(atHead.filter((pr) => pr.state === "open"));
 }

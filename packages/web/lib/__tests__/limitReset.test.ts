@@ -20,6 +20,18 @@ describe("parseLimitResetAt", () => {
   });
 });
 
+describe("parseLimitResetAt on Codex's wording", () => {
+  const ts = new Date(2026, 11, 26, 12, 53).getTime();
+  it("reads the dated form", () => {
+    expect(parseLimitResetAt("Usage limit · You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 30th, 2026 2:12 PM.", ts))
+      .toBe(new Date(2026, 11, 30, 14, 12).getTime());
+  });
+  it("reads a bare time as the next one after the banner", () => {
+    expect(parseLimitResetAt("You've hit your usage limit for the week. Try again at 3:00 PM.", ts)).toBe(new Date(2026, 11, 26, 15, 0).getTime());
+    expect(parseLimitResetAt("Try again at 9:00 AM.", ts)).toBe(new Date(2026, 11, 27, 9, 0).getTime());
+  });
+});
+
 describe("limitWindowLabel", () => {
   it("names the window from the raw banner or the shaped card message", () => {
     expect(limitWindowLabel("You've hit your weekly limit · resets 7am (UTC)")).toBe("Weekly limit");

@@ -58,6 +58,9 @@ process.kill = (pid, signal) => {
   if (pid !== 1234 || (signal !== 0 && signal !== "SIGTERM")) throw new Error("Unexpected process signal");
   throw Object.assign(new Error("Probe denied"), { code: ${JSON.stringify(code)} });
 };
+// No system unit: on a host that has one, this scratch HOME is not the state its daemon runs on.
+const readdir = fs.readdirSync;
+fs.readdirSync = (dir, ...rest) => String(dir) === "/etc/systemd/system" ? [] : readdir(dir, ...rest);
 const unlink = fs.unlinkSync;
 fs.unlinkSync = file => {
   if (String(file) === ${JSON.stringify(pidFile)}) {
@@ -70,6 +73,10 @@ const subprocessGuards = {};
 for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
   subprocessGuards[name] = (...args) => {
     if (name === "spawnSync" && args[0] === "which") return { status: 1, stdout: "", stderr: "" };
+    // The account's own home is the sandbox too: on a Mac with codecast installed, the real one holds a daemon service.
+    if (name === "spawnSync" && args[0] === "/usr/bin/id" && args[1]?.[0] === "-P") {
+      return { status: 0, stdout: ["sandbox", "*", process.getuid(), "20", "", "0", "0", "Sandbox", ${JSON.stringify(root)}, "/bin/sh"].join(":") + "\\n", stderr: "" };
+    }
     if (name === "execFileSync" && ["/usr/sbin/ioreg", "reg"].includes(args[0])) return "";
     if (name === "spawnSync" && args[0] === "launchctl" && args[1]?.[0] === "print") {
       events.push({ kind: "discovery", command: "launchctl" });

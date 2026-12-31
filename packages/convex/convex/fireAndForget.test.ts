@@ -51,6 +51,8 @@ const hidden = (r: any) => {
   expect(r.inbox_stash_hidden).toBe(true);
   expect(r.inbox_stashed_at).toBeGreaterThan(0);
   expect(r.inbox_closed_at).toBe(r.inbox_stashed_at);
+  // The exact stamp that tells the birth hide from a later Close.
+  expect(r.inbox_closed_at).toBe(r.started_at);
 };
 const shown = (r: any) => {
   expect(r.inbox_stashed_at ?? undefined).toBeUndefined();
@@ -157,7 +159,7 @@ describe("the inbox", () => {
   test("running or retired under its birth hide it is in no list; once back it files by its facts", async () => {
     nowSpy = spyOn(Date, "now").mockReturnValue(NOW);
     const at = EPOCH - 30 * MIN;
-    const born = { fire_and_forget: true, inbox_closed_at: at, inbox_stashed_at: at, inbox_stash_hidden: true, updated_at: EPOCH - MIN };
+    const born = { fire_and_forget: true, started_at: at, inbox_closed_at: at, inbox_stashed_at: at, inbox_stash_hidden: true, updated_at: EPOCH - MIN };
     const { liveness } = await computeSessionsLiveness({ db: projDb({
       conversations: [
         projConv("running", born),

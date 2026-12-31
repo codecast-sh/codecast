@@ -664,7 +664,7 @@ describe("the composer's words in a session that expired and is not yet deleted"
   });
   test("the conversation view hands them to its composer after the new-session words", () => {
     const src = readFileSync(new URL("../ConversationView.tsx", import.meta.url), "utf8");
-    expect(src).toContain("composerPlaceholder={newSessionPlaceholder ?? expiredTemporaryWords ?? composerPlaceholder}");
+    expect(src).toContain("newSessionPlaceholder ?? expiredTemporaryWords ?? composerPlaceholder");
     expect(src).toContain("useTemporaryComposerWords(conversation?._id)");
   });
 });

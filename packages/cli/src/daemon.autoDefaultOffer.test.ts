@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { classifyWorkState } from "@codecast/shared/contracts";
+import { addOwnMessages } from "./ownMessages.js";
 import { closeSyntheticPrompt, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES, selectHighlightedOption, selectRowHasLabel } from "./daemon.js";
 import * as interactivePrompt from "./interactivePrompt.js";
+import { stopWatch } from "./resumeClaim.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { CLAUDE_KEEP_BYPASS_OPTION, isClaudeAutoDefaultOffer, isClaudeOnboardingScreen } from "./tmuxPaneState.js";
 
@@ -52,7 +54,7 @@ async function check(screen: string, opts: { target: string; frozen?: boolean; a
     extractAssistantProseAbovePrompt: () => "", sessionJsonlHasAssistantProse: () => false, readAskUserQuestionInput: () => null,
     sendAgentStatus: (_s: unknown, _c: string, _id: string, status: string) => { statuses.push(status); order.push(status); },
     closeSyntheticPrompt: opts.realClose ? closeSyntheticPrompt : async (_id: string, _c: string, _s: unknown, resolution: string) => { closed.push(resolution); },
-    daemonStartedAt: 1000, tmuxSessionCreatedAtMs: async () => opts.paneCreatedAt ?? 2000,
+    addOwnMessages, daemonStartedAt: 1000, tmuxSessionCreatedAtMs: async () => opts.paneCreatedAt ?? 2000,
     withTmuxLock: async (target: string, fn: () => Promise<unknown>) => {
       const mine = (locks.get(target) ?? Promise.resolve()).then(fn);
       locks.set(target, mine.catch(() => {}));
@@ -146,7 +148,7 @@ test.each(["theme-picker.txt", "theme-picker-80.txt"])("the first-run theme pick
 test.each([["idle", ["permission_blocked"]], ["permission_blocked", []]])("a dialog still up on a later pass leaves the session blocked (last sent: %s)", async (last, want) => {
   const sent: string[] = [];
   const deps: Record<string, unknown> = {
-    ...interactivePrompt, swapHeld: () => false, isSupersededInPass: () => false, resumeSessionCache: new Map([["sid", "t"]]), resumeInFlight: new Set(),
+    ...interactivePrompt, stopWatch, swapHeld: () => false, isSupersededInPass: () => false, resumeSessionCache: new Map([["sid", "t"]]), resumeInFlight: new Set(),
     expectedHibernationExits: new Set(), restartingSessionIds: new Map(), RESTART_GUARD_TTL_MS: 0, log: () => {}, isTmuxSessionMissingError: () => false,
     tmuxExec: async () => ({ stdout: pane("external-imports.txt"), stderr: "" }), syncServiceRef: {}, readConversationCache: () => ({ sid: "conv" }),
     pendingInteractivePrompts: new Map([["sid", { timestamp: 0, options: [], terminalDialog: true }]]), lastSentAgentStatus: new Map([["sid", last]]),

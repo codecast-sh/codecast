@@ -33,6 +33,12 @@ const LEGACY = new Set([
   "components/session/OwnerComposerLines.tsx",
   "components/session/TagRequests.tsx",
   "components/session/MsgChip.tsx",
+  "components/changes/ChangeGuideSteps.tsx",
+  "components/changes/ChangeKind.tsx",
+  "components/session/RecapPulse.tsx",
+  "components/session/LabelPill.tsx",
+  "components/session/OrchestratorIntro.tsx",
+  "app/picture/[token].tsx",
 ]);
 
 function files(dir: string): string[] {

@@ -28,7 +28,7 @@ async function seed() {
   return {
     users: [{ _id: ME, name: "Ana" }],
     api_tokens: [{ _id: "tok_1", user_id: ME, token_hash: await hashToken(TOKEN) }],
-    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "member" }],
+    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "admin" }],
     teams: [{ _id: TEAM, name: "Acme" }],
     devices: [{ _id: "dev_row", user_id: ME, device_id: "ana-mac" }],
     github_app_installations: [],

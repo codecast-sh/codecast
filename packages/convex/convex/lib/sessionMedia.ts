@@ -5,9 +5,10 @@
 // session; these readers only find what it made in a window of time.
 import type { Doc, Id } from "../_generated/dataModel";
 import { readFileChangeBody } from "./fileChangeBody";
-import { isGated } from "./artifactGates";
+import { isGated, isMemberGated } from "./artifactGates";
+import { storageUrl, type StorageUrlCtx } from "./storageUrl";
 
-type StorageCtx = { db: any; storage?: { getUrl: (id: any) => Promise<string | null> } };
+type StorageCtx = { db: any } & StorageUrlCtx;
 
 export type SessionImage = {
   conversation_id: Id<"conversations">;
@@ -17,14 +18,10 @@ export type SessionImage = {
   seq: number;
 };
 
-/** A stored file's serving URL, when the context can resolve one. */
-export const storageUrl = async (ctx: StorageCtx, storageId: unknown): Promise<string | undefined> =>
-  storageId && ctx.storage?.getUrl ? (await ctx.storage.getUrl(storageId)) ?? undefined : undefined;
-
 /** The picture a list draws a page with: an image page itself, else its capture. A locked page has none, as its own
  *  route serves none. */
 export const pagePictureUrl = async (ctx: StorageCtx, page: Doc<"artifacts"> | null | undefined): Promise<string | undefined> =>
-  !page || isGated(page) ? undefined : await storageUrl(ctx, page.kind === "image" ? page.storage_id : page.thumb_storage_id);
+  !page || isGated(page) ? undefined : (await storageUrl(ctx, page.kind === "image" ? page.storage_id : page.thumb_storage_id)) ?? undefined;
 
 /**
  * A session's images posted in [since, until], newest first, at most `max`,
@@ -130,8 +127,9 @@ export async function sessionArtifacts(
   const out: SessionArtifact[] = [];
   const seen = new Set<string>();
   const owner = (await ctx.db.get(conversationId))?.user_id;
-  // A locked page gives its title only through its own account's session.
-  const titled = (page: Doc<"artifacts">) => !isGated(page) || (!!owner && String(page.user_id) === String(owner));
+  // A locked page gives its title only through its own account's session, and a page closed to all but its people gives
+  // none: the article is read by others.
+  const titled = (page: Doc<"artifacts">) => !isGated(page) || (!isMemberGated(page) && !!owner && String(page.user_id) === String(owner));
   const messages: Doc<"messages">[] = await ctx.db
     .query("messages")
     .withIndex("by_conversation_role_timestamp", (q: any) =>

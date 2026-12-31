@@ -17,6 +17,7 @@ const here = __dirname;
 const mocked: Record<string, string> = {
   [path.resolve(here, "store/inboxStore.ts")]: path.resolve(here, "preview/mocks/inboxStore.ts"),
   [path.resolve(here, "hooks/useQueryNoThrow.ts")]: path.resolve(here, "preview/mocks/useQueryNoThrow.ts"),
+  [path.resolve(here, "hooks/useStoredQuery.ts")]: path.resolve(here, "preview/mocks/useQueryNoThrow.ts"),
   [path.resolve(here, "hooks/useSyncDevices.ts")]: path.resolve(here, "preview/mocks/useSyncDevices.ts"),
 };
 

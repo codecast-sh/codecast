@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { LiveSyncJobs, MIRROR_ACTIVE_WINDOW_MS, MIRROR_ACTIVITY_POLL_MS, MIRROR_LAPTOP_CHECK_MS, type MirrorActivity, type MirrorReport } from "./liveSyncJobs";
+import { LiveSyncJobs, MIRROR_ACTIVE_WINDOW_MS, MIRROR_ACTIVITY_POLL_MS, MIRROR_LAPTOP_CHECK_MS, MIRROR_RESERVATION_MS, type MirrorActivity, type MirrorReport } from "./liveSyncJobs";
+import { writeHosts, type CloudHost } from "../browser/cloudHost";
 import type { HostSide } from "./liveSync";
 import { pollUntil } from "../test-helpers/pollUntil";
 import { snapshotSlots } from "../wipSnapshot";
@@ -39,9 +40,9 @@ function harness(extra: Partial<ConstructorParameters<typeof LiveSyncJobs>[0]> =
     log: () => {},
     jobsFile: path.join(dir, "jobs.json"),
     now: () => clock,
-    hostSide: (_spec, _h, local): HostSide => ({
-      snapshot: async () => { hostCalls++; await hooks.beforeSnapshot?.(); return runSide<SnapshotResult>({ op: "snapshot", cwd: host, commit: true, ref: "refs/codecast/sync/conv1" }); },
-      land: (sha, expectTree) => { hostCalls++; return hooks.land ? hooks.land() : runSide<LandResult>({ op: "land", cwd: host, sha, expectTree }); },
+    hostSide: (_spec, _h, local, scope): HostSide => ({
+      snapshot: async () => { hostCalls++; await hooks.beforeSnapshot?.(); return runSide<SnapshotResult>({ op: "snapshot", cwd: host, scope, commit: true, ref: "refs/codecast/sync/conv1", held: true }); },
+      land: (sha, expectTree) => { hostCalls++; return hooks.land ? hooks.land() : runSide<LandResult>({ op: "land", cwd: host, scope, sha, expectTree, held: true }); },
       fetch: async () => { git(local, "fetch", "-q", host, "+refs/codecast/sync/conv1:refs/codecast/sync/conv1"); },
       send: async (sha) => { git(local, "push", "-q", "--force", host, `${sha}:refs/codecast/sync/conv1-laptop`); },
     }),
@@ -267,4 +268,138 @@ test("a failure the daemon cannot route around shows the error and backs off", a
   expect(failed).toEqual(["host-dev"]);
   expect(h.reports.at(-1)).toMatchObject({ status: "error" });
   await h.jobs.stop("conv1");
+});
+
+test("a file left out by name is named in the log once and again when it changes, never with what it holds; the laptop copy gets its own", async () => {
+  const lines: string[] = [];
+  const h = harness({ log: (l) => { lines.push(l); } });
+  fs.writeFileSync(path.join(dir, "laptop/.env"), "laptop-value\n");
+  fs.writeFileSync(path.join(h.host, "app.env"), "host-value\n");
+  await h.jobs.handleCommand({ ...spec(), enable: true });
+  await h.jobs.pass();
+  expect(read(path.join(mirrorDir(), ".env"))).toBe("laptop-value\n");
+  expect(read(path.join(mirrorDir(), "app.env"))).toBeNull();
+  h.advance(5_000); await h.jobs.pass();
+  h.advance(5_000); await h.jobs.pass();
+  const about = (f: string) => lines.filter((l) => l.includes(`: ${f} stays on the `));
+  expect(about("app.env")).toHaveLength(1);
+  expect(about("app.env")[0]).toMatch(/cloud side.*sync_always/);
+  expect(about(".env")).toHaveLength(1);
+  fs.writeFileSync(path.join(h.host, "app.env"), "another host-value\n");
+  h.advance(5_000); await h.jobs.pass();
+  expect(about("app.env")).toHaveLength(2);
+  expect(lines.join("\n")).not.toContain("value");
+  expect(h.reports.flatMap((r) => r.skipped ?? []).some((s) => s.path === "app.env" && s.side === "cloud")).toBe(true);
+  await h.jobs.stop("conv1");
+});
+
+for (const mode of ["two_way", "from_cloud"] as const) {
+  test(`setup does not invent an explicitly synced file absent on the cloud, ${mode}`, async () => {
+    const h = harness({ scopeFor: () => ({ always: [".env.local"] }) });
+    fs.writeFileSync(path.join(dir, "laptop/.env.local"), "synthetic-neighbor-value\n");
+    await h.jobs.handleCommand({ ...spec(), mode, enable: true });
+    await h.jobs.pass();
+    expect(read(path.join(mirrorDir(), ".env.local"))).toBeNull();
+    h.advance(5_000); await h.jobs.pass();
+    expect(h.reports.at(-1)?.status).toBe("live");
+    expect(read(path.join(h.host, ".env.local"))).toBeNull();
+    await h.jobs.stop("conv1");
+  });
+}
+
+test("a saved job whose laptop copy is gone starts from the session's folder, and writes nothing over it", async () => {
+  const h = harness();
+  await h.jobs.handleCommand({ ...spec(), enable: true });
+  fs.writeFileSync(path.join(h.host, "a.txt"), "the session's work\n");
+  await h.jobs.pass();
+  const before = git(h.host, "status", "--porcelain");
+  git(path.join(dir, "laptop"), "worktree", "remove", "--force", mirrorDir());
+
+  const again = harness();
+  await again.jobs.resumeAll();
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, "jobs.json"), "utf-8"))[0].state;
+  await again.jobs.pass();
+  expect(read(path.join(again.host, "a.txt"))).toBe("the session's work\n");
+  expect(git(again.host, "status", "--porcelain")).toBe(before);
+  expect(read(path.join(mirrorDir(), "a.txt"))).toBe("the session's work\n");
+  expect(again.reports.at(-1)).toMatchObject({ status: "live", to_host: 0 });
+  expect(saved).toEqual({}); // forgotten on disk too, before the first tick
+  await again.jobs.stop("conv1");
+});
+
+describe("a machine kept for its records", () => {
+  let saved: string | undefined;
+  const register = (more: Partial<CloudHost>) => writeHosts([{ id: "i-1", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", platform: "linux", address: "198.51.100.1", deviceId: "host-dev", ...more }]);
+  const RECORDS = { reservedFor: "records, until further notice", reservationReadAt: 1 }, ORDINARY = { reservationReadAt: 1 };
+  const offline = async (): Promise<never> => { throw new Error("offline"); };
+  const jobsFile = () => JSON.parse(fs.readFileSync(path.join(dir, "jobs.json"), "utf-8"));
+  beforeEach(() => { saved = process.env.CODECAST_DIR; process.env.CODECAST_DIR = path.join(dir, "codecast"); });
+  afterEach(() => { if (saved === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = saved; });
+
+  for (const [what, entry, why] of [["with a records reservation", RECORDS, "records, until further notice"], ["whose reservation was never read", {}, "could not be read yet"]] as const) {
+    test(`${what}: no sync starts, in either mode, and nothing is dialed or made`, async () => {
+      register(entry);
+      const h = harness({ reservations: offline });
+      for (const mode of ["two_way", "from_cloud"] as const) await expect(h.jobs.handleCommand({ ...spec(), mode, enable: true })).rejects.toThrow(why);
+      await h.jobs.pass();
+      expect(h.hostCalls()).toBe(0);
+      expect(fs.existsSync(mirrorDir())).toBe(false);
+      expect(fs.existsSync(path.join(dir, "jobs.json"))).toBe(false);
+    });
+
+    test(`${what}: a saved sync is held with its reason, and goes on once the machine is open`, async () => {
+      register(ORDINARY);
+      const h = harness({ reservations: offline });
+      await h.jobs.handleCommand({ ...spec(), enable: true });
+      await h.jobs.pass();
+      const kept = jobsFile();
+      fs.writeFileSync(path.join(mirrorDir(), "laptop.txt"), "made here\n");
+
+      register(entry);
+      const again = harness({ reservations: offline });
+      await again.jobs.resumeAll();
+      for (let i = 0; i < 3; i++) { again.advance(MIRROR_ACTIVE_WINDOW_MS); await again.jobs.pass(); }
+      await expect(again.jobs.syncNow("conv1")).rejects.toThrow(why);
+      expect(again.hostCalls()).toBe(0);
+      expect(jobsFile()).toEqual(kept);
+      expect(again.reports).toHaveLength(1);
+      expect(again.reports[0]).toMatchObject({ status: "error", error: expect.stringContaining(why) });
+
+      register(ORDINARY);
+      again.advance(MIRROR_ACTIVE_WINDOW_MS); await again.jobs.pass();
+      expect(read(path.join(again.host, "laptop.txt"))).toBe("made here\n");
+      expect(again.reports.at(-1)).toMatchObject({ status: "live", to_host: 1 });
+      await again.jobs.stop("conv1");
+    });
+  }
+
+  test("a reservation that comes while a sync runs stops the next tick, as the server says it", async () => {
+    register(ORDINARY);
+    let label: string | undefined;
+    const h = harness({ reservations: async () => [{ device_id: "host-dev", reserved_for: label }] });
+    await h.jobs.handleCommand({ ...spec(), enable: true });
+    await h.jobs.pass();
+    const calls = h.hostCalls();
+    label = "records: kept";
+    fs.writeFileSync(path.join(mirrorDir(), "late.txt"), "late\n");
+    h.advance(MIRROR_RESERVATION_MS); await h.jobs.pass();
+    h.advance(MIRROR_RESERVATION_MS); await h.jobs.pass();
+    expect(h.hostCalls()).toBe(calls);
+    expect(read(path.join(h.host, "late.txt"))).toBeNull();
+    expect(h.reports.at(-1)).toMatchObject({ status: "error", error: expect.stringContaining("records: kept") });
+    expect(jobsFile()).toHaveLength(1);
+    await h.jobs.stop("conv1");
+  });
+
+  test("the server's word holds the sync also when the registry cannot take it down", async () => {
+    register(ORDINARY);
+    const h = harness({ reservations: async () => [{ device_id: "host-dev", reserved_for: "records: kept" }] });
+    fs.writeFileSync(path.join(dir, "jobs.json"), JSON.stringify([{ spec: spec(), state: {} }]));
+    fs.writeFileSync(path.join(dir, "codecast/browser/hosts.json.lock"), "held");
+    await h.jobs.resumeAll();
+    h.advance(5_000); await h.jobs.pass();
+    await expect(h.jobs.syncNow("conv1")).rejects.toThrow("records: kept");
+    expect(h.hostCalls()).toBe(0);
+    await h.jobs.stop("conv1");
+  });
 });

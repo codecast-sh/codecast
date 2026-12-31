@@ -19,6 +19,9 @@ struct ShimConfig {
     /// window.titleBar "hidden": the page runs under a transparent title bar.
     let titleBarHidden: Bool
     let traySize: NSSize
+    /// An app from a self-hosted server behind an access proxy: it holds the proxy's cookie in
+    /// memory only (ProxyPage.swift). Set at install; an app from codecast.sh has no such key.
+    let proxyCookie: Bool
 
     static func load(_ info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> ShimConfig {
         let slug = info["CodecastAppSlug"] as? String ?? "unknown"
@@ -40,7 +43,8 @@ struct ShimConfig {
             minSize: size("CodecastMinWidth", "CodecastMinHeight", 0, 0),
             resizable: (info["CodecastResizable"] as? NSNumber)?.boolValue ?? true,
             titleBarHidden: info["CodecastTitleBar"] as? String == "hidden",
-            traySize: size("CodecastTrayWidth", "CodecastTrayHeight", 360, 480))
+            traySize: size("CodecastTrayWidth", "CodecastTrayHeight", 360, 480),
+            proxyCookie: (info["CodecastProxyCookie"] as? NSNumber)?.boolValue ?? false)
     }
 
     func url(surface: String) -> URL {
@@ -79,6 +83,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// What the cover shows now: HostState.cover of the two above.
     var coverState: HostState = .ready
     var pageRetry: Timer?
+    /// The proxy's cookie and what the shim is doing about it (ProxyPage.swift).
+    var proxy = ProxyState()
+    var proxyCookieObserver: ProxyCookieObserver?
+    /// The changes to the cookie store that have not finished (proxyInstall waits for them).
+    let proxyWrites = DispatchGroup()
+    /// The main-frame request of each web view that has no answer yet (proxySignIn).
+    var unanswered: [ObjectIdentifier: WKNavigation] = [:]
+    lazy var proxyWatchHandler: ProxyWatchHandler = {
+        let handler = ProxyWatchHandler()
+        handler.onRefused = { [weak self] status in self?.proxyRefused(kind: "file", status: status) }
+        return handler
+    }()
     var statusView: StatusOverlay?
     var pageColorObservations: [NSKeyValueObservation] = []
     /// When the tray panel last closed: the status item click that closed it must not reopen it.
@@ -136,10 +152,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         window.isReleasedWhenClosed = false
         placeWindow()
         observePageColor()
-        webView.load(URLRequest(url: config.url(surface: "window")))
+        // Behind a proxy the page loads once Codecast has handed over its cookie.
+        if !config.proxyCookie { webView.load(URLRequest(url: config.url(surface: "window"))) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         if hostInstalled { engine.connect() } else { setHostState(.missing) }
+        if config.proxyCookie, hostInstalled { startProxyPage() }
         shimLog("ready \(config.slug) pid=\(getpid())")
     }
 
@@ -289,6 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     func hostConnected() {
         if hostState == .notRunning || hostState == .missing { setHostState(.ready) }
+        if config.proxyCookie, proxy.shouldAskOnConnect { startProxyPage() }
         reportStatus()
     }
 
@@ -320,6 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     @objc func statusAction() {
+        if case .proxy(let notice) = coverState { proxyCoverAction(notice); return }
         if coverState == .offline || coverState == .pageFailed { retryPage(); return }
         if hostState == .missing {
             if hostInstalled { openHost(); engine.connect(timeout: 30) } else { NSWorkspace.shared.open(HostState.downloadUrl) }
@@ -381,6 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             ucc.addUserScript(WKUserScript(source: clientScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         ucc.addScriptMessageHandler(self, contentWorld: .page, name: "castApp")
+        if config.proxyCookie { configureProxy(conf) }
         let view = WKWebView(frame: .zero, configuration: conf)
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -396,6 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        if proxySignIn(action, in: webView) { decisionHandler(.cancel); return }
         guard let url = action.request.url, action.targetFrame?.isMainFrame ?? true, !config.allows(url) else {
             decisionHandler(.allow)
             return
@@ -418,7 +440,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if response.isForMainFrame, let http = response.response as? HTTPURLResponse {
             loadedVersion[surface(of: webView)] = Int(http.value(forHTTPHeaderField: "X-Cast-Version") ?? "") ?? 0
         }
+        proxyResponse(response, in: webView)
         decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        unanswered[ObjectIdentifier(webView)] = navigation
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { answered(webView, navigation) }
+
+    /// A request that failed after the next one started leaves the next one unanswered.
+    func answered(_ view: WKWebView, _ navigation: WKNavigation?) {
+        if unanswered[ObjectIdentifier(view)] === navigation { unanswered[ObjectIdentifier(view)] = nil }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -450,6 +484,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         } else {
             pageColorChanged()
         }
+        // A proxy cover stays up over the blank page that stopped the app.
+        if case .proxy? = pageState { return }
         if pageState != nil {
             shimLog("page loaded")
             pageState = nil
@@ -460,6 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        answered(webView, navigation)
         pageLoadFailed(webView, error)
     }
 
@@ -472,6 +509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// the app), so it recovers by itself when the connection returns.
     func pageLoadFailed(_ view: WKWebView, _ error: Error) {
         let e = error as NSError
+        if case .proxy? = pageState { return }
         guard view === webView, let state = HostState.pageLoad(errorDomain: e.domain, code: e.code) else { return }
         if pageState != state { shimLog("page did not load (\(e.domain) \(e.code)): \(state)") }
         pageState = state
@@ -484,6 +522,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     func retryPage() {
+        // Behind a proxy a page that cannot load has no cookie to load with: ask Codecast, once per call.
+        if config.proxyCookie, !proxy.ready || proxy.stopped { startProxyPage(); return }
         guard !webView.isLoading else { return }
         webView.load(URLRequest(url: config.url(surface: "window")))
     }
@@ -635,7 +675,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         switch event {
         case "host-state":
             setHostState(HostState.from(event: data))
+        case "host-access":
+            proxyAccess(data)
         case "host-reload":
+            if config.proxyCookie && !proxy.ready { break }
             webView.reload()
             trayWebView?.reload()
         case "host-quit":
@@ -760,6 +803,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // The click on the item that closed the panel (any click outside it
         // closes it) arrives here next; it closes, it does not reopen.
         if Date().timeIntervalSince(trayClosedAt) < 0.3 { return }
+        // Behind a proxy the tray page waits for the cookie, as the window does; the window says why.
+        if config.proxyCookie && !proxy.ready { showWindow(); return }
         let panel = trayPanel ?? {
             let view = makeWebView(surface: "tray")
             trayWebView = view
@@ -860,7 +905,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     @objc func reloadPage() {
-        if pageState != nil { retryPage() } else { webView.reload() }
+        if pageState != nil || (config.proxyCookie && !proxy.ready) { retryPage() } else { webView.reload() }
     }
 
     @objc func actualSize() { setPageZoom(1) }

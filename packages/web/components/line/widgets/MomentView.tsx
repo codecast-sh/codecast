@@ -14,7 +14,7 @@ import { ArrowDownLeft, ArrowUpRight, ChevronDown, ExternalLink } from "lucide-r
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
 import type { MomentBlock, MomentRecord } from "@codecast/shared/contracts/moments";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { deliveryBadge, isoToWords } from "../../../lib/line/momentWords";
@@ -283,7 +283,7 @@ export type MomentViewProps = {
 };
 
 export const MomentView = memo(function MomentView({ moment, cited, foldAt = 300 }: MomentViewProps) {
-  const { data: m, error } = useQueryNoThrow(api.lineMoments.momentForWeb, { moment });
+  const { data: m, error } = useStoredQuery(api.lineMoments.momentForWeb, { moment });
   // Kept means a body was stored and is still inside its 30 days, judged on this clock: the query's own would go stale.
   const now = useCoarseNow(60_000);
   const expired = !!m?.kept && m.body_expires_at != null && m.body_expires_at <= now;

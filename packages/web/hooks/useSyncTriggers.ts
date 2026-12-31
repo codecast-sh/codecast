@@ -1,8 +1,8 @@
 // Triggers (agent_tasks) — store-fed. Mount useSyncTriggers once app-wide
 // (DashboardSyncEffects); every surface reads store.agentTasks through the
 // readers below.
-import { useCallback, useMemo } from "react";
-import { useConvex, type ConvexReactClient } from "convex/react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useConvex } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
@@ -10,7 +10,10 @@ import { ARMED_STATUSES, foreignTriggerConvIds, mergeTriggerRosters, type TaskRo
 import { makeCollectionSig } from "../store/wakeSig";
 import { useSyncCollection, keyRowsBy } from "./useSyncCollection";
 import { useCollectionRows } from "./useCollectionRows";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
+import { useOneShotReader, type OneShotReader } from "./useOneShotReader";
+import { useServerAuthSettled, useServerIdentityLost } from "./useServerAuthSettled";
+import { useTabVisible } from "./usePagePresence";
 
 const api = _api as any;
 
@@ -19,8 +22,8 @@ const api = _api as any;
 // subscription to the complete set re-sent all of it each time (2,568 rows,
 // 9.4 MB, about once a minute on a busy account). On web the finished history
 // stays in the store: this feed is a delta, an armed row it stops returning
-// is checked by id (verifyMissingArmed), and the triggers page refreshes the
-// whole set while open (useSyncTriggerHistory). The phone narrows the same way but keeps no
+// is checked by id (verifyMissingArmed), and the triggers page reads the
+// whole set each time it comes on screen (useSyncTriggerHistory). The phone narrows the same way but keeps no
 // history (setTriggerFeedArgs), so its answer is a plain snapshot. Every
 // caller shares these args, so a platform still holds one subscription.
 const RECENT_FINISHED = 50;
@@ -35,7 +38,7 @@ export function setTriggerFeedArgs(args: { recent_finished?: number }): void {
 // With `finishedSince`, a finished row created after it is checked too: the
 // answer covers that stretch, so a row it lacks there was deleted elsewhere.
 const verifying = new Set<string>();
-export function verifyMissingArmed(convex: ConvexReactClient, rows: any[], finishedSince = Infinity): void {
+export function verifyMissingArmed(convex: OneShotReader, rows: any[], finishedSince = Infinity): void {
   const sent = new Set(rows.map((r) => String(r._id)));
   const cached = (useInboxStore.getState() as any).agentTasks as Record<string, any>;
   for (const id in cached) {
@@ -79,31 +82,50 @@ export function cappedHistorySince(rows: any[]): number | null {
   return isHistoryCut(rows) ? Math.min(...finishedRows(rows).map((r) => r._creationTime)) : null;
 }
 
-export const historySyncOpts = (rows: any[]) => (isHistoryCut(rows) ? { isDelta: true } : undefined);
+/** Read the viewer's whole trigger history once and file it. Finished rows
+ *  only: the feeder owns the armed ones, and its answer may be newer than this
+ *  one. A cached row the answer should have held is checked by id, so one
+ *  deleted elsewhere leaves the store. `current` says whether the answer may
+ *  still be applied when it lands. Resolves whether it was. */
+export async function readTriggerHistory(read: OneShotReader, convex: OneShotReader, current: () => boolean): Promise<boolean> {
+  const rows = await read.query(api.agentTasks.webList, {});
+  if (!Array.isArray(rows) || !current()) return false;
+  useInboxStore.getState().syncTable("agentTasks", finishedRows(rows), { isDelta: true });
+  verifyMissingArmed(convex, rows, cappedHistorySince(rows) ?? -Infinity);
+  return true;
+}
 
-/** Feeder: the viewer's armed triggers and their finished history. A whole
- *  history is a snapshot. One cut at FINISHED_HISTORY_CAP is a delta: a trigger
- *  created before the cut leaves the answer the moment it completes, fails or
- *  is cancelled, and a snapshot would drop it from the store, so one that
- *  completed or failed would be missing from History. Mounted by the surfaces
- *  that list history (the triggers page). */
-export function useSyncTriggerHistory(enabled = true) {
+// A page left and shown again sooner than this keeps the history it read.
+const HISTORY_FRESH_MS = 60_000;
+
+/** The viewer's finished triggers, read each time a page that lists them comes
+ *  on screen. Never a subscription: the tab shell keeps the page mounted, and
+ *  every run of every trigger then re-sent the whole history (7.4 MB on a busy
+ *  account) over the socket everything else waits on. What finishes while the
+ *  page is open arrives through the feeder. */
+export function useSyncTriggerHistory() {
   const convex = useConvex();
-  const opts = useMemo(() => ({
-    syncOpts: historySyncOpts,
-    select: (rows: any[]) => {
-      const since = Array.isArray(rows) ? cappedHistorySince(rows) : null;
-      if (since !== null) verifyMissingArmed(convex, rows, since);
-      return rows;
-    },
-  }), [convex]);
-  return useSyncCollection("agentTasks", api.agentTasks.webList, enabled ? {} : "skip", opts);
+  const reader = useOneShotReader();
+  const settled = useServerAuthSettled();
+  const lostRef = useRef(false);
+  lostRef.current = useServerIdentityLost();
+  const onScreen = useTabVisible();
+  const readAt = useRef(-Infinity);
+  // eslint-disable-next-line no-restricted-syntax -- one-shot history read; the feeder is the live path
+  useEffect(() => {
+    if (!settled || !onScreen || Date.now() - readAt.current < HISTORY_FRESH_MS) return;
+    let shown = true;
+    readTriggerHistory(reader, convex, () => shown && !lostRef.current)
+      .then((applied) => { if (applied) readAt.current = Date.now(); })
+      .catch((err: unknown) => { console.warn("[useSyncTriggerHistory] read failed", err); });
+    return () => { shown = false; };
+  }, [settled, onScreen, reader, convex]);
 }
 
 // The fields trigger surfaces render; a change to anything else on the row
 // (lease stamps, retry counters) doesn't wake them.
 export const triggerSig = (t: any) =>
-  `${t.status}|${t.run_at ?? 0}|${t.last_run_at ?? 0}|${t.run_count ?? 0}|${t.display_title ?? t.title}|${t.display_summary ?? ""}|${t.last_run_needs_attention ? 1 : 0}|${t.last_run_failed ? 1 : 0}|${t.last_run_summary ?? ""}|${t.last_run_conversation_id ?? ""}|${t.schedule_type}|${t.interval_ms ?? 0}|${t.mode}|${t.prompt}|${t.precheck ?? ""}|${t.watch ? 1 : 0}|${t.watch_alert_id ?? ""}|${t.last_precheck_skip_at ?? 0}|${t.last_precheck_skip_reason ?? ""}|${t.last_run_source ?? ""}|${t.requested_run_source ?? ""}|${t.requested_run_focus ?? ""}`;
+  `${t.status}|${t.canceled_on_kill_at ?? 0}|${t.run_at ?? 0}|${t.last_run_at ?? 0}|${t.run_count ?? 0}|${t.display_title ?? t.title}|${t.display_summary ?? ""}|${t.last_run_needs_attention ? 1 : 0}|${t.last_run_failed ? 1 : 0}|${t.last_run_summary ?? ""}|${t.last_run_conversation_id ?? ""}|${t.schedule_type}|${t.interval_ms ?? 0}|${t.mode}|${t.prompt}|${t.precheck ?? ""}|${t.watch ? 1 : 0}|${t.watch_alert_id ?? ""}|${t.last_precheck_skip_at ?? 0}|${t.last_precheck_skip_reason ?? ""}|${t.last_run_source ?? ""}|${t.requested_run_source ?? ""}|${t.requested_run_focus ?? ""}|${t.agent_type ?? ""}|${t.cc_account ?? ""}|${t.claude_profile ?? ""}|${t.pinned ? 1 : 0}|${t.agent_definition ?? ""}|${t.project_path ?? ""}`;
 const newestFirst = (a: any, b: any) => (b.created_at ?? 0) - (a.created_at ?? 0);
 
 // Which conversations the viewer sees carry an armed trigger their own roster
@@ -169,7 +191,7 @@ export function useTriggers(): { tasks: any[]; ready: boolean } {
  */
 export function useSeatTriggers(conversationId: string | null | undefined): TaskRow[] {
   const { tasks: own } = useTriggers();
-  const { data: foreign } = useQueryNoThrow(api.agentTasks.webListForConversation, conversationId && isConvexId(conversationId) ? { conversation_id: conversationId } : "skip");
+  const { data: foreign } = useStoredQuery(api.agentTasks.webListForConversation, conversationId && isConvexId(conversationId) ? { conversation_id: conversationId } : "skip");
   return useMemo<TaskRow[]>(() => {
     if (!conversationId) return [];
     const seen = new Set<string>();

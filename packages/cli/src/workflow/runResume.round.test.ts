@@ -6,6 +6,8 @@ import { parseWorkflowSource } from "./parser.js";
 import { lineRunDir, runWorkflow, type RunOptions } from "./runner.js";
 import { readCheckpoint, resumePoint, type ResumeRow } from "./runResume.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
+import { acquireFileSlot } from "../lockFile.js";
+import { machineSlotDir } from "../machineSlot.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 
 isolateCodecastDirEachTest();
@@ -13,9 +15,9 @@ isolateCodecastDirEachTest();
 // The change flow's checks: the join routes on the verdict the review wrote on the task during the round. Both runs of
 // Dec 22 (ct-116871, ct-116894) restarted with the review finished and CI still running, and stopped at "No verdict".
 describe("a round restarted during its checks reads the verdicts of its own round", () => {
-  const checks = () => parseWorkflowSource(`digraph line {
+  const checks = (slot = "") => parseWorkflowSource(`digraph line {
     start [shape=Mdiamond]
-    checks [label="Checks", shape=component]
+    checks [label="Checks", shape=component${slot}]
     ci [label="CI", backend=session, agent=claude, prompt="run ci"]
     review [label="Review", shape=parallelogram, script="mkdir -p $run_dir && echo ran >> $run_dir/review.log"]
     read [label="Read", shape=tripleoctagon]
@@ -84,16 +86,16 @@ describe("a round restarted during its checks reads the verdicts of its own roun
     };
   };
   /** Drives the run until its runner dies in `round`, CI still running and that round's review finished. */
-  const dieInRound = async (round: number) => {
+  const dieInRound = async (round: number, slot?: string) => {
     const hand = hangHand = `conv_${round}`;
-    void runWorkflow(checks(), options());
+    void runWorkflow(checks(slot), options());
     await pollUntil(() => readCheckpoint(runDir, runId)?.context["checks.finished"] === "review"
       && calls.some((c) => c.route === "/cli/inbox" && c.body.session_ids?.[0] === hand), `round ${round} with its review finished and CI running`);
     task();
     hangHand = null;
     await new Promise((r) => setTimeout(r, 20));
   };
-  const resume = (over: Partial<ResumeRow> = {}) => runWorkflow(checks(), options({ resume: { ...over, status: "running", current_node_id: "checks", node_statuses: [{ node_id: "start", status: "completed", outcome: "success", completed_at: 1 }] } }));
+  const resume = (over: Partial<ResumeRow> = {}, slot?: string) => runWorkflow(checks(slot), options({ resume: { ...over, status: "running", current_node_id: "checks", node_statuses: [{ node_id: "start", status: "completed", outcome: "success", completed_at: 1 }] } }));
 
   test("a review that approved before the restart merges, and is not run again", async () => {
     task = verdictOf(1, "approve");
@@ -101,6 +103,21 @@ describe("a round restarted during its checks reads the verdicts of its own roun
     expect(await resume()).toBe("completed");
     expect(reviews()).toBe(1);
     expect(route()).toEqual(["merged"]);
+  }, 30000);
+
+  test("a round with only its session left waits for no place on a machine that is full", async () => {
+    const slot = `, machine_slot="change_checks"`;
+    process.env.CAST_CHANGE_CHECKS_MAX = "1";
+    try {
+      task = verdictOf(1, "approve");
+      await dieInRound(1, slot);
+      const held = await acquireFileSlot(machineSlotDir("change_checks"), 1, { waitMs: 5_000 });
+      expect(await resume({}, slot)).toBe("completed");
+      held();
+      expect(route()).toEqual(["merged"]);
+    } finally {
+      delete process.env.CAST_CHANGE_CHECKS_MAX;
+    }
   }, 30000);
 
   // `cast workflow resume <task> --at checks` picks a stopped run up on its own branch once what failed is fixed: the

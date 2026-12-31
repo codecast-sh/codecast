@@ -97,6 +97,8 @@ export const CONVERSATION_FIELDS = {
   org_role_id: { send: true },
   standing_role_id: { send: true },
   is_favorite: { send: true, dispatch: true },
+  // The owner reads the session as a clean chat (convex lib/cleanChat): written only by setSessionCleanChat, which also tells the agent.
+  clean_chat: { send: true },
   // Per-user and delivered on its own path, so it is writable but never part
   // of the shared row.
   draft_message: { patch: true },

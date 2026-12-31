@@ -62,7 +62,7 @@ const workflow = {
   ],
 };
 
-async function mount(props: { run: any; workflow?: any }) {
+async function mount(props: { run: any; workflow?: any; reachedOnly?: boolean }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -209,5 +209,20 @@ describe("WorkflowRunNodes", () => {
     } finally {
       unmount();
     }
+  });
+
+  test("a live run looks ahead to work alone, takes no time for an instant, and names a plain id in words", async () => {
+    const graph = { nodes: [{ id: "review", label: "review", type: "agent" }, { id: "joined", label: "Both done", type: "parallel_fanin" }, { id: "tally", label: "Tally", type: "command", fold: true }, { id: "merge", label: "Merge", type: "command" }] };
+    const live = { _id: "r", status: "running", current_node_id: "review", node_statuses: [{ node_id: "sent", label: "Sent", status: "completed", started_at: now - 5000, completed_at: now - 4900 }, { node_id: "review", label: "review", status: "running", started_at: now - 4000 }] };
+    const ahead = await mount({ run: live, workflow: graph });
+    const steps = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>("[data-step]")].map((s) => s.dataset.step);
+    expect(steps(ahead.container)).toEqual(["sent", "review", "merge"]);
+    expect(ahead.container.textContent).toContain("Review");
+    expect(ahead.container.textContent).not.toContain("0s");
+    await ahead.unmount();
+    // Under a track that shows what is ahead, only what ran.
+    const ran = await mount({ run: live, workflow: graph, reachedOnly: true });
+    expect(steps(ran.container)).toEqual(["sent", "review"]);
+    await ran.unmount();
   });
 });

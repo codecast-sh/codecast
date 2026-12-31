@@ -82,6 +82,7 @@ export type RunInput = {
   cache?: string;
   /** Every secret value the runner may hand out; each job gets only those ci.toml grants it. */
   secrets: Record<string, string>;
+  given?: ReadonlyMap<string, string>;
   executor: Executor;
   masker: Masker;
   /** Only these jobs (and what they need); the verdict is then partial and never recorded as the sha's. */
@@ -182,7 +183,6 @@ export async function runCommit(input: RunInput): Promise<RunOutcome> {
     say(`${j.name}: ${j.conclusion}${j.note ? ` (${j.note})` : ""}`);
   };
   write();
-
   let infraJobs = new Set<string>();
   let workflow: Workflow | null = null;
   try {
@@ -271,7 +271,6 @@ async function runJobs(
   const waiters: Array<() => void> = [];
   const take = async () => { while (free.length === 0) await new Promise<void>((r) => waiters.push(r)); return free.pop()!; };
   const give = (i: number) => { free.push(i); waiters.shift()?.(); };
-
   const runJob = async (id: string) => {
     const job = workflow.jobs[id]!;
     const c = config.jobs[id] ?? {};
@@ -390,7 +389,9 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
   const granted: Record<string, string> = {};
   for (const name of jobSecrets(config, id)) {
     const s = config.secrets[name]!;
-    if (s.github_app) {
+    const token = !input.executor.sandboxed && s.github_app?.given && input.given?.get(s.github_app.given);
+    if (token) granted[name] = token;
+    else if (s.github_app) {
       const key = input.secrets[s.github_app.key_secret];
       if (!key) throw new Infra(`the GitHub App key ${s.github_app.key_secret} is not on this host`);
       const scope = { repositories: s.github_app.repositories ?? [repoName(input.repository)], ...(s.github_app.permissions ? { permissions: s.github_app.permissions } : {}) };
@@ -407,7 +408,6 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     services[s.env] = ex.postgres(s.port, `ci_${input.id.replace(/-/g, "_")}_${k}`);
     masker.add(`${svc}_${id}_${k}`, services[s.env]!);
   }
-
   const runnerOsName = input.lane === "darwin" ? "macOS" : "Linux";
   let pathPrefix: string[] = [];
   let envAcc: Record<string, string> = {};
@@ -429,7 +429,6 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     Object.fromEntries(Object.entries(env ?? {}).map(([kk, v]) => [kk, String(resolveValue(v, ctx) ?? "")]));
   envAcc = { ...resolveEnv(workflow.env, ctxNow()), };
   envAcc = { ...envAcc, ...resolveEnv(job.env, ctxNow()), ...(c.env ?? {}), ...services };
-
   const runnerEnv = (): Record<string, string> => ({
     ...ex.cacheEnv,
     PATH: [...pathPrefix, ex.basePath()].join(":"),
@@ -441,6 +440,9 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     LANG: "C.UTF-8",
     TMPDIR: input.executor.sandboxed ? "/tmp" : temp,
     CI: "true",
+    // An unsandboxed job runs as the person: one that starts the installed cast in this HOME, which has no config that
+    // turns updates off, would update the machine's own (ct-120052). A slot can write only its own home.
+    CODECAST_NO_AUTO_UPDATE: "1",
     GITHUB_ACTIONS: "true",
     GITHUB_REPOSITORY: input.repository,
     GITHUB_REPOSITORY_OWNER: input.repository.split("/")[0]!,
@@ -462,12 +464,10 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     // script that scans up from a base.
     CASTCI_PORT_BASE: String(4901 + 100 * (ex.slot * input.config.parallel_jobs + runner)),
   });
-
   /** Post steps (the combined actions/cache's save), run after the job's steps when they all succeeded, last first. */
   const posts: Array<{ title: string; run: () => Promise<void> }> = [];
   const bases: Record<CachePath["base"], string> = { T: temp, W: root, H: ex.home };
   const seconds = (t: number) => `${((Date.now() - t) / 1000).toFixed(1)}s`;
-
   /** actions/cache, /restore and /save. A store that fails is a warning, as on GitHub: a cache only saves time. */
   const runCache = async (uses: string, name: string, w: Record<string, unknown>): Promise<{ ok: boolean; outputs: Record<string, string> }> => {
     const key = String(w.key ?? "");
@@ -544,7 +544,6 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     log.line(`Cache saved with key: ${key} (${formatBytes(size)}, ${store.label}, ${seconds(t)})`);
     return {};
   };
-
   let seq = 0;
   /** One `run:` step: its script as GitHub's bash runs it, GITHUB_OUTPUT/ENV/PATH read back as the run user. */
   const runScript = async (title: string, script: string, o: { cwd: string; env: Record<string, string>; shell?: string; timeoutMin?: number }): Promise<{ code: number; timedOut: boolean; outputs: Record<string, string> }> => {
@@ -574,12 +573,13 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     if (step.timedOut) log.line("##[error]The job running on this runner has exceeded the maximum execution time.");
     if (step.code !== 0) log.line(`##[error]Process completed with exit code ${step.code}.`);
     const outputs = parseCommandFile(ex.readRunFile(outFile, 1024 * 1024) ?? "");
-    Object.assign(envAcc, parseCommandFile(ex.readRunFile(envFile, 1024 * 1024) ?? ""));
+    const set = parseCommandFile(ex.readRunFile(envFile, 1024 * 1024) ?? "");
+    for (const [name, value] of Object.entries(set)) if (/^gh[a-z]_\S+$/.test(value)) masker.add(`${name}_${id}_${k}_${n}`, value); // a GitHub token a step got for the steps after it
+    Object.assign(envAcc, set);
     const added = (ex.readRunFile(pathFile, 64 * 1024) ?? "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("/"));
     if (added.length) pathPrefix = [...added.reverse(), ...pathPrefix];
     return { ...step, outputs };
   };
-
   /**
    * actions/checkout of another GitHub repository into `path` under the workspace, as GitHub's checkout does it (a
    * release building a private dependency from source): at `ref` (default branch when empty), over ssh with
@@ -601,7 +601,6 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
     });
     return { ok: r.code === 0, outputs: {} };
   };
-
   /** A `uses:` step: an action this runner knows, a local composite, or ci.toml's word on it. */
   const runUses = async (step: WorkflowStep, ctx: ExprContext, depth: number): Promise<{ ok: boolean; outputs: Record<string, string>; timedOut?: boolean }> => {
     const uses = String(step.uses);

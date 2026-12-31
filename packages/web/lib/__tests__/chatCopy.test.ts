@@ -4,8 +4,8 @@ import { chatPlainText, formatChatCopy } from "../chatCopy";
 describe("chatPlainText", () => {
   test("links read as their labels, invisible characters drop", () => {
     expect(
-      chatPlainText("[@​Aivery](/chat?with=kd7&slack=https%3A%2F%2Fx) see [Arnaud Rubeck](https://x.com/a_(b)) ok"),
-    ).toBe("@Aivery see Arnaud Rubeck ok");
+      chatPlainText("[@​Aivery](/chat?with=kd7&slack=https%3A%2F%2Fx) see [Julius Winter](https://x.com/a_(b)) ok"),
+    ).toBe("@Aivery see Julius Winter ok");
   });
 });
 

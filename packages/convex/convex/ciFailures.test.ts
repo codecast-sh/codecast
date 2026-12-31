@@ -21,7 +21,7 @@ async function setup() {
     const out = await ctx.db.insert("users", { name: "Oz", email: "oz@other.dev" } as any);
     const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1 } as any);
     const other = await ctx.db.insert("teams", { name: "Other", invite_code: "OTHR1234", created_at: 1 } as any);
-    await ctx.db.insert("team_memberships", { user_id: me, team_id: team, role: "member", joined_at: 1 } as any);
+    await ctx.db.insert("team_memberships", { user_id: me, team_id: team, role: "admin", joined_at: 1 } as any);
     await ctx.db.insert("team_memberships", { user_id: out, team_id: other, role: "member", joined_at: 1 } as any);
     await ctx.db.insert("github_app_installations", { installation_id: 1, account_login: "acme", account_type: "Organization", team_id: team } as any);
     return { me, out, team, other };

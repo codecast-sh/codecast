@@ -39,16 +39,16 @@ const { stampRoster } = await import("../../lib/activeTeam");
 const { act } = await import("react");
 
 document.hasFocus = () => true;
-const MANUEL = fixtureId("manuel");
-const DM = fixtureId("dmmanuel");
+const ANTON = fixtureId("anton");
+const DM = fixtureId("dmanton");
 const now = Date.now();
 const store = useInboxStore.getState();
 store.syncTable("teamMembers", stampRoster([
   { _id: VIEWER_ID, name: "Dana Viewer", role: "admin", presence_state: "active" },
-  { _id: MANUEL, name: "Manuel", role: "member", presence_state: "active" },
+  { _id: ANTON, name: "Anton", role: "member", presence_state: "active" },
 ], TEAM_ID) as any);
-store.syncTable("chatChannels", [{ _id: DM, team_id: TEAM_ID, workspace: `team:${TEAM_ID}`, name: "", kind: "dm", dm_key: `team:${[MANUEL, VIEWER_ID].sort().join(":")}`, created_at: now - 86_400_000, updated_at: now - 60_000 }] as any);
-const before = { _id: fixtureId("before"), user_id: MANUEL, created_at: now - 60_000, preview: "Morning" };
+store.syncTable("chatChannels", [{ _id: DM, team_id: TEAM_ID, workspace: `team:${TEAM_ID}`, name: "", kind: "dm", dm_key: `team:${[ANTON, VIEWER_ID].sort().join(":")}`, created_at: now - 86_400_000, updated_at: now - 60_000 }] as any);
+const before = { _id: fixtureId("before"), user_id: ANTON, created_at: now - 60_000, preview: "Morning" };
 store.syncTable("chatMessages", [{ ...before, team_id: TEAM_ID, channel_id: DM, content: "Morning", updated_at: now - 60_000 }] as any);
 const railRow = { channel_id: DM, last_message: before, unread: 0, unread_mentions: 0, notify_level: "all", joined: true, sort_at: now - 60_000 };
 useInboxStore.setState({ chatRail: [railRow] } as any);
@@ -65,8 +65,8 @@ test("a chat pop-up clicked on a decision opens chat with one control back to th
   const page = await mountPage(DECISION_PATH, { "decisions/:id": <DecisionPage />, "chat/:channelId": <ChatPage /> });
   try {
     expect(where()).toBe(DECISION_PATH);
-    // Manuel's new line: the rail moves, then its row lands and the hook toasts.
-    const arrival = { _id: fixtureId("arrival"), user_id: MANUEL, created_at: Date.now(), preview: "Can you look at the release notes?" };
+    // Anton's new line: the rail moves, then its row lands and the hook toasts.
+    const arrival = { _id: fixtureId("arrival"), user_id: ANTON, created_at: Date.now(), preview: "Can you look at the release notes?" };
     await act(async () => {
       useInboxStore.getState().syncTable("chatMessages", [{ ...arrival, team_id: TEAM_ID, channel_id: DM, content: arrival.preview, updated_at: Date.now() }] as any);
       useInboxStore.setState({ chatRail: [{ ...railRow, last_message: arrival, unread: 1, sort_at: Date.now() }] } as any);

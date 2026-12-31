@@ -1,6 +1,7 @@
 // Where one session sits in the organization, as the session reads it: the
 // payload of org.where (convex/orgWhere.ts) and its one rendering, printed by
 // `cast org where` and injected at session start beside the stable context.
+import { neutralizeFrameTags, plainFrameLabel } from "./frameTags";
 import { MESSAGING_POLICIES } from "./messagingPolicy";
 import { roleCardLines, type RoleCard } from "./machineMessages";
 import type { ProjectContext } from "./projectContext";
@@ -35,6 +36,8 @@ export type OrgWhere = {
   priorities_context?: string;
   /** That text lists someone other than the caller (a session a teammate owns): never reused for another session. */
   priorities_context_for_other?: boolean;
+  /** How this session talks to its person when its thread is a clean chat (convex lib/cleanChat), injected at its start and after compaction. The session's own: never reused for another. */
+  talk_context?: string;
 };
 
 /** A room that touches the session: the team's default room, one it sits in
@@ -117,10 +120,10 @@ The organization is part of the work too: if it got in your way during the task 
 
 /** The block injected at session start. */
 export function orgContextBlock(w: OrgWhere): string {
-  return `<org-context workspace="${(w.workspace.name || "personal").replace(/"/g, "'")}">
+  return `<org-context workspace="${plainFrameLabel(w.workspace.name || "personal")}">
 Where this session sits in the organization, read at session start.
 
-${orgWhereLines(w).join("\n")}
+${neutralizeFrameTags(orgWhereLines(w).join("\n"))}
 
 ${ORG_CONTEXT_GUIDANCE}
 </org-context>`;

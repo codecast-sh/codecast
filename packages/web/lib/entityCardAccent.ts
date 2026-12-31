@@ -1,5 +1,5 @@
 import {
-  BellRing, Bug, CircleCheck, CircleDashed, CircleMinus, CircleQuestionMark, FileText, Film, Flag, Folder, GitCommitHorizontal, GitPullRequest,
+  BellRing, Bug, CircleCheck, CircleDashed, CircleMinus, CircleQuestionMark, Diff, FileText, Film, Flag, Folder, GitCommitHorizontal, GitPullRequest,
   Hexagon, KeyRound, Map as MapIcon, MessageSquare, Network, Phone, Radio, Rocket, Signpost, Target, UserRound, Workflow, Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -31,6 +31,7 @@ export const TYPE_ICON: Record<EntityType, LucideIcon> = {
   secret: KeyRound,
   flow: Workflow,
   priority: Target,
+  change: Diff,
 };
 
 // One state vocabulary for a decision reference. The pill keeps the
@@ -91,6 +92,8 @@ export const ACCENT: Record<EntityType, Accent> = {
   replay: { text: "text-sol-magenta", hoverText: "hover:text-sol-magenta", border: "border-sol-magenta/25", borderOpen: "border-sol-magenta/45", borderHover: "hover:border-sol-magenta/45", strip: "bg-sol-magenta/10 dark:bg-sol-magenta/[0.06]", stripOpen: "bg-sol-magenta/[0.15] dark:bg-sol-magenta/10", stripBorder: "border-sol-magenta/15", ring: "focus-visible:ring-sol-magenta/35", chevronHover: "group-hover/card:text-sol-magenta", bar: "bg-sol-magenta" },
   // A priority wears cyan, as its pill, its rank badge and a session's priority chip do.
   priority: { text: "text-sol-cyan", hoverText: "hover:text-sol-cyan", border: "border-sol-cyan/25", borderOpen: "border-sol-cyan/45", borderHover: "hover:border-sol-cyan/45", strip: "bg-sol-cyan/10 dark:bg-sol-cyan/[0.06]", stripOpen: "bg-sol-cyan/[0.15] dark:bg-sol-cyan/10", stripBorder: "border-sol-cyan/15", ring: "focus-visible:ring-sol-cyan/35", chevronHover: "group-hover/card:text-sol-cyan", bar: "bg-sol-cyan" },
+  // A change wears the cyan of the flows that carry one; where it stands has a colour of its own (its track).
+  change: { text: "text-sol-cyan", hoverText: "hover:text-sol-cyan", border: "border-sol-cyan/25", borderOpen: "border-sol-cyan/45", borderHover: "hover:border-sol-cyan/45", strip: "bg-sol-cyan/10 dark:bg-sol-cyan/[0.06]", stripOpen: "bg-sol-cyan/[0.15] dark:bg-sol-cyan/10", stripBorder: "border-sol-cyan/15", ring: "focus-visible:ring-sol-cyan/35", chevronHover: "group-hover/card:text-sol-cyan", bar: "bg-sol-cyan" },
   // A deploy wears the green of the deploy flags on the line's charts.
   deploy: { text: "text-sol-green", hoverText: "hover:text-sol-green", border: "border-sol-green/25", borderOpen: "border-sol-green/45", borderHover: "hover:border-sol-green/45", strip: "bg-sol-green/10 dark:bg-sol-green/[0.06]", stripOpen: "bg-sol-green/[0.15] dark:bg-sol-green/10", stripBorder: "border-sol-green/15", ring: "focus-visible:ring-sol-green/35", chevronHover: "group-hover/card:text-sol-green", bar: "bg-sol-green" },
   // A Vault secret wears the gold of a key.

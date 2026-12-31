@@ -55,7 +55,7 @@ export function groundRequest(cause: GroundCauseInput, brief: GoalsBrief, now: n
   return { model: STRONG_MODEL, system, prompt, max_tokens: GROUND_MAX_TOKENS, output_schema: groundOutputSchema(groundPlacingProjects(cause, brief), [...briefGoalRefs(brief)]) };
 }
 
-/** An open cause no one has grounded and no run holds. A run-stop incident is @release's, never grounded (flowStops.ts). */
+/** An open cause no one has grounded and no run holds. A run-stop incident is its owner's, never grounded (flowStops.ts). */
 export function isUngroundedCause(task: Doc<"tasks"> | null): task is Doc<"tasks"> {
   return !!task && task.source === "signal" && task.status === "open" && !task.readiness && !task.workflow_run_id && !holdsFlowStop(task.cause?.fingerprints);
 }

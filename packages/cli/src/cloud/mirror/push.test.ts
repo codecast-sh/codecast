@@ -8,9 +8,10 @@ import type { MirrorStamp } from "./apply";
 import { MIRROR_RECEIVER_CAPABILITIES, SAFE_RECEIVER_VERSION, unsafeReceiver } from "./receiver";
 import { MIRROR_MAGIC, buildMirrorBundle, parseMirrorBundle, type BuiltBundle } from "./bundle";
 import {
-  BUILD_CACHE_CAP, buildCacheSize, MIRROR_APPLY_COMMAND, MIRROR_REFUSAL_RETRY_MS, MIRROR_RETRY_MS, MirrorSourceCache, NOT_LOGGED_IN_REASON, OLDER_HOST_REASON, buildHomeMirror, failureRetryDelayMs, hostKey, mirrorHomeToHost, pushMirrorToHostAsync, readLocalStamps, readRemoteMirrorStamp, resetBuildCache, runMirrorTick,
-  writeLocalStamps, type BuildHomeMirrorOptions, type LocalMirrorStamps, type MirrorDeps, type MirrorPushOutcome,
+  BUILD_CACHE_CAP, buildCacheSize, MIRROR_APPLY_COMMAND, MIRROR_REFUSAL_RETRY_MS, MIRROR_RETRY_MS, MirrorSourceCache, NOT_LOGGED_IN_REASON, OLDER_HOST_REASON, buildHomeMirror, failureRetryDelayMs, hostKey, mirrorHomeToHost, pushMirrorToHostAsync, readRemoteMirrorStamp, resetBuildCache, runMirrorTick,
+  type BuildHomeMirrorOptions, type MirrorDeps, type MirrorPushOutcome,
 } from "./push";
+import { readLocalStamps, writeLocalStamps, type LocalMirrorStamps } from "./laptopStamps";
 
 let dir: string;
 let savedEnv: NodeJS.ProcessEnv;

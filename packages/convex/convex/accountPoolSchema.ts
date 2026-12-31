@@ -12,7 +12,7 @@ export const accountPoolTables = {
   // of its owner's machines, written by default (accountPool
   // .ensurePersonalShares). And one row per account per team it is opened
   // to, as for device_shares: its presence is the whole fact. The owner's
-  // machines draw an account through one row (accountPool.servingRow); a
+  // machines draw an account through one row (poolPlacement.servingRow); a
   // teammate's only while both are on the team (accountPool.mayDraw).
   account_shares: defineTable({
     user_id: v.id("users"),
@@ -39,6 +39,19 @@ export const accountPoolTables = {
   })
     .index("by_team", ["team_id"])
     .index("by_user_email", ["user_id", "email"]),
+
+  // The newest 5 hour limit banner that named an account (lib/limitMarks.ts):
+  // when its window resets, and when the banner was printed. One row per owner
+  // and login, shared or not, so a login its owner saved on two machines is
+  // spent on both. It grants nothing: a teammate's machine reads the row of an
+  // account it draws, after accountPool.mayDraw.
+  account_limits: defineTable({
+    user_id: v.id("users"),
+    // Lowercased, as on account_shares.
+    email: v.string(),
+    limit_until: v.number(),
+    limit_seen_at: v.number(),
+  }).index("by_user_email", ["user_id", "email"]),
 
   // A copy of a shared account's setup-token, sealed by the holder to one
   // machine's provider_key_pubkey. Only that machine can open it; no query
@@ -89,6 +102,11 @@ export const accountPoolTables = {
     user_id: v.id("users"),
     device_id: v.optional(v.string()),
     started_at: v.number(),
+    // On the person's own row: when the next group of their stopped sessions may be woken, whichever machine it is on
+    // (reserveWake). Absent = now.
+    next_wake_at: v.optional(v.number()),
+    // The gap between groups when that time was set.
+    wake_spacing: v.optional(v.number()),
     // Skipped rows yield their place only for the current set of follow-ups.
     turns: v.optional(v.array(v.object({
       id: v.id("conversations"), at: v.number(), skipped: v.optional(v.boolean()),

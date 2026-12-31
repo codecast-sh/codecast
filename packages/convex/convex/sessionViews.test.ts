@@ -9,6 +9,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
+import { pruneOldViews } from "./sessionViews";
 import { VIEW_IDLE_MS, VIEW_RETENTION_MS, VIEW_SEEN_REFRESH_MS, VIEW_STALE_MS, recordView, viewStep } from "./lib/sessionViews";
 
 const TOKEN = "viewed-test-token";
@@ -339,7 +340,7 @@ describe("sweeps", () => {
         await ctx.db.insert("session_views", { user_id: s.meId, surface: "web", client_id: "c", conversation_id: s.a, since, seen_at: since, until: since + 1 });
       }
     });
-    expect(await s.t.mutation(internal.sessionViews.prune, {})).toBe(1);
+    expect(await s.t.run((ctx) => pruneOldViews(ctx as any, false))).toBe(1);
     expect((await rows(s.t)).map((r) => r.since)).toEqual([T0 - VIEW_RETENTION_MS + 60_000]);
   });
 });

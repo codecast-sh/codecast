@@ -97,6 +97,29 @@ describe("a person's approval of a CI edit holds until the change merges", () =>
     const role = approved();
     role.tables.session_decisions[0].answered_by = { kind: "role", id: "or-1" };
     expect((await held(role)).held).toBe(false);
+    // Nor is one from a person the card did not ask.
+    const outside = approved();
+    Object.assign(outside.tables.session_decisions[0], { answered_by: { kind: "user", id: "u_out" }, asked_user_ids: [HOST] });
+    expect(await held(outside)).toEqual({ held: false, why: "No person has let a CI edit of this task merge." });
+    await expect(clear(outside.ctx)).rejects.toThrow(refusal);
+  });
+
+  test("(g) for a change, another run's approval holds only for the code its card showed or a recorded rebase of it", async () => {
+    const s = approved();
+    for (const r of [...s.tables.workflow_runs, ...s.tables.session_decisions]) r.change_id = "code_changes_1";
+    const shown = s.tables.session_decisions[0];
+    shown.shown_head = HEAD;
+    const same = await held(s);
+    expect([same.held, "shown" in same]).toEqual([true, false]);
+    shown.shown_head = "9".repeat(40);
+    expect((await held(s)).why).toBe("The approval at sd-1 does not hold: another run asked it, and the code is no longer what its card showed.");
+    s.run().station_rebases = [{ from: "9".repeat(40), to: HEAD, at: NOW, attempt: NOW }];
+    // A recorded rebase is the runner's word: Merge is told which ones to confirm in git.
+    expect(await held(s)).toMatchObject({ held: true, shown: { head_sha: "9".repeat(40), rebases: [{ from: "9".repeat(40), to: HEAD }] } });
+    // The run that asked keeps its approval through its own later rounds.
+    s.run().station_rebases = [];
+    shown.workflow_run_id = "workflow_runs_1";
+    expect((await held(s)).held).toBe(true);
   });
 
   test("the CI station's file list is kept only beside a CI edit, sorted and once each", async () => {

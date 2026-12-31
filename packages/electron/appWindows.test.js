@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { appForRoute, placeRoute, sectionForRoute, DESKTOP_APPS, isDesktopApp } = require("./appWindows.mjs");
+const { appForRoute, placeRoute, sectionForRoute, DESKTOP_APPS, isDesktopApp, isShellWindowRoute } = require("./appWindows.mjs");
 
 test("appForRoute names the app by route prefix and ignores the query", () => {
   assert.equal(appForRoute("/chat"), "chat");
@@ -56,4 +56,13 @@ test("placeRoute: an app window never shows a path outside its app", () => {
   assert.equal(placeRoute("/tasks/ct-1", "chat", { chat: true }), "main");
   assert.equal(placeRoute("/tasks/ct-1", "chat", { chat: true, work: true }), "work");
   assert.equal(placeRoute("/settings", "work", { work: true }), "main");
+});
+
+test("the shell's own windows are told from pages, however the path is spelled", () => {
+  for (const path of ["/call-panel", "/call-panel?room=r&mic=1", "/CALL-PANEL", "/call-panel/", "/%63all-panel", "/x/../call-panel", "/x//../../call-panel", "/apps/consent", "/%zz"]) {
+    assert.equal(isShellWindowRoute(path), true, path);
+  }
+  for (const path of ["/", "/calls/cl-1", "/tasks/ct-1?next=/call-panel", "/chat#/call-panel", "/peoples", "/conversation/call-panel"]) {
+    assert.equal(isShellWindowRoute(path), false, path);
+  }
 });

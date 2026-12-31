@@ -17,12 +17,26 @@ describe("command menu action coverage", () => {
     expect(hosted).toEqual(expect.arrayContaining(["rename", "session_pin", "session_favorite", "session_delete"]));
     expect(keys("session")).toEqual(expect.arrayContaining(["agent_switch", "agent_fork", "agent_handoff", "device"]));
   });
-  test("foreign and unresolved sessions expose reading and sharing only", () => {
-    for (const user of ["other", ""]) {
-      expect(keys("session", session, user)).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
-    }
-    expect(keys("session", { ...session, user_id: undefined, authorName: "Teammate" }, "me")).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
-    expect(keys("session", { ...session, user_id: undefined, is_own: false }, "me")).toEqual(["open", "newtab", "copy", "copylink", "forward"]);
+  test("a teammate may rename, pin and label a session, and none of its owner's verbs show", () => {
+    const reader = ["rename", "session_pin", "session_unread", "bucket", "session_notify", "session_recap", "open", "newtab", "copy", "copylink", "forward"];
+    expect(keys("session", session, "other")).toEqual(reader);
+    expect(keys("session", { ...session, user_id: undefined, authorName: "Teammate" }, "me")).toEqual(reader);
+    expect(keys("session", { ...session, user_id: undefined, is_own: false }, "me")).toEqual(reader);
+  });
+  test("a share link reader and an unresolved viewer read and share only", () => {
+    const reading = ["open", "newtab", "copy", "copylink", "forward"];
+    expect(keys("session", session, "")).toEqual(reading);
+    expect(keys("session", { ...session, access_level: "shared", is_own: false }, "other")).toEqual(reading);
+  });
+  test("a person who handed their session to a teammate still steers it", () => {
+    const handed = keys("session", { ...session, is_own: true, owner_user_id: "teammate" });
+    expect(handed).toEqual(expect.arrayContaining(["agent_switch", "agent_fork", "agent_handoff", "model", "rename", "session_pin", "session_favorite"]));
+    expect(handed).not.toContain("session_stash");
+  });
+  test("a teammate's session pinned to the sidebar offers Unpin", () => {
+    const label = (pinned: boolean) => paletteActions("session", [session], "other", true, undefined, () => pinned).find((a) => a.key === "session_pin")!.label;
+    expect(label(false)).toBe("Pin session");
+    expect(label(true)).toBe("Unpin session");
   });
   test("a cloud agent session keeps its agent and its provider's model: no switch, no model picker, fork and hand off stay", () => {
     for (const cloud of [{ agent_type: "codex", session_id: "task_e_6abc48f2" }, { agent_type: "cursor", session_id: "bc-123" }]) {
@@ -118,7 +132,7 @@ describe("command menu keyboard reuse", () => {
 
   test("lifecycle commands use the registered backspace family", () => {
     expect(paletteActionForKey(event(), actions)?.key).toBe("session_stash");
-    expect(paletteActionForKey(event({ shiftKey: true }), actions)?.key).toBe("session_close");
+    expect(paletteActionForKey(event({ shiftKey: true }), actions)?.key).toBe("session_kill");
     expect(paletteActionForKey(event({ altKey: true }), actions)?.key).toBe("session_dim");
     expect(paletteActionForKey(event({ ctrlKey: false, shiftKey: true }), actions)?.key).toBe("session_defer");
     expect(paletteActionForKey(event({ ctrlKey: false, altKey: true, shiftKey: true }), actions)?.key).toBe("session_dormant");
@@ -130,13 +144,9 @@ describe("command menu keyboard reuse", () => {
     }
   });
 
-  test("the old kill key closes: Close owns its chord, and Kill has no key of its own", () => {
-    const close = actions.find((a) => a.key === "session_close")!;
-    const kill = actions.find((a) => a.key === "session_kill")!;
-    expect(close.shortcutAction).toBe("session.close");
-    expect(kill.shortcutAction).toBeUndefined();
-    expect(kill.hotkey).toBeUndefined();
-    expect(paletteActionForKey(event({ shiftKey: true }), actions)?.key).toBe("session_close");
+  test("Done uses the reviewed stop action and has no competing filing command", () => {
+    expect(actions.find(a => a.key === "session_kill")?.label).toBe("Done");
+    expect(actions.some(a => a.key === "session_close" || a.key === "session_done")).toBe(false);
   });
 
   test("duplicate Alt-letter commands no longer run", () => {
@@ -298,7 +308,7 @@ describe("palette item ranking", () => {
     const row = { _id: "c1", agent_type: "claude_code", session_id: "s1", user_id: "u1" };
     const dev = paletteActions("session", [row], "u1", false).map((a) => a.label);
     expect(dev).toContain("Rename session…");
-    expect(dev).toContain("Kill session");
+    expect(dev).toContain("Done");
     expect(dev).toContain("Sleep: a machine wakes it");
   });
 
@@ -310,9 +320,9 @@ describe("palette item ranking", () => {
     const rows = [session, { ...session, _id: "session-2", parent_conversation_id: "p", git_branch: "main" }, { ...session, _id: "session-3" }];
     const actions = paletteActions("session", rows, "me", true);
     const got = actions.map(a => a.key);
-    expect(got).toEqual(expect.arrayContaining(["bucket", "device", "session_stash", "session_kill", "session_done", "session_pin", "character"]));
+    expect(got).toEqual(expect.arrayContaining(["bucket", "device", "session_stash", "session_kill", "session_pin", "character"]));
     for (const one of ["agent_switch", "agent_fork", "agent_handoff", "model", "rename", "session_parent", "session_branch", "session_files", "open", "copy"]) expect(got).not.toContain(one);
-    expect(actions.find(a => a.key === "session_kill")?.label).toBe("Kill 3 sessions");
+    expect(actions.find(a => a.key === "session_kill")?.label).toBe("Done with 3 sessions");
     expect(actions.find(a => a.key === "bucket")?.label).toBe("Label 3 sessions…");
   });
   test("a teammate: follow where they are, reach them, then their place in the org", () => {

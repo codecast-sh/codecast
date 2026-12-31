@@ -87,6 +87,7 @@ export function phoneDictationHost(convex: ConvexReactClient, languages: string[
         clock: () => Math.max(0, Date.now() - startedAt),
         languages,
         signal,
+        startMic: true,
         events: {
           onPartial: events.onPartial,
           onUtterance: events.onUtterance,

@@ -12,8 +12,9 @@ import { signWebhook } from "@platform/billing";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { hashToken } from "./apiTokens";
 import { STRIPE_WEBHOOK_PATH } from "./billing";
-import { CHECKOUT_GRACE_MS, decideSeat, type SeatInput } from "./lib/teamSeats";
+import { CHECKOUT_GRACE_MS, MAX_FREE_CAPACITY_OVERRIDE, decideSeat, type SeatInput } from "./lib/teamSeats";
 import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(60_000);
@@ -114,6 +115,30 @@ describe("decideSeat", () => {
     expect(decide({ counts: { members: 5, pending: 0 }, grandfatherUntil: base.now })).toMatchObject({ kind: "blocked", limit: { code: "upgrade_required" } });
     expect(decide({ counts: { members: 5, pending: 0 }, row: { grandfathered_at: 1 } as any, grandfatherUntil: base.now })).toMatchObject({ kind: "blocked" });
     expect(decide({ counts: { members: 5, pending: 0 }, row: { stripe_customer_id: "cus_1", subscription_status: "canceled" } as any }).kind).toBe("blocked");
+  });
+
+  test("a staff free_capacity override raises Starter up to the override, even past grandfatherUntil or a lapse, and caps at MAX_FREE_CAPACITY_OVERRIDE", () => {
+    const row = { free_capacity: 10, stripe_customer_id: "cus_1", subscription_status: "canceled" } as any;
+    expect(decide({ counts: { members: 9, pending: 0 }, row, grandfatherUntil: base.now })).toMatchObject({ kind: "allowed", plan: "starter", why: "within_free" });
+    // Reaching the override cap blocks the next seat rather than auto-grandfathering past it.
+    expect(decide({ counts: { members: 10, pending: 0 }, row, grandfatherUntil: base.now + 10_000 })).toMatchObject({
+      kind: "blocked",
+      limit: expect.objectContaining({ code: "subscription_lapsed", free_capacity: 10 }),
+    });
+    // Excess values are clamped at MAX_FREE_CAPACITY_OVERRIDE.
+    expect(decide({ counts: { members: MAX_FREE_CAPACITY_OVERRIDE, pending: 0 }, row: { free_capacity: 999 } as any })).toMatchObject({
+      kind: "blocked",
+      limit: expect.objectContaining({ free_capacity: MAX_FREE_CAPACITY_OVERRIDE }),
+    });
+    // After clearing an override, free_capacity_set_at remains on the row so seats added under the override never grandfather the team.
+    expect(decide({ counts: { members: 4, pending: 0 }, row: { free_capacity_set_at: 1 } as any })).toMatchObject({
+      kind: "blocked",
+      limit: expect.objectContaining({ code: "upgrade_required", free_capacity: 3 }),
+    });
+    expect(decide({ counts: { members: 4, pending: 0 }, row: { free_capacity_set_at: 1 } as any, grandfatherUntil: base.now + 10_000 })).toMatchObject({
+      kind: "blocked",
+      limit: expect.objectContaining({ code: "upgrade_required", free_capacity: 3 }),
+    });
   });
 });
 
@@ -431,5 +456,121 @@ describe("seat sync", () => {
     expect(await t.action(internal.teamBilling.syncSeats, { team_id: team, reason: "member_joined" })).toBe("refresh_failed");
     expect((await row())?.refresh_failed_at).toBeNumber();
     expect(await admin.mutation(api.teams.sendInviteEmail, { team_id: team, email: "x@acme.test" })).toEqual({ sent: true });
+  });
+});
+
+describe("staff free_capacity override", () => {
+  test("staff raises one team's free capacity (even with no row yet); 4th member joins while another team stays at 3, and null clears it", async () => {
+    const { t, as, admin, team, outsiders, row } = await setup(3);
+    const { staff, otherTeam, otherAdmin, otherCode, teamCode } = await t.run(async (ctx) => {
+      const staff = await ctx.db.insert("users", { email: "staff@codecast.test", name: "Staff", staff: true });
+      const otherTeam = await ctx.db.insert("teams", { name: "Beta", invite_code: "BETA1234", invite_code_expires_at: Date.now() + 86_400_000, created_at: 1 });
+      const otherUsers: Id<"users">[] = [];
+      for (let i = 0; i < 3; i++) {
+        const u = await ctx.db.insert("users", { email: `b${i}@beta.test`, name: `B${i}`, team_id: otherTeam });
+        await ctx.db.insert("team_memberships", { user_id: u, team_id: otherTeam, role: i === 0 ? "admin" : "member", joined_at: i });
+        otherUsers.push(u);
+      }
+      const teamCode = (await ctx.db.get(team))!.invite_code;
+      return { staff, otherTeam, otherAdmin: otherUsers[0], otherCode: "BETA1234", teamCode };
+    });
+
+    // Before override: no subscription row yet, both teams are full at 3.
+    expect(await row()).toBeNull();
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ free_capacity: 3, full: true, needs_pro: false });
+    expect(await seatRefusalOf(as(outsiders[0]).mutation(api.teams.joinTeam, { invite_code: teamCode }))).toMatchObject({ code: "upgrade_required", free_capacity: 3 });
+
+    // Non-staff and signed-out callers are refused.
+    await expect(admin.mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: 10 })).rejects.toThrow(/Staff access required/);
+    await expect(t.mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: 10 })).rejects.toThrow(/Unauthorized/);
+
+    // Invalid bounds are refused.
+    await expect(as(staff).mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: 2 })).rejects.toThrow();
+    await expect(as(staff).mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: MAX_FREE_CAPACITY_OVERRIDE + 1 })).rejects.toThrow();
+    await expect(as(staff).mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: 10.5 })).rejects.toThrow();
+
+    // Staff raises Acme to 10: row is created with who & when, seat state matches, 4th member joins.
+    const setAt = Date.now() + 10_000;
+    setSystemTime(new Date(setAt));
+    const raised = await as(staff).mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: 10 });
+    expect(raised).toMatchObject({
+      team_id: team,
+      team_name: "Acme",
+      free_capacity_before: 3,
+      free_capacity_after: 10,
+      has_override: true,
+      set_by: staff,
+      set_at: setAt,
+    });
+    expect(await row()).toMatchObject({ free_capacity: 10, free_capacity_set_by: staff, free_capacity_set_at: setAt });
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ free_capacity: 10, members: 3, full: false, needs_pro: false });
+
+    await as(outsiders[0]).mutation(api.teams.joinTeam, { invite_code: teamCode });
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ free_capacity: 10, members: 4, full: false, needs_pro: false });
+
+    // Other team stays at 3 and still refuses its 4th member.
+    expect(await as(otherAdmin).query(api.teamBilling.getSeatState, { team_id: otherTeam })).toMatchObject({ free_capacity: 3, full: true });
+    expect(await seatRefusalOf(as(outsiders[1]).mutation(api.teams.joinTeam, { invite_code: otherCode }))).toMatchObject({ code: "upgrade_required", free_capacity: 3 });
+
+    // Clearing with null returns Acme to 3 even with TEAM_SEAT_GRANDFATHER_UNTIL unset or in the future:
+    // existing 4 stay, banner flags needs_pro, and a 5th is refused (not grandfathered).
+    delete process.env.TEAM_SEAT_GRANDFATHER_UNTIL;
+    const cleared = await as(staff).mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: null });
+    expect(cleared).toMatchObject({ free_capacity_before: 10, free_capacity_after: 3, has_override: false });
+    expect((await row())?.free_capacity).toBeUndefined();
+    expect((await row())?.free_capacity_set_at).toBeNumber();
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ free_capacity: 3, members: 4, grandfathered: false, full: true, needs_pro: true });
+    expect(await seatRefusalOf(as(outsiders[1]).mutation(api.teams.joinTeam, { invite_code: teamCode }))).toMatchObject({ code: "upgrade_required", free_capacity: 3 });
+
+    // Same with a future TEAM_SEAT_GRANDFATHER_UNTIL: clearing still enforces 3 and refuses the 5th member.
+    process.env.TEAM_SEAT_GRANDFATHER_UNTIL = "2030-01-01";
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ free_capacity: 3, members: 4, grandfathered: false, full: true, needs_pro: true });
+    expect(await seatRefusalOf(as(outsiders[1]).mutation(api.teams.joinTeam, { invite_code: teamCode }))).toMatchObject({ code: "upgrade_required", free_capacity: 3 });
+  });
+
+  test("an already-grandfathered team (by count, unstamped) is stamped before setting a free_capacity override", async () => {
+    const { t, as, admin, team, row } = await setup(4);
+    const staff = await t.run((ctx) => ctx.db.insert("users", { email: "staff3@codecast.test", name: "Staff3", staff: true }));
+    expect(await row()).toBeNull();
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ grandfathered: true });
+
+    await as(staff).mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: 10 });
+    expect((await row())?.grandfathered_at).toBeNumber();
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ grandfathered: true, free_capacity: 10 });
+
+    // Once grandfathering ends globally, the team still keeps its staff override of 10.
+    process.env.TEAM_SEAT_GRANDFATHER_UNTIL = "2020-01-01";
+    expect(await admin.query(api.teamBilling.getSeatState, { team_id: team })).toMatchObject({ grandfathered: false, free_capacity: 10, full: false, needs_pro: false });
+  });
+
+  test("staffSearchTeamsForSeats and setFreeCapacity also work with a staff api_token and refuse non-staff", async () => {
+    const { t, as, admin, team, users } = await setup(3);
+    const staffToken = "cc_staff_seat_token";
+    const nonStaffToken = "cc_member_seat_token";
+    const staffHash = await hashToken(staffToken);
+    const nonStaffHash = await hashToken(nonStaffToken);
+    const staff = await t.run(async (ctx) => {
+      const staffId = await ctx.db.insert("users", { email: "staff2@codecast.test", name: "Staff2", staff: true });
+      await ctx.db.insert("api_tokens", { user_id: staffId, name: "cli", token_hash: staffHash, created_at: 1 });
+      await ctx.db.insert("api_tokens", { user_id: users[0], name: "cli", token_hash: nonStaffHash, created_at: 1 });
+      return staffId;
+    });
+
+    expect(await admin.query(api.teamBilling.staffSearchTeamsForSeats, { query: "ac" })).toEqual({ isStaff: false, teams: [] });
+    expect(await t.query(api.teamBilling.staffSearchTeamsForSeats, { query: "ac", api_token: nonStaffToken })).toEqual({ isStaff: false, teams: [] });
+
+    const found = await t.query(api.teamBilling.staffSearchTeamsForSeats, { query: "ac", api_token: staffToken });
+    expect(found).toEqual({
+      isStaff: true,
+      teams: [expect.objectContaining({ _id: team, name: "Acme", members: 3, pending: 0, plan: "starter", free_capacity: 3, has_override: false })],
+    });
+
+    await expect(t.mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: 25, api_token: nonStaffToken })).rejects.toThrow(/Staff access required/);
+    const updated = await t.mutation(api.teamBilling.setFreeCapacity, { team_id: team, free_capacity: 25, api_token: staffToken });
+    expect(updated).toMatchObject({ team_id: team, free_capacity_after: 25, set_by: staff });
+    expect(await as(staff).query(api.teamBilling.staffSearchTeamsForSeats, { query: "acme" })).toEqual({
+      isStaff: true,
+      teams: [expect.objectContaining({ _id: team, free_capacity: 25, has_override: true })],
+    });
   });
 });

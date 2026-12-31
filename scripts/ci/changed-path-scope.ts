@@ -54,8 +54,8 @@ export type Area = (typeof AREAS)[number];
 // test-always.
 //
 // The other jobs follow what they execute: `lint` lints packages/web only,
-// `typecheck` filters to cli + web (with the sim program) + convex + evals +
-// playground, and `build` builds web, cli, the extensions and playground.
+// `typecheck` filters to cli + web (with the sim program) + mobile +
+// convex + evals + playground, and `build` builds web, cli, the extensions and playground.
 export const JOB_AREAS: Record<string, Area[]> = {
   // About 750 of 1,220 web test files reach convex and 680 reach electron.
   "test-web": ["web", "convex", "electron", "shared", "platform"],
@@ -67,7 +67,7 @@ export const JOB_AREAS: Record<string, Area[]> = {
   // The cli program's rootDir is the repo root and it imports the convex
   // generated api, so a convex change can break the cli typecheck too. The web
   // program reaches electron's window registry.
-  typecheck: ["cli", "evals", "web", "convex", "shared", "electron", "playground", "platform"],
+  typecheck: ["cli", "evals", "web", "mobile", "convex", "shared", "electron", "playground", "platform"],
   // Also runs the eval home's unit tests. About 160 files import convex, and
   // about 60 reach a README under docs/ through decisionKit.ts. About 180
   // reach the browser extension, which the CLI carries for cloud hosts
@@ -93,19 +93,6 @@ export const JOB_AREAS: Record<string, Area[]> = {
 };
 
 export const GATED_JOBS = Object.keys(JOB_AREAS);
-
-/**
- * Jobs that report without gating: outside `verify`, `continue-on-error`, and
- * so free to be red while a feature is still landing. They reuse a gated job's
- * flag rather than earning one, because the areas that make a job worth running
- * do not change when the job stops being required.
- *
- * `computer-macos` builds and exercises the `cast computer` helper, which needs
- * a Mac and a Swift toolchain, and runs the cli test files whose cases skip
- * anywhere but darwin. It becomes a gate — moved into JOB_AREAS and into
- * verify — after ten green runs in a row (ct-49523).
- */
-export const ADVISORY_JOBS = ["computer-macos"];
 
 /** The `code_paths` output name carrying a job's gate. */
 export function jobFlag(job: string): string {
@@ -175,22 +162,6 @@ export function touchesPlatform(file: string): boolean {
   return file.startsWith("platform/") || /^packages\/[^/]+\/package\.json$/.test(file);
 }
 
-export function touchesComputer(file: string): boolean {
-  return file.startsWith("packages/cli/src/computer/")
-    || file.startsWith("packages/cli/native/computer-use-")
-    || file.startsWith("packages/cli/scripts/computer-");
-}
-
-/**
- * The computer helper's gate. Fails closed like classifyChangedPaths: an empty
- * diff is a missing base or a failed git command far more often than a real
- * no-op, so it runs the helper lane rather than skipping it.
- */
-export function computerScope(files: string[]): boolean {
-  const paths = files.map((file) => file.trim()).filter(Boolean);
-  return paths.length === 0 || paths.some(touchesComputer);
-}
-
 /**
  * The message-injection path: the most fragile code in the daemon. A change to
  * it runs the injection suites as an extra step of test-cli (ct-49536).
@@ -205,7 +176,8 @@ export function touchesInjection(file: string): boolean {
   return INJECTION_PATHS.has(file);
 }
 
-/** The injection suites' gate. Fails closed on an empty diff, like computerScope. */
+/** The injection suites' gate. Fails closed like classifyChangedPaths: an empty diff is a missing base or a failed
+ *  git command far more often than a real no-op. */
 export function injectionScope(files: string[]): boolean {
   const paths = files.map((file) => file.trim()).filter(Boolean);
   return paths.length === 0 || paths.some(touchesInjection);
@@ -256,9 +228,7 @@ export function formatScope(scope: Scope): string {
 if (import.meta.main) {
   const stdin = await Bun.stdin.text();
   const files = stdin.split("\n");
-  if (process.argv.includes("--computer-only")) {
-    console.log(`run_test_computer=${computerScope(files)}`);
-  } else if (process.argv.includes("--injection-only")) {
+  if (process.argv.includes("--injection-only")) {
     console.log(`run_test_injection=${injectionScope(files)}`);
   } else {
     const scope = classifyChangedPaths(files);

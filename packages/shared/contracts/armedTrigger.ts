@@ -3,8 +3,7 @@
 // once a person resumes it), and its last run neither failed nor flagged
 // attention (that run asks for a look, so it is no wake to lean on). One
 // predicate for the server's dormancy and close facts (convex dormancy.ts,
-// closeAdvice) and the web's Close tooltip (lib/closeFactsInStore), so they
-// count the same triggers. A kill's notice counts a different set, what a
+// closeAdvice). A kill's notice counts a different set, what a
 // kill cancels (web triggerTasks armedInjectTasksFor), paused ones included.
 export const ARMED_TRIGGER_STATUSES = ["scheduled", "running"] as const;
 

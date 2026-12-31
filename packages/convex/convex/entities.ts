@@ -20,6 +20,7 @@ const ID_TYPE_TABLES = [
   ["event_sources", "source"],
   ["replays", "replay"],
   ["deploys", "deploy"],
+  ["code_changes", "change"],
 ] as const;
 
 /**

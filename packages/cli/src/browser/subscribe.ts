@@ -60,6 +60,8 @@ export type PageCondition = {
   change?: boolean;
   /** A handoff (`cast browser handoff`) by id: holds once it is no longer waiting on the human. */
   handoff?: string;
+  /** The site that handoff is a sign-in to: the extension also ends it when another session's card for the site is finished. */
+  signIn?: string;
 };
 
 export type PageState = {
@@ -441,10 +443,14 @@ export async function readHandoffState(o: PageCtx, id?: string): Promise<string 
 
 /** Written when the trigger is armed, so it names every way a handoff ends; `subscriptions` shows which one. */
 function handoffWakePrompt(sub: Subscription): string {
+  const { signIn } = (sub.data as Data).condition;
   return [
     `The step you handed the human on your tab is no longer waiting (cast browser subscription ${sub.id}): they clicked Continue, it timed out, or the tab went away.`,
     "",
-    `1. See which: \`cast browser${destinationFlags()} handoff --status\` says how it ended, and \`${sub.read}\` shows where the page is now.`,
+    ...(signIn
+      ? [`It was a sign-in to ${signIn}, and the human may have finished it from another session's card in the same Chrome, perhaps for another account. Reload your tab and check that it is signed in, as the account you need, before you go on. If it is not, hand the sign-in off again and name the account.`, ""]
+      : []),
+    `1. See which: \`cast browser${destinationFlags()} subscriptions\` says how it ended (${sub.id}), and \`${sub.read}\` shows where the page is now.`,
     `2. ${sub.note ? `Carry on: ${sub.note}` : "Carry on with the work that needed them."}`,
   ].join("\n");
 }

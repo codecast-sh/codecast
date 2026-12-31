@@ -24,7 +24,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { Label } from "../ui/label";
 import { Switch } from "../ui/switch";
 import { useT } from "../../hooks/useI18n";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { TEAM_ICONS, TEAM_COLORS } from "../TeamIcon";
 import { TeamFlowShell, type TeamFlowStep } from "../team/TeamFlowShell";
 import { TeamCrest } from "../team/TeamCrest";
@@ -88,8 +88,8 @@ export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
   // On by default for a creator with a proven work domain: teams form on day
   // one, and this is how a coworker who signs up alone finds this one.
   const [findable, setFindable] = useState(true);
-  const workDomain = useQueryNoThrow(api.teamDiscovery.myWorkDomain, {}).data;
-  const domainTeams = useQueryNoThrow(api.teamDiscovery.teamsForMyDomain, {}).data;
+  const workDomain = useStoredQuery(api.teamDiscovery.myWorkDomain, {}).data;
+  const domainTeams = useStoredQuery(api.teamDiscovery.teamsForMyDomain, {}).data;
   const inTeam = useInboxStore((s) => (s.teams ?? []).length > 0);
   // Null is the server's "none open to you". Undefined is still loading or
   // failed, a list of declined asks is not empty, and a person already in a

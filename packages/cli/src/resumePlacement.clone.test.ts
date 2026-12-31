@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { cloneDestination } from "./resumePlacement.js";
 
-const repo = { git_root: "/Users/david/git/littlebird", git_remote_url: "git@github.com:littlebirdai/littlebird.git" };
+const repo = { git_root: "/Users/dana/git/meadowlark", git_remote_url: "git@github.com:meadowlarkai/meadowlark.git" };
 
 test("a start for a checkout this machine lacks clones it to the same place under this home", () => {
-  expect(cloneDestination("/Users/david/git/littlebird", repo, "/Users/rentamac"))
-    .toEqual({ root: "/Users/rentamac/git/littlebird", cwd: "/Users/rentamac/git/littlebird" });
-  expect(cloneDestination("/Users/david/git/littlebird/backend", repo, "/home/ubuntu"))
-    .toEqual({ root: "/home/ubuntu/git/littlebird", cwd: "/home/ubuntu/git/littlebird/backend" });
+  expect(cloneDestination("/Users/dana/git/meadowlark", repo, "/Users/rentamac"))
+    .toEqual({ root: "/Users/rentamac/git/meadowlark", cwd: "/Users/rentamac/git/meadowlark" });
+  expect(cloneDestination("/Users/dana/git/meadowlark/backend", repo, "/home/ubuntu"))
+    .toEqual({ root: "/home/ubuntu/git/meadowlark", cwd: "/home/ubuntu/git/meadowlark/backend" });
 });
 
 test("a repo outside any home lands at ~/<name>", () => {
@@ -16,7 +16,7 @@ test("a repo outside any home lands at ~/<name>", () => {
 });
 
 test("nothing to clone without a remote, and never into the home folder itself", () => {
-  expect(cloneDestination("/Users/david/git/littlebird", { git_root: repo.git_root, git_remote_url: null }, "/Users/r")).toBeNull();
-  expect(cloneDestination("/Users/david", { git_root: "/Users/david", git_remote_url: "x" }, "/Users/r")).toBeNull();
-  expect(cloneDestination("/Users/david/git/x", repo, undefined)).toBeNull();
+  expect(cloneDestination("/Users/dana/git/meadowlark", { git_root: repo.git_root, git_remote_url: null }, "/Users/r")).toBeNull();
+  expect(cloneDestination("/Users/dana", { git_root: "/Users/dana", git_remote_url: "x" }, "/Users/r")).toBeNull();
+  expect(cloneDestination("/Users/dana/git/x", repo, undefined)).toBeNull();
 });

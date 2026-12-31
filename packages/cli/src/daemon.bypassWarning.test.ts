@@ -81,7 +81,7 @@ test.each(panes)("%s: a resumed session showing the warning is answered, not hel
   const accepted: string[] = [];
   let polls = 0;
   const run = lift(`async function run() { const startTime = Date.now(), maxPollMs = 1000; let ready = false; ${loop} }`, {
-    tmuxSession: "target", agentType: "claude", shortId: "sid", sessionId: "sid", content: fromSession, fatalErrors: [], promptPattern: /[❯›]/,
+    opts: undefined, tmuxSession: "target", agentType: "claude", shortId: "sid", sessionId: "sid", content: fromSession, fatalErrors: [], promptPattern: /[❯›]/,
     // The warning once, then nothing more to read: the loop's own deadline ends it.
     tmuxExec: async () => { if (polls++) throw new Error("done"); return { stdout: warning }; },
     acceptTrustPrompt: async (target: string) => { accepted.push(target); return true; },

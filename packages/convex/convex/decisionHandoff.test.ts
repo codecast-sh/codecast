@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { askCore, listForUserCore } from "./sessionDecisions";
+import { askCore, listForUserCore, personMayResolve } from "./sessionDecisions";
+import { answerOwners, userMayRead } from "./lib/decisionAccess";
 import { ESCALATE_NOTE_REQUIRED, escalateCore, handoffPartyCore, passCore, unassignCore } from "./decisionHandoff";
 
 // Pass and escalate with a note (decisionHandoff.ts): the note is stored and
@@ -254,5 +255,122 @@ describe("handoff party", () => {
     await ask(ctx);
     tables.users.push({ _id: "users_out", name: "Outsider" });
     expect(await handoffPartyCore(ctx, "users_out" as any, String(tables.session_decisions[0]._id))).toBeNull();
+  });
+});
+
+// Whose Ship a card takes (lib/decisionAccess answerOwners): anyone who can read a card may take it over, but only a
+// person who had it to give gives its answer weight.
+describe("whose Ship a card takes after a hand-off", () => {
+  const owners = (tables: Record<string, any[]>) => answerOwners(tables.session_decisions[0]).map(String).sort();
+  const handOn = async (ctx: any, by: any, sd: string, to: any) => expect(await passCore(ctx, by, sd, { kind: "user", id: to })).toEqual({ passed: true });
+  // The card is asked of the manager, and MATE is a teammate who can read it.
+  const world = async () => {
+    const s = seed();
+    Object.assign(s.tables.conversations[0], { is_private: false, team_visibility: "full" });
+    const sd = await ask(s.ctx);
+    s.tables.session_decisions[0].asked_user_ids = [MGR];
+    s.tables.session_decisions[0].holder = { kind: "user", id: MGR };
+    return { ...s, sd };
+  };
+
+  test("taking over a card that ships nothing moves it to the taker, whose Ship has no weight", async () => {
+    const { ctx, tables, sd } = await world();
+    await handOn(ctx, MATE, sd, MATE);
+    expect(tables.session_decisions[0].asked_user_ids).toEqual([MATE]);
+    expect(owners(tables)).toEqual([MGR]);
+    // Handing it on from there, or up, gives no more than the taker had.
+    expect(await passCore(ctx, MATE, sd, { kind: "user", id: BOT })).toEqual({ error: "Pass it to a person or a role" });
+    await handOn(ctx, MATE, sd, HOST);
+    expect(owners(tables)).toEqual([MGR]);
+  });
+
+  test("a card that can Ship stays with its owners when a reader takes it, sends it on or up, and they can still read it", async () => {
+    const { ctx, tables, sd } = await world();
+    const row = () => tables.session_decisions[0];
+    const queue = () => inboxOf(tables, String(row()._id)).map(String).sort();
+    // Being asked is the only way the owner reads this one: the session that asked is private.
+    Object.assign(row(), { options: [{ label: "Ship" }, { label: "Revise" }] });
+    await handOn(ctx, MATE, sd, MATE);
+    expect(row().asked_user_ids).toEqual([MGR, MATE]);
+    expect(row().holder).toEqual({ kind: "user", id: MATE });
+    expect(queue()).toEqual([MGR, MATE].sort());
+    Object.assign(tables.conversations[0], { is_private: true, team_visibility: undefined });
+    expect(await userMayRead(ctx, MGR, row())).toBe(true);
+    expect(personMayResolve(row(), MGR)).toBe(true);
+    // Again is no change; on to someone else, the taker leaves and the owner stays.
+    expect(await passCore(ctx, MATE, sd, { kind: "user", id: MATE })).toEqual({ error: "It is already theirs" });
+    await handOn(ctx, MATE, sd, HOST);
+    expect(queue()).toEqual([MGR, HOST].sort());
+    expect(owners(tables)).toEqual([MGR]);
+    // The owner gives it away: now it leaves them.
+    await handOn(ctx, MGR, sd, MATE);
+    expect(row().asked_user_ids).toEqual([MATE]);
+    expect(queue()).toEqual([MATE]);
+  });
+
+  test("the person it was asked of hands it on, and so does whoever they handed it to", async () => {
+    const { ctx, tables, sd } = await world();
+    await handOn(ctx, MGR, sd, MATE);
+    expect(owners(tables)).toEqual([MGR, MATE].sort());
+    await handOn(ctx, MATE, sd, HOST);
+    expect(owners(tables)).toEqual([MGR, HOST].sort());
+  });
+
+  test("someone who takes it from the person it was handed to leaves that person's Ship standing", async () => {
+    const { ctx, tables, sd } = await world();
+    await handOn(ctx, MGR, sd, HOST);
+    await handOn(ctx, MATE, sd, MATE);
+    expect(owners(tables)).toEqual([MGR, HOST].sort());
+  });
+
+  test("taken back after that, it returns to the people it was first asked of alone, on any card", async () => {
+    for (const options of [[{ label: "Ship" }, { label: "Revise" }], [{ label: "Keep" }, { label: "Switch" }]]) for (const last of ["pass", "escalate"] as const) {
+      const { ctx, tables, sd } = await world();
+      const row = () => tables.session_decisions[0];
+      Object.assign(row(), { options });
+      await handOn(ctx, MGR, sd, HOST);
+      await handOn(ctx, MATE, sd, MATE);
+      if (last === "escalate") expect(await escalateCore(ctx, MATE, sd, "Not mine")).toMatchObject({ escalated: true });
+      expect(owners(tables)).toEqual([MGR, HOST].sort());
+      expect(await unassignCore(ctx, MGR, sd)).toEqual({ unassigned: true });
+      expect(row().asked_user_ids).toEqual([MGR]);
+      expect(inboxOf(tables, String(row()._id))).toEqual([MGR]);
+      expect(owners(tables)).toEqual([MGR]);
+    }
+  });
+
+  test("a team admin takes over an absent colleague's card, and an escalation counts for the people above", async () => {
+    const taken = await world();
+    await handOn(taken.ctx, ADMIN, taken.sd, ADMIN);
+    expect(owners(taken.tables)).toEqual([MGR, ADMIN].sort());
+    const up = await world();
+    const r: any = await escalateCore(up.ctx, MATE, up.sd, "Manager is away");
+    expect(r.escalated).toBe(true);
+    expect(owners(up.tables)).toEqual([MGR, ...r.to].map(String).sort());
+    expect(owners(up.tables)).not.toContain(MATE);
+  });
+
+  test("a reader's escalation of a card nobody holds goes to whom the panel named, the reader's manager, whose Ship it gives no weight", async () => {
+    const { ctx, tables, sd } = await world();
+    Object.assign(tables.session_decisions[0], { holder: undefined, holder_key: undefined });
+    tables.team_memberships.find((m) => m.user_id === MGR).reports_to_user_id = ADMIN;
+    tables.team_memberships.find((m) => m.user_id === MATE).reports_to_user_id = HOST;
+    // The panel names the same person before the press.
+    expect((await handoffPartyCore(ctx, MATE, sd))?.escalate_to).toEqual([HOST]);
+    expect(await escalateCore(ctx, MATE, sd, "Manager is away")).toMatchObject({ escalated: true, to: [HOST] });
+    expect(owners(tables)).toEqual([MGR]);
+    // From the person it was asked of, their manager's Ship counts.
+    const own = await world();
+    Object.assign(own.tables.session_decisions[0], { holder: undefined, holder_key: undefined });
+    own.tables.team_memberships.find((m) => m.user_id === MGR).reports_to_user_id = ADMIN;
+    expect((await handoffPartyCore(own.ctx, MGR, own.sd))?.escalate_to).toEqual([ADMIN]);
+    expect(await escalateCore(own.ctx, MGR, own.sd, "Above me")).toMatchObject({ escalated: true, to: [ADMIN] });
+    expect(owners(own.tables)).toEqual([ADMIN, MGR].sort());
+  });
+
+  test("a hand-off from before the mark counts when the person it was asked of made it", () => {
+    const row = (by: any) => ({ user_id: HOST, asked_user_ids: [MATE], passed_to: { kind: "user", id: MATE, by, at: 1, from: [MGR] } }) as any;
+    expect(answerOwners(row(MGR))).toEqual([MGR, MATE]);
+    expect(answerOwners(row(MATE))).toEqual([MGR]);
   });
 });

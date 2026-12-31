@@ -5,6 +5,7 @@ import { Text as RNText } from '@/components/Themed';
 import { SettingsSwitch } from '@/components/settings/SettingsUI';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useTemporaryDeleteWords } from '@codecast/web/hooks/useTemporarySessions';
+import './temporaryControls'; // registers the alert a refused mark after the create shows (the phone has no toaster)
 
 export function NewSessionTemporaryRow({ value, onValueChange }: { value: boolean; onValueChange: (on: boolean) => void }) {
   useTheme();

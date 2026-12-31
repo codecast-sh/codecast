@@ -158,6 +158,7 @@ import {
 } from "./lib/callRecordingRuns";
 import { callRecordingErrorKindValidator, callRecordingStopReasonValidator } from "./lib/callValidators";
 import { SHARED_CALL_VIDEO_PATH } from "./lib/httpPaths";
+import { storageUrl } from "./lib/storageUrl";
 
 type RecordingRow = Doc<"call_recordings">;
 
@@ -762,7 +763,7 @@ async function callFrameSharesView(ctx: any, call: Doc<"transcripts">, rows: Rec
       participant_identity: file?.participant_identity ?? null,
       participant_name: file?.participant_name ?? null,
       at_ms: s.at_ms ?? null,
-      url: (await ctx.storage.getUrl(s.storage_id)) ?? null,
+      url: await storageUrl(ctx, s.storage_id),
       shared_by: String(s.user_id),
       shared_by_name: names.get(String(s.user_id))!,
       created_at: s.created_at,
@@ -831,7 +832,7 @@ export const cliShareFrame = internalAction({
       }
       storageId = stored;
     }
-    const url = await ctx.storage.getUrl(storageId);
+    const url = await storageUrl(ctx, storageId);
     if (!url) throw new Error("Could not resolve the shared frame's URL");
     return { url, storage_id: String(storageId) };
   },

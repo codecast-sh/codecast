@@ -16,6 +16,7 @@ import { anchorAppPath, navigateHere, openIn } from "../lib/openIntent";
 import { canOpenBeside } from "../lib/stage";
 import { isDesktop } from "../lib/desktop";
 import { copyToClipboard, shareOrigin } from "../lib/utils";
+import { ChangeLinkItems } from "./changes/ChangeLinkItems";
 import { sessionsLinkForAppPath, type SessionsLink } from "../lib/sessionSearchLinks";
 
 /** "Sessions that touched this" for a file, commit or pull request: the one
@@ -51,6 +52,7 @@ export function OpenLinkItems({ href, openLabel = "Open" }: { href: string; open
       >
         Copy link
       </CtxItem>
+      <ChangeLinkItems href={href} />
       <SessionsLinkItem link={sessionsLinkForAppPath(href)} />
     </>
   );

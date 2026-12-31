@@ -4,6 +4,7 @@
 import { toast } from "sonner";
 import { createOptionsFromStub, isConvexId, useInboxStore } from "../store/inboxStore";
 import { startedTemporary } from "../store/temporarySlice";
+import { newSessionAgentHold } from "./newSessionAgentHold";
 import { awaitUpload } from "./pendingUploads";
 import { composeLinkHref } from "./composeLink";
 import { isPaletteWindow } from "./windowRole";
@@ -29,6 +30,8 @@ export async function startFireAndForgetFrom(stubId: string, text: string, image
     useInboxStore.getState().openCompose(text, { projectPath: row?.project_path || undefined, gitRoot: row?.git_root || undefined, agentType: row?.agent_type, ...(row?.target_device_id ? { deviceId: row.target_device_id } : {}) });
   };
   try {
+    const held = newSessionAgentHold(store, stubId);
+    if (held) throw new Error(held);
     const ids = (await Promise.all(images.map((img) => img.storageId ?? awaitUpload(img.previewUrl)))).filter((x): x is string => !!x);
     const opts = createOptionsFromStub(store, stubId, { firstMessage: { content: text, clientId: "" } });
     const sessionId = freshSessionId();

@@ -1,9 +1,7 @@
+import { shallow } from "zustand/shallow";
 import { cliNeverConnected } from "../lib/cliConnected";
 import { InboxDecisionQueue } from "./decisions/InboxDecisionQueue";
-import { decisionCardCount } from "../lib/decisionQueue";
-import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
-import { chipMatchOf, filterRail, groupedCardCount, lensRowsOf, matchesIdOf, statusCardCount, type ChipMatch, type FilteredRail, type RailRows } from "./railCards";
-import { buildDecisionQueue } from "../hooks/useDecisionQueue";
+import { chipMatchOf, filterRail, lensRowsOf, matchesIdOf, type ChipMatch, type FilteredRail, type RailRows } from "./railCards";
 import { forkTreeRootId } from "../lib/forkTreeRoot";
 import React, { useState, useCallback, useRef, memo, useMemo } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -27,7 +25,7 @@ import { LoginCodePaste } from "./LoginCodePaste";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
-import { freshReviveRequestIds, reviveStampsOf, useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, favoriteSections, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem, type OrgLensMode } from "../store/inboxStore";
+import { freshReviveRequestIds, reviveStampsOf, useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, isOwnedChildRow, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, favoriteSections, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem, type OrgLensMode } from "../store/inboxStore";
 import { inboxFoldsOf } from "../store/inboxFolds";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
 import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
@@ -38,7 +36,7 @@ import { LivePulseDot } from "./SessionActivityLine";
 import { useTriggerKillNotice } from "../hooks/useTriggerKillNotice";
 import { useKillWithReview } from "../hooks/useKillWithReview";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
+import { groupSharedBlockers, isClosedSession, isRecordsReservation } from "@codecast/shared/contracts";
 import { USER_RESTS, describeDecision, pendingProposal, type UserRest } from "@codecast/shared/contracts";
 import { sessionLiveAt } from "../lib/liveness";
 import { TooltipProvider } from "./ui/tooltip";
@@ -48,7 +46,7 @@ import Link from "next/link";
 import { fmtDuration, describeTaskCadence, isTaskOverdue, taskStateLabel } from "./triggerCadence";
 import { useLiveWatchRows } from "../hooks/useLiveWatchRows";
 import { useOpenWatchMessage } from "../hooks/useOpenWatchMessage";
-import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, taskDisplayTitle, latestLoadedTriggerMessage, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
+import { partitionTriggerInbox, groupSessionsByTrigger, groupTriggerRowsByHome, triggerDockView, triggersSeenStamp, taskDisplayTitle, latestLoadedTriggerMessage, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { scrollRowIntoView } from "../lib/scrollRowIntoView";
 import { useTriggers, fetchTriggerRuns } from "../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns, openRunInStore, type TriggerRun } from "./TriggerRunHistory";
@@ -57,6 +55,7 @@ import { DormantClaimRow } from "./inbox/DormantWakeRows";
 import { ActivityUnderLine, type RowActivity } from "./inbox/ActivityLine";
 import { movedWeight as movedWeightOf } from "../lib/railActivity";
 import { useRailDormantSplit } from "../hooks/useRailDormantSplit";
+import { sessionTriggerRows } from "./inbox/dormantWake";
 import { WAKE_BADGE, RUNNING_BADGE_TONE } from "../lib/triggerBadges";
 import { schedAccent, type SchedAccent } from "../lib/triggerAccent";
 // Who is speaking on each row (docs/architecture/session-characters.md S3).
@@ -71,15 +70,19 @@ import { isUnderRole } from "@codecast/shared/contracts";
 import { AuthErrorBadge } from "./AuthErrorBadge";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
-import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
+import { requestDone } from "../lib/requestDone";
+import { animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
 
 import { soundKill } from "../lib/sounds";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
+import { SegmentedToggle } from "./SegmentedToggle";
 import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
-import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
-import { BlockedSessionsBanner } from "./BlockedSessionsBanner";
+import { InboxViewPicker } from "./InboxViewPicker";
+import { AccountPoolFeeder, BlockedSessionsBanner } from "./BlockedSessionsBanner";
+import { accountProfilesOf } from "../lib/accountProfiles";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
 import { useMachineWaits } from "../hooks/useMachineWaits";
+import { blockedForPerson, continuable, movableWaits, waitsForPerson } from "../lib/needsPerson";
 import { useAppOffline } from "../hooks/useAppOffline";
 import { machineWaitReason, machineWaitStatusLabel } from "../lib/machineWait";
 import type { Device } from "../lib/deviceRow";
@@ -87,15 +90,14 @@ import { rosterDeviceOf } from "./DeviceBadge";
 export { BlockedSessionsBanner } from "./BlockedSessionsBanner";
 export { SignInCta } from "./SignInCta";
 import { blockedLanes } from "../lib/blockedLanes";
-import { useSyncAccountPool } from "../hooks/useSyncAccountPool";
+import type { PoolAccount } from "../hooks/useSyncAccountPool";
 import { InboxViewOptions, type CardBarsMode } from "./InboxViewOptions";
 import { CardWorkersLine } from "./inbox/SessionCardParts";
 import { railRowSelector } from "../lib/subagentRows";
 import { blockedInboxSessions, sectionWindow, staleInboxSessions, useCardSubagents } from "../hooks/useCardSubagents";
 import { resolveCardBars } from "../lib/uiPrefDefaults";
 import { inboxViewModes } from "../store/inboxViewModes";
-import { arrangeHasDirection, arrangeRows, groupsOfModes, resolveInboxArrange, resolveNoProjectGrouping } from "../store/inboxArrange";
-import type { InboxSort } from "../store/clientPrefsTypes";
+import { arrangeRows, resolveInboxArrange, resolveNoProjectGrouping } from "../store/inboxArrange";
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "../store/browserTabsView";
 import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
 import { SessionCard } from "./inbox/SessionCard";
@@ -109,12 +111,12 @@ import { useUpgradesOpen } from "./simple/billing";
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import { DeviceIcon, deviceDisplayName, useRosterMachines } from "./DeviceBadge";
 import { Mark } from "./Mark";
-import { machineIdOfChipKey, workspaceRefOfChipKey } from "../store/workProjects";
-import { RailFilterMenu } from "./RailFilterMenu";
+import { machineIdOfChipKey } from "../store/workProjects";
+import { LabelChipsRow } from "./LabelChipsRow";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { useT } from "../hooks/useI18n";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
-import { useRailHead } from "../hooks/useRailHead";
+import { useTitlebarHead } from "../hooks/useTitlebarHead";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { Button } from "./ui/button";
 import { ListHeadNewSession } from "./inbox/NewSessionButton";
@@ -136,10 +138,11 @@ const planLensSig = (p: PlanItem) =>
 const allPlansSig = makeCollectionSig(planLensSig);
 
 // Signature of the machine fields blockedPillSummary displays (id, name,
-// online, overload reason), so the panel wakes when a machine's display state
+// online, overload reason) and of the records reservation the banner reads, so
+// the panel wakes when a machine's display state
 // changes without waking on every heartbeat last_seen bump.
 const machineRosterWaitSig = (roster: readonly Device[]) =>
-  roster.map((d) => `${d.device_id}:${deviceDisplayName(d)}:${d.online ? 1 : 0}:${machineWaitReason(d)}`).join("|");
+  roster.map((d) => `${d.device_id}:${deviceDisplayName(d)}:${d.online ? 1 : 0}:${machineWaitReason(d)}:${isRecordsReservation(d) ? 1 : 0}`).join("|");
 
 // The folded form of the bars under a card (card_bars "strip"; the default is
 // "hidden", resolveCardBars). ONE line for every bar family the card carries:
@@ -170,10 +173,10 @@ function RunningBadge({ label }: { label: string }) {
   );
 }
 
-const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId, onOpen, onOpenSession }: {
+const CardBarStrip = memo(function CardBarStrip({ session, rows, isActive, onOpen, onOpenSession }: {
   session: InboxSession;
   rows: TriggerRow[];
-  activeSessionId?: string | null;
+  isActive: boolean;
   onOpen: (row: TriggerRow) => void;
   onOpenSession: (session: InboxSession) => void;
 }) {
@@ -183,16 +186,13 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId
   const openWorkflow = useOpenWorkflowRun(session);
   if (rows.length === 0 && !workflow && watching.length === 0) return null;
   const primary = rows.length > 0 ? primaryTriggerRow(rows) : null;
-  const isActive = session._id === activeSessionId;
   // A card whose only bars are paused schedules rests dimmer; anything live
   // (a workflow, a watch) keeps the strip at full presence.
   const paused = !!primary && rows.every((r) => r.task.status === "paused") && !workflow && watching.length === 0;
   const bgCount = watching.filter((r) => r.kind === "background").length;
   const monCount = watching.length - bgCount;
   const label = primary
-    ? rows.length === 1
-      ? "Trigger: fires into this session"
-      : `${rows.length} triggers fire into this session`
+    ? triggerChildArrowLabel(rows, session)
     : workflow
       ? "Workflow — running inside this session"
       : "Background work — running inside this session";
@@ -249,6 +249,13 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId
       )}
     </button>
   );
+}, (prev, next) => {
+  // Focusing a session rebuilds the partition and its row wrappers. Compare
+  // the ordered rows by their fields so task edits and routing changes repaint.
+  return prev.session === next.session && prev.isActive === next.isActive &&
+    prev.onOpen === next.onOpen && prev.onOpenSession === next.onOpenSession &&
+    prev.rows.length === next.rows.length &&
+    prev.rows.every((row, i) => shallow(row, next.rows[i]));
 });
 
 // -- Monitor bars (live background watches) --
@@ -477,6 +484,8 @@ function RetryStoppedButton({ rows }: { rows: InboxSession[] }) {
   );
 }
 
+const EMPTY_SCHEDULE_ROWS: TriggerRow[] = [];
+
 function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity, now, onOpen, onOpenSchedule }: {
   session: InboxSession;
   mode: CardBarsMode;
@@ -495,8 +504,9 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
   if (activity) {
     return <ActivityUnderLine session={session} activity={activity} now={now} isActive={isActive} onOpen={onOpen} onOpenSchedule={onOpenSchedule} />;
   }
-  const bound = scheduleRows.map((r) => ({ ...r, openId: session._id }));
   if (mode === "hidden") return null;
+  // Keep empty strips memoized when selection moves between other cards.
+  const bound = scheduleRows.length ? scheduleRows.map((r) => ({ ...r, openId: session._id })) : EMPTY_SCHEDULE_ROWS;
   const dormantRow = wake === "claim" ? (
     <DormantClaimRow
       session={session}
@@ -508,7 +518,7 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
   if (mode === "strip") {
     return (
       <>
-        <CardBarStrip session={session} rows={bound} activeSessionId={activeSessionId} onOpen={onOpenSchedule} onOpenSession={onOpen} />
+        <CardBarStrip session={session} rows={bound} isActive={isActive} onOpen={onOpenSchedule} onOpenSession={onOpen} />
         {dormantRow}
       </>
     );
@@ -516,7 +526,7 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
   return (
     <>
       {bound.map((r) => (
-        <TriggerRowItem key={r.task._id} row={r} variant="attached" activeSessionId={activeSessionId} onOpen={onOpenSchedule} />
+        <TriggerRowItem key={r.task._id} row={r} variant="attached" hostSession={session} activeSessionId={activeSessionId} onOpen={onOpenSchedule} />
       ))}
       <WorkflowBar session={session} isActive={isActive} />
       <MonitorBars session={session} isActive={isActive} />
@@ -535,21 +545,23 @@ function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity
 // when the next fires, how many outcomes landed since you last looked, and a
 // red accent when one failed or flagged itself. Expanding opens a roster
 // overlay of full schedule rows (same anatomy as /schedules); CLOSING it marks
-// the briefing read (schedules_seen_at) — while open, the per-row "new" pills
+// what it showed read (triggersSeenStamp) — while open, the per-row "new" pills
 // stay visible so the count on the bar points at something.
-function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, onOpenSession }: {
+function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: {
   rows: TriggerRow[];
-  unreadCount: number;
-  nextRunAt?: number;
   activeSessionId?: string | null;
   onOpen: (row: TriggerRow) => void;
   // A group header opens its home session plainly (no run to land on).
   onOpenSession: (session: InboxSession) => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   // Keyboard cursor into the roster: −1 = nothing selected (mouse mode).
   const [cursor, setCursor] = useState(-1);
   const now = useCoarseNow(30_000);
+  // Only what repeats, unless the person asked for the one-time triggers too.
+  const showAll = useInboxStore((s) => !!s.clientState.ui?.triggers_show_all);
+  const { shown: rows, next: nextTask, unreadCount, repeatingCount } = useMemo(() => triggerDockView(allRows, showAll), [allRows, showAll]);
   // The roster reads grouped by home session; `ordered` is that reading order
   // flattened, which is what the keyboard cursor walks.
   const groups = useMemo(() => groupTriggerRowsByHome(rows), [rows]);
@@ -559,13 +571,13 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   // heartbeats never re-render a closed dock.
   const st = useTrackedStore([(s) => (open ? sessionsWakeSig(s.sessions) : "")]);
   // Mark the briefing read on CLOSE, not open: the per-row "new" pills are
-  // derived from schedules_seen_at, so stamping on open erased them the moment
+  // derived from the read watermark, so stamping on open erased them the moment
   // the roster appeared — you'd see "4 new" on the bar and nothing marked
   // inside. While open, the pills stay; every exit path funnels through here.
   const close = useCallback(() => {
-    useInboxStore.getState().updateClientUI({ schedules_seen_at: Date.now() });
+    useInboxStore.getState().updateClientUI(triggersSeenStamp(showAll, Date.now()));
     setOpen(false);
-  }, []);
+  }, [showAll]);
   // The roster is a popup, and popups owe the keyboard everything the mouse
   // gets: Esc exits, arrows move a cursor, Enter opens the selected schedule.
   // Arrow keys only bind once the roster is open, so global shortcuts and the
@@ -605,14 +617,9 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   useWatchEffect(() => {
     if (!open) setCursor(-1);
   }, [open]);
-  if (rows.length === 0) return null;
-  // Real triggers keep the recurring/one-time split; loops get their own word
-  // — calling a self-pacing loop "recurring" would be a lie about what the
-  // user can edit.
-  const realRows = rows.filter((r) => !r.kind);
-  const loopCount = rows.filter((r) => r.kind === "loop").length;
-  const recurringCount = realRows.filter((r) => r.task.schedule_type !== "once").length;
-  const oneTimeCount = realRows.length - recurringCount;
+  // Judged on every row: with only one-time triggers armed the bar stays, so
+  // the toggle inside it can still be reached.
+  if (allRows.length === 0) return null;
   const overdueCount = rows.filter((r) => !r.kind && isTaskOverdue(r.task, now)).length;
   const runningCount = rows.filter((r) => r.task.status === "running").length;
   // Project chips (on the group headers) only when the roster actually mixes
@@ -620,10 +627,9 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
   // with the same name.
   const projects = new Set(rows.map((r) => r.task.project_path).filter(Boolean));
   const showProject = projects.size > 1;
-  const nextIn = nextRunAt !== undefined ? Math.max(0, nextRunAt - now) : undefined;
+  const nextIn = nextTask?.run_at !== undefined ? Math.max(0, nextTask.run_at - now) : undefined;
   // Name WHAT fires next, not just when — "next in 1h" says nothing. Running
   // state lives in its own pill, so this slot is purely the next fire.
-  const nextTask = rows.find((r) => r.task.status === "scheduled" && r.task.run_at === nextRunAt)?.task;
   const attention = rows.some((r) => r.task.last_run_failed || r.task.last_run_needs_attention);
   const toggle = () => (open ? close() : setOpen(true));
   return (
@@ -638,12 +644,18 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
                 Solid alt band (not the row background) so the popup's edge
                 reads against the session list it floats over. */}
             <div className="sticky top-0 z-10 flex items-center gap-2 px-3 py-1.5 bg-sol-bg-alt/95 backdrop-blur-sm border-b border-sol-border/60 text-meta">
-              <span className="font-medium text-sol-text-muted">
-                {rows.length} armed
-                {recurringCount > 0 ? ` · ${recurringCount} recurring` : ""}
-                {oneTimeCount > 0 ? ` · ${oneTimeCount} one-time` : ""}
-                {loopCount > 0 ? ` · ${loopCount} loop${loopCount === 1 ? "" : "s"}` : ""}
-              </span>
+              <SegmentedToggle
+                size="sm"
+                value={showAll ? "all" : "recurring"}
+                onChange={(key) => {
+                  setCursor(-1);
+                  useInboxStore.getState().updateClientUI({ triggers_show_all: key === "all" });
+                }}
+                items={[
+                  { key: "recurring", label: t("Recurring"), count: repeatingCount },
+                  { key: "all", label: t("All"), count: allRows.length },
+                ]}
+              />
               <span className="ml-auto flex items-center gap-3">
                 <Link href="/triggers?new=1" onClick={close} className="text-sol-text-muted hover:text-sol-text no-underline">+ New</Link>
                 <Link href="/triggers" onClick={close} className="inline-flex items-center gap-0.5 font-medium text-sol-amber no-underline hover:underline underline-offset-2">
@@ -675,6 +687,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
                         <TriggerRowItem
                           key={r.task._id}
                           row={r}
+                          hostSession={home ?? null}
                           activeSessionId={activeSessionId}
                           onOpen={(r) => { close(); onOpen(r); }}
                           onNavigated={close}
@@ -694,7 +707,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
         onClick={toggle}
         aria-expanded={open}
         aria-haspopup="true"
-        aria-label={`Triggers: ${rows.length} armed`}
+        aria-label={showAll ? t("Triggers: {count} armed", { count: rows.length }) : t("Recurring triggers: {count} armed", { count: rows.length })}
         className="w-full flex items-center gap-1.5 overflow-hidden px-3 py-1.5 bg-sol-bg hover:bg-sol-bg-alt/60 transition-colors"
       >
         <Mark id="entity.trigger" labeled>
@@ -704,7 +717,7 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
           </svg>
         </Mark>
         <span className="shrink-0 whitespace-nowrap text-mark font-semibold uppercase tracking-wider text-sol-amber">
-          Triggers <span className="text-sol-amber/60 modern:text-sol-amber tabular-nums">{rows.length}</span>
+          {showAll ? t("Triggers") : t("Recurring triggers")} <span className="text-sol-amber/60 modern:text-sol-amber tabular-nums">{rows.length}</span>
         </span>
         {/* The next fire and the pills share what is left of the row and clip
             there, so the chevron keeps its slot on a narrow rail. */}
@@ -795,7 +808,6 @@ const NO_PRIORITY_CHIPS: Array<[string, number]> = [];
 type ArrangeHow = { pinsLead?: boolean; leadFirst?: boolean };
 const PINS_LEAD: ArrangeHow = { pinsLead: true };
 const LEAD_FIRST: ArrangeHow = { leadFirst: true, pinsLead: true };
-const NO_WORKSPACE_CHIPS: Array<[string, number]> = [];
 
 // Floating "jump to it" pill. Appears over the list edge when its target card
 // is scrolled out of view — top edge when the card is above the fold, bottom
@@ -925,7 +937,9 @@ function SessionBeacon({
 function SessionListPanelImpl({
   onSessionSelect,
   activeSessionId,
+  collapsed = false,
 }: {
+  collapsed?: boolean;
   onSessionSelect?: (id: string) => void;
   activeSessionId?: string | null;
 }) {
@@ -955,7 +969,8 @@ function SessionListPanelImpl({
     s => s.buckets,
     s => s.bucketAssignments,
     s => inboxFoldsOf(s),
-    s => s.currentSessionId,
+    // Keep the source distinct so removing the prop refreshes the store snapshot.
+    s => activeSessionId != null ? false : s.currentSessionId,
     s => s.pendingSessionCreates,
     s => s.newSessionHolds,
     s => s.showFavorites,
@@ -994,7 +1009,7 @@ function SessionListPanelImpl({
   ]);
   // Which sections are folded: the person's, shared with their phone.
   const folds = inboxFoldsOf(s);
-  const titlebarRef = useRailHead();
+  const titlebarRef = useTitlebarHead<HTMLDivElement>();
   const router = useRouter();
   const handleKillDismissed = useCallback((id: string) => {
     soundKill();
@@ -1006,7 +1021,7 @@ function SessionListPanelImpl({
       store.convCommand(id, "killSession", { mark_completed: true, session_id: sessionId })
         .catch((err: unknown) => {
           if (isParkedDispatchError(err)) return;
-          toastWriteError(err, "Kill failed");
+          toastWriteError(err, "Could not finish the session");
         });
     }
     // Route the local removal through markKilling (an action that deletes the row
@@ -1138,16 +1153,18 @@ function SessionListPanelImpl({
   const { tasks: scheduleTaskRows, ready: schedulesReady } = useTriggers();
   const scheduleTasks = (schedulesReady || scheduleTaskRows.length > 0 ? scheduleTaskRows : undefined) as TaskRow[] | undefined;
   const schedulesSeenAt = s.clientState.ui?.schedules_seen_at ?? 0;
+  const repeatingSeenAt = s.clientState.ui?.schedules_repeating_seen_at ?? 0;
   const schedulePartition = useMemo(
     () => partitionTriggerInbox(scheduleTasks, visibleSessions, {
       sessionsWithQueuedMessages: s.sessionsWithQueuedMessages,
       seenAt: schedulesSeenAt,
+      repeatingSeenAt,
       focusedId,
       // Coarse clock so loop/subagent row membership (wakeup freshness,
       // liveness staleness) re-evaluates without data churn.
       now: coarseNow,
     }),
-    [scheduleTasks, visibleSessions, s.sessionsWithQueuedMessages, schedulesSeenAt, focusedId, coarseNow],
+    [scheduleTasks, visibleSessions, s.sessionsWithQueuedMessages, schedulesSeenAt, repeatingSeenAt, focusedId, coarseNow],
   );
   // Kill-gesture handlers read the partition through a ref so their identities
   // stay stable (SessionCard is memoized on them).
@@ -1316,7 +1333,7 @@ function SessionListPanelImpl({
   const chipRankOf = (session: InboxSession) => (priorityPlaceOf ? rankLabelOf(priorityPlaceOf(session)) : undefined);
   // The chosen sort orders the sessions inside every group (store/inboxArrange
   // arrangeRows), the same call the keyboard walk makes (computeVisualOrder).
-  const { group: arrangeGroup, sort: arrangeSort, oldestFirst: arrangeOldestFirst } = resolveInboxArrange(s);
+  const { sort: arrangeSort, oldestFirst: arrangeOldestFirst } = resolveInboxArrange(s);
   const sortPlaceOf = arrangeSort === "priority" ? priorityPlaceOf : null;
   const arrangeOf = useMemo(() => ({ sort: arrangeSort, oldestFirst: arrangeOldestFirst }), [arrangeSort, arrangeOldestFirst]);
   const arranged = useCallback(
@@ -1425,20 +1442,7 @@ function SessionListPanelImpl({
   // (attribution, not routing), plus, for a run card, the schedule that
   // spawned it. Keyed off partition.rows so bars share the unread state.
   const scheduleBarRowsFor = useCallback((sess: InboxSession): TriggerRow[] => {
-    const rows = schedulePartitionRef.current.rows;
-    const out: TriggerRow[] = [];
-    for (const r of rows) {
-      // Loop rows attach like inject triggers — they name this card's
-      // standing intent.
-      if (
-        r.task.originating_conversation_id === sess._id ||
-        r.task.created_by_conversation_id === sess._id ||
-        (!!sess.agent_task_id && r.task._id === sess.agent_task_id)
-      ) {
-        out.push(r);
-      }
-    }
-    return out;
+    return sessionTriggerRows(schedulePartitionRef.current.rows, sess);
   }, []);
   // Snoozed rows sleep in Sleeping, after its own rows: their line says until when. A row snoozed with
   // its card rides that card (placeInboxRows nests it in subsByParent), drawn as the subagent rows setting says.
@@ -1527,23 +1531,44 @@ function SessionListPanelImpl({
     const now = Date.now();
     // Past its stamp, a session a machine still queues is counted on the
     // waiting line; every other surface reads it as in flight already.
-    const unstamped = blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, now, meId);
+    const unstamped = continuable(
+      blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, now, meId),
+      (id) => rosterDeviceOf(s.machineRoster as Device[], id),
+    );
     const inFlight = freshReviveRequestIds(reviveStamps, now);
     const blockedSessions = unstamped.filter((sess) => !inFlight.has(sess._id));
     return { blockedSessions, queuedCount: unstamped.length - blockedSessions.length };
-  }, [s.sessions, s.blockedReviveRequestedAt, reviveStamps, coarseNow, meId]);
+  }, [s.sessions, s.blockedReviveRequestedAt, s.machineRoster, reviveStamps, coarseNow, meId]);
+  // The ones a press of the person's ends (lib/needsPerson.ts): what opens the
+  // banner. The pill counts and shows them all. Usage readings move the
+  // account rows all day, so they are read on the clock, not subscribed to.
+  const accountsKnown = useInboxStore((st) => !!accountProfilesOf(st));
+  const poolSize = useInboxStore((st) => Object.keys(st.accountPool ?? {}).length);
+  const { rows: blockedToAct, atReset: blockedAtReset } = useMemo(
+    () => {
+      const st = useInboxStore.getState();
+      return blockedForPerson(blockedSessions, accountsKnown ? accountProfilesOf(st)?.devices : undefined, Object.values(st.accountPool ?? {}) as PoolAccount[], Date.now());
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the clock re-reads the account and pool rows
+    [blockedSessions, accountsKnown, poolSize, coarseNow],
+  );
   // Sessions waiting on an offline, overloaded, or unresponsive machine
   // (contracts/machineWait.ts): unified into the same inbox pill + banner as
   // account-blocked sessions, deduplicated so no session is ever double-counted.
+  // Like a block, a child its session owns rides its owner's card and never counts.
   const { waits: rawMachineWaits } = useMachineWaits();
   const { offline: appOffline } = useAppOffline();
   const machineWaits = useMemo(() => {
     if (appOffline || rawMachineWaits.length === 0) return [];
     const blockedIds = new Set(blockedSessions.map((sess) => sess._id));
-    return rawMachineWaits
-      .map((w) => ({ ...w, rows: w.rows.filter((r) => !blockedIds.has(r.row._id)) }))
+    return movableWaits(rawMachineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id))
+      .map((w) => ({ ...w, rows: w.rows.filter((r) => !blockedIds.has(r.row._id) && !isOwnedChildRow(r.row, meId)) }))
       .filter((w) => w.rows.length > 0);
-  }, [appOffline, rawMachineWaits, blockedSessions]);
+  }, [appOffline, rawMachineWaits, s.machineRoster, blockedSessions, meId]);
+  const waitsToAct = useMemo(
+    () => waitsForPerson(machineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id)),
+    [machineWaits, s.machineRoster],
+  );
   const stuckMachineCount = useMemo(
     () => machineWaits.reduce((sum, w) => sum + w.rows.length, 0),
     [machineWaits],
@@ -1552,10 +1577,11 @@ function SessionListPanelImpl({
 
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
-  // It gets the quiet pill instead, the way back to the banner after its X.
+  // It gets the quiet pill instead, the way back to the banner after its X, and
+  // so does work codecast is bringing back by itself.
   const blockedHasNonSub = useMemo(
-    () => stuckMachineCount > 0 || blockedSessions.some((sess) => !runsInParentProcess(sess)),
-    [blockedSessions, stuckMachineCount],
+    () => waitsToAct.length > 0 || blockedToAct.some((sess) => !runsInParentProcess(sess)),
+    [blockedToAct, waitsToAct],
   );
   // A LIVE incident transition of either account blocks (0→N, or crossing the
   // 2-session fleet threshold past a lone safety stop) or stuck-machine waits
@@ -1575,17 +1601,17 @@ function SessionListPanelImpl({
   useWatchEffect(() => {
     const prevBlocked = prevAccountBlockedRef.current;
     const prevWaiting = prevWaitingCountRef.current;
-    prevAccountBlockedRef.current = blockedSessions.length;
-    prevWaitingCountRef.current = stuckMachineCount;
+    prevAccountBlockedRef.current = blockedToAct.length;
+    prevWaitingCountRef.current = waitsToAct.length;
     const freshAccountIncident =
-      (prevBlocked === 0 && blockedSessions.length > 0) ||
-      (prevBlocked < 2 && blockedSessions.length >= 2);
-    const freshWaitIncident = prevWaiting === 0 && stuckMachineCount > 0;
+      (prevBlocked === 0 && blockedToAct.length > 0) ||
+      (prevBlocked < 2 && blockedToAct.length >= 2);
+    const freshWaitIncident = prevWaiting === 0 && waitsToAct.length > 0;
     if (totalBlockedCount === 0) setBlockedBannerForced(false);
     else if ((freshAccountIncident || freshWaitIncident) && Date.now() - blockedMountedAtRef.current > 5000) {
       setBlockedIncidentTs(Date.now());
     }
-  }, [blockedSessions.length, stuckMachineCount, totalBlockedCount]);
+  }, [blockedToAct.length, waitsToAct.length, totalBlockedCount]);
   useWatchEffect(() => {
     if (!blockedIncidentTs) return;
     const el = scrollContainerRef.current?.querySelector<HTMLElement>("[data-blocked-banner]");
@@ -1832,9 +1858,6 @@ function SessionListPanelImpl({
     () => inboxViewModes({ hasPriorities: prioritiesOn, hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1, hasBrowser: browserTabsByConv.size > 0 || viewMode === "browser" }),
     [prioritiesOn, visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length, browserTabsByConv.size > 0 || viewMode === "browser"],
   );
-  // What the Group by and Sort by menus offer, under the same availability rules.
-  const groupOptions = useMemo(() => groupsOfModes(viewModes), [viewModes]);
-  const sortOptions = useMemo((): InboxSort[] => (prioritiesOn ? ["recent", "created", "priority"] : ["recent", "created"]), [prioritiesOn]);
   const viewModesKey = showViewTabs ? viewModes.join(",") : "";
   useWatchEffect(() => {
     if (!viewModesKey) return;
@@ -1847,30 +1870,8 @@ function SessionListPanelImpl({
     if (!favoritesView) return null;
     return favoriteSections(allFavorites, globalSubByParent, chipMatch?.match);
   }, [favoritesView, allFavorites, globalSubByParent, chipMatch]);
-  // The cards the view on screen draws under a filter state, through the calls
-  // that draw it above: every Filter menu total and ⇧ preview (the menu calls
-  // it only while open, for each row's resulting filter).
-  const cardsFor = (state: Parameters<typeof chipFilterOpts>[0]): number => {
-    const chip = chipMatchOf(chipFilterOpts(state, bucketByConv));
-    if (favoritesView) return favoriteSections(allFavorites, globalSubByParent, chip?.match).count;
-    if (flatView) return withoutShortRowOpen(flatFor(chip)).length;
-    if (viewMode === "browser") return browserFor(chip).length;
-    const f = filterRail(railRows, chip, messagesOf, Date.now());
-    const rows = lensRowsOf(f);
-    if (viewMode === "trigger") { const v = triggerFor(f, chip); return groupedCardCount(v.triggerGroups, v.projectGroups); }
-    if (viewMode === "bucket") { const v = bucketViewOf(rows); return groupedCardCount(v.labelGroups, v.projectGroups); }
-    if (viewMode === "plan") { const v = planViewOf(rows); return groupedCardCount(v.planGroups, v.projectGroups); }
-    if (viewMode === "machine") { const v = machineViewOf(rows); return groupedCardCount(v.machineGroups, v.projectGroups); }
-    if (isOrgLensMode(viewMode)) { const v = orgLensViewOf(viewMode, rows); return groupedCardCount(v.groups, v.projectGroups); }
-    const st = useInboxStore.getState();
-    const queue = buildDecisionQueue(st.sessionDecisions, st.sessions, st.questionResolutions, meId ?? undefined, pendingSendIdsOf(st, Date.now()));
-    return decisionCardCount(queue, (id) => isPriorityCard(st.sessionDecisions?.[id]), matchesIdOf(chip), f.questions) + statusCardCount(f);
-  };
   // Machines are a filter only once sessions run on more than one.
   const machineChips = namedMachineCounts.length > 1 ? namedMachineCounts : NO_MACHINE_CHIPS;
-  // Workspaces likewise, once sessions span more than one, or while one is in
-  // the filter, so it can be seen and undone.
-  const workspaceChips = workspaceCounts.length > 1 || chipProjectFilters(s).some((t) => workspaceRefOfChipKey(t.id)) ? workspaceCounts : NO_WORKSPACE_CHIPS;
 
   // Shared drop sink for every label target — chips AND the "by label" view's
   // sections. bucketId null = remove the label (dropping onto a project group
@@ -1948,21 +1949,21 @@ function SessionListPanelImpl({
   }));
 
   // -- Hide & enter animations --
-  // Stash: set aside, agent keeps running (Stashed group). The secondary remove.
-  // Deliberately no schedule CHANGE: stash keeps schedules armed (a
-  // scheduler-origin injection preserves the stash), so nothing is canceled —
-  // but SAY so when one is armed, since that asymmetry (stash keeps the loop,
-  // dismiss/kill cancels it) is invisible unless the product states it.
-  // A selection stashes as one gesture: one undo, one notice.
+  // Hide: out of the inbox, agent keeps working (the Hidden group).
+  // Deliberately no schedule CHANGE: Hide keeps schedules armed (a
+  // scheduler-origin injection preserves it), so nothing is canceled, but
+  // SAY so when one is armed, since that asymmetry (Hide keeps the loop,
+  // Done cancels it) is invisible unless the product states it.
+  // A selection hides as one gesture: one undo, one notice.
   const handleAnimatedStashMany = useCallback((ids: string[]) => {
     void animatedHideSessions(ids, "stash");
     const armed = ids.flatMap((id) => schedulePartitionRef.current.armedInjectByConv.get(id) ?? []);
     if (armed.length) {
       toast(
         armed.length === 1
-          ? `Stashed — schedule "${armed[0].title}" stays armed`
-          : `Stashed — ${armed.length} schedules stay armed`,
-        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Kill would cancel it.", duration: 8000 },
+          ? `Hidden · schedule "${armed[0].title}" stays armed`
+          : `Hidden · ${armed.length} schedules stay armed`,
+        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Done cancels it.", duration: 8000 },
       );
     }
   }, []);
@@ -1989,15 +1990,12 @@ function SessionListPanelImpl({
     if (row && isClosedSession(row)) closedKillOf([id]);
     else handleKillDismissed(id);
   }, [closedKillOf, handleKillDismissed]);
-  // Close: "done looking at it", the card's one remove. A session mid-turn is
-  // set aside and finishes; any other stops and files under Closed, keeping
-  // its triggers and queue (store closeSession). Undoable via the toast.
-  const handleAnimatedClose = useCallback((id: string) => { void animatedCloseSessions([id]); }, []);
-  const handleAnimatedCloseMany = useCallback((ids: string[]) => { void animatedCloseSessions(ids); }, []);
-  // On a stashed card the destructive slot is a Kill (server tears
-  // the agent down on the transition; the row moves down into Closed). It is
-  // the same reviewed Kill as everywhere: a session Close set aside mid-turn
-  // sits here, so a bare press would cut that turn off and cancel triggers.
+  // The review lives above the cards so a card moving cannot dismiss it.
+  const handleAnimatedClose = useCallback((id: string) => { requestDone([id]); }, []);
+  const handleAnimatedCloseMany = useCallback((ids: string[]) => { requestDone(ids); }, []);
+  // On a hidden card the destructive slot is Done (the server tears the
+  // agent down on the transition; the row moves down into Archive), reviewed
+  // as everywhere: a hidden session is usually still working.
   const handleKillStashed = useCallback((id: string) => closedKillOf([id]), [closedKillOf]);
   // Right-click menu: ONE cursor-anchored instance serves every card in the
   // panel; cards only report the click. Verbs reuse the exact handlers the
@@ -2040,7 +2038,7 @@ function SessionListPanelImpl({
   // section or bucket never opens for it: it peeks the open card instead
   // (renderSection, renderHiddenBucket).
   useWatchEffect(() => {
-    if (!activeSessionId || !scrollContainerRef.current) {
+    if (collapsed || !activeSessionId || !scrollContainerRef.current) {
       scrolledToRef.current = null;
       return;
     }
@@ -2052,7 +2050,7 @@ function SessionListPanelImpl({
       scrollRowIntoView(container, el);
       scrolledToRef.current = activeSessionId;
     }
-  }, [activeSessionId, sortedSessions, globalSubByParent, folds, openBuckets, viewMode]);
+  }, [collapsed, activeSessionId, sortedSessions, globalSubByParent, folds, openBuckets, viewMode]);
 
   // Shared renderer for the two hidden buckets at the bottom of the list —
   // Stashed (set aside, agent alive) above Killed (retired, agent torn down;
@@ -2094,9 +2092,9 @@ function SessionListPanelImpl({
       <button
         onClick={() => liveKillOf(liveRows.map((r) => r._id))}
         className="px-1.5 py-0.5 rounded text-mark font-semibold uppercase tracking-wider transition-all shrink-0 text-sol-text-dim opacity-40 hover:opacity-100 hover:text-sol-red hover:bg-sol-red/10 modern:h-6 modern:rounded-control modern:px-2 modern:py-0 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal"
-        title={`Kill the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
+        title={`Finish the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
       >
-        Kill {liveCount}
+        Finish {liveCount}
       </button>
     ) : null;
     const { topLevel, subsByTop: subMap } = hiddenBucketTree(items);
@@ -2558,28 +2556,27 @@ function SessionListPanelImpl({
             <X className="w-3 h-3 text-sol-text-dim group-hover:text-sol-text" />
           </button>
         )}
-        {/* Filter, Group and Sort: what the list holds, its sections, and the
-            order inside each. Which sessions show (the team's, old ones) is
-            the Filter menu's Show section. */}
-        <RailFilterMenu
+        {showViewTabs && (
+          <InboxViewPicker
+            value={viewMode}
+            onChange={s.setInboxViewMode}
+            modes={viewModes}
+            oldestFirst={oldestFirst}
+            onOldestFirstChange={s.setInboxOldestFirst}
+            noProject={noProject}
+            onNoProject={s.setInboxNoProject}
+          />
+        )}
+        <LabelChipsRow
           bucketCounts={bucketCounts}
           projectCounts={projectCounts}
           projectPathByName={projectPathByName}
           projectActivity={projectActivity}
           machineCounts={machineChips}
-          workspaceCounts={workspaceChips}
+          workspaceCounts={workspaceCounts}
           priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : priorityCounts}
           dropSessionOnLabel={dropSessionOnLabel}
-          cardsFor={cardsFor}
-          showTeam={!favoritesView}
-          teamScope={inboxScope === "team"}
-          onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}
-          oldCount={!favoritesView ? oldCount : 0}
-          showOld={showAllSessions}
-          onShowOld={(on) => s.setShowOldSessions(on)}
         />
-        {showViewTabs && <InboxGroupMenu value={arrangeGroup} groups={groupOptions} onChange={s.setInboxGroup} noProject={noProject} onNoProject={s.setInboxNoProject} />}
-        {showViewTabs && <InboxSortMenu value={arrangeSort} sorts={sortOptions} direction={arrangeHasDirection({ group: arrangeGroup, sort: arrangeSort })} oldestFirst={arrangeOldestFirst} onChange={s.setInboxSort} onOldestFirst={s.setInboxOldestFirst} />}
         {/* The rail header's tools: the blocked-fleet alert when there is
             one, then one menu for how the list is shown (team scope,
             subagents, old sessions, the bars under cards, favorites). The
@@ -2612,11 +2609,17 @@ function SessionListPanelImpl({
             </button>
           )}
           <InboxViewOptions
+            showTeam={!favoritesView}
+            teamScope={inboxScope === "team"}
+            onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}
             subagentCount={!favoritesView ? totalSubagentCount : 0}
             subagentRows={subagentRows}
             onSubagentRows={(value) => s.updateClientUI({ subagent_rows: value })}
             subagentFilter={subagentFilter}
             onSubagentFilter={(value) => s.updateClientUI({ subagent_filter: value })}
+            oldCount={!favoritesView ? oldCount : 0}
+            showOld={showAllSessions}
+            onShowOld={(on) => s.setShowOldSessions(on)}
             showCardBars={!favoritesView && (scheduleRowsView.length > 0 || anyLiveBars)}
             cardBars={cardBars}
             onCardBars={(value) => s.updateClientUI({ card_bars: value })}
@@ -2632,7 +2635,9 @@ function SessionListPanelImpl({
       {/* Rows keep the sticky section heading's height clear when scrolled
           to. */}
       <div ref={scrollContainerRef} className="h-full overflow-y-auto scrollbar-auto [&_[data-session-id]]:scroll-mt-8 [&_[data-sv-subagent-row]]:scroll-mt-8">
-        {favoritesView ? (
+        {/* The collapsed panel still publishes keyboard navigation order.
+            Only the visible rail or edge preview needs mounted cards. */}
+        {collapsed ? null : favoritesView ? (
           favoriteGroups && favoriteGroups.count > 0 ? (
             <>
               {renderSection(t("Pinned"), favoriteGroups.pinned, "text-sol-magenta", undefined, undefined, { key: "favpinned" })}
@@ -2670,9 +2675,10 @@ function SessionListPanelImpl({
             {t("{count, plural, one {# session waiting to restart} other {# sessions waiting to restart}}", { count: queuedCount })}
           </div>
         )}
+        {blockedAtReset && <AccountPoolFeeder />}
         <BlockedSessionsBanner
-          blocked={blockedSessions}
-          waits={machineWaits}
+          blocked={blockedBannerForced ? blockedSessions : blockedToAct}
+          waits={blockedBannerForced ? machineWaits : waitsToAct}
           onOpen={handleSelect}
           forced={blockedBannerForced}
           onClearForced={() => setBlockedBannerForced(false)}
@@ -2968,15 +2974,11 @@ function SessionListPanelImpl({
             machine event (Dormant). Nothing below Dormant is anyone's move. */}
         {renderSection(t("Done"), statusDone, "text-sol-cyan", undefined, undefined, { key: "done", floor: true, count: countOf(statusDone, done, "done"), onDropSession: dropSessionOnRest.done })}
         {renderSection(t("Working"), railWorking, "text-sol-green", "working", undefined, { key: "working", floor: true, count: plus(countOf(statusWorking, working, "working"), movedWeight(dormantSplit.working)) })}
-        <div className="inbox-compact" data-dormant-section>{/* Shipping and Sleeping: one quiet compact line per session, whatever the layout. */}
-          <div data-sv-rail>
-            {renderSection(t("Shipping"), railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
-          </div>
+        <div data-dormant-section>{/* Shipping and Sleeping: the same cards as every section, at reduced contrast (globals.css). */}
+          {renderSection(t("Shipping"), railShipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
         </div>
-        <div className="inbox-compact" data-dormant-section>
-          <div data-sv-rail>
-            {renderSection(t("Sleeping"), railSleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
-          </div>
+        <div data-dormant-section>
+          {renderSection(t("Sleeping"), railSleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
         </div>
         </>
         )}
@@ -2986,7 +2988,7 @@ function SessionListPanelImpl({
           </div>
         )}
         {renderHiddenBucket({
-          label: t("Stashed"),
+          label: t("Hidden"),
           items: filteredStashed,
           expanded: openBuckets.stashed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, stashed: !o.stashed })),
@@ -2995,8 +2997,7 @@ function SessionListPanelImpl({
           killLive: true,
         })}
         {renderHiddenBucket({
-          // "Closed" names the card's own gesture, Close, which files the
-          // rows here; a Kill (the menu, `cast kill`) lands here too. The
+          // Archive holds what Done finished, and `cast kill` lands here too. The
           // bucket is keyed on inbox_dismissed_at, which both write: the web
           // optimistically (hideSessionInDraft mode "kill"), and `cast kill`
           // durably (cliSetSessionVisibility, which patches inbox_dismissed_at
@@ -3005,7 +3006,7 @@ function SessionListPanelImpl({
           // shouldShowInInbox filter, so a `cast kill`ed row keeps arriving
           // here. See inboxFilters.ts on why conflating the stashed and the
           // closed loses the one difference that matters operationally.
-          label: t("Closed"),
+          label: t("Archive"),
           items: filteredDismissed,
           expanded: openBuckets.dismissed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, dismissed: !o.dismissed })),
@@ -3018,7 +3019,7 @@ function SessionListPanelImpl({
           // plus what the shelf already paged in; older or never-cached kills
           // are one click away. Chip filters apply to shelf rows like any other.
           // For an account no machine has connected to yet, the list waits for
-          // something to hold: an empty "Closed" under a newcomer's first
+          // something to hold: an empty "Archive" under a newcomer's first
           // screen offers nothing, and neither does an empty one under a chip
           // (a project's page): older kills page in for the whole inbox.
           footer: (noMachineYet && filteredDismissed.length === 0 && s.killedShelf.ids.length === 0) || (chipMatchesId && filteredDismissed.length === 0) ? undefined : s.killedShelf.complete ? (
@@ -3037,7 +3038,7 @@ function SessionListPanelImpl({
         })}
         </>)}
       </div>
-      {heldBeaconId ? (
+      {collapsed ? null : heldBeaconId ? (
         <SessionBeacon
           containerRef={scrollContainerRef}
           targetId={heldBeaconId}
@@ -3056,11 +3057,9 @@ function SessionListPanelImpl({
       {/* The schedule dock is panel chrome, not list content: it renders under
           the scroll area in every view mode EXCEPT "by trigger" — there the
           whole list already IS the roster, so the dock would double it. */}
-      {viewMode !== "trigger" && (
+      {!collapsed && viewMode !== "trigger" && (
         <TriggerDock
           rows={scheduleRowsView}
-          unreadCount={schedulePartition.unreadCount}
-          nextRunAt={schedulePartition.nextRunAt}
           activeSessionId={activeSessionId}
           onOpen={openScheduleTarget}
           onOpenSession={handleSelect}

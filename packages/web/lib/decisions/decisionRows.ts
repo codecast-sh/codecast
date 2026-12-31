@@ -126,6 +126,44 @@ export function viewFields(view: DecisionView): Record<string, string> {
   return out;
 }
 
+/** The view fields an address names. */
+export function addressedFields(params: { get: (key: string) => string | null } | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of VIEW_FIELDS) { const v = params?.get(f); if (v) out[f] = v; }
+  return out;
+}
+
+/** The Decisions page or a page under it (a decision opened from the list). */
+export const isDecisionsPath = (pathname: string | null | undefined): boolean => pathname === "/decisions" || !!pathname?.startsWith("/decisions/");
+
+/** The list view a whole address names; none off the Decisions page, where the same params mean other things. */
+export function addressedView(address: string): Record<string, string> {
+  const [path, query = ""] = address.split("#")[0].split("?");
+  return isDecisionsPath(path) ? addressedFields(new URLSearchParams(query)) : {};
+}
+
+/** An address with the list's view on it: `/decisions` or a decision opened beside the list. Every view field it
+ *  already named gives way to `fields`; its other params stay. */
+export function withView(href: string, fields: Record<string, string>): string {
+  const [path, query = ""] = href.split("?");
+  const kept = [...new URLSearchParams(query)].filter(([k]) => !(VIEW_FIELDS as readonly string[]).includes(k));
+  const qs = [...kept, ...Object.entries(fields)].map(([k, v]) => `${k}=${encodeURIComponent(v).replace(/%2C/g, ",").replace(/%3A/g, ":")}`).join("&");
+  return qs ? `${path}?${qs}` : path;
+}
+
+/** The Decisions page opened on a stored view (a saved view, a layout's). */
+export const decisionsHref = (prefs: Parameters<typeof decisionView>[0] | null | undefined): string => withView("/decisions", viewFields(decisionView(prefs ?? {})));
+
+/**
+ * The stored fields a page shows: the address's when it names any (with the open saved view's id), else the last view
+ * of Mine. The page always opens on Mine, so a last view of another tab is never brought back: those live in the
+ * address alone.
+ */
+export function shownPrefs(addressed: Record<string, string>, saved: Record<string, string> | null | undefined, viewIdKey: string): Record<string, string> {
+  if (Object.keys(addressed).length > 0) return { ...addressed, ...(saved?.[viewIdKey] ? { [viewIdKey]: saved[viewIdKey] } : {}) };
+  return saved && decisionView(saved).tab === "mine" ? saved : {};
+}
+
 export function inTab(d: Row, tab: DecisionTab, me: string | null): boolean {
   if (tab === "answered") return d.status === "answered" || d.status === "dismissed";
   if (!isOpen(d)) return false;

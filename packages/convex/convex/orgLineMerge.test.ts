@@ -5,6 +5,7 @@ import { landAgainCore, reaskRunCore } from "./workflow_runs";
 import { restartRunFresh } from "./lineTrial";
 import { MERGE_AUTHORITY_ID, checkMergeCore, clearForMergeCore, mergeAllowance, performSetLineMerge, prUrlFromEvidence, mergeProofCore, recordCiVerdictCore, recordMergeCore, recordReviewVerdictCore, recordRunLandingCore, recordRunPrCore, recordStationRebaseCore } from "./orgLineMerge";
 import { lineOfRole } from "./orgRoles";
+import { personAnswersIn, personVerdicts } from "./lib/taskVerdicts";
 import { DAY, HEAD, HOST, NOW, TEAM, card, solo } from "./orgLineMerge.testkit";
 
 // The line's merge step on the server (the-line.md L12): the allowance read
@@ -331,7 +332,7 @@ describe("a merge no role is behind", () => {
       recordReviewVerdictCore(s.ctx, HOST as any, { session_id: "rev-agent-uuid", verdict: "ship", head_sha: HEAD, round: "r2", ...over }, NOW + 2);
     // Neither run nor node named: the server finds them from the session, composed node id and all.
     const ok = reviewing();
-    expect(await say(ok)).toEqual({ run_id: "workflow_runs_1", node_id: "review__review", attempt: NOW });
+    expect(await say(ok)).toEqual({ run_id: "workflow_runs_1", node_id: "review__review", attempt: NOW, task_id: "tasks_1" });
     expect(ok.run().review_verdict).toEqual({ node_id: "review__review", verdict: "ship", head_sha: HEAD, round: "r2", at: NOW + 2, attempt: NOW });
     // The conversation's own id works too; a prefix of its short id, another session, or none does not.
     expect(await say(reviewing(), { session_id: "conversations_rev" })).toMatchObject({ node_id: "review__review" });
@@ -416,7 +417,7 @@ describe("a merge no role is behind", () => {
 
   test("a recorded rebase re-posts the run's pull request status, which the push may have worked out before the link was stored", async () => {
     const s = solo();
-    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
+    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", scope_user_id: HOST, approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
     s.run().pr = { repository: "union-ai/union-mobile", number: 12, first_head_sha: HEAD, head_sha: HEAD, at: NOW };
     const posts: any[] = [];
     s.ctx.scheduler.runAfter = async (_ms: number, _fn: unknown, args: unknown) => { posts.push(args); };
@@ -426,7 +427,7 @@ describe("a merge no role is behind", () => {
 
   test("a landing with no pull request: the first sha stays, each push and a rebase from it move the sha, and every one re-posts the status on that commit", async () => {
     const s = solo();
-    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
+    s.tables.github_app_installations = [{ _id: "inst1", installation_id: 42, account_login: "union-ai", scope_user_id: HOST, approval_gate: [{ repository: "union-ai/union-mobile", judges_path: "outreach/line/change/judges.txt", mode: "required" }] }];
     const posts: any[] = [];
     s.ctx.scheduler.runAfter = async (_ms: number, _fn: unknown, args: unknown) => { posts.push(args); };
     const SQUASH = "a1".repeat(20), CARRIED = "c3".repeat(20);
@@ -446,6 +447,13 @@ describe("a merge no role is behind", () => {
     // Only the run's own runner, from its running script station, with a real sha.
     await expect(land(SQUASH, "users_someone")).rejects.toThrow("Only the run's own runner");
     await expect(land("main")).rejects.toThrow("is not a commit sha");
+    // Nor on an opted-in repository the runner's account does not work on: the status there is not theirs to move.
+    const { scope_user_id: _, ...row } = s.tables.github_app_installations[0];
+    s.tables.github_app_installations = [{ ...row, team_id: "teams_other" }];
+    const sent = posts.length;
+    await expect(land(SQUASH)).rejects.toThrow("not in the team that works on");
+    await expect(recordRunPrCore(s.ctx, HOST as any, { run_id: "workflow_runs_1", repository: "Union-AI/Union-Mobile", number: 12, head_sha: SQUASH }, NOW + 6)).rejects.toThrow("not in the team that works on");
+    expect(posts).toHaveLength(sent);
     Object.assign(s.run(), { current_node_id: "review__review", node_statuses: [{ node_id: "review__review", status: "running", started_at: NOW + 1, session_id: "jx7revw" }] });
     await expect(land(SQUASH)).rejects.toThrow("is not a running script station");
   });
@@ -542,6 +550,45 @@ describe("a merge no role is behind", () => {
     // A role's answer on another run's card is no verdict either way.
     tables.session_decisions.push(card("sd_3", { workflow_run_id: "workflow_runs_0", answered_by: { kind: "role", id: "org_roles_x" }, resolved_at: NOW - 10 }));
     await expect(check(ctx)).rejects.toThrow("answered Revise on sd-2");
+  });
+
+  test("a Ship from someone the card did not ask authorizes nothing, on the run's own card or an earlier run's", async () => {
+    const outsider = { answered_by: { kind: "user", id: "u_out" }, asked_user_ids: [HOST] };
+    const own = solo();
+    own.tables.session_decisions.push(card("sd_1", { workflow_run_id: "workflow_runs_1", ...outsider }));
+    await expect(check(own.ctx)).rejects.toThrow("someone its card sd-1 did not ask answered Ship on it, so nothing authorizes the merge");
+    const earlier = solo();
+    earlier.tables.session_decisions.push(card("sd_2", { workflow_run_id: "workflow_runs_0", ...outsider, resolved_at: NOW - 1000 }));
+    await expect(check(earlier.ctx)).rejects.toThrow("no person answered Ship on a card");
+    // It does not outrank the Ship that was asked for either.
+    earlier.tables.session_decisions.push(card("sd_1", { workflow_run_id: "workflow_runs_0" }));
+    expect(await check(earlier.ctx)).toMatchObject({ allowed: true, authorized: { user_id: HOST, why: "ship on earlier run's card sd-1" } });
+  });
+
+  test("such a Ship clears no edit to CI, and no reader of the task's verdicts sees it before the Revise it followed", async () => {
+    const outsider = { workflow_run_id: "workflow_runs_1", answered_by: { kind: "user", id: "u_out" }, asked_user_ids: [HOST], resolved_at: NOW + 1 };
+    const s = solo();
+    s.run().ci_verdict.ci_changed = true;
+    s.tables.session_decisions.push(card("sd_1", { workflow_run_id: "workflow_runs_0", answer_index: 1 }), card("sd_2", outsider));
+    await expect(clear(s.ctx)).rejects.toThrow("a person must answer Ship on this run's card");
+    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ ci_shipped: false });
+    const seen = async () => [await personVerdicts(s.ctx, { task: "tasks_1" as any }), await personAnswersIn(s.ctx, "conversations_hand" as any)].map((vs) => vs.map((v) => [v.ref, v.ship]));
+    expect(await seen()).toEqual([[["sd-1", false]], [["sd-1", false]]]);
+    // The same Ship from the person it was asked of is one, everywhere.
+    s.tables.session_decisions[1].answered_by = { kind: "user", id: HOST };
+    expect((await seen())[0]).toEqual([["sd-2", true], ["sd-1", false]]);
+    expect(await mergeProofCore(s.ctx, HOST as any, "workflow_runs_1")).toMatchObject({ ci_shipped: true });
+    expect(await clear(s.ctx)).toMatchObject({ node_id: "intent_gate" });
+  });
+
+  test("a teammate's own words on a question that ships nothing are an answer, a lone S too; on a run's card that S is a Ship", async () => {
+    const typed = { answered_by: { kind: "user", id: "u_mate" }, asked_user_ids: [HOST], answer_index: undefined, options: [{ label: "Small" }, { label: "Medium" }], workflow_run_id: undefined, task_id: undefined };
+    const s = solo();
+    s.tables.session_decisions.push(card("sd_1", { ...typed, answer_text: "S" }), card("sd_2", { ...typed, answer_text: "M" }));
+    const seen = async () => (await personAnswersIn(s.ctx, "conversations_hand" as any)).map((v) => [v.ref, v.label]).sort();
+    expect(await seen()).toEqual([["sd-1", "S"], ["sd-2", "M"]]);
+    for (const d of s.tables.session_decisions) d.workflow_run_id = "workflow_runs_1";
+    expect(await seen()).toEqual([["sd-2", "M"]]);
   });
 
   test("a person's dismissal is a verdict that is not Ship, on the run's own card or an earlier one", async () => {

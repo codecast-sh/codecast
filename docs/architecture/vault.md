@@ -115,7 +115,7 @@ One row per secret in `secrets`:
 | `touch_id` | revealing it, approving an Ask first read of it and turning either guard off take a passkey (see Passkeys); independent of `ask_first` |
 | `has_otp`, `version_count` | stored when the value is written, so metadata never decrypts: whether a login holds a 2FA seed, and how many previous values `secret_versions` keeps |
 | `value_updated_at` | when the value last changed (create, rotate, fill, refresh, restore): the version a sign-in's write-back names, always past the one it replaces, so two writes in one millisecond still differ. `updated_at` also moves on a metadata edit and is for display |
-| bookkeeping | `created_by`, `updated_by`, `updated_at`, `rotated_at`, `last_used_at`, `last_used_by_session`, `use_count`, `short_id` (`sec-N`); a request's first asker in `requested_by` and `requested_from_conversation`, every later asking session in `also_requested_from` |
+| bookkeeping | `created_by`, `updated_by`, `updated_at`, `rotated_at`, `short_id` (`sec-N`); a request's first asker in `requested_by` and `requested_from_conversation`, every later asking session in `also_requested_from` |
 
 `secret_events` is the audit trail (`SECRET_EVENT_KINDS` in
 `shared/contracts/secrets.ts`): created, updated, rotated, revealed (web),
@@ -128,7 +128,7 @@ feed, once per secret, user and value; a refetch of a value already sent
 records nothing, so the activity window keeps the approvals and reads). Events carry the secret's short id, so `events` still answers after a
 delete. The detail panel and `cast vault show` read it.
 
-Three more tables hang off a secret, and a delete removes all three:
+Four more tables hang off a secret, and a delete removes all four:
 
 - `secret_values`: every ciphertext the secret holds, current or kept (AES-GCM
   of the JSON payload), one row each. The secret row and its versions point at
@@ -143,6 +143,11 @@ Three more tables hang off a secret, and a delete removes all three:
   their values. A sign-in refresh keeps none.
 - `secret_approvals`: one row per secret and conversation, `pending`,
   `approved` or `denied`, with the decision that settles it.
+- `secret_uses`: how often agents read the secret, last when and from which
+  session, counted from the read events a few seconds after a read. It is apart
+  from the secret's row because every read loads that row, and a count written
+  there failed the reads beside it on write conflicts. A secret not read since
+  the counters moved still shows the ones on its own row.
 
 ### Entries a registry owns
 
@@ -157,21 +162,55 @@ inherit this.
 
 ## Encryption and where values travel
 
-- At rest: `encryptRefreshToken` (googleOAuth.ts) under the deployment's
-  `CONNECTION_SECRETS_KEY`, HKDF info `codecast-secret-v1:<workspace>`. The
-  workspace in the info binds a ciphertext to its workspace: a row copied or
-  re-keyed into another workspace fails to decrypt rather than leaking.
-- Queries return metadata only. Values leave the backend through three
-  actions, each writing an event first: `reveal` (a signed-in person, for one
+- At rest: sealed by `lib/sealed.ts` for one workspace, table, row and field, so
+  a ciphertext copied to another place does not open. Vault values, shared MCP
+  server keys, mod secrets, pasted-token connections with their endpoints, Kaneo
+  webhook secrets, and the Slack, GitHub and OAuth tokens all go through it, and
+  `lib/sealedPlaces.ts` names every place. A Slack or GitHub token also travels
+  between functions sealed and is opened where the request is made.
+- `VAULT_KEY_SOURCE` says what a new value is sealed under. Reads take every
+  format whatever it says, and a value it does not know stops every write.
+
+  | Setting | New values | For |
+  |---|---|---|
+  | `kms` | A data key per workspace, which only AWS KMS can unwrap. The backend holds no key that opens a value. | codecast.sh, once moved |
+  | `env` | A key derived from `CONNECTION_SECRETS_KEY` | a deployment without AWS |
+  | unset | The format before this one: AES-GCM under `CONNECTION_SECRETS_KEY` bound to the workspace alone, and Slack and GitHub tokens as they are | until it is switched |
+
+- Under `kms`, each value carries its own wrapped data key, so opening one needs
+  no other row. `data_keys` keeps the key the next write of a workspace uses.
+  Each question to KMS names the workspace as its encryption context, so a data
+  key opens only for the workspace it was made for and CloudTrail records which.
+  An unwrapped key lives in the memory of the one action that asked: the runtime
+  starts each action with fresh module state (checked on the backend revision
+  codecast.sh runs, 2026-12-29). Only actions can do this. Queries and mutations
+  have no network, and the runtime refuses them RSA encryption.
+- KMS away or refusing: a write stores nothing and a read opens nothing, each
+  with a sentence that says so. Nothing falls back to a local key, and a value is
+  never reported damaged because KMS did not answer. An OAuth refresh asks for its
+  key before it spends the old token. A GitHub sign-in goes on without storing a
+  token.
+- Queries return metadata only. Values leave the backend three
+  ways, each writing an event first: `reveal` (a signed-in person, for one
   secret; a passkey for an Ask first one), `cliRead` (an api token, for one or more secrets, naming the
-  session) and `redactionValues` (an api token, the daemon's redaction feed:
-  a `redaction_sync` the first time each value reaches each user, not a use).
+  session) and the daemon's redaction feed (an api token), which
+  `redactionPlan` plans as references, writing a `redaction_sync` the first
+  time each value reaches each user (not a use), and `redactionPart` opens a
+  part at a time, asking again for each batch whether the user still holds it.
+  The feed answers in salted digests, never in values (next point but one).
 - Values never sync into the web store, IndexedDB, or a transcript. The web
   reveals into component state for the copy or the eye toggle and drops it.
-- The daemon pulls the values of the secrets its user can read (version
-  gated, memory only) into known-value redaction, so a value echoed by a
-  command or pasted by a person is `[redacted:known:<NAME>]` before any
-  transcript syncs. Each value is matched as written, JSON-escaped, base64 and
+- The daemon pulls digests of the values its user can read (version gated,
+  memory only) into known-value redaction, so a value echoed by a command or
+  pasted by a person is `[redacted:known:<NAME>]` before any transcript syncs.
+  `/cli/vault/redaction-digests` sends, under a salt made for that reply, a
+  length, two rolling hashes and a SHA-256 tag for each form of each value
+  (`shared/contracts/valueDigest.ts`), and the daemon slides them over a text
+  (`cli/src/digestMatcher.ts`). A value under 16 characters is hashed whole, so
+  no part of it can be tried alone. A daemon from before the digests still asks
+  `/cli/vault/redaction-values` for the values themselves; set
+  `VAULT_VALUES_FEED=off` on the backend once no such daemon is left, and that
+  route refuses (never with 404, which a daemon reads as "no Vault"). Each value is matched as written, JSON-escaped, base64 and
   base64url encoded at every byte offset (a Basic auth header carries
   `user:pass`), and percent-encoded (a URL's userinfo). The same matcher reads
   every file a wip snapshot push would upload, and holds the push back while
@@ -199,18 +238,389 @@ inherit this.
   a first reveal and switching Ask first either way move the redaction
   version.
 
+## Signing people in
+
+A signed-in client holds two things: a token that says who it is, good for a
+year, and a refresh token that gets it the next one.
+
+**The token.** `@convex-dev/auth` signs with `JWT_PRIVATE_KEY`, which is a
+setting and so sits in the database. With `SIGN_IN_KEY_SOURCE=kms` a KMS key
+signs instead (`lib/signInTokens.ts`): the library's mutation makes the session,
+and the `signIn` action has the token signed, checks it against the published
+key and answers. These tokens have an issuer of their own,
+`<site>/sign-in`, with its key set (`SIGN_IN_JWKS`) at
+`/.well-known/sign-in-keys.json`. One set for both keys does not work: the
+library's tokens name no key, and the backend refuses such a token as soon as
+the set holds two. So `auth.config.ts` lists both issuers, and tokens from
+before stay good until the old set is emptied. A value of `SIGN_IN_KEY_SOURCE`
+other than `kms` refuses to sign anybody in, so a typo does not go back to the
+old key. Unset, the library signs as it always did.
+
+**The refresh token.** The library's is two row ids. Each one handed out now
+ends in a random third part, and only its hash is stored (`refresh_secrets`,
+`lib/refreshSecrets.ts`). A token without that part is from before. It is taken
+only for a row without a hash, and only until its session has used a new one,
+plus two minutes for its other tabs. "Used" and not "handed out", because an
+answer can be lost on the way, and then the client still has only the old one.
+`SIGN_IN_OLD_REFRESH_TOKENS=refuse` takes none. A refused token ends no session.
+
+**When the key service does not answer**, whoever is signed in stays signed in. A
+refresh answers nothing, which clients treat as a lost connection: they keep what
+they have and ask again. A sign-in says that signing in is unavailable for the
+moment. A password reset, email verification or registration
+can finish before signing fails. The form confirms the change and directs the
+person to sign in with their password once signing works again.
+
+**Calls.** Each issued sign-in or refresh token takes one `Sign` call. Rejected
+credentials, redirects and code requests take none. Nothing asks first whether
+signing works: only `keyServiceCheck` does, with a token nobody can use. Every open window
+refreshes when it connects again, so a restart of the backend asks for one
+per window at once.
+
+## The GitHub App's key
+
+Every installation token is bought from GitHub with a JWT the App signs. With
+`GITHUB_APP_KEY_SOURCE=kms` a KMS key signs it (`lib/githubAppToken.ts`), and
+`GITHUB_APP_PRIVATE_KEY` is not read. Any other value makes no token at all, so a typo
+does not go back to the old key.
+
+GitHub makes the pair and hands the private half out once, as a file. The setup script
+imports it: wrapped on the person's computer for KMS alone, and kept there without an
+end date. KMS never gives it back, and cannot restore it if somebody deletes it. No copy
+is needed, since GitHub makes another key for the App at any time.
+
+**When the key service does not answer**, no installation token can be made, and one in the
+cache is sealed under the Vault's key, so it does not open either. Whatever codecast
+does at GitHub as the App stops at once: statuses, starting CI and deploys, issues and pull
+requests it fetches, and a cloud host asking for a token to push with. A token a host
+already has works until its hour is over. Webhooks go on arriving.
+
+**CLI releases** get a token of the App from the server, which signs it as above
+(docs/architecture/cli-releases.md "The GitHub token"). Until that way has proven itself, a release the server
+gives no answer makes its own on the release host, with a key of the App from the Vault
+(`github-app-private-key`, `.codecast/release/finalize.toml`). That is a second
+private key of the same App, never the one in KMS.
+
+## Moving to the key service
+
+Three KMS keys that never leave AWS: the Vault's master key, the key that signs
+sign-in tokens, and the GitHub App's. The backend's credential may only make and unwrap
+data keys with the first, naming a workspace, and only sign with the others, all from
+the backend host's address alone.
+`packages/convex/scripts/vault-kms-setup.sh` creates the keys, that user, a
+CloudTrail trail and the alarms, and prints everything first unless given `--apply`.
+
+**The account.** Use the AWS account the backend host already runs in. A second
+account in the same organization is under the same management account, so it adds
+little. The limit: whoever administers that account can rewrite a key's
+policy, or copy the host's disk and run code on the host, and so reach every key.
+They are trusted with that already. The `changed` alarm says when a policy was
+rewritten; it does not prevent it. Before you start, and again after step 3, check that no
+other user or role there can do it. It changes nothing, and names everybody who can and is not
+in `--allowed`:
+
+```bash
+packages/convex/scripts/vault-kms-check.sh who --profile <admin> --account <12 digits> --host <instance id> --allowed <administrators>
+```
+
+**What stays.** The other settings are still in the database: webhook secrets, OAuth
+client secrets, and the keys of the storage, call, mail and model providers.
+
+**Who runs it.** `run.sh` refuses an agent's shell, except for the named run, with which an agent
+makes the calls and changes below and no other:
+
+```bash
+CODECAST_PROD_RUN=vault-key-move CODECAST_PROD_YES=sd-N packages/convex/run.sh <call>
+```
+
+`sd-N` is the decision with a person's yes. Each call reads it first
+(`packages/convex/scripts/decision-yes.mjs`): a card of the category `production` whose question or context
+names `vault-key-move`, answered Ship or Yes on the card itself, at most 60 days ago. The person has to
+be signed in: an answer a session carried, one by an API token alone and one in a tab an agent drives are refused. The way
+back stays open after that. This keeps a session from starting without the yes or on the yes to
+something else. It is no lock against one that sets out to forge it: a session on a person's
+machine holds that person's sign-in and can edit the script. An answered card cannot be taken
+back in codecast, so to stop the run, tell the session that has it.
+
+- **Reads and the move of what is stored:** `connectionKeyRotation:keyServiceCheck`, `:check`
+  and `:run`, `refreshSecrets:countOld`, `mailKey:kind`.
+- **Settings, `key-move <verb>`** (`packages/convex/scripts/key-move.mjs`). The names are a fixed list, and each
+  has its own conditions, read from production at that moment:
+
+| | Refused unless | Undo |
+|---|---|---|
+| `state` | Shows what is set and since when: names, lengths, fingerprints | |
+| `send <file>` | The file holds the seven settings of step 4 and nothing else, and names no other key than one already in use. It is no older than what production has | `unsend`, while no switch is on, nothing is stored under KMS, no stored value opens under no key, and `VAULT_KEY_SOURCE` was last changed 35 minutes ago |
+| `switch VAULT_KEY_SOURCE`, `SIGN_IN_KEY_SOURCE`, `GITHUB_APP_KEY_SOURCE` | `keyServiceCheck` names that key | `back <name>`, while the old key is set, and for the App while GitHub takes it |
+| `switch SIGN_IN_OLD_REFRESH_TOKENS` | The settings of step 4 were sent 14 days ago, and `JWKS` is retired | `back` |
+| `replace RESEND_API_KEY <file> <save-to>` | The new key can only send, and does | `restore` |
+| `retire CONNECTION_SECRETS_KEY <save-to>` | `VAULT_KEY_SOURCE` has been on for 7 days, `check` says `safe_to_remove`, and a recovery key is set | `restore` |
+| `retire JWKS <save-to>` | `SIGN_IN_KEY_SOURCE` has been on for 7 days, and the new key signs | `restore` |
+| `retire JWT_PRIVATE_KEY <save-to>` | The same, and `JWKS` was retired a day ago | `restore` |
+| `retire GITHUB_APP_PRIVATE_KEY <save-to>` | `GITHUB_APP_KEY_SOURCE` has been on for 7 days, and the new key signs | `restore`, while GitHub takes the old key |
+
+No `retire` goes through while a stored value opens under no key; it shows how many and where.
+`retire` and `replace` save the old value to a new file (mode 600, outside any checkout) and
+read it back before production changes. `restore` takes only such a file, unaltered, and never
+overwrites something newer. Give the files and `<save-to>` by full path. No value is in an
+argument, the output or the access log, which gets each change and its decision.
+**Do not replace Convex's admin key between the first `retire` or `replace` and the end of step 11.** The saved
+files are sealed with it, so `restore` refuses them afterwards. The old value can still be read in the file.
+
+One thing that writes runs at a time on a machine, `connectionKeyRotation:run` included: a second is
+refused at once and told which one holds `~/.codecast/key-move.lock`. One that was killed leaves that
+file, and the refusal says what to look at before you delete it. Make the whole move from one
+computer. The lock does not hold back `npx convex env set` by hand, the dashboard, or anyone else with
+the admin key, so nobody changes a setting that way during the move. A deploy changes no setting. When
+a setting changes in the middle of its push, Convex refuses the push ("Environment variables have
+changed during push"): deploy again.
+
+`key-move` reads what it judged by once more right before it writes, writes only the settings it
+names, and compares them after. **The gap that is left:** Convex cannot write a setting only if it
+still has a certain value, so a change by one of those others in the moment between that last read
+and the write is written over, and shows only if it touched something the change rests on.
+
+After each change it says what production has now, or that it cannot be told. A change that got no
+answer can still land: it then reads until production has said the same for 2 minutes, and names the
+command that shows it later. Until that has settled, change nothing else: a late `retire` can land after a
+`back`. Every verb can be run again as it was, with the same files: it changes
+only what is still missing. When production's own check of a new mail key fails, `replace` puts the
+old key back only if it wrote the new one itself in that same call, production still has exactly
+that one, it was never proven there (`<save-to>.proven` records that), and Resend still knows the
+old one. Otherwise it touches nothing and says which key production has.
+
+Three refusals against a step taken late: `restore` and `back` return to the App's old key only when
+GitHub says it still takes it; `send` takes no file older than what production was last given for a
+name that differs (a copy made today looks new, so delete old files); and `unsend` waits until 35
+minutes after `VAULT_KEY_SOURCE` was last changed, a time it reads from Convex's own log.
+
+Everything in AWS and at GitHub happens outside this run. A running action keeps the settings
+it started with for up to 30 minutes, which is why the steps wait. Every value is readable at
+every step, and nobody is signed out before the last step.
+
+1. Deploy this code with `VAULT_KEY_SOURCE`, `SIGN_IN_KEY_SOURCE` and
+   `GITHUB_APP_KEY_SOURCE` unset, and wait 35 minutes. Nothing stored changes, and each client that refreshes gets a refresh
+   token of the new form. Undo: redeploy the version before, until step 6. Coming back
+   to this code after that, a client that refreshed in between signs in again.
+2. Make the recovery key on a computer that is not a server. Its passphrase is long
+   and random (`openssl rand -base64 24`), since whoever finds the file can try
+   guesses at it for as long as they like. Keep the private file and its passphrase
+   in two places outside codecast and outside AWS:
+
+   ```bash
+   umask 077; openssl rand -base64 24 > passphrase
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -aes256 -pass file:passphrase -out vault-recovery.pem
+   openssl pkey -in vault-recovery.pem -passin file:passphrase -pubout | grep -v -- ----- | tr -d '\n'
+   ```
+
+   The last command prints the public half, for step 4. Move both files to their two places
+   apart from each other, and leave neither on the computer. The signing key needs no
+   recovery: a new one can take its place (below).
+3. On the GitHub App's settings page, make a new private key. GitHub downloads it as a
+   `.pem` file and shows its fingerprint. Leave the keys that are there. Run the setup
+   script with `--github-app-key <file.pem>` and without `--apply`, read the three policies,
+   compare the fingerprint it prints, then run it with `--apply`. Delete the file, from the
+   trash too. Confirm the subscription AWS mails to the alarm address.
+   Undo: "Undoing it" below, and delete the new key at GitHub.
+4. Add `VAULT_RECOVERY_PUBLIC_KEY='…'` to the file the script wrote and send it with
+   `key-move send <file>`. Call `connectionKeyRotation:keyServiceCheck`: it must answer
+   `ok: true` with `vault`, `sign-in` and `github-app` in `checked`. For the last, GitHub
+   itself has said that the key is this App's. Wait 35 minutes. Undo: `key-move unsend`.
+5. Try the credential from another address, which also tests an alarm. On a computer that is
+   not the backend, with the file from step 4:
+
+   ```bash
+   packages/convex/scripts/vault-kms-check.sh elsewhere <file>
+   packages/convex/scripts/vault-kms-check.sh alarm --profile <admin> --account <12 digits>
+   ```
+
+   The first tries all three keys, and each has to refuse. Step 4 showed the same calls work
+   from the backend. The second says whether AWS then sent the `refused` alarm to an address
+   somebody confirmed: ask again until 15 minutes have passed. **Go no further until both
+   have passed**: without them nothing shows that the address counts, or that anybody would
+   hear of it. Then delete the file.
+
+   **The mail key,** only now: it is the first key in use that these steps delete, and
+   `key-move replace` cannot see whether the two checks above passed. `RESEND_API_KEY` has to be a
+   key with Sending access, since codecast only sends. One with Full access can also read back sent
+   mail, sign-in codes included. The function `mailKey:kind` says which it is. It asks Resend for a
+   domain that does not exist, which lists nothing. `sending` is right. On `full`, make a key at
+   Resend with Sending access for codecast's domain alone, put it in a file of its own with mode
+   600, and replace it: `key-move replace RESEND_API_KEY <file> <save-to>`. That refuses a key that
+   can do more than send, sends one mail with it to Resend's own test address, saves the old key,
+   and asks `mailKey:kind` again. Delete the old key at Resend 35 minutes later. On `unclear`, read
+   the key's permission on Resend's own page. Undo: `key-move restore`, until the old key is deleted.
+6. Run `connectionKeyRotation:check`. Each `unreadable` value was lost before this began: `places` says
+   where they are. Have each saved again or deleted now, since step 10 is refused while there is one. Then
+   `key-move switch VAULT_KEY_SOURCE`. New values are sealed under KMS from here. Save a test
+   secret in the Vault, reveal it, and delete it. Wait 35 minutes. Undo: `key-move back`,
+   wait 35 minutes, then run `run` with `{"dry":false}`, which writes what was sealed back in the
+   old format, and `check` until `needs_older` is 0. Do that before redeploying older code, which cannot read the new one.
+7. Three things, one after the other:
+
+   **Signing in.** `key-move switch SIGN_IN_KEY_SOURCE`. Sign out and in again in one browser and on one phone,
+   and watch the other windows stay signed in. Tokens the old key signed stay good.
+   The switch rests on `keyServiceCheck` having signed a moment before. After it, a `Sign` that fails is met by
+   whoever is signing in, and a reset, a verification or a registration has by then gone through and spent its
+   code. So if a sign-in says it is unavailable, go back at once. Those people then sign in with their
+   password, the new one after a reset, and need no other code.
+   Undo: `key-move back`. Tokens KMS signed stay good for as long as `SIGN_IN_JWKS` is set, so
+   leave that, and do not redeploy older code, which does not know their issuer.
+
+   **The GitHub App.** `key-move switch GITHUB_APP_KEY_SOURCE`. Tokens last an hour, so look
+   after more than one: codecast's status still arrives on a new pull request, and
+   CloudTrail shows `Sign` with this key. Undo: `key-move back`, as long as step 10 has not
+   taken the old key away.
+
+   **CLI releases.** Only while `.codecast/release/finalize.toml` still names
+   `github-app-private-key`: once it does not, no release reads that entry, and this step is only to delete it.
+   Not before step 6, so that the Vault never holds this key under the
+   old one. Make one more private key at GitHub, note its fingerprint, store it with
+   `base64 < <file.pem> | tr -d '\n' | cast vault rotate github-app-private-key`, and delete
+   the file. A release uses it only when the server gives no answer, so one that goes out does not
+   show that this key works. Undo:
+   `cast vault restore github-app-private-key`, within 7 days and before step 10.
+8. `run` dry, then with `{"dry":false}`, then again: the second moves 0. A sign-in
+   being refreshed is counted `changed` and moves on a run half an hour later. Undo:
+   as in step 6.
+9. `check` until `safe_to_remove` is true, which needs `needs_older` and `unreadable` at 0. `dead` counts sign-ins their own app's secret stopped
+   opening earlier: those people have to connect again, and no key helps.
+10. After a week with no alarm, take the old keys away. Each `retire` refuses until its
+    conditions hold, saves what it takes, and is undone with `restore`:
+    - `key-move retire CONNECTION_SECRETS_KEY <save-to>`, which takes
+      `CONNECTION_SECRETS_KEY_PREVIOUS` along. Keep the saved file offline until step 11 ends.
+    - `key-move retire JWKS <save-to>`. Within a minute, which is how long the set may be
+      cached, no token the old key signed is taken. A client that still holds one refreshes
+      and goes on; nobody signs in again.
+    - A connection that was already open stays open with the token it began with, so
+      close them all once: have Caddy reread its files (infra/convex-host/README.md,
+      "Rules on the host"). Clients connect again by themselves.
+    - A day later, `key-move retire JWT_PRIVATE_KEY <save-to>`.
+    - Once a CLI release cut after step 7 has gone out on the server's token (its log says
+      `CAST_RELEASE_TOKEN: this run was given its GitHub token`), `key-move retire GITHUB_APP_PRIVATE_KEY
+      <save-to>`. After another day without trouble, delete the App's old private keys at
+      GitHub: every one but those whose fingerprints you noted in steps 3 and 7. That ends each copy of
+      them, wherever it is, and tokens bought with them end within the hour. **This has no
+      undo**: a deleted key does not come back. If it was wrong, make a new one at GitHub, set
+      it as docs/SELF-HOSTING.md says, and take `GITHUB_APP_KEY_SOURCE` back.
+11. The old keys stay in Postgres as old revisions for as long as Convex keeps
+    those (5 days, longer while the cleanup is behind: infra/convex-host/README.md),
+    and in each nightly backup for 14 days after that. Then destroy the saved files. **This has
+    no undo**: a backup from before the move cannot be opened afterwards.
+12. Stop taking refresh tokens from before. This does not wait for step 11: do it two
+    weeks after step 4, once step 10 has closed the open connections, since each client
+    gets a new one as it connects again. Until this step, whoever holds a copy of the
+    database, an old backup included, can still make one for each session that has not
+    used a new one. `refreshSecrets:countOld` prints numbers only: `old` is how many sessions would have to sign in again, and `old_seen_7_days`,
+    `old_seen_30_days` and `old_seen_90_days` how many of those last refreshed that
+    recently. `given` is sessions handed a new one they have not used, which are still
+    open to this too, and `moved` those that are safe. When you accept
+    `old_seen_30_days` people signing in once more,
+    `key-move switch SIGN_IN_OLD_REFRESH_TOKENS`. Only an app not opened since step 1 has to sign
+    in again. Undo: `key-move back`, and those that have not signed in again yet work as
+    before.
+
+**A copy of the database from before step 11 ends holds both the old Vault key and values
+it opens**, and moving the live rows does nothing about such a copy. Delete copies
+nobody needs (manual dumps, disk snapshots). When one may have been read, replace the
+values themselves: each Vault entry at its provider, the Slack app (reinstall), and
+the Linear, Notion, Google, Whisk, Sentry, PostHog and Kaneo connections, the GitHub
+sign-ins and the Kaneo webhook secrets (rotate or reconnect). The old sign-in key in such
+a copy opens nothing once step 10 has emptied its set, and the refresh tokens in it
+nothing once step 12 is done.
+
+Those two steps stop new sign-ins from a copy. A session or an API token somebody got with
+one earlier goes on working. When a copy may have been read, and only then, sign everybody
+out after step 10. This is not in the named run: a person at their own terminal calls
+`packages/convex/run.sh endSessions:run`, which counts, and with
+`{"dry":false}` it ends every session and refresh token. Everyone signs in again once. With
+`"api_tokens":true` as well, every CLI, machine and connected agent loses its token and stops
+until its person signs it in again (`cast auth`). A run that answers `done: false` goes on
+with the `before` it answered. There is no undo. A token already handed out ends with its
+session through `patches/convex-auth-session.mjs`: without that patch it goes on naming its
+person for the rest of its year.
+
+### Undoing it
+
+`key-move restore` whatever was retired. Then `key-move back VAULT_KEY_SOURCE`, wait 35
+minutes, run `run` with `{"dry":false}`, and `check` until `needs_older` is 0. Take
+`SIGN_IN_KEY_SOURCE` and `GITHUB_APP_KEY_SOURCE` back too. Only then `key-move unsend`, delete
+the user's access key in AWS, and disable the Vault's key. `unsend` leaves
+`SIGN_IN_JWKS` for a year, the life of a token, or empty it to have everyone refresh. Schedule
+the Vault key's deletion only once no backup you would restore holds values sealed under it.
+
+### Day to day
+
+- **Alarms.** `refused` (the credential tried from another address or for something
+  else), `elsewhere` (anyone else unwrapping or signing), `changed` (a key's policy, its
+  life, a new access key, or the trail), `volume` (unwraps) and `signing` (sign-ins and
+  refreshes). Set the last two from a week of real use, about three times the busiest
+  five minutes, a backend restart included. CloudTrail names the workspace of each
+  unwrap.
+- **The host's address changes.** All three keys' policies name it, so change the
+  policies first (both addresses, then the new one alone). Otherwise nothing opens and
+  nobody can sign in.
+- **Replacing the access key.** Create the user's second key, set both
+  `VAULT_KMS_ACCESS_KEY_ID` and `VAULT_KMS_SECRET_ACCESS_KEY` in one request, wait 35
+  minutes, run `keyServiceCheck`, delete the first key.
+- **Replacing the master key.** AWS renews its material every year under the same id,
+  which changes nothing here. For a new key, set `VAULT_KMS_KEY_ARN_PREVIOUS` to the
+  old ARN and `VAULT_KMS_KEY_ARN` to the new one in one request, wait 35 minutes, and
+  `run` as in step 8. The new key's policy has to name the same user.
+- **Replacing the signing key.** These tokens name their key, so its set can hold two. Put
+  the new public key beside the old one in `SIGN_IN_JWKS`, then set `SIGN_IN_KMS_KEY_ARN`
+  to the new key. Take the old one out of the set to end its tokens: clients refresh.
+- **Replacing the GitHub App's key.** A KMS key takes no other key's material, so this makes a
+  new one. Make a private key at GitHub, move the old alias out of the way
+  (`aws kms delete-alias --alias-name alias/codecast-github-app`), and run the setup script
+  with the new file. Set the address it prints as `GITHUB_APP_KMS_KEY_ARN`, wait 35 minutes,
+  run `keyServiceCheck`, then delete the old key at GitHub and schedule the old KMS key's deletion.
+- **Restoring a backup** needs the KMS keys its values were sealed under.
+
+### If the key service is lost
+
+The AWS account is gone, or the key was deleted. Each data key is also stored
+encrypted to the recovery key of step 2, so the values can be brought back.
+
+Signing in comes first, and needs nothing from AWS: make a new pair
+(docs/SELF-HOSTING.md, Step 1g), set `JWT_PRIVATE_KEY` and `JWKS`, and unset
+`SIGN_IN_KEY_SOURCE`. Whoever is signed in stays so. For the GitHub App, make a new private
+key at GitHub, set it as `GITHUB_APP_PRIVATE_KEY`, and unset `GITHUB_APP_KEY_SOURCE`. Then the values:
+
+1. Export the database, and take the export and the recovery key to a computer that
+   is offline. Remove the passphrase with `openssl pkey -in vault-recovery.pem -out rec.pem`.
+2. Write a new `CONNECTION_SECRETS_KEY` (`openssl rand -base64 32`) to a file, and run
+   `bun packages/convex/scripts/vault-recover.ts --export <dir> --recovery-key rec.pem --new-key-file <file> --out replacements.jsonl`.
+   It writes each value sealed under the new key, prints counts only, and names what is
+   `lost`: a GitHub token stored at sign-in, whose owner signs in again.
+3. Set `CONNECTION_SECRETS_KEY` and `VAULT_KEY_SOURCE=env` in one request, then call
+   `connectionKeyRotation:replace` with each line of the file, then
+   `connectionKeyRotation:run` with `{"dry":false}`, which takes the digests again.
+4. Set up a new key service and move to it as above. Destroy `rec.pem`.
+
+Try this once a year on a backup.
+
+### What was compared
+
+| | Stops | Does not stop |
+|---|---|---|
+| **KMS called by the backend** (chosen) | The database, a backup or the settings in it opening a value or signing somebody in: the credential works only from the backend's address | Someone who runs code in the backend or holds its admin key, who can ask it to unwrap or sign while they are there. Each call is recorded. |
+| A small key service beside the backend, holding the AWS credential in a root-only file | The same, and the credential is not in the database at all | The same people. One more service to run, patch and keep up: when it is down, nothing opens. Can be added in front of KMS later without changing what is stored. |
+| A key in a file on the host | The database and backups alone | Anything that reads the host's disk. Convex functions cannot read files, so it needs the service above anyway, with no record of use and no way to take the key back. |
+
 ## Replacing the key
 
-`CONNECTION_SECRETS_KEY` encrypts Vault values (kept versions included), shared
-MCP server keys, mod secrets, pasted-token connections with their endpoints, and
-Kaneo webhook secrets, and it keys the value digests. OAuth connections (Google,
-Linear, Notion, Whisk) derive from each app's own client secret and are not
-part of this.
+This is for a deployment that seals under `CONNECTION_SECRETS_KEY`. It holds Vault
+values (kept versions included), shared MCP server keys, mod secrets, pasted-token
+connections with their endpoints, and Kaneo webhook secrets, and it keys the value
+digests. With `VAULT_KEY_SOURCE=env` it holds the Slack, GitHub and OAuth tokens
+too. While that is unset, OAuth tokens (Google, Linear, Notion, Whisk) derive from
+each app's own client secret and are not part of this.
 
 Reads try `CONNECTION_SECRETS_KEY`, then `CONNECTION_SECRETS_KEY_PREVIOUS` when
 it is set; writes use the first only. `connectionKeyRotation:run` moves what is
 stored to the first key (a dry run unless `dry` is false) and
-`connectionKeyRotation:check` counts what still needs the second. Both return
+`connectionKeyRotation:check` counts what still needs the second (`needs_older`). Both return
 counts only, and a long walk returns `done: false` with a `next` to pass back as
 `resume`.
 
@@ -265,9 +675,9 @@ and why the steps wait.
 5. `run` dry, then `run` with `{"dry":false}`, then again: the second moves 0.
    Undo: set the keys as in step 3's undo and run it again, which moves
    everything to the old key.
-6. `check` until `needs_previous` is 0 and `safe_to_remove` is true. When
+6. `check` until `needs_older` is 0 and `safe_to_remove` is true. When
    step 1 counted unreadable rows it stays false; the same `unreadable` count
-   with `needs_previous` 0 means the same thing.
+   with `needs_older` 0 means the same thing.
 7. Unset `CONNECTION_SECRETS_KEY_PREVIOUS`. Undo: set it to the old key again.
 
 A database backup taken before step 5 holds ciphertexts under the old key, so
@@ -292,17 +702,19 @@ named with its workspace and nothing is filed.
 A personal secret is its owner's alone. A team secret carries an optional
 `access` (`shared/contracts/secretAccess.ts`): a role for everyone in the
 team (`manage`, `use` or `none`) and grants of `use` or `manage` to groups
-(`team_groups`, `team_group_members`) and people. Absent means everyone in the
+(`team_groups`, `team_group_members`), people and the team's admins (`{ admins: true }`,
+whoever is one when it is judged). Absent means everyone in the
 team manages it, so a team that restricts nothing sees no change. A secret is
 **restricted** when the team's role is not `manage`.
 
-A person's role is the highest of the team's, their own grant and the grants
-of the groups they are in; there are no deny rules. `none` sees a locked row
+A person's role is the highest of the team's, their own grant, the grants
+of the groups they are in and, while they are an admin, the admins' grant; there are no deny rules. `none` sees a locked row
 (name, kind, short id, status `locked`, and who has access), never env, sites,
 note, fingerprint, guards, usage or request text. A requested row is never
 locked. `use` reads the value everywhere (reveal, `get`, `run`, `env`, `otp`,
 sign-in) and holds it in the redaction feed. `manage` adds rotate, fill,
-restore, edit, the guards, delete and access. Team admins hold no role by
+restore, edit, the guards, delete and access. Without an admins
+grant, team admins hold no role by
 being admins: they read any restricted secret's activity and can always change
 its access (the override), which takes a passkey, notifies its managers
 (of who gained or lost use or manage) and is recorded, so no secret is left unmanageable. The person who creates a
@@ -310,6 +722,27 @@ secret, and the one who fills a request, keep manage, and so does a manager
 changing access: a change that leaves them out keeps their Can manage. A
 manager steps down by setting their own grant to Can use, while someone else
 still manages it.
+
+**Admins only.** An admin switches a team's Vault to its admins alone in
+Settings > Vault access (`teams.vault_admins_only`, `vaultAccess.setAdminsOnly`,
+or `cast vault admins-only`, which only turns it on). Every secret open to the whole team narrows to
+`{ team: none, admins: manage }` in pages (`narrowToAdminsPage`), then
+settled as any narrowing is, so a value someone losing use held is marked
+exposed. Settling reads per person and per kept value, so it runs after every
+page has closed and in steps of its own (`settleLost`), and a large team cannot
+stop the secrets from closing. One `vault_closings` row per team records how far
+both got and the scheduled next step (`closeVault`); it goes when all is done.
+A step that failed or was canceled reads as stopped: Settings shows what is
+still open with Resume, which sends the switch's own value again. With no row,
+the same value again does nothing, so a secret an admin opened since stays open. Once closed, Settings
+keeps naming what the whole team can still use (`shared`). A secret already restricted keeps the people it names, one with `team: use` included: the whole team still reads it, and the review counts those apart (`adminsOnlyPreview`), and the open requests that keep a member who asked (`asked`). From then on a secret
+that names nobody lands the same way (`defaultAccessFor`, at create and at
+request); its author keeps manage, and a request's asker keeps use. Turning it
+off changes only what lands next. Becoming an admin or stopping is
+judged at once, and what follows (exposure, asks, approvals, the redaction
+version) is settled in pages (`settleMember`, then `settleMemberApprovals` for
+their approvals, which a secret can hold any number of), since a team can hold more
+secrets than one transaction may read.
 
 **The judge.** `lib/secretAccess.ts` `vaultAccessFor` reads the caller's
 memberships and groups once and answers a role per row, reading the team off
@@ -322,7 +755,13 @@ team's redaction version.
 changes its value, name, env, sites or access, or deletes it
 (`heldForPerson`); a token sets access only where a value first lands (create,
 a first request, fill: `--only` on a repeated request or a renewal is refused)
-and may switch a guard on. A widening goes through the
+and may switch a guard on. A team admin's token may also close what is still
+open: `cast vault restrict` (`setAccess` with a token) restricts a secret open to
+the whole team, always with the admins on Can manage, and `cast vault
+admins-only` turns that switch on, never off. Neither gives anyone a use they
+lacked, and an admin can undo either on the web, so an admin's agent can lock a
+Vault down without a person at the screen. A secret already restricted is refused
+to a token, narrowing included. A widening goes through the
 consequential confirm, takes a passkey on a secret with Passkey on, and is held in an
 agent-driven tab; a change that would leave nobody able to manage the secret
 is refused. A sign-in saved again from the person's own Chrome at their ask on
@@ -355,26 +794,18 @@ so a purged or restored neighbour never widens it, to its rotation, and its
 reached before. `recordRedactionSync` judges every
 row again before a value leaves.
 
-**Teammates' instructions** (a tripwire, not a boundary). `session_outside_input`
-records, once per session and person, everyone other than the session's runner
-(`conversation.user_id`) whose message entered it (`enqueuePendingMessage`). A
-session's outside input also counts the sessions it came from
-(`parent_conversation_id`, `forked_from`, `spawned_by_conversation_id`,
-`handed_off_from_conversation_id`, eight at most), their runners and what they
-recorded. A message from another session brings that session's people, copied
-into the receiving session at the send (`recordOutsideInput`), so a read walks
-only its own lineage. An agent read of a
-restricted secret from a session holding input from someone without use on it
-files the Ask first card ("… · holds input from Bob, without access"), and an
-approval covers only the people it named. Who approves any read card needs use
-on every secret it covers and is never a person it names. The boundary for a
-secret that must survive a hostile message is Ask first with a passkey.
+**Teammates' instructions.** Text from someone without use on a restricted
+secret never makes a session's read ask: whoever runs the session has use, and
+that is enough (Ashot, 2026-12-28; the card it used to file asked often and
+decided nothing). A secret that must not be read without a person's yes is
+marked Ask first; with a passkey on it, that holds against a hostile message.
 
 **Asking for access.** A read of a secret its caller cannot use says who
 manages it and how to ask. `cast vault request <locked name> --why` (or Ask for
 access on the web) files an ask (`secret_access_asks`): from a session the
 asker runs, a decision on that session addressed to the secret's managers
-(`lib/secretAccessAsks.ts`), else a notice to them. Addressing only routes it:
+(`lib/secretAccessAsks.ts`), else a notice to them. Both quote the reason as the
+session's own words, as an Ask first card does. Addressing only routes it:
 Give needs manage or the admin override, a person signed in, never the asker,
 a role, a policy or a session answering for them, with the `approve` passkey
 on a passkey secret or an override. **Give for this session** writes an
@@ -390,9 +821,13 @@ it, linked to its Vault detail.
 
 **Leaving.** `endMembership` removes the person's group rows in the team
 whether or not it holds a restricted secret yet; when it does, it removes their
-grants, asks (withdrawing their cards) and session gives on each, settles each
-as a narrowing, and tells the admins about any secret left without a manager.
-Rejoining revives nothing. A team being deleted skips all of it.
+grants on each in the same transaction (`leaveVault`), and a session give stands
+only under the membership it was made in (`giveStands`), so access stops at once
+and rejoining revives nothing. The rest runs a few secrets at a time
+(`settleLeave`), since a team can hold more than one transaction may read: their
+asks go (withdrawing their cards), their approvals and gives are deleted, each
+secret is settled as a narrowing, and the admins hear of any left without a
+manager. A team being deleted skips all of it.
 
 ## Surfaces
 
@@ -434,7 +869,7 @@ Rejoining revives nothing. A team being deleted skips all of it.
   finds the secrets naming them. The detail panel's Access section is shaped
   like a sharing dialog; a locked secret's panel shows who has it and Ask for
   access. The Add dialog restricts a new team secret to groups and people.
-  Settings > Vault groups lists each group's people and the secrets it opens;
+  Settings > Vault access holds the admins only switch and lists each group's people and the secrets it opens;
   admins edit it.
 - **Cmd+K.** A secret's name, env var, site or short id finds it in the
   palette (`components/secrets/PaletteSecrets.tsx`, `matchPaletteSecrets`):
@@ -593,18 +1028,26 @@ An agent's read (`secrets.cliRead`, so `get`, `run`, `env`, `otp`, `cast dev`
 and the browser's sign-in alike) that includes an Ask first secret this
 conversation has no approval for returns no values. It files one decision
 for every such secret of the read together through `askCore` on the asking
-conversation, "<asker> asks to use <a>, <b> and <c>" (the asking session's
-title, else its short id), so one Approve, and at most one passkey, opens
+conversation, so one Approve, and at most one passkey, opens
 the whole set (a secret already waiting on an open decision stays on it)
 with Approve for this session / Deny, category `access` (a keyword may pin
 another category a person must answer), and returns `SecretNeedsApproval`: the
 decision ids and the dormant line. The CLI prints both on stderr and exits 3
 (`NEEDS_APPROVAL_EXIT`, `cli/src/secrets/approval.ts`); `run` never starts the
-command. The why goes in the decision's context, its first line, since it is
-the agent's own words: `--why` as given ("Why: ..."), else the read's purpose
-("To sign in to vercel.com."), then what Approve grants and for how long. A
-repeat read while the decision is open reuses it; a repeat with a new `--why`
-rewrites that context in place. A read with no session, or
+command. The card's words are `shared/contracts/keyAccessCard.ts`. The title
+asks to allow the key and quotes the session's `--why`, or says it gave
+none. The body leads with the risk, since a collapsed card shows only its first
+lines, then Approve, Deny, the whole reason when the title could not hold it,
+and the names and `sec-N` ids. The reason is an agent's text,
+maybe steered: `plainClaim` keeps it on one line inside quotes it cannot close,
+without markup, cut to a length, and `redactSecrets` runs over it first. What
+the key opens is its record's note, which people without use may not see, so it
+is not written on the card: `keyRecordFor` adds it to the detail of a viewer
+with use (`getWithDoc`). Two keys may be asked for with one reason, so these
+asks are `distinct` in `askCore`, never folded into a card with the same title.
+A repeat read while the decision is open reuses it; a repeat with a new `--why`
+rewrites the card in place, and the CLI asks for one when none, or fewer than
+three words, was given. A read with no session, or
 naming a conversation the caller does not own, is refused, so a token cannot
 borrow another session's approval.
 
@@ -802,12 +1245,13 @@ use it.
 
 ## Open edges
 
-- The redaction feed (`/cli/vault/redaction-values`) answers any holder of
-  the user's api token, and every agent shell holds it, so an agent can pull
-  in plaintext every value the feed holds for its user, Ask first values that
-  reached the user included. Each value's first copy to a user is on its
-  trail (`redaction_sync`), but a pull after the daemon's own copy adds
-  nothing new. Closing it needs a credential only the daemon holds.
+- The redaction feed answers any holder of the user's api token, and every
+  agent shell holds it. The digests carry no value, but a guess can be checked
+  against one offline, so a short or common password is only as safe as it is
+  hard to guess; a generated key is out of reach. Until
+  `VAULT_VALUES_FEED=off` is set, `/cli/vault/redaction-values` still answers
+  in plaintext, Ask first values that reached the user included. Each value's
+  first copy to a user, digest or not, is on its trail (`redaction_sync`).
 - A login password under 6 characters is stored but never redacted (below
   the matcher's floor), and a chunked value printed from inside a chunk shows
   up to 63 characters before the next chunk starts.
@@ -837,16 +1281,9 @@ use it.
 - Approving an Ask first decision from the phone or the desktop app takes the
   hand-off through `/confirm`, a browser round trip per approval.
 
-- Access is a tripwire against a teammate's message, not a boundary: an
-  agent that unsets its session variable or names another of its person's
-  sessions reads without the outside-input card; a session started without its
-  parent link, a lineage longer than eight sessions, and system relays that
-  carry a teammate's words under the owner's id (`tellRole`, decision
-  handoffs) or what an agent reads by itself (a task, a doc, a PR comment) are
-  not counted. A session give stands when someone without access writes into
-  the session after it (nobody there could approve a re-ask), and the Vault's
-  own ready and declined lines record no input. Ask first with a passkey is the
-  boundary.
+- Access does not guard against a teammate's message: an agent reads whatever
+  its person may use, whoever's words are in the session. Ask first with a
+  passkey is the boundary.
 - People who never had use hold no known-value redaction for a restricted
   secret: a value pasted from an old `.env` syncs with only credential-shape
   redaction. A server-side known-value pass at ingest would close it.

@@ -480,6 +480,30 @@ export const WORK_UNDO_POLICY: UndoPolicy = {
         }),
     },
   },
+  // A code change's words go back in the person's name, which is as strong as the edit. A first summary is not recorded:
+  // the server takes an empty one as nothing said, so no write can clear it.
+  updateCodeChange: {
+    spec: {
+      label: (ctx) => {
+        const words = cellsOf(ctx, "codeChanges").filter((c) => c.field === "title" || c.field === "summary");
+        return words.length && words.every((c) => c.before) ? `Edited ${quoted(ctx.before?.codeChanges?.[words[0]!.id]?.title, "code change")}` : null;
+      },
+      inverse: (ctx) =>
+        rowIds(cellsOf(ctx, "codeChanges")).flatMap((id) => {
+          const words = cellsOf(ctx, "codeChanges").filter((c) => c.id === id && (c.field === "title" || c.field === "summary"));
+          return words.length ? [call("updateCodeChange", id, Object.fromEntries(words.map((c) => [c.field, c.before])))] : [];
+        }),
+    },
+  },
+  linkCodeChangeTask: {
+    spec: {
+      label: (ctx) => {
+        const [c] = cellsOf(ctx, "codeChanges", "task_id");
+        return c ? `${c.after ? "Linked" : "Unlinked"} the task of ${quoted(ctx.before?.codeChanges?.[c.id]?.title, "code change")}` : null;
+      },
+      inverse: (ctx) => cellsOf(ctx, "codeChanges", "task_id").map((c) => call("linkCodeChangeTask", c.id, (c.before as string | undefined) ?? null)),
+    },
+  },
   // A Vault secret's metadata edit sends back the prior fields. An unset prior
   // goes back as the clear secrets.updateMeta reads: "" for a note, [] for env
   // vars and sites. The value is never in the store, so never in an undo.
@@ -918,6 +942,7 @@ export const WORK_UNDO_POLICY: UndoPolicy = {
   resetOrg: { never: "machine control: a reset retires every role and its standing agents, which an undo cannot rewind" },
   provisionOrgRole: { never: "machine control: it starts the role's standing agent on a host" },
   moveOrgRoleBack: { never: "machine control: it moves the role's standing agent to another machine" },
+  moveOrgRoleNow: { never: "machine control: it moves the role's standing agent to another machine" },
   keepOrgRoleHere: { never: "it clears a failover record that undo cannot restore" },
   requestOrgTemplateBind: { never: "machine control: the host's daemon runs the bind on a machine" },
 };

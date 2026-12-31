@@ -13,7 +13,7 @@ import Link from "next/link";
 import { AlertTriangle, Bot, CheckCircle2, Circle, CornerDownRight, Flag, GitFork, Loader2, Merge, MessageSquare, Terminal, User, XCircle, Zap } from "lucide-react";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useOpenLinkedSession } from "../hooks/useOpenLinkedSession";
-import { formatRunDuration, rowReached, runNodeGroups, runNodeLine, scriptLine, wfFmtTokens, type RunNodeRow } from "../lib/workflowRun";
+import { formatRunDuration, rowReached, rowsAhead, runNodeGroups, runNodeLine, scriptLine, wfFmtTokens, type RunNodeRow } from "../lib/workflowRun";
 import { outputSummary } from "../lib/ship/journeyWords";
 import { isCarriedOutcome } from "../lib/ship/stationResult";
 import { TaskSessionRow, type TaskLinkedSession } from "./tasks/TaskSessionList";
@@ -64,7 +64,9 @@ function outcomeText(row: RunNodeRow): string | null {
 }
 
 function StepMeta({ row, now }: { row: RunNodeRow; now: number }) {
-  const duration = row.started_at ? formatRunDuration(row.started_at, row.completed_at, now) : null;
+  // A step over in under a second took no time worth a number.
+  const instant = !!row.started_at && !!row.completed_at && row.completed_at - row.started_at < 1000;
+  const duration = row.started_at && !instant ? formatRunDuration(row.started_at, row.completed_at, now) : null;
   const outcome = outcomeText(row);
   const tokens = wfFmtTokens(row.tokens);
   const visits = (row.visits ?? 0) > 1 ? row.visits : null;
@@ -170,14 +172,15 @@ function StepRow({ row, now }: { row: RunNodeRow; now: number }) {
   );
 }
 
-/** `page` heads each phase the way a page heads a section (its title, what
+/** `reachedOnly`: what is ahead is drawn elsewhere on the page (a change run's track). `page` heads each phase the way a page heads a section (its title, what
  *  it was for, and how far it got); the default is the compact panel header. */
-export function WorkflowRunNodes({ run, workflow, className, headings = "panel" }: { run: any; workflow?: any | null; className?: string; headings?: "panel" | "page" }) {
+export function WorkflowRunNodes({ run, workflow, className, headings = "panel", reachedOnly = false }: { run: any; workflow?: any | null; className?: string; headings?: "panel" | "page"; reachedOnly?: boolean }) {
   const now = useCoarseNow(30_000);
   const openLinkedSession = useOpenLinkedSession();
   // An ended run's stations it never reached are side routes it did not take, and none can run now: left out.
   const ended = run?.status === "completed" || run?.status === "failed";
-  const groups = runNodeGroups(run, workflow).map((g) => (ended ? { ...g, rows: g.rows.filter(rowReached) } : g)).filter((g) => !ended || g.rows.length > 0);
+  const past = ended || reachedOnly;
+  const groups = runNodeGroups(run, workflow).map((g) => ({ ...g, rows: past ? g.rows.filter(rowReached) : rowsAhead(g.rows, workflow) })).filter((g) => !past || g.rows.length > 0);
   if (groups.every((g) => g.rows.length === 0)) {
     return <div className="px-2 py-2 text-xs text-sol-text-dim">No steps</div>;
   }

@@ -258,7 +258,7 @@ describe("review round 5", () => {
     const w = await world();
     await w.openEditor("first line");
     await w.human.mutation(api.docSync.submitSteps, { id: w.ids.doc, version: 1, clientId: "tab", steps: ["s"] });
-    await w.t.run(async (ctx) => { await writeBrief(ctx as any, { brief_doc_id: w.ids.doc, name: "Infra" }, "# Plan\n\nhanded over", Date.now()); });
+    await w.t.run(async (ctx) => { await writeBrief(ctx as any, w.ids.riley, { brief_doc_id: w.ids.doc, name: "Infra" }, () => "# Plan\n\nhanded over", Date.now()); });
     expect(await w.stored()).toBe("# Plan\n\nhanded over");
     expect((await w.deltas()).length).toBe(1);
   });

@@ -172,3 +172,14 @@ export function nextSlackMembers(
   if (change.remove && current.includes(change.remove)) return current.filter((id) => id !== change.remove);
   return current;
 }
+
+const BACKFILL_MS: Record<string, number> = {
+  "1d": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000, "90d": 90 * 86_400_000,
+};
+/** The Slack ts floor for a window: now for none, "0" for all. Slack's
+ *  history call rejects oldest=0, so a zero floor means "send no oldest". */
+export function backfillSinceTs(window: BackfillWindow, now = Date.now()): string {
+  if (window === "all") return "0";
+  const sinceMs = window === "none" ? now : now - BACKFILL_MS[window];
+  return (sinceMs / 1000).toFixed(6);
+}

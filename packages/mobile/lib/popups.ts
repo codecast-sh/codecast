@@ -47,6 +47,9 @@ export type Popup =
       /** Set on a sheet that picks several: a tap runs at once, the sheet stays
        *  up and draws these rows again, and Done takes it down. */
       redraw?: () => SheetItem[];
+      /** Set with `redraw`: the sheet calls it while it is on screen, and the
+       *  `redraw` it hands over draws the rows again when what they show changed. */
+      subscribe?: (redraw: () => void) => () => void;
     }
   | { kind: 'alert'; title: string; message?: string; buttons: AlertButton[] }
   | {
@@ -59,6 +62,10 @@ export type Popup =
       destructive?: boolean;
       /** Whether the confirm can be pressed yet; by default, once anything is typed. */
       accepts?: (text: string) => boolean;
+      /** What the keyboard is set up for: an address, or a code or word in capitals. By default, plain text. */
+      input?: 'email' | 'capitals';
+      /** It can be confirmed with nothing typed. */
+      optional?: boolean;
       onSubmit: (text: string) => void;
     }
   | { kind: 'date'; title: string; onPick: (until: number) => void };
@@ -103,9 +110,11 @@ export function showActionSheet(title: string | undefined, items: SheetItem[], o
 }
 
 /** A menu that picks several. A tap acts at once and `items` is read again for
- *  the new checks; the sheet stays until Done, a tap outside or a drag down. */
-export function showPickSheet(title: string | undefined, items: () => SheetItem[]) {
-  push({ kind: 'sheet', title, items: items(), redraw: items });
+ *  the new checks; the sheet stays until Done, a tap outside or a drag down.
+ *  `subscribe`, when given, runs while the sheet is mounted (and is undone when
+ *  it goes), so rows that change under it are drawn again without a tap. */
+export function showPickSheet(title: string | undefined, items: () => SheetItem[], subscribe?: (redraw: () => void) => () => void) {
+  push({ kind: 'sheet', title, items: items(), redraw: items, subscribe });
 }
 
 /** A dialog. With no buttons it is a notice with one OK. */
@@ -118,7 +127,7 @@ export function appPrompt(
   title: string,
   opts: {
     message?: string; placeholder?: string; defaultValue?: string; confirm?: string; destructive?: boolean;
-    accepts?: (text: string) => boolean; onSubmit: (text: string) => void;
+    accepts?: (text: string) => boolean; optional?: boolean; input?: 'email' | 'capitals'; onSubmit: (text: string) => void;
   },
 ) {
   push({ ...opts, kind: 'prompt', title, confirm: opts.confirm ?? 'OK' });

@@ -4,7 +4,7 @@
 
 import { parseQueryTerms } from "@codecast/shared/search";
 import { INVISIBLE_RE, oneLine, plainPreview } from "@codecast/shared/chat";
-import { titleLine } from "@codecast/shared/contracts";
+import { neutralizeFrameTags, titleLine } from "@codecast/shared/contracts";
 
 // Chat rows sync to every team member's browser and land in IndexedDB on every
 // one of their devices, so the content cap is much tighter than the search
@@ -131,8 +131,7 @@ const FENCE_LIKE_RE = /-{2,}\s*(?:begin|end)\s+thread[^\n]*/gi;
 // One quoted line, safe to put inside the fence: no marker, no invisible
 // codepoints, no extra newlines that could fake a speaker change.
 export function fenceSafe(text: string, max = MAX_CHAT_CONTENT): string {
-  const scrubbed = text
-    .replace(INVISIBLE_RE, "")
+  const scrubbed = neutralizeFrameTags(text.replace(INVISIBLE_RE, ""))
     .replace(FENCE_LIKE_RE, "[marker removed]")
     // A quoted body may run to several lines; each one is indented so it can
     // never be read as a new speaker.

@@ -34,6 +34,9 @@ import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { recordGraphVersion, type SegmentPins } from "./workflows";
 import { LIBRARY_LINE, graphOfVersion, holdsGraph, libraryVersionOf, newestOfLine, nextSeq, placeLine, versionToPin } from "./lib/runGraph";
 import { extendsFile, isExtendsPath } from "./lib/flowRoute";
+import { flowBySlug, holdsFlow } from "./lib/flowOwner";
+import { isTeamAdmin } from "./privacy";
+import { userCanAccessRole } from "./lib/orgAccess";
 
 type Snapshot = NonNullable<Doc<"workflow_versions">["snapshot"]>;
 
@@ -125,7 +128,7 @@ async function segmentPins(ctx: any, row: Doc<"workflows">, source: string): Pro
 /** The flow a slug names as a row's segment: the owner's library flow, else the workspace's library flow, else the
  *  workspace's newest published flow of that slug (the one its pool lists). */
 async function publishedSegment(ctx: any, row: Doc<"workflows">, slug: string): Promise<Doc<"workflows"> | null> {
-  const own: Doc<"workflows"> | null = await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", row.user_id).eq("slug", slug)).first();
+  const own: Doc<"workflows"> | null = (await holdsFlow(ctx, row.user_id, row)) ? await flowBySlug(ctx, row.user_id, slug) : null;
   if (own && own._id !== row._id && own.runs_from === "library") return own;
   const pool: Doc<"workflows">[] = row.workspace ? await ctx.db.query("workflows").withIndex("by_workspace", (q: any) => q.eq("workspace", row.workspace)).collect() : [];
   const named = pool.filter((w) => w.slug === slug && w._id !== row._id && w.runs_from !== "repo").sort((a, b) => b.updated_at - a.updated_at);
@@ -182,7 +185,7 @@ async function baseOf(ctx: any, row: Doc<"workflows">): Promise<Doc<"workflows">
   if (!ext) return null;
   // A library flow by slug: the owner's, else the one in the flow's workspace.
   if (!isExtendsPath(ext)) {
-    const own = await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", row.user_id).eq("slug", ext)).first();
+    const own = (await holdsFlow(ctx, row.user_id, row)) ? await flowBySlug(ctx, row.user_id, ext) : null;
     if (own && own._id !== row._id) return own;
     const pool: Doc<"workflows">[] = row.workspace ? await ctx.db.query("workflows").withIndex("by_workspace", (q: any) => q.eq("workspace", row.workspace)).collect() : [];
     return pool.find((w) => w.slug === ext && w._id !== row._id) ?? null;
@@ -190,7 +193,9 @@ async function baseOf(ctx: any, row: Doc<"workflows">): Promise<Doc<"workflows">
   const file = extendsFile(row);
   if (!file) return null;
   const rows: Doc<"workflows">[] = await ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", row.user_id)).collect();
-  const hits = rows.filter((w) => w._id !== row._id && w.origin?.file === file);
+  // A flow whose author left its team stays on what the team holds: what they push since is their own.
+  const held = await holdsFlow(ctx, row.user_id, row);
+  const hits = rows.filter((w) => w._id !== row._id && w.origin?.file === file && (held || w.workspace === row.workspace));
   return hits.find((w) => w.origin?.root === row.origin?.root) ?? hits.sort((a, b) => b.updated_at - a.updated_at)[0] ?? null;
 }
 
@@ -216,6 +221,38 @@ export async function runFlowVersions(ctx: any, workflowId: Id<"workflows"> | un
     out.push({ workflow_id: at._id, version_id: ver._id });
   }
   return { flow_versions: await withSegments(ctx, out) };
+}
+
+/**
+ * Why another account's machine may not run this flow for a teammate, or null when it may. Its command stations run as
+ * that machine's user, so the graph is one its own person or an admin of the team put in the library, bases and
+ * segments included: a copy only the caller has seen is theirs to run on a machine of their own. A flow with no row is
+ * the machine's own file by that name.
+ */
+export async function lentMachineRefusal(ctx: any, o: { workflowId: Id<"workflows"> | undefined; host: Id<"users">; teamId: Id<"teams"> | undefined }): Promise<string | null> {
+  const row: Doc<"workflows"> | null = o.workflowId ? await ctx.db.get(o.workflowId) : null;
+  if (!row) return null;
+  const library = `a line machine runs only a flow the team keeps in its library, saved there by an admin`;
+  const { flow_versions } = await runFlowVersions(ctx, row._id);
+  if (!flow_versions?.length || !o.teamId || row.workspace !== `team:${o.teamId}`) return `${row.slug} is your own copy, and ${library}`;
+  for (const x of flow_versions) {
+    const ver: Doc<"workflow_versions"> | null = await ctx.db.get(x.version_id);
+    if (ver?.by && (String(ver.by) === String(o.host) || (await isTeamAdmin(ctx, ver.by, o.teamId)))) continue;
+    const flow: Doc<"workflows"> | null = await ctx.db.get(x.workflow_id);
+    return `the current version of ${flow?.slug ?? row.slug} was saved by someone who is not an admin, and ${library}`;
+  }
+  return null;
+}
+
+/**
+ * Why `userId` may not start this run on the machine the role's pool placed it on, or null when they may. A teammate
+ * borrowing another account's machine brings a task, never a graph of their own, and only to a role they may steer
+ * (orgLine.requeueCore asks the same). The role's own runner starts what its sweep would.
+ */
+export async function lentStartRefusal(ctx: any, o: { userId: Id<"users">; role: Doc<"org_roles"> | null; runner: string | undefined; host: string | undefined; workflowId: Id<"workflows"> | undefined }): Promise<string | null> {
+  if (!o.role || !o.host || o.host === String(o.userId) || o.runner === String(o.userId)) return null;
+  if (!(await userCanAccessRole(ctx, o.userId, o.role))) return `you cannot steer @${o.role.handle}'s line`;
+  return lentMachineRefusal(ctx, { workflowId: o.workflowId, host: o.host as Id<"users">, teamId: o.role.team_id });
 }
 
 /** The versions after each segment their versions pinned, breadth first, each flow and slug once (a runner reads a
@@ -396,8 +433,8 @@ export async function libraryOfFlow(ctx: any, workflowId: Id<"workflows">) {
 
 async function flowFor(ctx: any, userId: Id<"users">, ref: string): Promise<Doc<"workflows">> {
   const byId = /^[a-z0-9]{32}$/.test(ref) ? await ctx.db.get(ref as Id<"workflows">).catch(() => null) : null;
-  const row: Doc<"workflows"> | null = byId ?? await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", userId).eq("slug", ref)).first();
-  if (!row || (String(row.user_id) !== String(userId) && !(await workspaceGrantsAccess(ctx, userId, row.workspace)))) throw new ConvexError(`No flow ${ref}`);
+  const row: Doc<"workflows"> | null = byId ?? await flowBySlug(ctx, userId, ref);
+  if (!row || !(await holdsFlow(ctx, userId, row))) throw new ConvexError(`No flow ${ref}`);
   return row;
 }
 

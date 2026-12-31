@@ -25,7 +25,7 @@ export function useJourneyViewer(run: (Pick<JourneyRun, "status" | "gate_decisio
     return answerSig((s.sessionDecisions as Record<string, GateDecision>)[decisionId] ?? (s as any).decisionDetails?.[decisionId]?.decision);
   });
   // Who answers the card, by name: the chip says whom the run waits on (pl-1075 Words), never only "a person" or
-  // "a role": a person by the team's roster, a role by its title (the Release Captain for @release).
+  // "a role": a person by the team's roster, a role by its title.
   const holderName = useInboxStore((s) => {
     if (!sig) return null;
     const [, holder, passed_to] = JSON.parse(sig);

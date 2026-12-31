@@ -8,15 +8,14 @@ import { personName } from "./sessionTell";
 import { namerFor } from "./personNaming";
 import { proposedProfile } from "@codecast/shared/contracts/orgPersonProfile";
 import type { PersonProfile } from "@codecast/shared/contracts/personProfile";
-import { collectOrgSessions } from "../org";
-import { readActivityCommits, reposFromScan, type WorkTasks } from "../orgHealth";
-import { scopedFetch } from "../data";
+import type { ActivityCommit } from "./orgActivity";
+import type { SlimScan } from "../orgInputPages";
 import { ANALYSIS_CAPS, ANALYSIS_WINDOW_MS } from "./orgAnalysisCaps";
 
 type Ctx = { db: any };
 
-/** Rows read per source; a source at its cap reads as a floor (`truncated`). */
-export const PEOPLE_EVIDENCE_CAPS = { decisions: 2000, calls: 500, projects_per_person: 8 } as const;
+/** The projects one person's row lists. */
+export const PEOPLE_EVIDENCE_CAPS = { projects_per_person: 8 } as const;
 
 export type PersonEvidenceRow = {
   user_id: string;
@@ -93,45 +92,59 @@ export function tallyPeopleEvidence(input: PeopleEvidenceInput): PersonEvidenceR
   })).sort((a, b) => b.sessions - a.sessions || a.name.localeCompare(b.name));
 }
 
-/** The people slice of `cast org inputs`: every member's evidence and current
- *  profile. A personal workspace has no memberships, and so no people. */
-export async function readPeopleEvidence(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, work: WorkTasks) {
-  if (!teamId) return { window_days: ANALYSIS_WINDOW_MS / 86_400_000, members: [], truncated: { decisions: false, calls: false } };
-  const since = now - ANALYSIS_WINDOW_MS;
-  const fetchOpts = { userId, workspace: "team" as const, teamId };
-  const [scan, projects, plans, decisions, calls] = await Promise.all([
-    collectOrgSessions(ctx, userId, teamId, now),
-    scopedFetch(ctx, "projects", { ...fetchOpts, limit: ANALYSIS_CAPS.projects }).then((r) => r.records),
-    scopedFetch(ctx, "plans", { ...fetchOpts, limit: ANALYSIS_CAPS.plans, stripFields: ["body"] }).then((r) => r.records),
-    ctx.db.query("session_decisions").withIndex("by_team_status_created", (q: any) => q.eq("team_id", teamId).eq("status", "answered").gte("created_at", since)).take(PEOPLE_EVIDENCE_CAPS.decisions),
-    ctx.db.query("transcripts").withIndex("by_team_started", (q: any) => q.eq("team_id", teamId).gte("started_at", since)).take(PEOPLE_EVIDENCE_CAPS.calls),
-  ]);
-  const taskProject = new Map(work.tasks.map((t: any) => [String(t._id), t.project_id ? String(t.project_id) : null]));
-  const planProject = new Map(plans.map((p: any) => [String(p._id), p.project_id ? String(p.project_id) : null]));
-  const sessions = [...scan.sessions.values()].map(({ session, raw }) => ({
-    id: String(session._id),
-    owner: String(session.owner_user_id ?? raw.user_id),
+/** What the people reading looks up by id: each member's row, and their name as the caller may see it. */
+export async function readPeopleContext(ctx: Ctx, userId: Id<"users">, memberships: any[]): Promise<{ members: PeopleEvidenceInput["members"]; names: Array<[string, string]> }> {
+  const members: PeopleEvidenceInput["members"] = [];
+  const names: Array<[string, string]> = [];
+  for (const membership of memberships.slice(0, ANALYSIS_CAPS.members)) {
+    const user = await ctx.db.get(membership.user_id);
+    if (!user) continue;
+    // The fields a name, a handle and an author match read, never the whole account row.
+    members.push({ membership, user: { _id: user._id, name: user.name, email: user.email, hide_email: user.hide_email, github_username: user.github_username, is_bot: user.is_bot } });
+    names.push([String(user._id), await namerFor(ctx, userId).name(user)]);
+  }
+  return { members, names };
+}
+
+export type PeopleRows = {
+  context: Awaited<ReturnType<typeof readPeopleContext>>;
+  scan: SlimScan;
+  projects: any[];
+  plans: any[];
+  tasks: any[];
+  commits: ActivityCommit[];
+  decisions: { rows: any[]; more: boolean };
+  calls: { rows: any[]; more: boolean };
+};
+
+/** The people slice of `cast org inputs`, pure over rows already read: every
+ *  member's evidence and current profile. */
+export function peopleEvidenceOf(userId: Id<"users">, now: number, given: PeopleRows) {
+  const taskProject = new Map(given.tasks.map((t: any) => [String(t._id), t.project_id ? String(t.project_id) : null]));
+  const planProject = new Map(given.plans.map((p: any) => [String(p._id), p.project_id ? String(p.project_id) : null]));
+  const sessions = given.scan.sessions.map((s) => ({
+    id: s._id,
+    owner: s.owner_user_id ?? s.user_id,
     // A session's project: its own, else its task's, else its plan's.
-    project_id: (raw.project_id ? String(raw.project_id) : null) ?? (raw.active_task_id ? taskProject.get(String(raw.active_task_id)) ?? null : null) ?? (raw.active_plan_id ? planProject.get(String(raw.active_plan_id)) ?? null : null),
+    project_id: s.project_id ?? (s.active_task_id ? taskProject.get(s.active_task_id) ?? null : null) ?? (s.active_plan_id ? planProject.get(s.active_plan_id) ?? null : null),
   }));
-  const commits = await readActivityCommits(ctx, reposFromScan(scan), since, { teamId, userId, sessionIds: new Set(scan.sessions.keys()) });
-  const members = await Promise.all(scan.memberships.slice(0, ANALYSIS_CAPS.members).map(async (membership: any) => ({ membership, user: await ctx.db.get(membership.user_id) })));
+  const seen = new Set(sessions.map((s) => s.id));
   return {
     window_days: ANALYSIS_WINDOW_MS / 86_400_000,
     members: tallyPeopleEvidence({
-      members: members.filter((m) => m.user),
-      names: new Map(await Promise.all(members.filter((m) => m.user).map(async (m): Promise<[string, string]> => [String(m.user._id), await namerFor(ctx, userId).name(m.user)]))),
+      members: given.context.members,
+      names: new Map(given.context.names),
       sessions,
-      tasks: work.tasks.map((t: any) => ({ assignee: t.assignee ?? null, status: t.status, project_id: t.project_id ? String(t.project_id) : null, updated_at: t.updated_at ?? t._creationTime, conversation_ids: (t.conversation_ids ?? []).map(String) })),
-      commits,
+      tasks: given.tasks.map((t: any) => ({ assignee: t.assignee ?? null, status: t.status, project_id: t.project_id ? String(t.project_id) : null, updated_at: t.updated_at ?? t._creationTime, conversation_ids: (t.conversation_ids ?? []).map(String) })),
+      commits: given.commits,
       // The reader's own view only: a decision counts when its session is one
       // the scan let them see, a call when they were among its people. The
-      // team_id indexes above route the read; they grant nothing.
-      decisions: decisions.filter((d: any) => scan.sessions.has(String(d.conversation_id))).map((d: any) => ({ answered_by: d.answered_by ?? null })),
-      calls: calls.filter((c: any) => (c.recorded_people ?? []).some((u: any) => String(u) === String(userId))).map((c: any) => ({ started_by: String(c.started_by) })),
-      projects: new Map(projects.map((p: any) => [String(p._id), { title: p.title, ...(p.short_id ? { short_id: p.short_id } : {}) }])),
-      since,
+      // team_id indexes the rows came through route the read; they grant nothing.
+      decisions: given.decisions.rows.filter((d: any) => seen.has(String(d.conversation_id))).map((d: any) => ({ answered_by: d.answered_by ?? null })),
+      calls: given.calls.rows.filter((c: any) => (c.recorded_people ?? []).some((u: any) => String(u) === String(userId))).map((c: any) => ({ started_by: String(c.started_by) })),
+      projects: new Map(given.projects.map((p: any) => [String(p._id), { title: p.title, ...(p.short_id ? { short_id: p.short_id } : {}) }])),
+      since: now - ANALYSIS_WINDOW_MS,
     }),
-    truncated: { decisions: decisions.length >= PEOPLE_EVIDENCE_CAPS.decisions, calls: calls.length >= PEOPLE_EVIDENCE_CAPS.calls },
+    truncated: { decisions: given.decisions.more, calls: given.calls.more },
   };
 }

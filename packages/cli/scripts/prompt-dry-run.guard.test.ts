@@ -212,6 +212,15 @@ describe("guard cast: served reads", () => {
     }
   }, 120_000);
 
+  test("a code change's reads go live and its writes are refused", () => {
+    const w = world({ tree: [...TREE, ["change", false], ["change ls", true], ["change show", true], ["change create", true], ["change drop", true]] });
+    for (const argv of [["change", "ls"], ["change", "show", "chg-3"]]) expect(w.cast(...argv).out).toBe(`LIVE ${argv.join(" ")} dir=/real/state\n`);
+    for (const argv of [["change", "create", "Fix it"], ["change", "drop", "chg-3"]]) {
+      expect(w.cast(...argv).code).toBe(1);
+      expect(w.log()).toContain(`REFUSED ${logged(argv)}`);
+    }
+  }, 120_000);
+
   test("a word a pure command group has no subcommand for is answered as commander does, logged UNKNOWN, and run nowhere", () => {
     const w = world();
     const r = w.cast("org", "roles", "--team", "T");

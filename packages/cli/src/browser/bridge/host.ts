@@ -73,7 +73,7 @@ import {
 import { eventMessage, RawJson, readEventFrame, readReplyFrame, replyId, replyMessage, TrafficMeter, UNRELAYED_EVENTS } from "./frames.js";
 import { TabDraw } from "./tabDraw.js";
 import { FrameSessions, type FrameOut, type FrameRoute } from "./frameSessions.js";
-import { COOKIE_READS, filterCookieReply, methodRefusal, needsScope, scopeRefusal, webHost } from "./guardrails.js";
+import { COOKIE_READS, filterCookieReply, hostFileRefusal, methodRefusal, needsScope, scopeRefusal, webHost } from "./guardrails.js";
 import { checkUrl, isInternalUrl, loadMachinePolicy, loadSitePolicy, type SitePolicy } from "../policy.js";
 import { AS_SENT, humanInput, humanInputEnabled } from "../humanInput.js";
 import { hashHostToken, matchHostClient, newHostClient, scopedSession, visibleSessions, type HostClients } from "./hostClients.js";
@@ -1736,7 +1736,7 @@ export async function startBridgeHost(opts: {
     if (typeof msg.id !== "number" || typeof msg.method !== "string") return;
     try {
       if (isWebAuthnMethod(msg.method)) throw new Error(WEBAUTHN_REFUSAL);
-      const refused = methodRefusal(msg.method, msg.params);
+      const refused = methodRefusal(msg.method, msg.params) ?? (client.host ? hostFileRefusal(msg.method, msg.params) : null);
       if (refused) throw new Error(refused);
       let result: unknown;
       if (msg.sessionId) {

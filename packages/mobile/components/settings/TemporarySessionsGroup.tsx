@@ -8,6 +8,7 @@ import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { idleChangeEffect } from '@codecast/web/lib/temporaryIdle';
 import { appAlert, showActionSheet } from '@/lib/popups';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { NavRow, SettingsGroup } from './SettingsUI';
 
 export function TemporarySessionsGroup() {
@@ -18,7 +19,7 @@ export function TemporarySessionsGroup() {
   const expired = useRecentlyExpired();
   const choices = TEMPORARY_IDLE_CHOICES.includes(idleMs) ? TEMPORARY_IDLE_CHOICES : [...TEMPORARY_IDLE_CHOICES, idleMs].sort((a, b) => a - b);
   const write = (ms: number) => {
-    void useInboxStore.getState().setTemporaryIdle(ms).catch((e: unknown) => { if (!isParkedDispatchError(e)) appAlert(t('Could not save'), temporaryErrorText(e, t)); });
+    void useInboxStore.getState().setTemporaryIdle(ms).catch((e: unknown) => { if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) appAlert(t('Could not save'), temporaryErrorText(e, t)); });
   };
   // One setting read live: a shorter limit moves every running countdown. When some would run out within the hour, ask first.
   const pick = (ms: number) => {

@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
+import { startLogOver } from "../workspace/recordHold.js";
 
 export type CheckCommand = { run: string; cwd: string; source: string };
 export type CheckResult = CheckCommand & { exit: number; tail: string };
@@ -88,11 +89,12 @@ export function runCheck(opts: { spec: string; tree: string; dir: string }): Che
     const results = spec.commands.map((c, i): CheckResult => {
       const log = path.join(opts.dir, `check-${i + 1}.log`);
       const at = dirs[i];
+      const fd = startLogOver(log);
       if (!fs.existsSync(at)) {
-        fs.writeFileSync(log, `no directory ${at}\n`);
+        fs.writeSync(fd, `no directory ${at}\n`);
+        fs.closeSync(fd);
         return { ...c, exit: 127, tail: `no directory ${at}` };
       }
-      const fd = fs.openSync(log, "w");
       try {
         const r = spawnSync("bash", ["-c", c.run], { cwd: at, stdio: ["ignore", fd, fd] });
         return { ...c, exit: r.status ?? 1, tail: "" };

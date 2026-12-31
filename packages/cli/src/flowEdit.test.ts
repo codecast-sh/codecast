@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { applyFlowEdit, planFlowEdit, type FlowEditRequest } from "./flowEdit.js";
+import { applyFlowEdit, planFlowEdit, planStationSet, type FlowEditRequest } from "./flowEdit.js";
 import { isolateCodecastDirEachTest } from "./test-helpers/codecastDir.js";
 isolateCodecastDirEachTest("cast-flow-edit-");
 import { graphHash, parseWorkflowFile } from "./workflow/parser.js";
@@ -20,16 +20,15 @@ const edit = (root: string, req: FlowEditRequest, flow = "change") => { const pl
 const flowFile = (root: string) => fs.readFileSync(path.join(root, ".codecast/flows/change.cast"), "utf8");
 
 describe("cast flow edit change", () => {
-  test("on codecast's own flow a station goes before the side-by-side checks, never among them", () => {
+  test("on codecast's own flow a station added before Land runs in every round", () => {
     const own = path.resolve(import.meta.dir, "../../../.codecast/flows");
-    const files = () => Object.fromEntries(["change.cast", "change/checks_fix.md", "change/local_ci.sh"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")]));
-    expect(() => edit(repo(files()), { op: "add", station: "lint", before: "direct_review", run: "bun run lint" })).toThrow(`use the station before the fan-out (before="direct_checks")`);
+    const files = () => Object.fromEntries(["change.cast", "change/ci_red.md", "change/review.guide.md", "change/review_fix.md"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")]));
     const root = repo(files());
-    edit(root, { op: "add", station: "lint", before: "direct_checks", run: "bun run lint", fix: "checks_fix" });
+    edit(root, { op: "add", station: "lint", before: "land", run: "bun run lint", fix: "direct_ci_red" });
     const g = parseWorkflowFile(path.join(root, ".codecast/flows/change.cast"));
     const on = (id: string) => g.edges.filter((e) => e.from === id && !/failure/.test(e.condition ?? "")).map((e) => e.to);
-    // Every round, the first and each after a fix, passes Lint on its way to the three checks.
-    expect([on("start").includes("lint"), on("checks_fix"), on("lint")]).toEqual([true, ["lint"], ["direct_checks"]]);
+    // Every round, the first and each after a fix, passes Lint on its way to Land.
+    expect([on("direct_review").includes("lint"), on("direct_ci_red"), on("lint")]).toEqual([true, ["lint"], ["land"]]);
   });
 
   test("add creates the project's flow over the library's, one line, and prints the edit object", () => {
@@ -151,5 +150,69 @@ describe("cast flow edit change", () => {
     expect(nodes.every((n) => !("prompt" in n) && !("script" in n) && !("shape" in n) && !("segment_label" in n))).toBe(true);
     // The file's other edits ride along, without their text.
     expect(plan.edit.variant).toContainEqual({ op: "guide", station: "review" });
+  });
+});
+
+describe("cast flow edit <path.cast> set", () => {
+  const LAND = `digraph land {
+  start [shape=Mdiamond]
+  // the one reviewer
+  review [label="Review", backend=session, agent=claude, reviewer=true, timeout=5400,
+    prompt="Review it."]
+  ship [shape=parallelogram, script="true"]
+  exit [shape=Msquare]
+  start -> review -> ship -> exit
+}
+`;
+  const at = (src = LAND) => { const root = repo({ "lines/land.cast": src }); return { root, file: path.join(root, "lines/land.cast") }; };
+
+  test("writes the one setting on the station and changes nothing else", () => {
+    const { root, file } = at();
+    const plan = planStationSet(root, file, "review", "one_brief=true");
+    applyFlowEdit(plan);
+    const now = fs.readFileSync(file, "utf8");
+    expect(now).toBe(LAND.replace(`prompt="Review it."]`, `prompt="Review it.", one_brief=true]`));
+    expect(parseWorkflowFile(file).nodes.get("review")!.one_brief).toBe(true);
+    expect(plan.diff).toContain("+++ b/lines/land.cast");
+    expect(planStationSet(root, file, "review", "one_brief=true").changed).toBe(false);
+    applyFlowEdit(planStationSet(root, file, "review", "one_brief=false"));
+    expect(parseWorkflowFile(file).nodes.get("review")!.one_brief).toBe(false);
+  });
+
+  test("refuses any other setting, station or place, and a graph that would not run", () => {
+    const { root, file } = at();
+    const set = (station: string, setting: string, f = file) => () => planStationSet(root, f, station, setting);
+    expect(set("review", "reviewer=false")).toThrow("is not a setting this writes");
+    expect(set("review", "one_brief=maybe")).toThrow("is not a setting this writes");
+    expect(set("nope", "one_brief=true")).toThrow('declares no station "nope"');
+    expect(set("ship", "one_brief=true")).toThrow("starts no session");
+    expect(set("review", "one_brief=true", path.join(root, "..", "x.cast"))).toThrow("outside this checkout");
+    expect(set("review", "one_brief=true", path.join(root, "x.cast"))).toThrow("no graph at x.cast");
+    // A gate writes to its asker after the brief, so that station cannot take one_brief.
+    const gated = at(LAND.replace("  exit [", `  gate [shape=hexagon, prompt="Ship?", asker="review"]\n  exit [`).replace("-> ship ->", "-> gate -> ship ->"));
+    expect(() => planStationSet(gated.root, gated.file, "review", "one_brief=true")).toThrow("the flow would not run");
+    expect(fs.readFileSync(gated.file, "utf8")).not.toContain("one_brief");
+  });
+
+  test("refuses a graph reached through a link, and leaves the link and its target alone", () => {
+    const { root, file } = at();
+    const away = at();
+    fs.symlinkSync(path.dirname(away.file), path.join(root, "away"));
+    fs.symlinkSync(file, path.join(root, "lines/alias.cast"));
+    expect(() => planStationSet(root, path.join(root, "away/land.cast"), "review", "one_brief=true")).toThrow("reached through a link");
+    expect(() => planStationSet(root, path.join(root, "lines/alias.cast"), "review", "one_brief=true")).toThrow("reached through a link");
+    expect(fs.lstatSync(path.join(root, "lines/alias.cast")).isSymbolicLink()).toBe(true);
+    expect([file, away.file].map((f) => fs.readFileSync(f, "utf8"))).toEqual([LAND, LAND]);
+  });
+
+  test("keeps a comment beside the value, and refuses a setting written twice", () => {
+    const withAttr = (attr: string) => LAND.replace("timeout=5400,", `timeout=5400, ${attr},`);
+    const noted = at(withAttr("one_brief=false/*foo*/"));
+    applyFlowEdit(planStationSet(noted.root, noted.file, "review", "one_brief=true"));
+    expect(fs.readFileSync(noted.file, "utf8")).toBe(withAttr("one_brief=true/*foo*/"));
+    for (const attr of ["one_brief=false, one_brief=false", "one_brief=true, one_brief=false"]) {
+      const twice = at(withAttr(attr));
+      expect(() => planStationSet(twice.root, twice.file, "review", "one_brief=true")).toThrow("more than once");
+    }
   });
 });

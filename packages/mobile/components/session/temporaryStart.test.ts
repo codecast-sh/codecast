@@ -10,7 +10,8 @@ mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState
 mock.module('@codecast/web/hooks/useI18n', () => ({ useI18n: () => ({ locale: 'en', t: (m: string) => m }) }));
 mock.module('@codecast/web/hooks/useTemporarySessions', () => ({ useExpiredOwnerMark: () => null, useTemporaryComposerWords: () => null, useTemporaryDeleteWords: () => ({}), useTemporaryMark: () => null }));
 mock.module('@codecast/web/store/temporaryReview', () => ({ reviewConnected: () => true, startDeleteNow: async () => null }));
-mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false, isRefusedDispatchError: (e: unknown) => (e as Error)?.name === 'ConvexError', asyncAction: (f: unknown) => f, sync: (f: unknown) => f }));
+mock.module('@codecast/web/lib/dispatchBinding', () => ({ wasDispatchFailureReported: () => false }));
+mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false, isRefusedDispatchError: (e: unknown) => (e as Error)?.name === 'ConvexError', action: (f: unknown) => f, asyncAction: (f: unknown) => f, sync: (f: unknown) => f }));
 mock.module('@codecast/web/lib/errorCause', () => ({ serverErrorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 mock.module('@codecast/web/lib/entityLinks', () => ({ isConvexId: (id: string) => id.length === 32 }));
 

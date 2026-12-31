@@ -44,7 +44,7 @@ export function stopWhileQueued(file: string, unwanted: Promise<void> | undefine
   return () => { over = true; clearTimeout(timer); for (const f of [file, `${file}.new`]) fs.rmSync(f, { force: true }); };
 }
 
-/** The verdict the task holds from `since` on, else "none". */
+/** The verdict the run's task holds, or the run itself (runChange.ts), from `since` on, else "none". */
 export const freshVerdict = (task: any, since: number): string =>
   task.review_verdict && (task.review_verdict.at ?? 0) >= since ? String(task.review_verdict.verdict) : "none";
 
@@ -53,23 +53,23 @@ export const branchWords = (output = "", error = ""): string =>
   (output.includes(error) ? output : `${output}\n${error}`).trim() || "failed";
 
 /**
- * Whether the review among a fanout's branches has asked for changes in this round. The task is read once a reviewer
+ * Whether the review among a fanout's branches has asked for changes in this round. The verdict is read once a reviewer
  * (an agent or prompt branch) has ended, and again only while the server does not answer.
  */
-export function changesAsked(o: { task?: string; since: number; get: (body: { short_id: string }) => Promise<any>; everyMs?: number }): { asked: Promise<void>; ended: (branch: WorkflowNode) => void; end: () => void } {
+export function changesAsked(o: { ref?: string; since: number; read: () => Promise<any>; everyMs?: number }): { asked: Promise<void>; ended: (branch: WorkflowNode) => void; end: () => void } {
   let over = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let tell = () => {};
   const asked = new Promise<void>((resolve) => { tell = resolve; });
   const look = async () => {
-    const task = await o.get({ short_id: o.task! }).catch(() => null);
+    const task = await o.read().catch(() => null);
     if (over) return;
     if (!task) timer = setTimeout(look, o.everyMs ?? 10_000);
     else if (freshVerdict(task, o.since) === "changes") tell();
   };
   return {
     asked,
-    ended: (branch) => { if (!over && o.task && (branch.type === "agent" || branch.type === "prompt")) void look(); },
+    ended: (branch) => { if (!over && o.ref && (branch.type === "agent" || branch.type === "prompt")) void look(); },
     end: () => { over = true; clearTimeout(timer); },
   };
 }

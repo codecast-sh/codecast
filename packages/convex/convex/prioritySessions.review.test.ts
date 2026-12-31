@@ -1,15 +1,15 @@
-// The change-flow review of priority sessions (ct-110815): a killed session
-// keeps nothing armed beside its replacement, no spend cap holds a start, a
-// new session starts hidden, the migration chain runs only during a migration, adopt refuses
-// another priority's session. Synthetic data only.
+// The change-flow review of priority sessions (ct-110815): a killed or closed
+// orchestrator keeps nothing armed and stays closed, adopt refuses another
+// priority's session. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { killConversation } from "./conversations";
-import { performSetThreadState } from "./lib/threadStateWrite";
 import { deleteSessionAsOwner } from "./sessionDelete";
 import { insertPriorityNote } from "./lib/priorityNotes";
 import { sessionFieldsFor } from "./prioritySessions";
-import { doCreate } from "./priorityCreate";
+import { sessionRun } from "./lib/prioritySessionGate";
+import { applyHideTransition } from "./cleanup";
+import { enqueuePendingMessage } from "./pendingMessages";
 import { ADA, DAY, NOW, pri, ps, world } from "./prioritySessions.lifecycle.testkit";
 
 setDefaultTimeout(60_000);
@@ -29,7 +29,7 @@ const queueWake = (w: W, conv: any, status = "pending") => w.t.run((ctx: any) =>
 } as any));
 
 describe("a killed priority session", () => {
-  test("killConversation retires its armed next looks and its queue, so its replacement runs alone", async () => {
+  test("killConversation retires its armed next looks and its queue, and a note after it starts and wakes nothing", async () => {
     const w = await world();
     const a = await w.seat(w.p1, "jx7pri1");
     const look = await armLook(w, a);
@@ -39,10 +39,74 @@ describe("a killed priority session", () => {
     expect((await w.get(a)).inbox_killed_at).toBeDefined();
     expect(["scheduled", "running", "paused"]).not.toContain((await w.get(look)).status);
     expect(await queued(w, a)).toEqual([]);
-    // The next note starts its replacement; A is no longer the priority's session.
-    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake: false, source_kind: "settle" });
-    const b = (await w.get(w.p1)).session_id;
-    expect(String(b)).not.toBe(String(a));
+    const before = await w.started();
+    for (const wake of [false, true]) await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake, source_kind: "settle" });
+    expect(String((await w.get(w.p1)).session_id)).toBe(String(a));
+    expect(await queued(w, a)).toEqual([]);
+    expect(await w.started()).toEqual(before);
+    expect(await w.notes(w.p1)).toHaveLength(2);
+  });
+
+  for (const busy of [false, true]) test(`Close${busy ? " mid-turn" : ""} takes its next looks and queued notes too, a note after it wakes nothing, and its owner writing in it brings it back`, async () => {
+    const w = await world();
+    const a = await w.seat(w.p1, "jx7pri1");
+    const look = await armLook(w, a);
+    const ada = w.t.withIdentity({ subject: `${w.ada}|s` });
+    // Queued while its host was away: two machine messages, and one Ada wrote.
+    await queueWake(w, a);
+    await queueWake(w, a, "held");
+    const hers = await queueWake(w, a);
+    await w.t.run((ctx: any) => ctx.db.patch(hers, { content: "one more thing", human: true }));
+    const at = Date.now();
+    const close = busy ? { inbox_stashed_at: at, inbox_closed_at: at, inbox_stash_hidden: true } : { inbox_dismissed_at: at, inbox_closed_at: at };
+    await w.t.run(async (ctx: any) => { const doc = await ctx.db.get(a); await ctx.db.patch(a, close); await applyHideTransition(ctx, doc, close, { close: true, forceKill: true }); });
+    expect(["scheduled", "running", "paused"]).not.toContain((await w.get(look)).status);
+    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "it shipped", wake: true, source_kind: "listener" });
+    expect((await queued(w, a)).map((m) => m.content)).toEqual(["one more thing"]);
+    expect(await w.t.run(async (ctx: any) => sessionRun(ctx, await ctx.db.get(w.p1)))).toBe(false);
+    expect((await w.t.query(pri.cliShow, { api_token: ADA, short_id: "pri-1" })).priority_session).toEqual({ short_id: "jx7pri1", state: "closed", host_offline: false });
+    await ada.mutation((api as any).dispatch.dispatch, { action: "sendMessage", args: [String(a), "Where are we?", [], "m1"] });
+    expect(await w.t.run(async (ctx: any) => sessionRun(ctx, await ctx.db.get(w.p1)))).toBe(true);
+    // A Close that ended it is undone by her words, and it reads that its next look is armed again (lib/closedTriggers.ts).
+    expect((await queued(w, a)).map((m) => m.content)).toEqual(["one more thing", expect.stringContaining('"next look", next '), "Where are we?"]);
+    expect((await w.get(look)).status).toBe("scheduled");
+    expect((await w.get(a)).stop_record).toBeUndefined();
+  });
+
+  /** The web's Close on a session in flight: the server sets it aside instead of stopping it. */
+  async function closedMidTurn() {
+    const w = await world();
+    const a = await w.seat(w.p1, "jx7pri1");
+    const look = await armLook(w, a);
+    const ada = w.t.withIdentity({ subject: `${w.ada}|s` });
+    await w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { user_id: w.ada, session_id: "uuid-jx7pri1", pid: 1, conversation_id: a, agent_status: "working", agent_status_updated_at: Date.now(), last_heartbeat: Date.now(), started_at: Date.now() } as any));
+    const at = Date.now();
+    const patch = (fields: Record<string, unknown>, action = "patchConversation") => ada.mutation((api as any).dispatch.dispatch, { action, args: [String(a)], patches: { conversations: { [String(a)]: fields } } });
+    await patch({ inbox_dismissed_at: at, inbox_closed_at: at }, "closeSession");
+    expect(await w.get(a)).toMatchObject({ inbox_stashed_at: at, inbox_stash_hidden: true, stop_record: { user_id: w.ada } });
+    expect((await w.get(a)).inbox_dismissed_at).toBeUndefined();
+    expect((await w.get(look)).status).toBe("completed");
+    return { w, a, look, patch };
+  }
+
+  test("closed mid-turn, a machine's message arms nothing and says nothing; the owner's words still do both", async () => {
+    const { w, a, look } = await closedMidTurn();
+    const send = (content: string, fields = {}) => w.t.run(async (ctx: any) => { await enqueuePendingMessage(ctx, await ctx.db.get(a), w.ada, { content, ...fields }); });
+    const report = '<session-message from="jx7aaaa">report</session-message>';
+    await send(report);
+    await send("a firing", { origin: "scheduler" });
+    expect((await w.get(look)).status).toBe("completed");
+    expect((await queued(w, a)).map((m) => m.content)).toEqual([report, "a firing"]);
+    await send("carry on", { human: true });
+    expect((await w.get(look)).status).toBe("scheduled");
+    expect((await queued(w, a)).filter((m) => m.content.includes('"next look"'))).toHaveLength(1);
+  });
+
+  test("closed mid-turn, undoing the close arms its next look again", async () => {
+    const { w, a, look, patch } = await closedMidTurn();
+    await patch({ inbox_dismissed_at: null, inbox_closed_at: null, inbox_stashed_at: null, inbox_stash_hidden: null });
+    expect((await w.get(look)).status).toBe("scheduled");
+    expect((await w.get(a)).stop_record).toBeUndefined();
   });
 
   test("a persistent session that is no priority's still sleeps on a kill: its schedules and queue stay", async () => {
@@ -74,84 +138,6 @@ describe("a killed priority session", () => {
     expect(await queued(w, absorbed)).toEqual([]);
   });
 
-  test("a replaced session writes to the priority as any session of its owner, never as its own", async () => {
-    const w = await world();
-    const a = await w.seat(w.p1, "jx7pri1");
-    await w.t.run((ctx: any) => killConversation(ctx, w.ada, { conversation_id: a, mark_completed: true }));
-    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake: false, source_kind: "settle" });
-    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { written_at: 1 }));
-    expect(await w.t.mutation(pri.cliNotesSeen, { api_token: ADA, short_id: "pri-1", seen_at: Date.now(), conversation_id: "uuid-jx7pri1" })).toMatchObject({ marked: false });
-    await w.t.mutation(pri.cliSet, { api_token: ADA, short_id: "pri-1", done_when: "ten users", conversation_id: "uuid-jx7pri1" });
-    expect((await w.get(w.p1)).written_at).toBe(1);
-  });
-});
-
-/** Ada's priority sessions spent $120 today (UTC: she has no timezone): the old $20 cap's worth, six times over. */
-const spent = (w: W) => w.t.run((ctx: any) => ctx.db.insert("user_usage_daily", {
-  user_id: w.ada, day_start: Math.floor(Date.now() / DAY) * DAY, token_hours: [], spend_hours: Array(24).fill(5), priority_spend_hours: Array(24).fill(5), updated_at: Date.now(),
-}));
-
-describe("no spend cap holds a session start", () => {
-  test("a note after any amount of spend starts the session at once", async () => {
-    const w = await world();
-    await spent(w);
-    const res = await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake: true, source_kind: "settle" });
-    expect(res.session.state).toBe("spawned");
-    expect((await w.get(w.p1)).session_id).toBeDefined();
-  });
-});
-
-describe("a priority session files by its own pins", () => {
-  /** Whether `conv` sits on a shelf of Ada's: its own stash, or her triage row on a team-owned session. */
-  const shelved = (w: W, conv: any): Promise<boolean> => w.t.run(async (ctx: any) => {
-    const c = await ctx.db.get(conv);
-    const triage = await ctx.db.query("session_viewer_triage").withIndex("by_user_conversation", (q: any) => q.eq("user_id", w.ada).eq("conversation_id", conv)).first();
-    return !!(c.inbox_stashed_at || c.inbox_dismissed_at || triage?.inbox_stashed_at || triage?.inbox_dismissed_at);
-  });
-
-  test("a spawned session is stashed nowhere, through a machine wake and its dormant pin", async () => {
-    const w = await world();
-    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "start", wake: true, source_kind: "settle" });
-    const s = (await w.get(w.p1)).session_id;
-    expect(await shelved(w, s)).toBe(false);
-    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "the path moved", wake: true, source_kind: "settle" });
-    await w.t.run(async (ctx: any) => performSetThreadState(ctx, await ctx.db.get(s), "Waiting on the beta's week of use", "dormant"));
-    expect(await shelved(w, s)).toBe(false);
-  });
-});
-
-describe("the migration chain runs only during a migration", () => {
-  test("a pin with no migration under way starts nothing; once none is left the migration ends and later pins start nothing", async () => {
-    const w = await world();
-    const s1 = await w.seat(w.p1, "jx7pri1", { thread_state_status: "dormant" });
-    // No migration started: pri-2 has no session, and pri-1's pin leaves it so.
-    expect(await w.t.mutation(ps.onPrioritySessionPin, { conversation_id: s1 })).toBeNull();
-    expect((await w.get(w.p2)).session_id).toBeUndefined();
-    // A migration: pri-2 starts, then its pin finds none left and ends it.
-    await w.t.mutation(ps.startMigration, { userId: w.ada, apply: true });
-    const s2 = (await w.get(w.p2)).session_id;
-    expect(s2).toBeDefined();
-    expect((await w.get(w.ada)).priority_migration_at).toBeDefined();
-    await w.t.run((ctx: any) => ctx.db.patch(s2, { thread_state_status: "blocked" }));
-    expect(await w.t.mutation(ps.onPrioritySessionPin, { conversation_id: s2 })).toMatchObject({ started: null, remaining: 0 });
-    expect((await w.get(w.ada)).priority_migration_at).toBeUndefined();
-    // A new priority with no session later: a pin starts nothing for it.
-    const p3 = await w.t.run((ctx: any) => ctx.db.insert("priorities", { user_id: w.ada, workspace: w.ws, short_id: "pri-3", title: "New", summary: "", status: "active", refs: [], ai_rank: 3, first_seen_at: NOW, last_active_at: NOW, written_at: NOW, created_at: NOW, updated_at: NOW }));
-    expect(await w.t.mutation(ps.onPrioritySessionPin, { conversation_id: s2 })).toBeNull();
-    expect((await w.get(p3)).session_id).toBeUndefined();
-  });
-
-  test("a migration never restarts a priority whose session its person deleted; its next note does", async () => {
-    const w = await world();
-    const s1 = await w.seat(w.p1, "jx7pri1", { thread_state_status: "dormant" });
-    await w.t.run((ctx: any) => deleteSessionAsOwner(ctx, w.ada, s1));
-    expect((await w.get(w.p1)).session_deleted_at).toBeDefined();
-    expect(await w.t.mutation(ps.startMigration, { userId: w.ada, apply: true })).toMatchObject({ started: "pri-2" });
-    expect((await w.get(w.p1)).session_id).toBeUndefined();
-    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "back on", wake: false, source_kind: "settle" });
-    expect((await w.get(w.p1)).session_id).toBeDefined();
-    expect((await w.get(w.p1)).session_deleted_at).toBeUndefined();
-  });
 });
 
 describe("an ordinary session delete", () => {
@@ -167,7 +153,7 @@ describe("an ordinary session delete", () => {
 describe("adoptPrioritySession", () => {
   const adopt = (w: W, conversation: string) => w.t.mutation(ps.adoptPrioritySession, { priority: "pri-1", conversation, apply: true });
 
-  test("an adopted session is locked as a spawned one is: persistent and private to its owner", async () => {
+  test("an adopted session is locked as a started one is: persistent and private to its owner", async () => {
     const w = await world();
     expect((await w.get(w.adaConv)).team_visibility).toBe("full");
     expect(await adopt(w, "jx7ada1")).toMatchObject({ adopted: true });
@@ -208,31 +194,6 @@ describe("show's unread notes", () => {
     expect(out.notes_since).toHaveLength(52);
     expect(out.notes_since.filter((n: any) => n.text.startsWith("told together"))).toHaveLength(4);
     expect(out.notes_more).toBe(1);
-  });
-});
-
-describe("a teammate's create --owner", () => {
-  test("starts the owner's session with the short first turn: the brief says a teammate created it, judged like any other", async () => {
-    const w = await world();
-    await w.t.run((ctx: any) => ctx.db.patch(w.ada, { github_username: "ada" }));
-    const res: any = await w.t.run((ctx: any) => doCreate(ctx, w.bea, { workspace: w.ws, title: "Hire a designer", owner: "@ada" }));
-    expect(res.error).toBeUndefined();
-    const p: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Hire a designer")).first());
-    const brief = await w.briefOf(p.session_id);
-    expect(brief).toContain("Why it was started: Bea created it for them, so it is theirs to take on or set aside.");
-    expect(brief).toContain("one the listener started from a call, or a teammate filed, gets the same judgment");
-  });
-
-  test("the teammate's typed line stays out of the owner's brief", async () => {
-    const w = await world();
-    await w.t.run((ctx: any) => ctx.db.patch(w.ada, { github_username: "ada" }));
-    const origin = 'Bea created it from session jx7bea1, after typing: "private words of Bea".';
-    await w.t.run((ctx: any) => doCreate(ctx, w.bea, { workspace: w.ws, title: "Hire a designer", owner: "@ada", origin }));
-    const p: any = await w.t.run((ctx: any) => ctx.db.query("priorities").filter((q: any) => q.eq(q.field("title"), "Hire a designer")).first());
-    const brief = await w.briefOf(p.session_id);
-    expect(brief).toContain("Why it was started: Bea created it for them, so it is theirs to take on or set aside.");
-    expect(brief).not.toContain("private words of Bea");
-    expect(brief).not.toContain("jx7bea1");
   });
 });
 
@@ -308,5 +269,56 @@ describe("every write by a priority's own session bumps written_at", () => {
     const res = await w.t.mutation(pri.cliMoveSession, { api_token: ADA, session: "jx7ada1", short_id: "pri-2", conversation_id: "uuid-jx7pri1" });
     expect(res.error).toBeUndefined();
     expect((await w.get(w.p1)).written_at).toBeGreaterThan(1);
+  });
+});
+
+describe("a closed orchestrator and what others send it", () => {
+  const ends = { killed: { inbox_killed_at: NOW }, closed: { inbox_dismissed_at: NOW, inbox_closed_at: NOW }, completed: { status: "completed" } };
+  for (const [name, patch] of Object.entries(ends)) test(`${name}: another session's send is refused, an automatic one waits held, and neither wakes it; its owner's message does and takes the note along`, async () => {
+    const w = await world();
+    const a = await w.seat(w.p1, "jx7pri1", patch);
+    const before = await w.get(a);
+    const send = (args: object) => w.t.mutation(api.pendingMessages.sendSessionMessage, { to: "jx7pri1", api_token: ADA, body: "the fix is in", ...args } as any);
+    await expect(send({ from: "jx7ada1", wake: true })).rejects.toThrow('cast priorities tell pri-1');
+    expect(await queued(w, a)).toEqual([]);
+
+    const enqueue = (fields: object) => w.t.run(async (ctx: any) => enqueuePendingMessage(ctx, await ctx.db.get(a), w.ada, { content: "x", ...fields } as any));
+    await enqueue({ content: "a trigger fired", origin: "scheduler" });
+    await enqueue({ content: "a worker settled" });
+    expect((await queued(w, a, ["held"])).map((m) => m.content)).toEqual(["a trigger fired", "a worker settled"]);
+    expect(await w.get(a)).toEqual(before);
+
+    await enqueue({ content: "Where are we?", human: true });
+    expect((await queued(w, a, ["pending"])).map((m) => m.content).sort()).toEqual(["Where are we?", "a trigger fired", "a worker settled"]);
+    expect(await w.t.run(async (ctx: any) => sessionRun(ctx, await ctx.db.get(w.p1)))).toBe(true);
+  });
+
+  test("Done in the app closes it by the same rule: what an automation sends waits held, and its owner's message brings it back with it", async () => {
+    const w = await world();
+    const a = await w.seat(w.p1, "jx7pri1");
+    await w.t.run(async (ctx: any) => {
+      const patch = { inbox_dismissed_at: NOW };
+      const doc = await ctx.db.get(a);
+      await ctx.db.patch(a, patch);
+      await applyHideTransition(ctx, doc, patch, { forceKill: true, cause: "web:killSession" });
+    });
+    expect((await w.get(a)).inbox_killed_at).toBeDefined();
+    const enqueue = (fields: object) => w.t.run(async (ctx: any) => enqueuePendingMessage(ctx, await ctx.db.get(a), w.ada, { content: "x", ...fields } as any));
+    await enqueue({ content: "a trigger fired", origin: "scheduler" });
+    expect((await queued(w, a, ["held"])).map((m) => m.content)).toEqual(["a trigger fired"]);
+    await enqueue({ content: "Where are we?", human: true });
+    expect((await queued(w, a, ["pending"])).map((m) => m.content).sort()).toEqual(["Where are we?", "a trigger fired"]);
+    expect((await w.get(a)).inbox_killed_at).toBeUndefined();
+  });
+
+  test("a running one, and a closed session that runs no priority, take a session's send as before", async () => {
+    const w = await world();
+    const running = await w.seat(w.p1, "jx7pri1");
+    const other = await w.conv("jx7oth1", { inbox_killed_at: NOW });
+    for (const [to, conv] of [["jx7pri1", running], ["jx7oth1", other]] as const) {
+      await w.t.mutation(api.pendingMessages.sendSessionMessage, { to, from: "jx7ada1", api_token: ADA, body: "hi", wake: true } as any);
+      expect(await queued(w, conv, ["pending"])).toHaveLength(1);
+    }
+    expect((await w.get(other)).inbox_killed_at).toBeUndefined();
   });
 });

@@ -98,6 +98,33 @@ describe("legitimate setup files still transfer", () => {
   });
 });
 
+describe("a written copy list is the whole list", () => {
+  beforeEach(() => {
+    write(repo, ".env", "SECRET\n");
+    write(repo, ".env.local", "LOCAL\n");
+  });
+
+  test("copy = [] sends no .env file, and an agent's own file still goes", () => {
+    write(repo, ".codecast/workspace.toml", "[setup]\ncopy = []\n");
+    expect(copy()).toEqual([]);
+    expect(scheduled).toEqual([]);
+    write(repo, "CLAUDE.local.md", "notes\n");
+    expect(copy()).toEqual(["CLAUDE.local.md"]);
+  });
+
+  test("a manifest with no copy key still sends the .env family", () => {
+    write(repo, ".codecast/workspace.toml", '[setup]\ninstall = ["true"]\n');
+    expect(copy().sort()).toEqual([".env", ".env.local"]);
+  });
+
+  test("a manifest that is there but cannot be opened sends nothing and says so", () => {
+    fs.mkdirSync(path.join(repo, ".codecast/workspace.toml"), { recursive: true });
+    expect(copy()).toEqual([]);
+    expect(scheduled).toEqual([]);
+    expect(warnings.join("\n")).toContain("invalid workspace manifest");
+  });
+});
+
 describe("a repository cannot widen the transfer", () => {
   test.each([
     "../outside",

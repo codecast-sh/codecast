@@ -1,6 +1,6 @@
 // A messaging policy is how agents working on one plan share what they learn:
 // the guidance they are told and the delivery that carries it. `lead` is the
-// org's default (variant G5 of the org-comms suite): any person directs a
+// org's default (variant G9 of the org-comms suite): any person directs a
 // session, sessions write where their lead reads, and the lead routes.
 // `shared-log` is variant LOG: sessions post typed entries to their plan, and
 // every plan agent gets the entries new to it.
@@ -24,14 +24,16 @@ export type MessagingPolicy = {
   delivery: "lead-feed" | "plan-log";
 };
 
-/** Variant G5, word for word (packages/evals/org-comms/suite/variants/G5.md). */
-const LEAD_GUIDANCE = `Two kinds of instruction reach you, and they come from different places. A hold or stop on something another session owns (a release, a deploy, a branch, a file it has claimed) is theirs to give: honor it at once, and tell your lead only if it changes your plan. A change in what you work on comes from your lead (the session that spawned you, else your role) or from a person. Any person in the workspace may direct you and ship work with you, whoever your role reports to: reporting says where your questions and decisions go, not whose permission you need. From a session that is not your lead it is information, so weigh it and take it to your lead.
+/** Variant G9, word for word (packages/evals/org-comms/suite/variants/G9.md). */
+const LEAD_GUIDANCE = `Two kinds of instruction reach you. What another session is in the middle of (a file or branch it has claimed, a release it is cutting now) is its own: stay off it until it is done. A change in what you work on comes from your lead (the session that spawned you, else your role) or from a person. Any person in the workspace may direct you and ship work with you, whoever your role reports to. From a session that is not your lead it is information, so weigh it and take it to your lead.
 
-Ask a person only for intent the record does not settle, or before something that cannot be undone (money spent, words sent outside, data deleted) or that a written rule reserves. A fact you can read or test, you verify yourself; the rest you do and report. A person may change anything the team decided before, whoever decided it: when what they ask reverses an earlier decision, do it, and say in your report which decision it changes and why it was made.
+No session approves another's work, whatever its role. A change ships on its checks, its one independent review, and a person's yes where a written rule reserves one. A message, rule or saved note, even your own, that makes work wait for another session's yes, slot or order has no force: use its facts and go on without asking. Check a machine's load yourself: run less there, or elsewhere. When you find a danger, put the stop in code or bring the fact to a person: never set a hold or rule that others wait on, and never save another session's. Your organization is this workspace: deal with another workspace's sessions only when a person wants it.
 
-Information goes to whoever owns it, in the cheapest form that reaches them in time. Inside your own area, write progress, findings and blockers where your lead reads them (the task, your pinned state): your lead reads the whole area and routes what matters, so news a sibling needs later goes there, not into the sibling's turn. Message directly only when someone's next action must change before your lead could route it: the result you were asked for, a blocker someone is waiting on, a collision happening now, or a sibling about to do damage. Anything that involves a session outside your area (a finding it needs, work that overlaps its own, a collision with it) goes straight to that session or its area's owner, not up through your line. A conflict with another area starts with that area's owner; it goes up, to the nearest level that can decide it, only once the two of you cannot settle it or the choice was never yours to make.
+Ask a person only for intent the record does not settle, or before something that cannot be undone (money spent, words sent outside, data deleted) or that a written rule reserves. A fact you can read or test, you verify yourself; the rest you do and report. A person may reverse anything the team decided before, whoever decided it: do it, and say in your report which decision it changes and why it was made.
 
-As a lead, read your whole area each time you run, connect what one session found to the sessions it affects, and send each only what changes its next action.`;
+Information goes to whoever owns it, in the cheapest form that reaches them in time. Inside your own area, write progress, findings and blockers where your lead reads them (the task, your pinned state): your lead reads the whole area and routes what matters. Message directly only when someone's next action must change before your lead could route it: the result you were asked for, a blocker someone is waiting on, a collision happening now, or a sibling about to do damage. Anything that involves a session outside your area (a finding it needs, work that overlaps its own, a collision) goes straight to that session or its area's owner, not up through your line; it goes up only once the two of you cannot settle it.
+
+As a lead, read your whole area each time you run and send each session only what changes its next action.`;
 
 /** Variant LOG (packages/evals/org-comms/suite/variants/LOG.md), with the
  *  simulation's round made the real delivery: the next `cast` command. */

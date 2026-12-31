@@ -33,7 +33,7 @@ Not everything should travel. Dependency folders are rebuilt on the machine, bec
 
 ```figure
 TravelFigure
-What a cloud start carries. Tracked files always travel, whatever their size; .env files travel too, since both machines are yours.
+What a cloud start carries. Tracked files always travel, whatever their size; an untracked key or .env file travels when your project lists it, or with no list only .env and .env.local.
 ```
 
 Agents can start cloud sessions too. One that fans out five tasks gets five worktrees from a single snapshot, so all five start from the same instant of your work (for an agent, that is `cast spawn --cloud`).
@@ -107,7 +107,7 @@ MoveNotice
 What the agent reads after a move.
 ```
 
-**Run here**, on any laptop, brings a cloud session home without interrupting a turn in progress. And when your laptop is under sustained pressure (memory, CPU, or load for a minute or more), the **Resources** page offers to offload sessions to a cloud machine, spreads them for you, and waits for you to confirm. On the iPhone app, tap the machine in a session's header to move it.
+**Run here**, on any laptop, brings a cloud session home without interrupting a turn in progress. If you would rather not wait for the turn, **Move now** interrupts it, and the agent picks it up again on the laptop. And when your laptop is under sustained pressure (memory, CPU, or load for a minute or more), the **Resources** page offers to offload sessions to a cloud machine, spreads them for you, and waits for you to confirm. On the iPhone app, tap the machine in a session's header to move it.
 
 ![A Codex session running on a cloud machine, with its browser tab, in the same inbox as the laptop's sessions.](/blog/field-manual/film-remote.webp#wide "A cloud session sits in the same inbox as everything on your laptop, browser tab and all.")
 

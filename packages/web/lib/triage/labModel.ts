@@ -27,6 +27,8 @@ export interface LabFacts {
   sessionError: boolean;
   unresponsive: boolean;
   queued: boolean;
+  /** The queued message waits on a terminal screen only the person can clear. */
+  held: boolean;
   worker: boolean;
   loop: boolean;
   trigger: LabTrigger;
@@ -45,7 +47,7 @@ export interface LabFacts {
 
 export const LAB_DEFAULTS: LabFacts = {
   messages: true, agent: "idle", question: false, decide: false, declared: "none", verdict: "none",
-  apiError: "none", sessionError: false, unresponsive: false, queued: false, worker: false, loop: false,
+  apiError: "none", sessionError: false, unresponsive: false, queued: false, held: false, worker: false, loop: false,
   trigger: "none", parked: "none", backgroundTask: false, claimOld: false, pr: "none", rest: "none",
   pinned: false, stashed: false, snooze: "none", killed: false, anchor: false, unread: true,
 };
@@ -73,6 +75,7 @@ export function runLab(f: LabFacts, now: number): LabResult {
     isIdle,
     awaitingInput: f.question && f.messages,
     hasPending: f.queued,
+    sendHeld: f.queued && f.held,
     isUnresponsive: f.unresponsive,
     messageCount,
     killed: f.killed,
@@ -111,6 +114,7 @@ export function runLab(f: LabFacts, now: number): LabResult {
     sessionError: f.sessionError,
     unresponsive: f.unresponsive,
     hasPending: f.queued,
+    sendHeld: placementInput.sendHeld,
     childProducing: f.worker,
     loopArmed: f.loop,
     loopWakeAt: f.loop ? now + 25 * 60_000 : null,
@@ -141,6 +145,7 @@ export const LAB_SCENARIOS: LabScenario[] = [
   { id: "running", title: "Agent is mid-turn", facts: { agent: "working" }, expect: "running", expectSection: "agent" },
   { id: "starting", title: "Just launched", facts: { agent: "starting" }, expect: "starting", expectSection: "agent" },
   { id: "sending", title: "You sent a message it hasn't picked up", facts: { agent: "idle", queued: true }, expect: "sending", expectSection: "agent" },
+  { id: "held", title: "Your message waits on a terminal screen", facts: { agent: "starting", queued: true, held: true }, expect: "held", expectSection: "you" },
   { id: "question", title: "Asked a question (AskUserQuestion)", facts: { question: true }, expect: "question", expectSection: "you" },
   { id: "permission", title: "Waiting on a permission prompt", facts: { agent: "permission_blocked" }, expect: "permission", expectSection: "you" },
   { id: "decide", title: "Queued a cast decide", facts: { decide: true }, expect: "decide", expectSection: "you" },

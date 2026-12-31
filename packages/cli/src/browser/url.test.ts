@@ -9,7 +9,8 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { sameDocument } from "./url.js";
+import { BLOCKED_NAV_SCHEMES } from "./bridge/guardrails.js";
+import { sameDocument, typedUrl } from "./url.js";
 
 describe("sameDocument — treated as already loaded", () => {
   test("identical urls", () => {
@@ -76,5 +77,33 @@ describe("sameDocument — must navigate", () => {
   test("anything unparseable, rather than guessing", () => {
     expect(sameDocument("not a url", "not a url")).toBe(false);
     expect(sameDocument("about:blank", "https://a.test")).toBe(false);
+  });
+});
+
+describe("typedUrl", () => {
+  test.each([
+    // A host with a port names no scheme: http on this machine, https elsewhere.
+    ["localhost:3207", "http://localhost:3207"],
+    ["localhost:3207/inbox", "http://localhost:3207/inbox"],
+    ["LOCALHOST:3207?a=1", "http://LOCALHOST:3207?a=1"],
+    ["127.0.0.1:3207#top", "http://127.0.0.1:3207#top"],
+    ["[::1]:3207", "http://[::1]:3207"],
+    ["localhost:443", "https://localhost:443"],
+    ["local.1.codecast.sh:3207", "https://local.1.codecast.sh:3207"],
+    ["myhost:8080/x", "https://myhost:8080/x"],
+    // No port.
+    ["x.com", "https://x.com"],
+    ["localhost/a", "https://localhost/a"],
+    ["local.1.codecast.sh/inbox", "https://local.1.codecast.sh/inbox"],
+    ["x.com/?next=http://y.com", "https://x.com/?next=http://y.com"],
+  ])("%s goes to %s", (typed, url) => expect(typedUrl(typed)).toBe(url));
+
+  test.each(["http://localhost:3207", "https://x.com", "HTTP://x.com", "chrome-extension://abc/p.html", "about:blank", "data:1", "data:text/html,hi", "blob:https://x.com/1", "javascript:1", "mailto:a@b.c", "localhost:x"])(
+    "%s stays as typed", (typed) => expect(typedUrl(typed)).toBe(typed));
+
+  test("every blocked scheme reaches the block list as typed, digits after it or tabs inside it", () => {
+    for (const scheme of BLOCKED_NAV_SCHEMES) {
+      for (const typed of [`${scheme}:1`, `${scheme}://x`, `${scheme.toUpperCase()}:x`, `${scheme[0]}\t${scheme.slice(1)}:///x`]) expect(typedUrl(typed)).toBe(typed);
+    }
   });
 });

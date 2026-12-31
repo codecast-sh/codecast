@@ -70,4 +70,14 @@ function bundleRefusal({ feedVersion, bundleVersion, runningVersion, force = fal
   return null;
 }
 
-module.exports = { cmpVersions, parseFeed, parseWinFeed, plistVersion, bundleRefusal };
+// Our Apple Developer Team ID: a bundle swapped into /Applications must be signed by us.
+const MAC_TEAM_ID = "WRG9THCK9Q";
+
+// What codesign is asked of an extracted bundle: intact, and signed by our team's certificate on a chain to Apple. The
+// TeamIdentifier `codesign -dv` prints is text the signer wrote, so it decides nothing.
+function bundleSignatureArgs(appPath) {
+  const requirement = `anchor apple generic and identifier "sh.codecast.desktop" and certificate leaf[subject.OU] = "${MAC_TEAM_ID}"`;
+  return ["--verify", "--strict", "--deep", `-R=${requirement}`, appPath];
+}
+
+module.exports = { bundleSignatureArgs, cmpVersions, parseFeed, parseWinFeed, plistVersion, bundleRefusal };

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { authRenderDecision, localBootTrust, shouldClearMemoryFor, shouldReleaseSplash } from "./authTrust";
+import { authRenderDecision, localBootTrust, nextViewerGuard, shouldClearMemoryFor, shouldReleaseSplash } from "./authTrust";
 
 const id = { principalId: "userA", subject: "userA|sess1" };
 
@@ -214,5 +214,30 @@ describe("shouldReleaseSplash", () => {
 
   test("storage failure still releases so the error is reachable", () => {
     expect(shouldReleaseSplash({ hydrated: true, authDecision: "storage-failure" })).toBe(true);
+  });
+});
+
+describe("nextViewerGuard: when a document of the session must come down", () => {
+  const signedIn = { trustedSubject: "userA|s1", isLoading: false, isAuthenticated: true };
+  const signedOut = { trustedSubject: null, isLoading: false, isAuthenticated: false };
+
+  test("the boot that finds nobody signed in closes nothing", () => {
+    expect(nextViewerGuard(null, signedOut)).toEqual({ held: null, close: false });
+  });
+  test("signing in closes nothing and remembers who", () => {
+    expect(nextViewerGuard(null, signedIn)).toEqual({ held: "userA|s1", close: false });
+    expect(nextViewerGuard("userA|s1", signedIn)).toEqual({ held: "userA|s1", close: false });
+  });
+  test("the session ending (the button, or the server ending it) closes it, once", () => {
+    const first = nextViewerGuard("userA|s1", signedOut);
+    expect(first).toEqual({ held: null, close: true });
+    expect(nextViewerGuard(first.held, signedOut)).toEqual({ held: null, close: false });
+  });
+  test("a token that is still being resolved is not a sign-out", () => {
+    expect(nextViewerGuard("userA|s1", { trustedSubject: null, isLoading: true, isAuthenticated: false })).toEqual({ held: "userA|s1", close: false });
+    expect(nextViewerGuard("userA|s1", { trustedSubject: null, isLoading: false, isAuthenticated: true })).toEqual({ held: "userA|s1", close: false });
+  });
+  test("another account taking over closes it", () => {
+    expect(nextViewerGuard("userA|s1", { trustedSubject: "userB|s9", isLoading: false, isAuthenticated: true })).toEqual({ held: "userB|s9", close: true });
   });
 });

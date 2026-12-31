@@ -2,6 +2,7 @@
 // ctx.storage.store lives here as httpActions; http.ts just routes to these.
 // Data logic is artifacts.ts, presentation is artifactPages.ts.
 
+import { HELD_BOUND_MS, sayingWhenItCloses } from "./lib/heldCopies";
 import { httpAction, action } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -16,18 +17,18 @@ import {
   lineDiff,
   accessSummary,
   teamGateRefusal,
+  contentTypeFor,
 } from "./lib/artifactRules";
 import { newSecret, newSlug } from "./lib/slug";
 import {
   brandArtifactHtml,
   passwordGatePage,
   emailGatePage,
-  expiredPage,
-  teamGatePage,
   sourcePage,
   diffPage,
 } from "./artifactPages";
 import { editorPage } from "./artifactEditorPage";
+import { expiredPage, memberGatePage } from "./artifactGatePages";
 import { renderMarkdownDocument, restyleMarkdownDocument } from "./artifactMarkdown";
 import { injectBase, keyedFolder, readKeyedPath } from "./lib/pageKeyPath";
 import { mediaBucketFromEnv, r2Presign } from "./lib/r2";
@@ -39,10 +40,10 @@ import { addressMarkupPictures, addressPagePictures, canNamePictures, isPagePict
 import { appIconProblem, appIconSize, parsePageApp, type PageApp } from "@codecast/shared/contracts/pageApp";
 import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
-import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
+import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageKeeps, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
 import { injectPageTheme } from "@codecast/shared/render";
-import { sha256Hex, passwordHash, kTokenFor, eTokenFor } from "./lib/artifactGates";
-
+import { sha256Hex, passwordMatches, storedPassword, isMemberGated, isReaderKey, kTokenFor, eTokenFor, nameWhenShut } from "./lib/artifactGates";
+import { ownFileBlob, ownFileUrl } from "./lib/storageUrl";
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -143,46 +144,6 @@ function apiBaseFrom(request: Request): string {
   return /^(localhost|127\.)/.test(url.hostname) ? url.origin : `https://${url.host}`;
 }
 
-const CONTENT_TYPES: Record<string, string> = {
-  html: "text/html; charset=utf-8",
-  htm: "text/html; charset=utf-8",
-  css: "text/css; charset=utf-8",
-  js: "text/javascript; charset=utf-8",
-  mjs: "text/javascript; charset=utf-8",
-  json: "application/json",
-  txt: "text/plain; charset=utf-8",
-  md: "text/plain; charset=utf-8",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  svg: "image/svg+xml",
-  webp: "image/webp",
-  avif: "image/avif",
-  bmp: "image/bmp",
-  ico: "image/x-icon",
-  woff: "font/woff",
-  woff2: "font/woff2",
-  ttf: "font/ttf",
-  otf: "font/otf",
-  mp4: "video/mp4",
-  webm: "video/webm",
-  mov: "video/quicktime",
-  m4v: "video/mp4",
-  mp3: "audio/mpeg",
-  m4a: "audio/mp4",
-  ogg: "audio/ogg",
-  wav: "audio/wav",
-  pdf: "application/pdf",
-  wasm: "application/wasm",
-  csv: "text/csv; charset=utf-8",
-};
-
-function contentTypeFor(path: string): string {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  return CONTENT_TYPES[ext] ?? "application/octet-stream";
-}
-
 /** Normalize a bundle-relative path; null = rejected. Blocks traversal,
  * absolute paths, our reserved `_v/` versioned-asset and `_k/` key
  * namespaces, and the page's `_data` route. */
@@ -208,6 +169,8 @@ type AccessInput = {
   edit_mode?: string;
   show_session?: boolean;
   comments?: boolean;
+  /** true: a page this publish creates opens only for its card's team (`cast decide`). false: open it to anyone with its link. */
+  card_only?: boolean;
 };
 
 /** Plain access flags → the pre-hashed patch the mutations accept. */
@@ -215,10 +178,12 @@ async function buildAccessSet(
   access: AccessInput,
   slug: string,
   existingEditUrl: string | null,
+  /** What the page stores for its password now. */
+  currentPassword: string | null | undefined,
 ): Promise<Record<string, unknown>> {
   const set: Record<string, unknown> = {};
   if (access.password !== undefined) {
-    set.password_hash = access.password === null || access.password === "" ? null : await passwordHash(access.password, slug);
+    set.password_hash = access.password === null || access.password === "" ? null : await storedPassword(access.password, slug, currentPassword);
   }
   if (access.email_gate !== undefined) set.email_gate = !!access.email_gate;
   if (access.expires_in_ms !== undefined) {
@@ -231,6 +196,7 @@ async function buildAccessSet(
   }
   if (access.show_session !== undefined) set.hide_session = !access.show_session;
   if (access.comments !== undefined) set.comments_disabled = !access.comments;
+  if (access.card_only !== undefined) set.card_only = !!access.card_only;
   return set;
 }
 
@@ -249,7 +215,8 @@ async function buildAccessSet(
 export const MEDIA_POINTER_TYPE = "application/vnd.cast.media+json";
 const MEDIA_EXT = /^(mp4|webm|mov|m4v|mp3|m4a|ogg|wav)$/;
 const MEDIA_MAX_BYTES = 2 * 1024 * 1024 * 1024;
-
+/** How long an upload address may be used. An upload that began inside it runs to its end. */
+const MEDIA_UPLOAD_SECONDS = 300;
 /** A media URL this deployment minted (so a pointer can never redirect elsewhere). */
 function isOwnMediaUrl(url: unknown): url is string {
   const cfg = mediaBucketFromEnv();
@@ -270,7 +237,7 @@ export function mediaDownloadName(asked: string | null, assetPath: string): stri
 
 export const mediaSign = httpAction(async (ctx, request) => {
   try {
-    const { api_token, sha256, size, ext } = await request.json();
+    const { api_token, sha256, size, ext, create_only } = await request.json();
     const who = api_token ? await ctx.runQuery(internal.artifacts.verify, { api_token }) : null;
     if (!who) return json({ error: "Unauthorized" }, 401);
     if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) return json({ error: "Bad sha256" }, 400);
@@ -279,12 +246,23 @@ export const mediaSign = httpAction(async (ctx, request) => {
     const cfg = mediaBucketFromEnv();
     if (!cfg) return json({ error: "Media hosting is not configured on this server" }, 501);
     const key = `media/${sha256}.${ext}`;
-    const sign = (method: "HEAD" | "PUT", expiresSeconds: number) => r2Presign(cfg, method, key, expiresSeconds);
     const url = `${cfg.publicBase}/${key}`;
     // Same bytes already stored: nothing to upload.
-    const head = await fetch(await sign("HEAD", 60), { method: "HEAD" });
+    const head = await fetch(await r2Presign(cfg, "HEAD", key, 60), { method: "HEAD", redirect: "manual" });
     if (head.ok && Number(head.headers.get("content-length")) === size) return json({ url, exists: true });
-    return json({ url, exists: false, upload_url: await sign("PUT", 3600), content_type: contentTypeFor(`x.${ext}`) });
+    // Pages already show what is stored here, so it is never signed for writing again: these are not the bytes the hash names.
+    if (head.ok) return json({ error: "A different file is already stored under this file's address" }, 409);
+    // A store in trouble may be hiding a file that is there.
+    if (head.status !== 404) return json({ error: "Media hosting did not answer, try again" }, 503);
+    const content_type = contentTypeFor(`x.${ext}`);
+    // Several publishers can observe the same 404, so a write to the hash's address is signed create-only. A CLI from
+    // before `create_only` does not send that header: its file gets an address nobody else can name, so it overwrites nothing.
+    if (create_only !== true) {
+      const own = `media/${Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("")}.${ext}`;
+      return json({ url: `${cfg.publicBase}/${own}`, exists: false, upload_url: await r2Presign(cfg, "PUT", own, MEDIA_UPLOAD_SECONDS), content_type });
+    }
+    const upload_url = await r2Presign(cfg, "PUT", key, MEDIA_UPLOAD_SECONDS, undefined, undefined, { "if-none-match": "*" });
+    return json({ url, exists: false, upload_url, content_type });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Internal error" }, 500);
   }
@@ -480,17 +458,27 @@ export const publish = httpAction(async (ctx, request) => {
     const kind = rawKind === "markdown" || rawKind === "bundle" ? rawKind : "html";
     if (kind !== "bundle" && typeof content !== "string") return json({ error: "Missing content" }, 400);
     if (kind === "bundle" && (!Array.isArray(files) || !files.length)) return json({ error: "Bundle publish needs files[]" }, 400);
-
     const who = await ctx.runQuery(internal.artifacts.verify, { api_token });
     if (!who) return json({ error: "Unauthorized" }, 401);
     const refusal = await ctx.runQuery(internal.managedDevices.publishRefusal, { api_token });
     if (refusal) return json({ error: refusal }, 403);
 
+    // Provenance.
+    let sessionShortId: string | undefined;
+    let sessionConversationId: string | undefined;
+    if (typeof session_ref === "string" && session_ref) {
+      const resolved = await ctx.runQuery(internal.artifacts.resolveSessionRef, { ref: session_ref, user_id: who.user_id });
+      if (resolved) {
+        sessionShortId = resolved.short_id;
+        sessionConversationId = resolved.conversation_id;
+      }
+    }
+
     // Resolve the row this publish updates (slug is the password-hash salt, so
     // it must exist before hashing). Create path: pre-mint slug + owner_key.
     const existing =
       !force_new && source_path
-        ? await ctx.runQuery(internal.artifacts.byUserPath, { user_id: who.user_id, source_path })
+        ? await ctx.runQuery(internal.artifacts.byUserPath, { user_id: who.user_id, source_path, session: sessionConversationId as never, card: access?.card_only !== undefined })
         : null;
     let slug = existing?.slug;
     let ownerKey = existing?.owner_key;
@@ -512,7 +500,6 @@ export const publish = httpAction(async (ctx, request) => {
     if (total > MAX_ARTIFACT_BYTES) {
       return json({ error: `${kind === "bundle" ? "Bundle" : "The page with its pictures"} is ${(total / 1024 / 1024).toFixed(1)}MB — the limit is ${MAX_ARTIFACT_MB}MB total.` }, 413);
     }
-
     if (kind === "markdown") {
       sourceText = movePagePictures(content, read.moved);
       contentHash = await pageHash(sourceText, assetInputs);
@@ -546,7 +533,6 @@ export const publish = httpAction(async (ctx, request) => {
       docHtml = movePagePictures(content, read.moved);
       contentHash = await pageHash(docHtml, assetInputs);
     }
-
     const size = new TextEncoder().encode(docHtml).byteLength;
     if (size > MAX_DOCUMENT_BYTES) {
       return json({ error: `The page is ${(size / 1024 / 1024).toFixed(1)}MB — the limit is ${MAX_DOCUMENT_MB}MB for the html itself. Move inlined images and data into files beside it and publish the folder (up to ${MAX_ARTIFACT_MB}MB).` }, 413);
@@ -557,7 +543,7 @@ export const publish = httpAction(async (ctx, request) => {
     if (access && typeof access === "object") {
       const existingEditUrl = existing?.edit_mode === "link" && existing?.edit_key ? "set" : null;
       try {
-        accessSet = await buildAccessSet(access as AccessInput, slug, existingEditUrl);
+        accessSet = await buildAccessSet(access as AccessInput, slug, existingEditUrl, existing?.password_hash);
       } catch (e) {
         return json({ error: e instanceof Error ? e.message : "Invalid access flags" }, 400);
       }
@@ -570,7 +556,7 @@ export const publish = httpAction(async (ctx, request) => {
     const { app, data } = split as { app?: PageApp; data: any };
     const iconProblem = await appIconProblem(app, assetInputs, async (f) => {
       if (f.bytes) return f.bytes.subarray(0, 24);
-      const blob = f.upload ? await ctx.storage.get(f.upload.storage_id) : null;
+      const blob = f.upload ? await ownFileBlob(ctx, f.upload.storage_id) : null;
       return blob ? new Uint8Array(await blob.slice(0, 24).arrayBuffer()) : null;
     });
     if (iconProblem) return json({ error: `cast-data.json: ${iconProblem}` }, 400);
@@ -592,17 +578,6 @@ export const publish = httpAction(async (ctx, request) => {
       if (!checked.ok) return json({ error: `cast-data.json: ${checked.error}` }, 400);
       dataSet = { workspace: checked.workspace, queries: checked.queries, ...(checked.state ? { state: checked.state } : {}) };
       contentHash = await withDataHash(contentHash, JSON.stringify(dataSet));
-    }
-
-    // Provenance.
-    let sessionShortId: string | undefined;
-    let sessionConversationId: string | undefined;
-    if (typeof session_ref === "string" && session_ref) {
-      const resolved = await ctx.runQuery(internal.artifacts.resolveSessionRef, { ref: session_ref, user_id: who.user_id });
-      if (resolved) {
-        sessionShortId = resolved.short_id;
-        sessionConversationId = resolved.conversation_id;
-      }
     }
 
     // Evidence (the-line.md L6): --task / --plan, else the publishing
@@ -630,13 +605,21 @@ export const publish = httpAction(async (ctx, request) => {
       plan_id: binding.plan_id,
       data_workspace: dataSet?.workspace,
     });
+    // Live data goes on a closed page or an open one: how a page there is stands after this publish, or how a new one starts.
+    const newPageClosed: boolean = !!dataSet && !gate && !existing && (await ctx.runQuery(internal.pageData.newPageClosed, {
+      user_id: who.user_id,
+      source_path: source_path || undefined,
+      session: sessionConversationId as never,
+      force_new: !!force_new,
+      card_only: accessSet?.card_only as boolean | undefined,
+    }));
     if (gate) {
       const refusal = teamGateRefusal(gate.team_name, (accessSet ?? {}) as { edit_mode?: string });
       if (refusal) return json({ error: refusal }, 403);
       accessSet = { ...(accessSet ?? {}), team_gate: gate.team_id };
-    } else if (dataSet) {
+    } else if (dataSet && !(existing ? existing.card_gate && access?.card_only !== false : newPageClosed)) {
       // Live data from a team that turned public sharing off never goes on an
-      // open page, whatever device publishes it (a team-gated page is not open).
+      // open page, whatever device publishes it (a member-gated page is not open).
       const refusal = await ctx.runQuery(internal.managedDevices.publishRefusal, { api_token, workspace: dataSet.workspace });
       if (refusal) return json({ error: refusal }, 403);
     }
@@ -653,6 +636,7 @@ export const publish = httpAction(async (ctx, request) => {
         version: existing.version,
         updated: true,
         unchanged: true,
+        card_only: !!existing.card_gate && accessSet?.card_only !== false,
         manage_url: ownerKey ? `${url}#o=${ownerKey}` : url,
         ...(dataSet ? { data: { workspace: dataSet.workspace, queries: dataSet.queries.length, state: dataSet.state?.map((c) => c.id) ?? [] } } : {}),
       });
@@ -682,7 +666,6 @@ export const publish = httpAction(async (ctx, request) => {
         /* bad thumb never blocks a publish */
       }
     }
-
     const result = await ctx.runMutation(internal.artifacts.upsertFromPublish, {
       user_id: who.user_id,
       storage_id: storageId,
@@ -698,6 +681,7 @@ export const publish = httpAction(async (ctx, request) => {
       slug,
       owner_key: ownerKey,
       access: accessSet as never,
+      closed: newPageClosed || undefined,
       assets: assets as never,
       thumb_storage_id: thumbStorageId,
       task_id: binding.task_id,
@@ -742,8 +726,7 @@ export const unlock = httpAction(async (ctx, request) => {
     if (limited) return limited;
     const artifact = await ctx.runQuery(internal.artifacts.bySlug, { slug });
     if (!artifact?.password_hash) return json({ error: "Not found" }, 404);
-    const hash = await passwordHash(password, slug);
-    if (hash !== artifact.password_hash) return json({ error: "Wrong password" }, 403);
+    if (!(await passwordMatches(artifact.password_hash, password, slug))) return json({ error: "Wrong password" }, 403);
     return json({ k: await kTokenFor(artifact.password_hash, slug) });
   } catch {
     return json({ error: "Bad request" }, 400);
@@ -778,9 +761,8 @@ export const manage = httpAction(async (ctx, request) => {
     if (!slug || !owner_key) return json({ error: "Missing slug or owner_key" }, 400);
     const panel = await ctx.runQuery(internal.artifacts.ownerPanel, { slug, owner_key });
     if (!panel) return json({ error: "Not found" }, 403);
-
     if (set && typeof set === "object") {
-      const accessSet = await buildAccessSet(set as AccessInput, slug, panel.edit_url ? "set" : null);
+      const accessSet = await buildAccessSet(set as AccessInput, slug, panel.edit_url ? "set" : null, (await ctx.runQuery(internal.artifacts.bySlug, { slug }))?.password_hash);
       if (typeof set.title === "string" && set.title.trim()) accessSet.title = set.title.trim();
       await ctx.runMutation(internal.artifacts.applyManage, { artifact_id: panel.artifact_id, set: accessSet as never });
     }
@@ -802,6 +784,23 @@ export const manage = httpAction(async (ctx, request) => {
   }
 });
 
+/** `cast publish set <page> --team`, and --public for a list: close one of the caller's own pages to its decision's team, or
+ *  open it again. Says how the page stood and what was done; `dry_run` stops before the change. */
+export const setAudience = action({
+  args: { api_token: v.string(), slug: v.string(), audience: v.union(v.literal("team"), v.literal("public")), dry_run: v.optional(v.boolean()), from_list: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<any> => {
+    const who = await ctx.runQuery(internal.artifacts.verify, { api_token: args.api_token });
+    if (!who) throw new Error("Unauthorized");
+    const artifact_id = await ctx.runQuery(internal.artifacts.ownPage, { user_id: who.user_id, slug: args.slug });
+    if (!artifact_id) return { slug: args.slug, result: "not_found" };
+    const { page } = await ctx.runMutation(internal.artifacts.applyManage, { artifact_id, audience: args.audience, dry_run: args.dry_run, from_list: args.from_list });
+    const { skip, done, ...row } = page!;
+    if (skip === "not_known") return { slug: args.slug, result: "not_known", note: "This page was not closed. Close pages one by one by name." };
+    const word = args.audience === "team" ? (done ? "closed" : "would_close") : done ? "opened" : "would_open";
+    return { ...row, result: skip ?? word };
+  },
+});
+
 // ---------------------------------------------------------------------------
 // Rollback — promote a past version to a NEW current version, copying its
 // blobs (blob-ownership invariant: no row ever shares a storage_id).
@@ -814,22 +813,19 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   if (targetVersion === art.version) return `v${targetVersion} is already current`;
   const past = art.versions.find((x: { version: number }) => x.version === targetVersion);
   if (!past) return `Version ${targetVersion} is no longer available (history keeps the last 20)`;
-
-  const mainBlob = await ctx.storage.get(past.storage_id);
+  const mainBlob = await ownFileBlob(ctx, past.storage_id);
   if (!mainBlob) return "Version content missing";
   const mainText = await mainBlob.text();
   const newMain = await ctx.storage.store(new Blob([mainText], { type: "text/html; charset=utf-8" }));
-
   let newSource;
   let sourceText: string | undefined;
   if (past.source_storage_id) {
-    const src = await ctx.storage.get(past.source_storage_id);
+    const src = await ownFileBlob(ctx, past.source_storage_id);
     if (src) {
       sourceText = await src.text();
       newSource = await ctx.storage.store(new Blob([sourceText], { type: "text/markdown; charset=utf-8" }));
     }
   }
-
   const pastAssets = await ctx.runQuery(internal.artifacts.assetsForVersion, {
     artifact_id: art._id,
     version: targetVersion,
@@ -837,7 +833,7 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   const assets = [];
   const assetHashes: string[] = [];
   for (const a of pastAssets) {
-    const blob = await ctx.storage.get(a.storage_id);
+    const blob = await ownFileBlob(ctx, a.storage_id);
     if (!blob) continue;
     const buf = await blob.arrayBuffer();
     const id = await ctx.storage.store(new Blob([buf], { type: a.content_type }));
@@ -862,7 +858,6 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   contentHash = await withAppHash(contentHash, past.app);
   const setJson: string | null = await ctx.runQuery(internal.pageData.setAt, { artifact_id: art._id, version: targetVersion });
   if (setJson) contentHash = await withDataHash(contentHash, setJson);
-
   const appended = await ctx.runMutation(internal.artifacts.appendVersion, {
     artifact_id: art._id,
     storage_id: newMain,
@@ -915,7 +910,6 @@ export async function applyEditVersion(
 ): Promise<{ version: number; unchanged?: boolean } | { error: string }> {
   const kind = artifact.kind ?? "html";
   const current = await ctx.runQuery(internal.artifacts.assetsForVersion, { artifact_id: artifact._id, version: artifact.version });
-
   let docHtml: string;
   let contentHash: string;
   let sourceStorageId;
@@ -933,20 +927,18 @@ export async function applyEditVersion(
     if (sourceStorageId) await ctx.storage.delete(sourceStorageId).catch(() => {});
     return { version: artifact.version, unchanged: true };
   }
-
   const storageId = await ctx.storage.store(new Blob([docHtml], { type: "text/html; charset=utf-8" }));
 
   // The editor edits the page's text; its files (a bundle's assets, a single
   // page's pictures) carry forward as blob copies (ownership invariant).
   const assets = [];
   for (const a of current) {
-    const blob = await ctx.storage.get(a.storage_id);
+    const blob = await ownFileBlob(ctx, a.storage_id);
     if (!blob) continue;
     const buf = await blob.arrayBuffer();
     const id = await ctx.storage.store(new Blob([buf], { type: a.content_type }));
     assets.push({ path: a.path, storage_id: id, content_type: a.content_type, size: a.size });
   }
-
   const result: { version: number } = await ctx.runMutation(internal.artifacts.appendVersion, {
     artifact_id: artifact._id,
     storage_id: storageId,
@@ -1007,7 +999,7 @@ export const sourceForWeb = action({
     const artifact = auth.artifact;
     const kind = artifact.kind ?? "html";
     const id = kind === "markdown" && artifact.source_storage_id ? artifact.source_storage_id : artifact.storage_id;
-    const blob = await ctx.storage.get(id);
+    const blob = await ownFileBlob(ctx, id);
     if (!blob) return { error: "Source missing" };
     return { source: await blob.text(), kind, version: artifact.version };
   },
@@ -1165,19 +1157,13 @@ const pageDocResponse = (html: string, cache: string, version: number, host: boo
     },
   });
 
-// How long a browser or CDN may still answer from cache after the owner adds
-// a password, revokes an edit link, sets an expiry or deletes the page. Bytes
-// a viewer already has cannot be recalled by anyone; what this bounds is the
-// next network response. 60s fresh plus 300s stale-while-revalidate, so six
-// minutes in the worst case, for content that needed no authorization.
-//
-// Historical versions and versioned assets used to carry max-age=3600 with a
-// day of stale-while-revalidate, on the reasoning that a numbered version is
-// immutable. Its CONTENT is; its availability is not, and that policy put the
-// revocation bound a day out. They use the same six-minute policy now. The
-// edge already revalidates everything at 60s, so this mostly costs browser
-// re-requests on reload.
-export const REVOCATION_BOUND_MS = 360_000;
+// The longest any cached representation lives: 60s fresh plus 300s
+// stale-while-revalidate, for content that needed no authorization. The
+// edge's copies are cleared when a page's access changes (lib/heldCopies.ts)
+// and end at an expiry. Historical versions and versioned assets follow the
+// same policy: a numbered version's content is immutable, its availability
+// is not.
+export const REVOCATION_BOUND_MS = HELD_BOUND_MS;
 const CACHE_PUBLIC = "public, max-age=60, stale-while-revalidate=300";
 // Anything that needed a gate token to obtain, and anything reflecting gate
 // state that the owner can change. A shared cache must never hold these.
@@ -1189,10 +1175,10 @@ const CACHE_SHAPE = "public, max-age=60";
 /** The policy for a body served off this artifact. Protected the moment a
  * gate stands in front of it; otherwise public, but never past its expiry. */
 export function cachePolicy(
-  a: { password_hash?: string | null; email_gate?: boolean; expires_at?: number | null; team_gate?: string | null },
+  a: { password_hash?: string | null; email_gate?: boolean; expires_at?: number | null; team_gate?: string | null; card_gate?: readonly unknown[] | null },
   now = Date.now(),
 ): string {
-  if (a.team_gate || a.password_hash || a.email_gate) return CACHE_PROTECTED;
+  if (isMemberGated(a) || a.password_hash || a.email_gate) return CACHE_PROTECTED;
   if (!a.expires_at) return CACHE_PUBLIC;
   const left = a.expires_at - now;
   if (left <= 0) return CACHE_PROTECTED;
@@ -1202,7 +1188,7 @@ export function cachePolicy(
   return `public, max-age=${Math.floor(left / 1000)}`;
 }
 
-export const serve = httpAction(async (ctx, request) => {
+export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) => {
   const url = new URL(request.url);
   const rest = url.pathname.replace(/^\/cli\/a\//, "");
   const [slug, ...tailParts] = rest.split("/");
@@ -1222,33 +1208,41 @@ export const serve = httpAction(async (ctx, request) => {
 
   const artifact = await ctx.runQuery(internal.artifacts.bySlug, { slug });
   if (!artifact) return notFound("Page not found");
+  page.closesAt = artifact.expires_at;
   const kind = artifact.kind ?? "html";
   const shareUrl = artifactUrl(artifact.slug);
 
   // --- Gates (order: expiry → team → password → email wall) ---
   if (artifact.expires_at && Date.now() > artifact.expires_at) {
-    return htmlResponse(expiredPage({ title: artifact.title }), 410, CACHE_PROTECTED);
+    return htmlResponse(expiredPage({ title: nameWhenShut(artifact) }), 410, CACHE_PROTECTED);
   }
-  // A team gate is access control, not a shared secret: a member opens the
+  // A member gate (a regulated team's page, a decision card's page) is access
+  // control, not a shared secret: whoever it admits opens the
   // page through the app (/pages/auth), which hands them its m token. The gate
-  // page names the team and nothing of the page, whose title may itself be
-  // regulated data.
+  // page names the team, or says it is a decision's, and nothing of the page,
+  // whose title may itself be the thing that is closed.
   // The presented member token, kept only when it opens the page today: a
-  // genuine token whose holder is still the owner or a member of the gate team.
+  // genuine token whose holder the gate still admits (lib/cardPages memberGateAdmits).
   const presentedM = q.get("m");
-  const mToken = artifact.team_gate && presentedM
-    && (await ctx.runQuery(internal.artifacts.teamGateAdmits, { artifact_id: artifact._id, m: presentedM }))
+  const memberGated = isMemberGated(artifact);
+  const mToken = memberGated && presentedM
+    && (await ctx.runQuery(internal.artifacts.teamGateAdmits, { artifact_id: artifact._id, m: presentedM, ...(isReaderKey(presentedM) ? { at: Date.now() } : {}) }))
     ? presentedM
     : null;
   // The keys this request opened the page with, for the URLs ?app=1 hands back.
   const openedWith: { k?: string; e?: string; m?: string } = mToken ? { m: mToken } : {};
-  if (artifact.team_gate && !mToken) {
+  if (memberGated && !mToken) {
     if (q.get("meta") === "1" || q.get("app") === "1") return json({ error: "Locked" }, 403);
     if (q.get("thumb") === "1" || q.has("icon") || tail) return notFound("Not found");
-    return htmlResponse(teamGatePage({ slug, teamName: artifact.team_gate_name, shareUrl }), 403, CACHE_PROTECTED);
+    return htmlResponse(memberGatePage({ slug, teamName: artifact.team_gate_name, card: !artifact.team_gate, shareUrl }), 403, CACHE_PROTECTED);
   }
+  // A card's readers were sent by the page's author: their key passes the walls below too.
+  const readerKey = isReaderKey(mToken);
+  // It opens the page as it is now, whose pictures name its version: an earlier one may have been another decision's.
+  const asked = [q.get("v"), tail.match(/^_v\/([^/]+)/)?.[1]].filter((v) => v != null);
+  if (readerKey && (q.has("diff") || asked.some((v) => v !== String(artifact.version)))) return json({ error: "Locked" }, 403);
   let kToken = "";
-  if (artifact.password_hash) {
+  if (artifact.password_hash && !readerKey) {
     kToken = await kTokenFor(artifact.password_hash, slug);
     if (q.get("k") !== kToken) {
       if (q.get("meta") === "1" || q.get("app") === "1") return json({ error: "Locked" }, 403);
@@ -1257,7 +1251,7 @@ export const serve = httpAction(async (ctx, request) => {
     }
     openedWith.k = kToken;
   }
-  if (artifact.email_gate && artifact.owner_key) {
+  if (artifact.email_gate && artifact.owner_key && !readerKey) {
     const eToken = await eTokenFor(artifact.owner_key, slug);
     // The email wall is a capture step, not secrecy: the page's own meta JSON
     // stays open, thumb stays hidden (no visual leak in unfurls). The meta
@@ -1275,7 +1269,7 @@ export const serve = httpAction(async (ctx, request) => {
   if (tail === "_data" || tail.startsWith("_data/")) {
     // Re-checked on every read, so a team that turns public sharing off later
     // stops its data serving (and refreshing) on pages already out there.
-    const refusal: string | null = artifact.team_gate ? null : await ctx.runQuery(internal.artifacts.pageDataRefusal, { artifact_id: artifact._id });
+    const refusal: string | null = memberGated ? null : await ctx.runQuery(internal.artifacts.pageDataRefusal, { artifact_id: artifact._id });
     if (refusal) return json({ error: refusal }, 403);
     return await servePageData(ctx, artifact._id, tail.slice("_data".length));
   }
@@ -1300,8 +1294,8 @@ export const serve = httpAction(async (ctx, request) => {
         // when it last moved, awaiting_since when a comment sent to the agent
         // has not been answered by a newer version yet.
         agent: extras.agent,
-        gated: { team: !!artifact.team_gate, password: !!artifact.password_hash, email: !!artifact.email_gate },
-        versions: extras.versions,
+        gated: { team: memberGated, password: !!artifact.password_hash, email: !!artifact.email_gate },
+        versions: readerKey ? [] : extras.versions,
       }),
       {
         status: 200,
@@ -1331,7 +1325,7 @@ export const serve = httpAction(async (ctx, request) => {
     const declared = artifact.app?.icon
       ? await ctx.runQuery(internal.artifacts.assetByPath, { artifact_id: artifact._id, version: artifact.version, path: artifact.app.icon })
       : null;
-    const blob = declared ? await ctx.storage.get(declared.storage_id) : null;
+    const blob = declared ? await ownFileBlob(ctx, declared.storage_id) : null;
     if (blob) return new Response(blob, { status: 200, headers });
     return new Response(monogramPng(artifact.title, artifact.slug, appIconSize(q.get("icon"))) as unknown as BodyInit, { status: 200, headers });
   }
@@ -1339,7 +1333,7 @@ export const serve = httpAction(async (ctx, request) => {
   // --- ?thumb=1 (gated artifacts never serve it — checked above) ---
   if (q.get("thumb") === "1") {
     if (!artifact.thumb_storage_id) return notFound("No thumbnail");
-    const blob = await ctx.storage.get(artifact.thumb_storage_id);
+    const blob = await ownFileBlob(ctx, artifact.thumb_storage_id);
     if (!blob) return notFound("No thumbnail");
     return new Response(blob, {
       status: 200,
@@ -1357,7 +1351,7 @@ export const serve = httpAction(async (ctx, request) => {
   const gate = new URLSearchParams();
   if (mToken) gate.set("m", mToken);
   if (kToken) gate.set("k", kToken);
-  if (artifact.email_gate && q.get("e")) gate.set("e", q.get("e")!);
+  if (openedWith.e) gate.set("e", openedWith.e);
   const gateQuery = gate.toString();
   // Pinned to the version shown, so a copy of the page still open after a republish keeps its pictures.
   const pictureBase = (version: number) => `${pageServingOrigin(apiBase)}/cli/a/${artifact.slug}/_v/${version}/`;
@@ -1377,11 +1371,11 @@ export const serve = httpAction(async (ctx, request) => {
     // from storage directly. Never a document type: storage answers on the
     // backend's own origin, without the page sandbox.
     if (asset.size > STREAM_MAX_BYTES && !/html|svg|xml/i.test(asset.content_type)) {
-      const direct = await ctx.storage.getUrl(asset.storage_id);
+      const direct = await ownFileUrl(ctx, asset.storage_id);
       if (!direct) return notFound("Not found");
       return new Response(null, { status: 302, headers: { Location: direct, "Cache-Control": cachePolicy(artifact), "Access-Control-Allow-Origin": "*" } });
     }
-    const blob = await ctx.storage.get(asset.storage_id);
+    const blob = await ownFileBlob(ctx, asset.storage_id);
     if (!blob) return notFound("Not found");
     if (asset.content_type === MEDIA_POINTER_TYPE) {
       const { url: mediaUrl } = JSON.parse(await blob.text()) as { url: string };
@@ -1448,7 +1442,7 @@ export const serve = httpAction(async (ctx, request) => {
     const load = async (row: typeof va) => {
       // Diff the meaningful source: raw markdown for markdown artifacts.
       const id = art.kind === "markdown" && row.source_storage_id ? row.source_storage_id : row.storage_id;
-      const blob = await ctx.storage.get(id);
+      const blob = await ownFileBlob(ctx, id);
       return blob ? await blob.text() : "";
     };
     const [textA, textB] = [await load(va), await load(vb)];
@@ -1485,7 +1479,7 @@ export const serve = httpAction(async (ctx, request) => {
   }
 
   const loadText = async (id: typeof doc.storage_id) => {
-    const blob = await ctx.storage.get(id);
+    const blob = await ownFileBlob(ctx, id);
     return blob ? await blob.text() : null;
   };
 
@@ -1562,7 +1556,7 @@ export const serve = httpAction(async (ctx, request) => {
   const card = await ctx.runQuery(internal.artifacts.pageBacksLiveCard, { artifact_id: artifact._id });
   // Bake the validated gate tokens into the meta URL so the bar's polling
   // clears the same gates the document did.
-  const metaTokens = `${mToken ? `&m=${mToken}` : ""}${kToken ? `&k=${kToken}` : ""}${artifact.email_gate && q.get("e") ? `&e=${q.get("e")}` : ""}`;
+  const metaTokens = `${mToken ? `&m=${mToken}` : ""}${kToken ? `&k=${kToken}` : ""}${openedWith.e ? `&e=${openedWith.e}` : ""}`;
   const branded = brandArtifactHtml(html, {
     title: doc.title,
     author: artifact.author_name,
@@ -1580,13 +1574,14 @@ export const serve = httpAction(async (ctx, request) => {
     views: artifact.views,
     commentCount: artifact.comments_disabled ? 0 : artifact.comment_count,
     commentsEnabled: !artifact.comments_disabled,
-    gated: { team: !!artifact.team_gate, password: !!artifact.password_hash, email: !!artifact.email_gate },
+    gated: { team: memberGated, password: !!artifact.password_hash, email: !!artifact.email_gate },
     editMode: artifact.edit_mode ?? "owner",
     live: q.get("live") === "1",
     hasThumb: !!artifact.thumb_storage_id,
     hasAgent: !!artifact.session_conversation_id,
     card,
     installable,
+    keeps: kind !== "bundle" && !artifact.expires_at && cachePolicy(artifact) === CACHE_PUBLIC && doc.version === artifact.version && (kind === "markdown" || pageKeeps(raw)),
   });
   return pageDocResponse(branded, cachePolicy(artifact), doc.version, false);
-});
+}));

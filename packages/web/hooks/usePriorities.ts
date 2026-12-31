@@ -25,7 +25,7 @@ import { isRefusedDispatchError } from "../store/mutativeMiddleware";
 // Installs sonner as the undo notifier, which raises a check-off's Undo receipt (lib/priorityWrites).
 import "../store/undoStack";
 import { usePollPriorities } from "./usePriorityFeeds";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { useServerAuthSettled } from "./useServerAuthSettled";
 import { useNowWhen } from "./useCoarseNow";
 import { useActiveWorkspaceKey } from "./useWorkspaceCollection";
@@ -53,7 +53,7 @@ export function useSyncInboxPriorities() {
 export function usePriorityListMeta(): PriorityListMeta {
   const workspace = useActiveWorkspaceKey();
   const settled = useServerAuthSettled();
-  const { data } = useQueryNoThrow(api.priorities.timing, settled && workspace ? { workspace } : "skip", { remember: true });
+  const { data } = useStoredQuery(api.priorities.timing, settled && workspace ? { workspace } : "skip");
   return listMeta(data as PriorityListMeta | null | undefined);
 }
 
@@ -64,7 +64,7 @@ export function useCallsWaiting(workspace: string | null, callIds: string[]): Ca
   const settled = useServerAuthSettled();
   const key = [...new Set(callIds)].sort().join(",");
   const args = useMemo(() => (settled && workspace && key ? { workspace, transcript_ids: key.split(",") } : "skip"), [settled, workspace, key]);
-  const { data } = useQueryNoThrow(api.priorities.callsWaiting, args, { remember: true });
+  const { data } = useStoredQuery(api.priorities.callsWaiting, args);
   return (data as CallsWaiting | null | undefined) ?? NO_WAITING;
 }
 

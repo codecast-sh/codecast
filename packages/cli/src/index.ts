@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
 import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from "./loginShellPath.js";
-import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
+import { DEFAULT_WEB_URL, readLocalConfig, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
 import { registerSessionParkingCommands } from "./sessionParkingCommand.js";
 import { registerDecisionsCommand } from "./decisionsCommand.js";
@@ -16,10 +16,8 @@ import { probeDaemonPid, readDaemonPid, versionStampPredates } from "./daemonPid
 import { stopOutdatedPids } from "./daemonRestart.js";
 import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
-import { repoRootFor } from "./gitPlane.js";
 import { osUserName, scrubAgentEnv } from "./agentEnv.js";
 import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MARKER, ORCH_SKILL_REL } from "./codecastOwned.js";
-import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
 import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, listAssigneeFilter, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
@@ -39,10 +37,6 @@ import { fileURLToPath } from "url";
 import { maskToken } from "./redact.js";
 import { parseConversationRef, buildConversationUrl } from "./conversationRef.js";
 import { matchProject, looksLikeConvexId } from "./projectRef.js";
-import { groundUpdateBody } from "@codecast/shared/contracts/goalsBrief";
-import { SOURCE_NEEDED, answerWrite, healthText, initiativeLine, initiativeShowLines, liveSeries, metricRecordLine, milestoneWrite, parseInitiativeHealth, pickRecordEntry, readDayArg, readMilestoneArg, readMomentArg, readSourceArg, recordVerb, recordWriteLines, removeWrite, saidWrite, scopeSentence, sourceFillIn, sourceWrite, unread, type Read, type RecordWrite } from "./initiativeCommand.js";
-import { INITIATIVE_RECORD_LISTS, INITIATIVE_STATUSES, metricReadings, metricTrends, parseMetricSpec, type IntentSource } from "@codecast/shared/contracts/initiative";
-import { metricWindowNoiseError } from "@codecast/shared/contracts/metricStanding";
 import { ORG_CONTEXT_GUIDANCE, orgWhereLines } from "@codecast/shared/contracts/orgWhere";
 import {
   parseEntityUrl,
@@ -125,15 +119,15 @@ import {
   WorkspaceUnresolved,
   otherWorkspacesWith,
   elsewhereHint,
-  noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
-import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
+import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, assertOwnTokenName, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
 import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
+import { fullConversationId } from "./fullConversationId.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
-import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
-import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
-import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
+import { keptStoppedText, recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
+import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, triggerStoppedByClose, type TriggerPrecheckMode } from "@codecast/shared/contracts";
+import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, queuedWords } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
 const ORCHESTRATE_DEFAULT_MAX = 3;
 import type { CumulativeChange } from "@codecast/shared/diff";
@@ -142,7 +136,7 @@ import { AuthServer } from "./authServer.js";
 import { makeVerifier, registerAuthRequest, startRelayPoller } from "./authRelay.js";
 import { c, fmt, icons, UNVERIFIABLE_MARK } from "./colors.js";
 import { printChatMessage } from "./chatPrint.js";
-import { authorityLine, briefHandLine, briefInitiativeLines, briefTextLines, roleLine, standingSessionLine } from "./briefLines.js";
+import { authorityLine, briefHandLine, briefInitiativeLines, briefTextLines, roleLine, standingSessionLine, roleMachineLines } from "./briefLines.js";
 import { wakeWords } from "@codecast/shared/contracts/rolePlaybook";
 import { parkedNote, planReadiness, stuckAdvice, stuckNote } from "./planReadiness.js";
 import { listedBlockers, listedReady } from "./listedReadiness.js";
@@ -154,20 +148,22 @@ import { ensureTmux, tryInstallTmux, tmuxRun, hasTmux, listCodecastPanes, pickPa
 import { routeTmuxArgs, socketOfTmuxEnv } from "./tmuxRoute.js";
 import { editHarnessJson, removeHarnessFile, withHarnessCause, writeHarnessFile } from "./harness.js";
 import { isManagedInstall } from "./managedInstall.js";
-import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
-import { type SectionSpec, getSnippetTargets, installSectionToTargets, cutOwnedSections, REFERENCES_SECTION, installMessagingSnippet, installReferencesSnippet, installPublishSnippet, installBrowserSnippet, installChatSnippet, snippetStale, stampSnippet } from "./snippets.js";
+import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, SOURCE_UPDATE_NOTE, howToUpdate, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
+import { type SectionSpec, getSnippetTargets, installSectionToTargets, cutOwnedSections, findOwnedSections, REFERENCES_SECTION, installMessagingSnippet, installReferencesSnippet, installPublishSnippet, installBrowserSnippet, installChatSnippet, snippetStale, stampSnippet } from "./snippets.js";
 import { installAllStableHooks, parseStableHookClient, removeAllStableHooks, runStableContextHook } from "./stableContext.js";
 import { isCredentialHelperFastPath, isRelayHookArgv, isStableContextFastPath as isStableContextFastPathArgv, isTaskContextFastPath, MESSAGING_ONLY_NO_DAEMON_MESSAGE, messagingOnly, runFastPath } from "./fastPath.js";
 import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { autostartDisabledByEnv, ensureKeepSessionsDropIn, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
+import { foreignDaemonService, logOnce, ownsDaemonService, readServiceUnit, unitCommand, unitRunsCommand } from "./daemonService.js";
+import { autostartDisabledByEnv, ensureKeepSessionsDropIn, retireUserDaemonService, setDaemonWanted, systemdRestartArgs, unitUsesWantedFlag, userDaemonUnit, restartUserDaemonUnit, userUnit, userUnitRestarts } from "./systemdDaemonUnit.js";
+import { findSystemDaemonUnit, isTemplateInstance } from "./systemdUnits.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
 import { commandTree, didYouMean, listDescription, nearMatches, unknownCommandNextStep } from "./commandSuggestion.js";
-import { choiceOption, countOption, countOrDateOption, exitNotFound, idKindOf, nonNegativeCountOption, notFoundLine, searchWindow, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
+import { choiceOption, collectRepeatable, countOption, countOrDateOption, exitNotFound, idKindOf, NONE, nonNegativeCountOption, notFoundLine, searchWindow, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
 import { requireDestructiveConfirm } from "./destructiveCommands.js";
 import { setPosition } from "./positionTracker.js";
 import { isEncryptedToken, TokenDecryptError } from "./tokenEncryption.js";
@@ -182,7 +178,8 @@ import {
 } from "./reconciliation.js";
 import { parseSessionFile, extractSlug, extractCwd } from "./parser.js";
 import { SyncService } from "./syncService.js";
-import { resolveLocalProjectPath, claudeProjectDirName } from "./projectPathResolver.js";
+import { resolveLocalProjectPath, claudeProjectDirName, localClaudeProjectDirName } from "./projectPathResolver.js";
+import { inheritedClaudeProjectsDir } from "./claudeConfigDirs.js";
 import type { DoctorDeps } from "./doctor.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
 import { deviceId, deviceLabel } from "./remote/device.js";
@@ -226,26 +223,13 @@ import { buildImplementerPrompt as _buildImplementerPrompt, buildCriticPrompt, r
 // ordinary invocation pays for it (see the laziness rule in commandGroups.ts).
 const prompts = () => import("@inquirer/prompts");
 import { type Config, getAgentArgs, isCloudMirrorEnabled } from "./config/types.js";
+import { automaticUpdates, updatesOffReason } from "./config/automaticUpdates.js";
 import { applyManagedPolicy, exitIfPolicyBlocks, serverOverlay, lockedConfigKey, managedByLabel, policyRefusal, readManagedProfile, snippetPolicyRefusal, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import { removedDeviceMessage } from "@codecast/shared/contracts/managedPolicy";
-import { readProviderKeyStore, writeProviderKeyStore } from "./providerKeyStore.js";
+import { readProviderKeyStore, readProviderKeyStoreForUpdate, writeProviderKeyStore } from "./providerKeyStore.js";
 import { addVault, findVault, listVaults, removeVault, setVaultMirroring } from "./vault/vaultRegistry.js";
-import {
-  VaultCliError,
-  applyEdit,
-  joinBody,
-  linkReport,
-  moveNote,
-  openVault,
-  pathGlobMatcher,
-  readNote,
-  resolveNote,
-  searchNotes,
-  targetNote,
-  trashNote,
-  vaultForCwd,
-  writeNote,
-} from "./vault/vaultCli.js";
+// `cast files` alone reads and writes notes, so its module and the vault index behind it load when one of its verbs runs.
+const vaultCli = () => import("./vault/vaultCli.js");
 import { buildMatcher, contextWindow, matchingLines, resolveLineRange } from "./textView.js";
 import { resolveOwnTarget } from "./ownTarget.js";
 import { auditKindsHelp } from "./auditView.js";
@@ -588,6 +572,8 @@ interface DaemonState {
   cursorAccess?: "granted" | "denied";
   /** Loop freeze budget written by the daemon's 30s monitor tick (see LoopFreezeLedger). */
   loopFreeze?: LoopFreezeState;
+  /** Syncing waits for the Vault's first poll after a start (the daemon's monitor tick). */
+  vaultWait?: { since: number; error: string | null };
   fleetCounts?: FleetCounts;
   /** Hang marker left by a previous daemon and consumed at boot (daemonMarkers.ts). */
   lastHang?: HangMarker;
@@ -753,6 +739,16 @@ function readConfig(): Config | null {
     if (storedPlain) writeConfig(config);
   }
   return serverOverlay.apply(config);
+}
+
+/**
+ * The config for a command that changes a setting or signs in, and writes the
+ * whole file back. readConfig answers null when the sign-in token cannot be
+ * decrypted, and starting from {} then would drop every other key; this keeps
+ * them, with the token still as stored.
+ */
+function readConfigToEdit(): Config {
+  return readConfig() ?? readLocalConfig() ?? {};
 }
 
 function writeConfig(config: Config): void {
@@ -992,7 +988,7 @@ function getLaunchdDaemonPid(): number | null {
  */
 function systemdDaemon(action: "start" | "stop"): boolean {
   const unit = findSystemDaemonUnit();
-  if (!unit) return false;
+  if (!unit || !ownsDaemonService()) return false;
   // A shared box's own-file switch: no sudo. On stop the daemon still has to
   // exit (stopDaemon kills it next); Restart= then finds the file gone and
   // leaves the unit down instead of reviving it.
@@ -1004,8 +1000,13 @@ function systemdDaemon(action: "start" | "stop"): boolean {
   return spawnSync("sudo", ["-n", "systemctl", ...verb, unit], { stdio: "ignore", timeout: 60_000 }).status === 0;
 }
 
+/** Why this command must leave the machine's daemon service alone (daemonService.ts), or null. */
+function foreignService(): string | null {
+  return foreignDaemonService(getManagedDaemonPlistPath());
+}
+
 function kickstartManagedDaemon(force = false): boolean {
-  if (!getManagedDaemonPlistPath() || !process.getuid) return false;
+  if (!getManagedDaemonPlistPath() || !process.getuid || foreignService()) return false;
 
   const domain = `gui/${process.getuid!()}/sh.codecast.daemon`;
   const result = spawnSync("launchctl", ["kickstart", ...(force ? ["-k"] : []), domain], { stdio: "ignore" });
@@ -1041,9 +1042,17 @@ function launchAgentStaysLoaded(): boolean {
   return !!getManagedDaemonPlistPath() && !messagingOnly(readConfig());
 }
 
+/** Is this cast the installation the daemon service runs? Another copy, however new, would restart the service into its old code. */
 function ownsDaemonInstallation(): boolean {
-  if (!getManagedDaemonPlistPath()) return true;
+  if (foreignService()) return false;
   const { executablePath, args } = getExecutableInfo();
+  const unit = readServiceUnit();
+  if (unit !== null) {
+    if (unitRunsCommand(unit, executablePath, args)) return true;
+    logOnce(LOG_FILE, `[cast] v${getVersion()} at ${executablePath} left the running daemon as it is: its service runs another installation, ${unitCommand(unit)}`);
+    return false;
+  }
+  if (!getManagedDaemonPlistPath()) return true;
   return daemonLauncherMatchesCommand(fs.readFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, "utf-8"), executablePath, args);
 }
 
@@ -1104,7 +1113,7 @@ async function saveTelemetryEnvChoice(): Promise<void> {
 function startDaemonQuiet(): void {
   if (!daemonSupportedOnPlatform()) return;
   ensureConfigDir();
-  if (isDaemonRunning()) return;
+  if (isDaemonRunning() || foreignService()) return;
   if (systemdDaemon("start")) return;
   // Never beside this user's unit, even when it could not be started from here.
   if (findSystemDaemonUnit()) return;
@@ -1295,6 +1304,7 @@ async function showStatus(options: { network?: boolean; json?: boolean } = {}): 
         pendingConversations: state?.pendingSyncConversations ?? 0,
         oldestPendingMs: state?.pendingSyncOldestMs ?? 0,
         noProgressMs: state?.pendingSyncNoProgressMs ?? 0,
+        waitsForVaultList: (pid && state?.vaultWait) || null,
         stuck: await stuckSyncs,
         mode: config?.sync_mode ?? "all",
         projects: config?.sync_projects ?? [],
@@ -1346,6 +1356,11 @@ async function showStatus(options: { network?: boolean; json?: boolean } = {}): 
     const queueNoProgressMs = state?.pendingSyncNoProgressMs ?? 0;
     const queueSize = state?.pendingQueueSize ?? 0;
     const hasBacklog = queueMessages > 0 || queueSize > 0;
+
+    if (pid && state?.vaultWait) {
+      row("Syncing", fmt.warning(`waits for the Vault list, ${formatRelativeTime(state.vaultWait.since)}`));
+      console.log(`  ${fmt.muted(`Last error: ${state.vaultWait.error ?? "no answer yet"}. Messages to agents still arrive; it tries again by itself.`)}`);
+    }
 
     if (state?.lastSyncTime) {
       // "Last sync" is the last queue-drain tick, NOT proof everything is on the
@@ -1511,14 +1526,15 @@ function stopDaemon(): void {
   let killedAny = false;
   const pidsToWait = new Set<number>();
   // The unit stops first, or Restart=always brings its daemon back mid-stop.
-  if (systemdDaemon("stop") || userUnit("stop")) killedAny = true;
+  const foreign = foreignService();
+  if (systemdDaemon("stop") || (!foreign && userUnit("stop"))) killedAny = true;
 
   // If launchd is managing the daemon, bootout the plist first so KeepAlive
   // can't respawn it during the kill window. The plist file stays on disk so
   // startDaemon (or next login) can bootstrap it back.
   const managedPlistPath = getManagedDaemonPlistPath();
   const launchdUid = process.getuid ? `gui/${process.getuid()}` : null;
-  if (managedPlistPath && launchdUid) {
+  if (managedPlistPath && launchdUid && ownsDaemonService()) {
     const status = getMacLaunchdDaemonStatus();
     if (status?.pid) pidsToWait.add(status.pid);
     spawnSync("launchctl", ["bootout", launchdUid, managedPlistPath], { stdio: "ignore" });
@@ -1550,6 +1566,7 @@ function stopDaemon(): void {
   // above already covers the normal case, so a `ps` that times out costs this
   // one invocation its split brain catch and nothing else.
   const sweep = () => {
+    if (foreign) return; // the others are the service's, not this state folder's
     try {
       for (const orphanPid of ownDaemonPids(snapshotProcessTable({ timeout: 5_000 }))) {
         try {
@@ -1664,6 +1681,12 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
     console.log(opts.afterStop ? `Daemon restarted (PID: ${existingPid})` : `Daemon is already running (PID: ${existingPid})`);
     return;
   }
+  const foreign = foreignService();
+  if (foreign) {
+    console.error(`${foreign} No daemon was started.`);
+    process.exitCode = 1;
+    return;
+  }
   if (systemdDaemon("start")) {
     console.log(`Daemon started (${findSystemDaemonUnit()})`);
     return;
@@ -1752,8 +1775,8 @@ async function runOnboarding(config: Config): Promise<void> {
   if (process.stdin.isTTY) {
     await promptProjectSelection(config);
     await promptTeamSelection(config);
-    await promptMemoryEnablement();
-    await promptStableEnablement();
+    await promptMemoryEnablement(config);
+    await promptStableEnablement(config);
 
     if (!ensureTmux()) {
       try {
@@ -1774,16 +1797,18 @@ async function runOnboarding(config: Config): Promise<void> {
       writeConfig(config);
       await updateSyncSettingsOnServer(config);
     }
-    await promptMemoryEnablement(false);
+    await promptMemoryEnablement(config, false);
     // Skills default on like memory: they cost nothing until invoked.
-    await installSkillsSnippet(true);
-    config.skills_enabled = true;
-    config.skills_version = getSkillsVersion();
-    writeConfig(config);
+    if (config.skills_enabled !== false) {
+      await installSkillsSnippet(true);
+      config.skills_enabled = true;
+      config.skills_version = getSkillsVersion();
+      writeConfig(config);
+    }
     console.log(`${fmt.muted("Applied:")}`);
     console.log(`  ${fmt.value("Sync: all projects")}     ${fmt.muted("change:")} ${fmt.cmd("cast sharing")} ${fmt.muted("(or Set up with an agent on the web)")}`);
-    console.log(`  ${fmt.value("Agent memory: on")}       ${fmt.muted("change:")} ${fmt.cmd("cast memory --disable")}`);
-    console.log(`  ${fmt.value("Skills: on")}             ${fmt.muted("change:")} ${fmt.cmd("cast install skills --disable")}`);
+    console.log(`  ${fmt.value(config.memory_enabled ? "Agent memory: on " : "Agent memory: off")}      ${fmt.muted("change:")} ${fmt.cmd(config.memory_enabled ? "cast memory --disable" : "cast memory")}`);
+    console.log(`  ${fmt.value(config.skills_enabled ? "Skills: on " : "Skills: off")}            ${fmt.muted("change:")} ${fmt.cmd(`cast install skills${config.skills_enabled ? " --disable" : ""}`)}`);
     console.log(`  ${fmt.value("Stable context: off")}    ${fmt.muted("change:")} ${fmt.cmd("cast stable solo")}\n`);
     ensureTmux();
   }
@@ -1801,6 +1826,8 @@ async function runOnboarding(config: Config): Promise<void> {
 
   if (autostartDisabledByEnv()) {
     console.log("CODECAST_NO_AUTOSTART is set: not starting the daemon here; whatever supervises it starts it.");
+  } else if (foreignService()) {
+    console.log(`${foreignService()} No daemon was started.`);
   } else if (!isDaemonRunning()) {
     console.log("Starting daemon...");
     await saveTelemetryEnvChoice();
@@ -1827,7 +1854,7 @@ async function runOnboarding(config: Config): Promise<void> {
 async function runLogin(setupToken: string): Promise<void> {
   console.log("\n=== cast Login ===\n");
   console.log("Exchanging setup token...\n");
-  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfig());
+  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfigToEdit());
 
   try {
     const response = await cliFetch(`${convexUrl.replace(".cloud", ".site")}/cli/exchange-token`, {
@@ -1853,7 +1880,7 @@ async function runLogin(setupToken: string): Promise<void> {
 
     const result = await response.json();
 
-    const existingConfig = readConfig();
+    const existingConfig = readConfigToEdit();
     const config: Config = {
       ...existingConfig,
       user_id: result.user_id,
@@ -1898,7 +1925,7 @@ function authFallbackHint(webUrl: string, opts: { enrolling?: boolean } = {}): s
 async function runAuth(opts: { query?: Record<string, string> } = {}): Promise<void> {
   console.log(`\n${c.bold}cast${c.reset} ${fmt.muted("Authentication")}\n`);
   // A managed profile, the environment or config.json names the deployment this machine signs in to.
-  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfig());
+  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfigToEdit());
 
   const agents = detectAgents();
   if (agents.length > 0) {
@@ -1977,7 +2004,7 @@ async function runAuth(opts: { query?: Record<string, string> } = {}): Promise<v
     process.exit(1);
   }
 
-  const existingConfig = readConfig();
+  const existingConfig = readConfigToEdit();
   const config: Config = {
     ...existingConfig,
     user_id: authResult.userId,
@@ -2443,7 +2470,8 @@ function uninstallSkillsSnippet(): void {
 // boot-after-self-update (via the hidden `snippets-refresh` command) — a
 // daemon that self-updates never runs the interactive paths, and without this
 // its feature snippets stayed at the old version until a human ran `cast
-// update`. Mutates `config` (messaging backfill) and persists when it does.
+// update`. Restores missing on/off keys first (restoreMissingKeys), in
+// `config` and on disk.
 /**
  * The snippets installSnippetSection writes straight from the catalog. Install,
  * refresh and the `cast install` table all derive from this one list, so a new
@@ -2468,8 +2496,31 @@ function snippetDescriptor(slug: string) {
   return d;
 }
 
+/**
+ * Turn the key back on for every section that is on disk with no key at all:
+ * a refresh skips a section without one, so it would stay at its old text for
+ * good. An explicit false is the person's choice and stands. Returns the keys
+ * it set in `config`; the caller saves.
+ */
+function restoreMissingKeys(config: Record<string, any>): Record<string, true> {
+  const texts = getSnippetTargets().map((t) => fs.existsSync(t.filePath) ? fs.readFileSync(t.filePath, "utf-8") : "");
+  const restored: Record<string, true> = {};
+  for (const [key, spec] of Object.entries(SECTION_BY_ENABLED_KEY)) {
+    if (config[key] === undefined && texts.some((text) => findOwnedSections(text, spec).length > 0)) restored[key] = true;
+  }
+  Object.assign(config, restored);
+  return restored;
+}
+
 async function refreshEnabledSnippets(config: Record<string, any>): Promise<void> {
   if (messagingOnly(config)) return;
+  // Saved through a fresh read: `config` may predate a long download.
+  const saved = readConfigToEdit();
+  const restored = restoreMissingKeys(saved);
+  if (Object.keys(restored).length > 0) {
+    writeConfig(saved);
+    Object.assign(config, restored);
+  }
   if (config.memory_enabled) installMemorySnippet(true);
   if (config.task_enabled) installTaskSnippet(true);
   if (config.work_enabled) installWorkSnippet(true);
@@ -2522,8 +2573,10 @@ function uninstallOrchestration(): void {
 // interactive=false (piped/headless install) applies the prompt's default
 // answer — memory on — through the exact same install path, so the two modes
 // can't drift.
-async function promptMemoryEnablement(interactive = true): Promise<void> {
-  const config = readConfig() || {};
+// Writes through the caller's `config`: onboarding saves that object again
+// afterwards, and a copy read here would lose its keys to that save.
+async function promptMemoryEnablement(config: Config, interactive = true): Promise<void> {
+  if (Object.keys(restoreMissingKeys(config)).length > 0) writeConfig(config);
 
   // Auto-update already-enabled snippets. Staleness is decided by a CONTENT
   // HASH of the body this binary ships (snippetStale, ./snippets.ts) — a body
@@ -2702,20 +2755,8 @@ async function promptMemoryEnablement(interactive = true): Promise<void> {
     return;
   }
 
-  const claudeMdPath = path.join(os.homedir(), ".claude", "CLAUDE.md");
-  if (fs.existsSync(claudeMdPath)) {
-    const content = fs.readFileSync(claudeMdPath, "utf-8");
-    if ((content.includes("codecast search") || content.includes("cast search")) && config.memory_enabled === undefined) {
-      config.memory_enabled = true;
-      stampSnippet(config, "memory", getMemoryVersion());
-      config.work_enabled = true;
-      stampSnippet(config, "tasks", getWorkVersion());
-      writeConfig(config);
-      installMemorySnippet(false);
-      installWorkSnippet(false);
-      return;
-    }
-  }
+  // Nobody is here to ask again, so an explicit off stands.
+  if (!interactive && config.memory_enabled === false) return;
 
   let enableMemory = true;
   if (interactive) {
@@ -2731,7 +2772,11 @@ async function promptMemoryEnablement(interactive = true): Promise<void> {
 
   if (enableMemory) {
     const result = installMemorySnippet(false);
-    installWorkSnippet(false);
+    if (config.work_enabled === undefined) {
+      installWorkSnippet(false);
+      config.work_enabled = true;
+      stampSnippet(config, "tasks", getWorkVersion());
+    }
     if (result.installed) {
       const targets = getSnippetTargets();
       console.log(`\nMemory enabled. Added to:`);
@@ -2748,9 +2793,7 @@ async function promptMemoryEnablement(interactive = true): Promise<void> {
   }
 }
 
-async function promptStableEnablement(): Promise<void> {
-  const config = readConfig() || {};
-
+async function promptStableEnablement(config: Config): Promise<void> {
   if (config.stable_mode !== undefined) {
     return;
   }
@@ -2988,9 +3031,9 @@ function groupDeps(): GroupDeps {
   return {
     getCliEndpoint, detectCurrentSessionId, resolveProjectId, readConfig,
     flow: {
-      cliPost, callingSession, subjectSession, realCwd: getRealCwd, pulseSession: detectCurrentSessionId,
+      cliPost, callingSession, unnamedAgent: () => !!findAgentAncestor(), subjectSession, realCwd: getRealCwd, pulseSession: detectCurrentSessionId,
       // Where a flow command reads (the team named, else the one this shell reads) and where a switch writes.
-      readWorkspace, writeWorkspace: (team?: string) => writeWorkspace(team, { teamRequired: true }),
+      readWorkspace, writeWorkspace: (team, opts) => writeWorkspace(team, { teamRequired: true, ...opts }),
       directoryWorkspace: async (subjects) => {
         const { directoryWorkspace, checkoutLocation } = await import("./directoryTeam.js");
         const cwd = getRealCwd();
@@ -3004,6 +3047,7 @@ function groupDeps(): GroupDeps {
       flowDeviceConfig: () => readConfig()?.flow,
       ownRole,
     },
+    goal: { cliPost, tryCliPost, resolveProjectId, readWorkspace, writeWorkspace, printJson, formatRelativeTime, projectIcons: PROJECT_STATUS_ICONS },
   };
 }
 
@@ -3068,7 +3112,7 @@ mdm
       console.error(`Enrollment refused: ${result.error}`);
       process.exit(1);
     }
-    const enrolled = readConfig() ?? {};
+    const enrolled = readConfigToEdit();
     const now = new Date().toISOString();
     // sign_in_at keeps the next runs (every login, every profile change) from opening another page.
     enrolled.managed_enrollment = { enrollment_id: result.enrollment_id, team_id: result.team_id, team_name: result.team_name, token_prefix: step.token.slice(0, 16), at: now, ...(step.signIn ? { sign_in_at: now } : {}) };
@@ -3115,6 +3159,7 @@ registerSessionSendCommand(program, {
 // back, or retire it outright. Same server transitions as the web inbox
 // gestures (stash / restore / kill), so an agent tidying its workers behaves
 // exactly like the human pressing the buttons.
+const ASKED_HELP = "Your person asked for this: a priority's session needs it for one that is working, dormant or waiting on them";
 
 program
   .command("stash")
@@ -3138,7 +3183,8 @@ program
   )
   .argument("[session]", "Session short ID (default: current session)")
   .addOption(new Option("--hide", "Accepted for older scripts; every stash stays out through wakes").hideHelp())
-  .action(async (session: string | undefined) => {
+  .option("--asked", ASKED_HELP)
+  .action(async (session: string | undefined, options: { asked?: boolean }) => {
     const target = session || detectCurrentSessionId();
     if (!target) {
       console.error("No session given and none detected: pass a short ID (e.g. cast stash jx7c6zk)");
@@ -3146,7 +3192,7 @@ program
     }
     // The calling session: a priority session's stash is guarded on the server.
     const from_session = callingSession();
-    const result = await cliPost("/cli/sessions/dismiss", { session: target, hidden: true, ...(from_session ? { from_session } : {}) });
+    const result = await cliPost("/cli/sessions/dismiss", { session: target, hidden: true, ...(from_session ? { from_session } : {}), ...(options.asked ? { asked: true } : {}) });
     const grouped = result.cascaded_children
       ? ` with ${result.cascaded_children} nested worker${result.cascaded_children === 1 ? "" : "s"}`
       : "";
@@ -3210,10 +3256,11 @@ program
     "  cast kill jx7c6zk"
   )
   .argument("<session>", "Session short ID (e.g. jx7c6zk)")
-  .action(async (session: string) => {
+  .option("--asked", ASKED_HELP)
+  .action(async (session: string, options: { asked?: boolean }) => {
     // The calling session: a priority session's kill is guarded on the server.
     const from_session = callingSession();
-    const result = await cliPost("/cli/sessions/kill", { session, ...(from_session ? { from_session } : {}) });
+    const result = await cliPost("/cli/sessions/kill", { session, ...(from_session ? { from_session } : {}), ...(options.asked ? { asked: true } : {}) });
     if (result.outcome === "viewer_hide") {
       // Not the runner or an owner: nothing to tear down, only the caller's view changes.
       console.log(`${c.green}ok${c.reset} hid ${c.cyan}${result.short_id}${c.reset}${c.dim}: a teammate's session, hidden from your team board only; the agent was not touched (cast restore ${result.short_id} to bring back)${c.reset}`);
@@ -3228,7 +3275,7 @@ program
     // Queued messages die with the session (they would otherwise land later and
     // revive it), so say so — that's the user's content being dropped.
     const dropped = result.canceled_messages
-      ? `, canceled ${result.canceled_messages} queued message${result.canceled_messages === 1 ? "" : "s"} (their text: cast read ${result.short_id} --queued)`
+      ? `, canceled ${result.canceled_messages} unsent message${result.canceled_messages === 1 ? "" : "s"} (their text: cast read ${result.short_id} --queued)`
       : "";
     // Kill is a desired state, not an event: an already-killed session gets its
     // teardown re-enqueued (the server forces past the hide-flag transition), so
@@ -3317,7 +3364,7 @@ keysCmd
     if (spec.keyPrefix && !key.startsWith(spec.keyPrefix)) {
       process.stderr.write(`${c.yellow}warning:${c.reset} ${spec.label} keys usually start with "${spec.keyPrefix}" — saving anyway.\n`);
     }
-    const store = readProviderKeyStore(CONFIG_DIR);
+    const store = readProviderKeyStoreForUpdate(CONFIG_DIR);
     store[spec.id] = key;
     writeProviderKeyStore(CONFIG_DIR, store);
     console.log(`${c.green}ok${c.reset} ${spec.label} key set (${c.dim}${maskProviderKey(key)}${c.reset}). opencode/pi launches will use it. Restart a running session to pick it up.`);
@@ -3332,7 +3379,7 @@ keysCmd
   .action((provider: string) => {
     const spec = getProviderKeySpec(provider);
     const id = spec?.id ?? provider;
-    const store = readProviderKeyStore(CONFIG_DIR);
+    const store = readProviderKeyStoreForUpdate(CONFIG_DIR);
     if (!store[id]) {
       console.log(`${c.dim}No managed key for "${id}" — nothing to remove.${c.reset}`);
       return;
@@ -3417,7 +3464,7 @@ vaultCmd
   )
   .option("--all", "List every discovered project, not just the first few")
   .option("--json", "Output as JSON")
-  .action((options: any) => {
+  .action(async (options: any) => {
     const vaults = listVaults(CONFIG_DIR);
     // --json is the machine surface and is never truncated: a script asking for
     // the list wants the list, and paging it would be a silent wrong answer.
@@ -3430,7 +3477,7 @@ vaultCmd
       return;
     }
 
-    const here = vaultForCwd(vaults);
+    const here = (await vaultCli()).vaultForCwd(vaults);
     const registered = vaults.filter((v) => v.kind !== "project");
     const projects = vaults.filter((v) => v.kind === "project");
     const PROJECT_PREVIEW = 8;
@@ -3544,8 +3591,8 @@ vaultCmd
 /** Print a VaultCliError the way its exit code says, then leave. The candidate
  *  list is capped: codecast registers a vault per project, so "which one did
  *  you mean" can have a hundred answers and a wall of them helps nobody. */
-function failVault(err: unknown): never {
-  if (err instanceof VaultCliError) {
+async function failVault(err: unknown): Promise<never> {
+  if (err instanceof (await vaultCli()).VaultCliError) {
     console.error(`${c.red}${err.message}${c.reset}`);
     for (const candidate of err.candidates.slice(0, 10)) {
       console.error(`  ${c.dim}${candidate}${c.reset}`);
@@ -3559,13 +3606,13 @@ function failVault(err: unknown): never {
   process.exit(1);
 }
 
-/** Every vault note command runs inside this: one place that turns a thrown
+/** Every vault note command runs inside this: it hands the verb the vault module, and one place turns a thrown
  *  VaultCliError into the documented exit code. */
-async function runVault(fn: () => Promise<void>): Promise<void> {
+async function runVault(fn: (vault: Awaited<ReturnType<typeof vaultCli>>) => Promise<void>): Promise<void> {
   try {
-    await fn();
+    await fn(await vaultCli());
   } catch (err) {
-    failVault(err);
+    await failVault(err);
   }
 }
 
@@ -3580,7 +3627,7 @@ async function bodyFromOptions(options: any): Promise<string> {
     return options.content.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
   }
   if (process.stdin.isTTY) {
-    throw new VaultCliError("Nothing to write. Pass --content, --content-file, or pipe the body in.");
+    throw new (await vaultCli()).VaultCliError("Nothing to write. Pass --content, --content-file, or pipe the body in.");
   }
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
@@ -3621,7 +3668,7 @@ withVaultOption(
     .option("--full", "Print the entire note without paging")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, range: string | undefined, options: any) =>
-  runVault(async () => {
+  runVault(async ({ openVault, readNote, resolveNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const ref = await resolveNote(ctx, notePath);
     const content = await readNote(ctx, ref);
@@ -3685,7 +3732,7 @@ withVaultOption(
     .option("-n, --limit <n>", "Max matching lines to show", "60")
     .option("--json", "Output as JSON"),
 ).action(async (pattern: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ openVault, pathGlobMatcher }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault, { content: true });
     const matcher = buildMatcher(pattern, !!options.ignoreCase);
     const inPath = options.path ? pathGlobMatcher(options.path) : () => true;
@@ -3770,7 +3817,7 @@ withVaultOption(
     .option("-n, --limit <n>", "Max results", "20")
     .option("--json", "Output as JSON"),
 ).action(async (queryWords: string[], options: any) =>
-  runVault(async () => {
+  runVault(async ({ openVault, searchNotes }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault, { content: true });
     const hits = searchNotes(ctx, queryWords.join(" "), Math.max(1, parseInt(options.limit, 10) || 20));
 
@@ -3815,7 +3862,7 @@ withVaultOption(
     .option("--force", "Overwrite an existing note")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ VaultCliError, openVault, targetNote, writeNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const target = await targetNote(ctx, notePath);
     if (target.exists && !options.force) {
@@ -3861,7 +3908,7 @@ withVaultOption(
     .option("--prepend <text>", stdinText("Add to the start, before a blank line"))
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ VaultCliError, applyEdit, joinBody, openVault, readNote, resolveNote, writeNote }) => {
     const unescape = (s: string) => s.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const ref = await resolveNote(ctx, notePath);
@@ -3912,7 +3959,7 @@ withVaultOption(
     .argument("<path>", "Note path or name")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ VaultCliError, openVault, resolveNote, trashNote }) => {
     // The old spelling of `cast files forget`. Refuse rather than reinterpret:
     // someone typing a vault root here meant to unregister, not to delete.
     if (findVault(CONFIG_DIR, notePath)) {
@@ -3948,7 +3995,7 @@ withVaultOption(
     .option("--no-rewrite-links", "Leave inbound links pointing at the old name")
     .option("--json", "Output as JSON"),
 ).action(async (from: string, to: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ moveNote, openVault, resolveNote, targetNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const source = await resolveNote(ctx, from);
     const dest = await targetNote(ctx, to);
@@ -3983,7 +4030,7 @@ withVaultOption(
     .argument("<path>", "Note path or name")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ linkReport, openVault, resolveNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault, { content: true });
     const ref = await resolveNote(ctx, notePath);
     const report = linkReport(ctx, ref.path);
@@ -4050,7 +4097,7 @@ withVaultOption(
     .option("--line <n>", "Anchor the link at a line")
     .option("--json", "Output as JSON"),
 ).action(async (notePath: string, options: any) =>
-  runVault(async () => {
+  runVault(async ({ openVault, resolveNote }) => {
     const ctx = await openVault(CONFIG_DIR, options.vault);
     const ref = await resolveNote(ctx, notePath);
     const url = vaultNoteUrl(ref.path, options.line ? parseInt(options.line, 10) : undefined);
@@ -4070,6 +4117,8 @@ program
     "renamed session. Works on any session you can see in the feed (your own,\n" +
     "or one shared with a team you're in). With one argument, renames the\n" +
     "CURRENT session.\n\n" +
+    "The title is read alone in a list: say what the work is, with no task or\n" +
+    "session ids in it.\n\n" +
     "Examples:\n" +
     "  cast rename jx7c6zk \"Decide: dedupe policy for cold sends\"\n" +
     "  cast rename \"Fix flaky auth test\"     # current session"
@@ -4431,7 +4480,9 @@ accountsCmd
         const setup = accountTokenInfo(p.name);
         // A minted token outranks the store at launch, so it is the note that
         // says what sessions on this profile actually run on.
-        const tokenNote = p.access_refused_at
+        const tokenNote = p.token_revoked
+          ? ` ${c.yellow}· token revoked — cast accounts token ${poolShown(p).name}${c.reset}`
+          : p.access_refused_at
           ? ` ${c.yellow}· organization refuses subscription access — not used for sessions${c.reset}`
           : setup
           ? (setup.expires_at <= Date.now()
@@ -4471,10 +4522,10 @@ async function publishAccountsInventory(): Promise<void> {
 
 const poolCmd = () => import("./accountPoolCommand.js");
 accountsCmd.command("share <profile> [teams...]").description("Pool an account with a team").option("--yes", "Skip confirm")
-  .addOption(new Option("--pool <label>", "Also open it to a kind of work: line (the team's line hosts)").choices(["line"]))
+  .addOption(new Option("--pool <label>", "Also open it to more machines: line (the team's line hosts), cloud (all its cloud machines)").choices(["line", "cloud"]))
   .action(async (p, t, o) => (await poolCmd()).shareAccount(p, t, o, publishAccountsInventory));
 accountsCmd.command("unshare <profile> [teams...]").description("Take an account out of a team's pool")
-  .addOption(new Option("--pool <label>", "Take only this label off, keeping the team share").choices(["line"]))
+  .addOption(new Option("--pool <label>", "Take only this label off, keeping the team share").choices(["line", "cloud"]))
   .action(async (p, t, o) => (await poolCmd()).unshareAccount(p, t, o));
 accountsCmd.command("devices <profile> [devices...]").description("Show which of your machines an account runs on; name machines to narrow it")
   .option("--all", "All of them again").option("--only-this-machine", "Only the machine holding it")
@@ -4596,6 +4647,7 @@ accountsCmd
         const existed = removeAccountToken(name);
         console.log(existed ? `${c.green}✓${c.reset} removed token for ${c.cyan}${name}${c.reset}` : `${c.dim}no token stored for ${name}${c.reset}`);
       } else {
+        assertOwnTokenName(name);
         const token = await promptHiddenSecret(`Paste the setup-token for ${name}: `);
         const file = writeAccountToken(name, token);
         const info = accountTokenInfo(name)!;
@@ -4623,33 +4675,59 @@ accountsCmd
     "--continue",
     "also restart every limit/auth-blocked session (last 48h) on the new account and send it a 'continue' (runs via the daemon)"
   )
+  .option("--session <id>", "with --continue: restart only this session. On a machine kept for its records, cast devices allow must list it as <session>:move, since this changes its account")
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
   .action(async (typed: string, options: any) => {
     const pick = poolPick(listProfiles(), typed);
+    // An empty value (an unset shell variable) names no session; it never widens the switch to all of them.
+    const named = options.session !== undefined;
+    if (named && !options.continue) {
+      console.error("--session names what --continue restarts: add --continue");
+      process.exit(1);
+    }
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
-      const reviveArgs = { profile: pick.name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
+      const only = named ? { conversation_ids: [await resolveConversationFullId(readConfig() ?? {}, options.session)] } : {};
+      const reviveArgs = { profile: pick.name, ...only, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }), from_session: callingSession() };
       const post = (body: Record<string, any>) => cliPost("/cli/accounts/switch", body, { throwOnError: true }).catch((err: Error) => { console.error(poolMask(listProfiles(), err.message)); process.exit(1); });
       const probe = await post({ ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
+      // A named session that needs no revive leaves the account as it is too (requestAccountSwitch).
+      const notStopped = () => {
+        console.error(`${options.session} is not stopped on a usage limit or a sign-in, so nothing was switched or restarted.`);
+        process.exit(1);
+      };
+      if (named && count === 0) notStopped();
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
         ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not revived — add --include-subagents to revive them too)`
         : "";
+      const kept = keptStoppedText(probe.kept, probe.kept_on);
+      const keptNote = kept ? `; ${kept}` : "";
       if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
-        console.log(`${c.yellow}!${c.reset} ${count} blocked session(s) would be restarted + continued (of ${probe.total_blocked ?? count} flagged in the last 48h)${subNote}.`);
+        console.log(`${c.yellow}!${c.reset} ${count} blocked session(s) would be restarted + continued (of ${probe.total_blocked ?? count} flagged in the last 48h)${subNote}${keptNote}.`);
         console.log(`${c.dim}  re-run with --yes to revive all of them, or switch without --continue and nudge sessions individually${c.reset}`);
         process.exit(1);
       }
       const result = await post(reviveArgs);
       const n = result.conversations ?? 0;
+      if (named && n === 0) {
+        const devices = result.devices ?? 0;
+        if (!devices && !result.unreachable && !result.unswitchable) notStopped();
+        // Nothing went to its machine; the account may have changed on another one all the same.
+        const why = result.unswitchable ? `${result.unswitchable_devices.join(", ")} does not have ${pick.shown} saved`
+          : result.waiting_on_primary_devices?.length ? "its machine runs on the primary's login and waits for that machine"
+          : "its machine is offline";
+        console.error(`${options.session} stays stopped: ${why}.${devices ? ` The switch to ${pick.shown} was sent to ${devices} other device(s).` : " Nothing was switched."}`);
+        process.exit(1);
+      }
       console.log(
         `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
-        subNote
+        subNote + keptNote + (await import("./triggerAgentCli.js")).leftPinnedNote(result.left_pinned)
       );
       return;
     }
@@ -4676,25 +4754,26 @@ accountsCmd
   .option("--yes", "skip the confirmation when many sessions would be continued")
   .option("--include-subagents", "also continue blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .action(async (options: any) => {
-    const reviveArgs = { include_subagents: options.includeSubagents === true };
+    const reviveArgs = { include_subagents: options.includeSubagents === true, from_session: callingSession() };
     const probe = await cliPost("/cli/accounts/continue-blocked", { ...reviveArgs, dry_run: true });
     const count = probe.would_continue ?? 0;
     const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
       ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not continued — add --include-subagents to continue them)`
       : "";
+    const kept = keptStoppedText(probe.kept, probe.kept_on);
     if (count === 0) {
-      console.log(`${c.dim}No sessions are blocked on a usage limit or dropped connection.${subNote}${c.reset}`);
+      console.log(`${c.dim}${kept ? `Nothing to continue. ${kept}.` : "No sessions are blocked on a usage limit or dropped connection."}${subNote}${(await import("./triggerAgentCli.js")).leftPinnedNote(probe.left_pinned)}${c.reset}`);
       return;
     }
     if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
-      console.log(`${c.yellow}!${c.reset} ${count} session(s) would get a 'continue'${subNote}. Re-run with --yes to proceed.`);
+      console.log(`${c.yellow}!${c.reset} ${count} session(s) would get a 'continue'${subNote}${kept ? `; ${kept}` : ""}. Re-run with --yes to proceed.`);
       process.exit(1);
     }
     const result = await cliPost("/cli/accounts/continue-blocked", reviveArgs);
     const restartNote = (result.restarted ?? 0) > 0
       ? ` (${result.restarted} restarted first so they run on the current account)`
       : "";
-    console.log(`${c.green}✓${c.reset} queued 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}`);
+    console.log(`${c.green}✓${c.reset} sent 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}${kept ? `; ${kept}` : ""}${(await import("./triggerAgentCli.js")).leftPinnedNote(result.left_pinned)}`);
   });
 
 // The active account's usage windows, from the daemon's cache (no provider
@@ -4808,6 +4887,55 @@ accountsCmd
 const codexAccountsCmd = accountsCmd
   .command("codex")
   .description("Codex (ChatGPT) account actions");
+
+codexAccountsCmd.command("add")
+  .description("Sign in to another ChatGPT account without changing the active login")
+  .option("--device-auth", "sign in using a device code")
+  .action(async (options: { deviceAuth?: boolean }) => {
+    const { isRemoteDevice } = await import("./remote/device.js");
+    if (isRemoteDevice()) throw new Error("Add accounts on the primary machine that supplies this login");
+    const { enrollCodexLogin } = await import("./codexAccounts.js");
+    const files = await import("node:fs");
+    const home = files.mkdtempSync((await import("node:os")).tmpdir() + "/codex-login-");
+    try {
+      const login = spawnSync("codex", ["login", ...(options.deviceAuth ? ["--device-auth"] : [])], {
+        stdio: "inherit", env: { ...process.env, CODEX_HOME: home },
+      });
+      if (login.status !== 0) throw new Error("Codex sign-in did not complete");
+      console.log("Saved Codex account", enrollCodexLogin(files.readFileSync(home + "/auth.json", "utf8")));
+    } finally {
+      files.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+codexAccountsCmd.command("list")
+  .description("List saved ChatGPT logins on this machine")
+  .action(async () => {
+    const { activeCodexProfileName, readProfileIndex } = await import("./codexAccounts.js");
+    const active = activeCodexProfileName();
+    for (const [name, meta] of Object.entries(readProfileIndex().profiles)) {
+      console.log(name === active ? "*" : " ", name, meta.email ?? "", meta.plan ?? "", meta.reserved_for ?? "");
+    }
+  });
+
+codexAccountsCmd.command("reserve <name>")
+  .description("Keep a saved Codex account out of automatic switching")
+  .option("--for <purpose>", "job that needs this account", "reserved")
+  .option("--clear", "return the account to rotation")
+  .action(async (name: string, options: { for: string; clear?: boolean }) => {
+    const { reserveCodexProfile } = await import("./codexAccounts.js");
+    reserveCodexProfile(name, options.clear ? undefined : options.for);
+    console.log(name, options.clear ? "returned to rotation" : "reserved");
+  });
+
+codexAccountsCmd.command("use <name>")
+  .description("Switch the machine login to a saved ChatGPT account")
+  .action(async (name: string) => {
+    const { switchCodexAccount } = await import("./codexAccounts.js");
+    const { isRemoteDevice } = await import("./remote/device.js");
+    if (isRemoteDevice()) throw new Error("Switch Codex on the primary machine that supplies this login");
+    console.log("Active Codex account", switchCodexAccount(name));
+  });
 
 function creditExpiryNote(at: number | null): string {
   if (!at) return "";
@@ -5135,9 +5263,11 @@ program
   .option("--repair", "Session form: rebuild the transcript from the server copy instead of resuming the local one")
   .addHelpText("after",
     "\nExamples:\n" +
-    "  cast restart --wait           # restart the daemon (updating it first), wait until connected\n" +
+    "  cast restart --wait           # restart the daemon, wait until connected\n" +
     "  cast restart jx7c6zk          # restart that session's agent\n" +
     "  cast restart jx7c6zk --tmux   # ...and attach to the pane it comes up in\n\n" +
+    "Without a session ID it installs a newer version first, unless automatic updates\n" +
+    "are off: then it restarts the installed version, and cast update installs the newer.\n\n" +
     "With a session ID this does what the web header's \"Restart session\" does: the\n" +
     "daemon stops the agent, DISCARDING what it was doing, then resumes the transcript\n" +
     "in a fresh pane (the pair to cast kill <session>). To attach without disturbing\n" +
@@ -5152,6 +5282,11 @@ program
       console.error("--tmux and --repair restart a session: pass the session ID (cast restart jx7c6zk --tmux)");
       process.exit(1);
     }
+    const foreign = foreignService();
+    if (foreign) {
+      console.error(`${foreign} Nothing was restarted.`);
+      process.exit(1);
+    }
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
     await saveTelemetryEnvChoice();
@@ -5163,12 +5298,15 @@ program
     let installedAt: number | null = null;
     if (!staysUp) stopDaemon();
     const available = await checkForUpdates(true);
-    if (available) {
+    const auto = automaticUpdates(CONFIG_FILE);
+    if (available && auto !== "on") {
+      console.log(`${updatesOffReason(auto, CONFIG_FILE)}: restarting v${getVersion()}. v${available} is available; ${howToUpdate()}`);
+    } else if (available) {
       console.log(`Update available: v${getVersion()} -> v${available}, updating...`);
-      const { success, error } = await performUpdate();
+      const { success, error } = await performUpdate("command");
       if (success) {
         installedAt = Date.now();
-        const config = readConfig() || {};
+        const config = readConfigToEdit();
         await refreshEnabledSnippets(config);
         console.log(`Updated to v${available}`);
         // A daemon started while the update ran (another cast command's
@@ -5730,8 +5868,9 @@ with no project given, the ones this tree's changes reach: those whose program h
 changed since the fork point from origin's default branch (committed, staged, unstaged or
 untracked), or one in the same folder, and every one when nothing changed. Without that file, the tsconfig nearest this
 directory. A project can also be a directory or a tsconfig path. One watcher serves every
-session on the tree and re-checks only what changed, so an answer takes seconds. checker = "bun"
-at its top runs one \`bun check\` per ask instead (\`cast guide check\`).
+session on the tree and re-checks only what changed, so an answer takes seconds. A [bun] table
+(the bun it pins, which cast fetches) or checker = "bun" (the machine's own) runs one
+\`bun check\` per ask instead (\`cast guide check\`).
 
   cast check                            the projects this tree's changes reach
   cast check --all                      every project
@@ -5747,7 +5886,7 @@ stayed full or the watcher's answer was stale; 124 the pass outlived the wait an
 (75 with --elsewhere, when no host answered either).
 Whenever a failure has a next action, the last stderr line is "cast: hint: <next action>".`,
   )
-  .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track)")
+  .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track); in a tree that checks with bun, check every file again")
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
@@ -5762,7 +5901,9 @@ program
   .description("Run one typecheck watcher in the foreground (internal; `cast check` starts these detached)")
   .option("--bun <bin>", "One bun check run instead")
   .option("--run <id>", "Its id")
-  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string }) => {
+  .option("--fresh", "Check every file, whatever bun saved")
+  .option("--threads <n>", "Threads that run uses")
+  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string; fresh?: boolean; threads?: string }) => {
     const { runCheckProcess } = await import("./checkBun.js");
     await runCheckProcess(root, project, tsconfig, o);
   });
@@ -5966,7 +6107,7 @@ registerSyncVerbs(syncCommand);
 // ones with their own setter below. The help and the unknown-key error both
 // read this list, so they cannot disagree.
 const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "move_leave_behind", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "wip_snapshots_enabled", "messaging_only", "claude_account_copy_auto"] as const;
-const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "materialize.per_machine", "flow.device", "agent"];
+const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "materialize.per_machine", "change_checks.per_machine", "flow.device", "agent"];
 
 program
   .command("config")
@@ -5984,6 +6125,7 @@ program
     "  cast config set local_ci.per_machine 1    # Local CI runs at once (cast slot ls; default 2)\n" +
     "  cast config set worktree.per_machine 2    # worktrees at work at once (cast slot run --name worktree; default one per 16 GB)\n" +
     "  cast config set materialize.per_machine 1 # worktrees being checked out and installed at once (default 2)\n" +
+    "  cast config set change_checks.per_machine 2 # change runs in their check round at once; the rest wait in line (default one per 16 GB; 0 = none here)\n" +
     "  cast config set flow.device <machine>     # cast flow run places runs on this machine of yours (\"here\" keeps them local)\n" +
     "  cast config set flow.device.<owner>/<repo> <machine>  # the same for one repository"
   )
@@ -5992,7 +6134,7 @@ program
   .allowUnknownOption()
   .allowExcessArguments()
   .action(async (rawKey, rawValue, _options, cmd) => {
-    const { MACHINE_CAPS, machineCap } = await import("./machineCaps.js");
+    const { MACHINE_CAPS, capFloor, machineCap } = await import("./machineCaps.js");
     // `cast config set <key> <value>` reads the same as `cast config <key> <value>`.
     const verb = rawKey === "set" || rawKey === "get";
     const key = verb ? rawValue : rawKey;
@@ -6134,7 +6276,7 @@ program
         }
       }
 
-      const updatedConfig: Config = config || {};
+      const updatedConfig = readConfigToEdit();
       const allParams: any = updatedConfig.agent_default_params || {};
       const agentParams = { ...(allParams[agentArg] || {}), ...parsedFlags };
       allParams[agentArg] = agentParams;
@@ -6146,9 +6288,9 @@ program
 
       try {
         const { ConvexHttpClient } = await import("convex/browser");
-        const client = new ConvexHttpClient(updatedConfig.convex_url!);
+        const client = new ConvexHttpClient(config!.convex_url!);
         await (client as any).mutation("users:updateAgentDefaultParams", {
-          api_token: updatedConfig.auth_token,
+          api_token: config!.auth_token,
           agent: agentArg,
           params: agentParams,
         });
@@ -6162,7 +6304,7 @@ program
     // The queue limits: whole numbers, one shape for every queue (cast queue
     // shows them all). Workers are capped per session and per machine by the
     // server; typecheck watchers and Interactive jobs per machine by this CLI.
-    const capKey = /^(subagents)\.(per_session|per_machine)$|^(check|interactive_jobs|local_ci|worktree|materialize)\.(per_machine)$/.exec(key ?? "");
+    const capKey = /^(subagents)\.(per_session|per_machine)$|^(check|interactive_jobs|local_ci|worktree|materialize|change_checks)\.(per_machine)$/.exec(key ?? "");
     if (capKey) {
       const group = (capKey[1] ?? capKey[3]) as "subagents" | MachineCapKey;
       const field = (capKey[2] ?? capKey[4]) as "per_session" | "per_machine";
@@ -6171,14 +6313,14 @@ program
         return;
       }
       const n = Number(value);
-      // A subagent cap of 0 means no limit (the default); a machine cap of 0
-      // would mean nothing may run, so those start at 1.
-      const floor = group === "subagents" ? 0 : 1;
+      // A subagent cap of 0 means no limit (the default). A machine cap of 0 would mean nothing may run, so those start
+      // at 1, but for change_checks, whose 0 is an answer: this machine takes no change runs.
+      const floor = group === "subagents" ? 0 : capFloor(group);
       if (!Number.isInteger(n) || n < floor) {
-        console.error(`${key} takes a whole number, ${floor} or more${floor === 0 ? " (0 = no limit)" : ""}`);
+        console.error(`${key} takes a whole number, ${floor} or more${floor > 0 ? "" : group === "subagents" ? " (0 = no limit)" : " (0 = none here)"}`);
         process.exit(1);
       }
-      const next: Config = config || {};
+      const next = readConfigToEdit();
       next[group] = { ...(next[group] ?? {}), [field]: n };
       writeConfig(next);
       console.log(`Updated ${key}: ${n}`);
@@ -6201,7 +6343,7 @@ program
         const { resolveOwnDevice } = await import("./workflow/placedChange.js");
         await resolveOwnDevice(value, key);
       }
-      const next: Config = config || {};
+      const next = readConfigToEdit();
       const devices = { ...(next.flow?.devices ?? {}) };
       if (repo) { if (clear) delete devices[repo]; else devices[repo] = value; }
       next.flow = { ...(next.flow ?? {}), ...(repo ? { devices } : { device: clear ? undefined : value }) };
@@ -6223,7 +6365,7 @@ program
         console.error("check.reserve_gb takes a number of GB, 0 or more");
         process.exit(1);
       }
-      const next: Config = config || {};
+      const next = readConfigToEdit();
       next.check = { ...(next.check ?? {}), reserve_gb: n };
       writeConfig(next);
       const left = budgetBytes();
@@ -6245,7 +6387,7 @@ program
         console.error("claude_backend takes sdk or tmux");
         process.exit(1);
       }
-      writeConfig({ ...(config || {}), claude_backend: backend });
+      writeConfig({ ...readConfigToEdit(), claude_backend: backend });
       console.log(`Updated claude_backend: ${backend}`);
       try {
         const { ConvexHttpClient } = await import("convex/browser");
@@ -6288,7 +6430,7 @@ program
       process.exit(1);
     }
 
-    const newConfig: Config = config || {};
+    const newConfig = readConfigToEdit();
     let stored: string | boolean = value;
     if (BOOLEAN_CONFIG_KEYS.has(configKey)) {
       const v = String(value).trim().toLowerCase();
@@ -6304,6 +6446,7 @@ program
 
     const displayValue = sensitiveKeys.includes(configKey) ? maskToken(value) : String(stored);
     console.log(`Updated ${configKey}: ${displayValue}`);
+    if (configKey === "excluded_paths") console.log("A running daemon follows it within a minute.");
     if (configKey === "claude_account_copy_auto" && stored === true) console.log(ACCOUNT_COPY_AUTO_WARNING);
   });
 
@@ -6824,7 +6967,7 @@ program
       return;
     }
 
-    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await readWorkspace(teamArg), workspaceLabel, pathArg, !!options.dryRun, options.days ?? []);
+    if (action === "focus") return void await (await import("./teamFocusCommand.js")).runTeamFocus(cliPost, await (!options.dryRun && (pathArg?.trim() || options.days?.length) ? writeWorkspace(teamArg, { teamRequired: true }) : readWorkspace(teamArg)), workspaceLabel, pathArg, !!options.dryRun, options.days ?? []);
     if (action === "members" || action === "people") {
       const ws = await readWorkspace(pathArg);
       if (ws.kind !== "team") {
@@ -7536,7 +7679,7 @@ program
             // A worker reports to its lead and a run log to its run page:
             // only the inbox's own cards are listed. A named id is listed
             // whatever it is.
-            ...(ids.length === 0 ? { inbox_cards: true } : {}),
+            ...(ids.length === 0 ? { inbox_cards: true, ...(showAll ? { show_all: true } : {}) } : {}),
           }),
         });
         const feed = await response.json();
@@ -7562,7 +7705,7 @@ program
         console.error("Error: --until waits on named sessions: pass their ids, or --label <name>");
         process.exit(1);
       }
-      const { parseUntilStates, settleRows, waitTimeout } = await import("./sessionsUntil.js");
+      const { parseUntilStates, pendingWords, settleRows, waitTimeout } = await import("./sessionsUntil.js");
       let wanted: Set<string>;
       let timeout: { ms: number; words: string };
       try {
@@ -7599,7 +7742,7 @@ program
       setTimeout(async () => {
         const last = await fetchSnapshot().catch(() => null);
         const pending = (last?.sessions ?? []).filter((r: any) => watched.has(r.id) && !settled.has(r.id));
-        console.error(`Still waiting after ${timeout.words}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
+        console.error(`Still waiting after ${timeout.words}: ${pending.map((r: any) => `${r.short_id} (${pendingWords(r)})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
         process.exit(2);
       }, timeout.ms);
       for (;;) {
@@ -7746,7 +7889,7 @@ program
     } else {
       const projectPath = options.global ? undefined : getRealCwd();
       stateClient.onUpdate("conversations:feedForCLI" as any,
-        { api_token: config.auth_token, project_path: projectPath, team_id: teamId, member_name: options.member, mine_only: options.mine || undefined, state: options.state, label: options.label, limit, ...(options.global ? { all_teams: true } : {}) },
+        { api_token: config.auth_token, project_path: projectPath, team_id: teamId, member_name: options.member, mine_only: options.mine || undefined, state: options.state, label: options.label, limit, ...(options.global ? { all_teams: true } : {}), ...(ids.length === 0 ? { inbox_cards: true, ...(showAll ? { show_all: true } : {}) } : {}) },
         (feed: any) => { if (feed && !feed.error) onSessions(feedToSessions(feed).sessions); });
     }
     await new Promise(() => {}); // stay alive; WebSocket pushes drive all output
@@ -8528,8 +8671,8 @@ interface ReconstitutionContext {
   config: Config;
 }
 
-function claudeSessionPath(sessionId: string, projectPath?: string | null, projectsDir = path.join(os.homedir(), ".claude", "projects")): string {
-  const projectSlug = claudeProjectDirName(projectPath || process.cwd());
+function claudeSessionPath(sessionId: string, projectPath?: string | null, projectsDir = inheritedClaudeProjectsDir()): string {
+  const projectSlug = localClaudeProjectDirName(projectPath || process.cwd());
   const projectDir = path.join(projectsDir, projectSlug);
   return path.join(projectDir, `${sessionId}.jsonl`);
 }
@@ -8555,6 +8698,9 @@ function linkSessionToConversation(sessionId: string, conversationId: string): v
     // is the pre-fix behavior. The user still gets a working session.
   }
 }
+
+/** The folder a resume starts Claude in: the session's, or the current one when that is not on this machine. */
+const resumeFolder = (projectPath?: string | null) => (projectPath && fs.existsSync(projectPath) ? projectPath : process.cwd());
 
 async function ensureLocalSession(
   sessionId: string,
@@ -8603,14 +8749,22 @@ async function ensureLocalSession(
 async function launchSession(sessionId: string, agentType?: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null, reconCtx?: ReconstitutionContext): Promise<void> {
   const client = fromConvexAgentType(agentType);
   if (client === "codex") {
-    if (reconCtx) await (await import("./resumeOwnership.js")).adoptForForegroundResume(reconCtx.conversationId, projectPath);
+    if (reconCtx) await (await import("./resumeOwnership.js")).resumeHere(reconCtx.conversationId, projectPath, async () => {});
     launchCodex(sessionId, extraArgs, showArgsHint, projectPath);
     return;
   }
   if (client === "claude") {
-    const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(readConfig(), sessionId, reconCtx?.conversationId);
-    const resolvedId = await ensureLocalSession(sessionId, projectPath, reconCtx, profile?.projectsDir);
-    if (reconCtx) await (await import("./resumeOwnership.js")).adoptForForegroundResume(reconCtx.conversationId, projectPath);
+    // Everything that writes a transcript or a mapping here, so a resume the server refuses writes none (resumeHere).
+    const prepare = async () => {
+      const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(readConfig(), sessionId, reconCtx?.conversationId);
+      const { placed, problem } = (await import("./transcriptCopies.js")).placeTranscriptOrProblem({ sessionId, cwd: resumeFolder(projectPath), into: profile?.projectsDir });
+      if (problem) {
+        console.error(problem);
+        process.exit(1);
+      }
+      return { profile, resolvedId: placed ? sessionId : await ensureLocalSession(sessionId, resumeFolder(projectPath), reconCtx, profile?.projectsDir) };
+    };
+    const { profile, resolvedId } = reconCtx ? await (await import("./resumeOwnership.js")).resumeHere(reconCtx.conversationId, projectPath, prepare) : await prepare();
     launchClaude(resolvedId, extraArgs, showArgsHint, projectPath, profile);
     return;
   }
@@ -8722,13 +8876,14 @@ function openInNewTab(cmd: string, cwd?: string | null): void {
 }
 
 function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: boolean, projectPath?: string | null, profile?: import("./claudeProfileCli.js").ForegroundClaudeProfile | null): void {
-  let resumeId = sessionId;
+  let resumeId = sessionId, rewritten: string | undefined;
   if (!CLAUDE_UUID_RE.test(sessionId)) {
     const oldPath = claudeSessionPath(sessionId, projectPath, profile?.projectsDir);
     const rewrite = rewriteSubagentJsonlToUuid(sessionId, oldPath);
     if (rewrite.rewrote) {
       console.log(`Converted subagent session ${sessionId} -> ${rewrite.resumeId}`);
       resumeId = rewrite.resumeId;
+      rewritten = rewrite.newJsonlPath;
       // Fork artifacts must not linger once unmapped — the daemon's watcher
       // would mint a doppelgänger conversation for the leftover file.
       removeForkArtifactJsonl(sessionId, oldPath);
@@ -8751,7 +8906,7 @@ function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: bool
 
   // Override the recorded model with its live short alias so the resume never
   // lands on a retired pinned snapshot (see resumeModelFlagFromFile).
-  const transcript = claudeSessionPath(resumeId, projectPath, profile?.projectsDir);
+  const transcript = rewritten ?? claudeSessionPath(resumeId, resumeFolder(projectPath), profile?.projectsDir);
   const modelFlag = profile ? profile.modelFlag(transcript, combined || "") : resumeModelFlagFromFile(transcript, combined || "");
   if (modelFlag) {
     args.push(...modelFlag.trim().split(/\s+/));
@@ -8844,7 +8999,7 @@ program
   .option("-n, --tail <n>", "Read the last n messages (at most 500)", countOption)
   .option("--ack", "Also mark the session read: clears its unread dot in the web and mobile inbox")
   .option("--ask <question>", "Answer a question from this session, with line citations, checking whether later messages changed the answer")
-  .option("--queued", "Queued messages in full, then recently cancelled ones")
+  .option("--queued", "Messages not delivered yet in full, then recently cancelled ones")
   .option("--json", "Machine-readable output (the messages, or with --ask the answer and its citations)")
   .option("--team <name|id>", "Not needed: a session id already names its workspace (taken and ignored)")
   .allowUnknownOption()
@@ -9095,18 +9250,7 @@ async function resolveConversationFullId(
     }
     ref = resolved;
   }
-  const siteUrl = (config.convex_url ?? "").replace(".cloud", ".site");
-  const response = await cliFetchRead(`${siteUrl}/cli/read`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: config.auth_token, conversation_id: ref, start_line: 1, end_line: 1 }),
-  });
-  const result = await response.json();
-  if (result.error) {
-    console.error(`Error: ${withSessionIdHint(result.details ? `${result.error}: ${result.details}` : result.error)}`);
-    process.exit(1);
-  }
-  return result.conversation?.id ?? ref;
+  return fullConversationId({ siteUrl: (config.convex_url ?? "").replace(".cloud", ".site"), apiToken: config.auth_token }, ref);
 }
 
 program
@@ -9395,6 +9539,8 @@ program
             }
             console.log();
           }
+          // The server sends the newest 200 (PRIVATE_LIST_LIMIT, convex lib/privateConversationList.ts).
+          if (conversations.length >= 200) console.log("Showing the 200 newest. There may be more.");
         }
       } catch (err) {
         console.error("Failed to list private conversations:", (err as Error).message);
@@ -9620,6 +9766,8 @@ function ensureAutostart(): boolean {
   if (autostartDisabledByEnv()) return false;
   // Nothing may restart a daemon a messaging-only machine never runs.
   if (messagingOnly(readConfig())) return false;
+  // launchd and systemd take the service for the account, whatever $HOME it was written under.
+  if (!ownsDaemonService()) return false;
   if (findSystemDaemonUnit()) {
     retireUserDaemonService();
     return false;
@@ -9754,6 +9902,10 @@ program
       console.error(`Not signed in yet. Run ${fmt.cmd("cast auth")} first; it sets up auto-start too.`);
       process.exit(1);
     }
+    if (process.platform !== "win32" && !ownsDaemonService()) {
+      console.error(`Auto-start belongs to this account's own state folder, and this command uses ${CONFIG_DIR} (HOME or CODECAST_DIR points there). Nothing was changed.`);
+      process.exit(1);
+    }
     switch (process.platform) {
       case "darwin":
         setupMacOS(options.disable);
@@ -9791,8 +9943,11 @@ program
       await stopRelay(realStopDeps(), DEFAULT_INTERVALS.replaceWait);
     }
 
-    // 2. Remove auto-start
-    switch (process.platform) {
+    // 2. Remove auto-start, unless it runs another state folder's daemon
+    if (process.platform !== "win32" && !ownsDaemonService()) {
+      const foreign = foreignService();
+      if (foreign) console.log(`${foreign} Its auto-start stays.`);
+    } else switch (process.platform) {
       case "darwin": {
         const launchAgentsDir = path.join(home, "Library", "LaunchAgents");
         const plistPath = path.join(launchAgentsDir, "sh.codecast.daemon.plist");
@@ -11140,7 +11295,7 @@ const memoryCommand = program
   )
   .option("--disable", "Remove the snippet from this machine and keep it off")
   .action(async (options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.memory_enabled = false;
@@ -11191,7 +11346,7 @@ program
   .option("--stubs", "Write short sections (what the capability is, when to use it) and leave the flags to `cast guide <topic>`")
   .option("--full", "Write the complete sections (the default)")
   .action(async (snippetArg: string | undefined, options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     // Full sections or stubs, for this run AND every later refresh: the section
     // writers read `guidance_mode` back off config.json (snippets.ts), so the
@@ -12388,19 +12543,6 @@ program
     }
   });
 
-// `unattended` is enrichment the backend learned after the CLI: a backend
-// deployed before it rejects the whole spawn (closed validator), so the
-// spawn goes again without it.
-async function spawnFetch(url: string, init: { method: string; headers: Record<string, string>; body: string }) {
-  const resp = await cliFetch(url, init);
-  const body = JSON.parse(init.body);
-  if (resp.ok || body.unattended === undefined) return resp;
-  const text = await resp.clone().text().catch(() => "");
-  if (!/unattended/.test(text)) return resp;
-  delete body.unattended;
-  return cliFetch(url, { ...init, body: JSON.stringify(body) });
-}
-
 program
   .command("spawn")
   .description(
@@ -12449,6 +12591,7 @@ program
   .option("--local", "Start on this machine even when the load governor would send unattended work to the cloud host")
   .option("--stash", "Each session starts already stashed, out of the inbox. It runs through trigger wakes out of sight and comes back when it asks for you")
   .option("--ship", "Fire and forget a change: the session makes it, ships it through the project's default flow to production and is in no list of yours unless it needs you")
+  .option("--one-brief", "Account recovery never continues the session: stopped on a usage limit it stays stopped, for you to replace (an independent reviewer). A message you send it still arrives")
   .option("--unattended", "Run as an unattended principal: reversible actions proceed, protected decisions go through cast decide, no inline questions (the briefing every line hand gets)")
   .option("--json", "Machine-readable output")
   .action(async (rawPrompts: string[], options: any) => {
@@ -12617,7 +12760,7 @@ program
       }
     }
 
-    const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean; start_queue_place?: number }[] = [];
+    const roster: { short_id: string; conversation_id: string; prompt: string; parent_short_id?: string; worktree?: string; workspace?: "isolated" | "shared"; branch?: string; ports?: Record<string, number>; seed?: Record<string, unknown>; queued?: boolean; start_queue_place?: number; machine?: { name: string; device_id: string; preparing?: true } }[] = [];
     // A worker counts against this session's subagents.per_session and the
     // per_machine of the machine it runs on (that machine's own); past either it waits.
     const fleetCaps = normalizeSubagentCaps(config.subagents);
@@ -12634,7 +12777,7 @@ program
       const { acquireRemoteRootCheckout, armInterruptGuard, freshWorktreeName, refreshCloudCheckout, seedForHost } = await import("./cloud/prepare.js");
       const { seedPlacementArg } = await import("./cloud/cli.js");
       const { convexClient } = await import("./remote/cli.js");
-      const resp = await spawnFetch(`${siteUrl}/cli/spawn`, {
+      const resp = await (await import("./spawnFetch.js")).spawnFetch(cliFetch, `${siteUrl}/cli/spawn`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12649,6 +12792,7 @@ program
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
+          one_brief: options.oneBrief || undefined,
           ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           cloud_device_id: cloud.prepared.deviceId,
           cloud_workspace: "shared",
@@ -12762,7 +12906,7 @@ program
       } else if (options.worktree) {
         placement = { isolated: true, worktree_name: options.worktree };
       }
-      const resp = await spawnFetch(`${siteUrl}/cli/spawn`, {
+      const resp = await (await import("./spawnFetch.js")).spawnFetch(cliFetch, `${siteUrl}/cli/spawn`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -12777,9 +12921,11 @@ program
           cc_account: options.account,
           isolated: ((options.isolated || options.worktree) && !cloud) || undefined,
           device: startDevice,
+          device_default: startDevice && !options.device ? true : undefined,
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
+          one_brief: options.oneBrief || undefined,
           ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           ...(parentSession ? { subagent_caps: fleetCaps, spawn_device_id: fleetDevice } : {}),
           ...(options.mergeBack !== undefined ? { merge_back: options.mergeBack === true } : {}),
@@ -12792,7 +12938,7 @@ program
         process.exit(1);
       }
       const result = await resp.json() as any;
-      roster.push({ short_id: result.short_id, conversation_id: result.conversation_id, prompt, parent_short_id: result.parent_short_id, worktree: worktree?.name, ...(cloud ? { workspace: "isolated" as const } : {}), branch: worktree?.branch, ports: worktree?.ports, seed: worktree?.seed, ...(result.queued ? { queued: true } : {}), ...(result.start_queue_place ? { start_queue_place: result.start_queue_place as number } : {}) });
+      roster.push({ short_id: result.short_id, conversation_id: result.conversation_id, prompt, parent_short_id: result.parent_short_id, worktree: worktree?.name, ...(cloud ? { workspace: "isolated" as const } : {}), branch: worktree?.branch, ports: worktree?.ports, seed: worktree?.seed, ...(result.queued ? { queued: true } : {}), ...(result.start_queue_place ? { start_queue_place: result.start_queue_place as number } : {}), ...(result.machine ? { machine: result.machine } : {}) });
     }
 
     let labelResult: { createdLabel: boolean; failures: number } | null = null;
@@ -12827,8 +12973,14 @@ program
       const wt = s.workspace === "shared"
         ? `  ${c.yellow}shared checkout ${s.branch}${c.reset}${portsNote}`
         : s.worktree ? `  ${c.yellow}${s.worktree}${c.reset}${portsNote}` : "";
-      const queued = s.queued ? `  ${c.yellow}queued${c.reset}` : s.start_queue_place ? `  ${c.yellow}queued ${ordinal(s.start_queue_place)}: starts when a machine has room${c.reset}` : "";
-      console.log(`  ${c.cyan}${s.short_id}${c.reset}${wt}${queued}  ${promptGist(s.prompt)}`);
+      const queued = s.queued ? `  ${c.yellow}${queuedWords(null)}${c.reset}` : s.start_queue_place ? `  ${c.yellow}${queuedWords(s.start_queue_place)}: starts when a machine has room${c.reset}` : "";
+      const on = s.machine && !cloud ? `  ${c.dim}on${c.reset} ${s.machine.name}` : "";
+      console.log(`  ${c.cyan}${s.short_id}${c.reset}${on}${wt}${queued}  ${promptGist(s.prompt)}`);
+    }
+    const preparing = roster.filter((s) => s.machine?.preparing);
+    if (preparing.length) {
+      const where = [...new Set(preparing.map((s) => s.machine!.name))].join(", ");
+      console.log(`  ${c.dim}${where} is being prepared${options.device ? " and no other machine takes its place" : ""}: the start can still fail there, for one when it has no room${spawnerSession ? ", and this session gets a message if it does" : ""}${c.reset}`);
     }
     const waiting = roster.filter((s) => s.queued).length;
     if (waiting) {
@@ -12896,7 +13048,7 @@ program
   .option("--no-auto", "Disable auto-updates")
   .option("--auto", "Enable auto-updates (default)")
   .action(async (options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     // Commander defaults auto to true, so ask argv whether a flag was typed.
     const autoLock = process.argv.some((a) => a === "--auto" || a === "--no-auto") ? lockedConfigKey("auto_update") : null;
@@ -12919,7 +13071,7 @@ program
     }
 
     if (isDevMode()) {
-      console.log("cast is running from a source checkout; update it with git pull instead.");
+      console.log(SOURCE_UPDATE_NOTE);
       return;
     }
 
@@ -12937,7 +13089,7 @@ program
     // left the machine with no daemon at all.
     const previous = daemonPids();
 
-    const { success, error } = await performUpdate();
+    const { success, error } = await performUpdate("command");
     const installedAt = Date.now();
     if (error === UPDATE_IN_PROGRESS) {
       console.error("Another cast process is updating this install; run `cast update` again in a minute.");
@@ -12950,7 +13102,9 @@ program
       if (bounceDaemonIfBuildChanged(previous, installedAt)) {
         console.log(`Updated to v${installed} and restarted daemon`);
       } else if (previous.size > 0 && isDaemonRunning()) {
-        console.log(`Updated to v${installed}; daemon code unchanged, left it running`);
+        let ours = false;
+        try { ours = ownsDaemonInstallation(); } catch { /* no launcher to read */ }
+        console.log(`Updated to v${installed}; ${ours ? "daemon code unchanged" : "the running daemon belongs to another installation"}, left it running`);
       } else {
         console.log(`Updated to v${installed}`);
       }
@@ -13670,25 +13824,19 @@ const anchor = program
   .showHelpAfterError(true)
   .hook("preAction", requireOrgFeatureHook);
 
-/** Which workspace's agent a verb means. A bare --team is the active team; a
- *  value is a team name or id, resolved the way every other --team is (a raw
+/** Which workspace's agent a verb means. A bare --team is the calling
+ *  session's own team, or the active one outside a session; a value is a team name or id, resolved the way every other --team is (a raw
  *  name sent as team_id matched no agent). No --team is the personal one. */
 async function anchorScope(team: string | boolean | undefined): Promise<{ scopeType: "team" | "user"; teamId?: string }> {
   if (!team) return { scopeType: "user" };
-  const teamId = workspaceArgs(await readWorkspace(typeof team === "string" ? team : undefined)).team_id;
-  if (!teamId) {
-    console.error(typeof team === "string"
-      ? `No team matches "${team}": pass --team <name|id> (cast teams lists them)`
-      : "No team named and the active workspace is personal: pass --team <name|id> (cast teams lists them)");
-    process.exit(1);
-  }
+  const teamId = workspaceArgs(await writeWorkspace(typeof team === "string" ? team : undefined, { teamRequired: true })).team_id;
   return { scopeType: "team", teamId };
 }
 
 anchor
   .command("create")
   .description("Seat the workspace's agent: its root role, Head of People by default (same as cast org staff)")
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .option("-C, --dir <path>", "Project the agent lives and works in (default: current)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
@@ -13787,7 +13935,7 @@ anchor
   .command("wake")
   .description("Send a message to the workspace's agent (auto-resumes it if dormant)")
   .argument("<message>", stdinText("What to tell it"))
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .action(async (message: string, options: any) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
@@ -13831,7 +13979,7 @@ anchor
 anchor
   .command("brief")
   .description("Re-send the workspace's agent its standing briefing (who it is, its routines, how it reaches people)")
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .action(async (options: any) => {
     const { scopeType, teamId } = await anchorScope(options.team);
     const anchorRow = await cliPost("/cli/anchor/resolve", { scope_type: scopeType, team_id: teamId });
@@ -13854,7 +14002,7 @@ anchor
   .command("rm")
   .alias("decommission")
   .description("Retire the workspace's agent: stop it being persistent and drop its Slack mappings")
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .action(async (options: any) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
@@ -13897,7 +14045,7 @@ anchor
   .command("link-channel")
   .description("Map a Slack channel to the workspace's agent so @mentions there wake it")
   .argument("<channel>", "Slack channel id (e.g. C0123ABCD)")
-  .option("--team [name|id]", "The team's agent: a team name or id, bare for the active team (default: your personal workspace's)")
+  .option("--team [name|id]", "The team's agent: a team name or id, bare for this session's own team, or your active team outside a session (default: your personal workspace's)")
   .option("-C, --dir <path>", "Project cwd for work from this channel")
   .action(async (channel: string, options: any) => {
     const config = readConfig();
@@ -13957,7 +14105,7 @@ anchor
       const sessionId = process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || undefined;
       // The workspace every chat command reads: --team by name or id, else
       // the calling session's team, else the active workspace when a team.
-      const ws = await sessionWorkspace(options.team);
+      const ws = await writeWorkspace(options.team);
       const teamId = workspaceArgs(ws).team_id;
       const body: Record<string, any> = {
         content: text,
@@ -14069,7 +14217,7 @@ roleGroup
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
     if (!options.add.length && !options.remove.length) { console.error("Nothing to change: pass --add and/or --remove."); process.exit(1); }
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const target = await resolveOrgTarget(handle, ws);
     if (target.kind !== "role") { console.error(`"${handle}" is a person, not a role.`); process.exit(1); }
     const from_session = process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || undefined;
@@ -14095,7 +14243,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await (options.merge !== undefined || options.set ? writeWorkspace : sessionWorkspace)(options.team);
     const target = await resolveOrgTarget(handle, ws);
     if (target.kind !== "role") { console.error(`"${handle}" is a person, not a role.`); process.exit(1); }
     const from_session = process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || undefined;
@@ -14152,8 +14300,9 @@ function toldSuffix(told: { sessions?: number; roles?: number } | null | undefin
   return parts.length ? `${c.dim}; ${parts.join(", ")}${c.reset}` : "";
 }
 
-async function resolveRoleId(ref: string, team?: string): Promise<string> {
-  const ws = await sessionWorkspace(team);
+/** A role by handle in the workspace the command changes (or, with `read`, reads). */
+async function resolveRoleId(ref: string, team?: string, read = false): Promise<string> {
+  const ws = await (read ? sessionWorkspace : writeWorkspace)(team);
   const target = await resolveOrgTarget(ref, ws);
   if (target.kind !== "role") { console.error(`"${ref}" is a person, not a role.`); process.exit(1); }
   return target.role_id;
@@ -14224,7 +14373,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (name: string, options: any) => {
-    const ws = await sessionWriteWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const reports_to = options.reportsTo ? await resolveOrgTarget(options.reportsTo, ws) : undefined;
     const project_ids = await Promise.all((options.project as string[]).map((r) => resolveProjectId(r)));
     const plan_ids = await Promise.all((options.plan as string[]).map((r) => resolvePlanId(r)));
@@ -14298,7 +14447,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
-    const role_id = await resolveRoleId(handle, options.team);
+    const role_id = await resolveRoleId(handle, options.team, true);
     const brief = await cliPost("/cli/brief/get", { role_id });
     if (!brief) { console.error("Role not found"); process.exit(1); }
     if (options.json) { console.log(JSON.stringify(brief, null, 2)); return; }
@@ -14308,6 +14457,7 @@ roleGroup
     console.log(authorityLine(brief.role, Date.now()));
     console.log(`  ${c.dim}used today: ${usedOf(u.wakes, u.caps.wakes_per_day)} wakes · ${usedOf(u.hands, u.caps.hands_per_day)} sessions started · ${usedOf(u.tokens, u.caps.tokens_per_day)} tokens${u.uncounted_sessions ? ` · tokens not counted for ${u.uncounted_sessions} session${u.uncounted_sessions === 1 ? "" : "s"}` : ""}${c.reset}`);
     console.log(standingSessionLine(brief.role, brief.facts.standing, Date.now()));
+    for (const line of roleMachineLines(brief.role, Date.now())) console.log(line);
     for (const line of briefInitiativeLines(brief.facts.initiatives ?? [], Date.now())) console.log(line);
     for (const h of brief.facts.hands) console.log(briefHandLine(h));
   });
@@ -14375,11 +14525,14 @@ roleGroup
   .argument("<handle>", "@handle, or-N, or id")
   .argument("<message>", stdinText("What to say"))
   .option("--team <name|id>", "Team workspace")
+  .option("--human", "Count a message you wrote as yours when piping output")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, message: string, options: any) => {
     const role_id = await resolveRoleId(handle, options.team);
     const from_session = callingSession();
-    const result = await cliPost("/cli/role/wake", { role_id, message, from_session });
+    const { source } = workOriginStamp({ sessionId: from_session ?? null, human: options.human, stdoutIsTTY: !!process.stdout.isTTY });
+    const automated = !from_session && source === "agent";
+    const result = await cliPost("/cli/role/wake", { role_id, message, from_session, ...(automated ? { automated } : {}) });
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
     printSendResult(result, console.log, { target: result.short_id, label: `@${handle.replace(/^@/, "")} ${c.dim}(${result.short_id})${c.reset}`, fromSession: !!from_session });
   });
@@ -14456,6 +14609,24 @@ roleGroup
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
     const acct = result.cross_user ? ` ${c.dim}(now runs under your account)${c.reset}` : "";
     console.log(`${c.green}✓${c.reset} @${result.handle} ${c.dim}→ device${c.reset} ${c.magenta}${result.label || deviceLabel()}${c.reset}${acct}`);
+  });
+
+// Whether codecast may move the role off a machine in trouble. Off, it stays
+// where it is and its owner is told; `cast role move` and Move now still work.
+roleGroup
+  .command("failover")
+  .description("Whether codecast moves a role off a machine that is offline, too old or refusing input: on (the default) | off, it stays on its machine and you are told when that machine is in trouble")
+  .argument("<handle>", "@handle, or-N, or id")
+  .argument("<on|off>", "on | off")
+  .option("--team <name|id>", "Team workspace")
+  .option("--json", "Machine-readable output")
+  .action(async (handle: string, word: string, options: any) => {
+    if (word !== "on" && word !== "off") { console.error(`Say on or off: cast role failover ${handle} on|off`); process.exit(1); }
+    const role_id = await resolveRoleId(handle, options.team);
+    // The stored setting is the other way round: the role stays put.
+    const result = await cliPost("/cli/role/failover", { role_id, on: word === "off", from_session: callingSession() });
+    if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
+    console.log(`${c.green}✓${c.reset} @${result.handle} failover: ${c.bold}${word}${c.reset} ${c.dim}${word === "off" ? "it stays on its machine until a person moves it" : "codecast moves it when its machine is in trouble"}${c.reset}`);
   });
 
 // The one switch a role has (org-staffing.md S23.1): on, it starts work in
@@ -14548,7 +14719,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const role_id = await resolveRoleId(handle, options.team);
     const people = async (refs: string[] | undefined): Promise<string[]> => {
       const out: string[] = [];
@@ -14599,7 +14770,7 @@ const briefCmd = program
   .option("--json", "Machine-readable output")
   .action(async (handle: string | undefined, options: any) => {
     let role_id: string;
-    if (handle) role_id = await resolveRoleId(handle, options.team);
+    if (handle) role_id = await resolveRoleId(handle, options.team, true);
     else {
       const self = await ownRole();
       if (!self) { console.error("Not inside a role's session: pass a handle (cast brief @handle)"); process.exit(1); }
@@ -14610,6 +14781,7 @@ const briefCmd = program
     const brief = await cliPost("/cli/brief/get", { role_id, from_session: callingSession() });
     noteDocRevisions(docLedgerSession(), "/cli/brief/get", { role_id }, brief);
     if (!brief) { console.error("Role not found"); process.exit(1); }
+    if (options.narrative && brief.brief_closed) { console.error(brief.narrative); process.exit(1); }
     if (options.narrative) { process.stdout.write(String(brief.narrative ?? "").replace(/\s*$/, "\n")); return; }
     // The rooms the role follows, read since the same clock as `changed`.
     const follows: string[] = brief.role?.follow_channel_ids ?? [];
@@ -14656,6 +14828,7 @@ briefCmd
       // the one write path, so the budget and the state mirror apply as ever.
       const brief = await cliPost("/cli/brief/get", { role_id });
       if (!brief) { console.error("Role not found"); process.exit(1); }
+      if (brief.brief_closed) { console.error(`${brief.narrative} Nothing was written.`); process.exit(1); }
       const { patchBriefNarrative } = await import("./briefLines.js");
       const patched = patchBriefNarrative(String(brief.narrative ?? ""), options.old, options.new, !!options.all);
       if ("error" in patched) { console.error(patched.error); process.exit(1); }
@@ -14856,7 +15029,7 @@ org
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     if (ws.kind !== "team") { console.error("Profiles belong to a team's members. Name the team: --team <name>"); process.exit(1); }
     const target = await resolveOrgTarget(ref, ws);
     if (target.kind !== "user") { console.error(`${ref} is a role. A role's charter: cast org show ${ref}`); process.exit(1); }
@@ -14886,7 +15059,7 @@ org
   .option("--charter <text>", stdinText("One or two sentences on what the role owns"))
   .option("--json", "Machine-readable output")
   .action(async (name: string, options: any) => {
-    const ws = await sessionWriteWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const reports_to = options.reportsTo ? await resolveOrgTarget(options.reportsTo, ws) : undefined;
     const role = await cliPost("/cli/org/create", { ...workspaceArgs(ws), name, handle: options.handle, reports_to, charter: options.charter, from_session: callingSession() });
     if (options.json) { console.log(JSON.stringify(role, null, 2)); return; }
@@ -14902,7 +15075,7 @@ org
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (subject: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const isOrg = /^or-\d+$/.test(subject) || subject.startsWith("@") || subject === "me";
     const from_session = callingSession();
     const who = isOrg ? await resolveOrgTarget(subject, ws) : null;
@@ -14928,12 +15101,12 @@ org
   .option("--team <name|id>", "Team workspace (default: this session's own, personal included, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
-    const ws = await sessionWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const target = await resolveOrgTarget(ref, ws);
     if (target.kind !== "role") { console.error(`"${ref}" is a person, not a role.`); process.exit(1); }
     const result = await cliPost("/cli/org/retire", { role_id: target.role_id, standing_session: options.standing, from_session: callingSession() });
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
-    console.log(`${c.green}✓${c.reset} retired ${result.name} ${c.dim}(${result.cleared} session${result.cleared === 1 ? "" : "s"} back under their owners${result.standing_session === "kept" ? "; the standing session keeps running as a plain agent" : result.standing_session === "retired" ? "; the standing session was retired" : ""})${c.reset}`);
+    console.log(`${c.green}✓${c.reset} retired ${result.name} ${c.dim}(${result.cleared} session${result.cleared === 1 ? "" : "s"} back under their owners${result.still_releasing ? " so far, the rest are following" : ""}${result.standing_session === "kept" ? "; the standing session keeps running as a plain agent" : result.standing_session === "retired" ? "; the standing session was retired" : ""})${c.reset}`);
   });
 
 // A reset clears the org (org-staffing.md S27). The workspace is named
@@ -14945,7 +15118,7 @@ org
   .option("-y, --yes", "Skip the confirmation")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await sessionWriteWorkspace(options.team);
+    const ws = await writeWorkspace(options.team);
     const body = { ...workspaceArgs(ws), from_session: callingSession() };
     const preview = await cliPost("/cli/org/reset", { ...body, dry_run: true });
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -14958,7 +15131,7 @@ org
     }
     const result = await cliPost("/cli/org/reset", body);
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
-    console.log(`${c.green}✓${c.reset} reset the org of ${workspaceLabel(ws)} ${c.dim}(${plural(result.roles.length, "role")} retired, ${plural(result.sessions_returned, "session")} back with their owners, ${plural(result.triggers_cancelled, "trigger")} cancelled, ${plural(result.proposals_archived, "proposal")} archived)${c.reset}`);
+    console.log(`${c.green}✓${c.reset} reset the org of ${workspaceLabel(ws)} ${c.dim}(${plural(result.roles.length, "role")} retired, ${plural(result.sessions_returned, "session")} back with their owners${result.still_releasing ? " so far, the rest are following" : ""}, ${plural(result.triggers_cancelled, "trigger")} cancelled, ${plural(result.proposals_archived, "proposal")} archived)${c.reset}`);
   });
 
 // The scope feed (scopes-and-feed.md F2): what a role owns, merged newest first.
@@ -15001,7 +15174,7 @@ org
 // health (docs/architecture/org-init.md, org-staffing.md): the analyzer
 // prompt and the apply walk live in orgInitRun.ts, registered by orgInit.ts;
 // they attach to the org group above.
-const orgDeps = { cliPost, readWorkspace: sessionWorkspace, workspaceArgs, workspaceLabel, webUrl: () => readConfig()?.web_url || WEB_URL, callingSession, realCwd: getRealCwd };
+const orgDeps = { cliPost, readWorkspace: sessionWorkspace, writeWorkspace: (team?: string) => writeWorkspace(team), workspaceArgs, workspaceLabel, webUrl: () => readConfig()?.web_url || WEB_URL, callingSession, realCwd: getRealCwd };
 registerOrgInitCommands(program, orgDeps);
 registerOrgTemplateCommands(program, orgDeps);
 registerOrgRoleOpsCommands(program, { ...orgDeps, resolveRoleId });
@@ -15085,7 +15258,7 @@ chat
     // A WRITE resolves its workspace here and sends it explicitly. Letting the
     // server fall back to users.active_team_id is how `cast chat new` once put
     // a channel in team Union while the shell context said codecast.
-    const ws = await sessionWriteWorkspace(options.team, { teamRequired: true });
+    const ws = await writeWorkspace(options.team, { teamRequired: true });
     const result = await cliPost("/cli/chat/create-channel", {
       ...workspaceArgs(ws), name, topic: options.topic,
       ...(options.community ? { kind: "community" } : options.private ? { kind: "private" } : {}),
@@ -15486,9 +15659,10 @@ const SLACK_DIRECTION_ARROW: Record<string, string> = {
   both: "⇄", slack_to_codecast: "←", codecast_to_slack: "→",
 };
 
-// Slack is a team feature: every verb here, read or write, names a real team.
-async function slackWorkspace(options: any): Promise<Workspace> {
-  const ws = await writeWorkspace(options.team, { teamRequired: true });
+// Slack is a team feature: a verb that changes something names a real team, and
+// one that only lists (`read`) takes the team every chat list does.
+async function slackWorkspace(options: any, read = false): Promise<Workspace> {
+  const ws = read ? await chatReadWorkspace(options.team) : await writeWorkspace(options.team, { teamRequired: true });
   await requireWorkspaceFeature(ws, "chat");
   return ws;
 }
@@ -15535,10 +15709,10 @@ function slackPairLabel(chatName: string, link: any): string {
 chatSlack
   .command("ls", { isDefault: true })
   .description("The team's Slack connection and every mirrored channel pair")
-  .option("--team <name|id>", "Team to show (default: your active team)")
+  .option("--team <name|id>", "Team to show (default: this session's own, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await slackWorkspace(options);
+    const ws = await slackWorkspace(options, true);
     const status = await slackStatus(ws);
     if (options.json) {
       console.log(JSON.stringify(status, null, 2));
@@ -15578,10 +15752,10 @@ chatSlack
 chatSlack
   .command("channels")
   .description("Slack channels the app can see, and which ones are already mirrored")
-  .option("--team <name|id>", "Team whose Slack to list (default: your active team)")
+  .option("--team <name|id>", "Team whose Slack to list (default: this session's own, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await slackWorkspace(options);
+    const ws = await slackWorkspace(options, true);
     const result = await cliPost("/cli/chat/slack/channels", workspaceArgs(ws));
     if (options.json) {
       console.log(JSON.stringify(result, null, 2));
@@ -15604,7 +15778,7 @@ chatSlack
   .description("Mirror a chat channel with a Slack channel")
   .argument("<chat-channel>", "Codecast channel: #name or id")
   .argument("<slack-channel>", "Slack channel: #name or id (C…)")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--direction <dir>", "both, from-slack, or to-slack", "both")
   .option("--backfill <window>", "Pull Slack history in: none, 1d, 7d, 30d, 90d, all (up to 25000 lines)", "none")
   .option("--no-threads", "Roots only, no thread replies")
@@ -15671,7 +15845,7 @@ chatSlack
   .command("add")
   .description("Bring Slack channels into codecast as mirrored channels of the same name")
   .argument("<slack-channel...>", "Slack channels: #name or id (C…), one or more")
-  .option("--team <name|id>", "Team the new channels belong to (default: your active team)")
+  .option("--team <name|id>", "Team the new channels belong to (default: this session's team; a personal session must name one; else your active team)")
   .option("--direction <dir>", "both, from-slack, or to-slack", "both")
   .option("--history <window>", "Slack history to bring in: none, 1d, 7d, 30d, 90d, all (up to 25000 lines)", "30d")
   .option("--json", "Machine-readable output")
@@ -15725,7 +15899,7 @@ chatSlack
   .command("set")
   .description("Change a mirror's controls (which lines cross, direction) or run its history import again")
   .argument("<chat-channel>", "Codecast channel: #name or id")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--direction <dir>", "both, from-slack, or to-slack")
   .option("--threads", "Mirror thread replies")
   .option("--no-threads", "Roots only")
@@ -15786,10 +15960,10 @@ chatSlack
 chatSlack
   .command("people")
   .description("People seen in the mirrored Slack channels and which teammate each one is")
-  .option("--team <name|id>", "Team whose Slack to read (default: your active team)")
+  .option("--team <name|id>", "Team whose Slack to read (default: this session's own, else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await slackWorkspace(options);
+    const ws = await slackWorkspace(options, true);
     const result = await cliPost("/cli/chat/slack/people", workspaceArgs(ws));
     if (options.json) {
       console.log(JSON.stringify(result, null, 2));
@@ -15813,7 +15987,7 @@ chatSlack
   .description("Say who a Slack person is: a teammate, or 'none' to keep their Slack name")
   .argument("<slack-user>", "Slack person: @handle, name, or id (U…)")
   .argument("<teammate>", "Teammate: @handle, name, email, or 'none'")
-  .option("--team <name|id>", "Team whose Slack to change (default: your active team)")
+  .option("--team <name|id>", "Team whose Slack to change (default: this session's team; a personal session must name one; else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (slackRef: string, teammateRef: string, options: any) => {
     const ws = await slackWorkspace(options);
@@ -15867,7 +16041,7 @@ chatSlack
   .command("dms")
   .description("Bring your Slack direct messages into codecast (on) or stop (off)")
   .argument("<on|off>", "on or off")
-  .option("--team <name|id>", "Team whose Slack you connected (default: your active team)")
+  .option("--team <name|id>", "Team whose Slack you connected (default: this session's team; a personal session must name one; else your active team)")
   .option("--history <window>", "History to bring in when turning on: none, 1d, 7d, 30d, 90d, all", "30d")
   .option("--json", "Machine-readable output")
   .action(async (state: string, options: any) => {
@@ -15910,7 +16084,7 @@ chatSlack
   .command("pause")
   .description("Stop mirroring a channel pair without removing the link")
   .argument("<chat-channel>", "Codecast channel: #name or id")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (chatRef: string, options: any) => {
     await slackPauseAction(chatRef, options, true);
@@ -15920,7 +16094,7 @@ chatSlack
   .command("resume")
   .description("Resume a paused channel pair (also clears its last error)")
   .argument("<chat-channel>", "Codecast channel: #name or id")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (chatRef: string, options: any) => {
     await slackPauseAction(chatRef, options, false);
@@ -15930,7 +16104,7 @@ chatSlack
   .command("unlink")
   .description("Remove a channel's Slack mirror")
   .argument("<chat-channel>", "Codecast channel: #name or id")
-  .option("--team <name|id>", "Team the chat channel belongs to (default: your active team)")
+  .option("--team <name|id>", "Team the chat channel belongs to (default: this session's team; a personal session must name one; else your active team)")
   .option("--json", "Machine-readable output")
   .action(async (chatRef: string, options: any) => {
     const ws = await slackWorkspace(options);
@@ -15969,7 +16143,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--channel <#name|id>", "The team channel a chat_message trigger watches (required with --on chat_message; cast chat channels lists them). Checked when saved")
   .option("--page <slug|url|path>", "The published page a page_state trigger watches (required with --on page_state; cast publish watch is the short form). Checked when saved")
   .option("--collection <names>", "With --page: only these state collections, comma-separated (default: every one you can read)")
-  .option("--title <title>", stdinText("Short title (defaults to first 60 chars of prompt)"))
+  .option("--title <title>", stdinText("Short title: what it does in plain words, no ids (defaults to first 60 chars of prompt)"))
   // Accepted so old snippets still parse; it captures nothing.
   .addOption(new Option("--context <mode>").hideHelp())
   .option("--safe", "Read-only: a spawned run gets write tools removed and state-changing commands blocked. A run that continues an existing session inherits that session's rules instead.")
@@ -15977,7 +16151,9 @@ withMessageEventOptions(trigger.command("add"))
   .option("--project <ref>", "A codecast project this trigger feeds (short id, id or title substring): each run is a turn in the project's main session, found at the firing, and pausing the project pauses it. With --spawn, runs start fresh sessions instead. A path here is read as --project-path")
   .option("--project-path <path>", "Project path for agent cwd")
   .option("--device <name>", "Machine whose daemon runs this trigger (device id prefix, label or hostname, e.g. studio). Default: this machine. Runs wait while it is offline, and happen in that machine's copy of this folder unless --project-path names one")
-  .option("--agent <type>", "Agent type: claude (default) or codex", "claude")
+  .option("--agent <type>", `Agent: ${Object.keys(LOCAL_AGENT_CLIENTS).join(", ")} (default: claude, or the --as definition's)`)
+  .option("--account <name>", "Run on this saved Claude account (cast accounts ls), claude only. A machine that no longer has it fails the run on the trigger's log. A run never starts on another account")
+  .option("--profile <id>", "Run under this Claude provider profile, claude only. Same rule as --account: a profile the machine lacks fails the run")
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
   .option("--max-runtime <duration>", "Max runtime (default: 10m)")
@@ -16028,6 +16204,7 @@ Examples:
       process.exit(1);
     }
     const precheckMode = options.precheckMode !== undefined ? parsePrecheckMode(options.precheckMode) : undefined;
+    const agentType = await (await import("./triggerAgentCli.js")).triggerAgentOrExit(options);
     if (options.precheck && options.on) {
       console.error("--precheck gates scheduled runs (--in, --every); an --on trigger fires on its event and never runs it. Drop one of them.");
       process.exit(1);
@@ -16217,7 +16394,9 @@ Examples:
           created_by_session_ref: parentRef,
           target_conversation_id,
           project_path: projectPath,
-          agent_type: options.agent,
+          agent_type: agentType,
+          cc_account: options.account || undefined,
+          claude_profile: options.profile || undefined,
           model: options.model,
           agent_definition: options.as || undefined,
           // Bind the task to one machine: only that device's scheduler
@@ -16262,6 +16441,7 @@ Examples:
       } else {
         console.log(`${c.green}+${c.reset} Trigger ${c.cyan}${shortId}${c.reset} queued now: ${c.bold}${title}${c.reset}`);
       }
+      if (result.unheard_deploys) console.log(fmt.warning(result.unheard_deploys));
     } catch (error) {
       console.error("Failed to create trigger:", error instanceof Error ? error.message : error);
       process.exit(1);
@@ -16269,6 +16449,18 @@ Examples:
   });
 
 const TRIGGER_STATUSES = ["scheduled", "running", "paused", "completed", "failed", "cancelled"];
+
+/** A trigger its session's close stopped, in the words ls, show and log use; null for any other. */
+function triggerStoppedText(t: any): string | null {
+  const at = triggerStoppedByClose(t);
+  return at ? `stopped when its session closed ${new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : null;
+}
+
+/** What a stopped trigger was waiting for, and whether it ever ran. */
+function triggerStoppedDetail(t: any): string {
+  const due = t.schedule_type === "once" && t.run_at ? `${t.run_at < Date.now() ? "was due" : "due"} ${new Date(t.run_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : "";
+  return [due, t.run_count ? `${t.run_count} run${t.run_count === 1 ? "" : "s"}` : "never ran"].filter(Boolean).join(", ");
+}
 
 /** When a trigger fires next, as ls and show print it. */
 function triggerScheduleText(t: any): string {
@@ -16280,9 +16472,9 @@ function triggerScheduleText(t: any): string {
 }
 
 /** Where a trigger's runs go: into its bound session, or a fresh agent on its model. */
-function triggerRunsIn(t: any): string {
+async function triggerRunsIn(t: any): Promise<string> {
   if (t.project_id && !t.project_spawn) return "project main session";
-  return t.originating_conversation_id ? "inline" : `${t.agent_type || "claude"}/${t.model || "default"}`;
+  return t.originating_conversation_id ? "inline" : (await import("@codecast/shared/contracts/triggerAgent")).triggerAgentLabel(t);
 }
 
 trigger
@@ -16290,10 +16482,15 @@ trigger
   .description("List triggers: armed ones (scheduled, running, paused) unless --status or --all")
   .option("-s, --status <status>", `Only this status (${TRIGGER_STATUSES.join(", ")})`, choiceOption(TRIGGER_STATUSES))
   .option("-a, --all", "Include completed, failed and cancelled triggers")
+  .option("--stopped", "Your triggers that a session's close stopped and nobody armed again, newest first: the last 7 days, or --since")
+  .option("--since <window>", "With --stopped: closes in this window (24h, 30d, 8w)")
+  .option("--until <window>", "With --stopped: only closes at least this long ago (24h, 7d)")
+  .option("--never-ran", "With --stopped: only the ones that never ran")
   .option("-q, --query <text>", "Only triggers whose title or prompt contains this text")
-  .option("-l, --long", "Add each trigger's gist and its last run's summary")
+  .option("-l, --long", "Add each trigger's gist and its last report's length and date")
   .option("--project <ref>", "The triggers feeding this project (short id, id or title substring), whoever armed them, that you may manage")
-  .option("--json", "Machine-readable output (full trigger rows)")
+  .option("--json", "Machine-readable output: full trigger rows, each with last_run_report { length, at } or null. The report's text (last_run_summary) moved behind --report")
+  .option("--report", "With --json, each row's last_run_summary; with --long, the first 80 characters of each last report")
   .action(async (options) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
@@ -16301,9 +16498,24 @@ trigger
       process.exit(1);
     }
     const siteUrl = config.convex_url.replace(".cloud", ".site");
+    if (!options.stopped && (options.since || options.until || options.neverRan)) {
+      console.error("--since, --until and --never-ran narrow --stopped. Add --stopped.");
+      process.exit(1);
+    }
+    if (options.stopped && (options.status || options.all || options.project)) {
+      console.error("--stopped lists your own stopped triggers, so it takes no --status, --all or --project.");
+      process.exit(1);
+    }
 
     try {
       const body: any = { api_token: config.auth_token };
+      if (options.stopped) {
+        body.stopped = {
+          since: parseSinceWindow(options.since ?? "7d"),
+          ...(options.until ? { until: parseSinceWindow(options.until, "--until") } : {}),
+          ...(options.neverRan ? { never_ran: true } : {}),
+        };
+      }
       if (options.status) body.status = options.status;
       if (options.project) body.project_id = await resolveProjectId(options.project);
       body.include_finished = !!options.all; // always sent: the server reads its absence as a CLI from before the flag
@@ -16321,7 +16533,7 @@ trigger
       }
 
       if (!Array.isArray(tasks) || tasks.length === 0) {
-        console.log(fmt.muted(options.status ? `No ${options.status} triggers.` : "No triggers yet. Arm one: cast trigger add \"<prompt>\" --in 30m"));
+        console.log(fmt.muted(options.stopped ? `No trigger stopped by a close in ${options.since ?? "7d"}${options.until ? ` up to ${options.until} ago` : ""}.` : options.status ? `No ${options.status} triggers.` : "No triggers yet. Arm one: cast trigger add \"<prompt>\" --in 30m"));
         return;
       }
 
@@ -16329,11 +16541,12 @@ trigger
       // with --all or when asked for by --status.
       const query = typeof options.query === "string" ? options.query.toLowerCase() : "";
       const filtered = tasks
-        .filter((t: any) => options.all || options.status || !["completed", "failed", "cancelled"].includes(t.status))
+        .filter((t: any) => options.stopped ? triggerStoppedByClose(t) : options.all || options.status || !["completed", "failed", "cancelled"].includes(t.status))
         .filter((t: any) => !query || [t.title, t.display_title, t.prompt].some((v) => typeof v === "string" && v.toLowerCase().includes(query)));
 
+      const { lsReportLine, showTriggerJson } = await import("./triggerShowReport.js");
       if (options.json) {
-        console.log(JSON.stringify(filtered, null, 2));
+        console.log(JSON.stringify(filtered.map((t: any) => showTriggerJson(t, !!options.report)), null, 2));
         return;
       }
 
@@ -16352,17 +16565,23 @@ trigger
 
       for (const t of filtered) {
         const shortId = t.short_id || t._id.slice(-8);
-        const color = statusColorMap[t.status] || "";
-        const statusStr = `${color}${t.status.padEnd(10)}${c.reset}`;
+        const stopped = triggerStoppedText(t);
+        const color = stopped ? c.yellow : statusColorMap[t.status] || "";
+        const statusStr = `${color}${(stopped ? "stopped" : t.status).padEnd(10)}${c.reset}`;
         // Prefer the haiku-distilled name (display_title, generated
         // server-side): the stored title is usually prompt.slice(0,60).
-        console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(triggerScheduleText(t))}  ${fmt.muted(triggerRunsIn(t))}`);
+        console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(stopped ? `${stopped}, ${triggerStoppedDetail(t)}` : triggerScheduleText(t))}  ${fmt.muted(stopped && t.originating_conversation_id ? String(t.originating_conversation_id).slice(0, 7) : await triggerRunsIn(t))}`);
         if (!options.long) continue;
         if (t.display_summary) console.log(`            ${fmt.muted(t.display_summary.slice(0, 100))}`);
-        if (t.last_run_summary) console.log(`            ${fmt.muted(`last: ${t.last_run_summary.slice(0, 80)}`)}`);
+        const report = lsReportLine(t, !!options.report);
+        if (report) console.log(`            ${fmt.muted(report)}`);
       }
 
-      console.log(fmt.muted(`\n${filtered.length} trigger(s). cast trigger show <id> for one in full`));
+      const sized = options.long && !options.report && filtered.some((t: any) => lsReportLine(t, false));
+      const hints = [options.stopped && ", cast trigger resume <id>... to arm them again", sized && "; --report prints the reports"].filter(Boolean).join("");
+      console.log(fmt.muted(`\n${filtered.length} trigger(s). cast trigger show <id> for one in full${hints}`));
+      // The server sends the newest 1000 (STOPPED_LIST_CAP).
+      if (options.stopped && tasks.length >= 1000) console.log(fmt.muted("The newest 1000 in this window. --until <window> reaches the older ones."));
     } catch (error) {
       console.error("Failed to list triggers:", error instanceof Error ? error.message : error);
       process.exit(1);
@@ -16371,9 +16590,10 @@ trigger
 
 trigger
   .command("show")
-  .description("One trigger in full: its prompt, schedule, where runs go, precheck, and its last run")
+  .description("One trigger in full: its prompt, schedule, where runs go, precheck, and its last run (its report's length and date; --report prints the report)")
   .argument("<id>", TRIGGER_ID_ARG)
-  .option("--json", "Machine-readable output (the trigger row)")
+  .option("--json", "Machine-readable output (the trigger row; the report's length and date as last_run_report, its text only with --report)")
+  .option("--report", "Print the last run's report itself, which can hold names and quoted words")
   .action(async (id, options) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
@@ -16382,27 +16602,30 @@ trigger
     }
     const siteUrl = config.convex_url.replace(".cloud", ".site");
     const t = await fetchTrigger(config, siteUrl, id);
+    const { showReportLines, showTriggerJson } = await import("./triggerShowReport.js");
     if (options.json) {
-      console.log(JSON.stringify(t, null, 2));
+      console.log(JSON.stringify(showTriggerJson(t, !!options.report), null, 2));
       return;
     }
     const shortId = t.short_id || t._id.slice(-8);
     const schedule = triggerScheduleText(t) || (t.schedule_type === "once" ? "once" : t.schedule_type);
-    console.log(`${c.cyan}${shortId}${c.reset}  ${t.status}  ${c.bold}${t.display_title?.trim() || t.title}${c.reset}`);
-    console.log(`  ${fmt.muted("when")}      ${schedule}`);
+    console.log(`${c.cyan}${shortId}${c.reset}  ${triggerStoppedText(t) ?? t.status}  ${c.bold}${t.display_title?.trim() || t.title}${c.reset}`);
+    console.log(`  ${fmt.muted("when")}      ${schedule}${triggerStoppedByClose(t) ? `${schedule ? ", " : ""}${triggerStoppedDetail(t)}` : ""}`);
+    if (triggerStoppedByClose(t)) console.log(`  ${fmt.muted("arm it")}    cast trigger resume ${shortId}`);
     const runs = t.originating_conversation_id
       ? `into ${String(t.originating_conversation_id).slice(0, 7)}${t.originating_conversation_title ? ` (${t.originating_conversation_title})` : ""}`
       : t.project_id && !t.project_spawn
         ? "into the project's main session"
-        : `a fresh ${triggerRunsIn(t)} session per run${t.mode === "propose" ? ", read-only" : ""}`;
+        : `a fresh ${await triggerRunsIn(t)} session per run${t.mode !== "propose" ? "" : t.agent_type === "codex" ? ", set to read-only but not held to it: codex runs unfenced. Run it as claude to keep it read-only" : ", read-only"}`;
     console.log(`  ${fmt.muted("runs")}      ${runs}`);
     if (t.project_path) console.log(`  ${fmt.muted("project")}   ${t.project_path.replace(process.env.HOME || "~", "~")}`);
+    if (t.unheard_deploys) console.log(`  ${fmt.muted("misses")}    ${fmt.warning(t.unheard_deploys)}`);
     if (t.watch) console.log(`  ${fmt.muted("watch")}     ${t.watch_alert_id ? "overdue" : "on"}`);
     if (t.precheck) console.log(`  ${fmt.muted("precheck")}  ${t.precheck}${t.precheck_mode && t.precheck_mode !== "exit" ? ` (${t.precheck_mode})` : ""}`);
     if (t.last_run_at) {
       const conv = t.last_run_conversation_id ? `, cast read ${String(t.last_run_conversation_id).slice(0, 7)}` : "";
       console.log(`  ${fmt.muted("last run")}  ${formatMs(Date.now() - t.last_run_at)} ago${t.last_run_failed ? `, ${c.red}failed${c.reset}` : ""}${conv}`);
-      if (t.last_run_summary) console.log(`            ${t.last_run_summary}`);
+      for (const line of showReportLines(t, !!options.report)) console.log(line);
     }
     console.log(`  ${fmt.muted("prompt")}`);
     for (const line of String(t.prompt ?? "").split("\n")) console.log(`    ${line}`);
@@ -16503,10 +16726,10 @@ trigger
 
 trigger
   .command("resume")
-  .description("Resume a paused trigger")
-  .argument("<id>", TRIGGER_ID_ARG)
-  .action(async (id) => {
-    await taskAction("resume", id, "Resumed");
+  .description("Resume paused triggers, or arm again ones their session's close stopped (a one-time trigger whose time has passed then runs within about a minute)")
+  .argument("<id...>", TRIGGER_ID_ARG)
+  .action(async (ids: string[]) => {
+    for (const id of ids) await taskAction("resume", id, "Resumed");
   });
 
 trigger
@@ -16539,7 +16762,9 @@ withMessageEventOptions(trigger.command("update"))
   .option("--project-path <path>", "Project path for agent cwd")
   .addOption(new Option("--project <path>").hideHelp())
   .option("--device <name>", "Move the trigger to another machine of yours (device id prefix, label or hostname): its daemon runs it from the next firing, in that machine's copy of the folder, with the same id and history")
-  .option("--agent <type>", "Agent type: claude or codex")
+  .option("--agent <type>", `Agent: ${Object.keys(LOCAL_AGENT_CLIENTS).join(", ")} (default: claude, or the --as definition's)`)
+  .option("--account <name>", "Run on this saved Claude account (claude only); \"\" removes the pin. A run already started keeps the pin it began with")
+  .option("--profile <id>", "Run under this Claude provider profile (claude only); \"\" removes the pin. A run already started keeps the pin it began with")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
   .option("--watch", "Keep a recurring precheck running under heavy load and alert the owner when more than three intervals overdue.")
@@ -16619,7 +16844,11 @@ withMessageEventOptions(trigger.command("update"))
     if (options.safe) body.mode = "propose";
     else if (options.mode !== undefined) body.mode = options.mode;
     if ((options.projectPath ?? options.project) !== undefined) body.project_path = options.projectPath ?? options.project;
-    if (options.agent !== undefined) body.agent_type = options.agent;
+    // The same check as `cast trigger add`, so an edit cannot save what an add would refuse.
+    const agentType = await (await import("./triggerAgentCli.js")).triggerAgentOrExit({ ...options, safe: body.mode === "propose" });
+    if (options.agent !== undefined) body.agent_type = agentType ?? options.agent;
+    if (options.account !== undefined) body.cc_account = options.account;
+    if (options.profile !== undefined) body.claude_profile = options.profile;
     if (options.model !== undefined) body.model = options.model;
     if (options.maxRuntime !== undefined) body.max_runtime_ms = parseDurationFlag("--max-runtime", options.maxRuntime);
     if (options.watch !== undefined) body.watch = options.watch;
@@ -16656,7 +16885,7 @@ withMessageEventOptions(trigger.command("update"))
     }
 
     if (Object.keys(body).length === 1) {
-      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--watch/--no-watch/--for/--spawn/--parent/--thread/--wake.");
+      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--account/--profile/--model/--max-runtime/--precheck/--precheck-mode/--watch/--no-watch/--for/--spawn/--parent/--thread/--wake.");
       process.exit(1);
     }
 
@@ -16684,6 +16913,7 @@ withMessageEventOptions(trigger.command("update"))
       } else {
         console.log(`${c.green}ok${c.reset} Updated ${c.cyan}${id}${c.reset}: ${result.changed.join(", ")} (see \`cast trigger history ${id}\`)`);
       }
+      if (result.unheard_deploys) console.log(fmt.warning(result.unheard_deploys));
     } catch (error) {
       console.error(`Failed: ${error instanceof Error ? error.message : error}`);
       process.exit(1);
@@ -16734,10 +16964,11 @@ trigger
 
 trigger
   .command("log")
-  .description("A trigger's last run: its session (cast read <id> opens it), its summary, and any firing its precheck skipped")
+  .description("A trigger's last run: its session (cast read <id> opens it), its report's length and date (--report prints it), and any firing its precheck skipped")
   .argument("<id>", TRIGGER_ID_ARG)
-  .option("--json", "Machine-readable output: the last run's session, summary and precheck fields")
-  .action(async (id, options: { json?: boolean }) => {
+  .option("--json", "Machine-readable output: the last run's session, last_run_report { length, at } and precheck fields")
+  .option("--report", "Print the last run's report; with --json, add its text as last_run_summary")
+  .action(async (id, options: { json?: boolean; report?: boolean }) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast auth");
@@ -16746,14 +16977,17 @@ trigger
     const siteUrl = config.convex_url.replace(".cloud", ".site");
 
     const t = await fetchTrigger(config, siteUrl, id);
+    const { lastRunReport, logReportLines } = await import("./triggerShowReport.js");
     if (options.json) {
       printJson({
         id: t.short_id ?? id,
+        stopped_by_close_at: triggerStoppedByClose(t),
         last_run_session: t.last_run_conversation_id ? String(t.last_run_conversation_id).slice(0, 7) : null,
         last_run_title: t.last_run_conversation_title ?? null,
         last_run_at: t.last_run_at ?? null,
         last_run_source: t.last_run_source ?? null,
-        last_run_summary: t.last_run_summary ?? null,
+        last_run_report: lastRunReport(t),
+        ...(options.report ? { last_run_summary: t.last_run_summary ?? null } : {}),
         precheck: t.precheck ?? null,
         precheck_mode: t.precheck ? triggerPrecheckMode(t.precheck_mode) : null,
         last_precheck_skip_at: t.last_precheck_skip_at ?? null,
@@ -16762,6 +16996,9 @@ trigger
       });
       return;
     }
+
+    const stopped = triggerStoppedText(t);
+    if (stopped) console.log(`${c.yellow}${stopped[0].toUpperCase()}${stopped.slice(1)}${c.reset}, ${triggerStoppedDetail(t)}. ${fmt.muted(`Arm it again: cast trigger resume ${t.short_id ?? id}`)}`);
 
     // The gate that decides whether a firing spends a session at all, and the
     // last firing it refused: a skipped run leaves no conversation to read,
@@ -16783,10 +17020,10 @@ trigger
         // The task has run but its conversation can't be resolved (yet) —
         // distinct from never having run at all.
         console.log(fmt.muted(`Last run ${formatMs(Date.now() - t.last_run_at)} ago; its session has not synced yet.`));
-        if (t.last_run_summary) console.log(t.last_run_summary);
+        for (const line of logReportLines(t, !!options.report)) console.log(line);
       } else if (t.last_precheck_skip_at) {
         console.log(fmt.muted("No agent has run yet: the precheck has not let a firing through."));
-      } else {
+      } else if (!stopped) {
         console.log(fmt.muted("No run history yet."));
       }
       return;
@@ -16796,7 +17033,7 @@ trigger
     const title = t.last_run_conversation_title ? ` ${fmt.muted(`(${t.last_run_conversation_title})`)}` : "";
     const ago = t.last_run_at ? fmt.muted(`, ran ${formatMs(Date.now() - t.last_run_at)} ago`) : "";
     console.log(`Last run: ${c.cyan}${runShortId}${c.reset}${title}${ago}`);
-    if (t.last_run_summary) console.log(t.last_run_summary);
+    for (const line of logReportLines(t, !!options.report)) console.log(line);
     console.log(fmt.muted(`Read it: cast read ${runShortId}`));
   });
 
@@ -16805,7 +17042,7 @@ trigger
   .description("Install trigger snippet into agent config (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove trigger snippet and disable")
   .action(async (options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.task_enabled = false;
@@ -16855,10 +17092,12 @@ async function taskAction(action: string, id: string, successMsg: string, extra?
     }
     if (result.success) {
       console.log(`${c.green}ok${c.reset} ${successMsg}: ${c.cyan}${id}${c.reset}`);
+      if (result.unheard_deploys) console.log(fmt.warning(result.unheard_deploys));
     } else {
-      const needs: Record<string, string> = { pause: "a scheduled", resume: "a paused", cancel: "an armed", run: "an armed" };
-      console.error(`Could not ${action} ${id}: only ${needs[action] ?? "an armed"} trigger can be. cast trigger show ${id} says its status.`);
-      process.exit(1);
+      const needs: Record<string, string> = { pause: "a scheduled", resume: "a paused or close-stopped", cancel: "an armed", run: "an armed" };
+      console.error(`Could not ${action} ${id}: only ${needs[action] ?? "an armed"} trigger can be${action === "resume" ? ", and not while its project or role is paused" : ""}. cast trigger show ${id} says its status.`);
+      // Not an exit: `resume` goes on to the other ids it was given.
+      process.exitCode = 1;
     }
   } catch (error) {
     console.error(`Failed: ${error instanceof Error ? error.message : error}`);
@@ -16967,16 +17206,23 @@ function formatRunAt(timestamp: number): string {
 
 // --- Work Items (codecast task) ---
 
-function getCliEndpoint(): { siteUrl: string; apiToken: string } {
+/** Where the server is and who is asking; null when this machine is signed out. */
+function signedInEndpoint(): { siteUrl: string; apiToken: string } | null {
   const config = readConfig();
-  if (!config?.auth_token || !config?.convex_url) {
-    console.error("Not authenticated. Run: cast auth");
-    process.exit(1);
-  }
+  if (!config?.auth_token || !config?.convex_url) return null;
   return {
     siteUrl: config.convex_url.replace(".cloud", ".site"),
     apiToken: config.auth_token,
   };
+}
+
+function getCliEndpoint(): { siteUrl: string; apiToken: string } {
+  const endpoint = signedInEndpoint();
+  if (!endpoint) {
+    console.error("Not authenticated. Run: cast auth");
+    process.exit(1);
+  }
+  return endpoint;
 }
 
 // The CLI's single workspace resolver. Every subcommand that needs to know
@@ -16999,17 +17245,6 @@ async function requireOrgFeatureHook(_group: Command, actionCommand: Command): P
 
 /** Workspace for an org, role or anchor read: --team, else the calling session's own workspace (its team, or personal), else the pointer (sessionTeamStamp). */
 async function sessionWorkspace(team?: string) { return readWorkspace(team, team ? null : await sessionTeamStamp(tryCliPost, callingSession())); }
-/** The same default for a create or reset. A personal session creates in personal, and a team-only create there names no team. */
-async function sessionWriteWorkspace(team?: string, opts: { teamRequired?: boolean } = {}): Promise<Workspace> {
-  if (team) return writeWorkspace(team, opts);
-  const ws = await sessionWorkspace();
-  if (ws.kind === "team") return writeWorkspace(ws.teamId, opts);
-  if (opts.teamRequired) {
-    console.error(noTeamMessage(await workspaceRoster()));
-    process.exit(1);
-  }
-  return ws;
-}
 /** Workspace for a chat read that names no room (channels, search). A personal session's workspace has no chat, so there it reads the pointer's team. */
 async function chatReadWorkspace(team?: string) {
   const stamp = team ? null : await sessionTeamStamp(tryCliPost, callingSession());
@@ -17063,14 +17298,12 @@ async function requireWorkspaceFeature(ws: Workspace, key: TeamFeatureKey): Prom
   process.exit(1);
 }
 
-/** Workspace for a WRITE. Exits with the list of real teams rather than
- *  letting the server guess where a created row belongs. */
-async function writeWorkspace(
-  explicitTeam?: string,
-  opts: { teamRequired?: boolean } = {},
-): Promise<Workspace> {
+/** Workspace for a WRITE: --team, else the calling session's own (writeWorkspace.ts), else at a person's shell the
+ *  pointer. Exits with the list of real teams rather than letting the server guess where a created row belongs. */
+async function writeWorkspace(explicitTeam?: string, opts: { teamRequired?: boolean } = {}): Promise<Workspace> {
+  const sessionStamp = explicitTeam ? undefined : await (await import("./writeWorkspace.js")).writerStamp(tryCliPost, callingSession(), () => !!findAgentAncestor());
   try {
-    return resolveWorkspaceForWrite(await workspaceRoster(), explicitTeam, opts);
+    return resolveWorkspaceForWrite(await workspaceRoster(), explicitTeam, { ...opts, sessionStamp });
   } catch (e) {
     if (e instanceof WorkspaceUnresolved) {
       console.error(e.message);
@@ -17577,7 +17810,7 @@ const work = program
 work
   .command("create")
   .description("Create a new work item")
-  .argument("<title>", stdinText("Task title, or one title per line for a bulk decomposition"))
+  .argument("<title>", stdinText("Task title: the work in plain words, ids in the description. One title per line for a bulk decomposition"))
   .option("--team <name|id|personal>", "Workspace to file it in: a team, or personal (default: the session's team, else the directory's mapping)")
   .option("-d, --description <text>", stdinText("Description"))
   .option("-t, --type <type>", "Type: task, feature, bug, chore", choiceOption(["task", "feature", "bug", "chore"]), "task")
@@ -17861,6 +18094,7 @@ async function printTaskShow(t: any, options: any, line?: import("./taskShow.js"
     }
   }
   if (t.labels?.length && want("details")) console.log(`  ${c.dim}Labels: ${t.labels.join(", ")}${c.reset}`);
+  if (want("details")) for (const l of (await import("./taskShow.js")).formatTrackerFields(t.external?.provider, t.tracker_fields)) console.log(l);
   if (t.assignee && want("details")) console.log(`  ${c.dim}Assignee: ${t.assignee_name || t.assignee}${c.reset}`);
   if (t.created_at && want("details")) console.log(`  ${c.dim}Created: ${new Date(t.created_at).toLocaleString()}${t.creator_name ? ` by ${t.creator_name}` : ""}${c.reset}`);
   if (t.predicted && want("details")) {
@@ -18126,31 +18360,13 @@ work
     console.log(`${c.green}ok${c.reset} Verdict ${c.bold}${verdict}${c.reset} on ${c.cyan}${shortId}${c.reset} → ${body.status}`);
     // Findings written in the line grammar (reviewFindings.ts) become
     // review_comments rows on the task; a deferred one is a promise.
-    const { parseFindings } = await import("./reviewFindings.js");
-    const { findings } = parseFindings(options.note);
-    if (findings.length > 0) {
+    const { fileFindings, findingLines, parseFindings } = await import("./reviewFindings.js");
+    if (parseFindings(options.note).findings.length > 0) {
       const task = await cliPost("/cli/work/get", { short_id: shortId }).catch(() => null);
-      const taskId = task?.task?._id ?? task?._id ?? task?.id;
-      const gitRoot = (() => { try { return execSync("git rev-parse --show-toplevel", { cwd: getRealCwd(), stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return getRealCwd(); } })();
-      // The verdict above is already recorded: a finding that fails is
-      // reported on its own line and never turns the command into a failure.
-      const failed: string[] = [];
-      for (const f of findings) {
-        const add = (session: boolean) => cliPost("/cli/review/add", { git_root: gitRoot, file_path: f.file_path, line_number: f.line_number, line_end: f.line_end, content: `[${f.severity}] ${f.content}`, severity: f.severity, task_id: taskId, ...(session ? { conversation_id: body.conversation_id } : {}), author_kind: "agent", disposition: f.disposition, owner: f.owner, due_at: f.due_at }, { throwOnError: true });
-        try {
-          // A server from before it resolved session ids takes only a
-          // conversation id; the finding is filed without the session there.
-          await add(true).catch((err: Error) => { if (isOlderBackendRefusal(err, "conversation_id")) return add(false); throw err; });
-        } catch (err) {
-          failed.push(`${f.file_path}${f.line_number ? `:${f.line_number}` : ""}: ${(err as Error).message}`);
-        }
-      }
-      const filed = findings.length - failed.length;
-      console.log(`${c.dim}${filed}/${findings.length} findings recorded on ${shortId}${c.reset}`);
-      if (failed.length) {
-        console.error(`${c.yellow}note${c.reset} verdict recorded; ${failed.length} finding${failed.length === 1 ? "" : "s"} not filed:`);
-        for (const line of failed) console.error(`  ${line}`);
-      }
+      const filed = await fileFindings((route, b) => cliPost(route, b, { throwOnError: true }), options.note, { task_id: task?.task?._id ?? task?._id ?? task?.id, conversation_id: body.conversation_id, cwd: getRealCwd() });
+      const { said, warned } = findingLines(filed, shortId);
+      console.log(`${c.dim}${said}${c.reset}`);
+      if (warned.length) console.error(`${c.yellow}note${c.reset} ${warned.join("\n")}`);
     }
     await warnIfThreadStateStale();
   });
@@ -18223,6 +18439,7 @@ work
     }
     if (options.predict !== undefined) body.predict = options.predict;
     try {
+      const { groundUpdateBody } = await import("@codecast/shared/contracts/goalsBrief");
       Object.assign(body, groundUpdateBody(options), taskHintBody({ model: options.model, effort: options.effort }));
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
@@ -18582,7 +18799,7 @@ work
   .description("Install work item snippet into agent config (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove work snippet and disable")
   .action(async (options: any) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.work_enabled = false;
@@ -18763,8 +18980,6 @@ function charterOptions(cmd: any, project: boolean): any {
   }
   return cmd;
 }
-function collectRepeatable(value: string, previous: string[] | undefined): string[] { return [...(previous ?? []), value]; }
-const NONE = (v: string | undefined) => typeof v === "string" && v.trim().toLowerCase() === "none";
 function charterBody(options: any): Record<string, any> {
   const body: Record<string, any> = {};
   const list = (xs: string[] | undefined) => (xs && xs.length ? (xs.length === 1 && NONE(xs[0]) ? [] : xs) : undefined);
@@ -18814,7 +19029,7 @@ charterOptions(projectCmd.commands.find((x: any) => x.name() === "update"), true
     if (options.labels) body.labels = options.labels.split(",").map((s: string) => s.trim());
     if (options.deadline) body.target_date = parseDeadlineDate(options.deadline);
     if (options.path !== undefined) body.project_path = NONE(options.path) ? null : path.resolve(options.path);
-    if (options.number?.length) body.metrics = initiativeMetricsArg(options.number, "--number");
+    if (options.number?.length) body.metrics = (await import("./goalCommand.js")).initiativeMetricsArg(options.number, "--number");
     if (Object.keys(body).length === 1) {
       console.error("Nothing to update: pass --title, --description, --instructions, --status, --labels, --deadline, --path, --number, or a charter flag (--goal, --metric, --priority, --owner, --non-goal, --risk, --budget-tokens, --horizon)");
       process.exit(1);
@@ -18942,10 +19157,10 @@ function parseDeadlineDate(text: string): number | null {
 }
 
 // "7d" / "24h" / "2w" → a timestamp that far in the past.
-function parseSinceWindow(text: string): number {
+function parseSinceWindow(text: string, flag = "--since"): number {
   const m = /^(\d+)([hdw])$/.exec(text.trim());
   if (!m) {
-    console.error(`Invalid --since "${text}": use a window like 24h, 7d or 2w`);
+    console.error(`Invalid ${flag} "${text}": use a window like 24h, 7d or 2w`);
     process.exit(1);
   }
   const unitMs = { h: 3_600_000, d: 86_400_000, w: 604_800_000 }[m[2] as "h" | "d" | "w"];
@@ -19144,374 +19359,6 @@ projectCmd
     }
     if (out.truncated) console.log(fmt.muted("\n  Older outputs exist past what was read."));
     console.log();
-  });
-
-// --- Goals ---
-// A goal the company is trying to reach, carried by projects, with one owner
-// (docs/architecture/initiatives-projects-role-page.md I1). The word a person
-// reads is "goal" (the top one is the mission); the data and the wire keep
-// their older name, initiative, so `cast initiative` and `cast in` stay as
-// aliases. `update` posts an update (how it is going); `set` changes the
-// fields; `milestone`, `ask`, `answer`, `decide` and `source` each write one
-// entry of the intent record (I5) through the record's one door.
-
-const initiativeCmd = program
-  .command("goal")
-  .aliases(["initiative", "in"])
-  .description("Manage goals (what the company is trying to reach, carried by projects, with an owner and a health); one session's own goal is cast loop")
-  .showHelpAfterError(true);
-
-// An argument read by the pure half (initiativeCommand.ts), or the exit that says why it could not be.
-function initiativeArg<T>(read: Read<T>): T {
-  if (unread(read)) { console.error(read.error); process.exit(1); }
-  return read as T;
-}
-
-// 'none' on the command line clears a value: the pure half takes it as null.
-const initiativeCleared = (text: string | undefined): string | null | undefined => (NONE(text) ? null : text);
-
-// A target is a calendar day, stored through the shared pair the web reads
-// with, and so is a milestone's --date. When something was said, reached or
-// observed is a moment (readMomentArg), never a day stamp.
-function initiativeTargetArg(text: string): number | null {
-  return NONE(text) ? null : initiativeArg(readDayArg(text, "--target", true));
-}
-
-// A source as a person types one: an address, the words said, or both.
-const initiativeSourceArg = (text: string): IntentSource => initiativeArg(readSourceArg(text) ?? { error: SOURCE_NEEDED });
-
-// One write of the intent record (the wire is initiatives.record's op), signed
-// by the calling session so a role's entry carries the role's handle. An entry
-// that is there is named after one read of the goal; a miss prints what the
-// goal holds and the command to type next.
-async function initiativeWrite(ref: string, built: Read<RecordWrite>): Promise<void> {
-  const write = initiativeArg(built);
-  const { list } = write.op;
-  const sessionId = detectCurrentSessionId();
-  const post = (op: RecordWrite["op"]) => cliPost("/cli/initiatives/record", { id: ref, ...op, ...(sessionId ? { session_id: sessionId } : {}) });
-  let op = write.op;
-  if (write.pick) {
-    const row = await cliPost("/cli/initiatives/get", { id: ref });
-    if (!row) { console.error("Goal not found (or not visible to you)"); process.exit(1); }
-    op = { ...op, key: initiativeArg(pickRecordEntry(row, list, write.pick.text, write.pick)).key };
-  }
-  let result = await post(op);
-  let verb = recordVerb(write, result);
-  // A source whose address was already there: what was typed now fills what the entry lacks.
-  const fill = sourceFillIn(write, result);
-  if (fill.write) {
-    result = await post(fill.write.op);
-    verb = recordVerb(fill.write, result);
-  }
-  for (const line of recordWriteLines(c, verb, result, list)) console.log(line);
-  if (fill.kept.length) console.log(`  ${c.dim}Kept as the record already says: ${fill.kept.join(", ")}${c.reset}`);
-}
-
-// A person writes a health as "on track"; the wire says on_track.
-function initiativeHealthArg(text: string): string {
-  const health = parseInitiativeHealth(text);
-  if (!health) { console.error(`Invalid --health "${text}": on_track, at_risk, or off_track`); process.exit(1); }
-  return health;
-}
-
-// "Weekly active teams=1000" is a metric with its target, "@mw-N" reads it
-// live from a series, "window 3w noise poisson" reads it over a window with a
-// noise band, "guardrail" marks one (parseMetricSpec); 'none' clears.
-function initiativeMetricsArg(raw: string[], flag = "--metric"): Array<{ name: string; target: string; series?: string; guardrail?: boolean; window?: string; noise?: string }> {
-  if (raw.length === 1 && NONE(raw[0])) return [];
-  return raw.map((entry) => {
-    const spec = parseMetricSpec(entry);
-    if (!spec) { console.error(`Invalid ${flag} "${entry}": use name=target, like "Weekly active teams=1000" or "Dollars per intro=under $250 @mw-12"`); process.exit(1); }
-    // A window or noise word that did not read as one stays in the target; say so when it was surely meant as one.
-    const meant = spec.target.match(/\b(window)\s+(\d\S*(?:\s+\S+)?)|\b(noise)\s+((?:poisson|poison|binomial|aa)\S*)/i);
-    const bad = meant ? metricWindowNoiseError(meant[1] ? meant[2] : null, meant[3] ? meant[4] : null) : metricWindowNoiseError(spec.window, spec.noise);
-    if (bad) { console.error(`Invalid ${flag} "${entry}": ${bad}`); process.exit(1); }
-    return spec;
-  });
-}
-
-async function initiativeProjectIds(refs: string[] | undefined, team?: string): Promise<string[] | undefined> {
-  if (!refs?.length) return undefined;
-  const ids: string[] = [];
-  for (const ref of refs) ids.push(await resolveProjectId(ref, team));
-  return ids;
-}
-
-// What a write answered, in one line, plus what happened to the owner role's
-// scope (the person is told once, in the same breath).
-function printInitiativeWrite(verb: string, result: any, detail?: any): void {
-  const row = detail ?? result.row ?? {};
-  console.log(`${c.green}ok${c.reset} ${verb} ${c.cyan}${result.short_id}${c.reset}: ${row.title ?? ""}`);
-  const titles = new Map<string, string>((row.projects ?? []).map((p: any) => [String(p._id), p.title]));
-  const sentence = scopeSentence(row.owner_label, result.scope, (id) => titles.get(id) ?? id);
-  if (sentence) console.log(`  ${c.dim}${sentence}${c.reset}`);
-}
-
-initiativeCmd
-  .command("create")
-  .description("Create a goal")
-  .argument("<title>", stdinText("Goal title"))
-  .option("-d, --description <text>", stdinText("Purpose, scope and context"))
-  .option("--owner <who>", "Who drives it: me, @handle (a role first, then a person), or or-N")
-  .option("--status <status>", "proposed (default), planned, active, completed, cancelled", choiceOption(INITIATIVE_STATUSES))
-  .option("--target <date>", "Target date (YYYY-MM-DD)")
-  .option("--priority <p>", "p0, p1, p2, p3")
-  .option("--project <ref>", "A project it carries (repeatable): id, short id or title substring", collectRepeatable)
-  .option("--parent <in-N>", "The top level goal this one feeds (one level)")
-  .option("--metric <name=target>", "A number the goal is measured by, with its target (repeatable, at most four): \"Weekly active teams=1000\"; add @mw-N to read it live from a series, window 3w noise poisson to read it over a window with a noise band (noise: poisson, binomial:<n or mw-N>, aa:<sd>), and guardrail for a number the work must not make worse", collectRepeatable)
-  .option("--why <text>", stdinText("Why it matters"))
-  .option("--done-when <text>", stdinText("What done looks like: the sentence a result is checked against"))
-  .option("--milestone <title[=YYYY-MM-DD]>", "A step on the way, with the day it is due (repeatable): \"Private beta open=2026-11-01\"", collectRepeatable)
-  .option("--source <ref>", "Where the goal was stated (repeatable): call:<id>#<line>, chat:<id>, doc:<id>, a session short id with an optional :line, ct-N, pl-N, a link, or the words said", collectRepeatable)
-  .option("--labels <labels>", "Comma-separated labels")
-  .option("--team <name|id|personal>", "Workspace to create in (default: the active team)")
-  .action(async (title: string, options: any) => {
-    // Read every argument before the workspace is resolved, so a mistyped one costs no call.
-    const milestones = options.milestone?.map((m: string) => initiativeArg(readMilestoneArg(m)));
-    const sources = options.source?.map(initiativeSourceArg);
-    const ws = await writeWorkspace(options.team);
-    const body: Record<string, any> = { title, ...workspaceScope(ws) };
-    if (options.metric) body.metrics = initiativeMetricsArg(options.metric);
-    if (options.why) body.why = options.why;
-    if (options.doneWhen) body.done_when = options.doneWhen;
-    if (milestones) body.milestones = milestones;
-    if (sources) body.sources = sources;
-    if (options.description) body.description = options.description;
-    if (options.owner) body.owner = options.owner;
-    if (options.status) body.status = options.status;
-    if (options.target) body.target_date = initiativeTargetArg(options.target);
-    if (options.priority) body.priority = options.priority;
-    if (options.parent) body.parent_initiative_id = options.parent;
-    if (options.labels) body.labels = options.labels.split(",").map((s: string) => s.trim());
-    const project_ids = await initiativeProjectIds(options.project, options.team);
-    if (project_ids) body.project_ids = project_ids;
-    const result = await cliPost("/cli/initiatives/create", body);
-    printInitiativeWrite("Created goal", result, await tryCliPost("/cli/initiatives/get", { id: result.id }));
-  });
-
-initiativeCmd
-  .command("ls")
-  .alias("list")
-  .description("List goals by status, with owner, health, target and progress")
-  .option("--team <name|id|personal>", "Workspace to list: a team, or personal (default: every workspace you belong to)")
-  .option("-s, --status <status>", "Filter by status: proposed, planned, active, completed, cancelled", choiceOption(INITIATIVE_STATUSES))
-  .option("--json", "Output as JSON")
-  .action(async (options: any) => {
-    const body: Record<string, any> = {};
-    if (options.status) body.status = options.status;
-    if (options.team) Object.assign(body, workspaceScope(await readWorkspace(options.team)));
-    const rows = await cliPost("/cli/initiatives/list", body);
-    if (options.json) { printJson(rows); return; }
-    if (!Array.isArray(rows) || rows.length === 0) {
-      console.log(fmt.muted("No goals yet. Create one with: cast goal create \"Title\" --owner @role --project <ref>"));
-      return;
-    }
-    // By status in the order a goal moves through them, active first.
-    const order = ["active", "planned", "proposed", "completed", "cancelled"];
-    rows.sort((a: any, b: any) => order.indexOf(a.status) - order.indexOf(b.status) || a.short_id.localeCompare(b.short_id, undefined, { numeric: true }));
-    for (const row of rows) console.log(initiativeLine(c, row));
-    console.log(fmt.muted(`\n  ${rows.length} goals`));
-  });
-
-initiativeCmd
-  .command("show")
-  .description("Show a goal whole: why, what done looks like, owner, metrics with their trend, milestones, questions, decisions, sources, projects, updates")
-  .argument("<in-N>", "Goal short id or id")
-  .option("--json", "Output as JSON")
-  .action(async (ref: string, options: any) => {
-    const [row, levels] = await Promise.all([cliPost("/cli/initiatives/get", { id: ref }), tryCliPost("/cli/envs/goal-levels", { goal: ref })]);
-    if (!row) exitNotFound("goal", ref, "cast goal ls");
-    if (options.json) { printJson({ ...(levels ? { ...row, env_levels: levels.levels } : row), readings: metricReadings(row, liveSeries(row)) }); return; }
-    const { goalLevelLines, localEnvTitles } = await import("./envCommand.js");
-    const envLines = levels ? goalLevelLines(c, levels.levels, row.short_id, Date.now(), localEnvTitles()) : [];
-    for (const line of initiativeShowLines(c, row, { ago: formatRelativeTime, projectIcons: PROJECT_STATUS_ICONS, afterMetrics: envLines })) console.log(line);
-  });
-
-initiativeCmd
-  .command("envs")
-  .description("The environments that predict a goal, by level; set, add or remove L<n>=<product>/<name>")
-  .argument("<in-N>", "Goal")
-  .argument("[action]", "set, add, remove")
-  .argument("[envs...]", "L<n>=<env key>")
-  .option("--allow-undeclared", "Name an env another repo declares")
-  .option("--json", "Output as JSON")
-  .action(async (ref: string, action: string | undefined, envs: string[], options: any) => {
-    const { goalEnvsAction } = await import("./envCommand.js");
-    await goalEnvsAction((path, body) => cliPost(path, body), ref, action, envs ?? [], { allowUndeclared: options.allowUndeclared, json: options.json });
-  });
-
-initiativeCmd
-  .command("update")
-  .description("Post an update: how the goal is going, in the owner's words")
-  .argument("<in-N>", "Goal short id or id")
-  .argument("[body]", stdinText("The update: how the goal is going"))
-  .option("--health <h>", "on_track, at_risk, or off_track (default: as the last update said)")
-  .action(async (ref: string, bodyArg: string | undefined, options: any) => {
-    const text = bodyArg !== undefined ? bodyArg : process.stdin.isTTY ? "" : readStdinBody();
-    if (!text.trim()) { console.error("Empty update: pass text or '-' with a heredoc"); process.exit(1); }
-    const body: Record<string, any> = { id: ref, body: text };
-    if (options.health) body.health = initiativeHealthArg(options.health);
-    const sessionId = detectCurrentSessionId();
-    if (sessionId) body.session_id = sessionId;
-    const result = await cliPost("/cli/initiatives/post", body);
-    console.log(`${c.green}ok${c.reset} Posted an update to ${c.cyan}${ref}${c.reset}: ${healthText(c, result.row.health)}`);
-  });
-
-initiativeCmd
-  .command("add-project")
-  .description("Add a project to a goal (an owner role gains it in its scope)")
-  .argument("<in-N>", "Goal short id or id")
-  .argument("<project>", "Project id, short id or title substring")
-  .option("--team <name|id|personal>", "Workspace the project title is matched in")
-  .action(async (ref: string, project: string, options: any) => {
-    const result = await cliPost("/cli/initiatives/add-project", { id: ref, project_id: await resolveProjectId(project, options.team) });
-    printInitiativeWrite(result.added ? "Added a project to" : "Already in", result, await tryCliPost("/cli/initiatives/get", { id: result.id }));
-  });
-
-initiativeCmd
-  .command("remove-project")
-  .description("Remove a project from a goal (the owner role's scope is left as it is)")
-  .argument("<in-N>", "Goal short id or id")
-  .argument("<project>", "Project id, short id or title substring")
-  .option("--team <name|id|personal>", "Workspace the project title is matched in")
-  .action(async (ref: string, project: string, options: any) => {
-    const result = await cliPost("/cli/initiatives/remove-project", { id: ref, project_id: await resolveProjectId(project, options.team) });
-    printInitiativeWrite(result.removed ? "Removed a project from" : "Not in", result);
-  });
-
-initiativeCmd
-  .command("set")
-  .description("Change a goal's fields")
-  .argument("<in-N>", "Goal short id or id")
-  .option("--title <text>", stdinText("New title"))
-  .option("-d, --description <text>", stdinText("New description ('none' clears)"))
-  .option("--status <status>", "proposed, planned, active, completed, cancelled", choiceOption(INITIATIVE_STATUSES))
-  .option("--owner <who>", "me, @handle, or or-N ('none' clears)")
-  .option("--target <date>", "Target date (YYYY-MM-DD; 'none' clears)")
-  .option("--priority <p>", "p0, p1, p2, p3 ('none' clears)")
-  .option("--parent <in-N>", "The top level goal this one feeds ('none' clears)")
-  .option("--metric <name=target>", "The numbers the goal is measured by, with targets (repeatable, at most four; replaces; 'none' clears): add @mw-N to read one live from a series, window 3w noise poisson to read it over a window with a noise band, guardrail to mark one", collectRepeatable)
-  .option("--why <text>", stdinText("Why it matters ('none' clears)"))
-  .option("--done-when <text>", stdinText("What done looks like: the sentence a result is checked against ('none' clears)"))
-  .option("--labels <labels>", "Comma-separated labels (replaces; 'none' clears)")
-  .action(async (ref: string, options: any) => {
-    const body: Record<string, any> = { id: ref };
-    if (options.title) body.title = options.title;
-    if (options.why !== undefined) body.why = NONE(options.why) ? null : options.why;
-    if (options.doneWhen !== undefined) body.done_when = NONE(options.doneWhen) ? null : options.doneWhen;
-    if (options.metric) body.metrics = initiativeMetricsArg(options.metric);
-    if (options.description !== undefined) body.description = NONE(options.description) ? null : options.description;
-    if (options.status) body.status = options.status;
-    if (options.owner !== undefined) body.owner = NONE(options.owner) ? null : options.owner;
-    if (options.target) body.target_date = initiativeTargetArg(options.target);
-    if (options.priority !== undefined) body.priority = NONE(options.priority) ? null : options.priority;
-    if (options.parent !== undefined) body.parent_initiative_id = NONE(options.parent) ? null : options.parent;
-    if (options.labels !== undefined) body.labels = NONE(options.labels) ? [] : options.labels.split(",").map((s: string) => s.trim());
-    if (Object.keys(body).length === 1) {
-      console.error("Nothing to change: pass --title, --description, --why, --done-when, --status, --owner, --target, --priority, --parent, --metric, or --labels");
-      process.exit(1);
-    }
-    const result = await cliPost("/cli/initiatives/update", body);
-    printInitiativeWrite("Updated goal", result, await tryCliPost("/cli/initiatives/get", { id: result.id }));
-  });
-
-// A role reports a metric's value the way a template instance reports its
-// scoreboard (`cast org template report`): key=value pairs, one source a person
-// can open, the same recordScores path on the server.
-initiativeCmd
-  .command("report")
-  .description("Report a metric's current value, with its source (the owner, its role, or an admin)")
-  .argument("<in-N>", "Goal short id or id")
-  .argument("<key=value...>", "Each metric as key=value; the key is the metric's name in snake_case (\"Weekly active teams\" is weekly_active_teams=1040)")
-  .requiredOption("--source <href>", "A link or codecast short id a person can open")
-  .option("--observed-at <date>", "When the value was observed: YYYY-MM-DD, or YYYY-MM-DDTHH:MM for a time (default: now)")
-  .action(async (ref: string, entries: string[], options: any) => {
-    const body: Record<string, any> = { id: ref, entries, source: options.source };
-    if (options.observedAt) body.observed_at = initiativeArg(readMomentArg(options.observedAt, "--observed-at"));
-    const sessionId = detectCurrentSessionId();
-    if (sessionId) body.session_id = sessionId;
-    const result = await cliPost("/cli/initiatives/report", body);
-    console.log(`${c.green}ok${c.reset} Reported ${Object.keys(result.written).join(", ")} on ${c.cyan}${result.short_id}${c.reset}`);
-    // Each value against its target, then which way its history is moving.
-    const trends = metricTrends(result.row, liveSeries(result.row));
-    for (const m of metricReadings(result.row, liveSeries(result.row))) console.log(`  ${metricRecordLine(c, m, trends[m.key])}`);
-  });
-
-// The intent record (I5): four lists on the goal, each written one entry at a
-// time. An entry is named by its number as `show` prints it, or by its words.
-// Each command reads its arguments into one write (initiativeCommand.ts).
-initiativeCmd
-  .command("milestone")
-  .description("Add a milestone, or mark one reached (--done), change one (--edit) or take one off (--remove)")
-  .argument("<in-N>", "Goal short id or id")
-  .argument("[title]", stdinText("The milestone to add, as \"Title\" or \"Title=YYYY-MM-DD\"; with --edit, its new title"))
-  .option("--date <date>", "The day it is due (YYYY-MM-DD; with --edit, 'none' clears)")
-  .option("--source <ref>", "Where it was set: an address (call:<id>#<line>, a session short id, ct-N, a link) or the words said (with --edit, 'none' clears)")
-  .option("--done <n|title>", "Mark a milestone reached, by its number in `show` or its title")
-  .option("--at <date>", "With --done or --edit, the day it was reached: YYYY-MM-DD, or YYYY-MM-DDTHH:MM for a time (default: now; with --edit, 'none' reopens it)")
-  .option("--edit <n|title>", "Change a milestone: a new title, --date, --source or --at")
-  .option("--remove <n|title>", "Take a milestone off the record")
-  .action(async (ref: string, title: string | undefined, options: any) => {
-    await initiativeWrite(ref, milestoneWrite(ref, title, { done: options.done, edit: options.edit, remove: options.remove, date: initiativeCleared(options.date), source: initiativeCleared(options.source), at: initiativeCleared(options.at) }));
-  });
-
-initiativeCmd
-  .command("ask")
-  .description("Put an open question on the record: something still undecided (--edit changes one)")
-  .argument("<in-N>", "Goal short id or id")
-  .argument("[question]", stdinText("The question; with --edit, its new words"))
-  .option("--by <who>", "Who asks: a name or an @handle (default: you, or the role this session works as)")
-  .option("--source <ref>", "Where it was asked: an address or the words said")
-  .option("--edit <n|words>", "Change a question that is there: new words, --by or --source ('none' clears either)")
-  .action(async (ref: string, question: string | undefined, options: any) => {
-    await initiativeWrite(ref, saidWrite(ref, "questions", question, { edit: options.edit, by: initiativeCleared(options.by), source: initiativeCleared(options.source) }));
-  });
-
-initiativeCmd
-  .command("answer")
-  .description("Answer an open question; it stays on the record with its answer")
-  .argument("<in-N>", "Goal short id or id")
-  .argument("<n|text>", "The question, by its number in `show` or its words")
-  .argument("<answer>", stdinText("The answer"))
-  .option("--replace", "Put this answer in place of the one an answered question has")
-  .option("--at <date>", "The day it was answered: YYYY-MM-DD, or YYYY-MM-DDTHH:MM for a time (default: now)")
-  .action(async (ref: string, pick: string, answer: string, options: any) => {
-    await initiativeWrite(ref, answerWrite(ref, pick, answer, { replace: options.replace, at: options.at }));
-  });
-
-initiativeCmd
-  .command("decide")
-  .description("Put a decision on the record: what was decided, by whom and where (--edit changes one)")
-  .argument("<in-N>", "Goal short id or id")
-  .argument("[decision]", stdinText("The decision; with --edit, its new words"))
-  .option("--by <who>", "Who decided: a name or an @handle (default: you, or the role this session works as)")
-  .option("--source <ref>", "Where it was decided: an address or the words said")
-  .option("--edit <n|words>", "Change a decision that is there: new words, --by or --source ('none' clears either)")
-  .action(async (ref: string, decision: string | undefined, options: any) => {
-    await initiativeWrite(ref, saidWrite(ref, "decisions", decision, { edit: options.edit, by: initiativeCleared(options.by), source: initiativeCleared(options.source) }));
-  });
-
-initiativeCmd
-  .command("source")
-  .description("Add where the goal was stated: who said it and where. An address already on the record gains the quote, who and when it lacks")
-  .argument("<in-N>", "Goal short id or id")
-  .argument("<ref>", "call:<id>#<line>, chat:<id>, doc:<id>, a session short id with an optional :line, ct-N, pl-N, a link, or the words said")
-  .option("--quote <text>", stdinText("The words as said"))
-  .option("--by <name>", "Who said it: a name or an @handle")
-  .option("--at <date>", "When it was said: YYYY-MM-DD, or YYYY-MM-DDTHH:MM for a time")
-  .action(async (ref: string, source: string, options: any) => {
-    await initiativeWrite(ref, sourceWrite(source, { quote: options.quote, by: options.by, at: options.at }));
-  });
-
-// The one way to take a question, a decision or a source back off the record.
-initiativeCmd
-  .command("record")
-  .description("Remove one entry from a goal's record")
-  .argument("<in-N>", "Goal short id or id")
-  .requiredOption("--list <list>", INITIATIVE_RECORD_LISTS.join(", "))
-  .requiredOption("--remove <n|key>", "The entry, by its number in `show`, its key (a source's address) or its words")
-  .action(async (ref: string, options: any) => {
-    await initiativeWrite(ref, removeWrite(ref, options.list, options.remove));
   });
 
 // --- Plans ---
@@ -19927,6 +19774,19 @@ doc
     const { unshareDoc } = await import("./docActions.js");
     await unshareDoc(cliPost, id);
     console.log(`${c.green}ok${c.reset} Share link removed`);
+  });
+
+doc
+  .command("limit")
+  .description("Limit a document you own to yourself, or open it again with --off")
+  .argument("<id>", DOC_ID_HELP, docIdArg)
+  .option("--off", "Open it again, for the workspace and readers it had")
+  .option("--yes", "Go on although a role's session loses its brief or charter")
+  .action(async (id: string, options: any) => {
+    const { limitDoc } = await import("./docActions.js");
+    const { lines, code } = await limitDoc(cliPost, id, options);
+    for (const line of lines) (code ? console.error : console.log)(line.startsWith("ok ") ? `${c.green}ok${c.reset}${line.slice(2)}` : line);
+    if (code) process.exit(code);
   });
 
 doc
@@ -20787,6 +20647,7 @@ plan
     const runtime = getAgentRuntime();
     const startTime = Date.now();
 
+    let planTitle = "";
     const scheduleResume = (reason: string) => {
       if (!reschedule) return;
       const resumePrompt = `Run this command to continue autopilot orchestration: cast plan autopilot ${planId} --max-runtime 2h`;
@@ -20796,7 +20657,7 @@ plan
         "--in", "5m",
         "--mode", "apply",
         "--project", getRealCwd(),
-        "--title", `autopilot-resume:${planId}`,
+        "--title", `Resume autopilot: ${planTitle || "a plan"}`,
         "--max-runtime", "15m",
       ];
       const castBin = process.argv[1];
@@ -20837,6 +20698,7 @@ plan
     const runCycle = async () => {
       const plan = await cliPost("/cli/plans/get", { short_id: planId });
       if (!plan) { console.error("Plan not found"); return false; }
+      planTitle = inlineForeignText(plan.title);
 
       const allTasks = plan.tasks || [];
       const done = allTasks.filter((t: any) => t.status === "done").length;
@@ -21521,6 +21383,7 @@ plan
     const plan = await cliPost("/cli/plans/get", { short_id: planId });
     if (!plan) { console.error("Plan not found"); process.exit(1); }
 
+    const { repoRootFor } = await import("./gitPlane.js"); // with its fetch code, for this command alone
     const cwd = (await repoRootFor(getRealCwd())) ?? getRealCwd();
     const { detectJsPackageManager } = await import("./workspace/detect.js");
     const pm = detectJsPackageManager(cwd);
@@ -22253,7 +22116,7 @@ program
   .argument("[mode]", "solo, team, or off")
   .option("-g, --global", "Include sessions from all projects (default: current project only)")
   .action(async (mode, options) => {
-    const config = readConfig() || {} as Config;
+    const config = readConfigToEdit();
 
     if (!mode) {
       const current = (config as any).stable_mode;
@@ -22311,7 +22174,7 @@ program
   .command("snippets-refresh", { hidden: true })
   .description("Re-install all enabled snippets at the current binary's versions (internal use — daemon boot after a version change)")
   .action(async () => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
     await refreshEnabledSnippets(config);
     console.log("snippets refreshed");
   });
@@ -22387,6 +22250,8 @@ workflow
   .option("--detach", "Hand the run to a daemon and return at once with its id: this machine's, or for a problem whose role's line has a pool of machines, the one with the most free slots (with none free, the problem waits in the line's queue)")
   .option("--json", "With --detach: print {run_id, task} as JSON")
   .option("--device <name>", "With --detach: hand the whole run to this machine of yours (id, label or hostname), in its checkout of this repository; refused when it is offline")
+  .option("--change-id <chg-N>", "Bind the run to a change (injects its context); the server puts it on the change's own task, if it has one")
+  .addOption(new Option("--change-facts <json>", "What cast flow run knows of that change: its branch, repository and pull request").hideHelp())
   .addOption(new Option("--change <file>", "With --device: the frozen change (JSON) that machine fetches and freezes before the run starts (cast flow run writes it)").hideHelp())
   .option("--no-subject", "No session is behind the run: its hands spawn under none, and its gates ask the project lead's session, else the run's own log")
   .addOption(new Option("--spawner <session>", "The session behind the run, named by the cast flow run that started it").hideHelp())
@@ -22432,9 +22297,9 @@ workflow
     }
     // Asked only of a run typed by hand: one `cast flow run` started has decided this already, where it was decided.
     const personalMod = await import("./flowPersonal.js");
-    const handedOff = typeof options.personalEstablished === "string" && personalMod.takePersonalHandoff(options.personalEstablished, process.cwd(), taskRef ?? undefined);
+    const handedOff = typeof options.personalEstablished === "string" && personalMod.takePersonalHandoff(options.personalEstablished, process.cwd(), options.changeId ?? taskRef ?? undefined);
     const personalRefused = handedOff ? null : await personalMod.workflowRunRefusal(resolved, {
-      post: (route, body) => cliPost(route, body, { throwOnError: true }), task: taskRef ?? undefined, pulseIds: [callingSession(), detectCurrentSessionId()], where: groupDeps().flow.directoryWorkspace });
+      post: (route, body) => cliPost(route, body, { throwOnError: true }), task: taskRef ?? undefined, change: options.changeId, pulseIds: [callingSession(), detectCurrentSessionId()], where: groupDeps().flow.directoryWorkspace });
     if (personalRefused) { console.error(`✗ ${personalRefused}`); process.exit(1); }
     const source = resolved.source;
     const { graph, reviewId } = (await import("./workflow/startFacts.js")).startGraphOrExit(source, resolved.dir, process.cwd());
@@ -22471,9 +22336,10 @@ workflow
     // A run placed on another machine (ct-98920): the server maps this folder to that machine's checkout of its origin.
     let placeOn: { device_id: string; name: string } | null = null;
     // The same words as `cast flow run --device`: "here" keeps the run on this machine.
-    const { flowDeviceChoice } = await import("./workflow/placedChange.js");
+    const { flowDeviceChoice, ANY_MACHINE } = await import("./workflow/placedChange.js");
     const named = options.device ? flowDeviceChoice(String(options.device), undefined, null) : null;
-    if (named) {
+    if (named?.name === ANY_MACHINE) placeOn = { device_id: ANY_MACHINE, name: "codecast's machines" };
+    else if (named) {
       if (!options.detach) { console.error("--device hands the run to that machine's daemon: pass --detach too"); process.exit(1); }
       const { resolveOwnDevice } = await import("./workflow/placedChange.js");
       const target = await resolveOwnDevice(named.name);
@@ -22503,6 +22369,13 @@ workflow
       if (!runOpts.goalOverride) runOpts.goalOverride = task.title;
     }
 
+    if (options.changeId) {
+      const change = await cliPost("/cli/code-changes/get", { change: options.changeId });
+      runOpts.changeId = change.short_id;
+      runOpts.branch = change.branch;
+      if (!runOpts.goalOverride) runOpts.goalOverride = change.title;
+    }
+
     if (options.plan) {
       const plan = await cliPost("/cli/plans/get", { short_id: options.plan });
       if (!plan) { console.error(`Plan not found: ${options.plan}`); process.exit(1); }
@@ -22527,6 +22400,7 @@ workflow
       // the-line.md L8 node fidelity: the one serializer carries definition,
       // reviewer, timeout, temperature, doc and category per node.
       const { graphToPushPayload, runRegistrationIsFatal } = await import("./workflow/runner.js");
+      const { createRun, readFacts } = await import("./workflow/runCreate.js");
       const { nodes, edges, stack, serves } = graphToPushPayload(graph);
       // A graph read from a file in a checkout says where it lives, so the
       // app can edit and try its steps on this machine (line-workspace.md LW4).
@@ -22541,7 +22415,7 @@ workflow
         });
         const workflowId = pushResult?.id;
 
-        const createResult = await cliPost("/cli/workflow-runs/create", {
+        const created = await createRun(cliPost, {
           workflow_name: graph.name,
           workflow_goal: graph.goal,
           workflow_id: workflowId,
@@ -22556,11 +22430,16 @@ workflow
           // Nobody's run: its gates never fall back to the session the task's change came from.
           ...(noSubject ? { no_subject: true } : {}),
           ...(options.force ? { force: true } : {}),
-          ...(options.detach ? { detach: true, run_on_device: deviceId() } : {}),
-          ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).originOf(projectPath) ?? undefined, ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
-        });
+          run_on_device: deviceId(),
+          ...((await import("./workflow/originBranch.js")).landsBranch(graph) ? { lands: true } : {}),
+          ...(options.detach ? { detach: true } : {}),
+          ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).placeOrigin(projectPath, placeOn.device_id), ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
+        }, { change: runOpts.changeId, facts: readFacts(options.changeFacts) });
+        const createResult = created.result;
+        runOpts.changeId = created.changeId;
+        runOpts.taskId ??= created.taskId;
         if (createResult?.queued) { // the role's machines are full: nothing starts here, and the problem waits in the line's queue
-          console.log(options.json ? JSON.stringify({ run_id: null, task: runOpts.taskId ?? null, queued: createResult.queued }) : createResult.queued);
+          console.log(options.json ? JSON.stringify({ run_id: null, change: runOpts.changeId ?? null, task: runOpts.taskId ?? null, queued: createResult.queued }) : createResult.queued);
           return;
         }
         if (createResult?.run_id) {
@@ -22572,7 +22451,7 @@ workflow
           runOpts.spawnerSession ??= createResult.spawner_conversation_id || undefined;
         }
       } catch (err: any) {
-        if (runRegistrationIsFatal({ detach: options.detach, taskId: runOpts.taskId, planId: runOpts.planId })) {
+        if (runRegistrationIsFatal({ detach: options.detach, taskId: runOpts.taskId, planId: runOpts.planId, changeId: runOpts.changeId, answered: err?.status !== undefined })) {
           console.error(`Failed to register workflow run: ${err.message}`);
           process.exit(1);
         }
@@ -22583,8 +22462,8 @@ workflow
     if (options.detach) {
       // The daemon executes it (`cast workflow run-daemon`); nothing runs here.
       if (!runOpts.runId) { console.error("--detach needs a registered run: sign in, and leave out --dry-run"); process.exit(1); }
-      if (options.json) console.log(JSON.stringify({ run_id: runOpts.runId, task: runOpts.taskId ?? null, ...(runOpts.runnerDevice ? { runner_device: runOpts.runnerDevice } : {}), ...(placeOn && runOpts.runnerPath ? { project_path: runOpts.runnerPath } : {}) }));
-      else console.log(`Run ${runOpts.runId} handed to ${placeOn ? `${runOpts.runnerDeviceName ?? placeOn.name}, in ${runOpts.runnerPath ?? "its checkout"}` : runOpts.runnerDevice ? `the line's machine ${runOpts.runnerDevice}` : "this machine's daemon"}${runOpts.taskId ? ` for ${runOpts.taskId}` : ""}`);
+      if (options.json) console.log(JSON.stringify({ run_id: runOpts.runId, change: runOpts.changeId ?? null, task: runOpts.taskId ?? null, ...(runOpts.runnerDevice ? { runner_device: runOpts.runnerDevice } : {}), ...(placeOn && runOpts.runnerPath ? { project_path: runOpts.runnerPath } : {}) }));
+      else console.log(`Run ${runOpts.runId} handed to ${placeOn ? `${runOpts.runnerDeviceName ?? placeOn.name}, in ${runOpts.runnerPath ?? "its checkout"}` : runOpts.runnerDevice ? `the line's machine ${runOpts.runnerDevice}` : "this machine's daemon"}${runOpts.changeId ?? runOpts.taskId ? ` for ${runOpts.changeId ?? runOpts.taskId}` : ""}`);
       return;
     }
 
@@ -22631,7 +22510,7 @@ workflow
       // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
       const refused = resumeRefused(run, deviceId(), blocked.why);
       if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
-      if (refused && blocked.note && run.task_short_id) await cliPost("/cli/work/comment", { short_id: run.task_short_id, comment_type: "note", text: blocked.note, conversation_id: run.primary_conversation_id }).catch(() => {});
+      if (refused && blocked.note) await (await import("./workflow/runChange.js")).sayOnRun((route, body) => cliPost(route, body, { throwOnError: true }).catch(() => null), { runId, changeId: run.change_short_id, taskId: run.task_short_id }, { kind: "note", text: blocked.note, from: run.primary_conversation_id });
       process.exit(1);
     }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
@@ -22653,23 +22532,27 @@ workflow
     // A run placed here from another machine (cast flow run --device, workflow/placedChange.ts): its change comes by
     // origin, and its worktree and change.json are made in this machine's checkout before the runner reads them.
     if (!resume && run.placed_change) {
-      const { preparePlacedChange } = await import("./workflow/placedChange.js");
-      const { lineRunDir } = await import("./workflow/runner.js");
+      const { preparePlacedChange, runNameHere } = await import("./workflow/placedChange.js");
+      const { lineRunDir } = await import("./workflow/runNames.js");
       // Bounded like `cast flow run`'s: a worktree acquire that never returns stops with what it was doing (ct-112040).
       const { acquireWithin } = await import("./flowAcquire.js");
       const castRun = (args: string[], cwd: string) => acquireWithin(args, cwd);
+      // Said before the work: a start that then goes silent moves to another machine, and this one hears it here.
+      const bound = await cliPost("/cli/workflow-runs/progress", { run_id: runId, runner_device: deviceId(), binds: true, current_node_id: "start" }).catch(() => null);
+      if (bound?.ended) { console.error(`Run ${runId}: ${bound.ended.reason}.`); process.exit(1); }
       try {
         const { runHandsVia } = await import("./lineTrialBranch.js");
         const hands = runHandsVia((route, body) => cliPost(route, body, { throwOnError: true }));
         // No task: this run is the task's live one. The checkout is the caller, so only run trees are ever released here.
         const { claimRunBranchVia } = await import("./workflow/runBranch.js");
+        run.placed_change.worktree = await runNameHere(projectPath, run.placed_change.worktree, run.placed_change.branch, castRun);
         const claim = (branch: string) => claimRunBranchVia(projectPath, run.placed_change.worktree, branch, { rewrites: false, cwd: projectPath }, (route, body) => cliPost(route, body));
-        const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { task: run.task_short_id ?? undefined, hands, claim });
+        const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { ref: run.change_short_id ?? run.task_short_id ?? undefined, hands, claim });
         console.log(`On ${change.branch} at ${change.tip.slice(0, 10)}, fetched from origin into worktree ${change.worktree}`);
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         console.error(why);
-        await cliPost("/cli/workflow-runs/progress", { run_id: runId, current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: why.slice(0, 1500) }).catch(() => {});
+        await cliPost("/cli/workflow-runs/progress", { run_id: runId, runner_device: deviceId(), current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: why.slice(0, 1500) }).catch(() => {});
         process.exit(1);
       }
     }
@@ -22694,7 +22577,7 @@ workflow
         const diskFull = diskFullFailReason(projectPath, error, run.task_short_id);
         const why = diskFull ?? error;
         console.error(why);
-        await post("/cli/workflow-runs/progress", { run_id: runId, current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: why.slice(0, 1500) }).catch(() => {});
+        await post("/cli/workflow-runs/progress", { run_id: runId, runner_device: deviceId(), current_node_id: "start", node_id: "start", node_status: "failed", run_status: "failed", fail_reason: why.slice(0, 1500) }).catch(() => {});
         if (diskFull) console.error((await requeueAfterDiskFull(post, run.task_short_id)).text);
         process.exit(1);
       }
@@ -22707,6 +22590,9 @@ workflow
       goalOverride: run.goal_override,
       cwd: projectPath,
       taskId: run.task_short_id,
+      changeId: run.change_short_id,
+      branch: run.branch,
+      worktree: run.placed_change?.worktree,
       planId: run.plan_short_id,
       spawnerSession: run.spawner_conversation_id || undefined,
       runSession: run.primary_conversation_id || undefined,
@@ -22741,35 +22627,38 @@ workflow
 // /routines Runs tab and the task page read (workflow_runs.listRuns, L8).
 workflow
   .command("runs")
-  .description("List workflow runs, newest first: age, status, workflow, task, current node, gate decision, and a failed run's reason. One run in full: cast workflow show <ct-N>; stop one: cast workflow cancel <ct-N>")
+  .description("List workflow runs, newest first: age, status, workflow, task, current node, gate decision, and a failed run's reason. One run in full: cast workflow show <chg-N or ct-N>; stop one: cast workflow cancel <chg-N or ct-N>")
   .option("--task <ct-N>", "Runs bound to one task")
+  .option("--change <chg-N>", "Runs of one change")
   .option("--plan <pl-N>", "Runs bound to one plan")
   .option("--status <status>", "pending | running | paused | completed | failed (a cancelled run is failed)", choiceOption(["pending", "running", "paused", "completed", "failed"]))
   .option("-n, --limit <n>", "Rows to print (at most 200)", countOption, 50)
   .option("-l, --long", "Add each run's machine and run id")
-  .option("--team <name|id>", "Team workspace (default: the active workspace; ignored with --task or --plan)")
+  .option("--team <name|id>", "Team workspace (default: the active workspace; ignored with --task, --change or --plan)")
   .option("--sessions", "With --json: each station's session too (its report and handoff); large")
-  .option("--wait [status|station]", "With --task or --plan: block until its latest run moves (status or station changes), or reaches this status or station; prints the row, exits 0, or 1 if the run finished elsewhere")
+  .option("--wait [status|station]", "With --task, --change or --plan: block until its latest run moves (status or station changes), or reaches this status or station; prints the row, exits 0, or 1 if the run finished elsewhere")
   .option("--timeout <duration>", "With --wait: give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--json", "Machine-readable output: an array of run rows (_id, status, fail_reason, runner_device, task_short_id, current_node_id, gate_decision_short_id, node_statuses [{node_id, status, outcome, session_id, started_at, completed_at}], created_at, updated_at)")
   .action(async (options: any) => {
     const body: Record<string, any> = { limit: options.limit };
     if (options.task) body.task_id = options.task;
+    if (options.change) body.change_id = options.change;
     if (options.plan) body.plan_id = options.plan;
+    const bound = options.task ?? options.change ?? options.plan;
     if (options.status) body.status = options.status;
-    if (!options.task && !options.plan) Object.assign(body, workspaceArgs(await readWorkspace(options.team)));
+    if (!bound) Object.assign(body, workspaceArgs(await readWorkspace(options.team)));
     const { fetchRuns } = await import("./workflow/runsCli.js");
     const runs = await fetchRuns({ getCliEndpoint, detectCurrentSessionId }, body, { sessions: options.sessions }).catch((e: Error) => {
       console.error(`Error: ${e.message}`);
       process.exit(1);
     });
     if (options.wait !== undefined) {
-      if (!options.task && !options.plan) {
-        console.error("Error: --wait follows one run: pass --task <ct-N> or --plan <pl-N>");
+      if (!bound) {
+        console.error("Error: --wait follows one run: pass --task <ct-N>, --change <chg-N> or --plan <pl-N>");
         process.exit(1);
       }
       if (runs.length === 0) {
-        console.error(`Error: ${options.task ?? options.plan} has no run${options.status ? ` with status ${options.status}` : ""}`);
+        console.error(`Error: ${bound} has no run${options.status ? ` with status ${options.status}` : ""}`);
         process.exit(1);
       }
       const { waitTimeout } = await import("./sessionsUntil.js");
@@ -22800,7 +22689,7 @@ workflow
 
 workflow
   .command("show <run>")
-  .description("One run in full: its status, fail reason, machine, gate, and each station with its session, time and outcome. <run> is the task (ct-N) or plan (pl-N) it is bound to, or a run id")
+  .description("One run in full: its status, fail reason, machine, gate, and each station with its session, time and outcome. <run> is the change (chg-N), task (ct-N) or plan (pl-N) it is bound to, or a run id")
   .option("--sessions", "With --json: each station's session too (its report and handoff)")
   .option("--json", "Machine-readable output (the run row)")
   .action(async (ref: string, options: { sessions?: boolean; json?: boolean }) => {
@@ -22809,21 +22698,22 @@ workflow
 
 workflow
   .command("cancel <run>")
-  .description("Stop a run: it ends as failed (\"Cancelled by user\"), its open decision is withdrawn, its station sessions stop, and its task says so. <run> is the task (ct-N) or plan (pl-N) it is bound to, or a run id")
+  .description("Stop a run: it ends as failed (\"Cancelled by user\"), its open decision is withdrawn, its station sessions stop, and its change or task says so. <run> is the change (chg-N), task (ct-N) or plan (pl-N) it is bound to, or a run id. A change's run is stopped by the session whose change it carries, or by a person")
   .option("--reason <words>", "Why it stops (superseded by a newer run, stuck at a station, started on the wrong change, the change dropped): kept on the run with the session that stopped it")
+  .option("--then <next>", "What happens to its change: requeue (stopped for room; it waits for the machine it ran on and starts again there by itself, one time, when that can take it) or replaced (another change carries it). Without it the change stays owed and its session is told to ship it. To hold a change instead, record what it waits for: cast task dep <ct-N> --blocked-by <ref>")
   .option("--json", "Machine-readable output")
-  .action(async (ref: string, options: { json?: boolean; reason?: string }) => (await import("./workflow/runsCli.js")).cancelRun({ getCliEndpoint, detectCurrentSessionId }, ref, options));
+  .action(async (ref: string, options: { json?: boolean; reason?: string; then?: string }) => (await import("./workflow/runsCli.js")).cancelRun({ getCliEndpoint, detectCurrentSessionId }, ref, options));
 
 workflow
-  .command("reask <task>")
-  .description("Ask a line run's decision again on the stations as they are now: the run picks up at the station that presents the decision (the one its gate names as asker), which posts its own question, and the old decision is withdrawn. For a run waiting on a decision, or one that failed while standing at it. Run it on the machine that holds the run")
+  .command("reask <run>")
+  .description("Ask a line run's decision again on the stations as they are now: the run picks up at the station that presents the decision (the one its gate names as asker), which posts its own question, and the old decision is withdrawn. For a run waiting on a decision, or one that failed while standing at it. <run> is its change (chg-N) or task (ct-N). Run it on the machine that holds the run")
   .option("--at <node>", "Pick the run up at this station instead (needed when the gate it waits at is gone from the graph and no one gate took its place under a renamed step)")
   .option("--run <id>", "Ask this run of the problem's again rather than its newest (the app's Re-ask names the run it checked)")
   .option("--json", "Machine-readable output")
   .action(async (task: string, options: { at?: string; run?: string; json?: boolean }) => {
     const fail = (message: string): never => { console.error(message); process.exit(2); };
     // Named, the run is that one of the problem's (the server checked it is the problem's current run); else its newest.
-    const listed = await cliPost("/cli/workflow-runs/list", { task_id: task, limit: options.run ? 20 : 1 });
+    const listed = await cliPost("/cli/workflow-runs/list", { ...(await import("./workflow/runsCli.js")).runFilter(task), limit: options.run ? 20 : 1 });
     const runs: any[] = Array.isArray(listed?.runs) ? listed.runs : [];
     const row = options.run ? runs.find((r) => r._id === options.run) : runs[0];
     if (!row) fail(options.run ? `${task} has no run ${options.run}` : `${task} has no run`);
@@ -22839,16 +22729,16 @@ workflow
   });
 
 workflow
-  .command("resume <task>")
-  .description("Try a failed line run again from a station of its graph, on its own branch, once what failed it is fixed; an approved run whose merge was left to a person resumes the same way, at its merge station. A resume is a new attempt: each station's visits count again. A trial problem resumes with cast line trial rerun <task> --at <station>. To stop a run instead: cast workflow cancel <task>")
-  .requiredOption("--at <station>", "The station to resume at, by id or label (verify, to check and evaluate the branch again; cast workflow show <task> lists them)")
+  .command("resume <run>")
+  .description("Try a failed line run again from a station of its graph, on its own branch, once what failed it is fixed; an approved run whose merge was left to a person resumes the same way, at its merge station. A resume is a new attempt: each station's visits count again. A trial problem resumes with cast line trial rerun <task> --at <station>. <run> is its change (chg-N) or task (ct-N). To stop a run instead: cast workflow cancel <run>")
+  .requiredOption("--at <station>", "The station to resume at, by id or label (verify, to check and evaluate the branch again; cast workflow show <run> lists them)")
   .option("--onto-main", "First put the run's branch on the default branch as the remote has it, by the graph's rebase (a conflict resumes at the station the graph sends it to, where a hand resolves it). Run it on the machine that holds the run")
   .option("--current-flow", "Move the run onto its flow's current version first (a library flow's current version, else the newest push from the checkout the run's version came from): a run reads the version it started on, so a fix saved since reaches it only this way")
   .option("--queue", "Wait for a free run slot on the run's own machine: the line's sweep resumes it there before it starts new problems")
   .option("--json", "Machine-readable output")
   .action(async (task: string, options: { at: string; ontoMain?: boolean; currentFlow?: boolean; queue?: boolean; json?: boolean }) => {
     const fail = (message: string): never => { console.error(message); process.exit(2); };
-    const listed = await cliPost("/cli/workflow-runs/list", { task_id: task, limit: 1 });
+    const listed = await cliPost("/cli/workflow-runs/list", { ...(await import("./workflow/runsCli.js")).runFilter(task), limit: 1 });
     const row = Array.isArray(listed?.runs) ? listed.runs[0] : null;
     if (!row) fail(`${task} has no run`);
     // The server's refusals first (a closed or trial problem, a run that is not failed), so nothing is rebased for a run that will not move.
@@ -23017,7 +22907,7 @@ workflow
   .command("push [file]")
   .description("Push a workflow to the web UI")
   .option("--publish", "Publish it to a workspace's pool of flows (cast flow publish runs this)")
-  .option("--team <name>", "With --publish: the team whose pool it joins (default: your active team; personal keeps it yours)")
+  .option("--team <name>", "With --publish: the team whose pool it joins (default: this session's own, else your active team; personal keeps it yours)")
   .action(async (file: string | undefined, options: { publish?: boolean; team?: string }) => {
     const path = await import("path");
     const fs = await import("fs");
@@ -23068,7 +22958,7 @@ workflow
   .description("Install workflow snippet into agent config (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove workflow snippet and disable")
   .action(async (options: any) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.workflow_enabled = false;
@@ -23104,7 +22994,7 @@ messaging
   .description("Install the messaging snippet (how to use cast send) into agent instructions (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove the messaging snippet and stop refreshing it")
   .action(async (options: any) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.messaging_enabled = false;
@@ -23157,11 +23047,11 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
   // managed install (Codecast.pkg, root-owned) is updated by the MDM.
   if (isDevMode() || isManagedInstall()) return;
 
-  const config = readConfig();
-  if (config?.auto_update === false) {
+  if (automaticUpdates(CONFIG_FILE) !== "on") {
     showUpdateNotice(available);
     return;
   }
+  const config = readConfig();
 
   // A version that just failed to install would fail again on the next
   // invocation — back off to the passive notice instead of a daemon bounce.
@@ -23176,7 +23066,7 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
 
   console.error(`\nAuto-updating to v${available}...`);
   autoUpdateInstalling = true;
-  const { success, error } = await performUpdate();
+  const { success, error } = await performUpdate("automatic");
   const installedAt = Date.now();
   // Another process is installing this release: not a failure to back off from.
   if (error === UPDATE_IN_PROGRESS) return;
@@ -23235,7 +23125,7 @@ program.hook('preAction', (thisCommand, actionCommand) => {
 // names the session, so a person's shell never pays the round-trip.
 program.hook('postAction', async (_thisCommand, actionCommand) => {
   const sessionId = sessionIdFromEnv();
-  if (!sessionId) return;
+  if (!sessionId || !signedInEndpoint()) return; // signed out there is no log to ask for, and asking would end the command with an error
   const names: string[] = [];
   for (let c: typeof actionCommand | null = actionCommand; c && c !== program; c = c.parent) names.unshift(c.name());
   const json = !!actionCommand.opts().json || process.argv.includes("--json");

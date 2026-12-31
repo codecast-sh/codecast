@@ -8,7 +8,7 @@
 //   2. every real change is recorded with what changed and why, so a user who
 //      finds their harness different can tell whether codecast did it and
 //      which action caused it. That question is otherwise unanswerable
-//      (David's report, 2026-09-24).
+//      (a user's report, 2026-09-24).
 //
 // The record is an append-only JSONL file beside config.json. Any cast process
 // may append; the daemon tails it, logs each change, and reports it to the

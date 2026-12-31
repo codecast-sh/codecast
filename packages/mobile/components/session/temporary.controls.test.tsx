@@ -39,7 +39,8 @@ let LOCALE = 'en';
 mock.module('sonner', () => ({ toast: { error: () => { throw new Error('the phone mounts no toaster, so a failure must not go to one'); } } }));
 mock.module('@codecast/web/hooks/useI18n', () => ({ useI18n: () => ({ locale: LOCALE, t: (m: string, v?: Record<string, unknown>) => translate(LOCALE as 'en', m, v as never) }) }));
 mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => NOW }));
-mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false, isRefusedDispatchError: (e: unknown) => (e as Error)?.name === 'ConvexError', asyncAction: (f: unknown) => f, sync: (f: unknown) => f }));
+mock.module('@codecast/web/lib/dispatchBinding', () => ({ wasDispatchFailureReported: (e: unknown) => (e as { told?: boolean })?.told === true }));
+mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false, isRefusedDispatchError: (e: unknown) => (e as Error)?.name === 'ConvexError', action: (f: unknown) => f, asyncAction: (f: unknown) => f, sync: (f: unknown) => f }));
 mock.module('@codecast/web/lib/errorCause', () => ({ serverErrorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 mock.module('@codecast/web/lib/entityLinks', () => ({ isConvexId: (id: string) => id.length === 32 }));
 mock.module('@codecast/web/lib/sessionStatus', () => ({ sessionStatusOf: () => 'idle' }));
@@ -111,6 +112,7 @@ let TemporaryChip: typeof import('./TemporaryChip').TemporaryChip;
 let SessionUnavailable: typeof import('./SessionUnavailable').SessionUnavailable;
 let TemporaryNoticeBar: typeof import('./TemporaryNoticeBar').TemporaryNoticeBar;
 let NewSessionTemporaryRow: typeof import('./NewSessionTemporaryRow').NewSessionTemporaryRow;
+let keepSession: typeof import('./temporaryControls').keepSession;
 let useTemporaryRows: typeof import('./temporaryControls').useTemporaryRows;
 let useTemporaryComposerWords: typeof import('./temporaryControls').useTemporaryComposerWords;
 let RecentlyExpiredList: typeof import('../settings/RecentlyExpiredList').RecentlyExpiredList;
@@ -129,7 +131,7 @@ beforeAll(async () => {
   ({ SessionUnavailable } = await import('./SessionUnavailable'));
   ({ TemporaryNoticeBar } = await import('./TemporaryNoticeBar'));
   ({ NewSessionTemporaryRow } = await import('./NewSessionTemporaryRow'));
-  ({ useTemporaryRows, useTemporaryComposerWords } = await import('./temporaryControls'));
+  ({ keepSession, useTemporaryRows, useTemporaryComposerWords } = await import('./temporaryControls'));
   ({ RecentlyExpiredList } = await import('../settings/RecentlyExpiredList'));
   ({ TemporarySessionsGroup } = await import('../settings/TemporarySessionsGroup'));
   ({ TemporaryRowMark } = await import('../inbox/RowStatusMark'));
@@ -773,4 +775,13 @@ describe('list row mark', () => {
     state.temporarySessions = { [ID]: active };
     expect(render(<TemporaryRowMark id={ID} color="c" />).root.findAllByType('FontAwesome' as never)).toHaveLength(1);
   });
+});
+
+test('a refusal the app has already told is not told again in an alert, on Keep or on marking a session', async () => {
+  const refused = (told: boolean) => Object.assign(new Error('Not yours to change'), { told });
+  const keep = (told: boolean) => keepSession(((m: string) => m) as never, ID, { keepTemporary: () => Promise.reject(refused(told)) } as never);
+  await keep(true);
+  expect(alerts).toHaveLength(0);
+  await keep(false);
+  expect(alerts.map((a) => a.message)).toEqual(['Not yours to change']);
 });

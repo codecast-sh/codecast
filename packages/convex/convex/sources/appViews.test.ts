@@ -1,4 +1,6 @@
+import { connectionEnc } from "../credentials.testkit";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "../lib/publicDns.testkit";
 import { getFunctionName } from "convex/server";
 import schema from "../schema";
 import { makeFakeDb, schemaIndexes } from "../testDb";
@@ -6,7 +8,6 @@ import * as ingest from "../ingest";
 import * as tokenConnectors from "../tokenConnectors";
 import * as app from "./app";
 import * as appViews from "./appViews";
-import { encryptConnectionSecret } from "../tokenConnectors";
 
 const h = (fn: any) => fn._handler;
 const KEY = "test-connection-secrets-key";
@@ -69,7 +70,7 @@ async function world(opts: { manifest?: unknown; token?: (call: Call) => Respons
           provider: "app",
           team_id: "team_1",
           connected_by: "u1",
-          access_token_enc: await encryptConnectionSecret("cc_app_SECRET", KEY),
+          access_token_enc: await connectionEnc("cc_app_SECRET", KEY),
           config: { base_url: BASE },
           granted_scopes: [],
           created_at: 1,
@@ -101,7 +102,8 @@ async function world(opts: { manifest?: unknown; token?: (call: Call) => Respons
 const TEAM = { workspace: "team" as const, team_id: "team_1" as any };
 const mint = (w: Awaited<ReturnType<typeof world>>, ref: string, user = "u1", workspace: string | null = "team:team_1") => appViews.mintProductView(w.actionCtx(user), { ref, ...(workspace ? { workspace } : {}) }, w.fetchImpl);
 
-beforeEach(() => {
+beforeEach(async () => {
+  await knowPublicHosts(new URL(BASE).hostname);
   process.env.CONNECTION_SECRETS_KEY = KEY;
 });
 afterEach(() => {

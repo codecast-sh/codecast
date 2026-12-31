@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 
 import { closeDomWindow } from "../test-helpers/domGlobals";
 // Regression: MermaidDiagram fills its own <div> imperatively with
-// `ref.current.innerHTML = svg`, so the rendered diagram is invisible to
+// the drawn SVG, so the rendered diagram is invisible to
 // React. Its error branch used to return a bare <div> in the same position as
 // the diagram branch, so React REUSED the very DOM node holding that diagram:
 // the error text was appended *below a stale diagram* instead of replacing it.
@@ -25,13 +25,10 @@ afterAll(() => {
   restoreGlobals();
 });
 
-mock.module("mermaid", () => ({
-  default: {
-    initialize: () => {},
-    render: async (_id: string, code: string) => {
-      if (code.includes("BAD")) throw new Error("bad syntax");
-      return { svg: "<svg data-diagram=\"1\"></svg>" };
-    },
+mock.module("../lib/mermaidFrame", () => ({
+  drawMermaid: async (_id: string, code: string) => {
+    if (code.includes("BAD")) throw new Error("bad syntax");
+    return '<svg data-diagram="1"></svg>';
   },
 }));
 
@@ -46,7 +43,7 @@ test("switching to the error branch does not leave the rendered diagram behind",
 
   await act(async () => { root.render(<MermaidDiagram code="graph TD; A-->B" />); });
   await flush();
-  expect(host.querySelector("[data-diagram]")).not.toBeNull();
+  expect(host.firstElementChild?.shadowRoot?.querySelector("[data-diagram]")).toBeTruthy();
 
   // A re-render whose code fails to parse must replace the diagram, not stack
   // the error message underneath it.
@@ -54,7 +51,7 @@ test("switching to the error branch does not leave the rendered diagram behind",
   await flush();
 
   expect(host.textContent).toContain("Diagram error: bad syntax");
-  expect(host.querySelector("[data-diagram]")).toBeNull();
+  expect(host.firstElementChild?.shadowRoot).toBeNull();
 
   await act(async () => { root.unmount(); });
   host.remove();

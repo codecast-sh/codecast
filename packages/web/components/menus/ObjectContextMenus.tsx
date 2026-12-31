@@ -28,20 +28,18 @@ import {
   Tag,
   Trash2,
   User,
-  CheckCircle2,
   CircleDot,
   ArrowUp,
   RefreshCw,
   Hourglass,
   Link2,
-  Lock,
   Target,
-  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { isDimmed } from "@codecast/shared/contracts";
 import { CtxItem, CtxHeader, CtxLabel, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
 import { useMenuTarget } from "../../lib/hoverTarget";
+import { MoveToWorkspaceSubmenu } from "./MoveToWorkspace";
 import { SessionLifecycleItems } from "./SessionLifecycleItems";
 import { SessionAccountLine } from "../conversation/SessionAccountLabel";
 import {
@@ -62,9 +60,8 @@ import {
   type DocItem,
 } from "../../store/inboxStore";
 import { setTaskParent, updateTasksAsOne } from "../../lib/taskActions";
-import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../../store/undoActions";
+import { animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../../store/undoActions";
 import { gestureToast } from "../../store/undoStack";
-import { workspaceChoices } from "../../lib/sessionWorkspace";
 import { counted } from "../../store/undo/labels";
 import { copyToClipboard, shareOrigin, cn } from "../../lib/utils";
 import { openForwardToChat } from "../../lib/forwardToChat";
@@ -74,11 +71,11 @@ import { canControlModel } from "../../lib/modelSwitch";
 import { isSessionKilled, isSessionSetAside } from "../../lib/sessionRetirement";
 import { KillSelection } from "../BulkMoveSessions";
 import { teamMembersOf } from "../../lib/activeTeam";
-import { priorityMoveTargets, type PriorityTargetGroup } from "../../lib/priorityMoveTargets";
-import { priorityWrites } from "../../lib/priorityWrites";
+import type { PriorityTargetGroup } from "../../lib/priorityMoveTargets";
+import { moveSessionToPriority, PRIORITY_WRITES, priorityTargetsNow, sessionPriorityOf, takeSessionOffPriority, workspaceLabel } from "../../lib/priorityTargetsNow";
+import { sessionVerbAccessIn } from "../../lib/sessionVerbAccess";
+import { isSessionPinned } from "../../lib/sessionPins";
 import { priorityOfTask } from "../../lib/taskPriorityLink";
-import { activeWorkspaceKey, workspaceRefOf, type WorkspaceKey } from "../../lib/workspaceScope";
-import { workspaceRows } from "../../hooks/useWorkspaceCollection";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 
 // Menu CONTENT per object type — the items every right-click surface renders
@@ -104,54 +101,6 @@ export function ForwardCtxItem({ url, label }: { url: string; label: string }) {
       Send to chat…
     </CtxItem>
   );
-}
-
-/** "Move to workspace": Personal and each of the owner's teams, the current one
- *  checked. Only on the viewer's own session; the server checks the rest. */
-function MoveToWorkspaceSubmenu({ session }: { session: InboxSession }) {
-  // One-shot snapshot, like the labels: teams don't churn while a menu is open.
-  const choices = React.useMemo(() => {
-    const s = useInboxStore.getState();
-    return workspaceChoices(session, s.teams as any, s.currentUser?._id);
-  }, [session]);
-  if (!choices || choices.length < 2) return null;
-  return (
-    <CtxSub>
-      <CtxSubTrigger icon={Users}>Move to workspace</CtxSubTrigger>
-      <CtxSubContent className="min-w-[190px]">
-        {choices.map((c) => (
-          <CtxItem
-            key={c.teamId ?? "personal"}
-            icon={c.teamId ? Users : Lock}
-            trailing={c.current ? <Check className="size-3.5 text-sol-cyan" /> : undefined}
-            onSelect={() => {
-              if (c.current) return;
-              gestureToast(`Moved to ${c.name}`, () => useInboxStore.getState().moveSessionToWorkspace(session._id, c.teamId));
-            }}
-          >
-            {c.name}
-          </CtxItem>
-        ))}
-      </CtxSubContent>
-    </CtxSub>
-  );
-}
-
-const PRIORITY_WRITES = priorityWrites((message) => toast.error(message));
-
-/** The viewer's open priorities a session or task can move to: in every workspace they hold, or only `workspace`, the active one first. One-shot, like the labels. */
-function priorityTargetsNow(workspace?: string): { groups: PriorityTargetGroup[]; rows: PriorityRow[] } {
-  const s = useInboxStore.getState();
-  const viewer = s.currentUser?._id ? String(s.currentUser._id) : null;
-  const keys = workspace ? [workspace] : [...((s.teams ?? []) as Array<{ _id: string }>).map((t) => `team:${t._id}`), ...(viewer ? [`user:${viewer}`] : [])];
-  const rows = keys.flatMap((k) => workspaceRows<PriorityRow>("priorities", (s.priorities ?? {}) as Record<string, PriorityRow>, k as WorkspaceKey));
-  return { rows, groups: priorityMoveTargets(rows, activeWorkspaceKey(s.clientState.ui?.active_team_id, viewer), workspace) };
-}
-
-function workspaceLabel(workspace: string): string {
-  const ref = workspaceRefOf({ workspace });
-  if (ref?.kind !== "team") return "Personal";
-  return ((useInboxStore.getState().teams ?? []) as Array<{ _id?: string; name?: string }>).find((t) => t?._id === ref.id)?.name ?? "Team";
 }
 
 /** "Move to priority": the viewer's open priorities by rank, the one it is on checked; workspaces named only when there are several. */
@@ -229,21 +178,15 @@ function TaskMoveToPriority({ tasks, label }: { tasks: TaskItem[]; label: string
 /** A session's "Move to priority": any of the viewer's open priorities; "Take off <title>" when it is on one of theirs, open or not. */
 function SessionMoveToPriority({ session }: { session: InboxSession }) {
   const { groups, rows } = React.useMemo(() => priorityTargetsNow(), []);
-  const on = session.priority_id ? rows.find((r) => String(r._id) === String(session.priority_id) && r.mine) ?? null : null;
+  const on = sessionPriorityOf(session, rows);
   return (
     <MoveToPrioritySubmenu
       groups={groups}
       current={on ? String(on._id) : null}
-      onPick={(to, title) => {
-        PRIORITY_WRITES.moveSession(session._id, on?.short_id ?? "", to);
-        toast.success(`Moved to ${title}`);
-      }}
+      onPick={(to, title) => moveSessionToPriority(session._id, on, to, title)}
       onRemove={on ? {
         title: on.title,
-        run: () => {
-          PRIORITY_WRITES.sessionNotThis(session._id, on.short_id);
-          toast.success(`Took it off ${on.title}`);
-        },
+        run: () => takeSessionOffPriority(session._id, on),
       } : undefined}
     />
   );
@@ -572,7 +515,6 @@ export function SessionMenuItems({
   isForeign,
   onOpen,
   onKill,
-  onClose,
   onStash,
   onDefer,
   onRename,
@@ -596,7 +538,7 @@ export function SessionMenuItems({
 }) {
   const id = session._id;
   // While this menu is open its chords act on this session (on a teammate's,
-  // only the ones that change nothing, like Copy link); one that acts closes
+  // only the ones any reader has, like Rename, Pin and Copy link); one that acts closes
   // the menu.
   const closeMenu = React.useContext(CtxMenuClose);
   useMenuTarget([id], closeMenu ?? undefined, { foreign: !!isForeign });
@@ -613,6 +555,26 @@ export function SessionMenuItems({
   const copyLink = () =>
     copyToClipboard(`${shareOrigin()}/conversation/${id}`).then(() => toast.success("Link copied"));
 
+  const unreadItem = (
+    <CtxItem
+      icon={MailOpen}
+      shortcut="session.markUnread"
+      onSelect={() => {
+        useInboxStore.getState().markSessionUnread(id);
+        toast.success("Marked unread");
+      }}
+    >
+      Mark unread
+    </CtxItem>
+  );
+  const pinned = isSessionPinned(useInboxStore.getState(), id);
+  const pinItem = (
+    <CtxItem icon={pinned ? PinOff : Pin} shortcut="session.pin" onSelect={() => toggleSessionsLikeFirst([id], "pin")}>
+      {pinned ? "Unpin session" : "Pin session"}
+    </CtxItem>
+  );
+  const renameItem = <CtxItem icon={Pencil} shortcut="session.rename" onSelect={onRename ?? (() => useInboxStore.getState().openSessionRename(session))}>Rename</CtxItem>;
+
   if (isForeign) {
     return (
       <>
@@ -622,6 +584,15 @@ export function SessionMenuItems({
         <CtxItem icon={ExternalLink} onSelect={() => window.open(`/conversation/${id}`, "_blank")}>
           Open in new tab
         </CtxItem>
+        {sessionVerbAccessIn(useInboxStore.getState(), id).annotate && (
+          <>
+            <CtxSeparator />
+            {unreadItem}
+            {pinItem}
+            <CtxItem icon={Tag} shortcut="session.moveToBucket" onSelect={() => openPaletteMode([session], "session", "bucket")}>Label…</CtxItem>
+            {renameItem}
+          </>
+        )}
         <CtxSeparator />
         <CtxItem icon={Copy} onSelect={() => { copyToClipboard(id); toast.success("Copied session ID"); }}>
           Copy session ID
@@ -641,25 +612,8 @@ export function SessionMenuItems({
         Open in new tab
       </CtxItem>
       <CtxSeparator />
-      <CtxItem
-        icon={MailOpen}
-        shortcut="session.markUnread"
-        onSelect={() => {
-          useInboxStore.getState().markSessionUnread(id);
-          toast.success("Marked unread");
-        }}
-      >
-        Mark unread
-      </CtxItem>
-      <CtxItem
-        icon={session.is_pinned ? PinOff : Pin}
-        shortcut="session.pin"
-        onSelect={() => {
-          toggleSessionsLikeFirst([id], "pin");
-        }}
-      >
-        {session.is_pinned ? "Unpin session" : "Pin session"}
-      </CtxItem>
+      {unreadItem}
+      {pinItem}
       <CtxItem
         icon={Star}
         shortcut="conv.favorite"
@@ -716,9 +670,7 @@ export function SessionMenuItems({
           {sessionIdentity(session).kind === "plain" ? "Give it a character\u2026" : "Change character\u2026"}
         </CtxItem>
       )}
-      {onRename && (
-        <CtxItem icon={Pencil} shortcut="session.rename" onSelect={onRename}>Rename</CtxItem>
-      )}
+      {renameItem}
       <CtxSeparator />
       <CtxItem icon={Copy} onSelect={() => { copyToClipboard(id); toast.success("Copied session ID"); }}>
         Copy session ID
@@ -737,7 +689,7 @@ export function SessionMenuItems({
             shortcut="session.stash"
             onSelect={onStash ?? (() => useInboxStore.getState().stashSession(id))}
           >
-            Stash
+            Hide
           </CtxItem>
           <CtxItem
             icon={SunDim}
@@ -774,21 +726,13 @@ export function SessionMenuItems({
           >
             Sleeping — a machine wakes it
           </CtxItem>
-          <CtxItem icon={CheckCircle2} onSelect={() => animatedSetSessionRest(id, "done")}>
-            Mark done
-          </CtxItem>
           <CtxItem icon={CircleDot} onSelect={() => animatedSetSessionRest(id, "needs_input")}>
             Mark needs you
           </CtxItem>
         </>
       )}
-      {!isSessionSetAside(session) && (
-        <CtxItem icon={X} shortcut="session.close" onSelect={onClose ?? (() => { void animatedCloseSessions([id]); })}>
-          Close
-        </CtxItem>
-      )}
       {onKill && !isSessionKilled(session) && (
-        <KillSelection sessions={[session]} onKill={onKill} onClear={() => {}} item label="Kill session" />
+        <KillSelection sessions={[session]} onKill={onKill} onClear={() => {}} item label="Done" />
       )}
       {!session.persistent && (
         <CtxItem danger icon={Trash2} onSelect={() => openPaletteMode([session], "session", "session_delete")}>

@@ -12,6 +12,7 @@
 // prose; the body tells the agent how to read the whole transcript. The agent
 // gets the summary and a pointer, never the transcript itself.
 
+import { neutralizeFrameTags, restoreFrameTags } from "./frameTags";
 import { describeClockSpans, parseClockSpans } from "./callRecordings";
 
 export const HUDDLE_DIGEST_CLIENT_ID_PREFIX = "call-digest:";
@@ -181,7 +182,8 @@ export function formatHuddleSummaryTag(
   // what the snap command names it by when it has one.
   opts: { heardLive?: boolean; callRef?: string | null } = {},
 ): string {
-  const digest = formatHuddleDigest(d);
+  // What was said on the call cannot end the tag (its own name is not a frame tag: it rides inside a session message).
+  const digest = neutralizeFrameTags(formatHuddleDigest(d)).replace(/<(?=\s*\/?\s*huddle-summary)/gi, "&lt;");
   const video = d.video?.length ? d.video : null;
   const ref = opts.callRef || transcriptId;
   const attrs = [
@@ -231,7 +233,9 @@ export function parseHuddleSummaryTag(text: string | null | undefined): HuddleSu
     .replace(/\n*It was recorded on video: [^\n]*\s*$/, "")
     .replace(/\n*Read the whole transcript with[^\n]*\s*$/, "")
     .replace(/\n*A task you file from this huddle[^\n]*\s*$/, "")
+    .replace(/&lt;(?=\s*\/?\s*huddle-summary)/gi, "<")
     .trim();
+  inner = restoreFrameTags(inner);
   return {
     transcriptId: attrs.transcript,
     title: attrs.title || "Huddle",

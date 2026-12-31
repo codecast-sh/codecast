@@ -39,7 +39,9 @@ export const ENTITY_TYPE = v.union(
   // A deploy, by its short id (deploys.noticeDroppedWork). Direct recipients only.
   v.literal("deploy"),
   // A priority, by its short id (priorityHandoff: one passed to you). Direct recipients only.
-  v.literal("priority")
+  v.literal("priority"),
+  // A code change, by its short id (changes.md CH13): its stop, its landing, its deploy. Direct recipients only.
+  v.literal("change")
 );
 
 export const NOTIFICATION_TYPE = v.union(

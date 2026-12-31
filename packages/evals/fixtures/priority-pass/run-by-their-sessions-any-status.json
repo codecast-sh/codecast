@@ -1,0 +1,151 @@
+{
+  "asOf": "2026-11-24T15:00:00.000Z",
+  "notes": "Priorities their orchestrators run, whatever else their status says: one evaluating, one the person set, one due a rewrite. New work is filed there and planned by those sessions.",
+  "label": {
+    "files": {
+      "jx7cccc": "pri-2"
+    }
+  },
+  "snapshot": {
+    "input": {
+      "person": "Dana",
+      "workspace": "Acme",
+      "now": 1795532400000,
+      "window_start": 1795521600000,
+      "priorities": [
+        {
+          "short_id": "pri-1",
+          "title": "Trusted evals",
+          "summary": "Grader faults at 5%, checking they hold for a week",
+          "status": "evaluating",
+          "person_pos": null,
+          "ai_rank": null,
+          "serves": null,
+          "tasks": [],
+          "plans": [],
+          "last_active_at": 1795359600000,
+          "sessions": [
+            {
+              "id": "jx7aaaa",
+              "title": "Grader fixes",
+              "last_active": 1795424400000
+            }
+          ],
+          "session_run": true
+        },
+        {
+          "short_id": "pri-2",
+          "title": "Checkout redesign",
+          "summary": "Design agreed, build under way",
+          "status": "active",
+          "person_pos": null,
+          "ai_rank": null,
+          "serves": null,
+          "tasks": [
+            {
+              "short_id": "ct-20",
+              "title": "Build the new checkout page",
+              "status": "in_progress",
+              "priority": "medium",
+              "by": "pass"
+            }
+          ],
+          "plans": [],
+          "last_active_at": 1795359600000,
+          "sessions": [
+            {
+              "id": "jx7bbbb",
+              "title": "Checkout redesign",
+              "last_active": 1795528800000
+            }
+          ],
+          "session_run": true,
+          "status_set_by": "person"
+        },
+        {
+          "short_id": "pri-3",
+          "title": "Search answers fast",
+          "summary": "Index built; the pricing pages of a removed session are next",
+          "status": "active",
+          "person_pos": null,
+          "ai_rank": null,
+          "serves": null,
+          "tasks": [],
+          "plans": [],
+          "last_active_at": 1795359600000,
+          "sessions": [
+            {
+              "id": "jx7eeee",
+              "title": "Search index",
+              "last_active": 1795528800000
+            }
+          ],
+          "session_run": true,
+          "needs_rewrite": true
+        }
+      ],
+      "initiatives": [],
+      "sessions": [
+        {
+          "id": "jx7aaaa",
+          "kind": "session",
+          "title": "Grader fixes",
+          "first_prompt": "bring the grader's faults down",
+          "pin": {
+            "text": "Grader faults at 5%; two flaky graders still need replacing",
+            "status": "working"
+          },
+          "idle_summary": null,
+          "last_active": 1795528800000,
+          "tasks": [],
+          "prs": [],
+          "pin_events": [],
+          "typed": []
+        },
+        {
+          "id": "jx7cccc",
+          "kind": "session",
+          "title": "Apple Pay on checkout",
+          "first_prompt": "add Apple Pay to the new checkout page",
+          "pin": {
+            "text": "Apple Pay sheet opens; still needs refunds and the receipt email",
+            "status": "working"
+          },
+          "idle_summary": null,
+          "last_active": 1795528800000,
+          "tasks": [],
+          "prs": [],
+          "pin_events": [],
+          "typed": [
+            {
+              "at": 1795528800000,
+              "text": "after Apple Pay we also need refunds and a receipt email for checkout"
+            }
+          ]
+        },
+        {
+          "id": "jx7eeee",
+          "kind": "session",
+          "title": "Search index",
+          "first_prompt": "make search answers come back in under 200 ms",
+          "pin": {
+            "text": "Index live at 340 ms; caching and a smaller ranking model still to do",
+            "status": "working"
+          },
+          "idle_summary": null,
+          "last_active": 1795528800000,
+          "tasks": [],
+          "prs": [],
+          "pin_events": [],
+          "typed": [
+            {
+              "at": 1795528800000,
+              "text": "we still need the cache and the smaller ranking model to get under 200 ms"
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  }
+}

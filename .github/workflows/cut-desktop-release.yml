@@ -47,9 +47,20 @@ env:
 
 jobs:
   release:
-    # Only a dry run may build another branch, so a branch never publishes.
-    if: github.ref == 'refs/heads/main' || inputs.dry_run
-    runs-on: macos-15
+    # Applies to actions/checkout too, before any repository config exists.
+    env:
+      GIT_HTTP_LOW_SPEED_LIMIT: "1"
+      GIT_HTTP_LOW_SPEED_TIME: "60"
+    # A dispatch from any other branch would build that branch's code with the
+    # signing identity in reach, so a dry run is main's too.
+    if: github.ref == 'refs/heads/main'
+    # Holds the release secrets. Its branch rule in the repository's settings admits main alone, so a run of any other
+    # branch's copy of this file never reads them (docs/architecture/cli-releases.md).
+    environment: release
+    # Intel on purpose, as cut-cli-release.yml: GitHub's arm64 Macs run short, and on Dec 27 2026 four cuts in a row
+    # never got one. The app is still built for arm64 alone, so nothing here can start it; the steps below read its
+    # architecture instead.
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       # The commit named when the cut was dispatched, not main when a runner frees up.
@@ -152,7 +163,7 @@ jobs:
           jq --arg v "$RELEASE_VERSION" '.version = $v' package.json > package.json.tmp
           mv package.json.tmp package.json
           source ../../scripts/dmg-build-env.sh
-          PATH="$DMG_BUILD_PATH" npm run build -- --publish never
+          PATH="$DMG_BUILD_PATH" npm run build -- --arm64 --publish never
 
       - name: Remove the signing keychain and key
         if: always()
@@ -175,6 +186,13 @@ jobs:
           info=$(codesign -dvv "$app" 2>&1)
           grep -q "^TeamIdentifier=$SIGN_TEAM_ID$" <<<"$info"
           grep -q "^Authority=$SIGN_IDENTITY$" <<<"$info"
+          # A part built for the build machine's processor alone would install fine and fail on every user's Mac.
+          for bin in "$app/Contents/MacOS/Codecast" \
+            "$app/Contents/Resources/app.asar.unpacked/native/notifications.node" \
+            "$app/Contents/Resources/appshim/CodecastAppShim" \
+            "$app/Contents/Resources/micwatch/CodecastMicUsers"; do
+            lipo "$bin" -verify_arch arm64 || { echo "::error::$bin has no arm64 code: $(lipo -archs "$bin")"; exit 1; }
+          done
           xcrun stapler validate "$app"
           spctl -a -vv -t exec "$app"
           actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
@@ -264,6 +282,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           tree="$RUNNER_TEMP/bump"
           for attempt in 1 2 3 4 5; do
+            # A push may have arrived even when its reply failed. Re-read main first:
+            # a failed fetch stops here; a version already changed stops below.
             git fetch -q origin main
             rm -rf "$tree"; git worktree prune
             git worktree add -q --detach "$tree" origin/main
@@ -292,7 +312,7 @@ jobs:
               echo "- Bumped main to $RELEASE_VERSION" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            echo "push attempt $attempt lost a race with main; retrying"
+            echo "push attempt $attempt failed; checking main before retrying"
             sleep $((attempt * 5))
           done
           echo "::error::could not push the $RELEASE_VERSION bump to main"

@@ -1,6 +1,6 @@
 // A failed deploy step names its cause on one line (deployCauseLine), and a deploy note's headline is that line.
 import { describe, expect, test } from "bun:test";
-import { deployCauseLine, deployNoteHeadline } from "./lineDeploy";
+import { sendResourceFailure, deployCauseLine, deployNoteHeadline } from "./lineDeploy";
 
 // An OTA send that failed on the sending machine's setup: the cause sits under a wall of npm warnings and a stack.
 const EAS_LOG = [
@@ -79,4 +79,16 @@ describe("a runner's wrapper lines are never the cause", () => {
     expect(deployCauseLine(log)).toBe("Run dp-7224 ended: failed (ci=success evals=failure deploy=skipped)");
     expect(deployNoteHeadline(`Stopped at Gate: ==> run dp-7224: failed\n${log}`)).toBe("Stopped at Gate: Run dp-7224 ended: failed (ci=success evals=failure deploy=skipped)");
   });
+});
+
+test("only resource diagnostics and SIGKILL identify a stopped Send", () => {
+  for (const text of ["ENOSPC: write", "printf: write error: No space left on device"]) {
+    expect(sendResourceFailure(text)).toContain("ENOSPC");
+  }
+  for (const text of ["##[error]Process completed with exit code 137.", "Stopped at Send.\nexited 137\n", "SIGKILL (exit 137)"]) {
+    expect(sendResourceFailure(text)).toBe("SIGKILL (exit 137)");
+  }
+  for (const text of ["error: lockfile had changes, but lockfile is frozen", "bundle failed", "compile error", "exited 1370", "Killed", "exit code 143"]) {
+    expect(sendResourceFailure(text)).toBeNull();
+  }
 });

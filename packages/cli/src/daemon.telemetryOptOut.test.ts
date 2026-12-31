@@ -64,6 +64,25 @@ describe("with uploads on", () => {
   });
 });
 
+describe("a secret in a line", () => {
+  // Built here, so no scanner takes the fixture for a real one.
+  const secret = `ghp_${"a1B2c3D4e5F6".repeat(3)}`;
+  const url = `https://x-access-token:${secret}@github.com/o/r.git`;
+
+  test("leaves the machine on no send path, whatever part of the line holds it", async () => {
+    enqueue({ ...line(`clone of ${url} failed`), metadata: { stack: `Error: ${url}\n  at clone`, error_code: secret } });
+    log(`${"x".repeat(1980)} ${secret}`, "error");
+    queue().push(line(`queued by an older version ${secret}`));
+    await flush();
+    sendNow("error", `now ${secret}`, { stack: secret });
+    await settle();
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.body.logs).toHaveLength(3);
+    expect(JSON.stringify(sent)).not.toContain("ghp_");
+    expect(sent[0]!.body.logs[0].message).toStartWith("clone of https://");
+  });
+});
+
 describe.each([
   ["CODECAST_TELEMETRY_DISABLED=1", () => { process.env.CODECAST_TELEMETRY_DISABLED = "1"; }],
   ["the heartbeat flag", () => optOut(true)],

@@ -4,7 +4,7 @@ import XCTest
 /// Core module can reach, and each one is a bug the design names by hand.
 final class HelperEntrypointSafetyTests: XCTestCase {
     func testTheHelperNeverUnlinksACallerSuppliedPath() throws {
-        let source = try helperSource()
+        let source = try everyHelperSource()
 
         // `--agent` takes paths from its caller; deleting them here would remove
         // a user file if argument validation were ever bypassed.
@@ -12,15 +12,29 @@ final class HelperEntrypointSafetyTests: XCTestCase {
     }
 
     /// The helper holds Full Disk Access once Messages is on, and everything it
-    /// spawns inherits that. So it spawns one thing: the downloaded imsg, only
-    /// after its signature passes on disk, and checks the running process again.
-    func testTheHelperExecsOnlyAVerifiedImsg() throws {
-        let source = try helperSource()
-        XCTAssertEqual(source.components(separatedBy: ".executableURL =").count - 1, 2)
-        XCTAssertEqual(source.components(separatedBy: ".executableURL = imsg").count - 1, 2)
-        XCTAssertEqual(source.components(separatedBy: "switch verifiedImsgURL()").count - 1, 2)
-        XCTAssertEqual(source.components(separatedBy: "killUnlessVerified(process)").count - 1, 2)
-        let resolve = compact(try region(of: "private func verifiedImsgURL()", until: "private func killUnlessVerified("))
+    /// spawns inherits that. So it spawns two things: the downloaded imsg, only
+    /// after its signature passes on disk, checked again once it runs, and
+    /// itself, to read the Screen Recording grant in a fresh process.
+    func testTheHelperExecsOnlyAVerifiedImsgOrItself() throws {
+        let source = try everyHelperSource()
+        XCTAssertEqual(source.components(separatedBy: ".executableURL =").count - 1, 3)
+        XCTAssertEqual(source.components(separatedBy: " Process()").count - 1, 3)
+
+        let service = try region(of: "private final class MessagesServiceRuntime", until: "private func runAgent(")
+        let button = try region(of: "private func requestAutomation()", until: "// MARK: - Views", file: "PermissionSetup.swift")
+        for spawn in [service, button] {
+            XCTAssertEqual(spawn.components(separatedBy: ".executableURL = imsg").count - 1, 1)
+            XCTAssertEqual(spawn.components(separatedBy: "switch verifiedImsgURL()").count - 1, 1)
+            XCTAssertEqual(spawn.components(separatedBy: "killUnlessVerified(process)").count - 1, 1)
+        }
+
+        // The third site: this bundle's own executable, with fixed arguments.
+        let probe = try region(of: "private func probeScreenInFreshProcess()", until: "private func advance(", file: "PermissionSetup.swift")
+        XCTAssertTrue(probe.contains("let executable = Bundle.main.executableURL"))
+        XCTAssertEqual(probe.components(separatedBy: ".executableURL = executable").count - 1, 1)
+        XCTAssertTrue(probe.contains("process.arguments = [\"--permission-status-file\", file.path]"))
+
+        let resolve = compact(try region(of: "func verifiedImsgURL()", until: "func killUnlessVerified("))
         XCTAssertTrue(resolve.contains("ImsgBinary.verifyOnDisk(path: path)"))
         XCTAssertFalse(resolve.contains("requirement:"))
         XCTAssertFalse(source.contains("posix_spawn"))
@@ -31,18 +45,22 @@ final class HelperEntrypointSafetyTests: XCTestCase {
     /// imsg serve exits on stdin EOF, and the helper itself runs with stdin on
     /// /dev/null, so the service would exit as soon as it started.
     func testTheServiceHoldsImsgsStdinOpen() throws {
-        let runtime = try region(of: "private final class MessagesServiceRuntime", until: "private final class PermissionRuntime")
+        let runtime = try region(of: "private final class MessagesServiceRuntime", until: "private func runAgent(")
         XCTAssertTrue(runtime.contains("process.standardInput = stdin"))
         XCTAssertTrue(runtime.contains("childStdin = stdin"))
     }
 
     /// The Automation prompt is raised by its button and nothing else.
     func testTheAutomationPromptRunsOnlyFromItsButton() throws {
-        let source = try helperSource()
+        let source = try everyHelperSource()
         XCTAssertEqual(source.components(separatedBy: "\"--request\", \"automation\"").count - 1, 1)
-        XCTAssertTrue(try region(of: "@objc private func requestAutomation()", until: "private extension String")
+        XCTAssertTrue(try region(of: "private func requestAutomation()", until: "// MARK: - Views", file: "PermissionSetup.swift")
             .contains("\"--request\", \"automation\""))
-        XCTAssertFalse(try region(of: "private final class MessagesServiceRuntime", until: "private final class PermissionRuntime")
+        // Asked for by the button's case alone, never on a refresh.
+        XCTAssertEqual(source.components(separatedBy: "requestAutomation()").count - 1, 2)
+        XCTAssertTrue(compact(try region(of: "func turnOn(_ kind: PermissionKind)", until: "private func openPane(", file: "PermissionSetup.swift"))
+            .contains("case .automation: requestAutomation()"))
+        XCTAssertFalse(try region(of: "private final class MessagesServiceRuntime", until: "private func runAgent(")
             .contains("--request"))
     }
 
@@ -134,8 +152,8 @@ final class HelperEntrypointSafetyTests: XCTestCase {
         XCTAssertTrue(paste.contains("pasteboard.writeObjects(previousItems)"))
     }
 
-    private func region(of start: String, until end: String) throws -> String {
-        let source = try helperSource()
+    private func region(of start: String, until end: String, file: String = "main.swift") throws -> String {
+        let source = try helperSource(file: file)
         let startRange = try XCTUnwrap(source.range(of: start), "missing \(start)")
         let endRange = try XCTUnwrap(
             source.range(of: end, range: startRange.upperBound..<source.endIndex),
@@ -150,16 +168,24 @@ final class HelperEntrypointSafetyTests: XCTestCase {
     }
 
     private func helperSource(file: String = "main.swift") throws -> String {
-        let packageRoot = URL(fileURLWithPath: #filePath)
+        try String(contentsOf: helperSources().appendingPathComponent(file), encoding: .utf8)
+    }
+
+    /// Every file of the executable, for a rule that holds wherever code moves.
+    private func everyHelperSource() throws -> String {
+        let files = try FileManager.default.contentsOfDirectory(atPath: helperSources().path)
+            .filter { $0.hasSuffix(".swift") }
+            .sorted()
+        XCTAssertTrue(files.contains("main.swift"))
+        return try files.map { try helperSource(file: $0) }.joined(separator: "\n")
+    }
+
+    private func helperSources() -> URL {
+        URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        return try String(
-            contentsOf: packageRoot
-                .appendingPathComponent("Sources")
-                .appendingPathComponent("CodecastComputerUse")
-                .appendingPathComponent(file),
-            encoding: .utf8
-        )
+            .appendingPathComponent("Sources")
+            .appendingPathComponent("CodecastComputerUse")
     }
 }

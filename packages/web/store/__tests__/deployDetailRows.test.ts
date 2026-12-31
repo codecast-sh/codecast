@@ -109,6 +109,22 @@ describe("a deploy card's lines and a team's Ship runs live in the store", () =>
     release();
   });
 
+  it("a run's nested facts change with no updated_at: each new one is kept", () => {
+    useInboxStore.setState({ shippingRuns: {}, shippingShippers: {} } as any);
+    const facts = [
+      { review: { verdict: "changes", at: 1 }, holds: [], ask: { short_id: "sd-1", asked_at: 1, people: [], checking: true }, waiting_on_session: { node_id: "f", conversation_id: "s", since: 1, note: "a" }, lease_place: { holds: false, since: 1, position: 3 }, check_verdict: null, station_rebases: null },
+      { review: { verdict: "approve", at: 2 }, holds: [{ kind: "task", ref: "ct-9", title: "x" }], ask: { short_id: "sd-1", asked_at: 1, people: ["Ana"] }, waiting_on_session: { node_id: "f", conversation_id: "s", since: 1, note: "b" }, lease_place: { holds: false, since: 1, position: 1 }, check_verdict: { green: true, at: 2 }, station_rebases: [{ from: "a", to: "b" }] },
+    ];
+    // One at a time: a field the merge does compare would bring the whole row with it.
+    let row: Record<string, unknown> = { _id: "r1", updated_at: 5, ...facts[0] };
+    applyShipping("team:t1" as any, { runs: [row], shippers: [] } as any);
+    for (const [field, value] of Object.entries(facts[1]!)) {
+      row = { ...row, [field]: value };
+      applyShipping("team:t1" as any, { runs: [row], shippers: [] } as any);
+      expect({ field, value: (useInboxStore.getState() as any).shippingRuns.r1[field] }).toEqual({ field, value });
+    }
+  });
+
   it("a shippingRuns answer fills both homes for its team, and the next one drops what that team no longer sends", () => {
     useInboxStore.setState({ shippingRuns: {}, shippingShippers: {} } as any);
     const run = (rid: string) => ({ _id: rid, status: "running", node_statuses: [], user_id: "u", created_at: 1, updated_at: 1 });

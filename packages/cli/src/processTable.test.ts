@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentAncestor, descendantRows, findOtherDaemonPids, findStaleTmuxServers, isAgentCommand, isDaemonCommand, liveTmuxServerPid, parseProcessTable, processGroupTree, snapshotProcessTableAsync, staleTmuxServerKillPlan, tmuxServerRows } from "./processTable.js";
+import { agentAncestor, descendantRows, findOtherDaemonPids, findStaleTmuxServers, isAgentCommand, isDaemonCommand, liveTmuxServerPid, parseProcessTable, processGroupTree, snapshotProcessTableAsync, staleTmuxServerKillPlan, tmuxServerRows, type ProcRow } from "./processTable.js";
 import { hasTmux } from "./tmux.js";
 
 const table = parseProcessTable(`
@@ -48,6 +48,12 @@ describe("processTable", () => {
   test("tmuxServerRows: daemonized tmux on the default socket only", () => {
     // clients (ppid = a shell) and servers on another socket (-L/-S) are not candidates
     expect(tmuxServerRows(table).map((p) => p.pid)).toEqual([45451, 90449]);
+  });
+
+  test("tmuxServerRows: a socket flag counts alone, with its value attached, or grouped with other flags", () => {
+    const listed = (command: string) => tmuxServerRows([{ pid: 7, ppid: 1, command } as ProcRow]).length === 1;
+    for (const args of ["-L p", "-Lp", "-S /t/p", "-S/t/p", "-uL p", "-uLp", "-uS /t/p", "-2uvS/t/p", "-u -f /c -L p"]) expect([args, listed(`tmux ${args} new-session -d`)]).toEqual([args, false]);
+    for (const args of ["", "-u ", "-2u ", "-f /etc/L ", "-f/etc/S "]) expect([args, listed(`tmux ${args}new-session -d -s LS`)]).toEqual([args, true]);
   });
 
   test("isAgentCommand: registry binaries and claude's versioned binaries, not interpreters", () => {
@@ -107,15 +113,33 @@ describe("process owners", () => {
   });
 });
 
+/** Every server in the table sat on the default socket. */
+const everywhere = () => true;
+
 describe("staleTmuxServerKillPlan", () => {
+  test("only a server shown to have sat on the default socket is killed or handed the socket", () => {
+    // 90449 runs under a TMUX_TMPDIR of its own: same command line, more agents
+    // than the live server, and neither a leftover nor the fleet.
+    const mixed = parseProcessTable(`
+ 45451     1   501 tmux new-session -d -s cc-resume-live
+ 70000     1   501 tmux new-session -d -s cc-resume-leftover
+ 90449     1   501 tmux new-session -d -s test-backend
+ 90450 90449   501 claude --resume a
+`);
+    const plan = staleTmuxServerKillPlan(mixed, 45451, 501, (pid) => pid !== 90449);
+    expect(plan.kill.map((s) => s.pid)).toEqual([70000]);
+    expect([...plan.restore, ...plan.selfHosted]).toEqual([]);
+    expect(staleTmuxServerKillPlan(mixed, 45451, 501, () => false)).toEqual({ kill: [], restore: [], selfHosted: [], refused: null });
+  });
+
   test("no live pid kills nothing, whatever the table holds", () => {
-    const plan = staleTmuxServerKillPlan(ownedTable, null, 501);
+    const plan = staleTmuxServerKillPlan(ownedTable, null, 501, everywhere);
     expect(plan.kill).toEqual([]);
     expect(plan.refused).toBe("tmux-unreachable");
   });
 
   test("with a live pid it kills the other servers this user owns", () => {
-    const plan = staleTmuxServerKillPlan(ownedTable, 45451, 501);
+    const plan = staleTmuxServerKillPlan(ownedTable, 45451, 501, everywhere);
     expect(plan.refused).toBeNull();
     expect(plan.kill.map((s) => s.pid)).toEqual([90449]);
   });
@@ -125,7 +149,7 @@ describe("staleTmuxServerKillPlan", () => {
   // "holds this daemon" and the sweep must spare the server.
   test("a server the table reports twice is spared, not killed", () => {
     const doubled = [...ownedTable, { ...ownedTable[1], command: "tmux new-session -d -s recycled" }];
-    const plan = staleTmuxServerKillPlan(doubled, 45451, 501);
+    const plan = staleTmuxServerKillPlan(doubled, 45451, 501, everywhere);
     expect(plan.kill).toEqual([]);
     expect(plan.selfHosted.map((s) => s.pid)).toEqual([90449, 90449]);
   });
@@ -141,11 +165,11 @@ describe("staleTmuxServerKillPlan", () => {
  90451 90449   501 claude --resume b
  70000     1   501 tmux new-session -d -s cc-resume-leftover
 `);
-    const plan = staleTmuxServerKillPlan(fleet, 45451, 501);
+    const plan = staleTmuxServerKillPlan(fleet, 45451, 501, everywhere);
     expect(plan.restore.map((s) => s.pid)).toEqual([90449]);
     expect(plan.kill).toEqual([]);
     // Once the fleet holds the socket again, the newcomer and the leftover go.
-    const after = staleTmuxServerKillPlan(fleet, 90449, 501);
+    const after = staleTmuxServerKillPlan(fleet, 90449, 501, everywhere);
     expect(after.restore).toEqual([]);
     expect(after.kill.map((s) => s.pid)).toEqual([45451, 70000]);
   });
@@ -157,7 +181,7 @@ describe("staleTmuxServerKillPlan", () => {
  90449     1   501 tmux new-session -d -s cc-resume-old
  90450 90449   501 claude --resume a
 `);
-    const plan = staleTmuxServerKillPlan(even, 45451, 501);
+    const plan = staleTmuxServerKillPlan(even, 45451, 501, everywhere);
     expect(plan.restore).toEqual([]);
     expect(plan.kill.map((s) => s.pid)).toEqual([90449]);
   });
@@ -165,9 +189,9 @@ describe("staleTmuxServerKillPlan", () => {
   test("another user's stale server is not in the plan", () => {
     // 91500 is a server on the default socket, is not the live one, and holds
     // an agent — everything the detector looks for except the owner.
-    expect(staleTmuxServerKillPlan(ownedTable, 45451, 501).kill.map((s) => s.pid)).not.toContain(91500);
+    expect(staleTmuxServerKillPlan(ownedTable, 45451, 501, everywhere).kill.map((s) => s.pid)).not.toContain(91500);
     // Theirs alone under their own uid (it out-holds the live server, so it is restored).
-    const theirs = staleTmuxServerKillPlan(ownedTable, 45451, 502);
+    const theirs = staleTmuxServerKillPlan(ownedTable, 45451, 502, everywhere);
     expect([...theirs.kill, ...theirs.restore].map((s) => s.pid)).toEqual([91500]);
   });
 });
@@ -308,13 +332,13 @@ describe.skipIf(!hasTmux())("liveTmuxServerPid", () => {
 
 test("stale server plan refuses missing or invalid current UID", () => {
   for (const uid of [undefined, NaN, -1]) {
-    expect(staleTmuxServerKillPlan(ownedTable, 45451, uid)).toEqual({ kill: [], restore: [], selfHosted: [], refused: "owner-unknown" });
+    expect(staleTmuxServerKillPlan(ownedTable, 45451, uid, everywhere)).toEqual({ kill: [], restore: [], selfHosted: [], refused: "owner-unknown" });
   }
 });
 
 test("stale server plan preserves its own whole hosting tree", () => {
   const procs = parseProcessTable("100 1 501 tmux new-session\n200 1 501 tmux new-session\n201 200 501 bash\n202 201 501 bun doctor");
-  const plan = staleTmuxServerKillPlan(procs, 100, 501, 202);
+  const plan = staleTmuxServerKillPlan(procs, 100, 501, everywhere, 202);
   expect(plan.kill).toEqual([]);
   expect(plan.selfHosted.map(s => s.pid)).toEqual([200]);
 });

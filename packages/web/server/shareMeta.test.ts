@@ -64,6 +64,23 @@ describe("shareMeta", () => {
     expect(meta?.description).toBe("1 of 2 steps done");
   });
 
+  test("change: what it does and when it last got somewhere, never a state the pasted card would keep", () => {
+    const at = Date.UTC(2026, 11, 3, 12), DAY = 86_400_000;
+    const change = { title: "Faster search", summary: "Search answers **sooner**.", created_at: at, started_at: at, landed_at: null, closed_at: null, reverted_at: null, now: { stage: "land", state: "active", word: "landing" } };
+    const said = (more: object) => shareMeta("change", "t", { ...change, ...more }, BASE)?.description;
+    expect(shareMeta("change", "t", change, BASE))
+      .toEqual({ title: "Codecast: Faster search", description: "Code change, started Dec 3, 2026. Search answers sooner.", url: `${BASE}/share/change/t`, type: "article" });
+    expect(said({ summary: null, landed_at: at + DAY })).toBe("Code change, landed Dec 4, 2026.");
+    expect(said({ landed_at: at, live_at: at + DAY })).toBe("Code change, live Dec 4, 2026. Search answers sooner.");
+    // Its title says what it is already.
+    expect(said({ title: "A code change", summary: null, landed_at: at + DAY })).toBe("Landed Dec 4, 2026.");
+    expect(said({ landed_at: at, reverted_at: at + DAY })).toBe("Code change, reverted Dec 4, 2026. Search answers sooner.");
+    expect(said({ closed_at: at + DAY, now: { stage: "check", state: "stopped", word: "dropped" } })).toBe("Code change, dropped Dec 4, 2026. Search answers sooner.");
+    expect(said({ summary: "word ".repeat(100) })!.length).toBeLessThanOrEqual(200);
+    // A link that was turned off, or never pointed anywhere, names nothing.
+    expect(shareMeta("change", "t", null, BASE)).toBeNull();
+  });
+
   test("task: description peek, else its id and status", () => {
     const meta = shareMeta("task", "t", { title: "Fix login", short_id: "ct-9", status: "in_progress", description: "" }, BASE);
     expect(meta?.title).toBe("Codecast: Fix login");

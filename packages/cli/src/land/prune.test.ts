@@ -78,6 +78,33 @@ test("trees with the same folder name, pruned at the same moment, each keep thei
   expect(saved()).toHaveLength(6);
 });
 
+// Git reads the list one entry at a time and fails all of it when another prune takes an entry away meanwhile.
+for (const [fails, times] of [[2, "twice"], [99, "every time"]] as const) {
+  test(`a tree is ${fails === 2 ? "pruned" : "kept"} when git's list of worktrees fails ${times}`, async () => {
+    const repo = makeRepo("app");
+    const tree = makeTree(repo, path.join(home, "wt", "agent"), "fix", "mine");
+    const bin = path.join(home, "bin"), asked = path.join(home, "asked");
+    const real = Bun.which("git")!, savedPath = process.env.PATH;
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh
+case "$*" in "-C ${repo} worktree list --porcelain")
+  echo asked >> "${asked}"
+  if [ "$(wc -l < "${asked}")" -le ${fails} ]; then echo "fatal: Invalid path '${repo}/.git/worktrees/gone': No such file or directory" >&2; exit 128; fi;;
+esac
+exec "${real}" "$@"
+`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${savedPath}`;
+    try {
+      const done = await pruneTree(tree, repo);
+      expect(fs.existsSync(tree.path)).toBe(fails !== 2);
+      if (fails === 2) expectWhole(repo, tree, done.archived, "mine");
+      else expect(done.error).toStartWith("could not list the worktrees inside it: ");
+    } finally {
+      process.env.PATH = savedPath;
+    }
+  });
+}
+
 test("one worktree name used and pruned twice in a day keeps both, and the branch comes back as it last was", async () => {
   const repo = makeRepo("app");
   const at = path.join(home, "wt", "fix");

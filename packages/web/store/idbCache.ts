@@ -18,7 +18,9 @@ import { putStampedOutboxRow, rewriteOutboxRow } from "./outboxStampedPut";
 import { authPrincipal } from "../lib/authPrincipal";
 import { DOCS_SHOTS } from "../lib/docsShots/flag";
 import { recordCacheEvent } from "./cacheEvents";
-import { createCacheOwnership } from "./cacheOwnership";
+import { createCacheOwnership, diskNames, ownerStampRow } from "./cacheOwnership";
+import { PENDING_INPUT_PREFIX, purgeKeepingInput, type TypedInput } from "./keptInput";
+import { noteTypedEdits } from "./typedEdits";
 import { salvageV2Outboxes } from "./idbV2Salvage";
 import { connectLivenessLane, flushLivenessWrites, holdLiveMeta, holdLivenessRows, holdLivenessSyncMeta, resetLivenessLane } from "./idbLivenessLane";
 import { persistableFromThisTab } from "./agentTabArrangement";
@@ -54,9 +56,9 @@ export const PERSISTENCE_AVAILABLE = typeof window !== "undefined" && !DOCS_SHOT
 // declared schema against what is actually on disk (adds tables and indexes,
 // drops removed tables) rather than replaying a version ladder — so the old
 // twelve-step ladder that restated the whole schema per step is gone.
-export const CACHE_SCHEMA_VERSION = 134;
+export const CACHE_SCHEMA_VERSION = 140;
 export const CACHE_SCHEMA_SIGNATURE =
-  "accountPool:_id|agentChains:_id, name|agentDefinitions:_id, name|agentTaskRuns:_id, task_id|agentTasks:_id|anchorSpaces:_id|anchors:_id|artifacts:_id|bucketAssignments:_id|buckets:_id|callDetails:_id|callList:_id|capabilityBindings:_id|capabilityState:_id|changeEditions:_id, team_id, repository, scope, date|changeLive:_id, team_id, repository, surface|changeStories:_id, team_id, repository, date, area|changeStorySessions:_id, team_id, story_id|changeWorks:_id, team_id, kind|chatAuthors:_id|chatChannels:_id|chatMessages:_id, channel_id, thread_root_id|chatReactions:_id, message_id|chatReads:_id, channel_id|chatSlackLinks:_id, chat_channel_id, team_id|chatSlackPeople:_id, team_id, codecast_user_id|checkouts:_id, workspace|codeComments:_id, pull_request_id, repository, file_path, created_at|comments:_id|commitCi:_id|commits:_id|composerSuggestions:_id|conversationPages:_id|dataResults:_id, doc_id|decisionDetails:_id|decisionStacks:_id|decisionThreads:_id|deployDetails:_id|deployLines:_id|deployProductions:_id, workspace|deployReach:_id|deployTargets:_id, workspace|docDetails:_id|docs:_id|envStandings:_id|expectationsOverview:_id|externalEvents:_id, team_id, conversation_id, pr_id, task_id, repository, created_at|flowMaps:_id|foreignTriggers:_id|guestSuggestions:_id, conversation_id|handledDecisions:_id|harnessChanges:_id|initiativeUpdates:_id, initiative_id|initiatives:_id, short_id|issueSyncSources:_id, project_id|lineCards:_id, project_id|lineDeploys:_id, project_id|lineDispatch:_id|lineGraphEditability:_id|lineGraphVersions:_id, workflow_id|lineLabels:_id, run_id|lineOccurrences:_id, project_id|lineReviews:_id|lineStages:_id|lineTimeline:_id, at|lineTries:_id, project_id|liveElements:_id, doc_id|liveFlows:_id, team_id|liveHeads:_id|liveVersions:_id, doc_id|machineResources:_id|managedSessions:_id|mcpServerTools:_id, server_id|mcpServers:_id|meetingBotSettings:_id|meetingBots:_id|meetingCalendarEvents:_id|messageFeed:_id, timestamp|messageLinks:_id, conversation_id|modObjects:_id|modState:_id|mods:_id|mySends:_id, timestamp|notifications:_id|opsAppCalls:_id, source_id|opsApps:_id|opsCiRuns:_id|opsEvents:_id|opsGroups:_id, source_id|opsReplayTallies:_id|opsReplayTimelines:_id|opsReplays:_id|opsSamples:_id, group_id|opsSources:_id|opsWatchSeries:_id|opsWatches:_id|orgLog:_id|orgLogRows:_id, batch|orgPersonDetails:_id|orgProposalChanges:_id, proposal_id|orgProposals:_id|orgTemplateInstances:_id|orgWaiting:_id|pageEmbeds:_id|pageThreads:_id|pendingPermissions:_id, conversation_id|permissionRules:_id|pipelines:_id, workspace|planDetails:_id|plans:_id|prGuides:_id|priorities:_id, workspace|priorityDetails:_id|priorityRanks:_id|priorityShips:_id|projectExpectations:_id|projectOutputs:_id|projectRepoLinks:_id, project_id|projectTeammateSources:_id|projectUpdates:_id, project_id|projects:_id|pullRequestDetails:_id|pullRequestSessions:_id, conversation_id|pullRequests:_id|quoteDrafts:_id, conversation_id, client_id|repoBrowse:_id, scope, repository|repoBrowseAccess:_id, scope, repository|repoFlows:_id, root, repository|repoIcons:_id, workspace|runGraphs:_id|savedViews:_id|secretHistory:_id|secrets:_id, name|sessionCommands:_id|sessionDecisions:_id|sessionFlows:_id, graph_hash|sessionGoals:_id|sessionIndex:_id|sessionNotify:_id|sessionOwners:_id|sessionReads:_id, conversation_id|sessionRecaps:_id|sessions:_id|settingsData:_id|shipTargets:_id|shippingRuns:_id, workspace|shippingShippers:_id, workspace|sideAnswers:_id, conversation_id|signals:_id|stationInputs:_id|taskComments:_id|taskEvidence:_id|tasks:_id|teamDeploys:_id, workspace|teamKitItems:_id|teamPrompts:_id, team_id, date|temporarySessions:_id|threadInbox:_id, kind, team_id, channel_id, conversation_id, task_id|trialCards:_id, project_id|trialProjects:_id|trialRuns:_id, project_id|trialSpend:_id|userRepoIcons:_id, repo_key|vaultGroups:_id|viewerRoles:_id|weeklyCards:_id|workflowRuns:_id, workflow_id|workflows:_id";
+  "accountPool:_id|agentChains:_id, name|agentDefinitions:_id, name|agentTaskRuns:_id, task_id|agentTasks:_id|anchorSpaces:_id|anchors:_id|artifacts:_id|bucketAssignments:_id|buckets:_id|callDetails:_id|callList:_id|capabilityBindings:_id|capabilityState:_id|changeEditions:_id, team_id, repository, scope, date|changeLive:_id, team_id, repository, surface|changeStories:_id, team_id, repository, date, area|changeStorySessions:_id, team_id, story_id|changeWorks:_id, team_id, kind|chatAuthors:_id|chatChannels:_id|chatMessages:_id, channel_id, thread_root_id|chatReactions:_id, message_id|chatReads:_id, channel_id|chatSlackLinks:_id, chat_channel_id, team_id|chatSlackPeople:_id, team_id, codecast_user_id|checkouts:_id, workspace|cleanThreads:_id|codeChangeDetails:_id|codeChanges:_id, workspace|codeComments:_id, pull_request_id, repository, file_path, created_at|comments:_id|commitCi:_id|commits:_id|composerSuggestions:_id|conversationPages:_id|dataResults:_id, doc_id|decisionDetails:_id|decisionStacks:_id|decisionThreads:_id|deployDetails:_id|deployLines:_id|deployProductions:_id, workspace|deployReach:_id|deployTargets:_id, workspace|docDetails:_id|docs:_id|envStandings:_id|expectationsOverview:_id|externalEvents:_id, team_id, conversation_id, pr_id, task_id, repository, created_at|flowMaps:_id|foreignTriggers:_id|guestSuggestions:_id, conversation_id|handledDecisions:_id|harnessChanges:_id|initiativeUpdates:_id, initiative_id|initiatives:_id, short_id|issueSyncSources:_id, project_id|lineCards:_id, project_id|lineDeploys:_id, project_id|lineDispatch:_id|lineGraphEditability:_id|lineGraphVersions:_id, workflow_id|lineLabels:_id, run_id|lineOccurrences:_id, project_id|lineReviews:_id|lineStages:_id|lineTimeline:_id, at|lineTries:_id, project_id|liveElements:_id, doc_id|liveFlows:_id, team_id|liveHeads:_id|liveVersions:_id, doc_id|machineResources:_id|managedSessions:_id|mcpServerTools:_id, server_id|mcpServers:_id|meetingBotSettings:_id|meetingBots:_id|meetingCalendarEvents:_id|messageFeed:_id, timestamp|messageGists:_id|messageLinks:_id, conversation_id|modObjects:_id|modState:_id|mods:_id|mySends:_id, timestamp|notifications:_id|opsAppCalls:_id, source_id|opsApps:_id|opsCiRuns:_id|opsEvents:_id|opsGroups:_id, source_id|opsReplayTallies:_id|opsReplayTimelines:_id|opsReplays:_id|opsSamples:_id, group_id|opsSources:_id|opsWatchSeries:_id|opsWatches:_id|orgLog:_id|orgLogRows:_id, batch|orgPersonDetails:_id|orgProposalChanges:_id, proposal_id|orgProposals:_id|orgTemplateInstances:_id|orgWaiting:_id|pageEmbeds:_id|pageThreads:_id|pendingPermissions:_id, conversation_id|permissionRules:_id|pipelines:_id, workspace|planDetails:_id|plans:_id|prGuides:_id|priorities:_id, workspace|priorityDetails:_id|priorityRanks:_id|priorityShips:_id|projectExpectations:_id|projectOutputs:_id|projectRepoLinks:_id, project_id|projectTeammateSources:_id|projectUpdates:_id, project_id|projects:_id|pullRequestDetails:_id|pullRequestSessions:_id, conversation_id|pullRequests:_id|queryAnswers:_id|quoteDrafts:_id, conversation_id, client_id|repoBrowse:_id, scope, repository|repoBrowseAccess:_id, scope, repository|repoFlows:_id, root, repository|repoIcons:_id, workspace|runGraphs:_id|savedViews:_id|secretHistory:_id|secrets:_id, name|sessionCommands:_id|sessionDecisions:_id|sessionFlows:_id, graph_hash|sessionGoals:_id|sessionIndex:_id|sessionNarratives:_id|sessionNotify:_id|sessionOwners:_id|sessionReads:_id, conversation_id|sessionRecaps:_id|sessions:_id|settingsData:_id|shipTargets:_id|shippingRuns:_id, workspace|shippingShippers:_id, workspace|sideAnswers:_id, conversation_id|signals:_id|stationInputs:_id|taskComments:_id|taskEvidence:_id|tasks:_id|teamDeploys:_id, workspace|teamKitItems:_id|teamPrompts:_id, team_id, date|temporarySessions:_id|threadInbox:_id, kind, team_id, channel_id, conversation_id, task_id|trackerFields:_id|trialCards:_id, project_id|trialProjects:_id|trialRuns:_id, project_id|trialSpend:_id|userRepoIcons:_id, repo_key|vaultGroups:_id|viewerRoles:_id|weeklyCards:_id|workflowRuns:_id, workflow_id|workflows:_id";
 
 const SYSTEM_TABLES = {
   meta: "key",
@@ -219,7 +221,6 @@ export function isPersistedStoreKey(key: string): boolean {
   return isPersistedClientStoreKey(key);
 }
 
-const PENDING_INPUT_PREFIX = "pendingInput:v1:";
 let pendingJournalFlush: Promise<void> | null = null;
 let pendingJournalEpoch = 0;
 
@@ -300,7 +301,6 @@ async function loadPendingInput(ownerId?: string): Promise<PendingMessages> {
 const ownershipApi = createCacheOwnership({
   db,
   sessions: COLLECTION_TABLES.sessions,
-  pendingInputPrefix: PENDING_INPUT_PREFIX,
   purge: (opts) => purgeLocalCache(opts),
   onServed: () => { cacheServed = true; },
 });
@@ -346,6 +346,7 @@ export async function deleteInBatches(
 }
 
 export function writePatchesToIDB(patches: Patch[], state: any) {
+  noteTypedEdits(patches as any);
   if (_hydrating || !persistenceOwned()) return;
   // Every writer a window installs (host, follower, boot) lands here, so this
   // is where a tab an agent drives keeps its arrangement off the shared disk.
@@ -434,7 +435,8 @@ export async function loadCache(
 ): Promise<Record<string, any> | null> {
   try {
     const wanted = keys ? new Set(keys) : null;
-    if ((await ensureCacheOwnership()) === null) {
+    const served = await ensureCacheOwnership();
+    if (served === null) {
       // No collection row is served without a matching persisted user row.
       // Pending input is keyed by its owner, so the principal's own rows are
       // theirs whatever the rest of the disk holds; they are served even
@@ -531,7 +533,7 @@ export async function loadCache(
     }
 
     if (!wanted || wanted.has("pendingMessages") || wanted.has("queuedMessages")) {
-      const ownerId = context.currentUser?._id ?? result.currentUser?._id ?? (await db.meta.get("currentUser"))?.value?._id;
+      const ownerId = context.currentUser?._id ?? result.currentUser?._id ?? (await db.meta.get("currentUser"))?.value?._id ?? served;
       if (ownerId) {
         result.pendingMessages = await loadPendingInput(ownerId);
         result.queuedMessages = queuedMessagesFromPending(result.pendingMessages);
@@ -824,6 +826,10 @@ let purging: Promise<void> | null = null;
 
 export function purgeLocalCache(opts?: {
   keepPendingInputFor?: string | null;
+  /** That account is no longer signed in, so the emptied disk is nobody's. */
+  signedOut?: boolean;
+  /** What that account's window held in memory (store/typedInput.ts). */
+  typed?: TypedInput;
   /** Why, for the record (store/cacheEvents.ts). */
   reason?: string;
   detail?: Record<string, unknown>;
@@ -831,20 +837,22 @@ export function purgeLocalCache(opts?: {
   if (purging) return purging;
   const keep = opts?.keepPendingInputFor ?? null;
   recordCacheEvent("purge", { reason: opts?.reason ?? "unspecified", keepPendingInputFor: keep, ...opts?.detail });
-  purging = purgeLocalCacheNow(keep).finally(() => { purging = null; });
+  purging = purgeLocalCacheNow(keep, opts?.signedOut ?? false, opts?.typed ?? null).finally(() => { purging = null; });
   return purging;
 }
 
-async function purgeLocalCacheNow(keepPendingInputFor: string | null): Promise<void> {
+async function purgeLocalCacheNow(keepPendingInputFor: string | null, signedOut: boolean, typed: TypedInput | null): Promise<void> {
   purgeInProgress = true;
   try {
-    await purgeLocalCacheSteps(keepPendingInputFor);
+    await purgeLocalCacheSteps(keepPendingInputFor, signedOut, typed);
   } finally {
     purgeInProgress = false;
   }
 }
 
-async function purgeLocalCacheSteps(keepPendingInputFor: string | null): Promise<void> {
+async function purgeLocalCacheSteps(keepPendingInputFor: string | null, signedOut: boolean, typed: TypedInput | null): Promise<void> {
+  // A message typed a moment ago may still be only in the journal; it is filed before the journal goes.
+  if (keepPendingInputFor) await flushPendingMessageJournal().catch(() => {});
   pendingJournalEpoch++;
   clearPendingMessageJournal(localStorage);
   await pendingJournalFlush;
@@ -853,12 +861,19 @@ async function purgeLocalCacheSteps(keepPendingInputFor: string | null): Promise
   metaWriter.drop();
   resetLivenessLane();
   lastPersisted.clear();
-  // A cache purged from under a signed-in principal (someone else's rows were
-  // on disk) keeps that principal's own pending input: keyed by owner, it was
-  // never the other account's, and a typed message must not vanish.
-  let kept: Array<{ key: string; value: any }> = [];
+  // Purged for one principal (someone else's rows were on disk, or their own
+  // sign-in ended under them), the cache keeps what that principal typed
+  // (keptInput.ts). A disk that refuses is deleted whole, as on a sign-out.
   if (keepPendingInputFor) {
-    try { kept = await db.meta.where("key").startsWith(`${PENDING_INPUT_PREFIX}${keepPendingInputFor}:`).toArray(); } catch { kept = []; }
+    try {
+      return await purgeKeepingInput(db as any, keepPendingInputFor, {
+        typed,
+        ownsDisk: (evidence) => diskNames(keepPendingInputFor, evidence),
+        stamp: ownerStampRow(signedOut ? null : keepPendingInputFor, signedOut ? "purged-sign-in-ended" : "purged-for-principal"),
+      });
+    } catch (error) {
+      recordCacheEvent("db-open-failed", { step: "purge-keeping-input", error: String(error) });
+    }
   }
   closeExpected = "purge";
   try {
@@ -871,10 +886,10 @@ async function purgeLocalCacheSteps(keepPendingInputFor: string | null): Promise
     // account, so reopen (an empty database with the current schema) now.
     await db.open().catch((error) => recordCacheEvent("db-open-failed", { step: "reopen-after-purge", error: String(error) }));
   }
-  if (kept.length) await db.meta.bulkPut(kept);
   // Stamp the emptied disk at once, so the next window to boot reads an owner
   // instead of rows that name nobody and purging again: the principal it was
   // purged for, or the signed-out tombstone, which makes anything a sibling
   // re-persists for the account just left provably foreign.
-  await writeOwnerStamp(keepPendingInputFor, keepPendingInputFor ? "purged-for-principal" : "purged-leaving-account");
+  const owner = signedOut ? null : keepPendingInputFor;
+  await writeOwnerStamp(owner, owner ? "purged-for-principal" : "purged-leaving-account");
 }

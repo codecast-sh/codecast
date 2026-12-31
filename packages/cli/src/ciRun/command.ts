@@ -15,15 +15,17 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
+import { sweptTempDir } from "../tempFiles.js";
 import path from "node:path";
 import { parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
 import type { JobOs } from "@codecast/shared/contracts/ciWorkflow";
 import type { RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
 import { LocalExecutor, setSetupTimeout, sh, SlotExecutor } from "./executor.js";
-import { admissionRefusal, ciSlotCount, ciSlotDir, describeReadings, holdCiSlot, hostNote, hostReadings, markAvoid, requeueInfra, sampleResources, setAside, thresholdsOf, withHostNote, type RunResources } from "./host.js";
+import { admissionRefusal, clearResults, ciSlotCount, ciSlotDir, describeReadings, holdCiSlot, hostNote, hostReadings, markAvoid, requeueInfra, sampleResources, setAside, thresholdsOf, withHostNote, type RunResources } from "./host.js";
 import { Masker } from "./mask.js";
 import { runCommit, type RunInput } from "./run.js";
 import { entryArgv } from "../bunIsolation.js";
+import { mayDelete } from "../workspace/recordHold.js";
 
 export type RunOptions = {
   repo?: string;
@@ -34,6 +36,8 @@ export type RunOptions = {
   before?: string;
   base?: string;
   landing?: string;
+  /** The pull request a fork's head came from, as the server's lease says (convex ciForkGate.ts). */
+  forkPr?: number;
   only?: string;
   os?: JobOs;
   unsandboxed?: boolean;
@@ -114,14 +118,19 @@ function fetchMirror(mirror: string, branch: string, sha: string): void {
  * that run is infra, and another attempt may pass. `gone` marks a branch the repository no longer has: its landing
  * landed and was deleted, or was dropped, so nothing waits on the run and it ends superseded, not as a red (9 of
  * Union's 11 "infra" landing reds on Dec 18 were runs queued for branches deleted by the time a host took them).
+ *
+ * `forkPr` is a fork's head the server cleared by its people's write access (convex ciForkGate.ts, which alone writes it
+ * on a lease): the sha must then be on that pull request's head instead, and one a force push replaced is gone.
  */
-export function landingRefusal(mirror: string, landing: string, sha: string): { why: string; gone?: true } | null {
+export function landingRefusal(mirror: string, landing: string, sha: string, forkPr?: number): { why: string; gone?: true } | null {
   if (!/^[\w./-]+$/.test(landing) || landing.startsWith("-")) return { why: `"${landing}" is not a branch name` };
-  const script = `git -C "$1" ls-remote --exit-code origin "refs/heads/$2" >/dev/null; rc=$?; [ $rc = 2 ] && exit 12; [ $rc = 0 ] || exit 1
-git -C "$1" fetch -q origin "refs/heads/$2" || exit 1
+  const ref = forkPr ? `refs/pull/${forkPr}/head` : `refs/heads/${landing}`;
+  const script = `git -C "$1" ls-remote --exit-code origin "$2" >/dev/null; rc=$?; [ $rc = 2 ] && exit 12; [ $rc = 0 ] || exit 1
+git -C "$1" fetch -q origin "$2" || exit 1
 git -C "$1" merge-base --is-ancestor "$3" FETCH_HEAD || exit 11`;
-  const r = sh("flock", [`${mirror}.lock`, "sh", "-c", script, "_", mirror, landing, sha], { timeoutMs: 10 * 60_000 });
+  const r = sh("flock", [`${mirror}.lock`, "sh", "-c", script, "_", mirror, ref, sha], { timeoutMs: 10 * 60_000 });
   if (r.code === 0) return null;
+  if (forkPr && (r.code === 11 || r.code === 12)) return { why: `${sha.slice(0, 12)} is no longer on pull request #${forkPr}`, gone: true };
   if (r.code === 12) return { why: `the repository has no branch ${landing}`, gone: true };
   if (r.code === 11) return { why: `${sha.slice(0, 12)} is not on the repository's branch ${landing}: a landing run tests only the repository's own branches` };
   throw new Error(`fetching branch ${landing} into ${mirror}: ${r.err}`);
@@ -136,6 +145,15 @@ type Deps = {
   log: (line: string) => void;
 };
 
+/**
+ * The transient root unit of a run's inner half. It never updates cast: an update as root leaves the host's binary
+ * root's, which the host's own daemon takes for an MDM install and never updates again (isManagedInstall). On
+ * 2026-12-29 codecast-ci-od-1 was so stuck on 1.1.444, which claims five jobs to run one, and held up every landing.
+ */
+export const innerUnit = (id: string, out: string): string[] => ["systemd-run", "--quiet", "--collect", `--unit=ownci-${id}`, `--slice=ownci-${id.replace("-", "_")}.slice`,
+  "-p", "RuntimeMaxSec=21600", "-p", "WorkingDirectory=/", "-p", `StandardOutput=append:${out}/runner.log`, "-p", `StandardError=append:${out}/runner.log`,
+  "--setenv=HOME=/root", "--setenv=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "--setenv=CODECAST_NO_AUTO_UPDATE=1"];
+
 export async function runCi(shaArg: string, opts: RunOptions, deps: Deps): Promise<number> {
   if (!opts.lease) return runCiOnce(shaArg, opts, deps);
   const lease: Lease = { lost: false, released: false, key: null };
@@ -145,18 +163,20 @@ export async function runCi(shaArg: string, opts: RunOptions, deps: Deps): Promi
     code = await runCiOnce(shaArg, opts, deps, lease, (c) => { conclusion = c; });
   } finally {
     // A run that lost its lease leaves the sha to the host that took it over; one that gave it back left it queued.
-    if (lease.key && !lease.lost && !lease.released) await deps.post?.("/cli/ci/lease/finish", { ...lease.key, conclusion }).catch((err) => deps.log(`lease finish failed: ${err instanceof Error ? err.message : String(err)}`));
+    if (lease.key && !lease.lost && !lease.released) await deps.post?.("/cli/ci/lease/finish", { ...leaseBody(lease), conclusion }).catch((err) => deps.log(`lease finish failed: ${err instanceof Error ? err.message : String(err)}`));
   }
   return code;
 }
 
-type Lease = { lost: boolean; released: boolean; key: null | Record<string, unknown> };
+/** `unstarted`: the run ended before its first verdict (noteStarted), so this host could not start it, which the server benches it for (ciLeases.ts takeBack). */
+type Lease = { lost: boolean; released: boolean; unstarted?: true; key: null | Record<string, unknown> };
+const leaseBody = (lease: Lease) => ({ ...lease.key, ...(lease.unstarted ? { unstarted: true } : {}) });
 
 /** Give the lease back unrun or unrecorded: queued again, for the next host's tick. */
 async function releaseLease(lease: Lease | undefined, deps: Deps): Promise<void> {
   if (!lease?.key || lease.lost || lease.released) return;
   lease.released = true;
-  await deps.post?.("/cli/ci/lease/release", lease.key).catch((err) => deps.log(`lease release failed: ${err instanceof Error ? err.message : String(err)}`));
+  await deps.post?.("/cli/ci/lease/release", leaseBody(lease)).catch((err) => deps.log(`lease release failed: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 /** An infra first attempt, recorded nowhere: its directory set aside, this host leaving the sha alone a while, the lease queued again. */
@@ -165,6 +185,18 @@ async function requeue(out: string, sha: string, lane: string, host: string, lea
   markAvoid(sha, lane);
   await releaseLease(lease, deps);
   deps.log(`${sha.slice(0, 12)}: infra on ${host}; queued again for another host, not recorded${aside ? ` (kept in ${aside})` : ""}`);
+}
+
+/** In a run's directory: the inner half broke before the run began (brokeBefore), whatever verdict is beside it. */
+const UNSTARTED = "unstarted.txt";
+
+/** Whether a run got as far as its first verdict (runCommit writes one as it begins). */
+export const runStarted = (out: string): boolean => existsSync(path.join(out, "verdict.json")) && !existsSync(path.join(out, UNSTARTED));
+
+/** The inner half broke: an infra verdict, marked as a run that never began when it wrote none itself. */
+export function brokeBefore(out: string, verdict: RunnerVerdict, mask: (t: string) => string = (t) => t): void {
+  if (!existsSync(path.join(out, "verdict.json"))) writeFileSync(path.join(out, UNSTARTED), "the runner broke before the run\n");
+  writeFileSync(path.join(out, "verdict.json"), `${mask(JSON.stringify(verdict, null, 2))}\n`);
 }
 
 async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: Lease, concluded: (c: string) => void = () => {}): Promise<number> {
@@ -214,15 +246,15 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
       }).catch((err) => deps.log(`lease heartbeat failed: ${err instanceof Error ? err.message : String(err)}`));
     }, 30_000);
   }
-  const out = path.resolve(opts.out ?? (opts.unsandboxed ? path.join(os.tmpdir(), "castci", id) : path.join(os.homedir(), "ci", "runs", `${sha}-${lane}${opts.workflow ? `-${path.basename(opts.workflow).replace(/\.ya?ml$/, "")}` : ""}`)));
+  const out = path.resolve(opts.out ?? (opts.unsandboxed ? path.join(sweptTempDir("castci"), id) : path.join(os.homedir(), "ci", "runs", `${sha}-${lane}${opts.workflow ? `-${path.basename(opts.workflow).replace(/\.ya?ml$/, "")}` : ""}`)));
   try {
   // A sha run again here (a retry, a lease taken back) starts from an empty verdict directory: job logs append, and
   // the last run's lines would read as this run's failures.
-  for (const stale of ["jobs", "runner.log", "verdict.json", "not-triggered.txt", "admission.json", "resources.json"]) rmSync(path.join(out, stale), { recursive: true, force: true });
+  clearResults(out);
   mkdirSync(path.join(out, "jobs"), { recursive: true });
-  // A pool host's landing run holds the secrets, so its sha must be the repository's own. A refusal is final: the
-  // lease finishes as refused, so the asker reads why instead of watching it retried into infra.
-  const offBranch = opts.landing && !opts.unsandboxed ? landingRefusal(source, opts.landing, sha) : null;
+  // A pool host's landing run holds the secrets, so its sha must be the repository's own, or a fork's the server cleared. A
+  // refusal is final: the lease finishes as refused, so the asker reads why instead of watching it retried into infra.
+  const offBranch = opts.landing && !opts.unsandboxed ? landingRefusal(source, opts.landing, sha, opts.forkPr) : null;
   if (offBranch) {
     deps.log(`not run: ${offBranch.why}`);
     concluded(offBranch.gone ? `superseded: ${offBranch.why}` : "refused");
@@ -242,7 +274,12 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     }
   }
   const only = opts.only?.split(",").map((s) => s.trim()).filter(Boolean);
-  const vaultNames = Object.entries(config.secrets).filter(([, s]) => s.vault).map(([n]) => n);
+  const given = opts.unsandboxed ? givenTokens(config) : new Map<string, string>();
+  // An App key is read only for a token nobody gave.
+  const apps = Object.values(config.secrets).flatMap((s) => s.github_app ?? []);
+  const needed = new Set(apps.filter((a) => !(a.given && given.has(a.given))).map((a) => a.key_secret));
+  const vaultNames = Object.entries(config.secrets).filter(([n, s]) => s.vault && (needed.has(n) || !apps.some((a) => a.key_secret === n))).map(([n]) => n);
+  for (const a of apps) if (a.given && !needed.has(a.key_secret)) deps.log(`${a.given}: this run was given its GitHub token; ${a.key_secret} is not read`);
   const vault = vaultNames.length ? await deps.readVault(vaultNames.map((n) => config.secrets[n]!.vault!)) : {};
   // A vault secret is read by its vault name; the job sees it by its ci.toml name.
   const secrets = Object.fromEntries(vaultNames.filter((n) => vault[config.secrets[n]!.vault!] !== undefined).map((n) => [n, vault[config.secrets[n]!.vault!]!]));
@@ -259,7 +296,8 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     if (opts.record === false || only) return;
     if (!force && Date.now() - lastBeat < 4 * 60_000) return;
     lastBeat = Date.now();
-    try { await deps.record(path.join(out, "verdict.json"), { logs: false }); } catch (err) { deps.log(`heartbeat record failed: ${err instanceof Error ? err.message : String(err)}`); }
+    // A failed one is tried again in 15 seconds: the server takes a job back from a host that shows no run for it (NO_RUN_MS).
+    try { await deps.record(path.join(out, "verdict.json"), { logs: false }); } catch (err) { lastBeat -= 4 * 60_000 - 15_000; deps.log(`heartbeat record failed: ${err instanceof Error ? err.message : String(err)}`); }
   };
 
   let verdict: RunnerVerdict | null = null;
@@ -267,9 +305,10 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     const masker = new Masker((n) => !!config.secrets[n]?.public);
     const merged = { ...envSecrets(config), ...secrets };
     masker.addAll(merged);
+    for (const [name, token] of given) masker.add(`given:${name}`, token);
     const executor = new LocalExecutor(config);
-    const r = await runCommit({ ...base_, secrets: merged, executor, masker, say: deps.log, onVerdict: () => void beat() }).finally(() => executor.dispose());
-    if (!r.triggered) { deps.log(`not run: ${r.why} (GitHub runs no CI for it either)`); rmSync(out, { recursive: true, force: true }); concluded("not_triggered"); return 0; }
+    const r = await runCommit({ ...base_, secrets: merged, given, executor, masker, say: deps.log, onVerdict: () => void beat() }).finally(() => executor.dispose());
+    if (!r.triggered) { deps.log(`not run: ${r.why} (GitHub runs no CI for it either)`); if (mayDelete(out)) rmSync(out, { recursive: true, force: true }); concluded("not_triggered"); return 0; }
     verdict = r.verdict;
   } else {
     // The inner half's job, root-only: its vault values never touch argv, a log or a file anyone else reads.
@@ -279,10 +318,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     const put = sh("sudo", ["-n", "sh", "-c", 'mkdir -p -m 755 "$1" && install -m 600 -o root -g root /dev/stdin "$2"', "_", state, jobFile], { input: payload });
     if (put.code !== 0) throw new Error(`could not hand the run to root (sudo): ${put.err}`);
     const unit = `ownci-${id}`;
-    const start = sh("sudo", ["-n", "systemd-run", "--quiet", "--collect", `--unit=${unit}`, `--slice=ownci-${id.replace("-", "_")}.slice`,
-      "-p", "RuntimeMaxSec=21600", "-p", "WorkingDirectory=/", "-p", `StandardOutput=append:${out}/runner.log`, "-p", `StandardError=append:${out}/runner.log`,
-      "--setenv=HOME=/root", "--setenv=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-      ...selfArgv(), "ci", "run-inner", jobFile]);
+    const start = sh("sudo", ["-n", ...innerUnit(id, out), ...selfArgv(), "ci", "run-inner", jobFile]);
     if (start.code !== 0) throw new Error(`could not start ${unit}: ${start.err}`);
     stopRun = () => { sh("sudo", ["-n", "systemctl", "stop", `ownci-${id.replace("-", "_")}.slice`]); };
     const active = () => ["active", "activating", "deactivating"].includes(sh("systemctl", ["is-active", `${unit}.service`]).out);
@@ -292,6 +328,7 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
     }
     sh("sudo", ["-n", "systemctl", "stop", `ownci-${id.replace("-", "_")}.slice`]);
     if (existsSync(path.join(out, "not-triggered.txt"))) { deps.log(`not run: ${readFileSync(path.join(out, "not-triggered.txt"), "utf-8").trim()}`); concluded("not_triggered"); return 0; }
+    if (lease && !runStarted(out)) lease.unstarted = true;
     if (lease?.lost) { deps.log("stopped: the lease went to another host, which records this sha"); return RUN_EXIT.infra; }
     try {
       verdict = JSON.parse(readFileSync(path.join(out, "verdict.json"), "utf-8")) as RunnerVerdict;
@@ -314,12 +351,20 @@ async function runCiOnce(shaArg: string, opts: RunOptions, deps: Deps, lease?: L
   for (const j of verdict.jobs) deps.log(`  ${j.name.padEnd(28)} ${j.conclusion.padEnd(8)} ${String(j.seconds).padStart(5)}s${j.counts ? "" : " (does not count)"}${j.note ? `  ${j.note}` : ""}`);
   deps.log(`${sha.slice(0, 12)}: ${verdict.conclusion}`);
   if (opts.record !== false && !only) {
-    const r = await deps.record(path.join(out, "verdict.json"), { logs: true });
-    deps.log(r.written ? "recorded" : "not recorded: a newer run of this sha is stored");
+    try {
+      const r = await deps.record(path.join(out, "verdict.json"), { logs: true });
+      deps.log(r.written ? "recorded" : "not recorded: a newer run of this sha is stored");
+    } catch (err) {
+      // A run by hand on a machine that is not the repository's CI (lib/ciRunner.ts) still judged the commit for whoever
+      // ran it: its verdict stays on this machine. A lease's run is the pool's, and its verdict must be stored.
+      if (lease?.key) throw err;
+      deps.log(`not recorded (${err instanceof Error ? err.message : String(err)}); the verdict is in ${out}`);
+    }
   } else if (only) deps.log("partial run (--only): not recorded");
   concluded(verdict.conclusion ?? "infra");
   return RUN_EXIT[verdict.conclusion ?? "infra"];
   } catch (err) {
+    if (lease && !runStarted(out)) lease.unstarted = true;
     // A runner that threw (its host, the verdict store) judged nothing: like an infra verdict, a lease's first attempt
     // goes again on another host rather than ending infra.
     if (!lease?.key || lease.lost || lease.released || !requeueInfra({ conclusion: "infra", attempt: opts.attempt, enabled: config.host.requeue_infra, partial: !!opts.only })) throw err;
@@ -359,6 +404,17 @@ function envSecrets(config: CiConfig): Record<string, string> {
   return out;
 }
 
+/** The GitHub App tokens this run was started with (ci.toml `github_app.given`), by variable. */
+function givenTokens(config: CiConfig): Map<string, string> {
+  const apps = Object.values(config.secrets).flatMap((s) => s.github_app ?? []);
+  const reserved = new Set([...Object.keys(config.secrets), ...apps.map((a) => a.key_secret)]);
+  const tokens = new Map<string, string>();
+  for (const { given } of apps) {
+    if (given && !reserved.has(given) && process.env[given]) tokens.set(given, process.env[given]!);
+  }
+  return tokens;
+}
+
 /** `cast ci run-inner <job.json>`: the root half on a CI host. */
 export async function runInner(jobFile: string): Promise<number> {
   if (process.getuid?.() !== 0) { console.error("run-inner runs as root (cast ci run starts it)"); return 2; }
@@ -390,7 +446,7 @@ export async function runInner(jobFile: string): Promise<number> {
   } catch (err) {
     say(`the runner broke before the run: ${err instanceof Error ? err.message : String(err)}`);
     const v: RunnerVerdict = { version: 1, repository: input.repository, sha: input.sha, name: config.name, kind: input.event === "pull_request" ? "landing" : "main", host: input.host, run_id: `castci-${input.id}`, started_at: Date.now(), finished_at: Date.now(), status: "completed", conclusion: "infra", jobs: [] };
-    writeFileSync(path.join(input.out, "verdict.json"), `${masker.apply(JSON.stringify(v, null, 2))}\n`);
+    brokeBefore(input.out, v, masker.apply.bind(masker));
   } finally {
     noteResources(input.out, sampler.stop(), masker.apply.bind(masker), say);
     release();

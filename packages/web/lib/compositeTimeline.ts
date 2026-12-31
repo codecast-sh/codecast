@@ -1,3 +1,4 @@
+import { isMachineDeliveredMessage } from '@codecast/shared/contracts';
 import type { ExternalEventRecord } from './externalEvents';
 
 type Message = {
@@ -55,10 +56,13 @@ export type TimelineItem =
 
 export function mergeTimelineMessages(base: TimelineItem[], messages: Message[]): TimelineItem[] {
   if (messages.length === 0) return base;
-  return [
-    ...base,
-    ...messages.map((data) => ({ type: 'message' as const, data, timestamp: data.timestamp })),
-  ].sort((a, b) => a.timestamp - b.timestamp);
+  const pending = messages.map((data) => ({ type: 'message' as const, data, timestamp: data.timestamp }))
+    .sort((a, b) => a.timestamp - b.timestamp);
+  // The persisted timeline is already ordered. Ordinary sends follow its
+  // tail, so only the small pending batch needs sorting. Older interruptions
+  // still take the general merge path, preserving arrival order on ties.
+  if (base.length === 0 || pending[0].timestamp >= base[base.length - 1].timestamp) return [...base, ...pending];
+  return [...base, ...pending].sort((a, b) => a.timestamp - b.timestamp);
 }
 
 // Cache keyed by the messages array reference. Lets re-visits to a previously-built
@@ -105,16 +109,18 @@ export function buildCompositeTimeline(
   // window. Past an edge with unloaded pages beyond it, a git item belongs
   // among messages that are not here yet: it waits for that page instead of
   // piling up against the edge.
+  const clipWindow = !!(window.hasMoreAbove || window.hasMoreBelow) && (commits.length + pullRequests.length + gitEvents.length > 0);
   let minTs = Infinity;
   let maxTs = -Infinity;
-  for (const m of messages) {
-    if (m.timestamp < minTs) minTs = m.timestamp;
-    if (m.timestamp > maxTs) maxTs = m.timestamp;
+  if (clipWindow) for (const m of messages) {
+    const timestamp = m.timestamp;
+    if (timestamp < minTs) minTs = timestamp;
+    if (timestamp > maxTs) maxTs = timestamp;
   }
   const inWindow = (item: TimelineItem) =>
     item.type === 'message' ||
     ((!window.hasMoreAbove || item.timestamp >= minTs) && (!window.hasMoreBelow || item.timestamp <= maxTs));
-  const items: TimelineItem[] = [
+  let items: TimelineItem[] = [
     ...messages.map((msg) => ({
       type: 'message' as const,
       data: msg,
@@ -137,13 +143,19 @@ export function buildCompositeTimeline(
       data: event,
       timestamp: event.created_at ?? 0,
     })),
-  ].filter(inWindow);
+  ];
+  if (clipWindow) items = items.filter(inWindow);
 
   items.sort((a, b) => a.timestamp - b.timestamp);
 
   const seenUuids = new Set<string>();
   const seenIds = new Set<string>();
-  const seenUserContent = new Map<string, number>();
+  // The same words twice within a minute are one message delivered twice. A
+  // machine does send the same words again, and then the agent has answered in
+  // between: its last row before them ended a turn.
+  const seenUserContent = new Map<string, { at: number; turn: number }>();
+  let turn = 0;
+  let answered = false;
   const result = items.filter((item) => {
     if (item.type !== 'message') return true;
     const msg = item.data as Message;
@@ -155,23 +167,26 @@ export function buildCompositeTimeline(
       if (seenUuids.has(msg.message_uuid)) return false;
       seenUuids.add(msg.message_uuid);
     }
-    if (msg.role === 'user' && msg.content?.trim()) {
-      const key = msg.content.trim();
-      const lastTs = seenUserContent.get(key);
-      if (lastTs !== undefined && Math.abs(msg.timestamp - lastTs) < 60_000) return false;
-      seenUserContent.set(key, msg.timestamp);
+    const userText = msg.role === 'user' ? (msg.content ?? '').trim() : undefined;
+    if (userText) {
+      if (answered) turn++;
+      answered = false;
+      const last = seenUserContent.get(userText);
+      if (last && Math.abs(msg.timestamp - last.at) < 60_000 && !(turn > last.turn && isMachineDeliveredMessage(msg.content))) return false;
+      seenUserContent.set(userText, { at: msg.timestamp, turn });
     }
+    if (msg.role === 'assistant') answered = !!msg.content?.trim() && !msg.tool_calls?.length;
     if (
       msg.tool_results &&
       msg.tool_results.length > 0 &&
-      (!msg.content || !msg.content.trim()) &&
+      !(userText ?? (msg.content ?? '').trim()) &&
       !msg.thinking &&
       !(msg.tool_calls && msg.tool_calls.length > 0) &&
       !(msg.images && msg.images.length > 0)
     ) {
       return false;
     }
-    if (msg.role === 'user' && (!msg.content || !msg.content.trim()) && !(msg.images && msg.images.length > 0)) return false;
+    if (msg.role === 'user' && !userText && !(msg.images && msg.images.length > 0)) return false;
     return true;
   });
   timelineCache.set(messages, { commits, pullRequests, gitEvents, windowKey, result });

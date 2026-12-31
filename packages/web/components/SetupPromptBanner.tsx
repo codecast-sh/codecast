@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import Link from "next/link";
 import { useCurrentUser } from "../hooks/useCurrentUser";
@@ -16,7 +16,7 @@ export function SetupPromptBanner() {
   const [mounted, setMounted] = useState(false);
 
   const { user } = useCurrentUser();
-  const conversationsResult = useQueryNoThrow(
+  const conversationsResult = useStoredQuery(
     api.conversations.listConversations,
     user?._id ? { filter: "my", limit: 1 } : "skip"
   ).data;

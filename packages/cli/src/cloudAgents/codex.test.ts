@@ -19,6 +19,7 @@ import { CloudAgentWatcher } from "./watcher.js";
 import { deviceLabel } from "../remote/device.js";
 import { codexCliSignedOut } from "../codexAuthDecode.js";
 import { json, type FakeCloudCall } from "../test-helpers/cloudFetch.js";
+import { withoutCodexKeys } from "../test-helpers/codexKeys.js";
 import { fakeSessionWatcher, tmp, until } from "../test-helpers/cloudAgentFakes.js";
 import { clone, CODEX_NOW, CODEX_VALID, codexAuthJson, codexFixture, whamFetch } from "../test-helpers/codexCloudFixtures.js";
 
@@ -335,6 +336,7 @@ describe("Codex Cloud API", () => {
 });
 
 describe("Codex Cloud sign-in (read only, never refreshed)", () => {
+  withoutCodexKeys();
   test("no login is the missing-credentials card; an expired token is its own card, naming the machine and the date", () => {
     const missing = adapter(null).client() as CloudAgentSetupError;
     expect(missing.kind).toBe("key_missing");

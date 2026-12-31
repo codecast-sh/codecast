@@ -124,6 +124,8 @@ const HANDLE_SHAPE: Record<EntityRefType, RegExp | null> = {
   flow: new RegExp(`^${FLOW_REF_SOURCE}$`, "i"),
   // A priority (pri-60).
   priority: /^pri-\d+$/i,
+  // A code change (chg-12).
+  change: /^chg-\d+$/i,
   // Repository objects: `owner/repo#482`, `owner/repo@sha`.
   pr: new RegExp(`^${PR_REF_SOURCE}$`, "i"),
   commit: new RegExp(`^${COMMIT_REF_SOURCE}$`, "i"),
@@ -335,4 +337,5 @@ export const ENTITY_REF_ACCENT: Record<EntityRefType, string> = {
   secret: "--sol-yellow",
   flow: "--sol-cyan",
   priority: "--sol-cyan",
+  change: "--sol-cyan",
 };
