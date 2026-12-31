@@ -10,7 +10,7 @@ import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts"
 import { TRIGGER_PROFILE_FIELDS } from "@codecast/shared/contracts/triggerAgent";
 import { isCodexModelId, isCodexProfileId } from "@codecast/shared/contracts/codexProfile";
 import { hostedHomeStamp } from "../assistant/routines";
-import { canAccessConversation, heldKeysFor } from "./access";
+import { canAccessConversation } from "./access";
 import { makePermanent } from "./accessKeys";
 import { inheritNoMemory, noMemoryFor } from "./sessionStarts";
 import { withTriggerWakeBatch } from "./parkedWake";
@@ -285,29 +285,6 @@ export function runPinsOf(
   patch.cc_pin_fixed = true;
   if (conv.cc_account_auto === true) patch.cc_account_auto = false;
   return patch;
-}
-
-/** The profile a Codex run's conversation is born with: the one its thread started under, as the daemon names it, and
- *  never what the trigger says by now (its owner may have edited it since the claim). cc_pin_fixed is false for the
- *  reason runPinsOf gives, and its later stamp then leaves the profile alone. Nothing for any other row, and nothing unless the
- *  run's trigger is the caller's own Codex trigger (`ofCodexTrigger`, runsCodexFor): the name is the daemon's word, not a right. */
-export function bornRunProfile(args: { agent_type: string; codex_profile?: string; codex_profile_model?: string }, ofCodexTrigger: boolean): Record<string, unknown> {
-  if (args.agent_type !== "codex" || !ofCodexTrigger || !args.codex_profile || !isCodexProfileId(args.codex_profile)) return {};
-  const model = args.codex_profile_model && isCodexModelId(args.codex_profile_model) ? args.codex_profile_model : undefined;
-  return { codex_profile: args.codex_profile, cc_pin_fixed: false, ...(model ? { codex_profile_model: model, model } : {}) };
-}
-
-/** Whether `taskId` is the user's own trigger and runs Codex (its agent, or its definition's). Its profile now is not asked: its owner may
- *  have edited it since the claim, which is why the daemon names the profile its thread started under. */
-export async function runsCodexFor(ctx: { db: any }, userId: Id<"users">, taskId: Id<"agent_tasks">): Promise<boolean> {
-  const task = await ctx.db.get(taskId);
-  if (!task || task.user_id !== userId) return false;
-  let agent: string | undefined = task.agent_type ?? undefined;
-  for (const key of !agent && task.agent_definition ? await heldKeysFor(ctx, userId) : []) {
-    agent = (await ctx.db.query("agent_definitions").withIndex("by_workspace_name", (q: any) => q.eq("workspace", key).eq("name", task.agent_definition)).first())?.agent;
-    if (agent) break;
-  }
-  return agent === "codex";
 }
 
 /** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the

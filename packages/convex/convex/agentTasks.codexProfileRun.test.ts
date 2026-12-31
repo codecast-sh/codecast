@@ -4,7 +4,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { OLD_DAEMON_PIN_ERROR, runSummaryForOthers } from "@codecast/shared/contracts/triggerAgent";
 import { autoSwitchCheck } from "./accountSwitch";
-import { bornRunProfile } from "./lib/agentTaskRows";
+import { bornRunProfile } from "./codexProfileLaunch";
 import { makeFakeDb } from "./testDb";
 import { TOKEN, pinWorld, taskOf } from "./pinWorld.testkit";
 

@@ -289,3 +289,13 @@ export const definitionGoneReason = (name: string): string => `agent definition 
 /** The error an older daemon's claim of a trigger it cannot run is answered with. */
 export const OLD_DAEMON_PIN_ERROR =
   "This machine's codecast is older than this trigger (its agent or account pin is newer than it knows). Update it with: cast update. The run was not started on another account or agent";
+
+/** What this daemon can do with a trigger, said at each poll and claim. A daemon that lacks one is refused such a trigger, never handed it. */
+export const TRIGGER_DAEMON_ABILITIES = {
+  /** It launches every client and honors a trigger's account pins. */
+  run_pins: true,
+  /** And the profile pins of OpenCode and Codex runs, which a daemon that only knows run_pins would start on the machine's own login. */
+  profile_pins: true,
+  /** And it starts a Codex run in its profile's app-server, which one with profile_pins alone refuses. */
+  codex_profile_runs: true,
+} as const;

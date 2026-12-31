@@ -37,7 +37,7 @@ import { cloudPlacementFor,
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { forkedFromDetails } from "./lib/forkedFromDetails";
 import { SHARE_LINK_CONVERSATION_FIELDS } from "./lib/shareLinkFields";
-import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
+import { bornRunProfile, codexProfileCarry, codexProfileForkTarget, runBirthArgs, runsCodexFor } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
 import { claudeAccountFork, claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
@@ -97,7 +97,7 @@ import { internal } from "./_generated/api";
 import { resetConversationPendingMessages, cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
 import { CLEAN_PAGE_MAX_DRAWABLE, pageCleanRows, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { inboxVisibilityFields, INBOX_PINNED_CAP, pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
-import { bornRunProfile, cancelTasksBoundToConversation, rearmStoppedTriggers, runsCodexFor, stampRunConversation } from "./lib/agentTaskRows";
+import { cancelTasksBoundToConversation, rearmStoppedTriggers, stampRunConversation } from "./lib/agentTaskRows";
 import { liveTasksOf } from "./dormancy";
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
 import { hasRecentPendingDaemonCommand, extractDaemonCommandConversationId, enqueueResumeSession, enqueueHibernateSession, requireSessionCommandTarget, findSessionCommandByRequest, recentConversationCommands, validateSessionCommandRequestId, stopAndSendForUser, insertEscapeCommand, dropHeldStart } from "./daemonCommandUtils";
@@ -1433,12 +1433,7 @@ export const createConversation = mutation({
     // and teammates get a "started coding" push for it.
     is_subagent: v.optional(v.boolean()),
     runs_in_parent: v.optional(v.boolean()), // the daemon's word (lib/runsInParentStamp)
-    // The trigger this transcript is a spawned run of (the daemon's scheduler
-    // started it), so the row is born nested (stampRunConversation) instead
-    // of being a loose inbox card until the run is linked.
-    agent_task_id: v.optional(v.id("agent_tasks")),
-    // A Codex run's profile and model as its thread started under them (lib/agentTaskRows bornRunProfile).
-    codex_profile: v.optional(v.string()), codex_profile_model: v.optional(v.string()),
+    ...runBirthArgs,
     agent_team_name: v.optional(v.string()),
     agent_name: v.optional(v.string()),
     // Device id of the daemon syncing this transcript. The transcript (and any
