@@ -10,7 +10,8 @@ import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { performSetDeviceReservation, sendHeldMoves, startParkedSessions } from "./deviceReservation";
 import { claimCloudWake, recoverPending, reconcileCloudWakes, requestRemoteWake, wakeDevicesFor } from "./cloudWake";
 import { performBeginSession, performCreateBatch, performFinishSession } from "./sessionMigrations";
-import { reissueWaitingMigrations, runnerRowsOf, WAITING_MIGRATION_LOOKBACK_MS } from "./lib/migrationReissue";
+import { performRetryFailed } from "./lib/heldMoves";
+import { offMachineWaits, reissueWaitingMigrations, runnerRowsOf, WAITING_MIGRATION_LOOKBACK_MS } from "./lib/migrationReissue";
 import { summarizeBatch } from "./lib/sessionMigrationPlan";
 import { catchUpCameOnline } from "./users";
 
@@ -215,6 +216,42 @@ describe("a queued move never starts a machine that is switched off", () => {
     expect((await s.db.get("c1")).migration).toBeUndefined();
   });
 
+  test("a row that waits says for which machine and how it is reserved, and a settled list reads no machine", async () => {
+    const s = setup({ box: { reserved_for: "off until Friday" }, conversations: [local("c1"), onBox("c2", { owner_device_id: "other" })] });
+    await queued(s, ["c1"], "box");
+    await queued(s, ["c2"], "laptop");
+    const waits = offMachineWaits(s.ctx, ME as any);
+    expect(await Promise.all(s.rows().map(waits))).toEqual(['Box is switched off on purpose (reserved as "off until Friday"), so this move waits until that is lifted', null]);
+    const read: string[] = [];
+    const settled = offMachineWaits({ db: { query: (table: string) => { read.push(table); return s.db.query(table); } } }, ME as any);
+    expect(await settled({ ...s.rows()[0], status: "failed" })).toBeNull();
+    expect(read).toEqual([]);
+  });
+
+  test.each([["to it", "c1", "box"], ["back from it", "c2", "laptop"]])("a failed move %s is not run again: nothing is queued or sent, and the reason names the reservation", async (_name, id, to) => {
+    for (const reserved_for of ["off until Friday", "records, until lifted"]) {
+      const s = setup({ box: { reserved_for }, conversations: [local("c1"), onBox("c2")] });
+      const batch = await queued(s, [id], to);
+      Object.assign(s.rows()[0], { status: "failed", error: "pull failed" });
+      const before = structuredClone(s.rows());
+      await expect(performRetryFailed(s.ctx, ME as any, batch)).rejects.toThrow(reserved_for.startsWith("off") ? 'Nothing was moved again: Box is switched off on purpose (reserved as "off until Friday")' : "Nothing was moved again: Box is kept for its records");
+      expect(s.rows()).toEqual(before);
+      expect(s.runners()).toEqual([]);
+      await s.db.patch("d2", { reserved_for: "Office builds" });
+      expect(await performRetryFailed(s.ctx, ME as any, batch)).toMatchObject({ requeued: 1, refused: [] });
+      expect(s.runners()).toEqual([["laptop", batch]]);
+    }
+  });
+
+  test("running a batch again takes the rows that can move, and the others stay failed and say why", async () => {
+    const s = setup({ box: { reserved_for: "off (disk full)" }, conversations: [onBox("c1"), onBox("c2", { owner_device_id: "other" })] });
+    const batch = await queued(s, ["c1", "c2"], "laptop");
+    for (const r of s.rows()) Object.assign(r, { status: "failed", error: "pull failed" });
+    expect(await performRetryFailed(s.ctx, ME as any, batch)).toMatchObject({ requeued: 1, refused: [{ conversation_id: "c1", reason: expect.stringContaining('Box is switched off on purpose (reserved as "off (disk full)")') }] });
+    expect(s.rows().map((r) => [r.conversation_id, r.status, r.error])).toEqual([["c1", "failed", expect.stringContaining("not moved again: Box is switched off on purpose")], ["c2", "queued", undefined]]);
+    expect(s.runners()).toEqual([["laptop", batch]]);
+  });
+
   test("a batch with other rows is sent, and only those are handed out", async () => {
     const s = setup({ conversations: [onBox("c1"), onBox("c2", { owner_device_id: "other" })] });
     const batch = await queued(s, ["c1", "c2"], "laptop");
@@ -406,8 +443,11 @@ test("through the public functions: the runner's batch leaves the row out, and l
   });
   const batch = () => t.query(api.sessionMigrations.runnerBatch, { api_token: TOKEN, batch_id: "mg-abcd1234", device_id: "laptop" });
   expect((await batch())!.rows).toEqual([]);
+  const waitingOn = async () => (await t.query(api.sessionMigrations.listBatches, { api_token: TOKEN }))![0].rows[0].waiting_on;
+  expect(await waitingOn()).toBe("this machine is switched off on purpose, so this move waits until that is lifted");
   await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "box", purpose: "" });
   expect((await batch())!.rows).toHaveLength(1);
+  expect(await waitingOn()).toBeNull();
   const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
   expect(jobs.map((j) => j.name.replace(/\.[jt]s:/, ":")).sort()).toEqual(["cloudWake:recoverPending", "deviceReservation:sendHeldMoves", "deviceReservation:startParkedSessions"]);
   await t.finishInProgressScheduledFunctions();

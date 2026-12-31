@@ -179,7 +179,7 @@ export function useConversationMigration(conversationId: string | undefined, ask
     conversationId ? !!(s.sessions[conversationId]?.migration_batch_id ?? (s.conversations[conversationId] as any)?.migration_batch_id) : false);
   const sig = useInboxStore((s) => {
     const m = conversationMigrationOf(s.migrationBatches, conversationId);
-    return m ? [m.batch.batch_id, m.batch.cancelled_at, m.batch.wait_for_idle_ms, m.batch.interrupt_on_timeout, m.batch.move_now_attempt, m.row.attempt, m.row.rereads_wait, m.row.status, m.row.stage, m.row.error, m.row.started_at, m.row.finished_at, m.row.updated_at].join("|") : "";
+    return m ? [m.batch.batch_id, m.batch.cancelled_at, m.batch.wait_for_idle_ms, m.batch.interrupt_on_timeout, m.batch.move_now_attempt, m.row.attempt, m.row.rereads_wait, m.row.status, m.row.stage, m.row.waiting_on, m.row.error, m.row.started_at, m.row.finished_at, m.row.updated_at].join("|") : "";
   });
   const cached = useMemo(() => conversationMigrationOf(useInboxStore.getState().migrationBatches, conversationId), [conversationId, sig]);
   // After the handoff the destination can still answer, and only the feed brings that.

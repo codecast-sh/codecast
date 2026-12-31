@@ -13,9 +13,9 @@ import {
   performCreateBatch,
   performEnqueueQuiesce,
   performFailSession,
-  performRetryFailed,
   performRunHere,
 } from "./sessionMigrations";
+import { performRetryFailed } from "./lib/heldMoves";
 import { performResumeWithoutSource, performStartThere } from "./sessionMigrationResume";
 import { settleLateResume } from "./lib/migrationReissue";
 import { performMoveNow, turnWaitOf } from "./lib/moveNow";

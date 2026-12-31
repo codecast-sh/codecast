@@ -3,6 +3,7 @@ import { makeFakeDb } from "./testDb";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { hashToken } from "./apiTokens";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { startParkedSessions } from "./deviceReservation";
 import { getFunctionName } from "convex/server";
 import { catchUpCameOnline, daemonHeartbeat } from "./users";
 
@@ -123,6 +124,38 @@ describe("a cloud host that is switched off", () => {
     await db.patch("dev_laptop", { last_seen: stale() });
     await beat(db);
     expect(sent()).toEqual(["host", "off-host"]);
+  });
+
+  test("one that runs all the same gets its parked session when it comes online, or when the laptop does, once", async () => {
+    const hostBeat = { device_id: "host", device_label: "Linux - ip-1-2-3-4", platform: "linux", is_remote_device: true, local_project_roots: [] };
+    const scheduledStarts = async (db: any) => {
+      const scheduled: Scheduled[] = [];
+      await (daemonHeartbeat as any)._handler(ctx(db, scheduled), { api_token: TOKEN, version: "1.0.0", pid: 1, ...hostBeat });
+      const starts = scheduled.filter((s) => s.name === "deviceReservation:startParkedSessions");
+      for (const s of starts) await (startParkedSessions as any)._handler(ctx(db), s.args);
+      return starts.length;
+    };
+    const off = async (laptopLastSeen: number, reserved_for: string | undefined = "off until Friday") => {
+      const db = await fixture({ laptopLastSeen });
+      await db.patch("dev_host", { reserved_for });
+      return db;
+    };
+
+    const db = await off(Date.now() - 10_000);
+    expect(await scheduledStarts(db)).toBe(1);
+    expect(spawns(db).map((c: any) => [c.target_device_id, JSON.parse(c.args).cloud_device_id])).toEqual([["laptop", "host"]]);
+    expect(await scheduledStarts(db)).toBe(0);
+    expect(spawns(db)).toHaveLength(1);
+
+    // No laptop is online when the host comes up: the one that comes back while the host runs sends it.
+    const later = await off(stale());
+    expect(await scheduledStarts(later)).toBe(1);
+    expect(spawns(later)).toHaveLength(0);
+    await beat(later);
+    expect(spawns(later)).toHaveLength(1);
+
+    // Any other host's return looks for nothing, as before.
+    expect(await scheduledStarts(await off(Date.now() - 10_000, "Union CI"))).toBe(0);
   });
 });
 

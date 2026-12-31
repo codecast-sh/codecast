@@ -5,6 +5,7 @@ import { isUnstartedStage, landedStage } from "@codecast/shared/contracts/moveRe
 import type { Id } from "../_generated/dataModel";
 import { DAEMON_COMMAND_TTL_MS, machineHoldRow } from "@codecast/shared/contracts";
 import { isOffReservation } from "../deviceRouting";
+import { waitRefusal } from "./machineChange";
 
 /** Wake one executor to run its rows of a batch (`cast migrate run`). */
 export async function enqueueRunner(ctx: { db: any }, userId: Id<"users">, batchId: string, executor: string, now: number): Promise<string> {
@@ -25,18 +26,21 @@ export const machinesOf = (row: any, conv: any): Array<string | undefined> => [c
 /** Why a row must stay queued for now: a machine it moves between is switched off. Null when it may run. */
 export function offMachineRefusal(row: any, conv: any, devices: ReadonlyArray<any>): string | null {
   const between = machinesOf(row, conv);
-  const machine = devices.filter((d) => between.includes(d.device_id)).map((d) => machineHoldRow(d, devices)).find(isOffReservation);
-  return machine ? `${machine.label ?? "its machine"} is switched off; the row waits until that is lifted` : null;
+  return waitRefusal(devices.filter((d) => between.includes(d.device_id)).map((d) => machineHoldRow(d, devices)).find(isOffReservation));
 }
 
 /** The conversation machinesOf reads; a move to the cloud names both machines on the row. */
 export const sourceOf = async (ctx: { db: any }, row: any) => row.direction === "to_cloud" ? null : await ctx.db.get(row.conversation_id);
 
-/** The user's queued rows that may not run now, asked row by row (offMachineRefusal). */
-async function offMachineWaits(ctx: { db: any }, userId: Id<"users">): Promise<(row: any) => Promise<boolean>> {
-  const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-  if (!devices.some(isOffReservation)) return async () => false;
-  return async (row) => row.status === "queued" && offMachineRefusal(row, await sourceOf(ctx, row), devices) !== null;
+/** Why each of the user's queued rows may not run now, asked row by row (offMachineRefusal). The machines are read for the
+ *  first queued row, so a list of settled moves does not follow every heartbeat. */
+export function offMachineWaits(ctx: { db: any }, userId: Id<"users">): (row: any) => Promise<string | null> {
+  let read: Promise<any[]> | undefined;
+  return async (row) => {
+    if (row.status !== "queued") return null;
+    const devices = await (read ??= ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect() as Promise<any[]>);
+    return devices.some(isOffReservation) ? offMachineRefusal(row, await sourceOf(ctx, row), devices) : null;
+  };
 }
 
 /**
@@ -45,7 +49,7 @@ async function offMachineWaits(ctx: { db: any }, userId: Id<"users">): Promise<(
  * rows it is given and leaves the rest of the batch alone.
  */
 export async function runnerRowsOf(ctx: { db: any }, userId: Id<"users">, batchId: string, deviceId: string): Promise<any[]> {
-  const waits = await offMachineWaits(ctx, userId);
+  const waits = offMachineWaits(ctx, userId);
   const rows: any[] = [];
   for (const row of await batchRowsOf(ctx, batchId)) {
     if (row.executor_device_id === deviceId && !(await waits(row))) rows.push(row);
@@ -81,7 +85,7 @@ export const WAITING_MIGRATION_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
  */
 export async function reissueWaitingMigrations(ctx: { db: any }, userId: Id<"users">, deviceId: string, now = Date.now()): Promise<string[]> {
   const onItsWay = await runnersOnTheirWay(ctx, userId, now);
-  const waits = await offMachineWaits(ctx, userId);
+  const waits = offMachineWaits(ctx, userId);
   const issued: string[] = [];
   for (const batch of await recentBatches(ctx, userId, now)) {
     if (batch.cancelled_at || !batch.executor_device_ids?.includes(deviceId) || onItsWay(deviceId, batch.batch_id)) continue;

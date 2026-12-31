@@ -32,6 +32,7 @@ async function resumeWaitingWork(ctx: any, userId: Id<"users">, device: any) {
 }
 
 /**
+ * This machine is open again, or came online while still switched off (users.daemonHeartbeat).
  * Has a laptop that is online start the sessions parked on this one machine;
  * the person's other machines were not touched, so nothing starts there. With
  * no laptop online they start when one comes back (users.catchUpCameOnline).
