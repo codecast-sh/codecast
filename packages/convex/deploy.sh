@@ -247,7 +247,14 @@ run_push() {
 }
 # Files that register no function are left out of the push as modules of their own (scripts/entry-filter.cjs says why).
 # CONVEX_DEPLOY_ALL_FILES=1 in front of this script pushes every file.
-ENTRY_FILTER="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$PWD/scripts/entry-filter.cjs\""
+ENTRY_FILTER="--require=\"$PWD/scripts/entry-filter.cjs\""
+# The push carries a header that says it comes from here (scripts/push-header.cjs: a marker against old tools, no
+# secret). Asked first, because production may refuse a push without it.
+PUSH_HEADER="--require=\"$PWD/scripts/push-header.cjs\""
+if ! NODE_OPTIONS="$PUSH_HEADER" node -e 'process.exit(fetch.marksPushes ? 0 : 1)'; then
+    echo "REFUSING to deploy: packages/convex/scripts/push-header.cjs, which marks the push as coming from this script, did not load into node. Nothing was pushed." >&2
+    exit 1
+fi
 # A push that something else killed is sent again while this deploy still has its turn: on 2026-12-30 a machine short of
 # memory killed the push of three landings CI had passed, and each lost its place in line. Only the
 # tree that was checked goes out, and only while it still holds all of main, which can move in the wait.
@@ -257,7 +264,7 @@ for try in 1 2 3; do
     trap 'stop_push 130' INT
     trap 'stop_push 129' HUP
     code=0
-    run_push ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT NODE_OPTIONS="$ENTRY_FILTER" npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@" || code=$?
+    run_push ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }$ENTRY_FILTER $PUSH_HEADER" npx convex deploy -y --typecheck disable ${CODEGEN[@]+"${CODEGEN[@]}"} "$@" || code=$?
     case "$code" in 137|143) ;; *) break ;; esac
     if [ "$try" = 3 ] || ! held; then break; fi
     echo "the push was killed on this machine (exit $code), not by this deploy; sending it again in 20s (try $((try + 1)) of 3)" >&2
