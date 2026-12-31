@@ -711,6 +711,7 @@ import type * as lib_pushRetry from "../lib/pushRetry.js";
 import type * as lib_queuedResume from "../lib/queuedResume.js";
 import type * as lib_quoteRows from "../lib/quoteRows.js";
 import type * as lib_r2 from "../lib/r2.js";
+import type * as lib_readerMachine from "../lib/readerMachine.js";
 import type * as lib_realtimeMint from "../lib/realtimeMint.js";
 import type * as lib_recall from "../lib/recall.js";
 import type * as lib_reconfigureWrites from "../lib/reconfigureWrites.js";
@@ -2050,6 +2051,7 @@ declare const fullApi: ApiFromModules<{
   "lib/queuedResume": typeof lib_queuedResume;
   "lib/quoteRows": typeof lib_quoteRows;
   "lib/r2": typeof lib_r2;
+  "lib/readerMachine": typeof lib_readerMachine;
   "lib/realtimeMint": typeof lib_realtimeMint;
   "lib/recall": typeof lib_recall;
   "lib/reconfigureWrites": typeof lib_reconfigureWrites;

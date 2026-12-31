@@ -352,6 +352,7 @@ describe("the readers' key", () => {
     const text = `Its page: https://codecast.sh/a/${slug}?m=${m}\nNext line`;
     expect(redactSecrets(text)).toBe(`Its page: https://codecast.sh/a/${slug}?m=[REDACTED_API_KEY]\nNext line`);
     expect(redactSecrets(redactSecrets(text))).toBe(redactSecrets(text));
+    await w.machineOnline();
     await w.t.run((ctx: any) => ctx.db.patch(card.id, { created_at: Date.now() - 24 * HOUR }));
     expect(await w.t.mutation(internal.cardRescue.move, { decision_id: card.id })).toBe("start");
     const briefs: string[] = await w.t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).map((p: any) => String(p.content)).filter((c: string) => c.includes("Its page: ")));
