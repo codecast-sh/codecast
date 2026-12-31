@@ -53,16 +53,22 @@ async function world(people: Record<string, Answer>) {
   const deliver = async (o: { action?: string; sha?: string; author?: string; owner?: string; sender?: string } = {}) => {
     const author = o.author ?? "lee";
     const owner = o.owner ?? author;
-    await t.mutation(internal.githubWebhooks.storeWebhookEvent, {
+    const event = {
       delivery_id: `d-${++n}`, event_type: "pull_request", action: o.action ?? "opened",
       payload: JSON.stringify({
         repository: { full_name: REPO, default_branch: "main" }, sender: { login: o.sender ?? author },
         pull_request: { number: 7, user: { login: author }, base: { ref: "main" }, head: { sha: o.sha ?? HEAD, ref: "fix", repo: { full_name: `${owner}/app`, owner: { login: owner } } } },
       }),
+    };
+    // Only the gate itself is run, once and by hand: what the delivery schedules (the gate, and consumers these tests do not
+    // concern) is canceled in the delivery's own transaction, or the scheduled gate can answer first.
+    const gate = await t.run(async (ctx: any) => {
+      await ctx.runMutation(internal.githubWebhooks.storeWebhookEvent, event);
+      const jobs = (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.state.kind === "pending");
+      for (const f of jobs) await ctx.scheduler.cancel(f._id);
+      return jobs.filter((f: any) => f.name.includes("ciForkGate")).at(-1);
     });
-    // Only the gate itself is run: the delivery schedules other consumers too, which these tests do not concern.
-    const jobs = await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.name.includes("ciForkGate")));
-    return t.action(internal.ciForkGate.decide, jobs.at(-1)!.args[0] as any);
+    return t.action(internal.ciForkGate.decide, gate!.args[0] as any);
   };
   const leases = () => t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).map((r) => ({ sha: r.sha, event: r.event, landing: r.landing, fork_pr: r.fork_pr, status: r.status })));
   return { t, as, deliver, leases, posted, asked };
