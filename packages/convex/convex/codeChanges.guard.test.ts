@@ -45,9 +45,12 @@ describe("each rule of code changes has one home", () => {
     expect(where((src) => patches(src).filter((call) => /^run\w*\._id,/.test(call) && setsField("change_id").test(call)))).toEqual([]);
   });
 
-  test("rule 4: one function writes a branch on a change that is there", () => {
+  test("rule 4: one function writes a branch on a change that is there, and one moves it for a run at its start", () => {
     const writes = where((src) => patches(src).filter((call) => onChange(call) && setsField("branch").test(call)));
-    expect(writes).toHaveLength(1);
+    expect(files(writes)).toEqual(["lib/codeChangeWrite.ts"]);
+    expect(writes).toHaveLength(2);
+    // The exception has one caller, which holds its conditions.
+    expect(files(where((src) => callsOf(src, /(?<!function )\bmoveBranch\(/g)))).toEqual(["lib/runChange.ts"]);
     expect(FILES.get("lib/codeChangeWrite.ts")!.split("export async function takeBranch")[1]!.split("\n}\n")[0]).toContain("branch: at.branch");
   });
 
