@@ -108,9 +108,11 @@ describe("the prefetch worker", () => {
     const resolvers: Array<(data: any) => void> = [];
     const h = harness(() => new Promise(resolve => resolvers.push(resolve)));
     h.worker.update(Array.from({ length: 20 }, (_, i) => row(`c${i}`, undefined, i)), []);
+    await until(() => h.calls.length >= 2);
     await pause();
     expect(h.calls).toHaveLength(2);
     resolvers[0]({ messages: [] });
+    await until(() => h.calls.length >= 3);
     await pause();
     expect(h.calls).toHaveLength(3);
     h.worker.dispose();
