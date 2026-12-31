@@ -54,6 +54,7 @@ import { heartbeatStringList, heartbeatUpdateStatus } from "./lib/heartbeatField
 import { recordProfileReports, withRestartQueue } from "./lib/heartbeatProfiles";
 import { recordHeartbeat, wellTypedBeatFields } from "./lib/recordHeartbeat";
 import { reportRecordsCopies } from "./lib/recordsCopies";
+import { askLease } from "./lib/askLease";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -2951,7 +2952,8 @@ cliRoute("/cli/line/merge/check", async (ctx, body) => ctx.runQuery(api.orgLineM
 cliRoute("/cli/line/merge/record", async (ctx, body) => ctx.runMutation(api.orgLineMerge.record, body));
 // The Merge station: the run's own graph cleared it to land with no card, on the proof the server recorded.
 cliRoute("/cli/workflow-runs/clear", async (ctx, body) => ctx.runMutation(api.orgLineMerge.clearForMerge, body));
-for (const [route, fn, write] of [["workflow-runs/ci-verdict", api.orgLineMerge.recordCiVerdict, true], ["workflow-runs/review-verdict", api.orgLineMerge.recordReviewVerdict, true], ["workflow-runs/rebase", api.orgLineMerge.recordStationRebase, true], ["workflow-runs/ask-landing", api.orgLineMerge.askLanding, true], ["workflow-runs/pr", api.orgLineMerge.recordRunPr, true], ["workflow-runs/landing", api.orgLineMerge.recordRunLanding, true], ["workflow-runs/merge-proof", api.orgLineMerge.mergeProof, false], ["repo-lease", api.repoLeases.lease, true], ["repo-lease/place", api.repoLeases.runPlace, false], ["repo-lease/history", api.repoLeases.history, false], ["main-red/open", api.mainRed.open, false]] as const) cliRoute(`/cli/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
+for (const [route, fn, write] of [["workflow-runs/ci-verdict", api.orgLineMerge.recordCiVerdict, true], ["workflow-runs/review-verdict", api.orgLineMerge.recordReviewVerdict, true], ["workflow-runs/rebase", api.orgLineMerge.recordStationRebase, true], ["workflow-runs/ask-landing", api.orgLineMerge.askLanding, true], ["workflow-runs/pr", api.orgLineMerge.recordRunPr, true], ["workflow-runs/landing", api.orgLineMerge.recordRunLanding, true], ["workflow-runs/merge-proof", api.orgLineMerge.mergeProof, false], ["repo-lease/place", api.repoLeases.runPlace, false], ["repo-lease/history", api.repoLeases.history, false], ["main-red/open", api.mainRed.open, false]] as const) cliRoute(`/cli/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
+cliRoute("/cli/repo-lease", askLease);
 cliRoute("/cli/line/requeue", async (ctx, body) => ctx.runMutation(api.orgLine.requeueFromCli, body));
 // `cast flow show|on|off` on a team's live flow (liveFlows.ts). on and off are a person's, on the web: the CLI's are refused with that reason.
 cliRoute("/cli/flow/live/show", async (ctx, body) => ctx.runQuery(api.liveFlows.showFromCli, body));

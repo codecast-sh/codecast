@@ -12,7 +12,7 @@
 // stand for a merge in progress; this table is the lease.
 
 import { v } from "convex/values";
-import { internalMutation, mutation, query } from "./functions";
+import { internalMutation, internalQuery, mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
@@ -30,9 +30,10 @@ export const LEASE_MS = 10 * 60_000;
  *  trail that ask) and never holds up the line behind it, as a dead holder would for a whole lease. */
 export const WAITER_STALE_MS = 60_000;
 /** How often a waiter's ask refreshes its place on the row. Every waiter polls the one row, so a write per poll had two
- *  dozen waiters colliding on it (22k refused asks in 6h on 2026-12-15); between refreshes an ask only reads. A third of
- *  WAITER_STALE_MS, so a waiter backing off after refusals still lands a refresh in time. */
-export const WAITER_REFRESH_MS = 20_000;
+ *  dozen waiters colliding on it (22k refused asks in 6h on 2026-12-15); between refreshes an ask only reads. It must
+ *  stay well above the slowest poll (20s, the CLI's ASK_AGAIN_MAX_MS): at 20s every ask from the back of the line was
+ *  due a write, and two runs in three were retries of a collision (44k an hour on 2026-12-31). */
+export const WAITER_REFRESH_MS = 45_000;
 /** The age of a stored place past which its waiter is absent: a refresh can trail the waiter's last ask by
  *  WAITER_REFRESH_MS, so every waiter counts as present for at least WAITER_STALE_MS from that ask. An absent waiter
  *  holds up nobody: the grant, positions and the front of the line count present waiters only. */
@@ -265,6 +266,24 @@ export async function leaseCore(
   return { held: true, expires_at };
 }
 
+/** A write reached while only reading: the ask is the mutation's to answer. */
+class AskWrites extends Error {}
+
+/**
+ * The answer to an ask that changes nothing (a waiter between refreshes), or null when leaseCore would write. The same
+ * code decides both, stopped at its first write. A query's read of the row never collides with another waiter's
+ * refresh, where the mutation's own read of it made every such ask retry.
+ */
+export async function quietLeaseCore(ctx: any, userId: Id<"users">, args: Parameters<typeof leaseCore>[2], now = Date.now()): Promise<LeaseAnswer | null> {
+  const writes = async () => { throw new AskWrites(); };
+  const db = {
+    get: (id: any) => ctx.db.get(id), query: (table: any) => ctx.db.query(table), normalizeId: (table: any, id: string) => ctx.db.normalizeId(table, id),
+    patch: writes, insert: writes, replace: writes, delete: writes,
+  };
+  try { return await leaseCore({ ...ctx, db }, userId, args, now); }
+  catch (err) { if (err instanceof AskWrites) return null; throw err; }
+}
+
 /** What a run row keeps of its place (workflow_runs.lease_place): the line's length is left out, since it changes for
  *  every waiter whenever anyone joins and would multiply the writes; position and since change only when the run moves. */
 type RowPlace = { holds: boolean; since: number; position?: number };
@@ -422,20 +441,28 @@ export const history = query({
   handler: async (ctx, { api_token, ...args }) => leaseHistoryCore(ctx, await requireUserOrToken(ctx, api_token), args),
 });
 
+const leaseArgs = {
+  api_token: v.optional(v.string()),
+  team_id: v.optional(v.id("teams")),
+  repository: v.string(),
+  op: v.union(v.literal("take"), v.literal("renew"), v.literal("release"), v.literal("park")),
+  token: v.string(),
+  holder: v.optional(v.string()),
+  note: v.optional(v.string()),
+  run_id: v.optional(v.string()),
+  // On a renewal: how long the holder's work has shown no progress, and what that work is (STALL_MS).
+  idle_ms: v.optional(v.number()),
+  doing: v.optional(v.string()),
+};
+
+/** `now` is the caller's clock, an argument so that no ask is answered from another's cached reply. */
+export const quietLease = internalQuery({
+  args: { ...leaseArgs, now: v.number() },
+  handler: async (ctx, { api_token, now, ...args }) => quietLeaseCore(ctx, await requireUserOrToken(ctx, api_token), args, now),
+});
+
 export const lease = mutation({
-  args: {
-    api_token: v.optional(v.string()),
-    team_id: v.optional(v.id("teams")),
-    repository: v.string(),
-    op: v.union(v.literal("take"), v.literal("renew"), v.literal("release"), v.literal("park")),
-    token: v.string(),
-    holder: v.optional(v.string()),
-    note: v.optional(v.string()),
-    run_id: v.optional(v.string()),
-    // On a renewal: how long the holder's work has shown no progress, and what that work is (STALL_MS).
-    idle_ms: v.optional(v.number()),
-    doing: v.optional(v.string()),
-  },
+  args: leaseArgs,
   handler: async (ctx, { api_token, ...args }) => leaseCore(ctx, await requireUserOrToken(ctx, api_token), args),
 });
 

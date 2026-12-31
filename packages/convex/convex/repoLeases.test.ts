@@ -205,13 +205,13 @@ describe("repo leases", () => {
     const w = world();
     await w.call(ME, "take", "a", NOW, "merge A");
     await w.call(YOU, "take", "b", NOW + 1000, "merge B");
-    // B's ask at +21s refreshes its stored place (20s after it joined); its last ask, at +40s, only reads.
-    expect(await w.call(YOU, "take", "b", NOW + 21_000)).toMatchObject({ held: false, position: 2 });
-    expect(await w.call(YOU, "take", "b", NOW + 40_000)).toMatchObject({ held: false, position: 2 });
-    expect(await w.call(ME, "release", "a", NOW + 41_000)).toEqual({ released: true });
+    // B's ask at +46s refreshes its stored place (45s after it joined); its last ask, at +80s, only reads.
+    expect(await w.call(YOU, "take", "b", NOW + 46_000)).toMatchObject({ held: false, position: 2 });
+    expect(await w.call(YOU, "take", "b", NOW + 80_000)).toMatchObject({ held: false, position: 2 });
+    expect(await w.call(ME, "release", "a", NOW + 81_000)).toEqual({ released: true });
     // A minute after that last ask, B (a Merge station run again with its kept token) is still first in line.
-    expect(await w.call(ME, "take", "z", NOW + 40_000 + WAITER_STALE_MS, "merge Z")).toMatchObject({ held: false, holder: "merge B (next in line)", position: 2 });
-    expect(await w.call(YOU, "take", "b", NOW + 40_000 + WAITER_STALE_MS)).toMatchObject({ held: true });
+    expect(await w.call(ME, "take", "z", NOW + 80_000 + WAITER_STALE_MS, "merge Z")).toMatchObject({ held: false, holder: "merge B (next in line)", position: 2 });
+    expect(await w.call(YOU, "take", "b", NOW + 80_000 + WAITER_STALE_MS)).toMatchObject({ held: true });
   });
 
   test("a line of waiters polling every 5s writes the row only to refresh each place, and every place holds", async () => {
@@ -232,7 +232,7 @@ describe("repo leases", () => {
       }
       if (t % 60_000 === 0) await w.call(ME, "renew", "holder", NOW + t);
     }
-    // 24 joins, then one refresh per waiter per WAITER_REFRESH_MS: 12 asks per minute became 3 writes.
+    // 24 joins, then one refresh per waiter per WAITER_REFRESH_MS: fewer than two writes a minute for its 12 asks.
     expect(writes).toBeLessThanOrEqual(24 * Math.ceil(5 * 60_000 / WAITER_REFRESH_MS + 1));
     expect(writes).toBeLessThan(24 * 60 / 3);
     expect(row().waiters).toHaveLength(24);
