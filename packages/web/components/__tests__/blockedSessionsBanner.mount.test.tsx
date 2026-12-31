@@ -743,3 +743,31 @@ test("Fix everything reviews first, then switches a spent Codex session to Claud
     });
   } finally { useInboxStore.setState({ convCommand, sendMessage, sessions }); }
 }, 60_000);
+
+test("waiting machines offered the same account share one button, which opens it to all of them", async () => {
+  const now = Date.now();
+  // Each holds a different spent account beside the shared one, so each waits on its own row.
+  const spent = (label: string, own: string) => {
+    const m = machine(label, own);
+    return { ...m, profiles: m.profiles.map((p) => ({ ...p, usage: { fetched_at: now, weekly: { percent: 100, resets_at: now + 3_600_000 } } })) };
+  };
+  const { accountPool, setAccountDevices } = useInboxStore.getState();
+  const calls: any[] = [];
+  useInboxStore.setState({
+    accountPool: { p1: { _id: "p1", mine: true, team_id: null, email: "spare@example.com", device_ids: ["Laptop"], split: [], usage: { fetched_at: now, session: { percent: 3, resets_at: now + 3_600_000 }, weekly: { percent: 7, resets_at: now + 3_600_000 } } } } as any,
+    setAccountDevices: ((email: string, ids: string[]) => { calls.push([email, ids]); }) as any,
+  });
+  try {
+    await withBanner([spent("Mac", "ashley"), spent("Linux", "bea"), spent("Mini", "cy")], [parked("m1", "Mac"), parked("l1", "Linux"), parked("i1", "Mini")], async (host) => {
+      expect(host.querySelectorAll("[data-blocked-lane=wait]")).toHaveLength(3);
+      const offers = host.querySelectorAll<HTMLButtonElement>("[data-open-account]");
+      expect([...offers].map((b) => b.textContent)).toEqual(["Use spare now7% used"]);
+      await act(async () => offers[0].click());
+      expect(calls).toEqual([]);
+      const review = document.querySelector("[role=dialog]")!.textContent!;
+      for (const label of ["Mac", "Linux", "Mini"]) expect(review).toContain(label);
+      await act(async () => document.querySelector<HTMLButtonElement>("[data-switch-confirm]")!.click());
+      expect(calls).toEqual([["spare@example.com", ["Laptop", "Linux", "Mac", "Mini"]]]);
+    });
+  } finally { useInboxStore.setState({ accountPool, setAccountDevices }); }
+}, 60_000);
