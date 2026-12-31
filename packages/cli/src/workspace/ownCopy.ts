@@ -12,7 +12,8 @@
  *     packages later is not. Recordings, results, dumps and whatever kind
  *     of file comes next are not either. The setup log cast wrote there is copied beside the marker first
  *   - git hides nothing there but files its sparse-checkout leaves out one by one, and those are not on disk
- *   - each commit the copy ever stood on is on GitHub, asked now; a local branch is not enough. No stash was made there
+ *   - each commit the copy ever stood on is on GitHub, asked now, or its exact change is, under the commit a rebase made
+ *     of it; a local branch is not enough. No stash was made there
  *   - cast has a record of it, and no session worked in it
  *   - no process has anything open in it, and after that look nothing above has changed. A system service whose files
  *     only root may see is passed over by its name and the place it runs in (mayPassOver)
@@ -249,7 +250,34 @@ function requireNothingWritten(tree: string, main: string, since: string, stood:
   return logs;
 }
 
-/** Every commit the copy ever stood on is on GitHub, and no stash was made on one. */
+/** What a commit changed against its parent, as one id: a rebased commit has the same one, a changed one does not. Null for what cannot be told. */
+function changeOf(repo: string, commit: string): string | null {
+  const patch = git(repo, "diff-tree", "-p", "--root", "--no-commit-id", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", commit);
+  // Bytes that are no UTF-8 were lost in reading, so two different files could look the same.
+  if (!patch || patch.includes("\uFFFD")) return null;
+  return run("git", ["-C", repo, "patch-id", "--verbatim"], { input: patch }).stdout.split(" ")[0] || null;
+}
+
+/**
+ * The first of these commits whose change GitHub does not have, or undefined. A run rebases its branch and pushes that,
+ * so the commits from before are in no branch, while the same change by the same author at the same time is.
+ * A merge has no change of its own that could be compared, so it counts as missing.
+ */
+function changeMissing(repo: string, missing: string[], there: string): string | undefined {
+  const facts = missing.map((c) => { const [parents, author, made] = line(repo, "show", "-s", "--format=%P%x00%at %ae%x00%ct", c).split("\0"); return { c, merge: parents.includes(" "), author, made: Number(made) }; });
+  const since = Math.min(...facts.map((f) => f.made)) - 86_400;
+  const byAuthor = new Map<string, string[]>();
+  for (const l of lines(run("git", ["-C", repo, "log", "--stdin", "--no-merges", `--since=${since}`, "--format=%H %at %ae"], { input: there }).stdout)) {
+    const key = l.slice(41);
+    byAuthor.set(key, [...(byAuthor.get(key) ?? []), l.slice(0, 40)]);
+  }
+  return facts.find(({ c, merge, author }) => {
+    const change = merge ? null : changeOf(repo, c);
+    return !change || !(byAuthor.get(author) ?? []).some((other) => changeOf(repo, other) === change);
+  })?.c;
+}
+
+/** Every commit the copy ever stood on is on GitHub, itself or its change under a commit it was rebased to, and no stash was made on one. */
 function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string): void {
   const stood = stoodOn(admin, head);
   // A stash's first parent is the commit it was made on.
@@ -262,7 +290,9 @@ function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string)
   const known = run("git", ["-C", marker.repo, "cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: `${[...new Set(tips)].join("\n")}\n` }).stdout;
   const there = lines(known).filter((l) => l.endsWith(" commit") || l.endsWith(" tag")).map((l) => l.split(" ")[0]);
   if (!there.length) stays("GitHub has no commit this repository knows");
-  const only = [...stood].find((c) => run("git", ["-C", marker.repo, "rev-list", "-1", "--stdin"], { input: `${c}\n${there.map((t) => `^${t}`).join("\n")}\n` }).stdout.trim());
+  const tipsThere = `${there.join("\n")}\n`;
+  const missing = lines(run("git", ["-C", marker.repo, "rev-list", "--stdin"], { input: `${[...stood].join("\n")}\n${there.map((t) => `^${t}`).join("\n")}\n` }).stdout);
+  const only = missing.length ? changeMissing(marker.repo, missing, tipsThere) : undefined;
   if (only) stays(`its commit ${only.slice(0, 12)} is not on GitHub`);
 }
 
