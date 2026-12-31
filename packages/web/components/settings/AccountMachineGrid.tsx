@@ -8,7 +8,7 @@
 // writes. Opening an account to the line hosts goes through the review,
 // because line work then spends it.
 import { Network } from "lucide-react";
-import { worstUsagePercent } from "@codecast/shared/contracts";
+import { deviceDisplayName, worstUsagePercent } from "@codecast/shared/contracts";
 import { SettingsSection } from "./ui";
 import { useDevices } from "../DeviceBadge";
 import { useInboxStore } from "../../store/inboxStore";
@@ -35,7 +35,7 @@ export function AccountMachineGrid({ accounts }: { accounts: readonly GridDevice
   const { devices } = useDevices();
   const pool = useAccountPool();
   const setAccountDevices = useInboxStore((s) => s.setAccountDevices);
-  const machines = devices.map((d) => ({ device_id: d.device_id, label: d.display_name || d.label, is_remote: d.is_remote, line_host: d.line_host, online: d.online }));
+  const machines = devices.map((d) => ({ device_id: d.device_id, label: deviceDisplayName(d), is_remote: d.is_remote, line_host: d.line_host, online: d.online }));
   const { columns, rows } = accountMachineGrid({ machines, accounts, pool, now });
   if (rows.length === 0 || columns.length === 0) return null;
   const allIds = machines.map((m) => m.device_id);
