@@ -203,7 +203,7 @@ export const settingsZhCN: Record<string, string> = {
 
   // Change runs (Settings > Daemon)
   "Change runs": "变更运行",
-  "A change run typechecks, tests and reviews its change on one machine.": "每次变更运行都会在一台设备上对变更进行类型检查、测试和审查。",
+  "A change run takes a place here while it runs the repository's own checks on this machine.": "变更运行在此设备上执行仓库自己的检查时，会占用一个名额。",
   "Checked at once": "同时检查数",
   "A run sent here is refused as it starts, with the machines that take one.": "发到此设备的运行会在启动时被拒绝，并列出可接收的设备。",
   "Further runs wait in line, and each run's page shows its place.": "其余运行会排队等候，每次运行的页面会显示其排队位置。",

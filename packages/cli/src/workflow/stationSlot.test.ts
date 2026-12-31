@@ -9,6 +9,7 @@ import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { parseWorkflowFile, parseWorkflowSource, validateWorkflow } from "./parser.js";
 import { runWorkflow } from "./runner.js";
 import { NO_SLOT, withStationSlot } from "./stationSlot.js";
+import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
 import { onlySessionsLeft, placeUntilSessions, roundWaitWords, runRoundInLine, withRoundPlace } from "./roundPlace.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { machineSlotDir } from "../machineSlot.js";
@@ -312,7 +313,9 @@ describe("a station's machine slot", () => {
       import { machineMemoryProbe } from ${JSON.stringify(path.resolve(import.meta.dir, "../watcherMemory.ts"))};
       import { parseWorkflowSource } from ${JSON.stringify(path.resolve(import.meta.dir, "parser.ts"))};
       import { runWorkflow, stopRunOnSignals } from ${JSON.stringify(path.resolve(import.meta.dir, "runner.ts"))};
+      import { diskProbe } from ${JSON.stringify(path.resolve(import.meta.dir, "../diskFull.ts"))};
       machineMemoryProbe.read = () => null;
+      diskProbe.read = () => null;
       process.on("exit", () => fs.writeFileSync(${JSON.stringify(exited)}, "1"));
       const g = parseWorkflowSource(\`digraph g {
         start [shape=Mdiamond]
@@ -567,6 +570,22 @@ describe("a fan-out's round place", () => {
       globalThis.fetch = realFetch;
       fs.rmSync(root, { recursive: true, force: true });
     }
+  }, 60_000);
+
+  test("the shipped check segment: three runs on a machine that takes one are checked one after the other", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slot-check-segment-"));
+    const log = path.join(root, "log");
+    const run = (tag: string) => {
+      const g = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.check, root);
+      g.nodes.get("verify")!.script = `echo start ${tag} >> ${log}; sleep 0.3; echo end ${tag} >> ${log}`;
+      return runWorkflow(g, { cwd: root });
+    };
+    expect(await Promise.all(["one", "two", "three"].map(run))).toEqual(["completed", "completed", "completed"]);
+    const lines = fs.readFileSync(log, "utf-8").trim().split("\n");
+    expect(lines).toHaveLength(6);
+    for (let i = 0; i < 6; i += 2) expect(lines[i + 1]).toBe(lines[i]!.replace("start", "end"));
+    expect(logs.some((l) => l.includes("in line"))).toBe(true);
+    fs.rmSync(root, { recursive: true, force: true });
   }, 60_000);
 
   test("only branches that load the machine keep a round's place", () => {
