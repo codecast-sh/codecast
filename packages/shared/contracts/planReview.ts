@@ -93,6 +93,14 @@ export function planLookOf(card: { status: string; answer_index?: number; asker_
   return card.status === "dismissed" ? "dismissed" : "withdrawn";
 }
 
+/**
+ * Whether the session a plan's card asks in can no longer take the answer: it ended, was killed from the inbox, or is gone.
+ * The one rule the server answers by (convex answerPlanReview) and the bar reads (`asker_gone` on the card's row). A session a
+ * person only closed (isClosedSession) is alive and takes the answer, which wakes it, so it is not gone.
+ */
+export const planSessionGone = (conversation: { ended_at?: number | null; inbox_killed_at?: number | null } | null | undefined): boolean =>
+  !conversation || !!conversation.ended_at || !!conversation.inbox_killed_at;
+
 /** The one rule for a plan's page, its document's page and the phone: while an agent waits on the plan or is revising it, the page is read only and draws the round's own text, so what was read is what is approved. When nobody revises it (approved, taken back, ended) it is an ordinary plan again, edits show, and its document is what the page draws. */
 export const planUnderRevision = (look: PlanLook | null | undefined): boolean => look === "waiting" || look === "changes" || look === "dismissed";
 

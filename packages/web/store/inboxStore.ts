@@ -1680,6 +1680,8 @@ export type SessionDecisionItem = PlanReviewMark & {
   reask_at?: number;
   /** In the viewer's queue but for the viewer having Closed the session that asked it (convex askerEnded): out of every queue, and the queue feed's row alone to prune. */
   asker_ended?: boolean;
+  /** A plan review's open card whose session cannot take the answer: ended, killed or gone (shared planSessionGone). Sent on every feed's row, unlike `asker_ended`, which counts a closed session too. */
+  asker_gone?: boolean;
   /** An Ask first read of a passkey secret: its Approve confirms with a passkey. */
   touch_id?: boolean;
   blocking: boolean;

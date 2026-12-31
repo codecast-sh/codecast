@@ -143,17 +143,19 @@ export { toWire as planNoteWire };
  * (convex answerPlanReview) writes the session's message, so nothing is sent from here. `null` takes a refused press
  * back, and the server's row then says what the card is.
  */
-export function paintPlanAnswer(draft: { sessionDecisions: Record<string, any> }, decisionId: string, verdict: "approve" | "changes" | null): void {
+export function paintPlanAnswer(draft: { sessionDecisions: Record<string, any> }, decisionId: string, verdict: "approve" | "changes" | null, agentTabUser?: string): void {
   const row = draft.sessionDecisions[decisionId];
   if (!row?.plan_review) return;
   if (verdict === null) {
-    if (row.status === "answered") { row.status = "pending"; row.answer_index = undefined; row.resolved_at = undefined; }
+    if (row.status === "answered") { row.status = "pending"; row.answer_index = undefined; row.resolved_at = undefined; row.answered_by = undefined; }
     return;
   }
   if (row.status !== "pending") return;
   row.status = "answered";
   row.answer_index = verdict === "approve" ? 0 : 1;
   row.resolved_at = Date.now();
+  // The recorded route, painted as an ordinary card's is (inboxStore answerDecisionDraft): the person sees where it was answered at once.
+  if (agentTabUser !== undefined) row.answered_by = { kind: "user", id: agentTabUser, agent_tab: true };
 }
 
 /** The id of the one overview comment ("Comment on the plan") of a round. */
