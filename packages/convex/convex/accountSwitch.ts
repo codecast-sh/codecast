@@ -83,7 +83,7 @@ import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines } from
 import { refusesResume } from "./pendingMessageWrites";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, releaseInFlight, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
-import { oauthApprovalCode, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
+import { deviceDisplayName, oauthApprovalCode, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { repin, usageMayBlockAnyModel } from "./lib/modelRoom";
 import { runningClaudeModels } from "./lib/runningModels";
 import { withRecoveryWaits } from "./lib/recoveryWait";
@@ -2615,7 +2615,7 @@ export const listAccountProfiles = query({
       devices: shown
         .map((d) => ({
           device_id: d.device_id,
-          label: d.label,
+          label: deviceDisplayName({ ...d, label: d.label ?? "", platform: d.platform ?? "" }) || undefined,
           is_remote: d.is_remote === true,
           // A line host draws only the accounts opened to it, and refuses some.
           line_host: hostsLineWork(d),

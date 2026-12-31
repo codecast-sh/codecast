@@ -3,14 +3,14 @@
 // browser cannot reach the provider's API); whether that computer holds the
 // credential is credentials.ts.
 import { useState } from "react";
-import { cloudAgentSetupSentence, isCloudAgentCredentialKind, type CloudAgentProviderSpec, type CloudAgentSetupKind } from "@codecast/shared/contracts";
+import { cloudAgentSetupSentence, deviceDisplayName, isCloudAgentCredentialKind, type CloudAgentProviderSpec, type CloudAgentSetupKind } from "@codecast/shared/contracts";
 import { useDevices, type Device } from "../DeviceBadge";
 import { deviceManagedKeys } from "../../lib/useProviderKeyCommand";
 import { cloudAgentBlockOf, useCloudAgentConnected, useCloudAgentExpiry } from "./credentials";
 
 /** How a machine is named in cloud agent copy, before one is known too. */
 export function machineName(device: Device | null | undefined): string {
-  return device?.label ?? "your computer";
+  return device ? deviceDisplayName(device) : "your computer";
 }
 
 /**
