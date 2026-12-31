@@ -78,6 +78,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:autoSwitchCheck", account(32)], // the notice names the logins to the device's owner only
   ["accountSwitch.ts:codexCommand", account(2)], // the logins the person chose are matched against their own machine's saved ones
   ["accountSwitch.ts:codexMeterOf", account(2)],
+  ["lib/mainHistory.ts:mainCommitOf", git(1)],
   ["lib/recoveryParks.ts:codexLoginServes", account(3)],
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
@@ -191,7 +192,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["decisionThread.ts:mentionsIn", read(1, "the users field of a chat mention list holds ids")],
   ["deployCarries.ts:recordOutsideMerge", read(1, "a workflow_runs row")],
   ["deployRefs.ts:recentForTeam", read(1, "deploys rows and task projections of short id and title")],
-  ["deployTargets.ts:backfill", git(1)],
   ["deployTargetsState.ts:upsertMainCommits", git(1)],
   ["devices.ts:performReparentSessionToDevice", split(row(4, "a conversation row"), named(2))],
   ["emails/digest.ts:sweep", server(3, "the digest goes to the person's own address")],
@@ -215,7 +215,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["forkCopy.ts:advanceForkCopy", row(1, "a fork row")],
   ["githubApi.ts:syncRepositoryCommits", git(1)],
   ["githubWebhooks.ts:matchPRToConversation", row(1, "the conversation rows of the sessions already linked to the pull request")],
-  ["githubWebhooks.ts:processPushEvent", git(1)],
+  ["githubWebhooks.ts:recordPushPage", git(1)],
   ["googleOAuth.ts:connectionScopesForUser", google(1)],
   ["googleOAuth.ts:disconnect", google(1)],
   ["googleOAuth.ts:finishConfirm", other(1, "the pending Google grant's address binds revocation to that grant, even on a wrong-account confirmation")],
@@ -314,6 +314,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/accountAccess.ts:providerProvesEmail", match(1)],
   ["lib/temporaryScan.ts:readPage", row(1, "reads only the key fields of the last row to build a cursor")],
   ["lib/userRefs.ts:rowHolds", server(1, "looks at which fields of the row are filled and answers yes or no")],
+  ["lib/webhookPayload.ts:shortCommit", git(1)],
   ["lib/whiskEvents.ts:mailEventRef", mail(3)],
   ["lib/whiskEvents.ts:mailFilterAdmits", mail(1)],
   ["lib/whiskEvents.ts:parseWhiskMailEnvelope", mail(2)],

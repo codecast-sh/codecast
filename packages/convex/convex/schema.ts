@@ -6211,6 +6211,39 @@ export default defineSchema({
     .index("by_about", ["about"])
     .index("by_heard_at", ["heard_at"]),
 
+  // How far a push too large for one transaction has been recorded (githubWebhooks.processPushEvent). The row goes with
+  // its last page, when the delivery counts as processed.
+  github_push_progress: defineTable({
+    event_id: v.id("github_webhook_events"),
+    // Where the push goes in main's order, as its first page found it (deployTargetsCi.mainPlaceOf).
+    place: v.number(),
+    // Commits recorded, how many of them were new, whether any took a place on main, and the session of the first that has one.
+    commits: v.number(),
+    created: v.number(),
+    stamped: v.boolean(),
+    conversation_id: v.optional(v.id("conversations")),
+    // Its changes (lib/codeChangeLanded.recordPushLanded): commits searched, the changes they carry, how many of those are
+    // stamped, and commits read for reverts.
+    landing: v.object({
+      found: v.number(),
+      groups: v.array(v.object({ change_id: v.id("code_changes"), again: v.boolean(), at: v.array(v.number()) })),
+      landed: v.number(),
+      reverted: v.number(),
+    }),
+    updated_at: v.number(),
+  }).index("by_event", ["event_id"]),
+
+  // A repository's main read back from GitHub because a commit was missing from it (mainReadback.ts): one row per missing
+  // commit, so a read that cannot help is not made again and again.
+  main_readbacks: defineTable({
+    repository: v.string(),
+    sha: v.string(),
+    asked_at: v.number(),
+    // Why reading cannot find it, or why the last read failed. Neither: it is being read, or was found.
+    cannot: v.optional(v.string()),
+    error: v.optional(v.string()),
+  }).index("by_repository", ["repository"]),
+
   // Pull request comments deleted on GitHub, so an older event of one that comes late does not store it again
   // (lib/githubDeletedComments.ts). Kept a week.
   github_deleted_comments: defineTable({

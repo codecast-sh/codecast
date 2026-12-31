@@ -208,41 +208,67 @@ export async function recordBranchHead(ctx: Ctx, push: { ref: string; after?: st
 }
 
 type PushedCommit = { sha: string; message: string; branch?: string | null };
+/** How far a push's changes are recorded: commits searched, each change with its commits' places in the push, changes stamped, commits read for reverts. */
+export type PushLandingProgress = { found: number; groups: Array<{ change_id: Id<"code_changes">; again: boolean; at: number[] }>; landed: number; reverted: number };
+export const noPushLanding = (): PushLandingProgress => ({ found: 0, groups: [], landed: 0, reverted: 0 });
 const isMerge = (message: string) => /^Merge (?:pull request|branch|remote-tracking branch|commit) /.test(message);
 
 /**
  * A push to the default branch, its commits in order. Every commit's changes are found before any is stamped, since the
  * first commit of a branch closes the lookup its others need. A change's base is the commit under its first one, known
  * only while its commits follow one another and no merge sits among them. Then the reverts among them.
+ *
+ * It goes on from `progress`, which it moves, while `room` lets it: all is recorded once `progress.reverted` is the
+ * number of commits. The whole push is searched before the first stamp however many calls that takes, so no change is
+ * split between them. `branchOf` reads the branch of a commit that comes without one.
  */
-export async function recordPushLanded(ctx: Ctx, push: { repository: string; team_id?: Id<"teams">; into: string; before?: string; at: number; commits: ReadonlyArray<PushedCommit> }): Promise<CodeChange[]> {
+export async function recordPushLanded(
+  ctx: Ctx,
+  push: { repository: string; team_id?: Id<"teams">; into: string; before?: string; at: number; commits: ReadonlyArray<PushedCommit>; branchOf?: (sha: string) => Promise<string | null | undefined> },
+  progress: PushLandingProgress = noPushLanding(),
+  room: () => Promise<boolean> = async () => true,
+): Promise<CodeChange[]> {
   const { repository, team_id, into, at, commits } = push;
-  const landing_runs = await landingRunsIn(ctx, normalizeRepository(repository));
-  // A repository with no change on record has none to land or to take back.
-  if (!landing_runs.length && !(await ctx.db.query("code_changes").withIndex("by_repository_branch", (q: any) => q.eq("repository", normalizeRepository(repository))).first())) return [];
-  const groups = new Map<string, { found: Found; at: number[] }>();
-  const pushed = new Set(commits.map((c) => c.sha));
-  for (const [i, c] of commits.entries()) {
-    for (const found of await foundChanges(ctx, { repository, team_id, sha: c.sha, at, pushed, landing_runs, message: c.message, branch: c.branch === into ? null : c.branch })) {
-      const key = String(found.change._id);
-      const group = groups.get(key) ?? { found, at: [] };
-      group.at.push(i);
-      group.found.again ||= found.again;
-      groups.set(key, group);
+  if (progress.found < commits.length) {
+    const landing_runs = await landingRunsIn(ctx, normalizeRepository(repository));
+    // A repository with no change on record has none to land or to take back.
+    if (!landing_runs.length && !(await ctx.db.query("code_changes").withIndex("by_repository_branch", (q: any) => q.eq("repository", normalizeRepository(repository))).first())) {
+      progress.found = progress.reverted = commits.length;
+      return [];
+    }
+    const pushed = new Set(commits.map((c) => c.sha));
+    for (; progress.found < commits.length; progress.found++) {
+      if (!(await room())) return [];
+      const c = commits[progress.found]!;
+      const branch = c.branch ?? (await push.branchOf?.(c.sha));
+      for (const { change, again } of await foundChanges(ctx, { repository, team_id, sha: c.sha, at, pushed, landing_runs, message: c.message, branch: branch === into ? null : branch })) {
+        let group = progress.groups.find((g) => same(g.change_id, change._id));
+        if (!group) progress.groups.push((group = { change_id: change._id, again, at: [] }));
+        group.at.push(progress.found);
+        group.again ||= again;
+      }
     }
   }
   const stamped: CodeChange[] = [];
-  for (const { found, at: on } of groups.values()) {
+  for (; progress.landed < progress.groups.length; progress.landed++) {
+    if (!(await room())) return stamped;
+    const { change_id, again, at: on } = progress.groups[progress.landed]!;
+    const found: CodeChange | null = await ctx.db.get(change_id);
+    if (!found) continue;
     const first = on[0]!, last = on[on.length - 1]!;
     const whole = last - first + 1 === on.length;
     const under = first === 0 ? push.before : commits.slice(0, last + 1).some((c) => isMerge(c.message)) ? undefined : commits[first - 1]!.sha;
-    const change = await stamp(ctx, found, {
+    const change = await stamp(ctx, { change: found, again }, {
       repository, team_id, into, at, sha: commits[last]!.sha, message: commits[last]!.message, shas: on.map((i) => commits[i]!.sha),
       ...(whole && under && !/^0+$/.test(under) ? { base_sha: under } : {}),
     });
     if (change) stamped.push(change);
   }
-  for (const c of commits) await recordChangeReverted(ctx, { repository, team_id, sha: c.sha, message: c.message, at });
+  for (; progress.reverted < commits.length; progress.reverted++) {
+    if (!(await room())) return stamped;
+    const c = commits[progress.reverted]!;
+    await recordChangeReverted(ctx, { repository, team_id, sha: c.sha, message: c.message, at });
+  }
   return stamped;
 }
 

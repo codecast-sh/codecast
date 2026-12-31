@@ -19,7 +19,8 @@
 import { fitWebhookPayload } from "./lib/webhookPayload";
 import { noteDeletedOnGithub, wasDeletedOnGithub } from "./lib/githubDeletedComments";
 import { recordLanded, releaseHeld } from "./lib/taskLanded";
-import { recordBranchHead, recordPushLanded } from "./lib/codeChangeLanded";
+import { noPushLanding, recordBranchHead, recordPushLanded } from "./lib/codeChangeLanded";
+import { pageRoom } from "./lib/pageBudget";
 import { tasksOnBranch } from "./lib/unlandedChange";
 import { v } from "convex/values";
 import { githubTokenFor } from "./lib/sealedPlaces";
@@ -28,13 +29,14 @@ import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
 import { enqueueFromWebhook } from "./ciLeases";
 import { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import { resolveActorUserIdForTeam } from "./pull_requests";
 import { authorFieldsToWrite, authorFromPayloadUser } from "./lib/pullRequestAuthorFields";
 import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
 import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "./mainRed";
 import { liftEndedPauses } from "./deployRollback";
-import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, mainPlaceOf, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, kickAutoDeploy, mainPlaceOf, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
 import { parseReleaseTag } from "@codecast/shared/changes";
@@ -1574,189 +1576,229 @@ export async function recordTagPush(
   return skip("Tag recorded as a release");
 }
 
+type PushResult = { success: boolean; reason?: string; commits_created?: number; more?: boolean };
+
+/**
+ * A push. One that fits a transaction is recorded in it; a larger one a page at a time (lib/pageBudget), each going on
+ * from where the last committed (github_push_progress), and it counts as processed only with its last page. A page that
+ * fails is tried again by the late sweep, which runs the pages itself (`inline`); otherwise each schedules the next.
+ * Running it again at any point repeats nothing.
+ */
 export const processPushEvent = internalMutation({
   args: {
     event_id: v.id("github_webhook_events"),
+    inline: v.optional(v.boolean()),
   },
-  handler: async (ctx, args): Promise<{ success: boolean; reason?: string; commits_created?: number }> => {
+  handler: async (ctx, args): Promise<PushResult> => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false, reason: "Event not found" };
     if (event.processed) return { success: false, reason: "Already processed" };
-    await ctx.db.patch(args.event_id, { processed: true });
-
-    const payload = JSON.parse(event.payload) as any;
-    const repository: string = normalizeRepository(payload.repository?.full_name);
-    const commits: any[] = payload.commits ?? [];
-    const ref: string = payload.ref ?? "";
-
-    const arrivedAt = event.created_at ?? Date.now();
-    const pushedAt = pushTime(payload, arrivedAt);
-
-    // A tag push usually carries no commits (they arrived on the branch), so
-    // it is read before the empty-push check below.
-    if (repository && ref.startsWith("refs/tags/")) {
-      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), lateMadeAt(pushedAt, arrivedAt) ?? arrivedAt);
+    const result = await recordPushPage(ctx, event);
+    if (!result.more) await ctx.db.patch(event._id, { processed: true });
+    else {
+      // The tries count the page they are for.
+      if (event.late_tries) await ctx.db.patch(event._id, { late_tries: undefined });
+      if (!args.inline) await ctx.scheduler.runAfter(0, internal.githubWebhooks.processPushEvent, { event_id: event._id });
     }
-    if (repository) await recordBranchHead(ctx, { ref, after: payload.after, commits: commits.length, repository, at: pushedAt });
-    if (!repository || commits.length === 0) {
-      return { success: true, reason: "No commits in push event", commits_created: 0 };
-    }
-    if (!ref.startsWith("refs/heads/")) {
-      return { success: true, reason: "Not a branch push", commits_created: 0 };
-    }
+    return result;
+  },
+});
 
-    const branch = ref.replace("refs/heads/", "");
-    if (branch === payload.repository?.default_branch) await repostOnJudgesPush(ctx, repository, commits);
-    const teamId = await resolveTeamForRepository(ctx, repository);
-    if (!teamId) return { success: true, reason: "No installation for this repository", commits_created: 0 };
+async function recordPushPage(ctx: MutationCtx, event: Doc<"github_webhook_events">): Promise<PushResult> {
+  const payload = JSON.parse(event.payload) as any;
+  const repository: string = normalizeRepository(payload.repository?.full_name);
+  const commits: any[] = payload.commits ?? [];
+  const ref: string = payload.ref ?? "";
 
-    const pusher: string | undefined = payload.pusher?.name ?? payload.sender?.login;
-    // The sender's id is the pusher's only when the pusher name is the sender's login (a deploy key or a bot names someone else).
-    const senderId = pusher && String(payload.sender?.login).toLowerCase() === pusher.toLowerCase() ? payload.sender?.id : undefined;
-    const pusherId = pusher ? await resolveActorUserIdForTeam(ctx, teamId, pusher, senderId) : null;
-    const pusherAvatar: string | undefined = payload.sender?.avatar_url;
-    const branchLinks = await resolveTaskLinks(ctx, extractTaskShortIds(branch), { userId: pusherId, teamId });
+  const arrivedAt = event.created_at ?? Date.now();
+  const pushedAt = pushTime(payload, arrivedAt);
 
-    let created = 0;
-    let firstConversation: Id<"conversations"> | undefined;
-    const onMain: Id<"commits">[] = [], landed: Array<{ sha: string; message: string; branch?: string }> = [];
-    const place = branch === payload.repository?.default_branch ? await mainPlaceOf(ctx, repository, payload.before, pushedAt) : pushedAt;
-    // Who put these commits on the default branch: GitHub authenticates the pusher, never the author.
-    const pushedBy = branch === payload.repository?.default_branch ? pusher : undefined;
-    for (const commit of commits) {
-      const sha: string = commit.id;
-      const message: string = commit.message ?? "";
-      const added = commit.added?.length ?? 0;
-      const removed = commit.removed?.length ?? 0;
-      const modified = commit.modified?.length ?? 0;
-      // The file list, so the activity block can read which area a commit
-      // landed on (lib/orgActivity.commitAreaPrefixes). A push payload names
-      // the files but not their line counts; those stay zero.
-      const files = pushCommitFiles(commit);
-      // The payload lists every changed file: none is an empty commit, kept as `[]` (it ships nowhere); no lists, unknown.
-      const filesKnown = [commit.added, commit.modified, commit.removed].some(Array.isArray);
+  // A tag push usually carries no commits (they arrived on the branch), so
+  // it is read before the empty-push check below.
+  if (repository && ref.startsWith("refs/tags/")) {
+    return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), lateMadeAt(pushedAt, arrivedAt) ?? arrivedAt);
+  }
+  const partly = await ctx.db.query("github_push_progress").withIndex("by_event", (q) => q.eq("event_id", event._id)).first();
+  if (repository && !partly) await recordBranchHead(ctx, { ref, after: payload.after, commits: commits.length, repository, at: pushedAt });
+  if (!repository || commits.length === 0) {
+    return { success: true, reason: "No commits in push event", commits_created: 0 };
+  }
+  if (!ref.startsWith("refs/heads/")) {
+    return { success: true, reason: "Not a branch push", commits_created: 0 };
+  }
 
-      const links = await resolveTaskLinksFromText(ctx, { userId: pusherId, teamId }, message, branch);
-      // A Codecast-Session trailer is the session's own word on which session
-      // made the commit, so it beats every guess below. A push carries no
-      // proof of who wrote the trailer, so it links only a session the team
-      // may read, and replaces a link already on the row only when both name
-      // the same person (conversationFromSessionTrailer). Otherwise: GitHub marks a commit it has already
-      // seen on another ref `distinct: false`: it arrived on this branch by a
-      // merge (usually main merged in), so the session sitting on the branch
-      // did not write it. Only its own edit row may claim it.
-      const existing = await ctx.db
-        .query("commits")
-        .withIndex("by_sha", (q: any) => q.eq("sha", sha))
-        .first();
-      const fromTrailer = await conversationFromSessionTrailer(ctx, message, { teamId, current: existing?.conversation_id });
-      const conversationId = fromTrailer ?? await conversationForCommit(ctx, sha, commit.distinct === false ? undefined : branch, { userId: pusherId, teamId });
-      if (!firstConversation) firstConversation = conversationId;
+  const branch = ref.replace("refs/heads/", "");
+  const toMain = branch === payload.repository?.default_branch;
+  if (toMain && !partly) await repostOnJudgesPush(ctx, repository, commits);
+  const teamId = await resolveTeamForRepository(ctx, repository);
+  if (!teamId) return { success: true, reason: "No installation for this repository", commits_created: 0 };
 
-      let commitId: Id<"commits">;
-      if (existing) {
-        commitId = existing._id;
-        await ctx.db.patch(existing._id, {
-          team_id: existing.team_id ?? teamId,
-          branch: existing.branch ?? branch,
-          author_login: existing.author_login ?? commit.author?.username,
-          author_avatar_url: existing.author_avatar_url ?? pusherAvatar,
-          conversation_id: fromTrailer ?? existing.conversation_id ?? conversationId,
-          task_ids: existing.task_ids?.length ? existing.task_ids : links.task_ids,
-          files: existing.files?.length ? existing.files : files.length || filesKnown ? files : existing.files,
-          ...(!existing.pushed_by && pushedBy ? { pushed_by: pushedBy } : {}),
-        });
-      } else {
-        commitId = await ctx.db.insert("commits", {
-          sha,
-          message,
-          author_name: commit.author?.name || commit.author?.username || "Unknown",
-          author_email: commit.author?.email || "",
-          timestamp: commit.timestamp ? new Date(commit.timestamp).getTime() : Date.now(),
-          files_changed: added + removed + modified,
-          insertions: added + modified,
-          deletions: removed,
-          repository,
-          team_id: teamId,
-          branch,
-          author_login: commit.author?.username,
-          author_avatar_url: pusherAvatar,
-          conversation_id: conversationId,
-          task_ids: links.task_ids.length ? links.task_ids : undefined,
-          files: files.length || filesKnown ? files : undefined,
-          ...(pushedBy ? { pushed_by: pushedBy } : {}),
-        });
-        created++;
-      }
-      if (conversationId) await makePermanent(ctx, conversationId, "commit");
-      await markCommitDirty(ctx, commitId);
-      if (branch === payload.repository?.default_branch) onMain.push(commitId);
-      // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
-      if (branch === payload.repository?.default_branch) {
-        const landing = [...(existing?.task_ids ?? []), ...links.task_ids, ...(await tasksOnBranch(ctx, existing?.branch, repository))];
-        landed.push({ sha, message, branch: existing?.branch });
-        await recordLanded(ctx, landing, { sha, at: arrivedAt, repository, branch }, { branch: existing?.branch, message }, { landedAt: place, ownAt: landedBy(place, arrivedAt) });
-      }
+  const pusher: string | undefined = payload.pusher?.name ?? payload.sender?.login;
+  // The sender's id is the pusher's only when the pusher name is the sender's login (a deploy key or a bot names someone else).
+  const senderId = pusher && String(payload.sender?.login).toLowerCase() === pusher.toLowerCase() ? payload.sender?.id : undefined;
+  const pusherId = pusher ? await resolveActorUserIdForTeam(ctx, teamId, pusher, senderId) : null;
+  const pusherAvatar: string | undefined = payload.sender?.avatar_url;
+  const branchLinks = await resolveTaskLinks(ctx, extractTaskShortIds(branch), { userId: pusherId, teamId });
 
-      await recordExternalEvent(ctx, {
-        source: "github",
-        team_id: teamId,
-        repository,
-        kind: "commit",
-        actor_login: commit.author?.username ?? pusher,
-        actor_avatar_url: pusherAvatar,
-        title: message.split("\n")[0].slice(0, 200),
-        url: commitUrl(repository, sha),
-        sha,
-        branch,
-        commit_id: commitId,
-        conversation_id: conversationId,
-        task_ids: links.task_ids,
-        plan_ids: links.plan_ids,
-        project_ids: links.project_ids,
-        meta: { additions: added + modified, deletions: removed, files_changed: added + removed + modified },
-        dedupe_key: `commit:${sha}`,
-        // When the delivery came, as its landing is stamped above: a branch and main pushed together keep their order.
-        created_at: event.created_at,
-        happened_at: pushedAt,
+  const progress: Omit<Doc<"github_push_progress">, "_id" | "_creationTime" | "event_id" | "updated_at"> = partly
+    ? { place: partly.place, commits: partly.commits, created: partly.created, stamped: partly.stamped, conversation_id: partly.conversation_id, landing: partly.landing }
+    : { place: toMain ? await mainPlaceOf(ctx, repository, payload.before, pushedAt) : pushedAt, commits: 0, created: 0, stamped: false, landing: noPushLanding() };
+  const place = progress.place;
+  const room = pageRoom(ctx, event.late_tries);
+  const from = progress.commits;
+  const onMain: Id<"commits">[] = [];
+  const pushed: string = payload.after ?? commits[commits.length - 1].id;
+  // Who put these commits on the default branch: GitHub authenticates the pusher, never the author.
+  const pushedBy = toMain ? pusher : undefined;
+  while (progress.commits < commits.length && (await room())) {
+    const commit = commits[progress.commits++];
+    const sha: string = commit.id;
+    const message: string = commit.message ?? "";
+    const added = commit.added?.length ?? 0;
+    const removed = commit.removed?.length ?? 0;
+    const modified = commit.modified?.length ?? 0;
+    // The file list, so the activity block can read which area a commit
+    // landed on (lib/orgActivity.commitAreaPrefixes). A push payload names
+    // the files but not their line counts; those stay zero.
+    const files = pushCommitFiles(commit);
+    // The payload lists every changed file: none is an empty commit, kept as `[]` (it ships nowhere); no lists, unknown.
+    const filesKnown = [commit.added, commit.modified, commit.removed].some(Array.isArray);
+
+    const links = await resolveTaskLinksFromText(ctx, { userId: pusherId, teamId }, message, branch);
+    // A Codecast-Session trailer is the session's own word on which session
+    // made the commit, so it beats every guess below. A push carries no
+    // proof of who wrote the trailer, so it links only a session the team
+    // may read, and replaces a link already on the row only when both name
+    // the same person (conversationFromSessionTrailer). Otherwise: GitHub marks a commit it has already
+    // seen on another ref `distinct: false`: it arrived on this branch by a
+    // merge (usually main merged in), so the session sitting on the branch
+    // did not write it. Only its own edit row may claim it.
+    const existing = await ctx.db
+      .query("commits")
+      .withIndex("by_sha", (q: any) => q.eq("sha", sha))
+      .first();
+    const fromTrailer = await conversationFromSessionTrailer(ctx, message, { teamId, current: existing?.conversation_id });
+    const conversationId = fromTrailer ?? await conversationForCommit(ctx, sha, commit.distinct === false ? undefined : branch, { userId: pusherId, teamId });
+    if (!progress.conversation_id) progress.conversation_id = conversationId;
+
+    let commitId: Id<"commits">;
+    if (existing) {
+      commitId = existing._id;
+      await ctx.db.patch(existing._id, {
+        team_id: existing.team_id ?? teamId,
+        branch: existing.branch ?? branch,
+        author_login: existing.author_login ?? commit.author?.username,
+        author_avatar_url: existing.author_avatar_url ?? pusherAvatar,
+        conversation_id: fromTrailer ?? existing.conversation_id ?? conversationId,
+        task_ids: existing.task_ids?.length ? existing.task_ids : links.task_ids,
+        files: existing.files?.length ? existing.files : files.length || filesKnown ? files : existing.files,
+        ...(!existing.pushed_by && pushedBy ? { pushed_by: pushedBy } : {}),
       });
+    } else {
+      commitId = await ctx.db.insert("commits", {
+        sha,
+        message,
+        author_name: commit.author?.name || commit.author?.username || "Unknown",
+        author_email: commit.author?.email || "",
+        timestamp: commit.timestamp ? new Date(commit.timestamp).getTime() : Date.now(),
+        files_changed: added + removed + modified,
+        insertions: added + modified,
+        deletions: removed,
+        repository,
+        team_id: teamId,
+        branch,
+        author_login: commit.author?.username,
+        author_avatar_url: pusherAvatar,
+        conversation_id: conversationId,
+        task_ids: links.task_ids.length ? links.task_ids : undefined,
+        files: files.length || filesKnown ? files : undefined,
+        ...(pushedBy ? { pushed_by: pushedBy } : {}),
+      });
+      progress.created++;
     }
-
-    // Main's order, for each target's waiting queue (deploys.md DP12).
-    if (onMain.length) await stampMainOrder(ctx, onMain, place);
-    // Each change those commits carry has landed (changes.md CH9).
-    if (landed.length) await recordPushLanded(ctx, { repository, team_id: teamId, into: branch, before: payload.before, at: pushedAt, commits: landed });
+    if (conversationId) await makePermanent(ctx, conversationId, "commit");
+    await markCommitDirty(ctx, commitId);
+    if (toMain) onMain.push(commitId);
+    // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
+    if (toMain) {
+      const landing = [...(existing?.task_ids ?? []), ...links.task_ids, ...(await tasksOnBranch(ctx, existing?.branch, repository))];
+      await recordLanded(ctx, landing, { sha, at: arrivedAt, repository, branch }, { branch: existing?.branch, message }, { landedAt: place, ownAt: landedBy(place, arrivedAt) });
+    }
 
     await recordExternalEvent(ctx, {
       source: "github",
       team_id: teamId,
       repository,
-      kind: "push",
-      actor_login: pusher,
+      kind: "commit",
+      actor_login: commit.author?.username ?? pusher,
       actor_avatar_url: pusherAvatar,
-      title: `Pushed ${commits.length} commit${commits.length === 1 ? "" : "s"} to ${branch}`,
-      summary: commits[0]?.message?.split("\n")[0]?.slice(0, 200),
-      url: payload.compare ?? commitUrl(repository, payload.after ?? commits[commits.length - 1].id),
-      sha: payload.after,
+      title: message.split("\n")[0].slice(0, 200),
+      url: commitUrl(repository, sha),
+      sha,
       branch,
-      conversation_id: firstConversation,
-      task_ids: branchLinks.task_ids,
-      plan_ids: branchLinks.plan_ids,
-      project_ids: branchLinks.project_ids,
-      meta: { commit_count: commits.length },
-      dedupe_key: `push:${repository}:${branch}:${payload.after ?? commits[commits.length - 1].id}`,
+      commit_id: commitId,
+      conversation_id: conversationId,
+      task_ids: links.task_ids,
+      plan_ids: links.plan_ids,
+      project_ids: links.project_ids,
+      meta: { additions: added + modified, deletions: removed, files_changed: added + removed + modified },
+      dedupe_key: `commit:${sha}`,
+      // When the delivery came, as its landing is stamped above: a branch and main pushed together keep their order.
+      created_at: event.created_at,
+      happened_at: pushedAt,
     });
+  }
 
-    // A push to a base branch leaves every PR aimed at it a little further
-    // behind, and GitHub says nothing about that. Ask again shortly.
-    // A sweep stands down when a later push has moved the branch by the time it
-    // runs (lib/baseSweep SweepBase), so pushes inside the delay share one sweep.
-    const pushed: string = payload.after ?? commits[commits.length - 1].id;
-    await scheduleBaseSweep(ctx, repository, { branch, sha: pushed }, BASE_PUSH_SWEEP_DELAY_MS);
+  // Main's order, for each target's waiting queue (deploys.md DP12). It is whole with the last commit: only then is
+  // what waits on main known, and the automatic check runs.
+  const ordered = progress.commits === commits.length;
+  if (onMain.length) {
+    if (await stampMainOrder(ctx, onMain, place + from, { head: pushed })) progress.stamped = true;
+    if (ordered && progress.stamped) await kickAutoDeploy(ctx, repository);
+  }
+  // Each change those commits carry has landed (changes.md CH9).
+  if (toMain && ordered) {
+    await recordPushLanded(ctx, {
+      repository, team_id: teamId, into: branch, before: payload.before, at: pushedAt,
+      commits: commits.map((c) => ({ sha: c.id, message: c.message ?? "" })),
+      branchOf: async (sha) => (await ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", sha)).first())?.branch,
+    }, progress.landing, room);
+  }
+  if (!ordered || (toMain && progress.landing.reverted < commits.length)) {
+    if (partly) await ctx.db.patch(partly._id, { ...progress, updated_at: Date.now() });
+    else await ctx.db.insert("github_push_progress", { event_id: event._id, ...progress, updated_at: Date.now() });
+    return { success: true, commits_created: progress.created, more: true };
+  }
+  if (partly) await ctx.db.delete(partly._id);
 
-    return { success: true, commits_created: created };
-  },
-});
+  await recordExternalEvent(ctx, {
+    source: "github",
+    team_id: teamId,
+    repository,
+    kind: "push",
+    actor_login: pusher,
+    actor_avatar_url: pusherAvatar,
+    title: `Pushed ${commits.length} commit${commits.length === 1 ? "" : "s"} to ${branch}`,
+    summary: commits[0]?.message?.split("\n")[0]?.slice(0, 200),
+    url: payload.compare ?? commitUrl(repository, payload.after ?? commits[commits.length - 1].id),
+    sha: payload.after,
+    branch,
+    conversation_id: progress.conversation_id,
+    task_ids: branchLinks.task_ids,
+    plan_ids: branchLinks.plan_ids,
+    project_ids: branchLinks.project_ids,
+    meta: { commit_count: commits.length },
+    dedupe_key: `push:${repository}:${branch}:${payload.after ?? commits[commits.length - 1].id}`,
+  });
+
+  // A push to a base branch leaves every PR aimed at it a little further
+  // behind, and GitHub says nothing about that. Ask again shortly.
+  // A sweep stands down when a later push has moved the branch by the time it
+  // runs (lib/baseSweep SweepBase), so pushes inside the delay share one sweep.
+  await scheduleBaseSweep(ctx, repository, { branch, sha: pushed }, BASE_PUSH_SWEEP_DELAY_MS);
+
+  return { success: true, commits_created: progress.created };
+}
 
 /**
  * Stamp tasks.landed from commits already received (lib/taskLanded): a repository's commits on its default branch

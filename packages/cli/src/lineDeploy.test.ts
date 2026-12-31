@@ -667,6 +667,9 @@ describe("cast line deploy targets", () => {
     const q = { ...queue, commits: 4, shown: 0 };
     const t = { name: "production", repository: "acme/app", runs: "here", policy: "auto", live, open: null, queue: q, dev_push: null, auto_held: { why: "dp-8 failed on 1a2b3c4", at: NOW - 2 * 3_600_000 }, behind: null };
     const pause = { repository: "acme/app", by: "Ana", reason: "work goes out in batches", at: NOW - 3 * 3_600_000, lifts: "Ana lifts it.", rollback: null, until: null };
+    const unknown = formatTargets({ targets: [{ ...t, queue: { ...q, known: false, commits: 0, shown: 0, groups: [] }, auto_held: { why: "main is being read back from GitHub", at: NOW - 60_000 } }] }, NOW);
+    expect(unknown).toContain("waiting: unknown");
+    expect(unknown).toContain("not sent: main is being read back from GitHub (since 1m ago)");
     const paused = formatTargets({ targets: [t, { ...t, name: "box", runs: "push", policy: "press", auto_held: null }], productions: [{ repository: "acme/app", pause }] }, NOW);
     expect(paused).toStartWith("acme/app: production paused by Ana: work goes out in batches. Ana lifts it. Paused 3h ago");
     expect(paused.match(/held: production is paused/g)).toHaveLength(1);
