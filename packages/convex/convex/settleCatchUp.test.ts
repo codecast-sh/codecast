@@ -114,18 +114,21 @@ test("an ask from before verdicts named their wording is judged again from what 
   expect(old.tail[0]).toEqual({ role: "assistant", content: question, isFinal: false });
   expect(old.tail.filter((m) => m.isFinal).map((m) => m.content)).toEqual(["Logged box 19."]);
   const shows = (s: typeof old) => s.tail.some((m) => m.content === question);
-  // A verdict that names its wording hands on the ask itself; one the person has answered hands on nothing.
+  // So is an ask an older wording found.
+  const outworded = await read({ settle_verdict_wording: 1 });
+  expect([outworded.context.openAsk, shows(outworded)]).toEqual([null, true]);
+  // A verdict of this wording hands on the ask itself; one the person has answered hands on nothing.
   const stamped = await read({ settle_verdict_wording: SETTLE_WORDING });
   expect([stamped.context.openAsk, shows(stamped)]).toEqual(["Choose a date to book", false]);
   const answered = await read({ last_person_turn_at: at + 5 });
   expect([answered.context.openAsk, shows(answered)]).toEqual([null, false]);
 });
 
-test("an ask is carried over until the person writes or the agent pins done, and never from the old wording", () => {
+test("an ask is carried over until the person writes or the agent pins done, and never from an older wording", () => {
   const row = { settle_verdict: "needs_input", settle_verdict_at: 9, settle_verdict_wording: SETTLE_WORDING, settle_ask: { need: "decision" as const, text: "Approve the wording" }, last_turn_origin: "machine" as const };
   const ask = (patch: Record<string, unknown> = {}) => unansweredAsk({ ...row, ...patch } as any);
   expect(ask()).toBe("Approve the wording");
-  expect(ask({ settle_verdict_wording: 1 })).toBe("Approve the wording");
+  expect(ask({ settle_verdict_wording: 1 })).toBeNull();
   expect(ask({ settle_verdict_wording: undefined })).toBeNull();
   expect(ask({ last_person_turn_at: 10 })).toBeNull();
   expect(ask({ thread_state_status: "done", thread_state_at: 11 })).toBeNull();
