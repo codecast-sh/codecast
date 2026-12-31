@@ -9,7 +9,9 @@ import { armedTriggerKindFor, liveTasksOf, type ArmedTriggerKind } from "../dorm
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { TRIGGER_PROFILE_FIELDS } from "@codecast/shared/contracts/triggerAgent";
 import { hostedHomeStamp } from "../assistant/routines";
+import { canAccessConversation } from "./access";
 import { makePermanent } from "./accessKeys";
+import { inheritNoMemory, noMemoryFor } from "./sessionStarts";
 import { withTriggerWakeBatch } from "./parkedWake";
 import { roleAgendaWanted } from "./orgOwnership";
 import { nextCadenceRun } from "@platform/assistant/cadence";
@@ -358,6 +360,7 @@ export async function stampRunConversation(
     if (parentConv && parentConv.user_id.toString() === userId.toString()) {
       patch.parent_conversation_id = parent;
       patch.is_subagent = true;
+      Object.assign(patch, inheritNoMemory(parentConv));
     } else if (
       (firstStamp || opts.backfill) &&
       task.schedule_type !== "once" &&
@@ -367,6 +370,9 @@ export async function stampRunConversation(
     ) {
       patch.inbox_stashed_at = Date.now();
     }
+  } else if (firstStamp && !conv.no_memory) {
+    // Born with its parent already linked: the flag comes from that parent the first time the run is stamped.
+    Object.assign(patch, await noMemoryFor(ctx, undefined, conv.parent_conversation_id));
   }
   if (opts.spawned && beganWithThisRun(task, conv)) Object.assign(patch, runPinsOf(task, conv));
   if (Object.keys(patch).length > 0) {
@@ -760,4 +766,11 @@ export async function recordPrecheckSkip(
     parked_run_session_uuid: undefined, // the claim kept it for a launch, and this firing launched nothing: the next one starts new
     ...fields,
   });
+}
+
+/** The conversation `id` names, or null when the caller cannot read it. */
+export async function accessibleConversationId(ctx: { db: any }, userId: Id<"users">, id: string): Promise<Id<"conversations"> | null> {
+  const convId = ctx.db.normalizeId("conversations", id);
+  const conv = convId ? await ctx.db.get(convId) : null;
+  return conv && (await canAccessConversation(ctx, userId, conv)) ? convId : null;
 }

@@ -51,7 +51,7 @@ function withChangeLog(ctx: any): any {
   // search row in step (lib/decisionParkWake.ts too).
   // The reference index reads the written decision, after normalization. The inner layers see well-formed strings (lib/wellFormed.ts)
   // and remote addresses without userinfo (lib/remoteAddressDb.ts).
-  const wrapped: any = { ...withLiveSignIn(ctx), db: makeDecisionPageReferencesDb(makeRemoteAddressDb(makeWellFormedDb(makeDecisionSearchDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))), ctx.db) };
+  const wrapped: any = { ...withLiveSignIn(ctx), db: makeDecisionPageReferencesDb(makeRemoteAddressDb(makeWellFormedDb(makeDecisionSearchDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db, ctx.scheduler), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))), ctx.db) };
   wrapped[SYNC_ACK] = collector;
   return wrapped;
 }

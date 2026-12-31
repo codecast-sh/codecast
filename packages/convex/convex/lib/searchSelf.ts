@@ -1,8 +1,16 @@
 // Which sessions a search's caller is, and which sessions are its workers.
 // Shared by searchForCLI and findSimilar (cast search, cast context, cast ask),
-// so "leave out the caller" means the same thing on every path.
+// so "leave out the caller" means the same thing on every path. It also holds
+// the rule for what an agent's search leaves out for sessions started without
+// memory (lib/noMemory.ts): here and not in a file of its own because
+// conversations.ts loads this one already, and its closure budget
+// (entryClosure.test.ts) has no room for another. What a new session takes from
+// its parents is in lib/sessionStarts.ts.
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
+import { leavesNoMemory, sessionLeftOut } from "./sessionStarts";
+
+export { hiddenSessions, leavesNoMemory, sessionLeftOut } from "./sessionStarts";
 
 // The session a worker's results belong under: a subagent's parent, or the
 // primary session of the workflow run a workflow sub ran in. One lookup per
@@ -73,4 +81,41 @@ export function selfFamilyTest(ctx: QueryCtx, selfId: Id<"conversations">) {
     memo.set(key, inFamily);
     return inFamily;
   };
+}
+
+/** The words a session carries (the fields a person typed or an agent wrote about it). */
+export type SessionWord = "title" | "subtitle" | "idle_summary" | "thread_state" | "first_prompt";
+
+/** THE way a session's words go into an answer for an agent: undefined for a session `leftOut` (sessionLeftOut) names, the field itself for any other. The field is named by an argument so that a direct read (`conv.title`) is the thing noMemory.words.guard.test.ts counts. */
+export function wordOf<C extends Pick<Doc<"conversations">, SessionWord | "no_memory">, W extends SessionWord>(conv: C, word: W, leftOut?: (conv: C) => boolean): C[W] | undefined {
+  return leftOut?.(conv) ? undefined : conv[word];
+}
+
+/** Whether a doc was written by a session `sessionLeftOut` names, for a read that lists or searches docs. A doc named by its id is read as ever. One read per distinct session. */
+export function docLeftOut(ctx: { db: any }, args: { agent_read?: boolean; no_memory?: boolean }): ((doc: { conversation_id?: Id<"conversations"> }) => Promise<boolean>) | null {
+  const leftOut = sessionLeftOut(args);
+  if (!leftOut) return null;
+  const left = new Map<string, boolean>();
+  return async (doc) => {
+    const id = doc.conversation_id;
+    if (!id) return false;
+    if (!left.has(String(id))) left.set(String(id), leftOut((await ctx.db.get(id)) ?? {}));
+    return left.get(String(id))!;
+  };
+}
+
+/** `rows` without those whose source session ran without memory, for a read that hands rows to an agent and holds only the source's id (a decision, a pattern). One read per distinct source, only for a row that names one. */
+export async function withoutNoMemorySources<T>(ctx: { db: any }, rows: T[], sourceOf: (row: T) => Id<"conversations"> | null | undefined): Promise<T[]> {
+  const hidden = new Map<string, boolean>();
+  const kept: T[] = [];
+  for (const row of rows) {
+    const id = sourceOf(row);
+    if (id) {
+      const key = String(id);
+      if (!hidden.has(key)) hidden.set(key, leavesNoMemory((await ctx.db.get(id)) ?? {}));
+      if (hidden.get(key)) continue;
+    }
+    kept.push(row);
+  }
+  return kept;
 }

@@ -60,6 +60,8 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
           ...(typeof body.include_finished === "boolean" ? { include_finished: body.include_finished } : {}),
           ...(body.stopped ? { stopped: body.stopped } : {}),
           ...(typeof body.originating_conversation_id === "string" ? { originating_conversation_id: body.originating_conversation_id } : {}), ...(Array.isArray(body.refs) ? { refs: body.refs.filter((r: unknown) => typeof r === "string").slice(0, 200) } : {}),
+          // The gate's (lib/noMemory.ts): which sessions the answer leaves untitled.
+          ...(body.agent_read === true ? { agent_read: true } : {}), ...(body.no_memory === true ? { no_memory: true } : {}),
         });
         return new Response(JSON.stringify(result), {
           status: 200,

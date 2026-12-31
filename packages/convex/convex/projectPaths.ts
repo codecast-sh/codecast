@@ -276,3 +276,49 @@ export function getRepoKeyFromRemote(remote: string | null | undefined) {
   const genericMatch = normalized.match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/);
   return genericMatch?.[1]?.toLowerCase() || null;
 }
+
+/**
+ * The repository folder name a doc's path belongs to: the checkout of a known
+ * session containing it (conversationProjectRoot), else the path's own folder.
+ */
+export function repoName(path: string, checkouts: Set<string>): string {
+  const root = conversationProjectRoot({ project_path: path }, checkouts) ?? path;
+  return root.split('/').filter(Boolean).pop() || path;
+}
+
+function docGitRoot(d: any, convMap: Map<string, any>): string | null {
+  const cid = d.conversation_id || d.related_conversation_ids?.[0];
+  if (cid) {
+    const conv = convMap.get(String(cid));
+    if (conv?.git_root) return conv.git_root;
+  }
+  return null;
+}
+
+export function dedupeProjectPaths(paths: string[], checkouts: Set<string>, docs?: any[], convMap?: Map<string, any>): string[] {
+  const gitRootForPath = new Map<string, string>();
+  if (docs && convMap) {
+    for (const d of docs) {
+      if (!d.project_path) continue;
+      const root = docGitRoot(d, convMap);
+      if (root) gitRootForPath.set(d.project_path, root);
+    }
+  }
+
+  const byName = new Map<string, string>();
+  for (const path of paths) {
+    const root = gitRootForPath.get(path);
+    const name = root ? root.split('/').filter(Boolean).pop() || path : repoName(path, checkouts);
+    const existing = byName.get(name);
+    if (!existing || (path.includes('/src/') && !existing.includes('/src/'))) {
+      byName.set(name, path);
+    }
+  }
+  return Array.from(byName.values());
+}
+
+export function docRepoName(d: any, convMap: Map<string, any>, checkouts: Set<string>): string {
+  const root = docGitRoot(d, convMap);
+  if (root) return root.split('/').filter(Boolean).pop() || root;
+  return d.project_path ? repoName(d.project_path, checkouts) : "";
+}

@@ -13,6 +13,7 @@ import { reachOf, reachTargets } from "./deployReachRead";
 import { prByNumber } from "./gitRefs";
 import { publicPersonLabel } from "./personLabel";
 import { withPrParts } from "./prParts";
+import type { sessionLeftOut } from "./sessionStarts";
 
 type Ctx = { db: any };
 type Reader = Id<"users">;
@@ -28,13 +29,15 @@ const FIXES_READ = 20;
 const pick = <T extends object, K extends keyof T>(row: T, keys: readonly K[]): Pick<T, K> =>
   Object.fromEntries(keys.filter((k) => row[k] !== undefined).map((k) => [k, row[k]])) as Pick<T, K>;
 
-/** A session, as its link reads. Null when it is gone. */
-function sessionReader(ctx: Ctx, reader: Reader) {
+type LeftOut = NonNullable<ReturnType<typeof sessionLeftOut>>;
+
+/** A session, as its link reads. Null when it is gone. One `leftOut` names (an agent is not told of it) reads as one the reader may not open. */
+function sessionReader(ctx: Ctx, reader: Reader, leftOut?: LeftOut) {
   const seen = new Map<string, Promise<{ conv: Doc<"conversations">; link: Judged<CodeChangeSession> } | null>>();
   const load = async (id: Id<"conversations">) => {
     const conv: Doc<"conversations"> | null = await ctx.db.get(id);
     if (!conv) return null;
-    const link: Judged<CodeChangeSession> = (await canAccessConversation(ctx, reader, conv as any))
+    const link: Judged<CodeChangeSession> = !leftOut?.(conv) && (await canAccessConversation(ctx, reader, conv as any))
       ? { conversation_id: String(conv._id), ...(conv.short_id ? { short_id: conv.short_id } : {}), title: conv.title ?? null }
       : PRIVATE;
     return { conv, link };
@@ -98,7 +101,8 @@ const RUN_FIELDS = [
 const STATION_FIELDS = ["node_id", "status", "label", "outcome", "visits", "result_preview", "started_at", "completed_at", "session_id"] as const;
 
 /** Whether a reader hears what the sessions of a run's stations said: they are as private as the session that started it (CH14). */
-async function hearsStations(run: Doc<"workflow_runs">, reader: Reader, session: SessionReader): Promise<boolean> {
+async function hearsStations(run: Doc<"workflow_runs">, reader: Reader, session: SessionReader, leftOut?: LeftOut): Promise<boolean> {
+  if (leftOut?.((await session(run.spawner_conversation_id))?.conv ?? {})) return false;
   if (String(run.user_id) === String(reader) || !run.node_statuses?.some((n) => n.session_id && n.result_preview)) return true;
   const from = await session(run.spawner_conversation_id);
   return !from || !("private" in from.link);
@@ -156,10 +160,10 @@ async function findingsOf(ctx: Ctx, reader: Reader, change: CodeChange, session:
   return out;
 }
 
-async function openCardOf(ctx: Ctx, reader: Reader, change: CodeChange): Promise<Judged<CodeChangeDecision> | null> {
+async function openCardOf(ctx: Ctx, reader: Reader, change: CodeChange, session: SessionReader, leftOut?: LeftOut): Promise<Judged<CodeChangeDecision> | null> {
   const card: Doc<"session_decisions"> | null = await ctx.db.query("session_decisions").withIndex("by_change", (q: any) => q.eq("change_id", change._id).eq("status", "pending")).order("desc").first();
   if (!card) return null;
-  if (!(await userMayRead(ctx, reader, card))) return PRIVATE;
+  if (leftOut?.((await session(card.conversation_id))?.conv ?? {}) || !(await userMayRead(ctx, reader, card))) return PRIVATE;
   return {
     _id: String(card._id), short_id: card.short_id ?? "", question: card.question, status: card.status, ...(card.category ? { category: card.category } : {}),
     options: card.options.map((o) => ({ label: o.label })), asked_user_ids: (card.asked_user_ids ?? [card.user_id]).map(String), created_at: card.created_at,
@@ -247,10 +251,10 @@ async function laterOf(ctx: Ctx, reader: Reader, change: CodeChange): Promise<Co
   return out;
 }
 
-/** The whole page of one change for one reader, who can read the change itself. */
-export async function changeDetail(ctx: Ctx, reader: Reader, change: CodeChange): Promise<CodeChangeDetail> {
+/** The whole page of one change for one reader, who can read the change itself. `leftOut`: the sessions an agent is not told of (sessionLeftOut), with what their stations said and the card they opened. */
+export async function changeDetail(ctx: Ctx, reader: Reader, change: CodeChange, leftOut?: LeftOut): Promise<CodeChangeDetail> {
   const judge = await accessJudgeFor(ctx, reader);
-  const session = sessionReader(ctx, reader);
+  const session = sessionReader(ctx, reader, leftOut);
   const names = new Map<string, Promise<string | null>>();
   const nameOf = (id: Id<"users">) => {
     if (!names.has(String(id))) names.set(String(id), ctx.db.get(id).then((u: any) => (u ? publicPersonLabel(u) : null)));
@@ -262,14 +266,14 @@ export async function changeDetail(ctx: Ctx, reader: Reader, change: CodeChange)
   const landing = await landingRows(ctx, change);
   const [owner, writer, asked, writers, pr, runs, notes, findings, decision, reach, commits, later] = await Promise.all([
     nameOf(change.user_id), session(change.writer_conversation_id), session(change.asked_by_conversation_id), writersOf(ctx, change, session), pullOf(ctx, reader, change),
-    runsOf(ctx, change), notesOf(ctx, change, session, nameOf), findingsOf(ctx, reader, change, session), openCardOf(ctx, reader, change), changeReach(ctx, canReadTargets, change, landing), commitsOf(ctx, reader, change, landing), laterOf(ctx, reader, change),
+    runsOf(ctx, change), notesOf(ctx, change, session, nameOf), findingsOf(ctx, reader, change, session), openCardOf(ctx, reader, change, session, leftOut), changeReach(ctx, canReadTargets, change, landing), commitsOf(ctx, reader, change, landing), laterOf(ctx, reader, change),
   ]);
   return {
     ...changeRow(change),
     ...(change.share_token ? { share_token: change.share_token, ...(words ? { shared_words: { title: words.title, summary: words.summary } } : {}) } : {}),
     task: !task ? null : (await judge("tasks", task)) ? { _id: String(task._id), short_id: task.short_id, title: task.title, status: task.status } : PRIVATE,
     owner, writer: writer?.link ?? null, asked_by: asked?.link ?? null, writers, pr,
-    runs: await Promise.all(runs.map(async (r) => ((await judge("workflow_runs", r)) ? { ...(await slimRun(ctx, r, await hearsStations(r, reader, session))), ...(await owedOf(r, session)) } : privateRun(r)))),
+    runs: await Promise.all(runs.map(async (r) => ((await judge("workflow_runs", r)) ? { ...(await slimRun(ctx, r, await hearsStations(r, reader, session, leftOut))), ...(await owedOf(r, session)) } : privateRun(r)))),
     notes, findings, decision, ...reach, commits, later,
   };
 }

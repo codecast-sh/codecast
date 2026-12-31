@@ -80,6 +80,8 @@ import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
 import { waitFactsOf } from "./lib/shipPulse";
 import { followUpFailure, prUnseen, type WithScheduler } from "./flowStops";
 import { runRepository } from "./runRepository";
+import { noMemoryFor, startedInRun } from "./lib/sessionStarts";
+import { memoryCaller, startedByCaller } from "./lib/noMemoryDecide";
 import type { CancelThen } from "./lib/owedRules";
 
 export { withAgentSessions };
@@ -602,6 +604,8 @@ export async function createRunCore(
     spawner_conversation_id?: Id<"conversations">;
     // The spawner is the project lead's standing session standing in for a session that started the run.
     spawner_stand_in?: boolean;
+    /** What the run's log takes from the agent without memory that started it and named no spawner (noMemoryDecide startedByCaller). */
+    born?: { no_memory?: true; spawned_by_conversation_id?: Id<"conversations"> };
     // Nobody's run: no session stands in for its subject (schema workflow_runs.no_subject).
     no_subject?: boolean;
     // The role whose line starts this run (orgLine.startRoleRun).
@@ -681,6 +685,7 @@ export async function createRunCore(
   const primaryConvId: Id<"conversations"> = opts.log?._id ?? await ctx.db.insert("conversations", {
     runs_in_parent: false,
     user_id: userId,
+    ...(await noMemoryFor(ctx, undefined, opts.spawner_conversation_id)), ...opts.born,
     agent_type: "claude_code",
     session_id: `wf-${runId}`,
     title: opts.workflow_name,
@@ -745,7 +750,7 @@ export const createFromCli = mutation({
     goal_override: v.optional(v.string()),
     project_path: v.optional(v.string()),
     // Any ref to one of the caller's sessions (see findConversationByAnyRef).
-    spawner_session: v.optional(v.string()),
+    spawner_session: v.optional(v.string()), caller: v.optional(memoryCaller),
     // No session started the run (a subagent's, or --no-subject): its gates never ask the task's change session.
     no_subject: v.optional(v.boolean()),
     force: v.optional(v.boolean()),
@@ -788,9 +793,11 @@ export const createFromCli = mutation({
       ? await ctx.db.query("plans").withIndex("by_short_id", q => q.eq("short_id", args.plan_id!)).first()
       : null;
     if (args.plan_id && (!planRow || !(await canAccessPlan(ctx, userId, planRow)))) throw new Error(`Plan ${args.plan_id} not found`);
+    // An agent without memory that names no spawner (a subagent's run): the log is its own, and no lead it cannot read stands in.
+    const { born } = await startedByCaller(ctx, userId, args.spawner_session ? undefined : args.caller);
     const spawner = args.spawner_session
       ? await findConversationByAnyRef(ctx, args.spawner_session, userId)
-      : await projectLeadSession(ctx, taskRow);
+      : born.no_memory ? null : await projectLeadSession(ctx, taskRow);
 
     // Resolve workflow_id — either passed directly (the caller's own, or one
     // its workspace's library holds) or look up by name
@@ -876,7 +883,7 @@ export const createFromCli = mutation({
       goal_override: args.goal_override,
       project_path: place?.project_path ?? chosen?.project_path ?? args.project_path,
       spawner_conversation_id: spawner?._id,
-      ...(!args.spawner_session ? { spawner_stand_in: true } : {}),
+      ...(!args.spawner_session ? { spawner_stand_in: true, born } : {}),
       ...(args.no_subject ? { no_subject: true } : {}),
       ...(place ? { org_role_id: lead._id } : {}),
       force: args.force,
@@ -1251,11 +1258,13 @@ export const updateProgress = mutation({
         .query("conversations")
         .withIndex("by_session_id", (q) => q.eq("session_id", sessionId))
         .first();
-      if (conv) {
+      if (conv && conv.user_id === auth.userId) {
         const isFirst = !run.primary_session_id;
         await ctx.db.patch(conv._id, {
           workflow_run_id: args.run_id,
           is_workflow_sub: !isFirst,
+          // A station the run started takes the flag of the run (lib/noMemory.ts): the run's primary, else the session that started it.
+          ...(startedInRun(conv, run) ? await noMemoryFor(ctx, undefined, run.primary_conversation_id, run.spawner_conversation_id) : {}),
         });
         if (isFirst) {
           await ctx.db.patch(args.run_id, {
