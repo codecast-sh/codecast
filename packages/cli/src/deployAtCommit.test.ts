@@ -365,3 +365,27 @@ for (const mode of ["missing commit", "HEAD not yet on origin/main"]) {
     }
   }, 20_000);
 }
+
+test("a missing commit is looked for on the default branch first, and on the others only when it is not there", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "send-branches-"));
+  try {
+    const source = path.join(root, "source"), checkout = path.join(root, "checkout");
+    fs.mkdirSync(source);
+    git(source, "init", "-q", "-b", "trunk");
+    git(source, "commit", "--allow-empty", "-qm", "old");
+    git(root, "clone", "-q", source, checkout);
+    git(source, "commit", "--allow-empty", "-qm", "on trunk");
+    const onTrunk = git(source, "rev-parse", "HEAD");
+    git(source, "checkout", "-q", "-b", "side");
+    git(source, "commit", "--allow-empty", "-qm", "on side");
+    const onSide = git(source, "rev-parse", "HEAD");
+    const branches = () => git(checkout, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/side");
+    expect(await hasCommit(checkout, onTrunk)).toBe(true);
+    expect(branches()).toBe("");
+    expect(await hasCommit(checkout, onSide)).toBe(true);
+    expect(branches()).toBe("origin/side");
+    expect(await hasCommit(checkout, "e".repeat(40))).toBe(false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
