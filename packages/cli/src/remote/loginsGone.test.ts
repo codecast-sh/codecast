@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { bundleHash, collectAgentAuthBundle } from "./agentAuth";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
 import { readKeyStore } from "./loginRounds";
-import { answerGoneLogins, GONE_FOR_GOOD_MS, KEY_STORE, loginsGoneForGood, LoginWatch, readSeenLogins } from "./loginsGone";
+import { answerGoneLogins, GONE_FOR_GOOD_MS, HEARD_MS, KEY_STORE, loginsGoneForGood, LoginWatch, readSeenLogins, stillGoing, type Heard } from "./loginsGone";
 import { parseAgentAuthReceiverOutput } from "./session-move";
 
 // Each round starts python: on a busy machine a test of several rounds takes longer than the default 5 s.
@@ -15,18 +15,20 @@ setDefaultTimeout(30_000);
 
 const T = Date.parse("2026-12-29T12:00:00Z"), MIN = 60_000, HOUR = 60 * MIN;
 const PI = "~/.pi/agent/auth.json", KEY = "env:XAI_API_KEY";
-let dir: string, home: string, there: string, state: string, watch: LoginWatch;
+let dir: string, home: string, there: string, state: string, watch: LoginWatch, heard: Heard;
 
 const put = (root: string, rel: string, text: string) => { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
 const here = (rel: string, text: string) => put(home, rel, text);
 const drop = (rel: string) => fs.rmSync(path.join(home, rel));
 const login = (token: string) => here(".pi/agent/auth.json", JSON.stringify({ made: { type: "api", key: token } }));
 const settings = (env: Record<string, string>) => here(".claude/settings.json", JSON.stringify({ env }));
-const restart = () => { watch = new LoginWatch({ dir: state, home: () => home, env: {} }); };
+const restart = () => { heard = {}; watch = new LoginWatch({ dir: state, home: () => home, env: {}, heard }); };
+/** A look right after the server answered. */
+const look = (at: number) => { heard.at = at; return watch.look(at); };
 
-/** One round as the daemon makes it: look, collect, and the receiver on the other machine. */
+/** One round as the daemon makes it while the server answers: look, collect, and the receiver on the other machine. */
 function round(at: number, device = "D") {
-  const { bundle, skipped, envSkipped } = collectAgentAuthBundle({ home, env: {}, now: at, userId: "U", deviceId: device, hostHome: "/home/ubuntu", gone: watch.look(at) });
+  const { bundle, skipped, envSkipped } = collectAgentAuthBundle({ home, env: {}, now: at, userId: "U", deviceId: device, hostHome: "/home/ubuntu", gone: look(at) });
   const r = spawnSync("python3", ["-c", AGENT_AUTH_RECEIVER], { input: JSON.stringify(bundle), encoding: "utf-8", env: { ...process.env, HOME: there, PYTHONDONTWRITEBYTECODE: "1", CAST_MIRROR_LOCK_WAIT: "2" }, timeout: 30_000 });
   expect(r.stderr).toBe("");
   return { ...parseAgentAuthReceiverOutput(r.stdout, r.status, r.stderr), bundle, skipped, envSkipped };
@@ -105,15 +107,15 @@ describe("a login file", () => {
     drop(".pi/agent/auth.json");
     watch.look(T + 10 * HOUR);
     watch.look(T);
-    expect(watch.look(T + 23 * HOUR).has(PI)).toBe(false);
+    expect(look(T + 23 * HOUR).has(PI)).toBe(false);
     fs.writeFileSync(path.join(state, "logins-gone.json"), '{"~/.pi');
     restart();
-    expect(watch.look(T + 30 * HOUR).has(PI)).toBe(false);
+    expect(look(T + 30 * HOUR).has(PI)).toBe(false);
     fs.rmSync(path.join(state, "logins-gone.json"));
     fs.mkdirSync(path.join(state, "logins-gone.json"));
     restart();
-    expect(watch.look(T + 40 * HOUR).has(PI)).toBe(false);
-    expect(watch.look(T + 64 * HOUR).has(PI)).toBe(true);
+    expect(look(T + 40 * HOUR).has(PI)).toBe(false);
+    expect(look(T + 64 * HOUR).has(PI)).toBe(true);
   });
 
   test("a push without the laptop's record removes nothing", () => {
@@ -130,6 +132,39 @@ describe("a login file", () => {
 });
 
 describe("the person's answer", () => {
+  test("a login whose time ran out while the laptop was away stays until the server was asked again", () => {
+    drop(".pi/agent/auth.json");
+    settings({});
+    drop(".codecast/provider-keys.json");
+    const names = [KEY_STORE, KEY, PI], late = T + 25 * HOUR, going = (at: number) => names.filter((n) => watch.look(at).has(n));
+    look(T);
+    // Asked before the time ran out, or too long ago, or by a clock that was set back since.
+    for (const at of [undefined, T, T + GONE_FOR_GOOD_MS - 1, late - HEARD_MS - 1, late + 1]) {
+      heard.at = at;
+      expect(going(late)).toEqual([]);
+    }
+    heard.at = late - HEARD_MS;
+    expect(going(late)).toEqual(names);
+    expect(loginsGoneForGood(state, late, heard).has(PI)).toBe(true);
+    // A process beside the daemon, and the daemon after a restart, have not asked.
+    expect(names.filter((n) => loginsGoneForGood(state, late).has(n))).toEqual([]);
+    restart();
+    expect(going(late)).toEqual([]);
+  });
+
+  test("a Keep that arrives during a round spares the machines not reached yet", () => {
+    drop(".pi/agent/auth.json");
+    settings({ OPENROUTER_API_KEY: "made-up" });
+    look(T);
+    const late = T + 25 * HOUR;
+    const { bundle } = collectAgentAuthBundle({ home, env: {}, now: late, userId: "U", deviceId: "D", gone: look(late) });
+    expect(bundle.absent).toContain(PI);
+    expect(bundle.envGone).toEqual(["XAI_API_KEY"]);
+    expect(stillGoing(bundle, watch.look(late))).toEqual(bundle);
+    answerGoneLogins(state, { [PI]: T, [KEY]: T }, "keep");
+    expect(stillGoing(bundle, watch.look(late))).toEqual({ ...bundle, absent: bundle.absent.filter((p) => p !== PI), envGone: [] });
+  });
+
   test("a confirmed sign-out removes it at the next round, read by another process too", () => {
     drop(".pi/agent/auth.json");
     round(T);
@@ -204,12 +239,12 @@ describe("the provider key store", () => {
   test("missing, it clears the others only after 24 hours, and only from a laptop that had one", () => {
     drop(".codecast/provider-keys.json");
     watch.look(T);
-    expect(watch.look(T + 23 * HOUR).has(KEY_STORE)).toBe(false);
-    expect(watch.look(T + 24 * HOUR).has(KEY_STORE)).toBe(true);
+    expect(look(T + 23 * HOUR).has(KEY_STORE)).toBe(false);
+    expect(look(T + 24 * HOUR).has(KEY_STORE)).toBe(true);
     fs.rmSync(path.join(state, "logins-gone.json"));
     restart();
     watch.look(T);
-    expect(watch.look(T + 25 * HOUR).has(KEY_STORE)).toBe(false);
+    expect(look(T + 25 * HOUR).has(KEY_STORE)).toBe(false);
   });
 
   test("half written, it is not sent, and the reason does not quote it", () => {

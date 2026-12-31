@@ -24,7 +24,7 @@ export interface LoginRoundsDeps {
   hosts: () => Promise<RemoteHost[]>;
   /** The provider key store's text, null when there is none (readKeyStore). Throws when it is there and cannot be read. */
   readKeys: () => string | null;
-  /** Whether a store that is not there is gone for good. Until then the hosts keep theirs. */
+  /** Whether a store that is not there is gone for good, read afresh at each call. Until then the hosts keep theirs. */
   keysGone: () => boolean;
   /** Continues the remote sessions parked on an expired login; how many. */
   revive: () => Promise<number>;
@@ -172,10 +172,13 @@ export class LoginRounds {
       if (!hosts.length) return;
       const now = (this.deps.now ?? Date.now)();
       const pushed: string[] = [];
+      let kept = false;
       for (const host of hosts) {
         const renewal = this.renewalsOnly(host), id = machine(host), owed = this.keysOwed.get(id);
         const due = !owed ? (clears ? !this.keysCleared.has(id) : changed) : (!renewal && !owed.held) || owed.hash !== hash || now >= (owed.retryAt ?? Infinity);
         if (opts.onlyIfChanged && !due) continue;
+        // Asked again before each host: the person's Keep, or the keys themselves, can arrive while the round is under way.
+        if (blob === null && !this.deps.keysGone()) { kept = true; break; }
         try {
           const res = await copyProviderKeysToRemoteAsync(host, blob);
           if (clears) this.deps.cleared?.(host);
@@ -194,7 +197,7 @@ export class LoginRounds {
           this.failed("REMOTE-KEYS", "provider keys", host, err);
         }
       }
-      this.keysHash = hash;
+      if (!kept) this.keysHash = hash;
       if (pushed.length) this.deps.log(`[REMOTE-KEYS] pushed provider keys to ${pushed.join(", ")} (${reason}${clears ? ", cleared" : ""})`);
     } catch (err) {
       this.deps.log(`[REMOTE-KEYS] provider-key push failed (${reason}): ${reasonOf(err)}`);

@@ -14,7 +14,7 @@ import { readHosts, takesOptInLogins, type CloudHost } from "../browser/cloudHos
 import { writeFileAtomic } from "../fsAtomic.js";
 import { AGENT_AUTH_SOURCES, ENV_NAME, GCLOUD_LOGIN_DIR, hostLoginName, hostLoginTravels, OPT_IN_LOGINS, TOOL_AUTH_SOURCES, type AgentAuthBundle } from "./agentAuth.js";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
-import { answerGoneLogins, GONE_FOR_GOOD_MS, KEY_STORE, keptOnHosts, loginsGoneForGood, readSeenLogins, type SeenLogins } from "./loginsGone.js";
+import { answerGoneLogins, GONE_FOR_GOOD_MS, KEY_STORE, keptOnHosts, loginsGoneForGood, readSeenLogins, type Heard, type SeenLogins } from "./loginsGone.js";
 import { copiesToEntry, registeredId } from "./recordsHost.js";
 import type { RemoteHost } from "./session-move.js";
 
@@ -68,7 +68,7 @@ export class LoginReporter {
   private notes: Notes | null = null;
   private sent = { hash: "", at: 0 };
 
-  constructor(private readonly at: { dir: string; deviceId: () => string; hosts?: () => CloudHost[] }) {}
+  constructor(private readonly at: { dir: string; deviceId: () => string; hosts?: () => CloudHost[]; heard?: Heard }) {}
 
   private get file() { return path.join(this.at.dir, "login-report.json"); }
 
@@ -125,7 +125,7 @@ export class LoginReporter {
 
   report(now = Date.now()): LoginReport {
     const { dir } = this.at, notes = this.read(now), hosts = (this.at.hosts ?? readHosts)(), seen = readSeenLogins(dir);
-    const forGood = loginsGoneForGood(dir, now), kept = keptOnHosts(dir);
+    const forGood = loginsGoneForGood(dir, now, this.at.heard), kept = keptOnHosts(dir);
     const leaving: LeavingLogin[] = [];
     for (const [login, gone] of goneLogins(seen)) {
       const names = Object.keys(gone.names).filter((n) => !kept.has(n));
@@ -165,21 +165,22 @@ export class LoginReporter {
     return { report, sent: () => { this.sent = { hash, at: now }; } };
   }
 
-  /** The person's presses, as the beat's reply brings them. One about a login that was back since says nothing any more. */
-  answer(answers: unknown): string[] {
-    if (!Array.isArray(answers)) return [];
-    const { dir } = this.at, said: string[] = [];
-    for (const a of answers as Array<Partial<LoginAnswer> | null>) {
+  /** The person's presses, as the reply to the beat sent at `asked` brings them. One about a login that was back since says nothing any more. */
+  answer(answers: unknown, asked: number): string[] {
+    const { dir, heard } = this.at, said: string[] = [];
+    let written = true;
+    for (const a of (Array.isArray(answers) ? answers : []) as Array<Partial<LoginAnswer> | null>) {
       if (!a || (a.says !== "remove" && a.says !== "keep")) continue;
       const gone = goneLogins(readSeenLogins(dir)).get(String(a.login));
       if (!gone || gone.since !== a.since) continue;
       const names = Object.keys(gone.names), kept = keptOnHosts(dir), forGood = loginsGoneForGood(dir);
       // The reply repeats an answer until the next report shows it carried out.
       if (names.every((n) => (a.says === "keep" ? kept.has(n) : forGood.has(n)))) continue;
-      // Not written (a full disk): the next reply brings it again.
-      try { if (!answerGoneLogins(dir, gone.names, a.says)) continue; } catch { continue; }
+      // Not written (a full disk): the next reply brings it again, and until then nothing goes because its time is over.
+      try { if (!answerGoneLogins(dir, gone.names, a.says)) continue; } catch { written = false; continue; }
       said.push(`${a.login}: ${a.says === "keep" ? "stays on the machines" : "goes from the machines now"}`);
     }
+    if (heard) heard.at = written ? asked : undefined;
     return said;
   }
 }

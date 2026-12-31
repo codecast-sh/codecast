@@ -5,19 +5,20 @@ import * as path from "node:path";
 import { writeHosts, type CloudHost } from "../browser/cloudHost";
 import type { AgentAuthBundle } from "./agentAuth";
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome";
-import { GONE_FOR_GOOD_MS, KEY_STORE, loginsGoneForGood, LoginWatch } from "./loginsGone";
+import { GONE_FOR_GOOD_MS, KEY_STORE, loginsGoneForGood, LoginWatch, type Heard } from "./loginsGone";
 import { LoginReporter } from "./loginReport";
+import { LoginRounds } from "./loginRounds";
 import type { RemoteHost } from "./session-move";
 
 const PI = "~/.pi/agent/auth.json", CODEX = "~/.codex/auth.json";
 const saved = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR, CODEX_HOME: process.env.CODEX_HOME };
 const T0 = Date.now();
-let dir: string, state: string, watch: LoginWatch;
+let dir: string, state: string, watch: LoginWatch, heard: Heard;
 const host = (n: number, more: Partial<CloudHost> = {}): CloudHost => ({ id: `i-${n}`, deviceId: `box-${n}`, provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: `198.51.100.${n}`, reservationReadAt: Date.now(), ...more });
 const remote = (n: number) => ({ address: `198.51.100.${n}`, user: "ubuntu", keyPath: "/k", remoteBaseDir: "/w" }) as RemoteHost;
 const bundle = (files: string[], absent: string[] = []): AgentAuthBundle => ({ origin: { user_id: "u", device_id: "mac-1", pushed_at: "" }, files: files.map((p) => ({ path: p, content: "x", mode: 0o600 })), absent, codexTrustPaths: [] });
 const ok = (more: Partial<AgentAuthPushOutcome> = {}): AgentAuthPushOutcome => ({ pushed: true, kept: [], ...more });
-const reporter = () => new LoginReporter({ dir: state, deviceId: () => "mac-1" });
+const reporter = () => new LoginReporter({ dir: state, deviceId: () => "mac-1", heard });
 const at = (name: string) => path.join(dir, name.slice(2));
 const put = (name: string) => { fs.mkdirSync(path.dirname(at(name)), { recursive: true }); fs.writeFileSync(at(name), "{}"); };
 
@@ -31,7 +32,8 @@ beforeEach(() => {
   put(PI);
   put(CODEX);
   writeHosts([host(1), host(2), host(3, { reservedFor: "records" }), host(4, { logins: { off: ["pi"] } })]);
-  watch = new LoginWatch({ dir: state, home: () => dir, env: {} });
+  heard = {};
+  watch = new LoginWatch({ dir: state, home: () => dir, env: {}, heard });
   watch.look(T0);
 });
 afterEach(() => {
@@ -61,6 +63,7 @@ test("once it goes, each machine leaves the notice as it is reached, also after 
   r.report(T0);
   fs.rmSync(at(PI));
   watch.look(T0 + 1000);
+  heard.at = late;
   r.pushed(remote(1), bundle([], [PI]), ok({ errors: [`${PI}:disk full`] }), late);
   expect(r.report(late).leaving).toMatchObject([{ machines: ["box-1", "box-2"], removing: true }]);
   r.pushed(remote(1), bundle([], [PI]), ok({ deleted: 1 }), late);
@@ -95,9 +98,9 @@ test("Keep ends the removal until the login was back, and an answer about an ear
   r.report(T0);
   fs.rmSync(at(PI));
   watch.look(T0 + 1000);
-  expect(r.answer([{ login: "pi", since: T0, says: "remove", at: 1 }, null, { login: "pi", since: T0 + 1000, says: "maybe" }])).toEqual([]);
-  expect(r.answer([{ login: "pi", since: T0 + 1000, says: "keep", at: 1 }])).toEqual(["pi: stays on the machines"]);
-  expect(r.answer([{ login: "pi", since: T0 + 1000, says: "keep", at: 1 }])).toEqual([]);
+  expect(r.answer([{ login: "pi", since: T0, says: "remove", at: 1 }, null, { login: "pi", since: T0 + 1000, says: "maybe" }], T0 + 2000)).toEqual([]);
+  expect(r.answer([{ login: "pi", since: T0 + 1000, says: "keep", at: 1 }], T0 + 2000)).toEqual(["pi: stays on the machines"]);
+  expect(r.answer([{ login: "pi", since: T0 + 1000, says: "keep", at: 1 }], T0 + 2000)).toEqual([]);
   expect(r.report(T0 + 2000).leaving).toEqual([]);
   expect(loginsGoneForGood(state, T0 + 3 * GONE_FOR_GOOD_MS).has(PI)).toBe(false);
   put(PI);
@@ -107,12 +110,52 @@ test("Keep ends the removal until the login was back, and an answer about an ear
   expect(r.report(T0 + 5000).leaving).toMatchObject([{ login: "pi", since: T0 + 4000 }]);
 });
 
+test("Keep pressed while the laptop was away is carried out before anything goes, for the logins and the provider keys", () => {
+  const store = path.join(state, "provider-keys.json"), r = reporter(), late = T0 + 1000 + GONE_FOR_GOOD_MS + 3_600_000;
+  fs.writeFileSync(store, "{}");
+  watch.look(T0 + 500);
+  r.report(T0);
+  r.answer([], T0 + 500);
+  for (const f of [store, at(PI), at(CODEX)]) fs.rmSync(f);
+  watch.look(T0 + 1000);
+  // It wakes: the minute ticks run before the reply to its first beat.
+  const going = (now: number) => { const gone = watch.look(now); return [CODEX, PI, KEY_STORE].filter((n) => gone.has(n)); };
+  expect(going(late)).toEqual([]);
+  expect(r.report(late).leaving.map((l) => [l.login, !!l.removing])).toEqual([["codex", false], ["pi", false], [KEY_STORE, false]]);
+  const keep = (login: string) => ({ login, since: T0 + 1000, says: "keep", at: late - 60_000 });
+  expect(r.answer([keep("codex"), keep(KEY_STORE)], late)).toHaveLength(2);
+  expect(going(late + 1000)).toEqual([PI]); // nobody answered about this one
+  expect(r.report(late + 1000).leaving).toMatchObject([{ login: "pi", removing: true }]);
+});
+
+test("a Keep that arrives while the provider keys are being cleared leaves the next machines theirs", async () => {
+  const store = path.join(state, "provider-keys.json"), r = reporter(), since = Date.now() - GONE_FOR_GOOD_MS - 60_000;
+  // Machines kept for their records: a round goes through them without dialing.
+  writeHosts([host(1, { reservedFor: "records" }), host(2, { reservedFor: "records" })]);
+  fs.writeFileSync(store, "{}");
+  watch = new LoginWatch({ dir: state, home: () => dir, env: {}, heard });
+  watch.look(since - 1000);
+  fs.rmSync(store);
+  watch.look(since);
+  const reached: string[] = [];
+  const rounds = new LoginRounds({
+    hosts: async () => [1, 2].map(remote), readKeys: () => null, keysGone: () => watch.look().has(KEY_STORE), revive: async () => 0, log: () => {},
+    cleared: (h) => { reached.push(h.address); r.answer([{ login: KEY_STORE, since, says: "keep", at: 1 }], Date.now()); },
+  });
+  await rounds.keys("tick");
+  expect(reached).toEqual([]); // the server was not asked yet
+  r.answer([], Date.now());
+  await rounds.keys("tick");
+  await rounds.keys("tick");
+  expect(reached).toEqual(["198.51.100.1"]);
+});
+
 test("Remove now starts it at once", () => {
   const r = reporter();
   r.report(T0);
   fs.rmSync(at(PI));
   watch.look(T0 + 1000);
-  expect(r.answer([{ login: "pi", since: T0 + 1000, says: "remove", at: 1 }])).toHaveLength(1);
+  expect(r.answer([{ login: "pi", since: T0 + 1000, says: "remove", at: 1 }], T0 + 2000)).toHaveLength(1);
   expect([...loginsGoneForGood(state)]).toEqual([PI]);
   expect(r.report(T0 + 2000).leaving).toMatchObject([{ login: "pi", removing: true }]);
 });
@@ -154,7 +197,9 @@ test("a registry or an answers file it cannot use costs the report, never the be
   fs.rmSync(at(PI));
   watch.look(T0 + 1000);
   fs.mkdirSync(path.join(state, "logins-gone-answers.json", "in-the-way"), { recursive: true });
-  expect(r.answer([{ login: "pi", since: T0 + 1000, says: "keep", at: 1 }])).toEqual([]);
+  heard.at = T0 + 1500;
+  expect(r.answer([{ login: "pi", since: T0 + 1000, says: "keep", at: 1 }], T0 + 2000)).toEqual([]);
+  expect(heard.at).toBeUndefined();
   expect(r.next(T0 + 2000)!.report.leaving).toHaveLength(1);
 });
 

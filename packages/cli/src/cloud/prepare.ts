@@ -296,7 +296,7 @@ export interface AgentLoginsSources {
   userId: string;
   deviceId: string;
   env?: NodeJS.ProcessEnv;
-  /** What is gone on the laptop for good (remote/loginsGone.ts). */
+  /** What is gone on the laptop and goes from the host too (remote/loginsGone.ts). Without the daemon's word from the server only a confirmed sign-out counts: the daemon removes the rest. */
   gone?: ReadonlySet<string>;
 }
 
