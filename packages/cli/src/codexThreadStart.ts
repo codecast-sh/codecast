@@ -4,6 +4,7 @@
 import { CODEX_EFFORT_LEVELS } from "@codecast/shared/contracts";
 import type { ApprovalPolicy, CodexAppServer, SandboxMode } from "./codexAppServer.js";
 import type { ResolvedCodexProfile } from "./codexProfileLaunch.js";
+import type { NoMemoryGate } from "./noMemoryLaunch.js";
 import { profileServerMessage } from "./codexProfileServers.js";
 
 type Log = (line: string) => void;
@@ -12,8 +13,8 @@ export interface CodexThreadStartDeps {
   log: Log;
   /** The server a conversation's thread runs in (readyCodexAppServer): a profile's own, or null, never another login. */
   ready(conversationId: string | undefined, profile: ResolvedCodexProfile | null): Promise<Pick<CodexAppServer, "threadStart"> | null>;
-  /** The stable context block for the thread, if the launch asks for one (buildCodexStableContext). */
-  buildContext(cwd: string, conversationId: string | undefined): Promise<{ text: string; data: unknown } | undefined>;
+  /** The stable context block for the thread, if the launch asks for one (buildCodexStableContext). `noMemory`: the block of a session without memory. */
+  buildContext(cwd: string, conversationId: string | undefined, noMemory: boolean): Promise<{ text: string; data: unknown } | undefined>;
   /** startCodexThreadThenRecordStableContext. */
   startThenRecord<T>(startThread: () => Promise<T>, record?: () => void): Promise<T>;
   /** Records what was injected against the conversation. */
@@ -28,6 +29,8 @@ export interface CodexThreadStartArgs {
   approvalPolicy: ApprovalPolicy;
   model?: string;
   effort?: string;
+  /** What the launch does with the no-memory flag (gateNoMemory). A caller that was refused starts nothing. */
+  memory: Pick<NoMemoryGate, "noMemory" | "config">;
 }
 
 /** `profileError` is the reason a conversation under a profile has no server (it never falls back to the machine's own);
@@ -46,7 +49,7 @@ export async function createCodexThread(deps: CodexThreadStartDeps, a: CodexThre
   if (a.profile && !server) return { ok: false, profileError: profileFailure ?? profileServerMessage(a.profile.id) };
   if (!server) return { ok: false };
   try {
-    const built = await deps.buildContext(a.cwd, a.conversationId);
+    const built = await deps.buildContext(a.cwd, a.conversationId, a.memory.noMemory);
     const resp = await deps.startThenRecord(
       () => server.threadStart({
         cwd: a.cwd,
@@ -54,9 +57,7 @@ export async function createCodexThread(deps: CodexThreadStartDeps, a: CodexThre
         approvalPolicy: a.approvalPolicy,
         ...(built ? { developerInstructions: built.text } : {}),
         ...(a.model ? { model: a.model } : {}),
-        ...(a.effort && (CODEX_EFFORT_LEVELS as readonly string[]).includes(a.effort)
-          ? { config: { model_reasoning_effort: a.effort } }
-          : {}),
+        ...a.memory.config(a.effort && (CODEX_EFFORT_LEVELS as readonly string[]).includes(a.effort) ? { model_reasoning_effort: a.effort } : undefined),
       }),
       built && a.conversationId
         ? () => { deps.recordContext(a.conversationId!, built.data); }

@@ -11,7 +11,7 @@ import { DEVICE_ONLINE_MS, pickOwnerDevice, type RoutableDevice, pathUnderRoot }
 import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, machineHoldRow, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
 import { assertNotRegisterOnly } from "./registerOnly";
 import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } from "../cloudPlacement";
-import { PIN_NEEDS_NEWER_DAEMON, claudeProfileStart } from "../sessionLaunch";
+import { PIN_NEEDS_NEWER_DAEMON, claudeProfileStart, noMemoryDeviceProblem } from "../sessionLaunch";
 import { codexProfileStart } from "../codexProfileLaunch";
 import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
@@ -526,6 +526,15 @@ export async function enqueueStartSession(
   // made for the start.
   if (target && target !== conv?.owner_device_id && target !== opts.stationOfRunOn && await refused(target)) return null;
 
+  // A session without memory goes only to a machine whose daemon says it can start one (sessionLaunch.ts). A caller sees the
+  // refusal and nothing is queued or kept; a start taken from the work queue has no caller, so its row says why.
+  const old = await noMemoryDeviceProblem(ctx, userId, target, conv?.no_memory);
+  if (old) {
+    if (!opts.fromStartQueue) throw new Error(old);
+    await ctx.db.patch(opts.conversationId, { session_error: old, updated_at: Date.now() });
+    return null;
+  }
+
   // A start that lands in a folder of the cloud host's OWN roots (the
   // predicate calls it native, so nothing parks it) works in the checkout as
   // it stands, beside any moved sessions, but never in a checkout a shared
@@ -636,6 +645,8 @@ export async function enqueueStartSession(
   if (opts.stableMode) args.stable_mode = opts.stableMode;
   if (opts.stableExclude?.length) args.stable_exclude = opts.stableExclude;
   if (opts.definition) args.definition = opts.definition;
+  // The flag as the row has it now, only when it is on, so an ordinary start's args stay as they were. A daemon uses it only when it cannot ask the server itself (cli noMemoryLaunch.ts); older daemons ignore it.
+  if (conv?.no_memory === true) args.no_memory = true;
 
   return await ctx.db.insert("daemon_commands", {
     user_id: userId,

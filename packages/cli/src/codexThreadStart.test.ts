@@ -2,9 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { bindCodexThread, createCodexThread, type CodexThreadBindDeps, type CodexThreadStartDeps } from "./codexThreadStart.js";
 import { profileServerMessage } from "./codexProfileServers.js";
 import type { ResolvedCodexProfile } from "./codexProfileLaunch.js";
+import { gateNoMemory } from "./noMemoryLaunch.js";
+import { noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
 
 const profile: ResolvedCodexProfile = { id: "work", model: "gpt-x", home: "/h/work", homeKind: "profile" };
-const base = { conversationId: "conv1", profile: null, cwd: "/repo", sandbox: "danger-full-access", approvalPolicy: "never" } as const;
+const gate = (noMemory: boolean) => gateNoMemory(null, "conv1", "codex", () => {}, { known: { no_memory: noMemory } });
+const memory = await gate(false);
+const base = { memory, conversationId: "conv1", profile: null, cwd: "/repo", sandbox: "danger-full-access", approvalPolicy: "never" } as const;
 
 function harness(over: Partial<CodexThreadStartDeps> & { params?: unknown[]; recorded?: unknown[] } = {}) {
   const logs: string[] = [];
@@ -33,6 +37,17 @@ describe("createCodexThread", () => {
     const h = harness();
     await createCodexThread(h.deps, { ...base, effort: "plaid" });
     expect(h.params).toEqual([{ cwd: "/repo", sandbox: "danger-full-access", approvalPolicy: "never" }]);
+  });
+
+  test("a start without memory gets the switches beside its effort, and the context block of a session without memory", async () => {
+    const asked: boolean[] = [];
+    const h = harness({ buildContext: async (_cwd, _conversation, noMemory) => { asked.push(noMemory); return undefined; } });
+    await createCodexThread(h.deps, { ...base, effort: "high", memory: await gate(true) });
+    await createCodexThread(h.deps, base);
+    const switches = noMemorySwitches("codex").threadConfig;
+    expect(Object.keys(switches ?? {}).length).toBeGreaterThan(0);
+    expect((h.params as Array<{ config?: unknown }>).map((p) => p.config)).toEqual([{ model_reasoning_effort: "high", ...switches }, undefined]);
+    expect(asked).toEqual([true, false]);
   });
 
   test("the stable context rides the thread and is recorded only after the thread started", async () => {

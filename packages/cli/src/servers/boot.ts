@@ -420,8 +420,8 @@ export function collectorSources(config: () => Config | null, home?: string): Sh
     settings: async () => {
       const cfg = config();
       if (!cfg) return undefined;
-      const { machineSettingValues, normalizeSubagentCaps } = await import("@codecast/shared/contracts");
-      return { ...machineSettingValues(cfg as unknown as Record<string, unknown>), subagents_per_machine: normalizeSubagentCaps(cfg.subagents).per_machine };
+      const { reportedMachineValues, normalizeSubagentCaps } = await import("@codecast/shared/contracts");
+      return { ...reportedMachineValues(cfg as unknown as Record<string, unknown>), subagents_per_machine: normalizeSubagentCaps(cfg.subagents).per_machine };
     },
   };
 }

@@ -6,6 +6,8 @@ import * as path from "path";
 import { spawnSync } from "./proc.js";
 import { isRemoteDevice } from "./remote/device.js";
 import { RUN_CONVERSATION_ENV, SESSION_ID_KEYS } from "./sessionIdentity.js";
+import { NO_MEMORY_ENV, NO_MEMORY_VARS, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
+import type { AgentClientId } from "@codecast/shared/contracts";
 import { agyEnvWords } from "./agyUpdates.js";
 
 // Env a daemon-launched agent must NOT inherit from whatever started it.
@@ -127,10 +129,34 @@ export function scrubAgentEnv<T extends Record<string, string | undefined>>(env:
 // memory is refused its listings: its reads would fail or come back shorter. Not
 // among the markers above, which `cast doctor` reports as leaks. What the daemon
 // hands an agent it launches names that agent explicitly, never by inheritance.
+// The same goes for that shell's no-memory flag: every launch asks the server row,
+// and an inherited one would start ordinary sessions without memory.
 export const SESSION_NAMING_ENV_VARS: readonly string[] = [...SESSION_ID_KEYS, "CODECAST_CONVERSATION_ID", RUN_CONVERSATION_ENV];
 export function dropSessionNames<T extends Record<string, string | undefined>>(env: T): T {
   for (const v of SESSION_NAMING_ENV_VARS) delete env[v];
+  return dropNoMemory(env);
+}
+
+/** Drop the flag of a session without memory and the agents' switches that came with it. A switch without the flag is the person's own setting and stays. */
+export function dropNoMemory<T extends Record<string, string | undefined>>(env: T): T {
+  if (env[NO_MEMORY_ENV] === undefined) return env;
+  for (const v of NO_MEMORY_VARS) delete env[v];
   return env;
+}
+
+// The switches of a session started without memory (shared/contracts/noMemoryLaunch.ts) as ` K=V` words for a launch line
+// after `env`, or "" for a session with memory. Fixed tokens, shell-safe.
+export function noMemoryEnvPrefix(agent: AgentClientId, noMemory: boolean): string {
+  return noMemory ? Object.entries(noMemorySwitches(agent).env).map(([k, v]) => ` ${k}=${v}`).join("") : "";
+}
+
+/**
+ * `cmd` with the words that append the no-memory line to Claude's system prompt. Claude keeps only the last
+ * `--append-system-prompt`, so a command that already carries one (the person's own arguments) stays as it is:
+ * their prompt matters more than the line, and the switches and the server's refusals do not depend on it.
+ */
+export function withLineWords(cmd: string, words: string | undefined): string {
+  return words && !/(^|\s)--append-system-prompt(?=[\s=]|-file)/.test(cmd) ? `${cmd}${words}` : cmd;
 }
 
 // Markers currently persisted in the tmux server's global environment.
@@ -259,12 +285,20 @@ export function nameUser<T extends Record<string, string | undefined>>(env: T): 
   return env;
 }
 
+/** What a tmux server's global environment says about the no-memory flag (`tmux show-environment -g`'s text): every variable of a session without memory when the flag is set there, else none, since a switch without the flag is the person's own setting. */
+export function quietLeakVars(showEnvironmentOutput: string): readonly string[] {
+  return showEnvironmentOutput.split("\n").some((l) => l.startsWith(`${NO_MEMORY_ENV}=`)) ? NO_MEMORY_VARS : [];
+}
+
 /**
  * The global environment of a tmux server that is already running, which every new pane starts from: drop the markers a
- * Claude session left there, and name the user, since a server first started from cron has no USER to give.
+ * Claude session left there, and the flag of a session without memory with the switches that came with it, and name the
+ * user, since a server first started from cron has no USER to give. `tmux` must answer with the command's text.
  */
 export function cleanTmuxGlobalEnv(tmux: (args: string[]) => unknown, user = osUserName()): void {
-  for (const args of [...AGENT_SCRUBBED_ENV_VARS.map((v) => ["set-environment", "-gu", v]), ["set-environment", "-g", "USER", user]]) {
+  let shown = "";
+  try { shown = String(tmux(["show-environment", "-g"]) ?? ""); } catch { /* no server */ }
+  for (const args of [...[...AGENT_SCRUBBED_ENV_VARS, ...new Set([NO_MEMORY_ENV, ...quietLeakVars(shown)])].map((v) => ["set-environment", "-gu", v]), ["set-environment", "-g", "USER", user]]) {
     try { tmux(args); } catch { /* no server, or the marker is not set */ }
   }
 }

@@ -63,6 +63,12 @@ export function machineSettingValues(config: Record<string, unknown> | null | un
   return out;
 }
 
+/** What a daemon reports in every heartbeat: its machine settings and what it can do. The server sends a session without
+ *  memory only to a machine that says `no_memory_launch`, since an older daemon would start it with memory. */
+export function reportedMachineValues(config: Record<string, unknown> | null | undefined): Required<MachineSettingValues> & { no_memory_launch: true } {
+  return { ...machineSettingValues(config), no_memory_launch: true };
+}
+
 export function isMachineSetting(name: unknown): name is MachineSetting {
   return typeof name === "string" && Object.prototype.hasOwnProperty.call(MACHINE_SETTINGS, name);
 }

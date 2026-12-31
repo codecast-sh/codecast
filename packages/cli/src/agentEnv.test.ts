@@ -1,3 +1,4 @@
+import { NO_MEMORY_VARS } from "@codecast/shared/contracts/noMemoryLaunch";
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "fs";
@@ -202,7 +203,16 @@ describe.skipIf(process.platform === "win32")("osUserName", () => {
   test("a tmux server already running gets the user's name, and loses every session marker, though each call may fail", () => {
     const calls: string[] = [];
     cleanTmuxGlobalEnv((args) => { calls.push(args.join(" ")); throw new Error("unknown variable"); }, "ann");
-    expect(calls).toEqual([...AGENT_SCRUBBED_ENV_VARS.map((v) => `set-environment -gu ${v}`), "set-environment -g USER ann"]);
+    expect(calls).toEqual(["show-environment -g", ...[...AGENT_SCRUBBED_ENV_VARS, "CODECAST_NO_MEMORY"].map((v) => `set-environment -gu ${v}`), "set-environment -g USER ann"]);
+  });
+
+  test("a server that holds the flag of a session without memory loses it and the agents' switches, one that holds only a switch keeps it", () => {
+    const run = (shown: string) => { const calls: string[] = []; cleanTmuxGlobalEnv((args) => { calls.push(args.join(" ")); return args[0] === "show-environment" ? shown : ""; }, "ann"); return calls; };
+    const withFlag = run("USER=x\nCODECAST_NO_MEMORY=1\nCLAUDE_CODE_DISABLE_AUTO_MEMORY=1\n");
+    for (const v of NO_MEMORY_VARS) expect(withFlag).toContain(`set-environment -gu ${v}`);
+    expect(withFlag.filter((c) => c === "set-environment -gu CODECAST_NO_MEMORY")).toHaveLength(1);
+    const own = run("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1\n");
+    expect(own).not.toContain("set-environment -gu CLAUDE_CODE_DISABLE_AUTO_MEMORY");
   });
 
   test("a USER already set is kept", () => {

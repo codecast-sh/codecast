@@ -14,6 +14,7 @@ const LIVE = { maxRuntimeMs: 600_000, confirmMs: 5_000, live: true };
 function runOf(over: Partial<ProfileRunStart> & { recorded?: ProfileRunRecord[]; sent?: unknown[] } = {}): ProfileRunStart {
   return {
     taskId: "task1", profile, cwd: "/repo", prompt: "do it", sandbox: "danger-full-access", approvalPolicy: "never",
+    memory: { noMemory: false, config: (base) => (base ? { config: base } : {}) },
     register: async () => "conv1",
     send: async (conv, text, clientId) => { over.sent?.push([conv, text, clientId]); return "pending-1"; },
     record: (rec) => { over.recorded?.push(rec); },

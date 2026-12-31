@@ -1,7 +1,7 @@
 // What a spawned trigger run launches: the binary and flags, and the account it runs on. The script is triggerRunFiles.ts.
 import * as crypto from "crypto";
 import { type Config, getAgentArgs } from "./config/types.js";
-import { appendModelEffortFlags, buildPrintArgs, codexPermissionsFromArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, launchBinary, resolvePrintModelAlias } from "./launchCommand.js";
+import { appendModelEffortFlags, beforePrompt, buildPrintArgs, codexPermissionsFromArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, launchBinary, resolvePrintModelAlias } from "./launchCommand.js";
 import type { ApprovalPolicy, SandboxMode } from "./codexAppServer.js";
 import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags, describeDropped } from "./agentLaunch.js";
 import { resolveAgentLaunch, type AgentDefinitionSpec, type LocalAgentClientId } from "@codecast/shared/contracts";
@@ -11,6 +11,7 @@ import { whichBin } from "./proc.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { providerKeySourcePrefix } from "./providerKeyLaunch.js";
 import { RUN_PROMPT_PLACEHOLDER } from "./triggerRunFiles.js";
+import { withLine } from "./noMemoryLaunch.js";
 import { resolveRunAccount, resolveRunCodexProfile, resolveRunProfile, type PinDeps, type TriggerRunAccount, type TriggerRunCodexProfile } from "./triggerPins.js";
 
 /** What a run launches: a Claude or Codex run keeps its own flags, and every other client runs its headless form
@@ -163,6 +164,12 @@ function buildClientRunLaunch(
   });
   for (const flag of ignored) warnings.push(`${client} does not support ${flag}; ignoring`);
   return { agent: client, agentBin: launchBinary(client), extraAgentArgs: binaryArgs, warnings };
+}
+
+/** A run of a session without memory (noMemoryLaunch.ts triggerRunMemory): its agent's switches in front of the prompt, and the line when no SessionStart hook prints it. A session with memory gives `args` and `line` nothing, and the run's arguments stay as they were. */
+export function runArgsWithMemory(args: string[], memory: { args: string[]; line?: string }): string[] {
+  const own = beforePrompt(args, memory.args);
+  return memory.line ? withLine(own, memory.line) : own;
 }
 
 export interface PreparedRunLaunch {

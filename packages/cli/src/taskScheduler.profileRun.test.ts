@@ -10,6 +10,8 @@ import { profileRunPane } from "./triggerPane.js";
 import { isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { codexProfileHome } from "./codexProfileInventory.js";
 import { isPinFailure } from "@codecast/shared/contracts/triggerAgent";
+import { noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
+import { NO_MEMORY_UNKNOWN_RUN_TEXT } from "./noMemoryLaunch.js";
 
 // A trigger's run under a Codex profile is a thread in the profile's own app-server, never a pane: it starts there, its
 // prompt is the first message of its conversation, and it ends when its turn does.
@@ -76,6 +78,24 @@ describe("a trigger run under a Codex profile", () => {
     expect(s.scheduler.running.get("task-cp-1").tmuxSession).toBe(profileRunPane("task-cp-1"));
     expect(fs.existsSync(promptFile("task-cp-1"))).toBe(false);
     s.scheduler.stop();
+  });
+
+  it("runs without memory when the session that set the trigger does, and does not start when that cannot be told", async () => {
+    const f = fakeCodexRunHost();
+    const s = setup(f, [profileTask("task-cp-nm1", { created_by_conversation_id: "conv-nm-1" })]);
+    Object.assign(s.syncService, { getProjectInfo: async (id: string) => ({ no_memory: id === "conv-nm-1" }) });
+    await s.scheduler.poll();
+    expect(f.starts).toEqual([expect.objectContaining({ config: expect.objectContaining(noMemorySwitches("codex").threadConfig ?? {}) })]);
+    s.scheduler.stop();
+
+    const g = fakeCodexRunHost();
+    const u = setup(g, [profileTask("task-cp-nm2", { created_by_conversation_id: "conv-nm-2" })]);
+    Object.assign(u.syncService, { getProjectInfo: async () => { throw new Error("server down"); } });
+    await u.scheduler.poll();
+    expect(g.starts).toEqual([]);
+    expect(u.sends).toEqual([]);
+    expect(JSON.stringify(u.calls.failed)).toContain(NO_MEMORY_UNKNOWN_RUN_TEXT);
+    u.scheduler.stop();
   });
 
   it("ends with its turn: complete once the end has stood, and a turn a person starts later does not touch the trigger", async () => {

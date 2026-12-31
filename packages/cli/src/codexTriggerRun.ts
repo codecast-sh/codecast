@@ -4,7 +4,7 @@
 import { PIN_NEVER_FALLS_BACK } from "@codecast/shared/contracts/triggerAgent";
 import type { ApprovalPolicy, CodexAppServer, SandboxMode } from "./codexAppServer.js";
 import type { ResolvedCodexProfile } from "./codexProfileLaunch.js";
-import { bindCodexThread, createCodexThread, type CodexThreadBindDeps, type CodexThreadStartDeps } from "./codexThreadStart.js";
+import { bindCodexThread, createCodexThread, type CodexThreadBindDeps, type CodexThreadStartArgs, type CodexThreadStartDeps } from "./codexThreadStart.js";
 
 /** After its prompt was queued, a run whose first turn has not started this long is failed: its delivery did not happen. */
 export const FIRST_TURN_MS = 2 * 60_000;
@@ -76,6 +76,8 @@ export interface ProfileRunStart {
   approvalPolicy: ApprovalPolicy;
   model?: string;
   effort?: string;
+  /** The no-memory flag of the session that set the trigger (triggerRunMemory). */
+  memory: CodexThreadStartArgs["memory"];
   /** Creates the run's conversation under its thread id and returns its id, or nothing when it may not have one. Throws when the server did not answer. */
   register(threadId: string): Promise<string | undefined>;
   /** Queues the prompt as the conversation's first message under `clientId`, and returns its id (null: refused). */
@@ -88,7 +90,7 @@ export interface ProfileRunStart {
  *  trigger's log shows) for whatever stops it before the prompt is queued, and then nothing was spent. */
 export async function startProfileRun(host: CodexRunHost, run: ProfileRunStart): Promise<ProfileRunRecord> {
   const { profile } = run;
-  const started = await createCodexThread(host.thread, { profile, cwd: run.cwd, sandbox: run.sandbox, approvalPolicy: run.approvalPolicy, model: run.model, effort: run.effort });
+  const started = await createCodexThread(host.thread, { profile, cwd: run.cwd, sandbox: run.sandbox, approvalPolicy: run.approvalPolicy, model: run.model, effort: run.effort, memory: run.memory });
   if (!started.ok) {
     throw new ProfileRunStartError(started.profileError ? withoutHome(started.profileError, profile).replace(/\.$/, "") : `Codex profile "${profile.id}" could not start a thread on this machine`);
   }

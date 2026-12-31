@@ -606,7 +606,10 @@ and nothing else is: `hooks_enabled` tells the app that a session started here
 reports its status (codecast's hooks are installed), and the web already warns
 on it. `subagents_per_machine` is the cap on workers per machine that the
 server's start queue judges every start against. The other settings only
-mirror toggles in Settings and decide nothing about a start.
+mirror toggles in Settings and decide nothing about a start. The one exception
+is `no_memory_launch`, which says the machine can start a session without
+memory. It is not shared, so an extra server cannot start such a session yet and
+says so in its refusal (`no-memory.md`, NM5b).
 
 **Delivery.** `models`, `profiles`, `capabilities` and `settings` ride the lane's
 own heartbeat, under the field names the server's heartbeat route already reads

@@ -83,7 +83,7 @@ export class ProfileRuns {
 
   /** Starts the run. True once it is held and its prompt is sent, or sent again at the next beat (an answer lost on the way).
    *  Otherwise the firing is failed here with the reason, or let go when the server took it back. */
-  async start(task: { _id: string; max_runtime_ms?: number }, codex: NonNullable<import("./triggerRunLaunch.js").PreparedRunLaunch["codexProfile"]>, prompt: string, cwd: string): Promise<boolean> {
+  async start(task: { _id: string; max_runtime_ms?: number }, codex: NonNullable<import("./triggerRunLaunch.js").PreparedRunLaunch["codexProfile"]>, prompt: string, cwd: string, memory: ProfileRunStart["memory"]): Promise<boolean> {
     const taskId = String(task._id);
     const startedAt = Date.now();
     const maxRuntimeMs = task.max_runtime_ms || 10 * 60 * 1000;
@@ -94,7 +94,7 @@ export class ProfileRuns {
     try {
       const host = await this.d.host();
       const run: ProfileRunStart = {
-        taskId, profile, cwd, prompt, sandbox: codex.sandbox, approvalPolicy: codex.approvalPolicy, model: codex.model, effort: codex.effort,
+        taskId, profile, cwd, prompt, sandbox: codex.sandbox, approvalPolicy: codex.approvalPolicy, model: codex.model, effort: codex.effort, memory,
         register: (sessionId) => this.d.untilAnswered(`register the run of task ${taskId}`, async () => this.d.register?.({ taskId, sessionId, cwd, prompt, codex: { profile: profile.id, model: codex.model } })),
         send: (conversationId, text, clientId) => this.d.untilAnswered(`queue the prompt of task ${taskId}`, () => this.d.sync.sendMessageToSession(conversationId, text, "scheduler", clientId)),
         record: (rec) => { w ??= this.open({ taskId, startedAt, maxRuntimeMs, appServer: rec }, false, host); this.keep(w, rec); },

@@ -21,7 +21,7 @@ async function setup() {
     const now = Date.now();
     const user = await ctx.db.insert("users", { name: "U" });
     await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now });
-    await ctx.db.insert("devices", { user_id: user, device_id: "laptop", label: "laptop", platform: "darwin", last_seen: now, local_project_roots: [PATH] });
+    await ctx.db.insert("devices", { user_id: user, device_id: "laptop", label: "laptop", platform: "darwin", last_seen: now, local_project_roots: [PATH], settings: { no_memory_launch: true } });
     return user;
   });
   const authed = t.withIdentity({ subject: `${user}|session` });
