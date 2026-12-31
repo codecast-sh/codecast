@@ -8,6 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { GIT_PLANE_REPORT_CAP, gitTry, isRendezvousUrl, type RepoPlaneState } from "./gitPlane.js";
+import { PushChecks } from "./pushCheck.js";
 
 /** A repository's main checkout: `.git` is a folder there, where a worktree or a submodule has a file. */
 export interface MainCheckout {
@@ -63,7 +64,8 @@ export class GitPlaneReporter {
   private mainOf = new Map<string, string>();
   private scannedAt = 0;
   private scanning: Promise<void> | null = null;
-  private origins = new Map<string, { mtimeMs: number; origin?: string }>();
+  private origins = new Map<string, { mtimeMs: number; origin?: string; url?: string }>();
+  constructor(private pushes = new PushChecks()) {}
 
   /**
    * The next beat's report. Undefined says nothing, which leaves the server's row as it was, while the list would lack
@@ -77,7 +79,10 @@ export class GitPlaneReporter {
     }
     // Folders still unread once a sweep is in are folders that cannot be read: the busy checkouts are all there is.
     if (swept ? folders && !this.mains : sessionsLive || !this.mains) return undefined;
-    return gitPlaneReport(swept ?? [], this.mains ?? [], this.mainOf);
+    return gitPlaneReport(swept ?? [], this.mains ?? [], this.mainOf).map((r) => {
+      const push_ok = this.pushes.of((r.origin && normalizeGitOrigin(r.origin)) || undefined);
+      return push_ok === undefined ? r : { ...r, push_ok };
+    });
   }
 
   /** Read which of `folders` and of the busy checkouts' repositories are main checkouts, and their origins. */
@@ -98,7 +103,7 @@ export class GitPlaneReporter {
         let known = this.origins.get(root);
         if (known?.mtimeMs !== mtimeMs) {
           const url = await gitTry(root, ["remote", "get-url", "origin"]);
-          known = { mtimeMs, origin: (isRendezvousUrl(url) && normalizeGitOrigin(url)) || undefined };
+          known = { mtimeMs, origin: (isRendezvousUrl(url) && normalizeGitOrigin(url)) || undefined, url };
           this.origins.set(root, known);
         }
         mains.set(root, { root, ...(known.origin ? { origin: known.origin } : {}) });
@@ -106,5 +111,6 @@ export class GitPlaneReporter {
     }
     this.mains = [...mains.values()];
     this.mainOf = mainOf;
+    void this.pushes.run(this.mains.map((m) => ({ ...m, url: this.origins.get(m.root)?.url })));
   }
 }

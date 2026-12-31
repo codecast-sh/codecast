@@ -66,6 +66,7 @@ export const daemonHeartbeatArgs = {
     fetched_at: v.optional(v.number()),
     repaired_from: v.optional(v.string()),
     needs_access: v.optional(v.boolean()),
+    push_ok: v.optional(v.boolean()),
     identity: v.optional(v.string()),
     error: v.optional(v.string()),
   }))),
