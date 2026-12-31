@@ -152,22 +152,24 @@ function setupTimes(tree: string): Array<[number, number]> {
  * What came or changed after `since`, when the copy's setup was done. The inode's own time tells, which nobody can set
  * back. An install links its files out of its cache, and another install doing the same moves that time too, so a file
  * with a link outside the copy is passed over: its bytes are there as well. A folder moved in keeps the old time on
- * every file in it and has a new one itself, so a folder counts where nothing in it explains its own change.
+ * every file in it and has a new one itself, so a folder counts where nothing in it explains its own change. Only what
+ * itself keeps the copy explains one: a file that `main` or a commit in `stood` also holds may lie beside older ones.
  * A setup can run again, after a rebase for one: what changed while it ran is its own, as a patch it puts on a package.
  */
-function writtenLater(tree: string, since: string): string[] {
+function writtenLater(tree: string, main: string, since: string, stood: Set<string>): string[] {
   if (!Number.isFinite(Date.parse(since))) stays("its marker says no time");
   const later = run("find", [tree, "(", "-type", "f", "-o", "-type", "d", ")", "-newerct", since, "-print0"], { timeout: 600_000 }).stdout.split("\0").filter(Boolean).sort();
   const all = later.map((at) => ({ at, st: fs.lstatSync(at) }));
   const here = new Map<number, number>();
   for (const { st } of all) here.set(st.ino, (here.get(st.ino) ?? 0) + 1);
-  const files = all.filter(({ st }) => st.isFile() && here.get(st.ino)! >= st.nlink).map(({ at }) => at);
-  const folders = all.filter(({ st }) => st.isDirectory()).map(({ at }) => at);
-  const explained = new Set([...files, ...folders].map((at) => path.dirname(at)));
   const setups = setupTimes(tree);
-  const times = new Map(all.map(({ at, st }) => [at, st.ctimeMs]));
-  const bySetup = (at: string) => setups.some(([from, to]) => times.get(at)! >= from && times.get(at)! <= to);
-  return [...files, ...folders.filter((at) => !explained.has(at))].filter((at) => !bySetup(at)).sort().map((at) => path.relative(tree, at));
+  // Among packages only: elsewhere git tells what is new.
+  const own = all.filter(({ at, st }) => at.includes("/node_modules/", tree.length) && !setups.some(([from, to]) => st.ctimeMs >= from && st.ctimeMs <= to));
+  const named = (some: typeof all) => some.map(({ at }) => path.relative(tree, at));
+  const files = notCommitted(tree, named(own.filter(({ st }) => st.isFile() && here.get(st.ino)! >= st.nlink)).filter((rel) => !alsoInMain(tree, main, rel)), stood);
+  const folders = named(own.filter(({ st }) => st.isDirectory()));
+  const explained = new Set([...files, ...folders].map((rel) => path.dirname(rel)));
+  return [...files, ...folders.filter((rel) => !explained.has(rel))].sort();
 }
 
 /** Every commit the copy ever stood on, by its own HEAD log. */
@@ -221,7 +223,7 @@ function requireNothingWritten(tree: string, main: string, since: string, stood:
   /** Every file below, and every link itself, never what a link leads to. */
   const all = (rel: string): string[] => list(rel).flatMap((e) => (e.isDirectory() ? all(`${rel}/${e.name}`) : [`${rel}/${e.name}`]));
   // Packages are folders and links. A file beside them is no package's, and one written among them since is nobody's to rebuild.
-  const later = writtenLater(tree, since);
+  const later = writtenLater(tree, main, since, stood);
   const packages = (rel: string) => {
     const beside = list(rel).filter((e) => e.isFile() && !/^\.(package-lock\.json|modules\.yaml|yarn-integrity)$/.test(e.name)).map((e) => `${rel}/${e.name}`);
     unknown.push(...new Set([...beside, ...later.filter((at) => at.startsWith(`${rel}/`))]));
