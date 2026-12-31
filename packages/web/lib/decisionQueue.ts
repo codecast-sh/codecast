@@ -563,12 +563,3 @@ export function askingOutsideQueue<T extends { _id: string }>(queue: readonly Qu
   const covered = new Set(queue.map((i) => i.conversationId));
   return extraSessions.filter((s) => !covered.has(s._id));
 }
-
-/** The Decisions section's cards (InboxDecisionQueue): one per group of asks,
- *  one per asking session outside the queue. The rail's Filter counts read it
- *  (GlobalSessionPanel cardsFor). */
-export function decisionCardCount(fullQueue: readonly QueueItem[], priorityCard: (decisionId: string) => boolean, matches: ((conversationId: string) => boolean) | undefined, extraSessions: readonly { _id: string }[]): number {
-  const queue = numberedQueue(fullQueue, matches).map(({ item }) => item);
-  const groups = new Set(queue.map((item) => decisionGroupKey(item, !!item.decisionId && priorityCard(item.decisionId))));
-  return groups.size + askingOutsideQueue(queue, extraSessions).length;
-}

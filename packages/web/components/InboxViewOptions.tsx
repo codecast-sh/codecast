@@ -13,6 +13,7 @@ import {
 
 import { resolveCardBars, type CardBarsMode } from "../lib/uiPrefDefaults";
 import { resolveSubagentFilter, resolveSubagentRows, type SubagentFilter, type SubagentRowsMode } from "../store/inboxStore";
+import { useT } from "../hooks/useI18n";
 export type { CardBarsMode };
 
 const SUBAGENT_ROWS: { value: SubagentRowsMode; label: string; icon: LucideIcon }[] = [
@@ -69,6 +70,7 @@ export function InboxViewOptions(props: {
   favorites: boolean;
   onFavorites: (on: boolean) => void;
 }) {
+  const t = useT();
   const p = props;
   const hasList = p.showTeam || p.oldCount > 0;
   const showSubagentRows = p.subagentCount > 0;
@@ -96,15 +98,15 @@ export function InboxViewOptions(props: {
         </DropdownMenuTrigger>
       </ShortcutTooltip>
       <DropdownMenuContent align="end" className="w-52 text-xs">
-        {hasList && <DropdownMenuLabel className="text-mark uppercase tracking-wide text-sol-text-dim">Show</DropdownMenuLabel>}
+        {hasList && <DropdownMenuLabel className="text-mark uppercase tracking-wide text-sol-text-dim">{t("Show")}</DropdownMenuLabel>}
         {p.showTeam && (
           <DropdownMenuCheckboxItem checked={p.teamScope} onCheckedChange={(on) => p.onTeamScope(!!on)} onSelect={(e) => e.preventDefault()}>
-            <OptionLabel icon={Users} label="Team's sessions" />
+            <OptionLabel icon={Users} label={t("Team's sessions")} />
           </DropdownMenuCheckboxItem>
         )}
         {p.oldCount > 0 && (
           <DropdownMenuCheckboxItem checked={p.showOld} onCheckedChange={(on) => p.onShowOld(!!on)} onSelect={(e) => e.preventDefault()}>
-            <OptionLabel icon={Archive} label="Old sessions" count={p.oldCount} />
+            <OptionLabel icon={Archive} label={t("Old sessions")} count={p.oldCount} />
           </DropdownMenuCheckboxItem>
         )}
         {showSubagentRows && (

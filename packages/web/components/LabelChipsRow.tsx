@@ -319,12 +319,13 @@ export function LabelChipsRow({
       ? sole ? `Hiding "${name}" — click to clear` : `Hiding "${name}" — click to focus only it`
       : sole ? `Filtering to "${name}" — click to clear` : `In filter — click to focus only "${name}"`;
 
+  const totalFilters = labelFilters.length + projectFilters.length;
   const labelChip = (bucket: BucketItem, index: number) => {
     const bc = getLabelColor(bucket.name);
     const term = labelFilters.find((t) => t.id === bucket._id);
     const active = !!term;
     const excluded = !!term?.exclude;
-    const sole = active && labelFilters.length === 1;
+    const sole = active && totalFilters === 1;
     const count = bucketCounts[bucket._id] || 0;
     const key = `label:${bucket._id}`;
     return (
@@ -440,7 +441,7 @@ export function LabelChipsRow({
             const term = projectFilters.find((t) => t.id === name);
             const active = !!term;
             const excluded = !!term?.exclude;
-            const sole = active && projectFilters.length === 1;
+            const sole = active && totalFilters === 1;
             const key = `project:${name}`;
             return (
               <button
@@ -487,7 +488,7 @@ export function LabelChipsRow({
               key={`pin:${bucket._id}`}
               onClick={(e) => clickBucketChip(bucket._id, e.altKey, e.shiftKey)}
               onContextMenu={(e) => ctxMenu.open(e, { kind: "label", bucket })}
-              title={filterChipTitle(bucket.name, excluded, labelFilters.length === 1)}
+              title={filterChipTitle(bucket.name, excluded, totalFilters === 1)}
               className={`group min-w-0 max-w-[8rem] px-2 py-0.5 rounded-full text-meta flex items-center gap-1 font-medium modern:h-6 modern:rounded-control modern:py-0 ${bc.bg} ${bc.text}`}
             >
               <span className={`w-1.5 flex-shrink-0 ${excluded ? "h-[2px] rounded-full bg-current" : `h-1.5 rounded-[2px] ${bc.dot}`}`} />
@@ -513,7 +514,7 @@ export function LabelChipsRow({
               key={`pin:project:${name}`}
               onClick={(e) => clickProjectChip(name, projectPathByName[name] || null, e.altKey, e.shiftKey)}
               onContextMenu={(e) => ctxMenu.open(e, { kind: "project", name })}
-              title={filterChipTitle(label, excluded, projectFilters.length === 1)}
+              title={filterChipTitle(label, excluded, totalFilters === 1)}
               className={`min-w-0 max-w-[8rem] px-2 py-0.5 rounded-full text-meta flex items-center gap-1 font-medium modern:h-6 modern:rounded-control modern:py-0 ${pc.bg} ${pc.text}`}
             >
               <span className={`w-1.5 flex-shrink-0 ${excluded ? "h-[2px] rounded-full bg-current" : `h-1.5 rounded-full ${pc.dot}`}`} />

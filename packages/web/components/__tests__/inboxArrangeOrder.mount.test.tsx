@@ -67,7 +67,7 @@ const act: <T>(cb: () => T | Promise<T>) => Promise<T> = (React as any).act;
 
 const { useInboxStore, computeVisualOrder, __resetInboxPlacementCacheForTests } = await import("../../store/inboxStore");
 const { SessionListPanel } = await import("../GlobalSessionPanel");
-import type { InboxGroup, InboxSort } from "../../store/clientPrefsTypes";
+import type { InboxViewMode } from "../../store/clientPrefsTypes";
 
 const NOW = Date.now();
 const MIN = 60_000;
@@ -116,7 +116,7 @@ const priority = (_id: string, ai_rank: number) => ({
   _id, short_id: _id, title: _id, ai_rank, person_pos: null, workspace: "team:t1", last_active_at: 0, user_id: "me", status: "active", mine: true, counts: { critical_done: 0, critical_total: 1 }, items: [], steps: [],
 });
 
-function seed(group: InboxGroup, sort: InboxSort, oldestFirst: boolean) {
+function seed(mode: InboxViewMode, oldestFirst = false) {
   __resetInboxPlacementCacheForTests();
   const rows = SEEDS.map(([tag, created, active, pri, , state]) => row(tag, created, active, pri, state));
   useInboxStore.setState({
@@ -139,7 +139,7 @@ function seed(group: InboxGroup, sort: InboxSort, oldestFirst: boolean) {
     activeBucketFilter: null, activeProjectFilter: null, bucketFilterExclude: false, projectFilterExclude: false, extraBucketFilters: [], extraProjectFilters: [],
     currentUser: { _id: "me", name: "Jason" },
     teams: [{ _id: "t1", name: "Team", role: "admin", features: { priorities: true } }],
-    clientState: { ui: { inbox_scope: "mine", show_old: true, inbox_group: group, inbox_sort: sort, inbox_sort_oldest_first: oldestFirst, active_team_id: "t1" } },
+    clientState: { ui: { inbox_scope: "mine", show_old: true, inbox_view_mode: mode, inbox_sort_oldest_first: oldestFirst, active_team_id: "t1" } },
   } as any);
 }
 
@@ -163,27 +163,29 @@ const tagOf = (sid: string) => sid.replace(/0+$/, "");
 
 beforeEach(() => { document.body.innerHTML = ""; });
 
-const PAIRS: Array<[InboxGroup, InboxSort, boolean]> = [];
-for (const group of ["none", "status", "bucket"] as InboxGroup[]) {
-  for (const sort of ["recent", "created", "priority"] as InboxSort[]) {
-    PAIRS.push([group, sort, false]);
-    if (sort !== "priority") PAIRS.push([group, sort, true]);
-  }
-}
+const VIEWS: Array<[InboxViewMode, boolean]> = [
+  ["recent", false],
+  ["recent", true],
+  ["time", false],
+  ["time", true],
+  ["grouped", false],
+  ["priorities", false],
+  ["bucket", false],
+];
 
-for (const [group, sort, oldestFirst] of PAIRS) {
-  test(`${group} + ${sort}${oldestFirst ? " (oldest first)" : ""}: the panel draws the order Ctrl+J/K walks`, async () => {
-    seed(group, sort, oldestFirst);
+for (const [mode, oldestFirst] of VIEWS) {
+  test(`${mode}${oldestFirst ? " (oldest first)" : ""}: the panel draws the order Ctrl+J/K walks`, async () => {
+    seed(mode, oldestFirst);
     const drawn = await drawnOrder();
     expect(drawn.length).toBe(SEEDS.length);
     expect(drawn.map(tagOf)).toEqual(walkOrder().map(tagOf));
   });
 }
 
-// A filter mixing kinds (launch AND Top 3) narrows every pair the same way on screen and in the walk.
-for (const [group, sort, oldestFirst] of PAIRS) {
-  test(`${group} + ${sort}${oldestFirst ? " (oldest first)" : ""} under launch + Top 3: the same order on screen and in the walk`, async () => {
-    seed(group, sort, oldestFirst);
+// A filter mixing kinds (launch AND Top 3) narrows every view the same way on screen and in the walk.
+for (const [mode, oldestFirst] of VIEWS) {
+  test(`${mode}${oldestFirst ? " (oldest first)" : ""} under launch + Top 3: the same order on screen and in the walk`, async () => {
+    seed(mode, oldestFirst);
     useInboxStore.getState().setChipFilter([{ id: LAUNCH, exclude: false }], [{ id: "pr:3", path: null, exclude: false }]);
     const drawn = await drawnOrder();
     expect([...drawn.map(tagOf)].sort()).toEqual(["a", "b", "h"]);
@@ -191,63 +193,41 @@ for (const [group, sort, oldestFirst] of PAIRS) {
   });
 }
 
-test("None + Priority is one flat list by rank, unranked after in recent order", async () => {
-  seed("none", "priority", false);
-  expect((await drawnOrder()).map(tagOf)).toEqual(["e", "b", "a", "g", "h", "d", "c", "f", "i"]);
-});
-
-test("None + Date created lists by creation, newest first, and flips for oldest first", async () => {
-  seed("none", "created", false);
+test("Date created lists by creation, newest first, and flips for oldest first", async () => {
+  seed("time", false);
   const newest = (await drawnOrder()).map(tagOf);
   expect(newest).toEqual(["b", "f", "d", "i", "g", "h", "c", "a", "e"]);
-  seed("none", "created", true);
+  seed("time", true);
   expect((await drawnOrder()).map(tagOf)).toEqual([...newest].reverse());
 });
 
-test("Label + Date created: each label's group in creation order", async () => {
-  seed("bucket", "created", false);
-  const drawn = (await drawnOrder()).map(tagOf);
-  const launch = drawn.filter((t) => ["a", "b", "f", "h"].includes(t));
-  // The pinned row leads its group; the rest by creation, newest first.
-  expect(launch).toEqual(["h", "b", "f", "a"]);
+test("synced split pairs from earlier clients (Status + Created, None + Priority) draw what the picker names", async () => {
+  seed("grouped", false);
+  const statusDrawn = await drawnOrder();
+  useInboxStore.setState({ clientState: { ui: { inbox_scope: "mine", show_old: true, inbox_group: "status", inbox_sort: "created", active_team_id: "t1" } } } as any);
+  expect(await drawnOrder()).toEqual(statusDrawn);
+  expect(walkOrder()).toEqual(statusDrawn);
+
+  seed("recent", false);
+  const recentDrawn = await drawnOrder();
+  useInboxStore.setState({ clientState: { ui: { inbox_scope: "mine", show_old: true, inbox_group: "none", inbox_sort: "priority", active_team_id: "t1" } } } as any);
+  expect(await drawnOrder()).toEqual(recentDrawn);
+  expect(walkOrder()).toEqual(recentDrawn);
 });
 
-test("Status + Priority draws the same as the legacy Priorities view", async () => {
-  seed("status", "priority", false);
-  const split = await drawnOrder();
-  __resetInboxPlacementCacheForTests();
-  useInboxStore.setState((s: any) => ({ clientState: { ui: { inbox_scope: "mine", show_old: true, inbox_view_mode: "priorities", active_team_id: "t1" } } }));
-  expect(await drawnOrder()).toEqual(split);
-});
-
-test("an account with only the legacy Status view and a leftover oldest-first flag: sections stay newest first, as the walk walks them", async () => {
-  seed("status", "recent", false);
-  const newest = await drawnOrder();
-  __resetInboxPlacementCacheForTests();
-  // The prefs as an older client left them: no inbox_group or inbox_sort, and
-  // the flag from once trying Oldest first in a flat view, which main never
-  // applied to the status sections.
-  useInboxStore.setState({ clientState: { ui: { inbox_scope: "mine", show_old: true, inbox_view_mode: "grouped", inbox_sort_oldest_first: true, active_team_id: "t1" } } } as any);
-  const legacy = await drawnOrder();
-  expect(legacy).toEqual(walkOrder());
-  expect(legacy).toEqual(newest);
-  // Chosen, it still has no say under Status + Recent: the sections keep their queue order (arrangeHasDirection).
-  await act(async () => useInboxStore.getState().setInboxOldestFirst(true));
-  expect(await drawnOrder()).toEqual(newest);
-  expect(newest).toEqual(walkOrder());
-  // Under Status + Created it applies: Done (a … i) runs backwards.
-  await act(async () => useInboxStore.getState().setInboxSort("created"));
-  const created = await drawnOrder();
-  await act(async () => useInboxStore.getState().setInboxOldestFirst(false));
-  const createdNewest = await drawnOrder();
-  const within = (order: string[], tags: string[]) => order.map(tagOf).filter((t) => tags.includes(t));
-  expect(within(created, ["a", "b", "c", "d", "i"])).toEqual(within(createdNewest, ["a", "b", "c", "d", "i"]).reverse());
+test("picking Oldest first under Recent and then switching to Label keeps groups newest first", async () => {
+  seed("bucket", false);
+  const expected = await drawnOrder();
+  seed("recent", true);
+  await act(async () => useInboxStore.getState().setInboxViewMode("bucket"));
+  expect(await drawnOrder()).toEqual(expected);
+  expect(walkOrder()).toEqual(expected);
 });
 
 test("the single Sort/Group picker offers Newest/Oldest first only for flat sorts", async () => {
   const w = dom.window as any;
-  const offered = async (group: InboxGroup, sort: InboxSort) => {
-    seed(group, sort, false);
+  const offered = async (mode: InboxViewMode) => {
+    seed(mode, false);
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -258,20 +238,20 @@ test("the single Sort/Group picker offers Newest/Oldest first only for flat sort
     host.remove();
     return rows;
   };
-  expect(await offered("status", "recent")).toBe(0);
-  expect(await offered("status", "priority")).toBe(0);
-  expect(await offered("none", "recent")).toBe(2);
-  expect(await offered("none", "created")).toBe(2);
-  expect(await offered("bucket", "recent")).toBe(0);
+  expect(await offered("grouped")).toBe(0);
+  expect(await offered("priorities")).toBe(0);
+  expect(await offered("recent")).toBe(2);
+  expect(await offered("time")).toBe(2);
+  expect(await offered("bucket")).toBe(0);
 });
 
 // The Project view: a, b and c are filed under a project, d and e share one
 // folder, f g and h another, i a third. By folder those are three groups by
-// size; together they are one "other" group. The Group menu picks between them
+// size; together they are one "other" group. The picker chooses between them
 // and the panel keeps drawing what Ctrl+J/K walks.
-test("Project view: the Group menu files sessions with no project by folder or together, and the walk follows", async () => {
+test("Project view: the picker files sessions with no project by folder or together, and the walk follows", async () => {
   const w = dom.window as any;
-  seed("project", "recent", false);
+  seed("project", false);
   const folders: Record<string, string> = { d: "/src/one", e: "/src/one", f: "/src/two", g: "/src/two", h: "/src/two", i: "/src/three" };
   useInboxStore.setState((st: any) => ({
     projects: { pj1: { _id: "pj1", title: "Launch app" } },
@@ -316,28 +296,27 @@ function seedDecisions() {
   useInboxStore.setState({ sessionDecisions: { "dec-i": ask("i", 100), "dec-c": ask("c", 50), "dec-a": ask("a", 5) } } as any);
 }
 
-for (const [group, sort, oldestFirst] of PAIRS) {
-  test(`${group} + ${sort}${oldestFirst ? " (oldest first)" : ""} with authored decisions: Ctrl+J/K walks the Decisions section as drawn`, async () => {
-    seed(group, sort, oldestFirst);
+for (const [mode, oldestFirst] of VIEWS) {
+  test(`${mode}${oldestFirst ? " (oldest first)" : ""} with authored decisions: Ctrl+J/K walks the Decisions section as drawn`, async () => {
+    seed(mode, oldestFirst);
     seedDecisions();
     const drawn = await drawnOrder();
     expect(drawn.map(tagOf)).toEqual(walkOrder().map(tagOf));
   });
 }
 
-test("Status + Recent with authored decisions: the section draws the queue's numbered order, and the walk follows it", async () => {
-  seed("status", "recent", false);
+test("Status with authored decisions: the section draws the queue's numbered order, and the walk follows it", async () => {
+  seed("grouped", false);
   seedDecisions();
   const drawn = (await drawnOrder()).map(tagOf);
-  // The queue's order (longest waiting first), not placement's (a, c, i by activity).
   expect(drawn.filter((t) => ["a", "c", "i"].includes(t))).toEqual(["i", "c", "a"]);
   expect(drawn).toEqual(walkOrder().map(tagOf));
 });
 
 // Clicking the launch pill in LabelChipsRow filters the list; nested-session
 // rescue, snoozed sessions in Status, and Favorites all stay consistent.
-async function launchChipFilter(group: InboxGroup, setup: (st: any) => object) {
-  seed(group, "recent", false);
+async function launchChipFilter(mode: InboxViewMode, setup: (st: any) => object) {
+  seed(mode, false);
   useInboxStore.setState(setup(useInboxStore.getState()) as any);
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -355,9 +334,9 @@ async function launchChipFilter(group: InboxGroup, setup: (st: any) => object) {
   }
 }
 
-for (const group of ["none", "status", "bucket"] as InboxGroup[]) test(`${group}: clicking a label pill keeps a card rescued by its nested session`, async () => {
+for (const mode of ["recent", "grouped", "bucket"] as InboxViewMode[]) test(`${mode}: clicking a label pill keeps a card rescued by its nested session`, async () => {
   const sub = { ...row("j", 30, 1, null, "idle"), parent_conversation_id: id("i"), is_subagent: true, title: "Sub of i" };
-  const plain = await launchChipFilter(group, (st) => ({
+  const plain = await launchChipFilter(mode, (st) => ({
     sessions: { ...st.sessions, [sub._id]: sub },
     bucketAssignments: { ...st.bucketAssignments, "ba-j": { _id: "ba-j", conversation_id: sub._id, bucket_id: LAUNCH, updated_at: NOW } },
     clientState: { ui: { ...st.clientState.ui, show_subagents: false } },
@@ -365,17 +344,17 @@ for (const group of ["none", "status", "bucket"] as InboxGroup[]) test(`${group}
   expect(plain).toEqual(["a", "b", "f", "h", "i"]);
 });
 
-for (const group of ["none", "status", "bucket"] as InboxGroup[]) test(`${group}: clicking a label pill keeps a snoozed session only in Status`, async () => {
+for (const mode of ["recent", "grouped", "bucket"] as InboxViewMode[]) test(`${mode}: clicking a label pill keeps a snoozed session only in Status`, async () => {
   const k = { ...row("k", 70, 4, null, "idle"), inbox_snoozed_until: NOW + 60 * MIN };
-  const plain = await launchChipFilter(group, (st) => ({
+  const plain = await launchChipFilter(mode, (st) => ({
     sessions: { ...st.sessions, [k._id]: k },
     bucketAssignments: { ...st.bucketAssignments, "ba-k": { _id: "ba-k", conversation_id: k._id, bucket_id: LAUNCH, updated_at: NOW } },
   }));
-  expect(plain).toEqual(group === "status" ? ["a", "b", "f", "h", "k"] : ["a", "b", "f", "h"]);
+  expect(plain).toEqual(mode === "grouped" ? ["a", "b", "f", "h", "k"] : ["a", "b", "f", "h"]);
 });
 
 test("Favorites: clicking a label pill narrows the favorites", async () => {
-  const plain = await launchChipFilter("status", (st) => ({
+  const plain = await launchChipFilter("grouped", (st) => ({
     showFavorites: true,
     favorites: ["a", "c", "h", "i"].map((t) => ({ _id: id(t), title: st.sessions[id(t)].title })),
   }));
@@ -384,7 +363,7 @@ test("Favorites: clicking a label pill narrows the favorites", async () => {
 
 // Ctrl+J/K in Favorites walks the cards the view draws under a label filter (store favoriteSections).
 test("Favorites under a label filter: Ctrl+J/K walks the cards drawn", async () => {
-  seed("status", "recent", false);
+  seed("grouped", false);
   useInboxStore.setState({ showFavorites: true, favorites: ["a", "c", "h", "i"].map((t) => ({ _id: id(t), title: `Session ${t}` })) } as any);
   useInboxStore.getState().setChipFilter([{ id: LAUNCH, exclude: false }], []);
   try {

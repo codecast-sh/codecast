@@ -2061,7 +2061,7 @@ import type { KeyBindingOverride } from "@codecast/shared/contracts/keyBindings"
 export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, NoProjectGrouping, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
 import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, NoProjectGrouping, ClientLayouts, ClientDismissed, ClientTips, LocaleClientUI } from "./clientPrefsTypes";
 import { watchRailFilter } from "./railFilterPersist";
-import { arrangeOfMode, arrangeRows, compareDeferred, modeOfArrange, resolveInboxArrange, resolveInboxOldestFirst, resolveNoProjectGrouping, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
+import { arrangeHasDirection, arrangeOfMode, arrangeRows, compareDeferred, modeOfArrange, resolveInboxArrange, resolveInboxOldestFirst, resolveNoProjectGrouping, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
 import { showsModern } from "../lib/modernStyle";
 
 /** What the header slide-over shows (components/anchor/AnchorPanel). */
@@ -7530,7 +7530,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setInboxSort: (sort: InboxSort) => void;
   setInboxOldestFirst: (oldestFirst: boolean) => void;
   setInboxNoProject: (grouping: NoProjectGrouping) => void;
-  // Ctrl+,: the next grouping the panel offers, keeping the sort.
+  // Ctrl+,: the next view the picker offers.
   cycleInboxViewMode: () => void;
   /** Drag-to-reorder in the "time" view: pin each id at its key (epoch-ms
    *  space). Several cards' sort keys in one write: one drag, one undo entry. */
@@ -9792,10 +9792,12 @@ function writeInboxArrange(get: () => any, change: { group?: InboxGroup; sort?: 
   const state = get();
   const prev = snapshotInboxViewFromDraft(state);
   const stored = storedInboxArrange(state.clientState.ui);
-  const next = { group: change.group ?? stored.group, sort: change.sort ?? stored.sort, oldestFirst: change.oldestFirst ?? resolveInboxOldestFirst(state.clientState.ui) };
-  // The pair and the direction are written together, so a legacy account's flag only takes effect once chosen.
-  state.updateClientUI({ inbox_group: next.group, inbox_sort: next.sort, inbox_sort_oldest_first: next.oldestFirst, inbox_view_mode: modeOfArrange(next), inbox_flat_view: next.group === "none" });
-  if (next.group !== "none" || next.sort !== "recent") state.thawRecentOrder();
+  const raw = { group: change.group ?? stored.group, sort: change.sort ?? stored.sort };
+  const canonical = arrangeOfMode(modeOfArrange(raw));
+  const oldestFirst = arrangeHasDirection(canonical) ? (change.oldestFirst ?? resolveInboxOldestFirst(state.clientState.ui)) : false;
+  // Write the canonical pair and legacy mode together; direction applies only to flat sorts.
+  state.updateClientUI({ inbox_group: canonical.group, inbox_sort: canonical.sort, inbox_sort_oldest_first: oldestFirst, inbox_view_mode: modeOfArrange(canonical), inbox_flat_view: canonical.group === "none" });
+  if (canonical.group !== "none" || canonical.sort !== "recent") state.thawRecentOrder();
   pushInboxViewHistory(prev, snapshotInboxViewFromDraft(get()));
 }
 
