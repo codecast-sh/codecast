@@ -8,6 +8,7 @@ import { internal } from "../_generated/api";
 import { armedTriggerKindFor, liveTasksOf, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { TRIGGER_PROFILE_FIELDS } from "@codecast/shared/contracts/triggerAgent";
+import { isCodexModelId, isCodexProfileId } from "@codecast/shared/contracts/codexProfile";
 import { hostedHomeStamp } from "../assistant/routines";
 import { canAccessConversation } from "./access";
 import { makePermanent } from "./accessKeys";
@@ -284,6 +285,15 @@ export function runPinsOf(
   patch.cc_pin_fixed = true;
   if (conv.cc_account_auto === true) patch.cc_account_auto = false;
   return patch;
+}
+
+/** The profile a Codex run's conversation is born with: the one its thread started under, as the daemon names it, and
+ *  never what the trigger says by now (its owner may have edited it since the claim). cc_pin_fixed is false for the
+ *  reason runPinsOf gives, and its later stamp then leaves the profile alone. Nothing for any other row. */
+export function bornRunProfile(args: { agent_type: string; agent_task_id?: unknown; codex_profile?: string; codex_profile_model?: string }): Record<string, unknown> {
+  if (args.agent_type !== "codex" || !args.agent_task_id || !args.codex_profile || !isCodexProfileId(args.codex_profile)) return {};
+  const model = args.codex_profile_model && isCodexModelId(args.codex_profile_model) ? args.codex_profile_model : undefined;
+  return { codex_profile: args.codex_profile, cc_pin_fixed: false, ...(model ? { codex_profile_model: model, model } : {}) };
 }
 
 /** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the

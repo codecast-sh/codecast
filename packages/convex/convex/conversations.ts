@@ -96,7 +96,7 @@ import { internal } from "./_generated/api";
 import { resetConversationPendingMessages, cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
 import { CLEAN_PAGE_MAX_DRAWABLE, pageCleanRows, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { inboxVisibilityFields, INBOX_PINNED_CAP, pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
-import { cancelTasksBoundToConversation, rearmStoppedTriggers, stampRunConversation } from "./lib/agentTaskRows";
+import { bornRunProfile, cancelTasksBoundToConversation, rearmStoppedTriggers, stampRunConversation } from "./lib/agentTaskRows";
 import { liveTasksOf } from "./dormancy";
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
 import { hasRecentPendingDaemonCommand, extractDaemonCommandConversationId, enqueueResumeSession, enqueueHibernateSession, requireSessionCommandTarget, findSessionCommandByRequest, recentConversationCommands, validateSessionCommandRequestId, stopAndSendForUser, insertEscapeCommand, dropHeldStart } from "./daemonCommandUtils";
@@ -1436,6 +1436,8 @@ export const createConversation = mutation({
     // started it), so the row is born nested (stampRunConversation) instead
     // of being a loose inbox card until the run is linked.
     agent_task_id: v.optional(v.id("agent_tasks")),
+    // A Codex run's profile and model as its thread started under them (lib/agentTaskRows bornRunProfile).
+    codex_profile: v.optional(v.string()), codex_profile_model: v.optional(v.string()),
     agent_team_name: v.optional(v.string()),
     agent_name: v.optional(v.string()),
     // Device id of the daemon syncing this transcript. The transcript (and any
@@ -1648,6 +1650,7 @@ export const createConversation = mutation({
       worktree_path: args.worktree_path,
       worktree_status: args.worktree_status,
       subagent_description: args.subagent_description,
+      ...bornRunProfile(args),
     });
     // Set short_id for O(1) lookup by truncated ID
     await ctx.db.patch(conversationId, {
