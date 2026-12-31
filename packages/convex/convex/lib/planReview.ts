@@ -13,7 +13,7 @@ import { canAccessConversation, canAccessPlan } from "./access";
 import { insertPlanVersion, versionWithHash } from "./docBody";
 import { sha256Hex } from "./hash";
 import { limitLeavesOpen } from "./limitedDoc";
-import { PLAN_FILE_MAX_BYTES, PLAN_NOTE_MAX_CHARS, PLAN_NOTE_QUOTE_MAX_CHARS, planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
+import { PLAN_FILE_MAX_BYTES, PLAN_NOTE_MAX_CHARS, PLAN_NOTE_QUOTE_MAX_CHARS, planLookOf, planSessionGone, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
 
 type Ctx = { db: any };
 type RoundRow = Doc<"plan_rounds">;
@@ -241,7 +241,7 @@ export async function planLook(ctx: Ctx, planId: Id<"plans">): Promise<PlanLook 
   const card = rows.filter((r) => (r.plan_review?.round ?? 0) === top).sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending") || b._creationTime - a._creationTime)[0];
   if (!card) return null;
   const conversation = await ctx.db.get(card.conversation_id);
-  return planLookOf({ status: card.status, answer_index: card.answer_index, asker_ended: !conversation || !!conversation.ended_at || !!conversation.inbox_killed_at });
+  return planLookOf({ status: card.status, answer_index: card.answer_index, asker_ended: planSessionGone(conversation) });
 }
 
 /**

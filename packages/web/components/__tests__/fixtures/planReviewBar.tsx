@@ -162,12 +162,31 @@ test("a card that is not waiting says what happened, in the agent's words when i
   const plain = await mount({ status: "withdrawn" });
   expect(plain.textContent).toContain("The agent took this review back");
   document.body.innerHTML = "";
-  const ended = await mount({ asker_ended: true });
+  // A session a person only closed is alive (the queue says asker_ended, the server's own rule says asker_gone: false): the buttons stay.
+  const closed = await mount({ asker_ended: true, asker_gone: false }, "h2");
+  expect(bar(closed).dataset.planReview).toBe("waiting");
+  expect(closed.textContent).not.toContain("Session ended");
+  expect(button(closed, "[data-option='0']").disabled).toBe(false);
+  document.body.innerHTML = "";
+  const ended = await mount({ asker_ended: true, asker_gone: true });
   expect(bar(ended).dataset.planReview).toBe("gone");
   expect(ended.textContent).toContain("Session ended");
   // Every one lets the person go to the session.
   await act(() => button(ended, "button").click());
   expect(opened).toEqual(["k17x"]);
+});
+
+test("an answer given in an agent's tab says so, as the decision's page does, and one given in a person's tab says nothing of it", async () => {
+  for (const [answer_index, state] of [[0, "approved"], [1, "changes"]] as const) {
+    document.body.innerHTML = "";
+    const tab = await mount({ status: "answered", answer_index, answered_by: { kind: "user", id: "u_me", agent_tab: true } });
+    expect(bar(tab).dataset.planReview).toBe(state);
+    expect(tab.textContent).toContain("in an agent's tab");
+    document.body.innerHTML = "";
+    const own = await mount({ status: "answered", answer_index, answered_by: { kind: "user", id: "u_me" } });
+    expect(bar(own).dataset.planReview).toBe(state);
+    expect(own.textContent).not.toContain("agent's tab");
+  }
 });
 
 test("a press that could not be sent yet stays painted: the outbox sends it when it can", async () => {

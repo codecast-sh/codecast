@@ -711,7 +711,7 @@ export const decisionThreadKind = {
 
 // The thread's outbox sends (dispatch.ts spreads these): comment, ask its session, edit or delete your own, resolve.
 // A refusal is returned, not thrown: the outbox would redrive a throw forever.
-export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<"users">, args: any) => Promise<unknown>> = {
+export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<"users">, args: any, result?: { agent?: boolean }) => Promise<unknown>> = {
   askDecisionSession: async (ctx, userId, [decisionId, clientId]: [string, string]) => askCore(ctx, userId, { decision: decisionId, client_id: clientId }),
   editDecisionComment: async (ctx, userId, [commentId, text]: [string, string]) => editCore(ctx, userId, { comment_id: commentId, text }),
   deleteDecisionComment: async (ctx, userId, [commentId]: [string]) => deleteCore(ctx, userId, { comment_id: commentId }),
@@ -728,8 +728,9 @@ export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<
     return savePlanNotes(ctx, userId, id, drafts).then((w) => ({ ...w, skipped, tooLong, ...(w.over ? { error: planNotesFullWords(w.over) } : long ? { error: long } : {}) }), (e: Error) => ({ error: e.message }));
   },
   // Approve or Request changes on a plan's card (the web's answerPlanReview): a refusal comes back as the result, never thrown.
-  answerPlanReview: async (ctx, userId, [decisionId, action, hash, notes]: [string, "approve" | "changes", string | undefined, unknown]) =>
-    answerPlanReview(ctx, userId, { decision_id: decisionId, action, ...(hash ? { hash } : {}), ...(notes ? { notes } : {}) }),
+  // The press carries the route it was made on as its result (lib/answerRoute.ts), also from the outbox a while later.
+  answerPlanReview: async (ctx, userId, [decisionId, action, hash, notes]: [string, "approve" | "changes", string | undefined, unknown], result) =>
+    answerPlanReview(ctx, userId, { decision_id: decisionId, action, ...(hash ? { hash } : {}), ...(notes ? { notes } : {}), ...(result?.agent ? { agent_tab: true } : {}) }),
   removePlanNotes: async (ctx, userId, [clientIds]: [unknown]) => removePlanNotes(ctx, userId, Array.isArray(clientIds) ? clientIds.filter((c): c is string => typeof c === "string") : []),
   // The name bundles from before the thread send under.
   discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
