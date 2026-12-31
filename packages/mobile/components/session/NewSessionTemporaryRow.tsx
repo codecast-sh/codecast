@@ -22,7 +22,7 @@ export function NewSessionTemporaryRow({ value, onValueChange }: { value: boolea
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, minHeight: 48, paddingHorizontal: Spacing.md },
-  label: { fontSize: 14, color: Theme.textMuted, fontWeight: '500' },
-  slot: { height: 48, justifyContent: 'center' },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, minHeight: 48, paddingHorizontal: Spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.borderLight },
+  label: { fontSize: 14, color: Theme.textMuted, fontWeight: '500', flexShrink: 1 },
+  slot: { height: 48, justifyContent: 'center', flexShrink: 0 },
 }));

@@ -27,7 +27,7 @@ import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useWatchEffect } from '@codecast/web/hooks/useWatchEffect';
 import { CoOwnerFaces } from '@/components/owners/OwnerFace';
-import { RowStatusMark, TemporaryRowMark } from '@/components/inbox/RowStatusMark';
+import { NoMemoryRowMark, RowStatusMark, TemporaryRowMark } from '@/components/inbox/RowStatusMark';
 import { SubagentLine } from '@/components/inbox/SubagentLine';
 import type { SubagentStateGroup } from '@codecast/web/lib/subagentRows';
 import { ActivityLine } from '@/components/inbox/ActivityLine';
@@ -272,6 +272,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
           </RNText>
           {session.is_pinned && <FontAwesome name="thumb-tack" size={10} color={Theme.magenta} />}
           <TemporaryRowMark id={session._id} color={Theme.yellow} />
+          <NoMemoryRowMark id={session._id} color={Theme.violet} />
         </RNView>
       </RNView>
 
