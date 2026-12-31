@@ -241,6 +241,35 @@ describe("a second try at a copy that stayed because a process could not be read
     expect(seen()).toEqual(before);
   });
 
+  // A release puts `--` before the words it starts itself with (selfExec.ts). Read as plain words behind it, the option
+  // was lost and an ordinary runner started for the run (Dec 31, ct-122920). Bun keeps the first `--` for itself.
+  const asReleased = (...words: string[]) => {
+    fs.writeFileSync(path.join(root, "home/.codecast/config.json"), JSON.stringify({ auth_token: "none", convex_url: "http://127.0.0.1:9" }));
+    const r = spawnSync(process.execPath, [path.join(import.meta.dir, "../main.ts"), "--", "--", "workflow", "run-daemon", "run-9", ...words], { encoding: "utf-8", cwd: root, env: { ...process.env, CODECAST_NO_AUTO_UPDATE: "1" }, timeout: 50_000 });
+    return { status: r.status, out: r.stdout.trim(), err: r.stderr };
+  };
+
+  test("the daemon's command for a try reaches the try as a release starts it, and an unknown word starts no runner", () => {
+    expect(asReleased("--own-copy")).toMatchObject({ status: 0, out: "run-9: nothing noted" });
+    const stray = asReleased("own-copy");
+    expect(stray.status).toBe(1);
+    expect(stray.err).toContain("too many arguments");
+  });
+
+  test("a try that dies at once waits its hour like any other, and trying still ends some day", async () => {
+    await ends(hidden);
+    const log: string[] = [];
+    const tick = (hours: number) => tryDueCopies((line) => void log.push(line), async (run) => `${run}: died`, Date.now() + hours * HOUR);
+    await tick(1.1);
+    await tick(1.2);
+    expect(log).toEqual(["[COPY] run-1: died"]);
+    expect(await due(2.2)).toEqual(["run-1"]);
+    await tick(16 * 24 + 1);
+    expect(log.at(-1)).toBe("[COPY] run-1: no try could settle it in 16 days, so its copy stays");
+    expect(fs.existsSync(note())).toBe(false);
+    expect(fs.existsSync(tree)).toBe(true);
+  });
+
   test("a run that failed leaves no note, nor does a copy something else keeps", async () => {
     await ends(hidden, false);
     write(tree, "note.txt");

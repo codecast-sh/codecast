@@ -27,7 +27,7 @@ import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } fro
 import { AUTONOMY_LABEL, autonomyOn, autonomySentence, lineStartsOn, switchFromStageWord } from "@codecast/shared/contracts/roleAutonomy";
 import open from "open";
 import * as fs from "fs";
-import { selfExecArgv, selfExecInfo } from "./selfExec.js";
+import { commandArgv, selfExecArgv, selfExecInfo } from "./selfExec.js";
 import { entryArgv } from "./bunIsolation.js";
 import * as path from "path";
 import * as os from "os";
@@ -22428,7 +22428,7 @@ workflow
   });
 
 workflow
-  .command("run-daemon <run_id>")
+  .command("run-daemon <run_id>").allowExcessArguments(false) // a flag not read as one never starts a plain runner
   .description("Execute a workflow run from the daemon (internal)")
   .option("--automatic", "The daemon's resume of a runner that died, which nobody asked for")
   .option("--own-copy", "Only try again to remove the copy of the code this ended run left (runCopyLater.ts)")
@@ -23140,7 +23140,7 @@ if (runFastPath(process.argv)) {
     .then(() => {
       failUnknownCommandBeforeHelp(process.argv);
       program.enablePositionalOptions(); // root --version only before the command; set after groups load so none inherits it (ct-99939, rootVersionFlag.test.ts)
-      return program.parseAsync();
+      return program.parseAsync(commandArgv(process.argv));
     })
     .catch((err) => {
       console.error(err instanceof Error ? err.message : String(err));
