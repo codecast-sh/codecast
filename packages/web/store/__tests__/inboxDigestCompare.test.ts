@@ -700,3 +700,24 @@ describe("the bucket alphabet in stamps", () => {
     }
   });
 });
+
+// The server never seats these rows (its windows filter on the same facts), so
+// a replica that holds one must leave it out too.
+describe("rows the server keeps out of every window", () => {
+  const compare = (extra: Partial<InboxSession>) => {
+    const slot = serverSlot(baseState({ [A]: row(A) }));
+    const state = baseState({ [A]: row(A), [B]: row(B, extra) }, { sessionsProjection: { mine: slot } });
+    return evaluateInboxCompare(state, { now: NOW, nowMono: MONO, crawlMetaKey: CRAWL_KEY, lastApplyMono: 0, inflight: 0 });
+  };
+
+  it("a history import past its week", () => {
+    expect(compare({ history_import: true, updated_at: EPOCH - 10 * DAY }).kind).toBe("clean");
+    expect(compare({ history_import: true, updated_at: EPOCH - 3 * DAY }).kind).toBe("diff");
+  });
+
+  it("a wait that reached the viewer in a session since closed", () => {
+    const waited = { user_id: "v".repeat(32), owners_model: true, is_subagent: true, wait_up_person: ME, wait_up_at: EPOCH - H, wait_up_count: 3 } as Partial<InboxSession>;
+    expect(compare(waited)).toMatchObject({ kind: "diff", diff: { extra: [B] }, extra_windows: { escalated: 1 } });
+    expect(compare({ ...waited, inbox_dismissed_at: EPOCH - MIN, inbox_closed_at: EPOCH - MIN }).kind).toBe("clean");
+  });
+});

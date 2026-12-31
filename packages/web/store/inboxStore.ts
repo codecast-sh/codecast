@@ -1011,6 +1011,7 @@ export type InboxSession = ToolBlockerRow & DialogStamps & TemporaryIntentFields
   // isAgentSpawnedConversation so the chime stands down on it exactly as the
   // needs-input push does.
   is_workflow_sub?: boolean;
+  history_import?: boolean | null;
   is_workflow_primary?: boolean;
   workflow_run_status?: string | null;
   // "workflow": a Workflow-tool run, inside this session's own agent process (a

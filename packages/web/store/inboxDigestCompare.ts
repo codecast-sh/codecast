@@ -132,7 +132,7 @@ export type InboxCompareOutcome =
   | { kind: "disabled" }
   | { kind: "skip"; reason: InboxCompareSkip; payload_v?: number; payload_age_ms?: number }
   | { kind: "clean"; epoch: number; short_circuit: boolean; payload_age_ms: number }
-  | { kind: "diff"; epoch: number; diff: InboxDriftDiff; payload_age_ms: number; set_digest: string };
+  | { kind: "diff"; epoch: number; diff: InboxDriftDiff; extra_windows: Record<string, number>; payload_age_ms: number; set_digest: string };
 
 export type InboxCompareContext = {
   /** Wall clock: overlay bounds ONLY. The projection itself is evaluated at
@@ -264,12 +264,14 @@ export function evaluateInboxCompare(state: InboxCompareState, ctx: InboxCompare
     }
     else if (local.below_fold !== stamp.below_fold) diff.fold_deltas.push(id);
   }
+  const extra_windows: Record<string, number> = {};
   for (const id of proj.placements.keys()) {
     if (id in stamps || droppedMembership(id)) continue;
     diff.extra.push(id);
+    for (const w of proj.windows.get(id) ?? []) extra_windows[w] = (extra_windows[w] ?? 0) + 1;
   }
   if (isDriftDiffEmpty(diff)) return { kind: "clean", epoch: slot.epoch, short_circuit: false, payload_age_ms };
-  return { kind: "diff", epoch: slot.epoch, diff, payload_age_ms, set_digest: slot.set_digest };
+  return { kind: "diff", epoch: slot.epoch, diff, extra_windows, payload_age_ms, set_digest: slot.set_digest };
 }
 
 // ── The stateful loop: persistence, heal, telemetry (C7) ────────────────────
@@ -438,6 +440,7 @@ export function createInboxDigestComparer(io: InboxDigestComparerIO): InboxDiges
         extra: outcome.diff.extra.length,
         bucket_deltas: outcome.diff.bucket_deltas.length,
         fold_deltas: outcome.diff.fold_deltas.length,
+        extra_windows: outcome.extra_windows,
         payload_age_ms: outcome.payload_age_ms,
         epoch: outcome.epoch,
       });
