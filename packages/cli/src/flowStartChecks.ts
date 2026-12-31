@@ -50,8 +50,9 @@ const holds = (tree: string, dir: string) => {
 };
 
 /** The server's own answer to a placement, by the rule it places the run with (convex runPlacement.ts), for the agents this graph starts. */
-async function askPlacement(starts: WorkflowGraph, reviewId: string | undefined, role: { review_backend?: string | null } | null | undefined, on: { place_device: string; place_origin?: string }, cliPost: FlowDeps["cliPost"]) {
+async function askPlacement(starts: WorkflowGraph, reviewId: string | undefined, role: { review_backend?: string | null } | null | undefined, on: { place_device: string; place_origin?: string; here?: true }, cliPost: FlowDeps["cliPost"]) {
   const { graphToPushPayload } = await import("./workflow/runner.js");
+  const { landsBranch } = await import("./workflow/originBranch.js");
   const { nodes, serves } = graphToPushPayload(starts);
   return cliPost("/cli/workflow-runs/placement", {
     ...on,
@@ -60,6 +61,8 @@ async function askPlacement(starts: WorkflowGraph, reviewId: string | undefined,
     // A role's own review backend takes its review station, as `cast workflow run` gives it.
     nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent, ...(n.machine_slot ? { machine_slot: n.machine_slot } : {}) })),
     ...(serves ? { serves: true } : {}),
+    // A flow that lands a branch starts on no machine that said it cannot push there.
+    ...(landsBranch(starts) ? { lands: true } : {}),
   }, { throwOnError: true });
 }
 
@@ -106,6 +109,14 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
     const { originOf } = await import("./workflow/placedChange.js");
     const place = await askPlacement(starts, reviewId, role, { place_device: s.placedOn.device_id, place_origin: originOf(s.top) ?? undefined }, deps.cliPost);
     if (place?.refusal) throw new Error(`✗ The run cannot start on ${s.placedOn.name}: ${place.refusal}`);
+    if (place?.push_unknown) unchecked.push(`whether ${s.placedOn.name} can push to this repository: not known, since it has not said yet`);
+  } else if (!s.placedOn && (await import("./workflow/originBranch.js")).landsBranch(starts)) {
+    const { originOf } = await import("./workflow/placedChange.js");
+    const origin = originOf(s.top);
+    // The server asks itself again as it makes the run, so a question it did not answer stops nothing here.
+    const here = origin ? await askPlacement(starts, reviewId, role, { place_device: (await import("./remote/device.js")).deviceId(), place_origin: origin, here: true }, deps.cliPost).catch(() => ({ push_unknown: true })) : null;
+    if (here?.refusal) throw new Error(`✗ The run cannot start here: ${here.refusal}`);
+    if (here?.push_unknown) unchecked.push("whether this machine can push to this repository: not known");
   }
 
   if (s.checkoutGitDir) {

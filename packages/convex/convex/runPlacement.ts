@@ -13,11 +13,19 @@ import { checkoutOriginOf, flowNeeds, missingAgentOn, takesNoRounds } from "./li
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isDeviceOnline } from "./ccAccountsShared";
 import { personNameFor } from "./lib/personNaming";
+import { PUSH_NEED, cannotPush, pushAccess } from "./lib/pushAccess";
 import { placeName, placeRunOnDevice, type DevicePlace } from "./lib/runDevicePlace";
 import { ownsRun } from "./workflow_runs";
 import { isLineRunSlug } from "./workflows";
 
 type RunNeeds = { needs: readonly string[]; lineRun: boolean; flow: string | undefined; /** The repository its flow belongs to (flowRoute.flowRepository). */ repository?: string; now: number };
+
+/** The person's other machines a refused run could go to: online, not kept for their records, with a checkout of the repository, and `fit`. */
+async function othersThat(ctx: { db: any }, userId: Id<"users">, o: { origin?: string | null; now: number }, fit: (device: any) => boolean): Promise<string> {
+  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  return devices.filter((d) => fit(d) && isDeviceOnline(d, o.now) && !isRecordsReservation(d)
+    && (!o.origin || !("refusal" in placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now })))).map(placeName).join(", ");
+}
 
 /**
  * Why `device`, where the run would go, takes no run whose flow has a check round, or null: its owner set it to none.
@@ -26,15 +34,20 @@ type RunNeeds = { needs: readonly string[]; lineRun: boolean; flow: string | und
  */
 export async function roundRefusal(ctx: { db: any }, userId: Id<"users">, device: any, o: { needs: readonly string[]; origin?: string; now: number }): Promise<string | null> {
   if (!takesNoRounds(device, o.needs)) return null;
-  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-  const takes = devices.filter((d) => (d.settings?.change_checks_per_machine ?? 0) > 0 && isDeviceOnline(d, o.now) && !isRecordsReservation(d)
-    && (!o.origin || !("refusal" in placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now }))));
-  return `${placeName(device)} is set to take no change runs (change_checks.per_machine is 0 there). ${takes.length ? `Machines that take them: ${takes.map(placeName).join(", ")}; name one with --device` : "None of your machines that are online takes them now"}`;
+  const takes = await othersThat(ctx, userId, o, (d) => (d.settings?.change_checks_per_machine ?? 0) > 0 && !cannotPush(d, o.needs, o.origin));
+  return `${placeName(device)} is set to take no change runs (change_checks.per_machine is 0 there). ${takes ? `Machines that take them: ${takes}; name one with --device` : "None of your machines that are online takes them now"}`;
 }
 
-/** Refuse a detached start before writes when its chosen machine takes no rounds. A pooled start already checked its destination. */
-export async function assertRoundRoom(ctx: { db: any }, userId: Id<"users">, device: any, o: { needs: readonly string[]; now: number; what: string }): Promise<void> {
-  const refusal = device ? await roundRefusal(ctx, userId, device, o) : null;
+/** Why `device` takes no run that lands a branch of `origin`, or null: the repository refuses its pushes (lib/pushAccess). */
+export async function pushRefusal(ctx: { db: any }, userId: Id<"users">, device: any, o: { needs: readonly string[]; origin?: string | null; now: number }): Promise<string | null> {
+  if (!cannotPush(device, o.needs, o.origin)) return null;
+  const can = await othersThat(ctx, userId, o, (d) => pushAccess(d, o.origin) === true && !takesNoRounds(d, o.needs));
+  return `${placeName(device)} cannot push to ${normalizeGitOrigin(o.origin!)}, so it could never land the change. ${can ? `Machines that can: ${can}; name one with --device` : "None of your machines that are online is known to be able to"}. If it was given access just now, it asks again within the hour`;
+}
+
+/** Refuse a start on the asking machine before writes, when that machine takes no rounds or cannot push. A pooled start already checked its destination. */
+export async function assertStartsHere(ctx: { db: any }, userId: Id<"users">, device: any, o: { needs: readonly string[]; origin?: string | null; now: number; what: string }): Promise<void> {
+  const refusal = device ? (await roundRefusal(ctx, userId, device, { ...o, origin: undefined })) ?? (await pushRefusal(ctx, userId, device, o)) : null;
   if (refusal) throw new Error(`${o.what} did not start: ${refusal}`);
 }
 
@@ -72,7 +85,7 @@ export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: Ru
   const records = recordsRefusal(machineHoldRow(place.row, devices));
   if (records) return { refusal: records };
   const checkout = normalizeGitOrigin(o.origin ?? "") ?? (o.repository ? await askedCheckout(ctx, place.row, userId, place.project_path) : null);
-  const unfit = unfitFor(place.row, { ...o, checkout, folder: place.project_path }) ?? (await roundRefusal(ctx, userId, place.row, o));
+  const unfit = unfitFor(place.row, { ...o, checkout, folder: place.project_path }) ?? (await roundRefusal(ctx, userId, place.row, o)) ?? (await pushRefusal(ctx, userId, place.row, o));
   return unfit ? { refusal: unfit } : place;
 }
 
@@ -86,15 +99,26 @@ export const check = query({
     workflow_name: v.string(),
     nodes: v.array(v.object({ type: v.optional(v.string()), agent: v.optional(v.string()), machine_slot: v.optional(v.string()) })),
     serves: v.optional(v.boolean()),
+    /** The flow lands a branch, so its machine must be able to push. */
+    lands: v.optional(v.boolean()),
+    /** The run stays on the asking machine: only whether that one can push is asked. */
+    here: v.optional(v.boolean()),
   },
-  handler: async (ctx, args): Promise<{ refusal: string } | { project_path: string }> => {
+  handler: async (ctx, args): Promise<{ refusal: string } | { project_path?: string; push_unknown?: true }> => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+    const needs = [...flowNeeds(args.nodes), ...(args.lands ? [PUSH_NEED] : [])];
+    const unknown = (device: any) => (args.lands && pushAccess(device, args.place_origin) === undefined ? { push_unknown: true as const } : {});
+    if (args.here) {
+      const device = await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", auth.userId).eq("device_id", args.place_device)).first();
+      const refusal = await pushRefusal(ctx, auth.userId, device, { needs, origin: args.place_origin, now: Date.now() });
+      return refusal ? { refusal } : unknown(device);
+    }
     const place = await placeNamedRun(ctx, auth.userId, {
       target: args.place_device, asker: args.asker, origin: args.place_origin,
-      needs: flowNeeds(args.nodes), lineRun: isLineRunSlug(args.workflow_name) || !!args.serves, flow: args.workflow_name, repository: flowRepository(await flowNamed(ctx, auth.userId, args.workflow_name)), now: Date.now(),
+      needs, lineRun: isLineRunSlug(args.workflow_name) || !!args.serves, flow: args.workflow_name, repository: flowRepository(await flowNamed(ctx, auth.userId, args.workflow_name)), now: Date.now(),
     });
-    return "refusal" in place ? place : { project_path: place.project_path };
+    return "refusal" in place ? place : { project_path: place.project_path, ...unknown(place.row) };
   },
 });
 

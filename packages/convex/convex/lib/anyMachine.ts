@@ -7,6 +7,7 @@ import { flowRepositoryOf, isReservedMachine } from "@codecast/shared/contracts"
 import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { compareVersions } from "@codecast/shared/contracts/orgTemplateManifest";
 import { missingAgentOn, takesNoRounds } from "./linePlacement";
+import { cannotPush } from "./pushAccess";
 import { placeRunOnDevice, type DevicePlace } from "./runDevicePlace";
 
 /** What `place_device` says for "any machine that can". */
@@ -68,7 +69,7 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const fit: Array<{ place: Extract<DevicePlace, { device: string }>; rank: [number, number, number] }> = [];
   for (const d of devices) {
-    if (!d.is_remote || isReservedMachine(d, devices) || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs)) continue;
+    if (!d.is_remote || isReservedMachine(d, devices) || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs) || cannotPush(d, o.needs, o.origin)) continue;
     const place = placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now });
     if ("refusal" in place || compareVersions(d.cli_version || d.version, ANY_MACHINE_MIN_CLI) < 0 || (o.change && compareVersions(d.cli_version || "0.0.0", CHANGE_MIN_CLI) < 0)) continue;
     fit.push({ place, rank: await reluctance(ctx, d, o.now) });

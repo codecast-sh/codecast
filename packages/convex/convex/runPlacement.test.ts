@@ -115,6 +115,59 @@ describe("a machine set to take no change runs", () => {
   });
 });
 
+describe("a machine that cannot push to the repository", () => {
+  const at = (push_ok?: boolean, origin = "https://github.com/codecast-sh/codecast") => ({ git_plane: [{ root: "/src/codecast", origin, origin_ok: true, ...(push_ok === undefined ? {} : { push_ok }) }] });
+  const more = (t: Awaited<ReturnType<typeof world>>["t"], user_id: any, device_id: string, over: Record<string, unknown>) => t.run((ctx) => ctx.db.insert("devices", {
+    user_id, device_id, label: device_id, platform: "linux", last_seen: Date.now(), cli_version: "1.1.900", ...over,
+  } as any));
+  const start = (t: Awaited<ReturnType<typeof world>>["t"], over: Record<string, unknown> = {}) =>
+    t.mutation(api.workflow_runs.createFromCli, { api_token: "t", workflow_name: "change", detach: true, run_on_device: "box", project_path: "/src/codecast", lands: true, ...over });
+  const NO = "Linux B cannot push to github.com/codecast-sh/codecast, so it could never land the change.";
+
+  test("takes no run that lands a branch, and names the machines known to push", async () => {
+    const { t, me, check } = await world(at(false));
+    expect(await check({ lands: true })).toEqual({ refusal: expect.stringContaining(`${NO} None of your machines that are online is known to be able to`) });
+    await more(t, me, "pushes", at(true));
+    await more(t, me, "silent", at());
+    await more(t, me, "asleep", { ...at(true), last_seen: 1 });
+    await more(t, me, "kept", { ...at(true), reserved_for: "records, until released" });
+    await more(t, me, "elsewhere", at(true, "https://github.com/acme/product"));
+    expect(await check({ lands: true })).toEqual({ refusal: expect.stringContaining("Machines that can: pushes; name one with --device") });
+    // A flow that lands nothing runs there, and so does one of a repository it may push to.
+    expect(await check()).toEqual({ project_path: "/src/codecast" });
+    await expect(start(t, { run_on_device: "laptop", place_device: "box", place_origin: ORIGIN })).rejects.toThrow(`change did not start: ${NO}`);
+    expect(await t.run((ctx) => ctx.db.query("workflow_runs").collect())).toEqual([]);
+  });
+
+  test("one repository's answer says nothing of another", async () => {
+    const { check } = await world({ git_plane: [...at(false).git_plane, { root: "/src/product", origin: "https://github.com/acme/product", origin_ok: true, push_ok: true }] });
+    expect(await check({ lands: true, place_origin: "https://github.com/acme/product" })).toEqual({ project_path: "/src/product" });
+  });
+
+  test("one that has not said takes the run, and the question says it is not known", async () => {
+    const { t, check } = await world(at());
+    expect(await check({ lands: true })).toEqual({ project_path: "/src/codecast", push_unknown: true });
+    expect(await check({ lands: true, here: true })).toEqual({ push_unknown: true });
+    expect((await start(t, { run_on_device: "laptop", place_device: "box", place_origin: ORIGIN })).run_id).toBeTruthy();
+  });
+
+  test("refuses a run that would stay on it, whoever executes it", async () => {
+    const { t, check } = await world(at(false));
+    expect(await check({ lands: true, here: true })).toEqual({ refusal: expect.stringContaining(NO) });
+    await expect(start(t)).rejects.toThrow(`change did not start: ${NO}`);
+    await expect(start(t, { detach: undefined, project_path: "/src/codecast/.codecast/worktrees/x" })).rejects.toThrow(`change did not start: ${NO}`);
+    expect(await t.run((ctx) => ctx.db.query("workflow_runs").collect())).toEqual([]);
+    expect((await start(t, { lands: undefined })).run_id).toBeTruthy();
+  });
+
+  test("is passed over when codecast picks the machine", async () => {
+    const { t, me, check } = await world({ ...at(false), is_remote: true, cli_version: "1.1.900" });
+    expect(await check({ place_device: "any", lands: true })).toEqual({ refusal: "no machine can take the change right now" });
+    await more(t, me, "pushes", { is_remote: true, git_plane: [{ ...at(true).git_plane[0], root: "/src/there" }] });
+    expect(await check({ place_device: "any", lands: true })).toEqual({ project_path: "/src/there" });
+  });
+});
+
 test("a run put first says so to its runner, with who did it; only its owner, signed in, may, and only while it lives", async () => {
   const { t, me } = await world();
   const run = (user_id: any, status = "running") => t.run((ctx) => ctx.db.insert("workflow_runs", { user_id, status, node_statuses: [], created_at: 1, updated_at: 1 } as any));

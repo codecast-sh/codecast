@@ -44,9 +44,10 @@ import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphVali
 import { requeueForSweep } from "./orgLine";
 import { admitRoleRun } from "./lib/lineLoad";
 import { notStarted } from "./lineRefusal";
-import { flowNeeds } from "./lib/linePlacement";
+import { checkoutOriginOf, flowNeeds } from "./lib/linePlacement";
+import { PUSH_NEED } from "./lib/pushAccess";
 import { flowRepository } from "./lib/flowRoute";
-import { askedCheckout, flowNamed, placeNamedRun, roundFirstOf, assertRoundRoom, unfitFor } from "./runPlacement";
+import { askedCheckout, flowNamed, placeNamedRun, roundFirstOf, assertStartsHere, unfitFor } from "./runPlacement";
 import { ANY_MACHINE, anywhereRow, bindStart, movedOff, moveStart } from "./lib/anyMachine";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
@@ -750,6 +751,8 @@ export const createFromCli = mutation({
     workflow_version_id: v.optional(v.string()),
     // The change the run carries, by its short id, and what the start says of it, checked against it (changes.md CH7).
     change_id: v.optional(v.string()), branch: v.optional(v.string()), repository: v.optional(v.string()), pr_number: v.optional(v.number()), source: v.optional(changeSourceValidator),
+    // The flow lands a branch: its machine must be able to push to the repository (lib/pushAccess).
+    lands: v.optional(v.boolean()),
     // What finds or makes it here, in the mutation that makes the run, when the start names none.
     find: v.optional(v.object(resolveChangeArgs)),
     // The repository's own commands name a task, so the run needs one even where its flow alone would not.
@@ -798,7 +801,7 @@ export const createFromCli = mutation({
     const lineRun = isLineRunSlug(args.workflow_name) || !!workflowRow?.serves?.length;
     // Every agent its stations start, in the graph it starts on: a machine that cannot start one of them takes no part of the run.
     const pin = await versionToPin(ctx, workflowDocId, args.workflow_version_id);
-    const needs = flowNeeds((await graphOfVersion(ctx, pin))?.nodes ?? workflowRow?.nodes);
+    const needs = [...flowNeeds((await graphOfVersion(ctx, pin))?.nodes ?? workflowRow?.nodes), ...(args.lands ? [PUSH_NEED] : [])];
     // The asking machine, where a detached run stays when no pool takes it: held from line runs by an operator, or
     // without a sign-in one of its agents needs, it is no place for this run.
     if (args.place_device && !args.detach) throw new Error("A run placed on a machine is handed to its daemon: pass --detach");
@@ -824,7 +827,9 @@ export const createFromCli = mutation({
     const room = lead ? await admitRoleRun(ctx, lead, now, undefined, { needs, repository }) : null;
     // The pool takes the runner's own runs, and anyone's the asking machine cannot run.
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
-    await assertRoundRoom(ctx, userId, !pooled ? asker : null, { needs, now, what: taskRow?.short_id ?? workflowName });
+    // A run in the calling process has no sign-in or slot of a daemon's to check, but it lands from this machine too.
+    const here: any = asker ?? (!args.detach && args.lands && args.run_on_device ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first() : null);
+    await assertStartsHere(ctx, userId, !pooled ? here : null, { needs: args.detach ? needs : needs.filter((n) => n === PUSH_NEED), origin: checkoutOriginOf(here, args.project_path) ?? args.repository, now, what: taskRow?.short_id ?? workflowName });
     // The sweep starts the line's own flow, so only a line run waits in its queue; any other refuses with the reason.
     // Refused for what keeps it off the line's machines, and only then for why it needs one.
     if (unfit && (!pooled || ("waiting" in pooled && !lineRun))) throw new Error(await notStarted(ctx, { what: taskRow?.short_id ?? workflowName, task: taskRow, lead, needs, flow: workflowName, repository, unfit, now }));

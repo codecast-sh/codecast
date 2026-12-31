@@ -22430,6 +22430,7 @@ workflow
           ...(noSubject ? { no_subject: true } : {}),
           ...(options.force ? { force: true } : {}),
           run_on_device: deviceId(),
+          ...((await import("./workflow/originBranch.js")).landsBranch(graph) ? { lands: true } : {}),
           ...(options.detach ? { detach: true } : {}),
           ...(placeOn ? { place_device: placeOn.device_id, place_origin: (await import("./workflow/placedChange.js")).placeOrigin(projectPath, placeOn.device_id), ...(placedChange ? { placed_change: placedChange } : {}) } : {}),
         }, { change: runOpts.changeId, facts: readFacts(options.changeFacts) });
