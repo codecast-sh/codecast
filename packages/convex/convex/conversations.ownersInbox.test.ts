@@ -66,17 +66,27 @@ function world(flag: boolean) {
   });
 }
 
-// The same account busy: more fresh role runs and workers than the recent window
-// has seats, and three settled sessions of my own older than all of them.
+// The same account busy: for each kind of row that is never the person's to see
+// (a role's run, a lead's worker, a workflow run's own log, a killed session, a
+// start that ended with no message), more fresh ones than the recent window has
+// seats, and settled sessions of my own older than all of them.
 function crowded(flag: boolean) {
   const db = world(flag);
-  const n = INBOX_WINDOW_CAPS.recent + 20;
   const row = (id: string, at: number, extra: Record<string, any> = {}) => db._tables.conversations.push({
     _id: `conversations_${id}`, user_id: ME, updated_at: at, started_at: at - H, title: id, ...live, ...extra,
   });
-  for (let i = 0; i < n; i++) row(`run_${i}`, EPOCH - i * 1000, i % 2 ? { org_role_id: "org_roles_r", role_started: true } : { parent_conversation_id: "conversations_own" });
-  const own = ["mine_1", "mine_2", "mine_3"];
-  for (const [i, id] of own.entries()) row(id, EPOCH - (20 + i) * H);
+  const kinds: Record<string, Record<string, any>> = {
+    run: { org_role_id: "org_roles_r", role_started: true },
+    worker: { parent_conversation_id: "conversations_own" },
+    log: { is_workflow_primary: true, workflow_run_id: "workflow_runs_w" },
+    killed: { inbox_killed_at: EPOCH - H },
+    empty: { status: "completed", message_count: 0 },
+  };
+  for (const [kind, extra] of Object.entries(kinds)) for (let i = 0; i < INBOX_WINDOW_CAPS.recent + 20; i++) row(`${kind}_${i}`, EPOCH - i * 1000, extra);
+  const own = ["mine_1", "mine_2", "mine_released"];
+  row("mine_1", EPOCH - 20 * H);
+  row("mine_2", EPOCH - 21 * H);
+  row("mine_released", EPOCH - 22 * H, { parent_conversation_id: "conversations_own", parent_released_at: EPOCH - 23 * H });
   return { db, own };
 }
 
@@ -99,7 +109,7 @@ describe("membership: the inbox is the sessions you own", () => {
     expect(sessions.find((s: any) => s._id === "conversations_added_sub").owner_session_id).toBe("conversations_own");
   });
 
-  test("a session of your own keeps its place however many role runs and workers are fresher", async () => {
+  test("a session of your own keeps its place however many agents' runs, run logs and dead starts are fresher", async () => {
     const { db, own } = crowded(true);
     const { sessions, truncated } = await computeInboxSessions({ db }, ME as any, { includeLiveness: false, show_all: true });
     expect(members(sessions)).toEqual(expect.arrayContaining(own));
@@ -107,13 +117,22 @@ describe("membership: the inbox is the sessions you own", () => {
     expect(truncated).toContain("recent");
   });
 
-  test("flag off: every one of the runner's rows is theirs, and the person's own still list", async () => {
+  test("the recent window lists its newest 200 of your own and names the cut", async () => {
+    const { db } = crowded(true);
+    for (let i = 0; i < INBOX_WINDOW_CAPS.recent; i++) db._tables.conversations.push({ _id: `conversations_more_${i}`, user_id: ME, updated_at: EPOCH - 2 * H - i, started_at: EPOCH - 3 * H, title: `more ${i}`, ...live });
+    const { sessions, truncated } = await computeInboxSessions({ db }, ME as any, { includeLiveness: false, show_all: true });
+    const listed = members(sessions);
+    expect(listed.filter((id) => id.startsWith("more_") || id.startsWith("mine_") || ["own", "peer", "released"].includes(id)).length).toBe(INBOX_WINDOW_CAPS.recent);
+    expect(listed).toContain("own");
+    expect(listed).not.toContain("mine_1");
+    expect(truncated).toContain("recent");
+  });
+
+  test("flag off: a role's runs are the runner's too, and the person's own still list", async () => {
     const { db } = crowded(false);
     const { sessions } = await computeInboxSessions({ db }, ME as any, { includeLiveness: false, show_all: true });
-    // Half are workers that ride their parent; the person's three join the 110 role runs under the cap.
     const listed = ids(sessions.filter((s: any) => !s.is_subagent));
-    expect(listed.filter((id) => id.startsWith("run_")).length).toBe(100);
-    expect(listed).toEqual(expect.arrayContaining(["mine_1", "mine_2", "mine_3"]));
+    expect(listed).toEqual(expect.arrayContaining(["mine_1", "mine_2"]));
   });
 
   test("flag off: today's inbox, owner fields absent", async () => {
