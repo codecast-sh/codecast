@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { fakeGithub } from "../test-helpers/fakeGithub";
 import { acquireWorkspace } from "../workspace/lifecycle";
 import { madeTree } from "../workspace/madeTree";
+import { Stays } from "../workspace/ownCopy";
 import { madeCopy, markRunCopy, mayPassOverForRun, removeRunCopy, RUN_COPY_MACHINES, runCopyRecord } from "./runOwnCopy";
 import { dueCopies, tryDueCopies, tryLaterCopy } from "./runCopyLater";
 import { liveRunnerPid } from "./runResume";
@@ -186,14 +187,12 @@ describe("a run's end on a held machine", () => {
   });
 });
 
-/** A user that is not root sees that root's processes run, never what they have open. */
-const seesHidden = process.platform === "linux" && process.getuid?.() !== 0;
-describe.skipIf(!seesHidden)("a second try at a copy that stayed because a process could not be read", () => {
+describe("a second try at a copy that stayed because a process could not be read", () => {
   const HOUR = 3_600_000;
   const context = () => ({ worktree: NAME, branch: BRANCH, run_id: "run-1" });
-  const { nothingOpen: _, ...real } = CHECKS;
-  /** This machine's own processes, with root's keeping the copy, and with them passed over. */
-  const [hidden, clear] = [{ ...real, passOver: () => false }, { ...real, passOver: () => true }];
+  const clear = CHECKS;
+  /** What the look at the processes says of one it cannot read (ownCopy.test.ts has the look itself). Which ones a machine has, and whether it shows them at all, differs. */
+  const hidden = { ...CHECKS, nothingOpen: () => { throw new Stays("process 7 (sudo) cannot be read and is not on the list of system services", "process"); } };
   let status: string | null = "completed";
   let said: string[] = [];
   let deaf = false;

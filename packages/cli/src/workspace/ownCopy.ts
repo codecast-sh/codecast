@@ -67,7 +67,7 @@ export const RUN_COPIES = path.join("codecast", "run-copies");
 
 /** Why a later look could find otherwise: a `process` hid its open files, or something `else` of the moment. Not set for what was found in the copy itself. */
 export type Again = "process" | "else";
-class Stays extends Error { constructor(why: string, readonly again?: Again) { super(why); } }
+export class Stays extends Error { constructor(why: string, readonly again?: Again) { super(why); } }
 const stays = (why: string, again?: Again): never => { throw new Stays(why, again); };
 
 function run(cmd: string, args: string[], opts: { input?: string; ok?: number[]; timeout?: number } = {}): { status: number; stdout: string; stderr: string } {
