@@ -681,6 +681,8 @@ export interface PrepareCloudHostOptions {
   onReached?: (deviceId: string) => Promise<void>;
   /** Injection for tests: the host cast step (readyHostHome's castStep). */
   castStep?: ReadyHostHomeOptions["castStep"];
+  /** Injection for tests: what the tools step asks for (readyHostHome's toolsDeps). */
+  toolsDeps?: ReadyHostHomeOptions["toolsDeps"];
   session?: ReadyHostHomeOptions["session"];
 }
 
@@ -712,7 +714,7 @@ export async function wakeCloudHost(opts: PrepareCloudHostOptions): Promise<Prep
   // Host-home steps BEFORE the checkout: the known_hosts pin and the device
   // key are what let the host's own clone/fetch succeed.
   opts.onStep?.("config");
-  const home = await readyHostHome(host, { localGitRoot: opts.repoRoot, repoPath, cloudId: up.id, onProgress: log, castStep: opts.castStep, session: opts.session });
+  const home = await readyHostHome(host, { localGitRoot: opts.repoRoot, repoPath, cloudId: up.id, onProgress: log, castStep: opts.castStep, toolsDeps: opts.toolsDeps, session: opts.session });
   if (home.castBehind) throw new HostCastBehind(home.castBehind);
   const app = home.signInsOnly ? up.gitAppAccess : undefined;
   const appOrigin = app?.write === true && sameGitOrigin(app.origin, repoOrigin(opts.repoRoot));

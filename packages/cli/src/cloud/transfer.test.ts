@@ -8,6 +8,7 @@ import { cloudCopyFiles, copyCloudFiles, CloudSeedNameError, CloudSeedUnavailabl
 import { hostProbeOrigin } from "./gitOrigin";
 import { acquireRemoteRootCheckout, acquireRemoteWorkspace, forgetHostCapabilities, hostSupportsStartPoint, prepareCloudHost, ROOT_WORKSPACE_NAME, seedForHost, type PreparedHost } from "./prepare";
 import { HOST_GIT_REMOTE_COMMAND } from "./hostGit";
+import { requiredHostTools } from "./hostTools";
 import { readHosts, writeHosts } from "../browser/cloudHost";
 import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
@@ -66,12 +67,6 @@ beforeEach(() => {
   fs.mkdirSync(bin);
   writeFakeSsh(bin);
   process.env.PATH = `${bin}:${process.env.PATH}`;
-  // The tools step asks the login shell for the version of every CLI on this machine (readLaptopCliVersions). A CI
-  // runner has gcloud, aws and kubectl, whose first start took the 30 s a test here has: this shell knows none.
-  const shell = path.join(dir, "shell", "bash");
-  write(path.dirname(shell), "bash", "#!/bin/sh\nexit 0\n");
-  fs.chmodSync(shell, 0o755);
-  process.env.SHELL = shell;
   process.env.CLOUD_TEST_LOG = path.join(dir, "ssh.log");
   process.env.CLOUD_TEST_BUNDLE = path.join(dir, "received.bundle");
   process.env.CLOUD_TEST_CAST_COMMAND = `${shq(process.execPath)} ${shq(path.resolve(import.meta.dir, "../main.ts"))}`;
@@ -305,8 +300,11 @@ SNAPSHOT = "${label}"
     // The host already runs this laptop's cast, so prepare installs nothing (castForPrepare
     // reads the version over execFileSync ssh, which the PATH-shimmed fake ssh never sees).
     const currentCast = () => "cast current on the host";
+    // The tools step would start every CLI and agent of this machine for its version, gcloud, aws and claude among them:
+    // 8 to over 30 s on a CI runner. The host is asked for one named tool instead.
+    const toolsDeps = { required: () => requiredHostTools({ laptopHome: home, versions: { node: "22.0.0", bun: "1.3.0", gh: "2.80.0" } }) };
     let work: string;
-    const prepare = async (lines: string[] = []) => ({ lines, prepared: await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) }) });
+    const prepare = async (lines: string[] = []) => ({ lines, prepared: await prepareCloudHost({ castStep: currentCast, toolsDeps, hostArg: hostId, seedCwd: laptop, repoRoot: laptop, onProgress: (m) => lines.push(m) }) });
     beforeEach(() => {
       work = path.join(dir, "work");
       // The server has answered that nobody reserved it: a host never asked about counts as kept for its records.
@@ -367,7 +365,7 @@ SNAPSHOT = "${label}"
       process.env.CLOUD_TEST_NO_IDENTITY = "1";
       writeHosts([{ ...readHosts()[0]!, deviceId: "deadbeefdeadbeef" }]);
       const reached: string[] = [];
-      await expect(prepareCloudHost({ hostArg: hostId, seedCwd: laptop, repoRoot: laptop, castStep: currentCast, onReached: async (id) => { reached.push(id); } })).rejects.toThrow("did not say which codecast machine it is");
+      await expect(prepareCloudHost({ hostArg: hostId, seedCwd: laptop, repoRoot: laptop, castStep: currentCast, toolsDeps, onReached: async (id) => { reached.push(id); } })).rejects.toThrow("did not say which codecast machine it is");
       await expect(hostResolver(() => {}, undefined, { ...HOST_DEPS, devices: async () => [] })("deadbeefdeadbeef")).rejects.toThrow("did not say which codecast machine it is");
       expect(reached).toEqual([]);
       expect(sshLog().every((l) => l.includes("cast remote hosts"))).toBe(true);
@@ -390,7 +388,7 @@ SNAPSHOT = "${label}"
       git(repoPath, "checkout", "-qb", "codecast/cloud-shared");
       const shared = commit(repoPath, "shared.txt", "a shared session's work");
       const head = advanceOrigin();
-      const prepared = await prepareCloudHost({ castStep: currentCast, hostArg: hostId, seedCwd: laptop, repoRoot: laptop });
+      const prepared = await prepareCloudHost({ castStep: currentCast, toolsDeps, hostArg: hostId, seedCwd: laptop, repoRoot: laptop });
       expect(prepared.mainHead).toBe(head);
       expect(git(repoPath, "rev-parse", "HEAD")).toBe(shared);
       expect(git(repoPath, "rev-parse", "--abbrev-ref", "HEAD")).toBe("codecast/cloud-shared");
