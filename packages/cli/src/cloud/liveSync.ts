@@ -35,7 +35,7 @@ import { promisify } from "node:util";
 import { shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { refuseCommitsHolding } from "../remote/leaveBehind.js";
-import { collectCopyFiles, manifestCopyEntries, SETUP_COPY_FALLBACK } from "../workspace/copyFiles.js";
+import { collectCopyFiles, copyEntriesOrUsual } from "../workspace/copyFiles.js";
 import { deepestRealPathSync } from "../realPath.js";
 import { heldBetween, isHeldPath } from "../snapshotFiles.js";
 import { runRemoteSide, runSide, type LandResult, type SnapshotResult, type SyncScope } from "./syncSide.js";
@@ -309,9 +309,8 @@ export const ensureSyncWorktree = async (repoRoot: string, name: string): Promis
 export async function fillSyncCopy(repoRoot: string, dir: string, scope?: SyncScope): Promise<string[]> {
   const root = fs.realpathSync(repoRoot);
   const top = fs.realpathSync(dir);
-  const named = manifestCopyEntries(root);
   const filled: string[] = [];
-  const candidates = collectCopyFiles(root, named.length ? named : SETUP_COPY_FALLBACK).filter(isHeldPath);
+  const candidates = collectCopyFiles(root, copyEntriesOrUsual(root)).filter(isHeldPath);
   if (!candidates.length) return [];
   // Use the same scope-aware rule as both sync sides. Files allowed to travel
   // belong to the cloud snapshot, including when they are absent there.
