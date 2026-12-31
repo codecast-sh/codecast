@@ -3,14 +3,12 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkout, listFile, made, MAIL, ok, refused, REPO, run, SECOND, sha256, type Identity } from "./run-sh.testkit";
+import { checkout, listFile, made, MAIL, ok, refused, REPO, run, SECOND, sha256, WARNED, type Identity, type Opts } from "./run-sh.testkit";
 
 // Cases here start real processes, which a busy machine takes more than bun's five seconds for.
 setDefaultTimeout(30_000);
 
 afterAll(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
-
-const WARNED = readFileSync(join(REPO, "packages/convex/run.sh"), "utf-8").match(/^WARNS_ONLY=(\w+)/m)![1]!;
 
 test("a call without a terminal is refused before a key is fetched, with or without an agent's variables", () => {
   for (const env of [{}, { CLAUDECODE: "1" }, { CODEX_THREAD_ID: "x" }] as Record<string, string>[]) refused(run(["users:listUsers", "{}"], { env }));
