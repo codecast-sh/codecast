@@ -28,11 +28,13 @@ import { artifactUrl } from "./lib/artifactRules";
 import { untoldClosedPages } from "./lib/cardPageClose";
 import { cardRecipients } from "./lib/cardRecipients";
 import { readerPages } from "./lib/cardPages";
-import { askerCanAct, limitWaitOver, openDecisions } from "./lib/cardReaders";
+import { askerCanAct, limitWaitOver, openDecisions, READERS_NAMED_MS } from "./lib/cardReaders";
+import { readersAtWork, readersNamed } from "./lib/closeAside";
 import { everyMemberMayRead, teamMayRead } from "./lib/decisionAccess";
 import { liveRoleByHandle, machineryRole } from "./lib/orgAccess";
 import { utcDay } from "./lib/orgCaps";
 import { pickReaderMachine, type ReaderMachine, readerMachines, type ReaderPlace } from "./lib/readerMachine";
+import { recordsHoldOn } from "./lib/recordsMachine";
 import { boundSessionsOf } from "./lib/taskOwner";
 import { runWorkflowOf } from "./lib/runGraph";
 import { killConversation } from "./conversations";
@@ -55,8 +57,6 @@ export const READER_QUEUED_MS = 3 * HOUR;
 /** How long a reader's own question to a person holds its card: a night, so one asked in the evening is still answered
  *  the next morning. */
 export const READER_ASK_MS = 12 * HOUR;
-/** The CLI names a card's readers seconds after posting it; a version with none by now never got any. */
-export const READERS_NAMED_MS = 10 * MINUTE;
 /** How long after the last start each start waits. Its length is how many times a version's readers are started again. */
 export const RESTART_AFTER_MS = [0, HOUR, 6 * HOUR] as const;
 /** How long each owner has to edit or withdraw the card before the next is told. */
@@ -340,15 +340,21 @@ async function stopReading(ctx: any, reader: Conv): Promise<void> {
   await killConversation(ctx, reader.user_id, { conversation_id: reader._id, mark_completed: true }, { cause: "reader_done", keepWorkspace: true });
 }
 
-/** Stops a reader with nothing left to read: it gave its verdict and its asker is gone (readVerdictCore), or its card
- *  was resolved or became a new version (lib/closeAside). `unless_seated_on`: it goes on while it reads that card. */
+/** Stops a reader with nothing left to read: it gave its verdict and its asker is gone (readVerdictCore), its card was
+ *  resolved or became a new version (lib/closeAside), or whoever started it ended before naming it (spawn.ts
+ *  `card_reader`). It goes on while it owes a verdict on any of its asker's cards. `unless_seated_on`: also while it
+ *  holds a seat on that card. `unless_named`: also once any card has named it. One on a machine kept for its records
+ *  goes on too, since a session's end can remove files there. */
 export const stopReader = internalMutation({
-  args: { conversation_id: v.id("conversations"), unless_seated_on: v.optional(v.id("session_decisions")) },
+  args: { conversation_id: v.id("conversations"), unless_seated_on: v.optional(v.id("session_decisions")), unless_named: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<void> => {
     const card = args.unless_seated_on ? await ctx.db.get(args.unless_seated_on) : null;
     if (card?.readers?.some((r) => r.conversation_id === args.conversation_id)) return;
     const reader = await ctx.db.get(args.conversation_id);
-    if (reader) await stopReading(ctx, reader);
+    if (!reader || (await recordsHoldOn(ctx, reader.user_id, reader.owner_device_id))) return;
+    const reads = args.unless_named ? readersNamed : readersAtWork;
+    if (reader.parent_conversation_id && (await reads(ctx, reader.parent_conversation_id)).has(String(reader._id))) return;
+    await stopReading(ctx, reader);
   },
 });
 

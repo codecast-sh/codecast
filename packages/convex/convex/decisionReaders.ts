@@ -10,7 +10,6 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { findDecision, ownedDecision, resolvedSummary } from "./lib/decisionAccess";
 import { stopReplacedReaders } from "./lib/closeAside";
-import { runOfStation } from "./lib/trialDecision";
 import { syncDecisionInbox } from "./lib/decisionInbox";
 import { noticeAreaOwner } from "./decisionRouting";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
@@ -73,10 +72,8 @@ export async function registerReadersCore(
   const found = await ownedDecision(ctx, auth, args.decision_id, args.session_id);
   if ("error" in found) return found;
   const { row } = found;
-  const ofStation = !!(await runOfStation(ctx, await ctx.db.get(row.conversation_id)));
   // Readers started for a card that has moved on since get no seat, so nothing later would know them for readers.
   const stopRefused = async () => {
-    if (!ofStation) return;
     const named = await Promise.all(args.readers.map(async (r) => ({ angle: r.angle, conv: await conversationOfSessionRef(ctx, r.session, auth.userId) })));
     await stopReplacedReaders(ctx, { _id: row._id, readers: named.flatMap(({ angle, conv }) => (conv && String(conv.parent_conversation_id ?? "") === String(row.conversation_id) ? [{ angle, conversation_id: conv._id }] : [])) });
   };
@@ -99,7 +96,7 @@ export async function registerReadersCore(
     readers.push({ angle: r.angle, conversation_id: conv._id });
   }
   await ctx.db.patch(row._id, { readers, checks: [], ...(readersDone(row) ? { check_round: (row.check_round ?? 0) + 1 } : {}), read_rescue: undefined, ...limitWaitOver(row), updated_at: Date.now() });
-  if (ofStation) await stopReplacedReaders(ctx, row);
+  await stopReplacedReaders(ctx, row);
   return { id: row._id, short_id: row.short_id, check_version: row.check_version, readers: readers.length };
 }
 

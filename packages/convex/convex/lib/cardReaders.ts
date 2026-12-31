@@ -163,3 +163,7 @@ export function rereadOnEdit(
     : {};
   return { reread, fields };
 }
+
+/** The CLI names a card's readers seconds after starting them: a version with none by now never got any, and a reader no
+ *  card names by now never will be. */
+export const READERS_NAMED_MS = 10 * 60_000;

@@ -3,6 +3,7 @@ import { v } from "convex/values";
 
 export const stopRecordValidator = v.object({
   at: v.number(), // the hide stamp the stop wrote; the record speaks only while the row still carries that stamp
+  since: v.optional(v.number()), // the first stop's stamp, when a later one of the same session moved `at`
   cause: v.string(),
   user_id: v.optional(v.id("users")), // the person whose act it was
   session: v.optional(v.string()), // the session that did it for them

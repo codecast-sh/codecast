@@ -1,4 +1,6 @@
 import { mutation } from "./functions";
+import { internal } from "./_generated/api";
+import { READERS_NAMED_MS } from "./lib/cardReaders";
 import { liveRunMachineOf } from "./lib/runMachine";
 import { isTeamOwnedConversation, recordViewerTriage } from "./lib/viewerTriage";
 import { v } from "convex/values";
@@ -447,6 +449,8 @@ export const createSessionFromCli = mutation({
     // the machine it runs on (subagentFleet.ts). Absent = the defaults.
     subagent_caps: v.optional(v.object({ per_session: v.optional(v.number()), per_machine: v.optional(v.number()) })),
     spawn_device_id: v.optional(v.string()),
+    // `cast decide` starting a card's reader: stopped when no card names it in time (cardRescue.stopReader).
+    card_reader: v.optional(v.boolean()),
     // `--merge-back` / `--no-merge-back`; absent = the definition decides.
     merge_back: v.optional(v.boolean()),
     // A workflow run's station (cli workflow/runner.ts): its hand starts at
@@ -602,6 +606,7 @@ export const createSessionFromCli = mutation({
     if (subagentFields && !(roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await inheritRunOwners(ctx, subagentFields.parent_conversation_id, conversationId);
     if (roleGate) await recordStart(ctx, roleGate, conversationId);
     if (args.unattended) await ctx.db.patch(conversationId, { unattended: true });
+    if (args.card_reader && subagentFields) await ctx.scheduler.runAfter(READERS_NAMED_MS, internal.cardRescue.stopReader, { conversation_id: conversationId, unless_named: true });
     if (args.one_brief) await ctx.db.patch(conversationId, { one_brief: true });
     if (args.fire_and_forget) await markFireAndForget(ctx, userId, conversationId);
     // A team-owned session keeps each person's stash on their own triage row, as `cast stash` writes it.

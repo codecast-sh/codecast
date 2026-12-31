@@ -59,9 +59,9 @@ export async function stopSparedReaders(ctx: { db: any; scheduler?: any }, row: 
   await stopReaders(ctx, owing(row));
 }
 
-/** A station's card whose seats were given to others, as it stood before: the readers it had are done, whether they
- *  answered or not, unless one is seated on the card again by the time the stop runs. The card no longer names them, so
- *  the station's end could not tell them from the sessions it leaves running (outlivesStation). */
+/** A card whose seats were given to others, as it stood before: the readers it had are done, whether they answered or
+ *  not, unless one is seated on a card again by the time the stop runs. The card no longer names them, so nothing later
+ *  could tell them for readers: a station's end would leave them running (outlivesStation). */
 export async function stopReplacedReaders(ctx: { scheduler?: any }, before: Pick<Doc<"session_decisions">, "_id" | "readers" | "checks">): Promise<void> {
   await stopReaders(ctx, [...(before.readers ?? []), ...(before.checks ?? [])], before._id);
 }

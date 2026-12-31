@@ -1,15 +1,21 @@
 type Init = { method: string; headers: Record<string, string>; body: string };
 
-// `unattended` is enrichment the backend learned after the CLI: a backend
-// deployed before it rejects the whole spawn (closed validator), so the
-// spawn goes again without it. `one_brief` is a promise, so a backend that
-// does not know it refuses the spawn.
+// Enrichment the backend learned after the CLI: a backend deployed before it
+// rejects the whole spawn (closed validator), so the spawn goes again without
+// the field it names. `one_brief` is a promise, so a backend that does not
+// know it refuses the spawn.
+const ENRICHMENT = ["unattended", "card_reader"] as const;
+
 export async function spawnFetch(send: (url: string, init: Init) => Promise<Response>, url: string, init: Init): Promise<Response> {
   const resp = await send(url, init);
-  const body = JSON.parse(init.body);
-  if (resp.ok || body.unattended === undefined) return resp;
+  if (resp.ok) return resp;
+  const { [await refusedField(resp, init) ?? ""]: refused, ...body } = JSON.parse(init.body);
+  return refused === undefined ? resp : spawnFetch(send, url, { ...init, body: JSON.stringify(body) });
+}
+
+/** The enrichment field of the request that the refusal names. */
+async function refusedField(resp: Response, init: Init): Promise<string | undefined> {
   const text = await resp.clone().text().catch(() => "");
-  if (!/unattended/.test(text)) return resp;
-  delete body.unattended;
-  return send(url, { ...init, body: JSON.stringify(body) });
+  const sent = JSON.parse(init.body);
+  return ENRICHMENT.find((f) => sent[f] !== undefined && text.includes(f));
 }

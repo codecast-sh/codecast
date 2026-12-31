@@ -12520,6 +12520,7 @@ program
   .option("--one-brief", "Account recovery never continues the session: stopped on a usage limit it stays stopped, for you to replace (an independent reviewer). A message you send it still arrives")
   .option("--unattended", "Run as an unattended principal: reversible actions proceed, protected decisions go through cast decide, no inline questions (the briefing every line hand gets)")
   .option("--no-memory", "Start the session without memory: no recent sessions or pinned docs in its start block, no cast search or read, no agent notes where the agent has a switch for them. Fixed for the session's life")
+  .addOption(new Option("--card-reader", "The tasks read a decision card: one no card names is stopped (cast decide passes it)").hideHelp())
   .option("--json", "Machine-readable output")
   .action(async (rawPrompts: string[], options: any) => {
     const config = readConfig();
@@ -12861,7 +12862,7 @@ program
           no_memory: options.memory === false || undefined,
           one_brief: options.oneBrief || undefined,
           ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
-          ...(parentSession ? { subagent_caps: fleetCaps, spawn_device_id: fleetDevice } : {}),
+          ...(parentSession ? { subagent_caps: fleetCaps, spawn_device_id: fleetDevice, card_reader: options.cardReader } : {}),
           ...(options.mergeBack !== undefined ? { merge_back: options.mergeBack === true } : {}),
           ...placement,
         }),

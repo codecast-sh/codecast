@@ -350,14 +350,28 @@ test("an edit of a card its gate took up stops the readers it replaces", async (
   for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeGreaterThan(0);
 });
 
-test("a session outside a run that edits its card or asks it again stops nobody", async () => {
+for (const [name, setUp] of [
+  ["a session outside a run", (w: any) => w.patch(w.asker, { parent_conversation_id: undefined })],
+  ["a presenter whose run has ended", async (w: any) => { await w.report({}); await w.patch(w.run, { status: "completed" }); }],
+] as Array<[string, (w: any) => Promise<any>]>) {
+  test(`a card of ${name}: an edit, a second ask and readers started again each stop the readers they replace`, async () => {
+    for (const renew of [(w: any) => edit(w, EDIT), reask, async (w: any) => register(w, 2, await started(w))]) {
+      const w = await station();
+      await setUp(w);
+      expect((await renew(w)).error).toBeUndefined();
+      await w.stopDue();
+      expect(await old(w)).toEqual([true, true]);
+    }
+  });
+}
+
+test("a replaced reader on a machine kept for its records is not stopped; the other is", async () => {
   const w = await station();
-  await w.patch(w.asker, { parent_conversation_id: undefined });
-  expect((await edit(w, { check_reply: "Fixed." })).reread).toBe(true);
-  await w.patch(w.card, { readers: w.readers });
-  expect((await reask(w)).check_version).toBe(4);
-  expect(await w.stopDue()).toBe(0);
-  for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeUndefined();
+  await w.t.run((ctx: any) => ctx.db.insert("devices", { user_id: w.ana, device_id: "kept", label: "Kept", platform: "linux", last_seen: Date.now(), reserved_for: "records, until further notice" } as any));
+  await w.patch(w.readers[0].conversation_id, { owner_device_id: "kept" });
+  await edit(w, EDIT);
+  expect(await w.stopDue()).toBe(2);
+  expect(await old(w)).toEqual([false, true]);
 });
 
 test("a replaced reader seated again on the new version before its stop runs goes on; the other is stopped", async () => {
@@ -413,15 +427,25 @@ test("a reader named again on the same version goes on; the one replaced is stop
   expect(await old(w)).toEqual([false, true]);
 });
 
-test("a session outside a run that starts its readers again stops nobody", async () => {
+test("a refused registration that names a reader of another of the presenter's cards leaves it reading there", async () => {
   const w = await station();
-  await w.patch(w.asker, { parent_conversation_id: undefined });
+  const { _id, _creationTime, ...card } = await w.get(w.card);
+  const [cold, record] = await started(w);
+  await w.t.run((ctx: any) => ctx.db.insert("session_decisions", { ...card, short_id: "sd-2", question: "Ship change 2?", readers: [{ angle: "cold", conversation_id: cold.session }] }));
+  expect((await register(w, 1, [cold, record])).error).toContain("is at version 2");
+  expect(await w.stopDue()).toBe(2);
+  expect(await ends(w, [cold.session, record.session])).toEqual([false, true]);
+});
+
+test("stopped readers named again with the right version hold nothing up: the card gets fresh ones", async () => {
+  const w = await station();
+  await edit(w, EDIT);
   const fresh = await started(w);
-  await register(w, 2, fresh);
-  expect(await w.stopDue()).toBe(0);
-  expect(await old(w)).toEqual([false, false]);
-  expect((await register(w, 1, fresh)).error).toContain("is at version 2");
-  expect(await w.stopDue()).toBe(0);
+  expect((await register(w, 2, fresh)).error).toContain("is at version 3");
+  await w.stopDue();
+  expect(await ends(w, fresh.map((r) => r.session))).toEqual([true, true]);
+  expect(await register(w, 3, fresh)).toMatchObject({ readers: 2 });
+  expect(await w.step()).toBe("start");
 });
 
 for (const [name, move, version] of [["became a new version", (w: any) => edit(w, EDIT), 2], ["was withdrawn", withdraw, 2]] as Array<[string, (w: any) => Promise<any>, number]>) {
