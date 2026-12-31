@@ -57,6 +57,8 @@ export async function world() {
       held: () => all("data_sync_held"),
       folders: () => all("data_folders"),
       switches: () => all("data_sync_switches"),
+      /** What the person was told, oldest first. */
+      told: (): Promise<any[]> => t.run(async (ctx) => (await ctx.db.query("notifications").collect()).filter((n: any) => n.recipient_user_id === user && n.type === "shared_folders")),
       list: async () => (await t.query(api.dataSync.heldChanges, { api_token: plain })).rows,
       hold: (on: boolean, reason = "asked for") => t.mutation(api.dataSync.setHold, { api_token: plain, on, reason }),
       signedIn: t.withIdentity({ subject: `${user}|session` }),
@@ -117,6 +119,7 @@ export async function world() {
         await t.mutation(api.dataSync.uploadUrl, { api_token });
         return await t.run((ctx) => ctx.storage.store(new Blob([new Uint8Array(bytes)])));
       },
+      async caughtUp(news) { await t.mutation(api.dataSyncPicks.caughtUp, { api_token, device_id, ...news }); },
       async commit(changes, level) { await at("commit"); return await t.mutation(api.dataSync.commit, { api_token, device_id, changes: changes as any, ...level }); },
       async download(url) {
         return Buffer.from(await t.run(async (ctx) => {
@@ -128,6 +131,8 @@ export async function world() {
       },
     };
     const held: HeldApi = {
+      decideHeld: (ids, take, reason) => t.mutation(api.dataSyncPicks.decideHeld, { api_token, ids: ids as any, take, reason }),
+      setHold: (on, reason) => t.mutation(api.dataSync.setHold, { api_token, on, reason }),
       holdState: () => t.query(api.dataSync.holdState, { api_token }),
       heldTotals: () => t.query(api.dataSync.heldTotals, { api_token }),
       heldPage: (cursor) => t.query(api.dataSync.heldChanges, { api_token, cursor, limit }),
@@ -140,7 +145,7 @@ export async function world() {
       olderSync: async () => {
         calls.length = 0;
         before = async () => {};
-        const { catchUp: _c, device: _d, ...rest } = client;
+        const { catchUp: _c, caughtUp: _u, device: _d, ...rest } = client;
         const older: DataSyncApi = {
           ...rest,
           folders: async () => (await client.folders()).map(({ level_at: _l, ...f }) => f),

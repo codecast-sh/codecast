@@ -79,6 +79,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("machine_overloaded"),
   // A team machine's admin daemon has been down an hour; joins and removals wait for it.
   v.literal("daemon_down"),
+  // A file version was replaced in the person's shared data folders, or their hold was switched (dataSyncNotice).
+  v.literal("shared_folders"),
   // A role tells a person who reports to it that a high priority goal has
   // stalled (org-roles-run-work.md R6): one line, once a day at most.
   v.literal("goal_stall"),

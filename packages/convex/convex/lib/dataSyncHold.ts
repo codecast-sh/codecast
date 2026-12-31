@@ -139,7 +139,7 @@ export async function openHere(ctx: Ctx, row: any, deviceId: string | undefined)
 
 type Version = { sha256: string; size: number; mtime: number; storage_id?: Id<"_storage"> };
 /** What one held version adds to the folder's totals, and the version whose place it took. */
-type Held = { entries: number; bytes: number; dropped?: { storage_id: Id<"_storage">; sha256: string } };
+export type Held = { entries: number; bytes: number; dropped?: { storage_id: Id<"_storage">; sha256: string } };
 
 /**
  * Puts a deletion or a changed file on the list. Every deletion stays, once: a
