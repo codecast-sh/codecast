@@ -46,7 +46,7 @@ const LAST_MESSAGE_GUIDANCE =
 // feature on its own because one test kept failing; the task it read did not
 // say that a person had asked (ct-118709).
 const askedWorkGuidance = (parent: string): string =>
-  `What a person asked for stays theirs. How it is built and proved is yours to judge; ending it, or giving them something else instead, is theirs: bring them (or ${parent}) the evidence and your recommendation, and hold the work until they answer. Know who asked before you do either: read the session it was written in, or find it with \`cast search\`.`;
+  `What a person asked for stays theirs. Before you end or replace it, know who asked: read the session it was written in, or find it with \`cast search\`. If a person did, bring them (or ${parent}) the evidence and your recommendation, and hold it until they answer. Every other call, like how it is built and proved, you make and send to the session doing it.`;
 
 const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
