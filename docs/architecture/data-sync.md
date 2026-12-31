@@ -27,11 +27,25 @@ While one of a person's machines is reserved with a purpose that starts with "re
 - A deletion or a changed file leaves the row as it is and goes on the held list (`data_sync_held`) with the machine that sent it. No other machine receives it.
 - The reserved machine's own token is refused, so its files stay as they are.
 
-The first commit or folder declaration under such a reservation writes the hold onto the person's folder rows, and it then lasts until it is switched off by hand (`setHold`), also after the reservation is removed. After that, a machine gets the new files from the hold and everything written since the switch. What was held is not carried out. `data_sync_switches` keeps every switch, and `cast datasync hold` prints them.
+The first commit or folder declaration under such a reservation writes the hold onto the person's folder rows, and it then lasts until it is switched off by hand (`setHold`), also after the reservation is removed. What was held is not carried out when it ends. `data_sync_switches` keeps every switch, and `cast datasync hold` prints them.
 
 A held deletion stays open until the file comes back on the machine that deleted it. An edit or a resend from another machine does not close it.
 
 A row counts as new only while its `new_seq` equals its `seq`. A backend without the hold gives a row a new `seq` when it rewrites it, so the row stops being new and the hold keeps it back.
+
+### After the hold
+
+Switching the hold off passes nothing on by itself. What a machine would send first may be weeks old: it was off, lost its state file, or is a copy of another one. So each machine goes on as if the hold were on, sending and receiving only new files, until it has compared every file with the index once (`catchUp`, read by step 3 of a pass). Its state file then names that switch, its own device id and its cursor. Without all three it compares again. A `cast` that does not know the comparison never leaves this state.
+
+The comparison settles each file:
+
+- The same content on both sides: agreed, nothing is written.
+- A shared version the machine moved past or never got: it is sent again. A different file here is set aside first.
+- This machine's own change on the held list: an older one gives way to the shared version and is set aside, a newer one stays here, apart from the shared file, until somebody picks.
+- This machine's own deletion on the held list: the file stays away here and stays everywhere else.
+- A deletion from before the switch: carried out nowhere. The machines that still have the file keep it.
+
+After that a machine sends deletions and changes again, and each names the version it was made from. The server writes a change only when that is the shared version it replaces (`verdictOf`). A change made from another version, or a file older than the shared one, goes on the held list. When the shared version is newer than what the machine has read, nothing is written and its next pass settles the two. A deletion or an edit at a path whose row is an old deletion takes no other machine's file: the deletion writes nothing, and a machine that gets the edit sets its own file aside.
 
 The held list also keeps the server's own version when a commit replaces one from before the switch. For a changed file it keeps each machine's first version and then one an hour. The list has no upper limit and does not count toward the 2 GiB; `heldTotals` gives its size, `heldChanges` its entries and `heldFile` the bytes one of them names.
 
@@ -57,6 +71,8 @@ A missing record, or one that names no drops, does not prove the hold stayed:
 ## A pass
 
 `packages/cli/src/dataSync/engine.ts`, under a lock, from the daemon within seconds of a change here (a watcher on each folder) or on another machine (its subscription to `dataSync:head`), and every minute besides (`dataSync/loop.ts` spawns `cast datasync now --quiet`, so hashing never runs on the daemon's event loop):
+
+After a hold, a third step compares every file with the index once (see above).
 
 1. Read the changes since the cursor and apply each. The state file (`~/.codecast/data-sync/state.json`) records, per file, the version this machine and the index last agreed on. A row that differs from that version is a change from another machine; a row that matches it is this machine's own commit coming back.
 2. Walk each folder and send what differs from the agreed version: new and edited files, and deletions.

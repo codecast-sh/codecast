@@ -27,7 +27,7 @@ export function removeHomes(): void {
   for (const h of homes.splice(0)) fs.rmSync(h, { recursive: true, force: true });
 }
 
-export type Call = "folders" | "changes" | "knownContents" | "upload" | "commit";
+export type Call = "folders" | "changes" | "knownContents" | "upload" | "commit" | "catchUp";
 
 export async function world() {
   const t = convexTest(schema, allModules);
@@ -63,15 +63,18 @@ export async function world() {
     };
   };
   const text = (id: any): Promise<string | null> => t.run(async (ctx) => (await ctx.storage.get(id))?.text() ?? null);
-  /** A commit without a client: what the server does with one change. */
+  /** A commit without a client: what the server does with one change. After an off it comes from a machine that is level and knows the shared version. */
   const put = async (who: Awaited<ReturnType<typeof person>>, device_id: string | undefined, changes: Array<[string, string | null]>, api_token = who.plain) => {
     const sent = [];
+    const off = (await who.folders())[0]?.hold_off_at;
+    const at = off === undefined ? {} : { level: off, seen: Number.MAX_SAFE_INTEGER };
     for (const [rel, body] of changes) {
-      if (body === null) { sent.push({ folder: FOLDER, rel, sha256: (await who.file(rel))?.sha256 ?? sha(""), size: 0, mtime: Date.now(), deleted: true }); continue; }
+      const base = off === undefined ? {} : { base: (await who.file(rel))?.sha256 };
+      if (body === null) { sent.push({ ...base, folder: FOLDER, rel, sha256: (await who.file(rel))?.sha256 ?? sha(""), size: 0, mtime: Date.now(), deleted: true }); continue; }
       const storage_id = await t.run((ctx) => ctx.storage.store(new Blob([body])));
-      sent.push({ folder: FOLDER, rel, sha256: sha(body), size: Buffer.byteLength(body), mtime: Date.now(), deleted: false, storage_id });
+      sent.push({ ...base, folder: FOLDER, rel, sha256: sha(body), size: Buffer.byteLength(body), mtime: Date.now(), deleted: false, storage_id });
     }
-    return await t.mutation(api.dataSync.commit, { api_token, device_id, changes: sent });
+    return await t.mutation(api.dataSync.commit, { api_token, device_id, changes: sent, ...at });
   };
   /** The same by the backend from before the hold: it writes the fields it knows onto the row, always at a new seq, and leaves the rest. */
   const olderPut = (who: Awaited<ReturnType<typeof person>>, device_id: string, changes: Array<[string, string | null]>) => t.run(async (ctx) => {
@@ -103,16 +106,18 @@ export async function world() {
       await before(call);
     };
     const client: DataSyncApi = {
+      device: device_id,
       async declareFolders() {},
       async folders() { await at("folders"); return await t.query(api.dataSync.folders, { api_token }); },
-      async changes(since) { await at("changes"); return await t.query(api.dataSync.changes, { api_token, since, limit }); },
+      async changes(since, level) { await at("changes"); return await t.query(api.dataSync.changes, { api_token, since, limit, ...(level === undefined ? {} : { level }) }); },
+      async catchUp(cursor) { await at("catchUp"); return await t.query(api.dataSync.catchUp, { api_token, device_id, cursor, limit }); },
       async knownContents(shas) { if (!shas.length) return []; await at("knownContents"); return await t.query(api.dataSync.knownContents, { api_token, shas }); },
       async upload(bytes) {
         await at("upload");
         await t.mutation(api.dataSync.uploadUrl, { api_token });
         return await t.run((ctx) => ctx.storage.store(new Blob([new Uint8Array(bytes)])));
       },
-      async commit(changes) { await at("commit"); return await t.mutation(api.dataSync.commit, { api_token, device_id, changes: changes as any }); },
+      async commit(changes, level) { await at("commit"); return await t.mutation(api.dataSync.commit, { api_token, device_id, changes: changes as any, ...level }); },
       async download(url) {
         return Buffer.from(await t.run(async (ctx) => {
           for (const r of [...await ctx.db.query("data_files").collect(), ...await ctx.db.query("data_sync_held").collect()]) {
@@ -130,7 +135,22 @@ export async function world() {
       download: client.download,
     };
     return {
-      stateDir, calls, held,
+      home, stateDir, calls, held,
+      /** A pass by a cast from before the comparison: it names no switch, tells nothing about its base, and keeps what it does not know of the state file. */
+      olderSync: async () => {
+        calls.length = 0;
+        before = async () => {};
+        const { catchUp: _c, device: _d, ...rest } = client;
+        const older: DataSyncApi = {
+          ...rest,
+          folders: async () => (await client.folders()).map(({ level_at: _l, ...f }) => f),
+          changes: (since) => client.changes(since),
+          commit: (changes) => client.commit(changes.map(({ base: _b, ...c }) => c)),
+        };
+        return await syncOnce({ home, stateDir, api: older });
+      },
+      loseState: () => fs.rmSync(path.join(stateDir, "state.json")),
+      paths: (): string[] => (fs.readdirSync(path.join(home, FOLDER), { recursive: true }) as string[]).filter((f) => fs.statSync(abs(f)).isFile()).sort(),
       sync: async (hook?: (call: Call) => Promise<unknown>) => {
         calls.length = 0;
         before = hook ?? (async () => {});

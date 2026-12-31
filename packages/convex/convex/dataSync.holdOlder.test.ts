@@ -26,10 +26,12 @@ test("a new file it deleted or edited stops being new: a machine that has the fi
   // One that has none of them gets only what is still new.
   expect(names.map(c.read)).toEqual([null, null, null, "new n3", null, null, null, null]);
 
-  // Switching the hold off does not send them out either.
+  // Once the hold is off, b gets the edited versions it moved past, with its own set aside. The deletions are still carried out nowhere.
   await ana.hold(false);
-  await b.sync();
-  expect(names.map(b.read)).toEqual(names.map((n) => `new ${n}`));
+  expect(await b.sync()).toMatchObject({ pulled: 3, deletedHere: 0 });
+  const edited = ["n1", "n4", "n6"];
+  expect(names.map(b.read)).toEqual(names.map((n) => (edited.includes(n) ? "edited" : `new ${n}`)));
+  expect(b.conflicts().sort()).toEqual(edited.map((n) => `new ${n}`));
 });
 
 test("over full pages: every row that is still new once, in order, and no page that is empty and says there is more", async () => {

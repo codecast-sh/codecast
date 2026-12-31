@@ -10,6 +10,11 @@
  * changed on both takes the newer write, and the other version is kept in
  * ~/.codecast/data-sync/conflicts, never lost. A file being written right now
  * (modified in the last two seconds, or a `*.tmp`) waits for the next pass.
+ *
+ * After a hold on the folders was switched off (convex/lib/dataSyncHold.ts), a
+ * machine goes on sending only new files until it has compared every file with
+ * the index once (catchUp). Its state file then names that switch. A machine
+ * without the file, or with another machine's, compares again.
  */
 
 import { createHash } from "node:crypto";
@@ -29,6 +34,17 @@ export interface RemoteRow {
   url: string | null;
 }
 
+/** A row as the comparison after a hold reads it. */
+export interface CatchUpRow extends RemoteRow {
+  /** From before the hold was switched off. */
+  before_off: boolean;
+  /** What this machine itself has open on the held list for this file. */
+  open_here: "deleted" | "changed" | null;
+}
+
+/** How a level machine reads and commits: the switch it compared its files for, and the last seq it has read. */
+export interface Level { level: number; seen: number }
+
 export interface CommitChange {
   folder: string;
   rel: string;
@@ -37,22 +53,41 @@ export interface CommitChange {
   mtime: number;
   deleted: boolean;
   storage_id?: string;
+  /** The content of the shared version this change was made from. Only a level machine says it. */
+  base?: string;
 }
 
 /** What the engine needs from the server; convexApi.ts is the real one, tests pass an in-memory one. */
 export interface DataSyncApi {
+  /** This machine's id, which binds the state file to it. */
+  device?: string;
   declareFolders(folders: Array<{ path: string; declared_by?: string }>): Promise<void>;
-  folders(): Promise<Array<{ path: string; declared_by: string | null; bytes: number; files: number }>>;
-  changes(since: number): Promise<{ rows: RemoteRow[]; more: boolean }>;
+  folders(): Promise<Array<{ path: string; declared_by: string | null; bytes: number; files: number; level_at?: number }>>;
+  /** Every row, page by page; null when there is nothing to compare for. */
+  catchUp?(cursor: string | null): Promise<{ level_at: number; head: number; cursor: string | null; rows: CatchUpRow[] } | null>;
+  changes(since: number, level?: number): Promise<{ rows: RemoteRow[]; more: boolean }>;
   knownContents(shas: string[]): Promise<string[]>;
   upload(bytes: Buffer): Promise<string>;
-  commit(changes: CommitChange[]): Promise<{ seqs: number[] }>;
+  commit(changes: CommitChange[], at?: Level): Promise<{ seqs: number[]; outcomes?: Array<"ok" | "held" | "behind"> }>;
   download(url: string): Promise<Buffer>;
 }
 
-/** A file as this machine last agreed on it with the index: its content and the stats that prove it has not changed since. */
-interface BaseEntry { sha: string; size: number; mtimeMs: number; ctimeMs?: number; ino?: number }
-interface SyncState { cursor: number; folders: Record<string, { files: Record<string, BaseEntry> }> }
+/**
+ * A file as this machine last agreed on it with the index: its content and the
+ * stats that prove it has not changed since. `apart`: this content is this
+ * machine's own and the index has another one, or a deletion. Nobody is sent it
+ * by itself, and when a shared version arrives this one is kept aside.
+ */
+interface BaseEntry { sha: string; size: number; mtimeMs: number; ctimeMs?: number; ino?: number; apart?: boolean }
+interface SyncState {
+  cursor: number;
+  folders: Record<string, { files: Record<string, BaseEntry> }>;
+  /** The switch of a hold this machine has compared its files for. The cursor is there twice: a cast that does not know the comparison moves only the other one. */
+  level?: { at: number; device: string | null; cursor: number };
+}
+
+/** An index version this machine has read and decided against: no file has these stats, so the local one is read and sent as a change of it. */
+const seenVersion = (sha: string): BaseEntry => ({ sha, size: -1, mtimeMs: -1 });
 
 export interface SyncOptions {
   home: string;
@@ -70,6 +105,8 @@ export interface SyncReport {
   deletedHere: number;
   conflicts: string[];
   skipped: string[];
+  /** What a level machine sent and the server put on the held list. */
+  held: string[];
 }
 
 /** A write younger than this may still be in progress. */
@@ -162,79 +199,114 @@ function writeAtomic(abs: string, bytes: Buffer, mtime: number): void {
   }
 }
 
+/**
+ * What the comparison after a hold does with one file. It never removes the
+ * last copy of anything: a deletion from before the switch is carried out
+ * nowhere, one from after it only where the file is the deleted one, and what
+ * is replaced or removed is kept aside first.
+ */
+export function catchUpStep(row: CatchUpRow, local: { sha: string; mtimeMs: number } | null, unsent: boolean): "agreed" | "gone" | "take" | "remove" | "apart" {
+  if (!local) return row.deleted || row.open_here === "deleted" ? "gone" : "take";
+  if (!row.deleted && local.sha === row.sha256) return "agreed";
+  if (unsent) return "apart";
+  if (row.deleted) return !row.before_off && !row.open_here && local.sha === row.sha256 ? "remove" : "apart";
+  // This machine's own change is on the list. A newer one than the shared version stays here until somebody picks.
+  return row.open_here === "changed" && local.mtimeMs >= row.mtime ? "apart" : "take";
+}
+
 export async function syncOnce(o: SyncOptions): Promise<SyncReport> {
   const log = o.log ?? (() => {});
   const now = o.now ?? Date.now;
   const stateFile = path.join(o.stateDir, "state.json");
   const state = readState(stateFile);
-  const report: SyncReport = { folders: [], pulled: 0, pushed: 0, deletedHere: 0, conflicts: [], skipped: [] };
-  const folders = (await o.api.folders()).map((f) => f.path);
+  const report: SyncReport = { folders: [], pulled: 0, pushed: 0, deletedHere: 0, conflicts: [], skipped: [], held: [] };
+  const folderRows = await o.api.folders();
+  const folders = folderRows.map((f) => f.path);
+  const device = o.api.device ?? null;
+  const levelAt = folderRows.find((f) => f.level_at !== undefined)?.level_at;
+  const proof = state.level;
+  const level = proof && proof.at === levelAt && proof.device === device && proof.cursor === state.cursor ? levelAt : undefined;
+  const save = () => {
+    if (level !== undefined) state.level = { at: level, device, cursor: state.cursor };
+    writeState(stateFile, state);
+  };
   report.folders = folders;
   const declared = new Set(folders);
   const filesOf = (folder: string) => (state.folders[folder] ??= { files: {} }).files;
   const abs = (folder: string, rel: string) => path.join(o.home, folder, rel);
 
-  const keepAside = (folder: string, rel: string, bytes: Buffer, from: string) => {
+  const keepAside = (folder: string, rel: string, bytes: Buffer, from: string, why = `both machines changed ${folder}/${rel}; the older copy is in`) => {
     const dest = path.join(o.stateDir, "conflicts", folder, `${rel}.${from}.${new Date(now()).toISOString().replace(/[:.]/g, "-")}`);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, bytes);
     report.conflicts.push(`${folder}/${rel}`);
-    log(`both machines changed ${folder}/${rel}; the older copy is in ${dest}`);
+    log(`${why} ${dest}`);
   };
+  const keepOwn = (row: RemoteRow) => keepAside(row.folder, row.rel, fs.readFileSync(abs(row.folder, row.rel)), "this-machine", `${row.folder}/${row.rel} was ${row.deleted ? "deleted" : "replaced by the shared version"}; the copy from here is in`);
   const fetchVerified = async (row: RemoteRow): Promise<Buffer> => {
     if (!row.url) throw new Error(`${row.folder}/${row.rel} has no stored content`);
     const bytes = await o.api.download(row.url);
     if (sha256(bytes) !== row.sha256) throw new Error(`${row.folder}/${row.rel}: downloaded bytes do not match sha256 ${row.sha256.slice(0, 12)}`);
     return bytes;
   };
+  const take = async (row: RemoteRow) => {
+    const target = abs(row.folder, row.rel);
+    writeAtomic(target, await fetchVerified(row), row.mtime);
+    filesOf(row.folder)[row.rel] = { sha: row.sha256, ...statsOf(target) };
+    report.pulled++;
+  };
+  const removeHere = (row: RemoteRow) => {
+    const target = abs(row.folder, row.rel);
+    fs.rmSync(target, { force: true });
+    removeEmptyParents(path.dirname(target), path.join(o.home, row.folder));
+    delete filesOf(row.folder)[row.rel];
+    report.deletedHere++;
+  };
+  const mine = <R extends RemoteRow>(rows: R[]) => rows.filter((row) => declared.has(row.folder) && !dataRelProblem(row.rel));
 
   // 1. What other machines wrote.
   for (;;) {
-    const page = await o.api.changes(state.cursor);
+    const page = await o.api.changes(state.cursor, level);
     // The index keeps one row per file, so the rows of a page touch distinct files and can be applied side by side.
-    await pool(page.rows.filter((row) => declared.has(row.folder) && !dataRelProblem(row.rel)), PARALLEL, async (row) => {
-      {
-        const files = filesOf(row.folder);
-        const base = files[row.rel];
-        const target = abs(row.folder, row.rel);
-        const local = localFile(target, base);
-        const agreed = row.deleted ? local === null : local?.sha === row.sha256;
-        // The row changed the file only if it differs from the version both sides last agreed on;
-        // otherwise it is this machine's own commit coming back, and a local edit since goes out below.
-        const remoteChanged = row.deleted ? base !== undefined : row.sha256 !== base?.sha;
-        if (agreed) {
-          if (row.deleted) delete files[row.rel];
-          else files[row.rel] = local!;
-        } else if (remoteChanged) {
-          const changedHere = base ? local === null || local.sha !== base.sha : local !== null;
-          const remoteWins = !changedHere || row.mtime >= (local?.mtimeMs ?? 0);
-          if (remoteWins) {
-            if (changedHere && local) keepAside(row.folder, row.rel, fs.readFileSync(target), "this-machine");
-            if (row.deleted) {
-              fs.rmSync(target, { force: true });
-              removeEmptyParents(path.dirname(target), path.join(o.home, row.folder));
-              delete files[row.rel];
-              report.deletedHere++;
-            } else {
-              const bytes = await fetchVerified(row);
-              writeAtomic(target, bytes, row.mtime);
-              files[row.rel] = { sha: row.sha256, ...statsOf(target) };
-              report.pulled++;
-            }
-          } else if (!row.deleted) {
-            // This machine's newer write stands and goes out below; the other version is kept.
-            keepAside(row.folder, row.rel, await fetchVerified(row), row.device_id ?? "other-machine");
-          }
+    await pool(mine(page.rows), PARALLEL, async (row) => {
+      const files = filesOf(row.folder);
+      const base = files[row.rel];
+      const target = abs(row.folder, row.rel);
+      const local = localFile(target, base);
+      const agreed = row.deleted ? local === null : local?.sha === row.sha256;
+      // The row changed the file only if it differs from the version both sides last agreed on;
+      // otherwise it is this machine's own commit coming back, and a local edit since goes out below.
+      const remoteChanged = row.deleted ? base !== undefined : row.sha256 !== base?.sha;
+      if (agreed) {
+        if (row.deleted) delete files[row.rel];
+        else files[row.rel] = { ...local!, apart: undefined };
+      } else if (local && base?.apart) {
+        // The version here was never the shared one. A deletion was not of this file, so it stays.
+        if (row.deleted) return;
+        keepOwn(row);
+        await take(row);
+      } else if (remoteChanged) {
+        const changedHere = base ? local === null || local.sha !== base.sha : local !== null;
+        const remoteWins = !changedHere || row.mtime >= (local?.mtimeMs ?? 0);
+        if (remoteWins) {
+          if (changedHere && local) keepAside(row.folder, row.rel, fs.readFileSync(target), "this-machine");
+          if (row.deleted) removeHere(row);
+          else await take(row);
+        } else if (!row.deleted) {
+          // This machine's newer write stands and goes out below; the other version is kept.
+          keepAside(row.folder, row.rel, await fetchVerified(row), row.device_id ?? "other-machine");
+          if (level !== undefined) files[row.rel] = seenVersion(row.sha256);
         }
       }
     });
     for (const row of page.rows) state.cursor = Math.max(state.cursor, row.seq);
-    writeState(stateFile, state);
+    save();
     if (!page.more) break;
   }
 
   // 2. What this machine wrote.
-  const pending: Array<CommitChange & { bytes?: Buffer; base?: BaseEntry }> = [];
+  const pending: Array<CommitChange & { bytes?: Buffer; sent?: BaseEntry }> = [];
+  const madeFrom = (base: BaseEntry | undefined) => (level !== undefined && base && !base.apart ? { base: base.sha } : {});
   for (const folder of folders) {
     const files = filesOf(folder);
     const root = path.join(o.home, folder);
@@ -248,16 +320,16 @@ export async function syncOnce(o: SyncOptions): Promise<SyncReport> {
       const base = files[rel];
       const local = localFile(path.join(root, rel), base);
       if (!local || local.sha === base?.sha) {
-        if (local && base) files[rel] = local;
+        if (local && base) files[rel] = { ...local, apart: base.apart };
         continue;
       }
       // The bytes sent are the bytes hashed: a write between two reads would otherwise claim a sha the upload does not have.
       const bytes = fs.readFileSync(path.join(root, rel));
       const sent = { ...local, sha: sha256(bytes), size: bytes.length };
-      pending.push({ folder, rel, sha256: sent.sha, size: sent.size, mtime: Math.round(local.mtimeMs), deleted: false, bytes, base: sent });
+      pending.push({ folder, rel, sha256: sent.sha, size: sent.size, mtime: Math.round(local.mtimeMs), deleted: false, bytes, sent, ...madeFrom(base) });
     }
     for (const rel of Object.keys(files)) {
-      if (!present.has(rel)) pending.push({ folder, rel, sha256: files[rel]!.sha, size: 0, mtime: now(), deleted: true });
+      if (!present.has(rel)) pending.push({ folder, rel, sha256: files[rel]!.sha, size: 0, mtime: now(), deleted: true, ...madeFrom(files[rel]) });
     }
   }
   for (let i = 0; i < pending.length; i += DATA_SYNC_PAGE) {
@@ -266,15 +338,51 @@ export async function syncOnce(o: SyncOptions): Promise<SyncReport> {
     const uploaded = new Map<string, string>();
     const toSend = [...new Map(batch.filter((c) => !c.deleted && !known.has(c.sha256)).map((c) => [c.sha256, c] as const)).values()];
     await pool(toSend, PARALLEL, async (c) => { uploaded.set(c.sha256, await o.api.upload(c.bytes!)); });
-    await o.api.commit(batch.map(({ bytes: _b, base: _base, ...c }) => ({ ...c, ...(uploaded.has(c.sha256) && !c.deleted ? { storage_id: uploaded.get(c.sha256) } : {}) })));
-    for (const c of batch) {
+    const changes = batch.map(({ bytes: _b, sent: _s, ...c }) => ({ ...c, ...(uploaded.has(c.sha256) && !c.deleted ? { storage_id: uploaded.get(c.sha256) } : {}) }));
+    const { outcomes } = await o.api.commit(changes, level === undefined ? undefined : { level, seen: state.cursor });
+    for (const [i, c] of batch.entries()) {
+      // The index has a newer version than the last one read here: the next pass reads it and settles the two.
+      if (outcomes?.[i] === "behind") continue;
       const files = filesOf(c.folder);
       if (c.deleted) delete files[c.rel];
-      else files[c.rel] = c.base!;
-      report.pushed++;
+      else files[c.rel] = { ...c.sent!, apart: outcomes?.[i] === "held" || undefined };
+      if (outcomes?.[i] === "held") report.held.push(`${c.folder}/${c.rel}`);
+      else report.pushed++;
     }
-    writeState(stateFile, state);
+    save();
   }
-  writeState(stateFile, state);
+  save();
+
+  // 3. After a hold was switched off: once, every file against the index. What differs here is on the held list by now.
+  if (levelAt !== undefined && level === undefined && o.api.catchUp) {
+    let head: number | undefined;
+    for (let cursor: string | null = null; ;) {
+      const page = await o.api.catchUp(cursor);
+      if (!page || page.level_at !== levelAt) return report;
+      head ??= page.head;
+      await pool(mine(page.rows), PARALLEL, async (row) => {
+        const files = filesOf(row.folder);
+        const base = files[row.rel];
+        const local = localFile(abs(row.folder, row.rel), base);
+        const unsent = !!local && local.sha !== base?.sha;
+        const step = catchUpStep(row, local, unsent);
+        if (step === "agreed") files[row.rel] = { ...local!, apart: undefined };
+        else if (step === "gone") delete files[row.rel];
+        else if (step === "apart") files[row.rel] = { ...(unsent ? base ?? seenVersion(row.sha256) : local!), apart: true };
+        else {
+          if (local) keepOwn(row);
+          if (step === "take") await take(row);
+          else removeHere(row);
+        }
+      });
+      writeState(stateFile, state);
+      cursor = page.cursor;
+      if (!cursor) break;
+    }
+    state.cursor = Math.max(state.cursor, head!);
+    state.level = { at: levelAt, device, cursor: state.cursor };
+    writeState(stateFile, state);
+    log("compared every shared file with the index after the hold was switched off");
+  }
   return report;
 }
