@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { deriveLiveAt, inboxEpoch } from "./inboxProjection";
-import { placeProjectableRow } from "./inboxPlacement";
+import { placeProjectableRow, rowLiveDeadlines } from "./inboxPlacement";
 
 // ct-118693: a session stuck at its agent's sign-in had no messages and one
 // queued, and read as working for a day.
@@ -45,5 +45,36 @@ describe("a message held on a screen nobody has answered", () => {
     expect(place({ inbox_killed_at: EPOCH - HOUR }).work_state).toBe("idle");
     expect(place({ inbox_snoozed_until: EPOCH + HOUR }).bucket).toBe("snoozed");
     expect(place({ inbox_stashed_at: EPOCH - HOUR }).bucket).toBe("stashed");
+  });
+});
+
+// ct-123064: two sessions sat a night under Working behind a message their
+// terminal never took, until someone restarted them.
+describe("a message the terminal has not taken", () => {
+  const MIN = 60_000;
+  const stuck = (extra: Record<string, any> = {}) => ({
+    message_count: 12, agent_type: "claude_code", agent_status: "idle", send_held: null,
+    pending_hold_reason: "waiting for terminal input confirmation", pending_since: EPOCH - 8 * HOUR, updated_at: EPOCH - 8 * HOUR, ...extra,
+  });
+
+  test("needs the person once a settled agent has left it 15 minutes, whatever it pinned", () => {
+    for (const thread_state_status of [undefined, "working", "done", "dormant", "blocked"]) {
+      expect(place(stuck({ thread_state_status, thread_state_at: EPOCH - 9 * HOUR })).work_state).toBe("needs_input");
+    }
+  });
+
+  test("is still on its way before that, counted from the last time the session was served", () => {
+    expect(place(stuck({ pending_since: EPOCH - 10 * MIN })).work_state).toBe("working");
+    expect(place(stuck({ last_turn_at: EPOCH - 10 * MIN })).work_state).toBe("working");
+  });
+
+  test("a running turn and any other hold stay as they were", () => {
+    expect(place(stuck({ agent_status: "working", updated_at: EPOCH - 5_000 })).work_state).toBe("working");
+    expect(place(stuck({ pending_hold_reason: "waiting for the agent's turn to end" })).work_state).toBe("working");
+  });
+
+  test("the row is placed again at the instant it turns", () => {
+    const r: any = stuck({ has_pending_messages: true, pending_since: EPOCH - 10 * MIN });
+    expect(rowLiveDeadlines(r)).toContain(EPOCH + 5 * MIN);
   });
 });

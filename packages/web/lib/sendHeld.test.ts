@@ -31,6 +31,17 @@ describe("a session whose first message is held on a terminal screen", () => {
   });
 });
 
+test("a message a settled agent's terminal never took needs the person, with how long it has waited", () => {
+  const HOUR = 60 * 60_000;
+  const stuck = (since: number) => row({
+    message_count: 12, agent_type: "claude_code", agent_status: "idle", send_held: null, updated_at: since, started_at: since,
+    pending_hold_reason: "waiting for terminal input confirmation", pending_since: since, person_waiting_since: since,
+  });
+  expect(status(stuck(NOW - 8 * HOUR), true)).toBe("error"); // Needs you, drawn as a failure with its cause
+  expect(undeliveredLine(stuck(NOW - 8 * HOUR), NOW)).toBe("Its terminal hasn't taken it yet · 8h");
+  expect(status(stuck(NOW - 5 * 60_000))).toBe("working");
+});
+
 test("the header of a session stuck on its way up says Needs You, not Starting", () => {
   const pill = (placed: any) => agentStatusPillSpec("starting", { disconnected: false, live: false, placed })?.label;
   expect(pill("needs_input")).toBe("Needs You");

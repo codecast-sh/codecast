@@ -90,7 +90,11 @@ export function undeliveredSince(row: WaitRow, now: number): number | null {
 /** That row's card line: "Message not delivered · 5h", or the cause
  *  its machine gave for holding it. */
 export function undeliveredLine(row: WaitRow, now: number): string | null {
-  if (sendIsHeld(row, now)) return `Message held: ${row.send_held}`;
+  if (sendIsHeld(row, now)) {
+    return row.send_held
+      ? `Message held: ${row.send_held}`
+      : `${describeHold(row.pending_hold_reason!).label} · ${compactAge(now - (row.person_waiting_since ?? row.pending_since ?? now))}`;
+  }
   const since = undeliveredSince(row, now);
   return since == null ? null : `${row.pending_hold_reason ? describeHold(row.pending_hold_reason).label : "Message not delivered"} · ${compactAge(now - since)}`;
 }
