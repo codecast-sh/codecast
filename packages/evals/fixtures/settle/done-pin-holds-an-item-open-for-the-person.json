@@ -1,0 +1,31 @@
+{
+  "asOf": "2026-12-31T20:00:00.000Z",
+  "notes": "the pin says done and also holds one question open for the person by name; the last report does not repeat it",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The fix is holding: 3 of the 400 labels printed today came out blank, down from 90.\n\nTwo printers still need the new driver:\n- **Packing 2** is in the middle of a run, so I'll update it once that ends.\n- **Returns** has been switched off since yesterday.\n\nThe next look is in 12 hours, now only for these two."
+      },
+      {
+        "role": "user",
+        "content": "<scheduled-task title=\"Printers still on the old driver\">Look at the machines that are still on the old driver and update the ones that are free.</scheduled-task>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "the label printers keep printing blank labels, fix them"
+      ],
+      "pin": {
+        "status": "done",
+        "text": "Blank labels are fixed: 3 of 400 today. Two printers still need the new driver; the next look is in 12h. Open for Dana: may the stuck job on the front desk printer be cancelled."
+      },
+      "people": [
+        "Dana Reyes"
+      ]
+    }
+  }
+}
