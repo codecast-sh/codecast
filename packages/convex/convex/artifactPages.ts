@@ -620,7 +620,7 @@ ${PAGE_VIEWS_CSS}
   if(minPref==="1"||(framed&&minPref!=="0"))setMin(true,false);
   // A codecast conversation frames the page frameless (?embed=1) and carries
   // every verb in its own toolbar, so neither the bar nor its pill shows.
-  if(framed&&/[?&]embed=1(&|$)/.test(location.search))document.documentElement.classList.add("__cc_embed");
+  if(framed&&/[?&]embed=1(&|$)/.test(here.search))document.documentElement.classList.add("__cc_embed");
   // --- the page's timeline ---
   // window.__castTimeline, provided by <cast-player> and motion pages (it
   // dispatches "cast:timeline-ready" once assigned). A comment made while one

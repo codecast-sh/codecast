@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { PAGE_KEEPS_META } from "../../shared/contracts/pageEdge";
+import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../test-helpers/globals";
 
 // Kept pages (lib/pageBodies) against an in-memory Cache Storage and a server that counts what it is asked.
@@ -19,12 +20,15 @@ const asked: string[] = [];
 let answer: (url: string) => Response | Promise<Response>;
 const served = (version: number, head = PAGE_KEEPS_META) =>
   new Response(`<html><head>${head}</head><body>v${version}</body></html>`, { headers: { "X-Cast-Version": String(version) } });
+const disk = new Map<string, string>();
 const restore = replaceGlobals({
+  localStorage: { getItem: (k: string) => disk.get(k) ?? null, setItem: (k: string, v: string) => void disk.set(k, v), removeItem: (k: string) => void disk.delete(k) },
   caches: { open: async (n: string) => cacheOf(n), delete: async (n: string) => stores.delete(n) },
   fetch: async (url: string) => { asked.push(url); return answer(url); },
 });
 afterAll(restore);
-const { dropKeptPages, heldPageBody, keepableVersion, keptDocument, loadPageBody, pageKeeper } = await import("./pageBodies");
+const { dropKeptPages, heldPageBody, keptDocument, loadPageBody, pageKeeper } = await import("./pageBodies");
+const { confirmPages, isPageConfirmed, keepableVersion, pageConfirmed, shareConfirmed } = await import("./pageConfirmed");
 
 const row = (slug: string, version = 1, more = {}) => ({ slug, version, gated: false, ...more });
 const settle = () => Bun.sleep(5);
@@ -48,6 +52,8 @@ test("a kept page reads back with no request, and is fetched once", async () => 
   expect(asked.length).toBe(2);
   await keeper.update([row("aaaaaaaa"), row("bbbbbbbb", 2)]);
   expect(await loadPageBody("aaaaaaaa", 1)).toContain("v1");
+  expect(heldPageBody("aaaaaaaa", 1)).toBeUndefined();
+  confirmPages([row("aaaaaaaa")]);
   expect(heldPageBody("aaaaaaaa", 1)).toContain("v1");
   expect(asked.length).toBe(2);
 });
@@ -91,7 +97,44 @@ test("at most three downloads run at once, and stop ends the rest", async () => 
   expect(asked.length).toBe(3);
 });
 
-test("a kept document starts at the address it is served from, ahead of the page's own head", () => {
-  const doc = keptDocument('<!doctype html><html><head lang="en"><script>1</script></head></html>', "https://a.codecast.sh/cli/a/x?theme=dark&r=v1");
-  expect(doc).toContain('<head lang="en"><meta name="referrer" content="no-referrer"><base data-codecast-kept href="https://a.codecast.sh/cli/a/x?theme=dark&amp;r=v1"><script>');
+test("any feed that says a page closed deletes its copy, linked or not, on its way or not", async () => {
+  await pageKeeper().update([row("aaaaaaaa"), row("bbbbbbbb")]);
+  await settle();
+  let land = () => {};
+  answer = async () => { await new Promise<void>((r) => { land = r; }); return served(1); };
+  await loadPageBody("cccccccc", 1);
+  confirmPages([{ slug: "aaaaaaaa", missing: true }, { slug: "cccccccc", gated: true }]);
+  land();
+  await settle();
+  expect([...stores.get("codecast:pages:v1")!.keys()].map((u) => u.split("/a/")[1])).toEqual(["bbbbbbbb?r=v1"]);
+});
+
+test("the server's word counts in this window, or shared by another within six minutes", async () => {
+  expect(isPageConfirmed("aaaaaaaa")).toBe(false);
+  const giveUp = new AbortController();
+  const waits = pageConfirmed("aaaaaaaa", giveUp.signal);
+  const never = pageConfirmed("bbbbbbbb", giveUp.signal);
+  confirmPages([row("aaaaaaaa")]);
+  expect(await waits).toBe(true);
+  giveUp.abort();
+  expect(await never).toBe(false);
+  shareConfirmed(["aaaaaaaa", "bbbbbbbb"]);
+  const [key, value] = [...disk][0]!;
+  await dropKeptPages();
+  expect(isPageConfirmed("aaaaaaaa")).toBe(false);
+  disk.set(key, value);
+  expect([isPageConfirmed("aaaaaaaa"), isPageConfirmed("bbbbbbbb")]).toEqual([true, false]);
+  disk.set(key, JSON.stringify({ ...JSON.parse(value), at: Date.now() - 360_001 }));
+  expect(isPageConfirmed("aaaaaaaa")).toBe(false);
+});
+
+test("a kept page sits in a document of ours with the served address as base, and neither shares an origin", () => {
+  const src = "https://a.codecast.sh/cli/a/x?theme=dark&r=v1";
+  const outer = new JSDOM(keptDocument('<!-- <head> --><!doctype html><html lang="en"><head><title>T</title></head><body class="b">x</body></html>', src)).window.document;
+  const frame = outer.querySelector("iframe")!;
+  expect(outer.baseURI).toBe(src);
+  expect(frame.getAttribute("sandbox")).toContain("allow-scripts");
+  expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
+  const page = new JSDOM(frame.getAttribute("srcdoc")!).window.document;
+  expect([page.baseURI, page.title, page.documentElement.lang, page.body.className, page.compatMode]).toEqual([src, "T", "en", "b", "CSS1Compat"]);
 });

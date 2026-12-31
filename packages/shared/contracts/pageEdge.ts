@@ -46,13 +46,18 @@ export const PAGE_ADDRESS_JS = `(function(){try{if(document.querySelector("base[
 /** In a served page's head when codecast may keep the page and draw it itself. */
 export const PAGE_KEEPS_META = '<meta name="codecast:keeps" content="1">';
 
-// Markup that depends on being served from its own address.
-const OWN_ADDRESS = /<base\b|\blocation\s*(=(?!=)|\.\s*(href|search|pathname|hash|host|hostname|origin|protocol|port|assign|replace|reload)\b)|\b(window|document|self|top|parent)\s*\.\s*location\b|\bdocument\s*\.\s*(URL|documentURI|baseURI)\b|\bhistory\s*\.\s*(push|replace)State\b|\b(on)?hashchange\b|:target\b/;
+// Markup that depends on being served from its own address. In a script any use of `location` counts, whatever it is
+// for: a false match costs only a frame that loads. Its ancestorOrigins name the frames around the page, not the page.
+const OWN_ADDRESS = /<base\b|\bon\w+\s*=\s*("[^"]*\blocation\b|'[^']*\blocation\b)|javascript:|:target\b/i;
+const SCRIPT = /<script\b[^>]*>([\s\S]*?)<\/script/gi;
+const SCRIPT_ADDRESS = /\blocation\b(?!\s*\.\s*ancestorOrigins\b)|\bdocument\s*\.\s*(URL|documentURI|baseURI)\b|\b(baseURI|documentURI)\b|\bhistory\b|\bhashchange\b/;
 
 /** Whether a page draws the same without its own address. One that reads or
  *  changes it, its fragment included, or sets a base of its own, is always framed where it is served. */
 export function pageKeeps(source: string): boolean {
-  return !OWN_ADDRESS.test(source);
+  if (OWN_ADDRESS.test(source)) return false;
+  for (const [, code] of source.matchAll(SCRIPT)) if (SCRIPT_ADDRESS.test(code!)) return false;
+  return true;
 }
 
 /** The user agent token an installed app's host appends to its own

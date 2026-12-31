@@ -4,15 +4,16 @@
 //
 // One body per page version, for public pages only, drawn as the frame's own
 // document (srcdoc). What a reader may see is never decided here: a body is
-// read only while the page's live row (store pageEmbeds) says it is open, and
-// goes when that row says otherwise. The server marks the pages that draw the
+// read only once the server has confirmed the page is open (pageConfirmed), and
+// goes as soon as any feed says otherwise. The server marks the pages that draw the
 // same away from their address (PAGE_KEEPS_META); any other is remembered as
 // an empty body, and framed where it is served.
 
 import { PAGE_KEEPS_META } from "../../shared/contracts/pageEdge";
+import { forgetConfirmed, isPageConfirmed, keepableVersion, whenPagesClose } from "./pageConfirmed";
 import { canvasPageUrl, pageFrameSrc } from "./publishedPageUrls";
 
-type Row = { slug: string; gated?: boolean; missing?: true; version?: number; expires_at?: number };
+type Row = Parameters<typeof keepableVersion>[0] & object;
 
 const CACHE = "codecast:pages:v1";
 const MAX_KEPT = 2000;
@@ -23,15 +24,27 @@ const RETRY_MS = 300_000;
 const REFRESH_MS = 24 * 3600_000;
 const KEPT_AT = "X-Kept-At";
 
-/** The version of a page that may be kept and drawn here, or undefined. */
-export function keepableVersion(row: Row | undefined): number | undefined {
-  return row && row.gated === false && !row.missing && !row.expires_at && row.version ? row.version : undefined;
-}
+const attr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
-/** A kept body as a document: it finds its files, links and theme at the address it is served from. */
+/** The page's own sandbox, as its response declares it. Never allow-same-origin: a srcdoc's origin would then be
+ *  codecast itself. A frame around it can only narrow this. */
+export const KEPT_PAGE_SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock";
+
+// Ours, around the page: passes messages between it and the app, each only to the other.
+const RELAY = `addEventListener("message",function(e){var f=document.querySelector("iframe");if(!f)return;if(e.source===f.contentWindow)parent.postMessage(e.data,"*");else if(e.source===parent)f.contentWindow.postMessage(e.data,"*");});`;
+
+/**
+ * A kept body as a document for a frame's srcdoc. The page finds its files, links and theme at the address it is
+ * served from, through a base. A srcdoc without a base falls back to the address of the document around it, and a
+ * page can remove its own, so what is around it is a document of ours whose base is that same served address: a
+ * page never reads which codecast page shows it.
+ */
 export function keptDocument(body: string, src: string): string {
-  const head = `<meta name="referrer" content="no-referrer"><base data-codecast-kept href="${src.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">`;
-  return body.replace(/<head(?:\s[^>]*)?>/i, (tag) => tag + head);
+  const head = `<meta name="referrer" content="no-referrer"><base data-codecast-kept href="${attr(src)}">`;
+  // First in the document, where no markup of the page's can swallow it; the parser opens the head for it.
+  const doctype = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.exec(body)?.[0] ?? "";
+  const page = doctype + head + body.slice(doctype.length);
+  return `<!doctype html><html><head><meta charset="utf-8">${head}<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;border:0;width:100%;height:100%}</style></head><body><script>${RELAY}</script><iframe sandbox="${KEPT_PAGE_SANDBOX}" referrerpolicy="no-referrer" srcdoc="${attr(page)}"></iframe></body></html>`;
 }
 
 const supported = () => typeof caches !== "undefined";
@@ -70,8 +83,9 @@ function fetchBody(url: string, version: number, signal?: AbortSignal): Promise<
   return run;
 }
 
-/** The body if it is already in memory. */
-export const heldPageBody = (slug: string, version: number): string | undefined => held.get(canvasPageUrl(slug, version));
+/** The body if it is already in memory, for a page the server has confirmed. */
+export const heldPageBody = (slug: string, version: number): string | undefined =>
+  isPageConfirmed(slug) ? held.get(canvasPageUrl(slug, version)) : undefined;
 
 /** The kept body of a page version, or null when it has to be framed. A page opened without one is kept for next time. */
 export async function loadPageBody(slug: string, version: number): Promise<string | null> {
@@ -93,6 +107,19 @@ export async function loadPageBody(slug: string, version: number): Promise<strin
 }
 
 export const canKeepPages = supported;
+
+whenPagesClose((slugs) => {
+  if (!supported()) return;
+  const pages = new Set(slugs.map(pageFrameSrc));
+  const closed = (url: string) => pages.has(url.split("?")[0]!);
+  for (const url of [...held.keys()]) if (closed(url)) held.delete(url);
+  void (async () => {
+    const cache = await caches.open(CACHE);
+    // One on its way lands first, so it goes too.
+    await Promise.all([...fetching].filter(([url]) => closed(url)).map(([, run]) => run));
+    for (const { url } of await cache.keys()) if (closed(url)) await cache.delete(url);
+  })().catch(() => {});
+});
 
 /** Keeps the pages it is given: fetches the ones not here, and drops a page that closed or moved to a new version. */
 export function pageKeeper() {
@@ -161,5 +188,6 @@ export function pageKeeper() {
 /** Signing out leaves nothing readable behind. */
 export async function dropKeptPages(): Promise<void> {
   held.clear();
+  forgetConfirmed();
   if (supported()) await caches.delete(CACHE);
 }
