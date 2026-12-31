@@ -20,7 +20,7 @@ import { projectLeadRole } from "./lib/orgAccess";
 import { CARD_GATE_NODE_ID, costParts, lineRunOutcome, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { STRANDED_PENDING_MS, tookPastStart } from "@codecast/shared/contracts/runStart";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
-import type { ShippingRun, ShippingRuns, ShippingShipper } from "@codecast/shared/contracts/deployTargets";
+import { landingSince, type ShippingRun, type ShippingRuns, type ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { holdsFlow } from "./lib/flowOwner";
 import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, RUNNER_LEFT, runnerLeft, workspaceGrantsAccess } from "./lib/access";
@@ -2137,6 +2137,7 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
       spawner_conversation_id: run.spawner_conversation_id ?? null,
       // The project lead's standing session given to a run no session started: not who pressed Ship.
       stand_in: !!run.spawner_stand_in,
+      origin_conversation_id: e.task_origin_conversation_id ?? null,
       primary_conversation_id: run.primary_conversation_id ?? null,
       project_path: run.project_path ?? null,
       user_id: run.user_id,
@@ -2171,6 +2172,7 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
     return owners.get(k)!;
   };
   for (const run of recent) {
+    const landing = run.merge ? landingSince(run.node_statuses) : null;
     if (!sourceTakesSessionChange((await feedWorkflowOf(ctx, run, reads))?.source)) continue;
     shippers.push({
       run_id: run._id,
@@ -2182,6 +2184,8 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
       user_id: run.spawner_stand_in ? run.user_id : await ownerOf(run.spawner_conversation_id),
       stand_in: !!run.spawner_stand_in,
       created_at: run.created_at,
+      ...(run.merge ? { merged_at: run.merge.at } : {}),
+      ...(run.merge && landing != null && landing < run.merge.at ? { landing_at: landing } : {}),
     });
   }
   shippers.sort((a, b) => b.created_at - a.created_at);
