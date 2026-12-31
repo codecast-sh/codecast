@@ -28,7 +28,7 @@ import type { Config } from "./config/types.js";
 import type { RetryQueue } from "./retryQueue.js";
 import type { SyncService } from "./syncService.js";
 import { markLaunched } from "./syncScope.js";
-import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { isolateCodecastDir, realCodecastDir } from "./test-helpers/codecastDir.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 
 const SELECTED = "/work/app";
@@ -40,6 +40,8 @@ const ALL: Config = { sync_mode: "all" };
 const AT = "2026-09-05T12:00:00.000Z";
 const PROMPT = "Add a retry to the upload job.";
 
+// The run's sandbox, where daemon.ts fixed its state files as it loaded (the preload set it).
+const daemonDir = process.env.CODECAST_DIR!;
 const isolated = isolateCodecastDir("transcript-scope-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "transcript-scope-"));
 const previousHome = process.env.HOME;
@@ -289,6 +291,32 @@ test("a second start sends nothing the server already answered for, rows it has 
   sent = [];
   await repairProjectPaths(server, ONLY_SELECTED);
   expect(sent).toEqual([]);
+}, 90_000);
+
+// A conversation's row holds one session id, so an older id this daemon still maps to it has no row of its own.
+test("an older id of a conversation this daemon holds is sent on one start and not the next", async () => {
+  expect(path.resolve(daemonDir)).not.toBe(realCodecastDir());
+  const older = claudeSession(SELECTED);
+  const cache = path.join(daemonDir, "conversations.json");
+  const before = fs.existsSync(cache) ? fs.readFileSync(cache, "utf-8") : null;
+  fs.writeFileSync(cache, JSON.stringify({ [older]: "conversation-shared" }));
+  try {
+    let sent: string[] = [];
+    const server = strictStub<SyncService>("SyncService", {
+      updateProjectPath: async (sessionId) => {
+        sent.push(sessionId);
+        return { updated: false, known: false };
+      },
+    });
+    await repairProjectPaths(server, ONLY_SELECTED);
+    expect(sent).toContain(older);
+    sent = [];
+    await repairProjectPaths(server, ONLY_SELECTED);
+    expect(sent).toEqual([]);
+  } finally {
+    if (before === null) fs.rmSync(cache, { force: true });
+    else fs.writeFileSync(cache, before);
+  }
 }, 90_000);
 
 test("Codex: a conversation gets no more messages once its folder leaves the selected projects", async () => {
