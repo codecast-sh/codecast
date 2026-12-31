@@ -156,3 +156,31 @@ test("a kept page's Google Fonts never hold back its first paint; its other styl
   expect(page.querySelector("p")!.textContent).toContain("@import");
   expect(page.querySelector("link[rel=preconnect]")!.hasAttribute("media")).toBe(false);
 });
+
+test("only the page's own markup is touched: scripts, attributes, comments, icon sheets and pages that ask for a face stay as they are", () => {
+  const google = "https://fonts.googleapis.com/css2?family=Inter&display=swap";
+  const drawn = (inside: string) => {
+    const doc = keptDocument(`<!doctype html><html><head></head><body>${inside}</body></html>`, "https://a.codecast.sh/cli/a/x?r=v1");
+    return new JSDOM(doc).window.document.querySelector("iframe")!.getAttribute("srcdoc")!;
+  };
+  for (const inside of [
+    `<script>w.document.write('<link rel="stylesheet" href="${google}">')</script>`,
+    `<script>w.document.write("<link rel='stylesheet' href='${google}'>")</script>`,
+    `<script>const css = '<style>@import url("${google}");</style>'</script>`,
+    `<iframe srcdoc="<link rel='stylesheet' href='${google}'><p>inner</p>"></iframe>`,
+    `<div data-html="<link rel='stylesheet' href='${google}'>">x</div>`,
+    `<!-- <link rel="stylesheet" href="${google}"> -->`,
+    `<textarea><link rel="stylesheet" href="${google}"></textarea>`,
+    `<link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons">`,
+    `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined">`,
+    `<link rel="stylesheet" href="${google}"><script>document.fonts.load("16px Inter").then(draw)</script>`,
+    `<meta http-equiv="Content-Security-Policy" content="script-src 'self'"><link rel="stylesheet" href="${google}">`,
+  ]) {
+    expect(drawn(inside)).toContain(`<body>${inside}</body>`);
+    expect(drawn(inside)).not.toContain('media="print"');
+  }
+  // One that waits for its fonts is told when the late sheets are in (checked in Chrome: jsdom has no document.fonts).
+  expect(drawn(`<link rel="stylesheet" href="${google}"><script>document.fonts.ready.then(draw)</script>`)).toMatch(/defineProperty\(F,"ready"[\s\S]*media="print"/);
+  // A quote inside an unquoted value or the text does not hide the link after it.
+  expect(drawn(`<p title=it's>it's</p><link rel="stylesheet" href="${google}">`)).toContain('media="print"');
+});

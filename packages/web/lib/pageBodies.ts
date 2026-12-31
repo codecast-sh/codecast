@@ -30,23 +30,37 @@ const attr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
  *  codecast itself. A frame around it can only narrow this. */
 export const KEPT_PAGE_SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock";
 
-const FONTS = "fonts\\.googleapis\\.com";
-const FONT_IMPORT = new RegExp(`@import\\s+(?:url\\(\\s*)?(["']?)(https://${FONTS}/[^"')\\s]+)\\1\\s*\\)?\\s*;`, "gi");
-const FONT_LINK = new RegExp(`<link\\b(?=[^>]*\\bstylesheet\\b)(?=[^>]*${FONTS})(?![^>]*\\b(?:media|onload)\\s*=)`, "gi");
+// One piece of a page's markup at a time: a comment, an element whose content is text (a script, a style), or a tag
+// with its quoted attributes. What a script string or an attribute holds is never taken for the page's own markup.
+const ATTRS = `(?:[^>=]|=(?!\\s*["'])|=\\s*"[^"]*"|=\\s*'[^']*')*`;
+const MARKUP = new RegExp(`<!--[\\s\\S]*?(?:-->|$)|<(script|style|textarea|title|noscript|iframe|xmp|noembed|noframes)\\b${ATTRS}>[\\s\\S]*?(?:</\\1\\s*>|$)|<[a-z]${ATTRS}>`, "gi");
+// Text faces only: an icon sheet also holds the class that turns a name into its icon.
+const FONTS = `https://fonts\\.googleapis\\.com/(?!icon)(?![^"')\\s>]*Material)`;
+const FONT_IMPORT = new RegExp(`@import\\s+(?:url\\(\\s*)?(["']?)(${FONTS}[^"')\\s]+)\\1\\s*\\)?\\s*;`, "gi");
+const FONT_LINK = new RegExp(`^<link\\b(?=[^>]*\\bstylesheet\\b)(?=[^>]*${FONTS})(?![^>]*\\b(?:media|onload)\\s*=)`, "i");
 // Applied once it is here: a print sheet never holds back the first paint.
 const LATER = `media="print" onload="this.media='all'"`;
+// document.fonts.ready also waits for the late sheets, so a page that measures or draws text by it still has its faces.
+const FONTS_READY = `<script>(function(){var F=document.fonts,P=window.FontFaceSet&&Object.getOwnPropertyDescriptor(FontFaceSet.prototype,"ready");if(!F||!P)return;var late=new Promise(function(ok){document.addEventListener("DOMContentLoaded",function(){Promise.all([].map.call(document.querySelectorAll('link[media="print"][href^="https://fonts.googleapis.com/"]'),function(l){return new Promise(function(d){l.addEventListener("load",d);l.addEventListener("error",d)})})).then(ok)})}).then(function(){document.body&&document.body.offsetWidth;return P.get.call(F)});Object.defineProperty(F,"ready",{configurable:true,get:function(){return late}})})()</script>`;
+// A page that asks for a face by name, or whose own policy may forbid the handler above, keeps its sheets as they are.
+const FONTS_STAY = /document\.fonts\.(?:load|check)|content-security-policy/i;
 
 /** A page's Google Fonts, loaded behind its first paint: the browser draws nothing until a stylesheet answers, which
- *  is the one wait left in a page read from disk. Those sheets hold only font faces, so where they come changes nothing. */
+ *  is the one wait left in a page read from disk. */
 function fontsLater(body: string): { page: string; links: string } {
+  if (FONTS_STAY.test(body)) return { page: body, links: "" };
   const sheets = new Set<string>();
-  const page = body
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, (style) => style.replace(FONT_IMPORT, (_all, _quote, url: string) => {
-      sheets.add(url.replace(/&amp;/g, "&"));
-      return "";
-    }))
-    .replace(FONT_LINK, `<link ${LATER}`);
-  return { page, links: [...sheets].map((url) => `<link rel="stylesheet" href="${attr(url)}" ${LATER}>`).join("") };
+  const page = body.replace(MARKUP, (piece: string, element?: string) => {
+    if (element?.toLowerCase() === "style") {
+      return piece.replace(FONT_IMPORT, (_all, _quote, url: string) => {
+        sheets.add(url);
+        return "";
+      });
+    }
+    return element ? piece : piece.replace(FONT_LINK, `<link ${LATER}`);
+  });
+  if (page === body) return { page, links: "" };
+  return { page, links: FONTS_READY + [...sheets].map((url) => `<link rel="stylesheet" href="${attr(url)}" ${LATER}>`).join("") };
 }
 
 /** A kept page says this once its content is in place. Not every page reports a height, and its load event also

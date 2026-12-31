@@ -102,6 +102,7 @@ test("a kept page is shown once its content is in place, before its load event",
   expect(box.hasAttribute("data-loaded")).toBe(true);
   await m.unmount();
 });
+
 test("a page not kept is framed where it is served", async () => {
   seed("Miss12345678");
   confirmPages([{ slug: "Miss12345678", gated: false, version: 2 }]);
