@@ -15,6 +15,7 @@
 // fleet moves off it if it was on it.
 
 import * as fs from "fs";
+import { canCarrySessions } from "@codecast/shared/contracts";
 import {
   accountTokenFilePath,
   accountTokenInfo,
@@ -28,6 +29,8 @@ import {
   fleetStatePath,
   fleetStoreDir,
   moveFleetToFallback,
+  putFleetOn,
+  type FleetState,
   profileStoreKeychainService,
   readFleetState,
   readLaunchRecord,
@@ -158,9 +161,20 @@ export function installPoolCopy(copy: PoolState["copies"][number], token: string
   return name;
 }
 
+/** The fleet onto this machine's own profile of the account a leaving copy
+ *  holds, so its sessions stay on that account; null when no own token carries
+ *  it, or that profile is kept for one job. A host's fleet carries only pool copies. */
+async function fleetOntoOwnProfile(leaving: string, now: number): Promise<FleetState | null> {
+  const email = readProfileIndex().profiles[leaving]?.email;
+  const own = email && !isRemoteDevice() ? ownProfileFor(email.trim().toLowerCase()) : undefined;
+  if (!own || !readAccountTokenValue(own) || !canCarrySessions({ ...readProfileIndex().profiles[own], setup_token: accountTokenInfo(own) }, now)) return null;
+  return putFleetOn(own, now).catch(() => null);
+}
+
 /**
  * Move the fleet off a profile that is going away (a pool copy taken back),
- * before its credential is deleted: onto the best other account, else one at
+ * before its credential is deleted: onto this machine's own profile of the
+ * same account, else the best other account, else one at
  * its limit that can still sign in (its sessions park on the limit, which names
  * a reset, not on a sign-in error; fleetCandidates says when that is skipped), else empty the store, so no session keeps
  * running on an account this machine may no longer use. Sessions on an emptied
@@ -169,7 +183,7 @@ export function installPoolCopy(copy: PoolState["copies"][number], token: string
  */
 export async function vacateFleetStore(name: string, now = Date.now()): Promise<string | null> {
   if (readFleetState()?.profile !== name) return null;
-  const state = await moveFleetToFallback(name, now, { orSpent: true });
+  const state = (await fleetOntoOwnProfile(name, now)) ?? await moveFleetToFallback(name, now, { orSpent: true });
   if (state) return `moved the ${describeFleetWrite(state)}`;
   const dir = fleetStoreDir();
   if (useFileStore()) {

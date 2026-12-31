@@ -1451,7 +1451,7 @@ function holdsPoolCopies(ownOnly = false): boolean {
   return Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id && (!ownOnly || !!m.pool_own));
 }
 
-/** A cloud host holding pool copies (ccPool.ts, accountPool.deviceMayHold). */
+/** A cloud host holding pool copies (ccPool.ts, poolPlacement.deviceMayHold). */
 export function drawsPool(): boolean {
   return isRemoteDevice() && holdsPoolCopies();
 }

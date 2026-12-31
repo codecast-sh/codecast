@@ -418,6 +418,26 @@ describe("the personal pool: every account on every one of the owner's machines"
     expect(await targetsOf(db)).toEqual(["line-host"]);
   });
 
+  test("a computer that gets its own live token back drops the pool's copy, and has it again if that token dies", async () => {
+    const db = fixture();
+    await beat(db);
+    const shareId = db._tables.account_shares[0]._id;
+    const own = (extra: object) => ({ cc_accounts: { profiles: [{ name: "four", email: "Claude4@x.com", login_expired_at: NOW - DAY, ...extra }] } });
+    const live = own({ setup_token: { stored_at: NOW, expires_at: NOW + 365 * DAY } });
+    db._tables.devices.push({ _id: "d_second", user_id: ASHOT, device_id: "ashot-second", last_seen: NOW, provider_key_pubkey: "pk-second", ...own({}) } as any);
+    const second = db._tables.devices.find((d: any) => d.device_id === "ashot-second");
+    const host = db._tables.devices.find((d: any) => d.device_id === "ashot-host");
+    await store(db, shareId, ["ashot-second", "ashot-host"]);
+    expect((await poolFor(db, ASHOT, "ashot-second")).copies).toHaveLength(1);
+    Object.assign(second, live);
+    expect((await poolFor(db, ASHOT, "ashot-second")).copies).toEqual([]);
+    Object.assign(second, own({}));
+    expect((await poolFor(db, ASHOT, "ashot-second")).copies).toHaveLength(1);
+    // A host runs only on pool copies, so its own token does not cost it one.
+    Object.assign(host, live);
+    expect((await poolFor(db, ASHOT, "ashot-host")).copies).toHaveLength(1);
+  });
+
   test("a heartbeat with the same accounts writes nothing until the hour turns, then restores a lost row", async () => {
     const db = fixture();
     const accounts = laptop(db).cc_accounts;
