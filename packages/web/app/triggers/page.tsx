@@ -34,7 +34,7 @@ import { SelectBox } from "../../components/ui/select-box";
 import { SegmentedToggle } from "../../components/SegmentedToggle";
 import { useInboxStore, useTrackedStore, filterInboxScopeFromState, type TriggerEdit } from "../../store/inboxStore";
 import { runValuesOf, triggerFormFields } from "./triggerFormFields";
-import { definitionLimits, formRefusal, pinEdit, pinOf, readOnlyOffered, samePin, type TriggerPin } from "./triggerFormCheck";
+import { definitionLimits, formRefusal, pinEdit, pinForAgent, pinOf, readOnlyOffered, samePin, type TriggerPin } from "./triggerFormCheck";
 import { deriveInitial, parseDuration, type SchedKind } from "./triggerSchedule";
 import { AgentRow, FormRow, RunsAsRow, RunsOnRow } from "./TriggerFormRows";
 import { agentTakesPin } from "../../lib/triggerPicks";
@@ -147,8 +147,10 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const agent = pickedAgent ?? init.agent;
   const [project, setProject] = useState(init.project);
   const [submitting, setSubmitting] = useState(false);
-  // The pin the person picked, or undefined while the trigger's own stands. The server's refusal (a limit only it holds) stays in the form.
-  const [pickedPin, setPickedPin] = useState<TriggerPin>();
+  // The pin the person picked and the agent it was picked for: it counts for that agent alone, and the trigger's own stands
+  // everywhere else. The server's refusal (a limit only it holds) stays in the form.
+  const [pick, setPick] = useState<{ agent: string; pin: TriggerPin }>();
+  const pickedPin = pick?.agent === agent ? pick.pin : undefined;
   const [refusedBy, setRefusedBy] = useState<{ reason: string; choice: string } | null>(null);
   // A new trigger spends agent runs: Set trigger opens the shared review and
   // only its confirm creates. Saving an edit stays one press.
@@ -162,9 +164,14 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const liveSource = useTrackedStore([(s) => (source?._id ? s.agentTasks[source._id] : undefined)]).agentTasks[source?._id];
   const pinBefore = pinOf(isEdit ? source : liveSource ?? source); // names reach only the trigger's owner: a teammate's row says "pinned" and no more
   const inSession = isEdit && triggerRunsInSession(editTask); // a copy runs in sessions of its own
-  // An agent the form can pick no pin for sends none, and an edit takes off the one the trigger holds unless the agent is the one that pin is for (an OpenCode profile stays, shown, until the person picks another choice). A row stored with both stays as it is until its agent or pin is touched.
-  const takesPin = !hostedRoutine && (agentTakesPin(agent) || (!!triggerPinLabel(pinBefore) && agent === init.agent));
-  const pin = takesPin ? pickedPin ?? pinBefore : {};
+  // A pin is for the agent it was made for: a change of agent takes off what the new one cannot hold (the server refuses it),
+  // and an agent the form can pick no pin for sends none. A row stored with both keeps them until its agent or pin is touched,
+  // and a pin the form cannot draw (a Codex profile, or one whose profile is gone) stays, shown, until the person picks another choice.
+  const agentMoved = agent !== init.agent;
+  const heldPin = agentMoved ? pinForAgent(agent, pinBefore) : pinBefore;
+  const takesPin = !hostedRoutine && (agentTakesPin(agent) || !!triggerPinLabel(heldPin));
+  const pin = takesPin ? pickedPin ?? heldPin : {};
+  const droppedPin = agentMoved ? pinOf(Object.fromEntries(Object.entries(pinBefore).filter(([k, v]) => pin[k as keyof TriggerPin] !== v))) : {}; // what the change of agent takes off
   const pinLost = !isEdit && takesPin && !triggerPinLabel(pin) && seedTask?.pinned === true; // a teammate's trigger arrives with no names
   const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: pin }, { isEdit, storedAgent: editTask?.agent_type, definition });
   // What the server refused is that agent, mode and pin together: a change to any of them takes its sentence away.
@@ -357,15 +364,16 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
       {!hostedRoutine && source?.agent_definition && <RunsAsRow name={source.agent_definition} limits={definitionLimits(definition)} />}
       {!hostedRoutine && (
         <RunsOnRow
+          agent={agent}
           session={inSession}
           takesPin={takesPin}
           pin={pin}
-          held={pinBefore}
+          held={heldPin}
           hidden={isEdit && source?.pinned === true}
           none={pinLost}
-          dropped={triggerPinLabel(pinBefore) && t("{pin} comes off", { pin: triggerPinLabel(pinBefore)! })}
+          dropped={triggerPinLabel(droppedPin) && t("{pin} comes off", { pin: triggerPinLabel(droppedPin)! })}
           locked={runLocked}
-          onPick={(next) => setPickedPin(samePin(next, pinBefore) ? undefined : next)}
+          onPick={(next) => setPick(samePin(next, heldPin) ? undefined : { agent, pin: next })}
         />
       )}
       {(refusal || serverReason) && <p role="alert" className="py-2 pl-[5.75rem] text-meta text-sol-red">{refusal ?? serverReason}</p>}
