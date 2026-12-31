@@ -96,7 +96,8 @@ import { internal } from "./_generated/api";
 import { resetConversationPendingMessages, cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
 import { CLEAN_PAGE_MAX_DRAWABLE, pageCleanRows, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { inboxVisibilityFields, INBOX_PINNED_CAP, pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
-import { cancelTasksBoundToConversation, rearmStoppedTriggers, stampRunConversation, tasksOriginatedBy } from "./lib/agentTaskRows";
+import { cancelTasksBoundToConversation, rearmStoppedTriggers, stampRunConversation } from "./lib/agentTaskRows";
+import { liveTasksOf } from "./dormancy";
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
 import { hasRecentPendingDaemonCommand, extractDaemonCommandConversationId, enqueueResumeSession, enqueueHibernateSession, requireSessionCommandTarget, findSessionCommandByRequest, recentConversationCommands, validateSessionCommandRequestId, stopAndSendForUser, insertEscapeCommand } from "./daemonCommandUtils";
 import { normalizePaneUrl } from "@codecast/shared/contracts/browserPaneOffer";
@@ -12218,8 +12219,7 @@ async function queuedOrArmed(ctx: { db: any }, id: Id<"conversations">): Promise
     const queued = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).first();
     if (queued) return "a message delivery is outstanding";
   }
-  const armed = (await tasksOriginatedBy(ctx, id)).find((t: any) => t.status === "scheduled" || t.status === "running" || t.status === "paused");
-  return armed ? "a trigger is armed" : null;
+  return (await liveTasksOf(ctx, id)).length ? "a trigger is armed" : null;
 }
 
 // A flow run retires the session its change came from once that change is live (flows.md FL4): the same kill as
