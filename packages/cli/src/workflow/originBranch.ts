@@ -72,6 +72,14 @@ export async function originSupersedes(root: string, branch: string, sha: string
 /** A branch here holds commits origin never had: moving it to origin's tip would drop them. */
 export class UnpushedCommitsError extends Error {}
 
+/** Throw UnpushedCommitsError when the local `branch` holds commits origin never had, so going on from origin's `tip` would leave them out. */
+export async function refuseUnpushed(root: string, branch: string, tip: string, fetched = ""): Promise<void> {
+  const local = ((await gitTry(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) ?? "").trim();
+  if (local && local !== tip && !(await originHeld(root, branch, local, [tip, fetched]))) {
+    throw new UnpushedCommitsError(`${branch} here has commits origin does not (its tip ${local.slice(0, 10)}): moving it to origin's ${tip.slice(0, 10)} would drop them. Push them (git push origin ${branch}) or set them aside on another branch, then run this again`);
+  }
+}
+
 /**
  * Bring origin's `branch` into the local branch of that name. A plain `fetch origin +b:b` is refused while a worktree
  * has `b` checked out (the run's own worktree does), so the tip is fetched alone and the ref moved with update-ref.
@@ -95,10 +103,7 @@ export async function fetchBranch(root: string, branch: string): Promise<string>
     // Also when the fetch failed: it may have written the ref first. Deleting one that is not there is no error.
     await gitTry(root, ["update-ref", "-d", mine]);
   }
-  const local = await ref(`refs/heads/${branch}`);
-  if (local && local !== tip && !(await originHeld(root, branch, local, [tip, fetched]))) {
-    throw new UnpushedCommitsError(`${branch} here has commits origin does not (its tip ${local.slice(0, 10)}): moving it to origin's ${tip.slice(0, 10)} would drop them. Push them (git push origin ${branch}) or set them aside on another branch, then run this again`);
-  }
+  await refuseUnpushed(root, branch, tip, fetched);
   await git(root, ["update-ref", `refs/heads/${branch}`, tip]);
   await git(root, ["update-ref", `refs/remotes/origin/${branch}`, tip]);
   return tip;
