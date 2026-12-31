@@ -40,7 +40,9 @@ function seatOverrideLedger(team: StaffSeatTeamRow, target: number): SwitchLedge
   };
 }
 
-export function AdminTabs({ tab, onTab }: { tab: "logs" | "seats"; onTab: (t: "logs" | "seats") => void }) {
+export type AdminTab = "logs" | "seats" | "backfills";
+
+export function AdminTabs({ tab, onTab }: { tab: AdminTab; onTab: (t: AdminTab) => void }) {
   const t = useT();
   const cls = (active: boolean) =>
     `rounded px-2.5 py-1 transition-colors ${active ? "bg-sol-bg-highlight text-sol-text font-medium" : "text-sol-text-muted hover:text-sol-text"}`;
@@ -48,6 +50,7 @@ export function AdminTabs({ tab, onTab }: { tab: "logs" | "seats"; onTab: (t: "l
     <div className="flex items-center gap-1 rounded-md border border-sol-border bg-sol-bg-alt p-0.5 text-xs">
       <button type="button" onClick={() => onTab("logs")} className={cls(tab === "logs")}>{t("Daemon logs")}</button>
       <button type="button" onClick={() => onTab("seats")} className={cls(tab === "seats")}>{t("Team seats")}</button>
+      <button type="button" onClick={() => onTab("backfills")} className={cls(tab === "backfills")}>{t("Backfills")}</button>
     </div>
   );
 }
