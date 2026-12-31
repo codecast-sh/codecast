@@ -414,6 +414,13 @@ describe("the one read of a source for the fields of tasks synced before them", 
     expect(g.w.tables.task_tracker_fields.map((r: any) => r.task_id)).toEqual(["task_3"]);
   });
 
+  test("two workspaces that hold the same issue each get its fields from their own source", async () => {
+    const g = github([[row(1)]], [{ ...task(1, { source_id: "src_2" }), _id: "task_other", workspace: "team:other" }, task(1)]);
+    await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    await g.run();
+    expect(g.w.tables.task_tracker_fields.map((r: any) => r.task_id)).toEqual(["task_1"]);
+  });
+
   test("two reconciles that both saw the old stamp start one read", async () => {
     const g = github([[]], []);
     for (let i = 0; i < 2; i++) await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
