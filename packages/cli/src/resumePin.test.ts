@@ -42,14 +42,14 @@ describe("the calls to the server", () => {
   it("a claim says this daemon honors a trigger's pins, or an older answer would start the run on the wrong account", async () => {
     await service({ _id: "t1" }).claimTask("t1", "daemon-1");
     // And which machine asks: a trigger moved to another since the poll stays due for that one.
-    expect(asked.at(-1)).toMatchObject({ name: "agentTasks:claimTask", args: { task_id: "t1", daemon_id: "daemon-1", device_id: deviceId(), run_pins: true } });
+    expect(asked.at(-1)).toMatchObject({ name: "agentTasks:claimTask", args: { task_id: "t1", daemon_id: "daemon-1", device_id: deviceId(), run_pins: true, profile_pins: true } });
   });
 
   it("the poll says so too, or an older answer would leave out the triggers only it can run", async () => {
     let args: any;
     const svc = Object.assign(Object.create(SyncService.prototype), { apiToken: "token", client: { query: async (_n: string, a: any) => { args = a; return []; } } }) as SyncService;
     await svc.getDueTasks(10);
-    expect(args).toMatchObject({ limit: 10, run_pins: true });
+    expect(args).toMatchObject({ limit: 10, run_pins: true, profile_pins: true });
   });
 
   it("the pin answer carries the flag only when the server set it, and the machine's choice likewise", async () => {

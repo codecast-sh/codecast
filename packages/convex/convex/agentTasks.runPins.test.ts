@@ -46,6 +46,16 @@ describe("a run's conversation carries its trigger's pins", () => {
     expect(b.tables.conversations[0].cc_account).toBeUndefined();
   });
 
+  test("stamping puts an OpenCode profile on the row, held by no Claude account rule and named to its owner only, and a profile the row already has is the one the run launched under", async () => {
+    const a = await seed(task({ agent_type: "opencode", opencode_profile: "go" }), {});
+    await stampRunConversation(a.ctx, ME, a.tables.agent_tasks[0] as any, "u1", { spawned: true });
+    expect(a.tables.conversations[0].opencode_profile).toBe("go");
+    expect(a.tables.conversations[0].cc_pin_fixed).toBe(false);
+    const b = await seed(task({ agent_type: "opencode", opencode_profile: "other" }), { opencode_profile: "go" });
+    await stampRunConversation(b.ctx, ME, b.tables.agent_tasks[0] as any, "u1", { spawned: true });
+    expect(b.tables.conversations[0].opencode_profile).toBe("go");
+  });
+
   test("a machine pin the row held becomes the trigger's, and stamping again changes nothing", async () => {
     const { ctx, tables } = await seed(task({ cc_account: "work" }), { cc_account: "fleet", cc_account_auto: true });
     await stampRunConversation(ctx, ME, tables.agent_tasks[0] as any, "u1", { spawned: true });

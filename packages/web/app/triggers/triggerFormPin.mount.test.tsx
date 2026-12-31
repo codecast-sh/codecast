@@ -129,3 +129,49 @@ test("a copy keeps the definition its original runs as, leaves the agent to it, 
   await g.unmount();
   useInboxStore.setState({ agentDefinitions: {} } as any);
 });
+
+// An OpenCode profile is set from the command line: the form has no picker for it, so it shows it, keeps it, and says
+// what the agent change does to it.
+const opencodePinned = { ...pinned, agent_type: "opencode", cc_account: undefined, opencode_profile: "go" };
+
+test("an edit shows the OpenCode profile it holds as its own choice, and the machine's login takes it off", async () => {
+  const f = await mount({ editTask: opencodePinned });
+  const select = f.host.querySelector('select[aria-label="Runs on"]') as HTMLSelectElement;
+  expect(select.selectedOptions[0].textContent).toBe("profile go");
+  await choose(f.host, "Runs on", "");
+  expect(runsOn(f.host)).toBe("");
+  await f.unmount();
+});
+
+test("an edit that leaves the agent alone sends no pin, so the profile stays, and a pick of the held choice changes nothing", async () => {
+  const sent: any[] = [];
+  const state = useInboxStore.getState();
+  const real = state.editTrigger;
+  useInboxStore.setState({ agentTasks: { tr1: opencodePinned }, editTrigger: (id: string, fields: any) => { sent.push(fields); return true; } } as any);
+  try {
+    const f = await mount({ editTask: opencodePinned });
+    await choose(f.host, "Runs on", "held:other");
+    expect(runsOn(f.host)).toBe("held:other");
+    await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Save changes") as HTMLButtonElement).click());
+    await f.unmount();
+  } finally {
+    useInboxStore.setState({ agentTasks: {}, editTrigger: real } as any);
+  }
+  expect(sent).toHaveLength(1);
+  for (const key of ["cc_account", "claude_profile", "codex_profile", "opencode_profile"]) expect(key in sent[0]).toBe(false);
+});
+
+test("a change to an agent the profile is not for is refused in plain words until the profile is taken off", async () => {
+  const f = await mount({ editTask: opencodePinned });
+  await choose(f.host, "Agent", "claude");
+  const alert = f.host.querySelector('[role="alert"]')?.textContent ?? "";
+  expect(alert).toContain("claude runs take no OpenCode profile");
+  expect(alert).not.toContain("--");
+  await choose(f.host, "Runs on", "");
+  expect(f.host.querySelector('[role="alert"]')).toBeNull();
+  await f.unmount();
+});
+
+test("a copy of my OpenCode trigger names the original so the server copies its profile", async () => {
+  expect((await submitted({ seedTask: opencodePinned }))[0]).toMatchObject({ copy_of: { task_id: "tr1", opencode_profile: "go" }, agent_type: "opencode" });
+});

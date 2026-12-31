@@ -654,8 +654,8 @@ export function fixedPinOf(conv: Pick<Doc<"conversations">, "cc_pin_fixed" | "cl
   return conv.claude_profile ? `profile ${conv.claude_profile}` : conv.cc_account ? `account ${conv.cc_account}` : null;
 }
 
-/** Whether a reader must not see the account and profile of a run that carries a trigger pin, held or moved off by a person
- *  (cc_pin_fixed true or false): which account pays for a trigger's runs is its owner's business, and a co-owner of the
+/** Whether a reader must not see the account and profile of a run that carries a trigger pin, held, or moved off by a person
+ *  or never a Claude one (cc_pin_fixed true or false): which account pays for a trigger's runs is its owner's business, and a co-owner of the
  *  session is not that person. */
 export function pinKeptFrom(conv: Pick<Doc<"conversations">, "user_id" | "cc_pin_fixed">, viewerId: Id<"users"> | null | undefined): boolean {
   return typeof conv.cc_pin_fixed === "boolean" && String(viewerId ?? "") !== String(conv.user_id);
