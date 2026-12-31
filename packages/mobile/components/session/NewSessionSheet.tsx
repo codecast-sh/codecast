@@ -41,9 +41,8 @@ import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPicke
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
-import { NewSessionTemporaryRow } from './NewSessionTemporaryRow';
-import { startSharing } from './temporaryStart';
-import { markWhenCreated } from '@codecast/web/store/temporarySlice';
+import { NewSessionSwitchRows } from './NewSessionSwitchRows';
+import { launchSwitchArgs, markedWhenCreated, useLaunchSwitches } from './launchSwitches';
 import { LabelPill } from './LabelPill';
 import { useProjectLookup } from '@codecast/web/hooks/useProjectLookup';
 import { watchSessionCreate } from './watchSessionCreate';
@@ -204,7 +203,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const [profileChoice, setProfileChoice] = useState<ProfileChoice>(NO_PROFILE);
   const [stableMode, setStableMode] = useState<StableModePick>("auto");
   const [isolated, setIsolated] = useState(false);
-  const [temporary, setTemporary] = useState(false);
+  const launch = useLaunchSwitches();
   // Tri-state label pick: undefined = untouched (inherit the focused chip's
   // bucket, which beginOptimisticSession stamps on its own); null = explicitly
   // "no label" (defeats the inheritance); string = an explicit bucket.
@@ -396,9 +395,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
-        ...startSharing(temporary, shareSummary),
+        ...launchSwitchArgs(launch, shareSummary),
       }), start, (message) => appAlert("Not on the priority", message));
-      return temporary ? markWhenCreated(store, stubId, made) : made;
+      return markedWhenCreated(launch, store, stubId, made);
     };
     let stubId: string;
     try {
@@ -414,6 +413,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
       stubId = started.stubId;
       // Before materialize, so the marker is on the stub rows before any rekey.
       stampLabelIntent(stubId);
+      if (launch.noMemory) store.setStubNoMemory(stubId, true);
       // The stub keeps what the create links, so a heal that re-issues it links the same (web's bindComposeStart).
       if (start) bindComposeStart(store, stubId, start);
       if (task) bindComposeTask(store, stubId, task);
@@ -682,7 +682,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
                 <SettingsSwitch value={isolated} onValueChange={setIsolated} />
               </RNView>
             </RNView>
-            <NewSessionTemporaryRow value={temporary} onValueChange={setTemporary} />
+            <NewSessionSwitchRows launch={launch} agentType={toConvexAgentType(agentId)} machine={selectedDevice as never} />
           </RNView>
           </>)}
           {/* Today's screenshots, offered under the choices so they never
@@ -695,7 +695,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
 
           {labels.length > 0 && !orchestrates && <LabelPill label={chosenLabel} empty={hosted ? 'Add a label' : '+ label'} onPress={openBucketPicker} />}
 
-          {start?.priority && !hosted && !orchestrates && !temporary ? (
+          {start?.priority && !hosted && !orchestrates && !launch.temporary ? (
             <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)} />
           ) : null}
 

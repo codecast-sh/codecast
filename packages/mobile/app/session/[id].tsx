@@ -99,6 +99,7 @@ import { SlashCommandPills } from '@/components/session/SlashCommandPills';
 import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip';
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
 import { TemporaryChip } from '@/components/session/TemporaryChip';
+import { NoMemoryChip } from '@/components/session/NoMemoryChip';
 import { SessionUnavailable } from '@/components/session/SessionUnavailable';
 import { TemporaryNoticeBar } from '@/components/session/TemporaryNoticeBar';
 import { useTemporaryComposerWords, useTemporaryRows } from '@/components/session/temporaryControls';
@@ -4663,6 +4664,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             <RNView style={styles.metaRow}>
               {/* The temporary marker leads the row and is never cut: the chips after it shrink (scroll) instead. */}
               <TemporaryChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} title={conversation.title || ''} onDeleted={() => leaveDeletedScreen(String(conversation._id))} />
+              <NoMemoryChip conversationId={String(conversation._id)} />
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
