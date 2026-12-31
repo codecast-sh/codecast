@@ -59,16 +59,17 @@ const DEPARTURE_KEPT_MS = 30 * 24 * 3_600_000;
 
 /** Leave word that a trigger is no longer this account's, for its windows that watch only changes (triggerFeed.webListChanged). */
 async function noteDeparture(ctx: TaskCtx, userId: Id<"users">, taskId: Id<"agent_tasks">): Promise<void> {
-  const now = Date.now();
-  await ctx.db.insert("agent_task_departures", { user_id: userId, task_id: taskId, departed_at: now });
-  const old = await ctx.db.query("agent_task_departures").withIndex("by_user_departed", (q: any) => q.eq("user_id", userId).lt("departed_at", now - DEPARTURE_KEPT_MS)).take(20);
-  for (const d of old) await ctx.db.delete(d._id);
+  await ctx.db.insert("agent_task_departures", { user_id: userId, task_id: taskId, departed_at: Date.now() });
 }
 
-/** Delete a trigger's row. Its history and its home's armed marker are the caller's. */
+/** Delete a trigger's row. Its history and its home's armed marker are the
+ *  caller's. Old departures go here and not where one is noted: a hand-over
+ *  is a plain edit, and an edit deletes nothing (deleteActions.guard). */
 export async function deleteTaskRow(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<void> {
   await ctx.db.delete(task._id);
   await noteDeparture(ctx, task.user_id, task._id);
+  const old = await ctx.db.query("agent_task_departures").withIndex("by_user_departed", (q: any) => q.eq("user_id", task.user_id).lt("departed_at", Date.now() - DEPARTURE_KEPT_MS)).take(20);
+  for (const d of old) await ctx.db.delete(d._id);
 }
 
 // Patch a trigger and keep its home's armed_trigger_kind in step, and its new
