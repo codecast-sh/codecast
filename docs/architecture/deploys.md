@@ -664,6 +664,11 @@ falls back at once from the machine's failed report (`deploys.report`,
 GitHub`; failed, it would wait for the next automatic send, which goes to the
 same busy machine (dp-7593, dp-7597 and dp-7600 on Dec 20, 74 minutes). Short
 of that, one its machine has begun (a run, a step entered) stays its machine's.
+A step that failed because it could not read the deploy from the server ran
+nothing, so that send falls back too (dp-10417). While one of the target's
+sends of the last three hours fell back from its machine, an automatic send
+skips the machine and goes to GitHub at once (`senderFailing`); a person's
+press still asks the machine.
 A send its machine took but never began
 falls back once that machine has been offline longer than ten minutes since it
 took it, noted `<machine> went offline after it took the send, before its run

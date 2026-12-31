@@ -9,7 +9,7 @@ import { mutation } from "./functions";
 import { v } from "convex/values";
 import { requireUserOrToken } from "./lib/auth";
 import { expireFinalize, CLAIM_MARGIN } from "./lib/deployFinalize";
-import { reportingDevice, sendersOf } from "./deploySenders";
+import { fallBackToGithub, reportingDevice, senderFailing, sendersOf } from "./deploySenders";
 import { ownDevice } from "./lib/ownDevice";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
@@ -139,6 +139,7 @@ export async function requestTargetDeployCore(
   const dispatch = viaGithub
     ? { state: "queued" as const, at: now, inputs: { sha: sha!, actor: args.actor ?? by.split(/\s+/)[0], ...(action === "rollback" ? t.rollback_inputs : {}) } }
     : undefined;
+  const failing = args.auto && !args.finalize && !args.here && action === "deploy" ? senderFailing(t, deploys.filter((d) => !d.repository || d.repository === t.repository), now) : null;
   const shortId = await nextShortId(ctx.db, DEPLOY_SHORT_ID_PREFIX);
   const id = await ctx.db.insert("deploys", {
     short_id: shortId,
@@ -162,11 +163,12 @@ export async function requestTargetDeployCore(
     ...(rollbackOf ? { rollback_of: rollbackOf } : {}),
     ...(open && action === "rollback" && !viaGithub ? { waits_for: open.short_id } : {}),
     ...(dispatch ? { dispatch } : {}),
-    ...(!viaGithub && (!args.here || localCut) && t.device_id ? { device_id: t.device_id } : {}),
+    ...(!viaGithub && !failing && (!args.here || localCut) && t.device_id ? { device_id: t.device_id } : {}),
     created_at: now,
     updated_at: now,
   });
   if (viaGithub) await kickDispatch(ctx, workspace, name);
+  else if (failing) await fallBackToGithub(ctx, (await ctx.db.get(id))!, t, null, `Its machine could not send ${failing.short_id}`, now);
   else if (!args.here) {
     try {
       // Named on the deploy, so a send no daemon picks up can move to a standby machine (deploySenders.ts).
