@@ -80,7 +80,7 @@ import { recoveryFleet, pauseReleases, releasingLaptop } from "./lib/hostRecover
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { jobLagMs } from "./lib/optionalWork";
 import { accountStays, keptLabels, keptStopped, noteKept, recordsMachines } from "./lib/recordsHold";
-import { refusesResume } from "./pendingMessageWrites";
+import { refusesResume, refusesTakenSwitchContinue } from "./pendingMessageWrites";
 import { withoutKeptNote } from "./lib/blockedWorkers";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, releaseInFlight, reserveWake, wakePace, type RecoveryDelivery } from "./lib/recoveryPass";
 import { deviceDisplayName, oauthApprovalCode, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
@@ -533,7 +533,7 @@ export const enqueueSwitchContinue = internalMutation({
     // this client id comes back from the dedupe inside enqueuePendingMessage,
     // so a daemon that did enqueue and a server backup do not double.
     // Left alone: a session killed since the switch, or held to its brief.
-    const goesOn = !!conv && !refusesResume(conv, clientId);
+    const goesOn = !!conv && !refusesResume(conv, clientId) && !(await refusesTakenSwitchContinue(ctx, conv, clientId));
     // Its machine may have become one kept for its records since the switch was asked for.
     if (goesOn && keptStopped(await recordsMachines(ctx, args.user_id), conv, { only: args.only, move: true })) await noteKept(ctx, [conv]);
     else if (goesOn && !(await hasUndeliveredContinue(ctx, conv._id))) {

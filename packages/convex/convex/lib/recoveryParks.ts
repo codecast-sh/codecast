@@ -12,6 +12,7 @@ import { isLiveStation, onClaudeAccount, parentsOf } from "./liveStations";
 import { keepsToBrief, keptLabels, keptStopped, recordsMachines, type RecoveryAsk } from "./recordsHold";
 import type { RecoveryDelivery } from "./recoveryPass";
 import { insertSwitchCommands } from "./switchCommands";
+import { triggerOwnsRun } from "../pendingMessageWrites";
 
 /** The ids of the conversations among `convs` whose trigger resumed the run on the banner it took: the trigger is running
  *  now, it is this conversation's, and the block stood when the trigger claimed. Such a run is the trigger's until it is
@@ -24,9 +25,7 @@ export async function heldByTrigger(ctx: { db: any }, convs: Doc<"conversations"
     if (!conv.agent_task_id) continue;
     const task: Doc<"agent_tasks"> | null = await ctx.db.get(conv.agent_task_id);
     if (task?.status !== "running") continue;
-    // Before the first turn the parked id is still there. After the first beat only parked_run_at says that this firing resumed it: it goes with the firing.
-    const mine = task.parked_run_session_uuid === conv.session_id || (task.parked_run_at !== undefined && String(task.last_run_conversation_id) === String(conv._id));
-    if (mine && blockedAt(conv) <= (task.firing_claimed_at ?? Infinity)) held.add(String(conv._id));
+    if (triggerOwnsRun(task, conv) && blockedAt(conv) <= (task.firing_claimed_at ?? Infinity)) held.add(String(conv._id));
   }
   return held;
 }

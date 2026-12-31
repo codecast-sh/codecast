@@ -730,8 +730,9 @@ export async function firingRunConversation(ctx: TaskCtx, task: Doc<"agent_tasks
 
 /** What a claimed firing given back with its parked run still on the row does to the proof that the run went on: the frame the
  *  firing may have typed into that run is older than now, so only a message after this is somebody else's continue
- *  (parkedRunLook). Every path that puts such a firing back spreads it. */
-export const givenBackPark = (task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid">, now: number): { parked_run_at?: number } => (task.parked_run_session_uuid ? { parked_run_at: now } : {});
+ *  (parkedRunLook). Every path that puts such a firing back spreads it. Once the resume is alive (renewLease took the parked id) the
+ *  mark is left over, and a firing given back then drops it. */
+export const givenBackPark = (task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at">, now: number): { parked_run_at?: number } => (task.parked_run_session_uuid ? { parked_run_at: now } : task.parked_run_at !== undefined ? { parked_run_at: undefined } : {});
 
 /** A firing its daemon lost before any run began: due again at once, with no
  *  retry counted. A watch keeps the time it was owed, so its overdue alert

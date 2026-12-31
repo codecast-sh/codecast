@@ -280,6 +280,30 @@ export function refusesResume(conv: Pick<Doc<"conversations">, "inbox_killed_at"
   return !!conv.inbox_killed_at && !!clientId?.startsWith("acct-revive-");
 }
 
+/** Whether `conv` is the run a trigger's firing resumed from its park: before the first beat the parked id says so, after it
+ *  only `parked_run_at` does, which goes with the firing. The one reading of that for recovery (heldByTrigger) and for a
+ *  switch's late continue (refusesTakenSwitchContinue). */
+export function triggerOwnsRun(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "last_run_conversation_id">, conv: Pick<Doc<"conversations">, "_id" | "session_id">): boolean {
+  return task.parked_run_session_uuid === conv.session_id || (task.parked_run_at !== undefined && String(task.last_run_conversation_id) === String(conv._id));
+}
+
+/**
+ * Whether the continue an account switch owes a session goes nowhere because its trigger took that very run after the switch
+ * was made. A machine keeps such a continue in its room queue up to six hours (cli switchContinues), so the trigger does not
+ * wait for it: it takes the run, and the late send is refused where it arrives, asked as each one does and obeyed by every
+ * installed cast. The machine takes the refusal as it takes refusesResume's and drops the entry. A switch made after the claim
+ * (the resumed run met a second limit) goes through, and so does every other kind of continue.
+ */
+export async function refusesTakenSwitchContinue(ctx: DbCtx, conv: Pick<Doc<"conversations">, "_id" | "session_id" | "agent_task_id">, clientId: string | null | undefined): Promise<boolean> {
+  const [, commandRef, conversationRef] = clientId?.match(SWITCH_CONTINUE_ID_RE) ?? [];
+  if (!commandRef || conversationRef !== String(conv._id) || !conv.agent_task_id) return false;
+  const task = await ctx.db.get(conv.agent_task_id);
+  if (task?.status !== "running" || task.firing_claimed_at === undefined || !triggerOwnsRun(task, conv)) return false;
+  const commandId = ctx.db.normalizeId("daemon_commands", commandRef);
+  const command = commandId ? await ctx.db.get(commandId) : null;
+  return !!command && command.created_at <= task.firing_claimed_at;
+}
+
 /**
  * Whether a send that carries a trigger's firing may go in. The daemon must carry the identity it got at claim time: a
  * fresh claim on the same task, even by the same daemon, cannot admit an older send. `answer` is what the send returns

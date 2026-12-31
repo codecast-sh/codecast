@@ -2,7 +2,7 @@
 // written trigger run (a role's event, a project's source). A leaf apart from
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
-import { DAEMON_COMMAND_TTL_MS, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
+import { DAEMON_COMMAND_TTL_MS, isRecoveryContinueClientId, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
 import { BLOCKED_FLAG_CLEAR, isBlockedConversation } from "../ccAccountsShared";
 import { withoutKeptNote } from "./blockedWorkers";
 import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence } from "./agentTaskRows";
@@ -20,6 +20,7 @@ import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, findRoleEventTrigger, roleMachineAway } from "./orgRoutine";
 import { reachableRole, enqueuePendingMessage, patchPendingMessageStatus, planStuckMessageHeal } from "../pendingMessages";
 import { RESUME_TEXT } from "../pendingMessageWrites";
+import { CLAIM_HOLD_MS } from "./sendRows";
 import { runnerDeviceOf } from "./runnerDevice";
 import { standingSessionOf } from "./sessionTell";
 import { isSpawnedWorker } from "./workerSettleTrigger";
@@ -448,7 +449,8 @@ export async function claimedTriggerFrameFor(ctx: TaskCtx, task: Doc<"agent_task
 // next status), so it says nothing of a run that went on after it.
 export async function runAgentStopped(ctx: TaskCtx, runConv: Doc<"conversations">, since?: number): Promise<boolean> {
   const managed = await ctx.db.query("managed_sessions").withIndex("by_session_id", (q: any) => q.eq("session_id", runConv.session_id)).first();
-  return managed?.agent_status === "stopped" && (since === undefined || (managed.agent_status_updated_at ?? 0) >= since);
+  // The status's own time moves only when it changes: a write that kept it is stamped agent_status_write_at.
+  return managed?.agent_status === "stopped" && (since === undefined || Math.max(managed.agent_status_updated_at ?? 0, managed.agent_status_write_at ?? 0) >= since);
 }
 
 // A run's agent parked at a usage limit: the CLI wrote its limit banner and the process ended (a headless `claude -p` cannot
@@ -485,17 +487,22 @@ async function recoveryCommandOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">,
   return ran.some((c) => !c.error && names(c));
 }
 
-/** The message rows of `conv` the trigger must not run beside. One already handed to the agent (injected: in the pane, its echo
- *  not in yet) cannot be taken back, and it may be a person's own as well as recovery's: while planStuckMessageHeal still
- *  waits for its echo the answer is true, and the trigger waits. The healer re-pends or fails such a row after
- *  INJECT_ACK_GRACE_MS, so the hold ends. Every other continue not yet landed is cancelled, so none lands beside the run the
- *  trigger takes. A user row that echoes lifts a limit park in the same mutation that marks it delivered, so there is no
- *  moment with a delivered row and the banner up. */
+/** The message rows of `conv` the trigger must not run beside. One already handed to the agent cannot be taken back, and it may
+ *  be a person's own as well as recovery's. That is an injected row (in the pane, its echo not in yet) while the healer still
+ *  waits for the echo (planStuckMessageHeal, from the newest of when the row was made, a daemon took it and the paste was
+ *  verified), and a pending row a daemon claimed within CLAIM_HOLD_MS. Both end by themselves: the healer re-pends or fails
+ *  the first, the claim of the second goes stale or is handed back. The trigger waits for them. Every continue of codecast's own
+ *  (a recovery client id, and no person's) that has not landed is cancelled, so none lands beside the run the trigger takes. A
+ *  user row that echoes lifts a limit park in the same mutation that marks it delivered, so there is no moment with a
+ *  delivered row and the banner up. */
 async function messageOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<boolean> {
   const rows = async (status: "pending" | "injected") => ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", status)).take(50);
-  const injected = await rows("injected");
-  if (injected.some((row: any) => planStuckMessageHeal(row, now).kind === "skip")) return true;
-  for (const row of [...injected, ...await rows("pending")]) if (row.content === RESUME_TEXT) await patchPendingMessageStatus(ctx, row, { status: "cancelled" });
+  const all = [...await rows("injected"), ...await rows("pending")];
+  const handedOver = (row: any) => row.status === "injected"
+    ? planStuckMessageHeal({ ...row, created_at: Math.max(row.created_at, row.claimed_at ?? 0) }, now).kind === "skip"
+    : now - (row.claimed_at ?? 0) < CLAIM_HOLD_MS;
+  if (all.some(handedOver)) return true;
+  for (const row of all) if (row.content === RESUME_TEXT && row.human !== true && isRecoveryContinueClientId(row.client_id)) await patchPendingMessageStatus(ctx, row, { status: "cancelled" });
   return false;
 }
 
