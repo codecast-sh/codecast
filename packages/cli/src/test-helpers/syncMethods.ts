@@ -22,7 +22,7 @@ export const KEYED = [
   "heartbeatManagedSession", "reportSessionMetrics", "getProjectInfo", "resetInjectedMessages", "updateMessageStatus", "releaseQueued",
   "cancelPendingMessage", "reportPaneRefused", "retryMessage", "getPendingMessageStatus", "claimPendingMessageForDelivery",
   "sendMessageToSession", "reportMergeBack", "reportCommandRun", "setSessionError", "reportLocalMirror", "reportCloudPlacementFailure",
-  "claimSession", "recordCodexAccount", "pinForResume", "claimConversationForStart", "markSessionCompleted", "markSessionActive",
+  "claimSession", "recordCodexAccount", "pinForResume", "claimConversationForStart", "markSessionCompleted", "handBackMove", "markSessionActive",
   "updateSessionAgentStatus", "checkManagedSession", "createPermissionRequest", "checkPermission", "cancelPermissionRequest",
   "cancelPendingPermissions", "getPermissionDecision", "createSessionNotification", "completeTaskRun", "failTaskRun", "linkRunConversation",
   "offloadFiles", "offloadImages", "rescueLocalImageLinks", "existingMessageUuids", "withConversationLock",
