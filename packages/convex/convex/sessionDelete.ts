@@ -17,7 +17,7 @@ import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { attachSenderIdentities } from "./lib/conversationBasics";
 import { checkConversationAccess } from "./privacy";
 import { applied, messagesSame, pressOrder, pressSaw, pressTooOld, revOf, withSeq, type Press } from "./lib/temporaryPress";
-import { DEFAULT_IDLE_MS, agentIsRunning, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
+import { DEFAULT_IDLE_MS, agentIsRunning, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession, ranIn } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
 import { verifyApiToken } from "./apiTokens";
 import { tombstoneOrdinaryDelete } from "./lib/deletedSessions";
@@ -199,7 +199,7 @@ export const deleteTemporaryNow = mutation({
     if (row.phase === "expired" || row.phase === "deleting") {
       if (!replay && press) await ctx.db.patch(row._id, { seqs: withSeq(row, press) });
       // It expired by itself before the press: the day it has stays, and from now on it goes by the person's request.
-      if (!replay && !pressTooOld(press, Date.now()) && !row.delete_requested) await ctx.db.patch(row._id, { delete_requested: true });
+      if (press && !replay && !pressTooOld(press, Date.now()) && !row.delete_requested) await ctx.db.patch(row._id, { delete_requested: true });
       return { status: "expired" as const, delete_at: row.delete_at, rev: revOf(row), ...(replay ? { replay: true as const } : {}) };
     }
     if (replay) return { status: "revived" as const, replay: true as const, rev: revOf(row) };
@@ -438,12 +438,14 @@ export const temporaryTombstones = query({
 const deleteWaits = async (ctx: { db: any }, kept: Set<string> | null, row: Doc<"temporary_sessions">) =>
   !row.delete_requested && (!kept || (await sessionKept(ctx, kept, row)));
 
-/** Whether a session's records are being kept: by the team it ran in, private or not, or else by its own person. This decides
- *  what stays stored, never who may read it. A conversation row already gone leaves only its person to ask by. */
+/** Whether a session's records are being kept, by the workspace it ran in (lib/temporarySessions ranIn). This decides what stays
+ *  stored, never who may read it. A conversation row already gone left its workspace on the row; one that left none may be
+ *  anybody's, so its rest stays while any workspace is listed. */
 async function sessionKept(ctx: { db: any }, kept: Set<string>, row: Doc<"temporary_sessions">): Promise<boolean> {
   if (!kept.size) return false;
   const conv: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
-  return kept.has(conv?.team_id ? `team:${conv.team_id}` : `user:${row.user_id}`);
+  const workspace = conv ? ranIn(conv, row) : row.ran_in;
+  return workspace === undefined || kept.has(workspace);
 }
 
 /** Sets the workspaces whose replaced Vault values and expired temporary sessions are being kept: the whole list each time,
