@@ -231,9 +231,10 @@ export function offerRefusalToHost(key: RefusedKey, ids: readonly string[]): voi
   const state = useInboxStore.getState() as any;
   followerTees.get(state._setActionTee)?.("refusedRows", ids.map((id) => ({ op: "remove", path: [key, id] }) as any), state);
 }
-type RefusedKey = "codeChanges";
-/** The shared collections whose rows a follower removes only on the server's refusal. */
-const REFUSED_KEYS: ReadonlySet<string> = new Set<RefusedKey>(["codeChanges"]);
+type RefusedKey = "codeChanges" | "sessions";
+/** The shared collections whose rows a follower removes from the host's disk: a change on the server's refusal, a
+ *  session on that (settleHeldSession) or on its own kill, whose exclude says the same. */
+const REFUSED_KEYS: ReadonlySet<string> = new Set<RefusedKey>(["codeChanges", "sessions"]);
 
 /**
  * The store as the host's runtime sees it: the engine plants a follower's

@@ -76,6 +76,8 @@ const {
   persistSplitRows,
   loadConversationMessages,
   writeConversationMessages,
+  writeConversationUserMessages,
+  forgetConversation,
   purgeLocalCache,
   setCachePrincipalSource,
   deviceStorage,
@@ -119,6 +121,31 @@ describe("idbCache.native", () => {
     const third = launch();
     expect(third.store.getState()).toMatchObject({ activeProjectFilter: null, showFavorites: false });
     third.quit();
+  });
+
+  it("a conversation the server refused leaves the phone's disk whole, and its neighbour stays", async () => {
+    const [gone, kept] = ["k", "j"].map((c) => c.padEnd(32, "0"));
+    const rows = () => ({ [gone]: { _id: gone, updated_at: Date.now() }, [kept]: { _id: kept, updated_at: Date.now() } });
+    const state: any = { sessions: rows(), conversations: rows() };
+    const write = () => writePatchesToIDB(["sessions", "conversations"].map((key) => ({ op: "replace", path: [key], value: {} }) as any), state);
+    write();
+    for (const id of [gone, kept]) {
+      writeConversationMessages(id, [{ _id: `m-${id}`, timestamp: 1 }], {});
+      writeConversationUserMessages(id, [{ _id: `u-${id}`, timestamp: 1 }]);
+    }
+    await flushPersistence();
+    expect([...kv.keys()].filter((k) => k.includes(gone))).toHaveLength(4);
+
+    delete state.sessions[gone];
+    delete state.conversations[gone];
+    write();
+    await forgetConversation(gone);
+    write();
+    await flushPersistence();
+    expect([...kv.keys()].filter((k) => k.includes(gone))).toEqual([]);
+    expect(await loadConversationMessages(gone)).toBeNull();
+    expect((await loadCache())!.sessions).toEqual({ [kept]: expect.objectContaining({ _id: kept }) });
+    expect((await loadConversationMessages(kept))?.userMessages).toHaveLength(1);
   });
 
   it("matches the web persisted-key whitelist", () => {

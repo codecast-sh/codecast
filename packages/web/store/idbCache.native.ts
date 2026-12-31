@@ -736,6 +736,15 @@ export function writeConversationMessages(convId: string, messages: any[], pagin
   });
 }
 
+/** See idbCache.ts. The phone keeps the conversation's metadata as a row of its own, so that goes here too. */
+export function forgetConversation(convId: string): Promise<void> {
+  if (!Storage) return Promise.resolve();
+  lastPersisted.get("sessions")?.delete(convId);
+  lastPersisted.get("conversations")?.delete(convId);
+  for (const key of [collectionRowKey("sessions", convId), META_PREFIX + "conversations:" + convId, CONVMSG_PREFIX + convId, CONVUSERMSG_PREFIX + convId]) scheduleRemove(key);
+  return flushPersistence();
+}
+
 // -- Dispatch outbox (outboxBlob.ts): one JSON array under OUTBOX_KEY --
 const outbox = createBlobOutbox(() => Storage, OUTBOX_KEY);
 export const { enqueueDispatch, updateDispatch, removeDispatch, loadOutbox } = outbox;

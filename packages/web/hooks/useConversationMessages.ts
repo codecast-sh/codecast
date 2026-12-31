@@ -8,15 +8,15 @@ import { MESSAGE_PAGE_SIZE } from "../store/cacheRetention";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useServerAuthenticated } from "./useServerAuthSettled";
-import { useWatchEffect } from "./useWatchEffect";
+import { withClearedInboxStamps } from "../store/syncProtocol";
 import { useSyncUserMessages } from "./useSyncUserMessages";
 import { prefetchStorageImageUrls } from "./useStorageImageUrl";
 import { parseMessageHash } from "../lib/messageHash";
 import { isHostedAgentType } from "@codecast/shared/contracts";
+import type { Message } from "./conversationMessage";
 import { mergeUnconfirmedMessages } from "./conversationMessageMerge";
 import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
 import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
-import { withClearedInboxStamps } from "../store/syncProtocol";
 import { MessageRecovery } from "./messageRecovery";
 import { useNewestRows } from "./useNewestRows";
 import { shareTokenArg } from "../lib/shareTokenScope";
@@ -31,28 +31,7 @@ import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessages
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_PENDING: Message[] = [];
 
-export type Message = {
-  _id: string;
-  message_uuid?: string;
-  role: string;
-  content?: string;
-  timestamp: number;
-  thinking?: string;
-  tool_calls?: any[];
-  tool_results?: any[];
-  images?: any[];
-  subtype?: string;
-  _isOptimistic?: true;
-  _isQueued?: true;
-  _clientId?: string;
-  _isFailed?: true;
-  _isLocalQueue?: true;
-  /** The server holds the send (the store's settleOptimisticMessage). */
-  _isSettled?: true;
-  client_id?: string;
-  /** The row's server stamp when a bubble was sent (the store's addOptimisticMessage). */
-  _sentBaselineTs?: number;
-};
+export type { Message };
 
 export { mergeUnconfirmedMessages, messagePageSyncKey } from "./conversationMessageMerge";
 
@@ -392,23 +371,20 @@ export function useConversationMessages(
     useInboxStore.getState().syncRecord("conversations", conversationId, w);
   }, [conversationId]));
 
+  // A null before the socket is signed in is a stranger's answer.
+  const signedIn = useServerAuthenticated();
   useConvexSync(remoteMeta, useCallback((meta: any) => {
-    // getConversationWithMeta returns null for missing or access-denied — feeding
-    // that into syncRecord trips Object.keys(null) when an existing cache entry
-    // is present (inboxStore.ts merge branch). Skip the sync; the cached entry
-    // stays put through transient auth blips, and a truly-deleted conversation
-    // just stops receiving updates.
-    if (!meta) return;
     const store = useInboxStore.getState();
+    // Null is missing or access denied: a session opened from its saved row
+    // goes. Any other cached entry stays and stops receiving updates.
+    if (!meta) {
+      if (signedIn) store.settleHeldSession(conversationId, null);
+      return;
+    }
     store.syncRecord("conversations", conversationId, withClearedInboxStamps(meta));
     if (meta.content_access === "summary") store.dropConversationContent(conversationId);
     store.settleHeldSession(conversationId, withClearedInboxStamps(meta));
-  }, [conversationId]));
-  // A null before the socket is signed in is a stranger's answer.
-  const signedIn = useServerAuthenticated();
-  useWatchEffect(() => {
-    if (remoteMeta === null && signedIn) useInboxStore.getState().settleHeldSession(conversationId, null);
-  }, [remoteMeta, signedIn, conversationId]);
+  }, [conversationId, signedIn]));
 
   // =============================================
   // USER MESSAGES: full (non-paginated) navigable list → store cache

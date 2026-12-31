@@ -79,8 +79,9 @@ import { currentDraft } from "./currentDraft";
 import { soundDismiss, soundKill } from "../lib/sounds";
 import type { AppPermissionKind } from "../lib/osPermissions";
 import { createClosedDocsSlice, forgetDocBodyInDraft, type ClosedDocsSliceActions } from "./closedDocCopies";
+import { offerRows } from "./hostOffer";
 import { cacheFloorUnderSnapshot, keysWithSnapshotDrops, noteEvictedRows, noteSnapshotSync } from "./idbCollectionDiff";
-import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
+import { loadCache, loadPaintCacheSync, writePatchesToIDB, setHydrating, loadConversationMessages, writeConversationMessages, writeConversationUserMessages, forgetConversation, enqueueDispatch, removeDispatch, loadOutbox, updateDispatch, salvageLocalFirstV2Data, setUpgradeBlockedListener, PERSISTENCE_AVAILABLE } from "./idbCache";
 import {
   DISPATCH_TABLE_MAP,
   HYDRATION_CRITICAL_READ_KEYS,
@@ -11121,10 +11122,16 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!st.sessions[id]?._fromHeld) return;
     if (!meta) {
       // Deleted, or no longer shared with this viewer: nothing saved of it stays, and the surface showing it looks it
-      // up again and says so.
+      // up again and says so. A disk read of its messages still under way lands nowhere (ensureHydrated).
+      _idbHydrating.delete(id);
+      const follows = st.syncRole === "follower";
+      if (!follows) noteEvictedRows("sessions", [id]);
       st.dropConversationContent(id);
       st.dropRows("conversations", [id]);
       st.dropRows("sessions", [id]);
+      // The host holds its own copies of both rows and writes them to disk: it drops them too.
+      if (follows) for (const key of ["conversations", "sessions"]) offerRows(get(), "refusedRows", key, [id]);
+      void forgetConversation(id);
       const now = get();
       if (now.currentSessionId === id) set({ currentSessionId: null });
       if (now.viewingDismissedId === id) set({ viewingDismissedId: null });
@@ -17372,6 +17379,8 @@ export function ensureHydrated(convId: string): Promise<boolean> {
   if (inflight) return inflight;
   if (hasMessages) _userMsgsProbed.add(convId);
   const p = loadConversationMessages(convId).then((cached) => {
+    // Forgotten while the read ran (settleHeldSession): what it found is no longer this viewer's to see.
+    if (_idbHydrating.get(convId) !== answer) return false;
     _idbHydrating.delete(convId);
     if (epoch !== hydrationEpoch) return false;
     const s = useInboxStore.getState();
@@ -17381,7 +17390,7 @@ export function ensureHydrated(convId: string): Promise<boolean> {
     s.setMessages(convId, cached.messages, cached.pagination, "cache");
     return true;
   }).catch(() => {
-    _idbHydrating.delete(convId);
+    if (_idbHydrating.get(convId) === answer) _idbHydrating.delete(convId);
     // Never reinterpret a storage error as an authoritative empty conversation.
     return hasMessages;
   });
