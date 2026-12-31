@@ -102,9 +102,10 @@ export class SwitchContinueQueue {
 
   /**
    * Take a switch's sessions. Each still owed work and not already queued or
-   * continued under its current park joins the back of the queue.
+   * continued under its current park joins the back of the queue. `first`: someone
+   * asked for these by name, so they go out next, also when they already wait here.
    */
-  offer(offers: SwitchContinueOffer[]): OfferResult {
+  offer(offers: SwitchContinueOffer[], { first = false } = {}): OfferResult {
     const out: OfferResult = { queued: 0, finished: 0, already: 0, continues: [] };
     for (const offer of offers) {
       const park = this.deps.parkOf(offer.conversationId, offer.sessionId);
@@ -117,9 +118,12 @@ export class SwitchContinueQueue {
       const queued = this.queue.find((e) => e.conversationId === offer.conversationId);
       if (queued || this.sentFor(offer.conversationId, park.mark)) {
         out.already++;
+        const place = queued ? this.queue.indexOf(queued) : -1;
+        if (first && queued && place > 0) this.queue.unshift(...this.queue.splice(place, 1));
+        this.deps.log(`[SWITCH-CONTINUE] ${offer.conversationId.slice(0, 12)} ${!queued ? "was already continued" : `already waits, number ${place + 1} of ${this.queue.length}${first && place > 0 ? "; moved to the front" : ""}`}`);
         continue;
       }
-      this.queue.push({ ...offer, offeredAt: now });
+      this.queue[first ? "unshift" : "push"]({ ...offer, offeredAt: now });
       out.queued++;
       out.continues.push(offer.conversationId);
     }
