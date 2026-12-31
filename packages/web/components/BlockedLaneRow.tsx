@@ -64,10 +64,13 @@ export function BlockedLaneRow({
     { label: t("5h"), reading: usage?.session },
     { label: t("Week"), reading: usage?.weekly },
   ].filter(({ reading }) => reading && !isWindowRolled(reading, now));
+  // What a waiting lane says is too long to share a line with its machine.
+  const oneLine = lane.state !== "wait";
   return (
-    <div className="px-2.5 py-1.5" data-blocked-lane={lane.state}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
-        <div className="flex min-w-0 max-w-full items-center gap-1.5" title={lane.devices.map((d) => d.label).join(", ")}>
+    <div className="[container-type:inline-size] px-2.5 py-1.5" data-blocked-lane={lane.state}>
+      {/* The account and its usage sit under the machine, or beside it where the rail has room; the count stays at the top right. */}
+      <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-meta ${oneLine ? "[@container_(min-width:560px)]:flex-nowrap" : ""}`}>
+        <div className={`flex min-w-28 flex-1 items-center gap-1.5 ${oneLine ? "[@container_(min-width:560px)]:[flex:0_999_auto]" : ""}`} title={lane.devices.map((d) => d.label).join(", ")}>
           {rosterDevice ? (
             <DeviceIcon d={rosterDevice} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
           ) : (
@@ -80,41 +83,45 @@ export function BlockedLaneRow({
             </span>
           )}
         </div>
-        {(lane.state === "continue" || lane.state === "switch") && (
-          lane.accounts.length === 0 ? (
-            <span className="text-meta text-sol-text-muted">{lane.fleetEmails[0] ?? t("Current account")}</span>
-          ) : (
-            <ContinueAccountPicker
-              machines={lane.devices.map((d) => ({
-                deviceId: d.device_id,
-                label: d.label,
-                isLocal: d.device_id === localDeviceId,
-                email: lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : d.active_email,
-                usage: lane.fleetUsage,
-                sessions: n,
-              }))}
-              accounts={lane.accounts}
-              unavailable={lane.unavailable}
-              value={target?.key ?? ""}
-              canStay={!lane.cannotStay}
-              recommendedKey={recommendedKey}
-              onChange={onPick}
-              disabled={busy}
-              now={now}
-            />
-          )
-        )}
-        {lane.state !== "offline" && windows.length > 0 && (
-          <span className="inline-flex items-center gap-2 whitespace-nowrap tabular-nums text-sol-text-muted">
-            {windows.map(({ label, reading }) => reading && (
-              <span key={label} title={reading.resets_at ? t("Resets in {time}", { time: formatCountdown(reading.resets_at - now) }) : undefined}>
-                {label} <span className="font-medium" style={{ color: usageTone(reading.percent) }}>{Math.round(reading.percent)}%</span>
+        {lane.state !== "offline" && (
+          <div className={`order-last flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 ${oneLine ? "[@container_(min-width:560px)]:order-none [@container_(min-width:560px)]:flex-auto [@container_(min-width:560px)]:flex-nowrap" : ""}`}>
+            {(lane.state === "continue" || lane.state === "switch") && (
+              lane.accounts.length === 0 ? (
+                <span className="text-meta text-sol-text-muted">{lane.fleetEmails[0] ?? t("Current account")}</span>
+              ) : (
+                <ContinueAccountPicker
+                  machines={lane.devices.map((d) => ({
+                    deviceId: d.device_id,
+                    label: d.label,
+                    isLocal: d.device_id === localDeviceId,
+                    email: lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : d.active_email,
+                    usage: lane.fleetUsage,
+                    sessions: n,
+                  }))}
+                  accounts={lane.accounts}
+                  unavailable={lane.unavailable}
+                  value={target?.key ?? ""}
+                  canStay={!lane.cannotStay}
+                  recommendedKey={recommendedKey}
+                  onChange={onPick}
+                  disabled={busy}
+                  now={now}
+                />
+              )
+            )}
+            {windows.length > 0 && (
+              <span className="inline-flex items-center gap-2 whitespace-nowrap tabular-nums text-sol-text-muted">
+                {windows.map(({ label, reading }) => reading && (
+                  <span key={label} title={reading.resets_at ? t("Resets in {time}", { time: formatCountdown(reading.resets_at - now) }) : undefined}>
+                    {label} <span className="font-medium" style={{ color: usageTone(reading.percent) }}>{Math.round(reading.percent)}%</span>
+                  </span>
+                ))}
+                {t("used")}
               </span>
-            ))}
-            {t("used")}
-          </span>
+            )}
+            {lane.state === "wait" && <WaitLane lane={lane} now={now} recoveryDevice={recoveryDevice} />}
+          </div>
         )}
-        {lane.state === "wait" && <WaitLane lane={lane} now={now} recoveryDevice={recoveryDevice} />}
         {onToggleExpand ? (
           <button
             type="button"
