@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
-import { CHECKOUT_FILE, SWEEP_LOG, checkoutGone, recordCheckout, sweepIfDue, sweepTypecheckCache } from "./checkSweep.js";
+import { CHECKOUT_FILE, SWEEP_LOG, checkoutGone, machineMayRemove, recordCheckout, sweepIfDue, sweepTypecheckCache } from "./checkSweep.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.now();
@@ -33,8 +33,9 @@ function age_(p: string, age: number): void {
   if (!st.isSymbolicLink()) fs.utimesSync(p, t, t);
 }
 
-const sweep = (alive: (pid: number) => boolean = () => false) => sweepTypecheckCache({ home, now: NOW, alive });
-const names = (r: ReturnType<typeof sweep>) => r.removed.map((x) => `${x.name} ${x.reason}`);
+// The removing path, chosen directly: this version ships with removal off (REMOVE) and no way to turn it on.
+const sweep = (alive: (pid: number) => boolean = () => false) => sweepTypecheckCache({ home, now: NOW, alive, remove: true, machine: () => ({ may: true }) });
+const names = (r: ReturnType<typeof sweep>) => r.folders.map((x) => `${x.name} ${x.reason}`);
 
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "check-sweep-"));
@@ -70,23 +71,23 @@ describe("the typecheck cache sweep", () => {
     const dir = cacheFor(away, 3 * DAY, { record: true });
     expect(checkoutGone(away)).toBe(false);
     expect(checkoutGone("/Volumes/SomeDiskNotHere")).toBe(false);
-    expect(sweep().removed).toEqual([]);
+    expect(sweep().folders).toEqual([]);
     expect(fs.existsSync(dir)).toBe(true);
   });
 
   test("never clears a folder a watcher runs in, or one written in the last hour", () => {
     const watched = cacheFor(path.join(trees, "gone-1"), 20 * DAY, { record: true, pid: 4242 });
     const fresh = cacheFor(path.join(trees, "gone-2"), 10 * 60 * 1000, { record: true });
-    expect(sweep((pid) => pid === 4242).removed).toEqual([]);
+    expect(sweep((pid) => pid === 4242).folders).toEqual([]);
     expect(fs.existsSync(watched) && fs.existsSync(fresh)).toBe(true);
-    expect(sweep(() => false).removed.map((r) => r.name)).toEqual([path.basename(watched)]);
+    expect(sweep(() => false).folders.map((r) => r.name)).toEqual([path.basename(watched)]);
   });
 
   test("a record whose path does not hash to the folder's name is not trusted: only the 14-day rule applies", () => {
     const dir = cacheFor(path.join(trees, "real"), 3 * DAY, { name: `${keyOf(path.join(trees, "other"))}-real` });
     fs.writeFileSync(path.join(dir, CHECKOUT_FILE), path.join(trees, "real"));
     age_(dir, 3 * DAY);
-    expect(sweep().removed).toEqual([]);
+    expect(sweep().folders).toEqual([]);
   });
 
   test("leaves peaks/, queue/, the logs and anything not named like a checkout's folder, and follows no symlink", () => {
@@ -105,8 +106,8 @@ describe("the typecheck cache sweep", () => {
     const dir = cacheFor(path.join(trees, "gone"), 20 * DAY);
     fs.symlinkSync(outside, path.join(dir, "web", "out"));
     const r = sweep();
-    expect(r.removed.map((x) => x.name)).toEqual([path.basename(dir)]);
-    expect(r.removed[0].bytes).toBeLessThan(5000);
+    expect(r.folders.map((x) => x.name)).toEqual([path.basename(dir)]);
+    expect(r.folders[0].bytes).toBeLessThan(5000);
     expect(fs.readdirSync(home).sort()).toEqual([`${"a".repeat(12)}-link`, "events.log", "peaks", "queue", SWEEP_LOG].sort());
     expect(fs.readFileSync(path.join(outside, "keep.txt"), "utf-8")).toHaveLength(5000);
   });
@@ -116,7 +117,7 @@ describe("the typecheck cache sweep", () => {
     sweep();
     const log = fs.readFileSync(path.join(home, SWEEP_LOG), "utf-8").trim().split("\n");
     expect(log[0]).toMatch(/removed [0-9a-f]{12}-gone \(checkout gone, [\d.]+ MB\)$/);
-    expect(log[1]).toMatch(/swept 1 folders, [\d.]+ MB, kept 0$/);
+    expect(log[1]).toMatch(/removed 1 folders, [\d.]+ MB, kept 0$/);
   });
 
   test("an ask records its checkout once, under the folder watchDir uses, and each ask moves the record's time", () => {
@@ -136,14 +137,50 @@ describe("the typecheck cache sweep", () => {
     fs.mkdirSync(root);
     const dir = cacheFor(root, 30 * DAY, { record: true });
     recordCheckout(root, home, NOW);
-    expect(sweepIfDue(home, NOW)?.removed).toEqual([]);
+    expect(sweepIfDue(home, NOW)?.folders).toEqual([]);
     expect(fs.existsSync(dir)).toBe(true);
   });
 
   test("runs at most once a day", () => {
     cacheFor(path.join(trees, "a"), 20 * DAY);
-    expect(sweepIfDue(home, NOW)?.removed).toHaveLength(1);
+    expect(sweepIfDue(home, NOW)?.folders).toHaveLength(1);
     cacheFor(path.join(trees, "b"), 20 * DAY);
     expect(sweepIfDue(home, NOW + 60_000)).toBeNull();
+  });
+
+  test("as shipped it removes nothing: it logs what it would remove, and why it did not", () => {
+    const gone = cacheFor(path.join(trees, "gone"), 2 * DAY, { record: true });
+    const old = cacheFor(path.join(trees, "old"), 20 * DAY);
+    const r = sweepIfDue(home, NOW)!;
+    expect(r.removes).toBe(false);
+    expect(r.folders.map((f) => f.reason).sort()).toEqual(["checkout gone", "unused"]);
+    expect(fs.existsSync(gone) && fs.existsSync(old)).toBe(true);
+    const log = fs.readFileSync(path.join(home, SWEEP_LOG), "utf-8").trim().split("\n");
+    expect(log.filter((l) => / would remove [0-9a-f]{12}-(gone|old) \((checkout gone|unused), [\d.]+ MB\)$/.test(l))).toHaveLength(2);
+    expect(log.at(-1)).toMatch(/would remove 2 folders, [\d.]+ MB, kept 0; nothing removed: removal is off in this version$/);
+  });
+
+  test("a reserved machine, or one whose reservation is unknown, removes nothing even when removal is on", () => {
+    for (const [machine, why] of [
+      [machineMayRemove({ known: true, reservedFor: "records, until further notice", readAt: 1 }), /reserved \(records/],
+      [machineMayRemove({ known: true, reservedFor: "recovery", readAt: 1 }), /reserved \(recovery\)/],
+      [machineMayRemove({ known: false }), /unknown/],
+    ] as const) {
+      const dir = cacheFor(path.join(trees, "gone"), 20 * DAY);
+      const r = sweepTypecheckCache({ home, now: NOW, alive: () => false, remove: true, machine: () => machine });
+      expect(machine.may).toBe(false);
+      expect(r.removes).toBe(false);
+      expect(r.why).toMatch(why);
+      expect(r.folders).toHaveLength(1);
+      expect(fs.existsSync(dir)).toBe(true);
+    }
+    expect(machineMayRemove({ known: true, reservedFor: null, readAt: 1 })).toEqual({ may: true });
+  });
+
+  test("the source holds removal off, with no way to turn it on but an edit", () => {
+    const src = fs.readFileSync(path.join(import.meta.dir, "checkSweep.ts"), "utf-8");
+    expect(src).toMatch(/^const REMOVE = false;$/m);
+    expect(src).not.toMatch(/process\.env/);
+    expect(src).toMatch(/return sweepTypecheckCache\(\{ home, now \}\);/);
   });
 });
