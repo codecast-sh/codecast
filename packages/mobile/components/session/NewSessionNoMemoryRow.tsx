@@ -3,9 +3,9 @@
 // sandbox. A tap on the line opens the full words. The words come from the daemon's table (shared noMemoryWords).
 import { Pressable, StyleSheet, View as RNView } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
-import { SettingsSwitch } from '@/components/settings/SettingsUI';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { appAlert } from '@/lib/popups';
+import { NewSessionSwitchRow } from './NewSessionSwitchRow';
 import { useI18n } from '@codecast/web/hooks/useI18n';
 import { useNoMemoryMachineNote, useNoMemoryWords } from '@codecast/web/hooks/useNoMemory';
 
@@ -17,12 +17,7 @@ export function NewSessionNoMemoryRow({ value, onValueChange, agentType, deviceI
   const note = value ? machineNote : null;
   return (
     <RNView testID="new-session-no-memory">
-      <RNView style={styles.row}>
-        <RNText style={styles.label}>{t('No memory')}</RNText>
-        <RNView style={styles.slot}>
-          <SettingsSwitch value={value} onValueChange={onValueChange} accessibilityLabel={t('No memory')} />
-        </RNView>
-      </RNView>
+      <NewSessionSwitchRow label={t('No memory')} value={value} onValueChange={onValueChange} divider={false} />
       {value ? (
         <Pressable onPress={() => appAlert(t('No memory'), words.details.join('\n\n'))} accessibilityRole="button" style={styles.lineWrap} testID="no-memory-line">
           <RNText style={styles.line}>{words.line}</RNText>
@@ -34,9 +29,6 @@ export function NewSessionNoMemoryRow({ value, onValueChange, agentType, deviceI
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, minHeight: 48, paddingHorizontal: Spacing.md },
-  label: { fontSize: 14, color: Theme.textMuted, fontWeight: '500', flexShrink: 1 },
-  slot: { height: 48, justifyContent: 'center', flexShrink: 0 },
   lineWrap: { paddingHorizontal: Spacing.md, paddingBottom: 10, marginTop: -4 },
   line: { fontSize: 12, color: Theme.textMuted, textDecorationLine: 'underline', textDecorationStyle: 'dotted' },
   note: { paddingHorizontal: Spacing.md, paddingBottom: 10, textDecorationLine: 'none' },
