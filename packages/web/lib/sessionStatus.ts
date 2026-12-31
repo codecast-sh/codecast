@@ -31,7 +31,7 @@
 //   - Process liveness (/sessions' "active / idle 2h+ / dead / hibernated") is
 //     a different axis; it stays on that page as process facts, not a status.
 
-import { DEAD_AGENT_STATUSES, deriveLiveAt, describeHold, isExitAfterDone, personStateOf, type DialogStamps, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
+import { DEAD_AGENT_STATUSES, deriveLiveAt, describeHold, isExitAfterDone, isSettleVerdictCurrent, personStateOf, type DialogStamps, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
 import { rowPinStale, rowRecoveryWaits, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { producingByOutput } from "@codecast/shared/contracts/subagentProducing";
 import type { PlanState } from "@codecast/shared/tasks";
@@ -186,6 +186,7 @@ export type StatusRow = DialogStamps & {
   /** Who opened the latest turn, and the settle verdict the server ships only while current: a machine's turn keeps the pin unless that verdict asks (rowPinCarried). */
   last_turn_origin?: "person" | "machine" | null;
   settle_verdict?: string | null;
+  settle_verdict_at?: number | null;
   // The wake facts the shared pin rules read (rowWakeInputs).
   armed_trigger_kind?: string | null;
   parked_wake_kind?: string | null;
@@ -298,7 +299,7 @@ export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}
   if (
     status && DEAD_AGENT_STATUSES.has(status) && (row.message_count ?? 0) > 0 &&
     (row.thread_state_status !== "dormant" || rowPinStale(row)) &&
-    !isExitAfterDone({ agentStatus: status, declaredStatus: row.thread_state_status ?? null, hasPending: !!row.has_pending, isUnresponsive: rowUnresponsive(row), pinPredatesTurn: rowPinStale(row) })
+    !isExitAfterDone({ agentStatus: status, declaredStatus: row.thread_state_status ?? null, hasPending: !!row.has_pending, isUnresponsive: rowUnresponsive(row), pinPredatesTurn: rowPinStale(row), settleVerdict: isSettleVerdictCurrent({ settle_verdict_at: row.settle_verdict_at, updated_at: row.updated_at ?? 0 }) ? row.settle_verdict : null })
   ) return { label: "Agent stopped" };
   return null;
 }
