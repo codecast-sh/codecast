@@ -39,7 +39,7 @@ import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers, triggerMat
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
-import { liveTasksOf } from "./dormancy";
+import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
@@ -669,7 +669,6 @@ export const adminBackfillCreatedBy = internalMutation({
 });
 
 type TriggerStatus = Doc<"agent_tasks">["status"];
-const ARMED_TRIGGER_STATUSES: TriggerStatus[] = ["scheduled", "running", "paused"];
 const FINISHED_TRIGGER_STATUSES: TriggerStatus[] = ["completed", "failed", "cancelled"];
 export const FINISHED_LIST_CAP = 500;
 
@@ -735,7 +734,7 @@ export const listTasks = query({
     // (its `--all` shows them), so a missing flag still gets the capped history.
     const statuses = args.status
       ? [args.status as TriggerStatus]
-      : args.include_finished !== false ? [...ARMED_TRIGGER_STATUSES, ...FINISHED_TRIGGER_STATUSES] : ARMED_TRIGGER_STATUSES;
+      : args.include_finished !== false ? [...LIVE_TRIGGER_STATUSES, ...FINISHED_TRIGGER_STATUSES] : LIVE_TRIGGER_STATUSES;
     const perStatus = await Promise.all(statuses.map((status) => {
       const q = ctx.db.query("agent_tasks").withIndex("by_user_status", (q) => q.eq("user_id", auth.userId).eq("status", status));
       return FINISHED_TRIGGER_STATUSES.includes(status) ? q.order("desc").take(FINISHED_LIST_CAP) : q.collect();
@@ -1636,7 +1635,7 @@ async function withResolvedRunConversations(
   // write time: the last run (the --context-current path) and the creator
   // (a trigger armed before its own session's row existed).
   const pendingUuids = new Set<string>();
-  const isArmed = (t: Doc<"agent_tasks">) => (ARMED_TASK_STATUSES as readonly string[]).includes(t.status);
+  const isArmed = (t: Doc<"agent_tasks">) => (LIVE_TRIGGER_STATUSES as readonly string[]).includes(t.status);
   const byNeed = [...tasks].sort((a, b) => Number(isArmed(b)) - Number(isArmed(a)) || b._creationTime - a._creationTime);
   const lookUp = <T>(wanted: Set<T>, key: T | undefined) => {
     if (key && convIds.size + pendingUuids.size < RUN_CONVERSATION_READS) wanted.add(key);
@@ -1697,7 +1696,6 @@ async function withResolvedRunConversations(
   });
 }
 
-const ARMED_TASK_STATUSES = ["scheduled", "running", "paused"] as const;
 const FINISHED_TASK_STATUSES = ["completed", "failed", "cancelled"] as const;
 
 export const webList = query({
@@ -1722,7 +1720,7 @@ export const webList = query({
 export async function armedAndRecentlyFinished(ctx: { db: any }, userId: Id<"users">, finished: number): Promise<Doc<"agent_tasks">[]> {
   const byStatus = (status: string) =>
     ctx.db.query("agent_tasks").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", status));
-  const armed = (await Promise.all(ARMED_TASK_STATUSES.map((s) => byStatus(s).collect()))).flat();
+  const armed = (await Promise.all(LIVE_TRIGGER_STATUSES.map((s) => byStatus(s).collect()))).flat();
   const limit = Math.max(0, Math.floor(finished));
   if (limit === 0) return armed;
   const recent = (await Promise.all(FINISHED_TASK_STATUSES.map((s) => byStatus(s).order("desc").take(limit)))).flat();
@@ -1779,12 +1777,7 @@ async function tasksAnchoredToConversations(
     const [created, originating] = await Promise.all(armedOnly
       ? [liveTasksOf(ctx, convId, "created_by_conversation_id"), liveTasksOf(ctx, convId)]
       : [
-          ctx.db
-            .query("agent_tasks")
-            .withIndex("by_created_by_conversation", (q: any) =>
-              q.eq("created_by_conversation_id", convId)
-            )
-            .collect(),
+          ctx.db.query("agent_tasks").withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", convId)).collect(),
           tasksOriginatedBy(ctx, convId),
         ]);
     for (const t of [...created, ...originating]) {
