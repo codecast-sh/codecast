@@ -92,7 +92,7 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
     proof: "a team read key, looked up by its hash", runs: ["teamReadKeys.keyForHash", "teamReadKeys.recordUse", "teamReadKeys.sessionsForKey"],
   },
   'http.ts "/api/github-app/callback"': {
-    proof: "a one-use install intent finished by the signed-in person who started it, with a one-time ticket",
+    proof: "a one-use install intent, and then GitHub's word that its person owns the account, or a one-time ticket that person finishes signed in",
     runs: ["githubApp.consumeInstallIntent", "githubApp.fetchInstallationDetails", "githubApp.readInstallIntent", "githubApp.readTicketIntent", "githubApp.reserveInstallation", "githubApp.storeInstallation"],
   },
   'http.ts "/api/webhooks/github-app"': {
