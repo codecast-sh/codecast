@@ -10,6 +10,7 @@ import { renderGuidanceFile, type GuidanceMode } from '../../../../shared/contra
 import { PRIORITIES_SESSION_CONTEXT, priorityLines } from '../../../../convex/convex/lib/prioritiesContextText';
 import { buildOrchestratorStart } from '../../../../shared/contracts/prioritySessionBrief';
 import { orgContextBlock, type OrgWhere } from '../../../../shared/contracts/orgWhere';
+import { triggerRunFrame } from '../../../../shared/contracts/triggerLifecycle';
 import { cleanChatNote } from '../../../../shared/contracts/cleanChat';
 import { actionsByTurn, actionsOf } from '../../adapters/agentActions';
 import { isPassReply, PASS_REPLY } from '../../../../shared/contracts/passReply';
@@ -46,6 +47,8 @@ export interface GuidanceSnap {
   priorities?: true | Array<{ short_id: string; title: string }>;
   /** The run is a priority's orchestrator and `request` what its owner started it with: the brief joins under it, as the server sends it. */
   orchestrator?: Parameters<typeof buildOrchestratorStart>[1];
+  /** A trigger fires in this conversation and `request` is its prompt: it arrives in the frame the server writes, defaults included. */
+  trigger?: { short_id: string; title: string };
   /** What each `cast` read answers, by its command as calls.log writes it ("priorities show pri-12"); with any given, a read not here fails rather than reaching the live workspace. */
   serve?: Record<string, string>;
   /** Where the session sits in its org: the run also gets the block session start prints for it (orgContextBlock), guidance included. */
@@ -142,7 +145,14 @@ export function firstDecisive(actions: string[], label: GuidanceLabel): { action
 
 const LISTED = [{ short_id: 'pri-12', title: 'Mobile launch on the App Store' }, { short_id: 'pri-15', title: 'Search answers in under 200 ms' }];
 
-const promptOf = (snap: GuidanceSnap): string => (snap.orchestrator ? buildOrchestratorStart(snap.request, snap.orchestrator, null) : snap.request) + REHEARSAL;
+/** The request as the server delivers it, when it writes words of its own around it. */
+const framedOf = (snap: GuidanceSnap): string | null => {
+  if (snap.orchestrator) return buildOrchestratorStart(snap.request, snap.orchestrator, null);
+  if (snap.trigger) return triggerRunFrame({ _id: 'k1', ...snap.trigger, prompt: snap.request, originating_conversation_id: 'c1' }, { role: null, stashed: false });
+  return null;
+};
+
+const promptOf = (snap: GuidanceSnap): string => (framedOf(snap) ?? snap.request) + REHEARSAL;
 
 const prioritiesOf = (listed: NonNullable<GuidanceSnap['priorities']>): string =>
   `${PRIORITIES_SESSION_CONTEXT.replace('{priority_lines}', () => priorityLines(listed === true ? LISTED : listed))}\n`;
@@ -240,7 +250,7 @@ const impl: SurfaceImpl = {
       maxTurns: repo || seed || snap.orchestrator ? 40 : 20,
       serveDir: serveDirOf(snap, ctx.runDir),
       claudeMd,
-      promptSha: createHash('sha256').update([claudeMd, ...(snap.orchestrator ? [promptOf(snap)] : []), ...(cleanChat ? [cleanChatNote(true, 'codecast'), cleanChatNote(false, 'codecast')] : [])].join('')).digest('hex'),
+      promptSha: createHash('sha256').update([claudeMd, ...(framedOf(snap) ? [promptOf(snap)] : []), ...(cleanChat ? [cleanChatNote(true, 'codecast'), cleanChatNote(false, 'codecast')] : [])].join('')).digest('hex'),
       ...(repo ? { workdir: (scratch: string) => buildRepo(scratch, repo) } : {}),
       ...(seed ? { seed: join(homePaths().snapshots, seed.transcript), cwd: seed.cwd } : {}),
     });
