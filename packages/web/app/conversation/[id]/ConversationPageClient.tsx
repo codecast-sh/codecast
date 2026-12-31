@@ -14,7 +14,7 @@ import { ErrorBoundary } from "../../../components/ErrorBoundary";
 import { LogoMark } from "../../../components/Logo";
 import { useConversationMessages } from "../../../hooks/useConversationMessages";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
-import { useInboxStore, isConvexId } from "../../../store/inboxStore";
+import { heldSessionRow, useInboxStore, isConvexId } from "../../../store/inboxStore";
 import { isForeignSession } from "../../../lib/liveEntities";
 import { PREFILL_PARAM, type ComposerSeed } from "../../../lib/composerPrefill";
 import { conversationLinkDraft } from "../../../lib/composeLink";
@@ -279,7 +279,8 @@ export default function ConversationPage() {
   // re-renders on every commit until React throws "Maximum update depth".
   const cached = useInboxStore((s): "own" | "foreign" | null => {
     if (!treatAsAuthed) return null;
-    const sess = s.sessions[id];
+    // One outside the inbox window has no session row, but what this device saved of it on an earlier visit.
+    const sess = s.sessions[id] ?? heldSessionRow(s, id);
     if (!sess) return null;
     const me = s.currentUser?._id as string | undefined;
     return isForeignSession(sess, s.conversations[id], me) ? "foreign" : "own";

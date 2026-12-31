@@ -85,6 +85,17 @@ describe("a cached session opened from a link", () => {
     expect(replaced).toEqual([`/inbox?s=${SESSION}`]);
   });
 
+  test("a thread outside the inbox window goes in from the row this device saved", async () => {
+    SESSION = "jx71zw3xsy2gp9fsvtjnhm8k418jeh8t";
+    search = "";
+    const conversations = { [SESSION]: { _id: SESSION, user_id: ME, session_id: "uuid", title: "Old thread", started_at: 1, message_count: 214, is_own: true } };
+    useInboxStore.setState({ conversations: { [SESSION]: { _id: SESSION, is_own: true } } } as any);
+    await render();
+    expect(replaced).toEqual([]); // whose it is, and nothing else: the server is asked
+    await act(async () => useInboxStore.setState({ conversations } as any));
+    expect(replaced).toEqual([`/inbox?s=${SESSION}`]);
+  });
+
   test("a short id waits for the server, which may name a session other than the one cached", async () => {
     // Another of my sessions shares LINKED's short id; this store lacks it, and the server ranks it first.
     const newer = LINKED.slice(0, 7) + "0".repeat(25);

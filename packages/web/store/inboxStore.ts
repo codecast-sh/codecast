@@ -721,6 +721,9 @@ export type InboxSession = ToolBlockerRow & DialogStamps & TemporaryIntentFields
   // not in the store, so the stub has no folder until it is known
   // (hooks/useProjectLookup); `path` is where it opens if there is no such project.
   _filterProject?: { id: string; path?: string; finding?: { path?: string } };
+  /** Seeded from the saved conversation row before the server answered for it (heldSessionRow). The live metadata read
+   *  settles it (settleHeldSession). */
+  _fromHeld?: boolean;
   // Local only: the new-session composer's Project toggle. The create makes a
   // project named after the first message, with this session as its
   // canonical one (session-projects.md SP4).
@@ -1432,6 +1435,16 @@ export function sessionRowFromSummary(summary: SessionSummary): InboxSession {
  *  session shows whose it is. */
 export function sessionRowFromConversation(id: string, data: any): InboxSession {
   return sessionRowFromSummary({ ...data, _id: id, author_name: data.user?.name ?? null });
+}
+
+/** The same row from what this device saved of a conversation it opened before, so a session outside the inbox window
+ *  opens without waiting for the server. Null for a partial row (an `is_own` seed, a stub): too little to open on. */
+export function heldSessionRow(s: { conversations: Record<string, any>; messages: Record<string, Array<{ timestamp?: number }>> }, id: string): InboxSession | null {
+  const conv = s.conversations[id];
+  if (!isConvexId(id) || !conv?.user_id || !conv.session_id || !conv.started_at || typeof conv.message_count !== "number") return null;
+  // The saved metadata leaves out updated_at: its last activity is the newest thing known of it.
+  const updated_at = conv.updated_at ?? Math.max(conv.started_at, conv.last_user_message_at ?? 0, s.messages[id]?.at(-1)?.timestamp ?? 0);
+  return { ...sessionRowFromConversation(id, { ...conv, updated_at }), _fromHeld: true };
 }
 
 export type CurrentConversationContext = {
@@ -7417,6 +7430,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, PlanReviewActio
   // itself the deletion (pendingMessageStatus). A localFirst collection must
   // delete through an action() so the exclude tombstone lands.
   dropRows: (key: string, ids: string[]) => void;
+  /** The server's answer for a session opened from its saved row: its metadata, or null when it will not hand it over. */
+  settleHeldSession: (id: string, meta: Record<string, any> | null) => void;
 
   // -- Active project scope (non-persisted, resets on reload) --
   // The project-axis filter (store/filterTerms): this head term plus the
@@ -11101,6 +11116,25 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!coll) return;
     for (const id of ids) if (hasRow(coll, id)) deleteRow(coll, id);
   }),
+  settleHeldSession: (id: string, meta: Record<string, any> | null) => {
+    const st = get();
+    if (!st.sessions[id]?._fromHeld) return;
+    if (!meta) {
+      // Deleted, or no longer shared with this viewer: nothing saved of it stays, and the surface showing it looks it
+      // up again and says so.
+      st.dropConversationContent(id);
+      st.dropRows("conversations", [id]);
+      st.dropRows("sessions", [id]);
+      const now = get();
+      if (now.currentSessionId === id) set({ currentSessionId: null });
+      if (now.viewingDismissedId === id) set({ viewingDismissedId: null });
+      return;
+    }
+    // Only what the metadata carries: sessionRowFromSummary fills the rest with defaults.
+    const row = sessionRowFromConversation(id, meta) as Record<string, any>;
+    const told = Object.fromEntries(Object.entries(row).filter(([k]) => k in meta || k === "is_pinned"));
+    st.syncRecord("sessions", id, { ...told, _id: id, _fromHeld: false });
+  },
   activeProjectPath: null,
   activeProjectFilter: null,
   projectFilterExclude: false,

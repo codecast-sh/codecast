@@ -7,6 +7,8 @@ import { useInboxStore, useTrackedStore, isConvexId, ensureHydrated } from "../s
 import { MESSAGE_PAGE_SIZE } from "../store/cacheRetention";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useServerAuthenticated } from "./useServerAuthSettled";
+import { useWatchEffect } from "./useWatchEffect";
 import { useSyncUserMessages } from "./useSyncUserMessages";
 import { prefetchStorageImageUrls } from "./useStorageImageUrl";
 import { parseMessageHash } from "../lib/messageHash";
@@ -400,7 +402,13 @@ export function useConversationMessages(
     const store = useInboxStore.getState();
     store.syncRecord("conversations", conversationId, withClearedInboxStamps(meta));
     if (meta.content_access === "summary") store.dropConversationContent(conversationId);
+    store.settleHeldSession(conversationId, withClearedInboxStamps(meta));
   }, [conversationId]));
+  // A null before the socket is signed in is a stranger's answer.
+  const signedIn = useServerAuthenticated();
+  useWatchEffect(() => {
+    if (remoteMeta === null && signedIn) useInboxStore.getState().settleHeldSession(conversationId, null);
+  }, [remoteMeta, signedIn, conversationId]);
 
   // =============================================
   // USER MESSAGES: full (non-paginated) navigable list → store cache

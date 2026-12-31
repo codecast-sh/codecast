@@ -37,7 +37,10 @@ const queryReal = { ...(await import("../useQueryNoThrow")) };
 // The live tail: what it is subscribed with, and what it has delivered.
 let tailArgs: any = "skip";
 let tail: any;
+// The conversation's metadata, unanswered until a test gives one.
+let meta: any;
 mock.module("../useQueryNoThrow", () => ({ ...queryReal, useQueryNoThrow: (fn: any, args: any) => {
+  if (getFunctionName(fn) === "conversations:getConversationWithMeta") return { data: meta };
   if (getFunctionName(fn) !== "conversations:listMessagesTail") return { data: undefined };
   tailArgs = args;
   return { data: args === "skip" ? undefined : tail };
@@ -173,4 +176,21 @@ test("a read refused because the sign-in ran out ends on the page of the renewed
     await act(async () => { requests[2].resolve({ page: [{ ...row, content: "The copied reply" }], isDone: true }); });
     expect(view.node.textContent).toBe("The copied reply");
   } finally { await view.close(); }
+});
+test("the live metadata settles a session opened from its saved row", async () => {
+  token = "test-reader";
+  meta = undefined;
+  const view = await mount(true);
+  try {
+    const hold = () => useInboxStore.setState({ sessions: { [CONV]: { _id: CONV, title: "Saved", message_count: 1, _fromHeld: true } } as any });
+    await act(async () => hold());
+    meta = { _id: CONV, title: "Live", user_id: "u1" };
+    await view.rerender();
+    expect(useInboxStore.getState().sessions[CONV]).toMatchObject({ title: "Live", message_count: 1, _fromHeld: false });
+    await act(async () => hold());
+    meta = null; // deleted, or no longer shared
+    await view.rerender();
+    expect(useInboxStore.getState().sessions[CONV]).toBeUndefined();
+    expect(useInboxStore.getState().messages[CONV]?.length ?? 0).toBe(0);
+  } finally { meta = undefined; await view.close(); }
 });
