@@ -232,7 +232,7 @@ async function tokenRequest(
 }
 
 import { accessExpiresAt, needsRefresh, REFRESH_MARGIN_MS, REFRESH_LEASE_MS } from "./lib/tokenRefresh";
-import { isAppConnectionScope, type AppConnectionScope } from "@codecast/shared/contracts";
+import { githubInstallTicketIntent, isAppConnectionScope, type AppConnectionScope } from "@codecast/shared/contracts";
 import { CONNECTOR_CALLBACK_PATH } from "./lib/httpPaths";
 export { accessExpiresAt, needsRefresh, REFRESH_MARGIN_MS, REFRESH_LEASE_MS };
 
@@ -445,6 +445,10 @@ export const confirmConnection = action({
     const userId = await getAuthUserId(ctx);
     if (!userId) return { ok: false, error: "not signed in" };
     const hash = await sha256Hex(args.confirm_token);
+    const installIntent = githubInstallTicketIntent(args.installation_id);
+    if (installIntent) {
+      return await ctx.runAction(internal.githubApp.finishTicketInstall, { user_id: String(userId), intent_id: installIntent, ticket_hash: hash });
+    }
     return await ctx.runMutation(internal.oauthConnectors.finishConfirm, {
       user_id: String(userId),
       installation_id: args.installation_id,

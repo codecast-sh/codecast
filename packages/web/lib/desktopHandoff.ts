@@ -155,9 +155,12 @@ export function isHandoffEligiblePath(path: string): boolean {
   return !HANDOFF_DENY.some((re) => re.test(path));
 }
 
+// A provider sending the browser back. A connector's return (`?github=pending`)
+// carries its one-time token in the fragment, which a deep link drops, so the
+// page that received it has to finish.
 function isOAuthCallback(search: string): boolean {
   const sp = new URLSearchParams(search || "");
-  return sp.has("code") && sp.has("state");
+  return (sp.has("code") && sp.has("state")) || [...sp.values()].includes("pending");
 }
 
 // Auto-handoff fires only from the production host. Dev/local origins

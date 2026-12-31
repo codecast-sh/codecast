@@ -56,6 +56,8 @@ function LoginForm() {
               ? <>Sign in as <span className="text-sol-text">{loginHint}</span></>
               : reason === "slack"
               ? "Sign in with the Codecast account that started this Slack connection."
+              : reason === "connector"
+                ? "Sign in with the Codecast account that started this connection."
               : reason === "whisk"
                 ? "Sign in with the Codecast account that started connecting your mail and calendar."
                 : reason === "session_expired"

@@ -688,7 +688,7 @@ The GitHub App links pull requests and commits to the sessions that wrote them, 
    - **Name:** `codecast-yourorg` (must be globally unique)
    - **Homepage URL:** `https://yourdomain.com`
    - **Callback URL:** `https://convex.yourdomain.com/api/github-app/callback`
-   - **Setup URL:** `https://yourdomain.com/settings/integrations/github-app`
+   - **Setup URL:** `https://convex.yourdomain.com/api/github-app/callback` (the same address), with **Redirect on update** off
    - **Webhook URL:** `https://convex.yourdomain.com/api/webhooks/github-app`
    - **Webhook secret:** Generate a strong random string
 3. Permissions:
@@ -697,7 +697,7 @@ The GitHub App links pull requests and commits to the sessions that wrote them, 
      - Contents: Read-only
      - Metadata: Read-only
    - **Organization:**
-     - Members: Read-only
+     - Members: Read-only (an install on an organization is accepted only from one of its owners, and this is how GitHub is asked)
 4. Subscribe to events:
    - Pull request
    - Push
@@ -719,17 +719,23 @@ npx convex env set GITHUB_APP_PRIVATE_KEY "base64-encoded-pem"
 npx convex env set GITHUB_APP_WEBHOOK_SECRET "your-webhook-secret"
 npx convex env set GITHUB_APP_SLUG "codecast-yourorg"
 
-# The App's OAuth client pair, from the same settings page. The install
-# callback exchanges the `code` GitHub sends for a user token and asks
-# GET /user/installations whether that person administers the installation.
-# Without this pair an install cannot be verified, and is refused.
+# The App's OAuth client pair, from the App's General settings page: "Client ID"
+# under About, and "Generate a new client secret" under Client secrets. After an
+# install the person confirms who they are on GitHub, and the pair is what lets
+# codecast check that they own the account the App was installed on. Set it:
+# without the pair, codecast cannot make that check.
 npx convex env set GITHUB_APP_CLIENT_ID "Iv1...."
 npx convex env set GITHUB_APP_CLIENT_SECRET "your-app-client-secret"
 ```
 
-In the App's settings, turn ON **Request user authorization (OAuth) during
-installation**. That is what makes GitHub send the `code` the callback needs;
-with it off, every install is refused as unverified.
+Leave **Request user authorization (OAuth) during installation** off. codecast
+sends the person to GitHub's authorize page itself after the install, using the
+callback URL above. Turning the setting on also works as long as GitHub returns
+the `state` with the install.
+
+The person installing the App must have linked GitHub to their codecast account
+(**Settings > Accounts**), and must finish the install signed in to GitHub as
+that same account.
 
 ### Install
 

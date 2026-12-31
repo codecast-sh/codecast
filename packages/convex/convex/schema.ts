@@ -6324,7 +6324,23 @@ export default defineSchema({
     // Set the moment a callback spends it. A second callback carrying the same
     // nonce is a replay and binds nothing.
     consumed_at: v.optional(v.number()),
+    // The installation the setup URL named, kept while the person confirms who
+    // they are on GitHub's authorize page, which comes back without it.
+    installation_id: v.optional(v.number()),
+    // "app": the phone app started it, and the callback goes back to the app.
+    return_to: v.optional(v.literal("app")),
+    // The one-time ticket the callback gave the browser, hashed. Its person
+    // finishes the install with it (lib/githubInstallCallback.ts).
+    ticket_hash: v.optional(v.string()),
+    ticket_expires_at: v.optional(v.number()),
   }).index("by_nonce_hash", ["nonce_hash"]),
+
+  // An installation that has come back from GitHub once. Kept for an hour: the
+  // first arrival is the only one an install can be finished from.
+  github_app_install_arrivals: defineTable({
+    installation_id: v.number(),
+    arrived_at: v.number(),
+  }).index("by_installation_id", ["installation_id"]),
 
   github_installation_tokens: defineTable({
     installation_id: v.number(),

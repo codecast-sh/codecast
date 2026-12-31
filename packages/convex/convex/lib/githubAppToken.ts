@@ -3,7 +3,7 @@
 // keep that in github_installation_tokens (githubApp.getCachedToken and cacheToken).
 import { internal } from "../_generated/api";
 import { parseOwnerRepo } from "@codecast/shared/contracts";
-import { GITHUB_API_BASE } from "./githubInstallCallback";
+import { GITHUB } from "./githubRest";
 import { decodeBase64, encodeBase64 } from "@platform/crypto/base64";
 import { jwtInput, KeyServiceError, signRs256 } from "./keyService";
 import { openToken, sealToken } from "./sealed";
@@ -46,7 +46,7 @@ export async function generateAppJWT(source = process.env[APP_KEY_SOURCE_ENV]?.t
 /** Ask GitHub who the key service's key signs for. Nothing, or why it is not this App. */
 export async function tryAppKey(): Promise<string | null> {
   const jwt = await generateAppJWT("kms");
-  const res = await fetch(`${GITHUB_API_BASE}/app`, {
+  const res = await fetch(`${GITHUB}/app`, {
     headers: { Authorization: `Bearer ${jwt}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
     signal: AbortSignal.timeout(15_000),
   }).catch(() => null);
@@ -131,7 +131,7 @@ export async function getInstallationToken(
   // same token); an installation that has not accepted those extras still
   // pushes on contents alone.
   const mint = (permissions?: Record<string, string>) =>
-    fetch(`${GITHUB_API_BASE}/app/installations/${args.installation_id}/access_tokens`, {
+    fetch(`${GITHUB}/app/installations/${args.installation_id}/access_tokens`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${jwt}`,

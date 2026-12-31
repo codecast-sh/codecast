@@ -447,6 +447,7 @@ export const LEFT_OUT: Record<string, string> = {
   app_installations: "indexed by provider first",
   repo_read_requests: "no team index",
   github_app_install_intents: "no team index",
+  github_app_install_arrivals: "no team index",
   call_invites: "keyed by room, not team",
   call_room_state: "keyed by room, not team",
   call_knocks: "keyed by room, not team",
