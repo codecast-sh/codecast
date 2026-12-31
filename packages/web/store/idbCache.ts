@@ -20,6 +20,7 @@ import { DOCS_SHOTS } from "../lib/docsShots/flag";
 import { recordCacheEvent } from "./cacheEvents";
 import { createCacheOwnership, diskNames, ownerStampRow } from "./cacheOwnership";
 import { PENDING_INPUT_PREFIX, purgeKeepingInput, type TypedInput } from "./keptInput";
+import { noteTypedEdits } from "./typedEdits";
 import { salvageV2Outboxes } from "./idbV2Salvage";
 import { connectLivenessLane, flushLivenessWrites, holdLiveMeta, holdLivenessRows, holdLivenessSyncMeta, resetLivenessLane } from "./idbLivenessLane";
 import { persistableFromThisTab } from "./agentTabArrangement";
@@ -345,6 +346,7 @@ export async function deleteInBatches(
 }
 
 export function writePatchesToIDB(patches: Patch[], state: any) {
+  noteTypedEdits(patches as any);
   if (_hydrating || !persistenceOwned()) return;
   // Every writer a window installs (host, follower, boot) lands here, so this
   // is where a tab an agent drives keeps its arrangement off the shared disk.

@@ -10,6 +10,7 @@ import { clearEndedSignIn, noteSignInEnded } from "../lib/endedSignIn";
 import { askedToSignOut, clearSignedOutMark } from "../lib/signedOutMark";
 import { purgeLocalCache } from "./idbCache";
 import type { TypedInput } from "./keptInput";
+import { takeTypedEdits } from "./typedEdits";
 import { takeTypedInput } from "./typedInput";
 import { clearProtectedInboxMemory, rebootPersistence } from "./inboxStore";
 import { stopSyncReplication } from "./syncReplication";
@@ -23,6 +24,7 @@ export function onAuthPrincipalChange({ previous, next }: AuthPrincipalChange): 
   // is cleared, and stays on this device for their next sign-in.
   const ended = previous !== null && next === null && !askedToSignOut(previous);
   const typed = ended ? takeTypedInput() : null;
+  takeTypedEdits();
   if (ended && typeof window !== "undefined" && window.location) {
     noteSignInEnded(`${window.location.pathname}${window.location.search}${window.location.hash}`);
   }

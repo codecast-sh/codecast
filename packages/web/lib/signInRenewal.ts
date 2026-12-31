@@ -109,6 +109,8 @@ export function installSignInRenewal<C extends object>(target: C, opts: {
   const connect = (owner: NonNullable<typeof auth>, fetchToken: FetchToken) => setAuth(fetchToken, (isAuthenticated) => {
     if (auth !== owner) return;
     confirmed = isAuthenticated;
+    // Auth given again mid-renewal (a sign-in, a remount) ends that renewal, and this is its answer.
+    if (asked && !running && !timer) settle(isAuthenticated ? "renewed" : "ended");
     owner.onChange?.(isAuthenticated);
   });
 

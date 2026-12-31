@@ -116,6 +116,14 @@ export function createCacheOwnership(deps: CacheOwnershipDeps) {
     return true;
   }
 
+  // Another window may have restored it, or named the disk, since this one read whose it is: then the disk is served.
+  async function restoredByAnother(principal: string): Promise<boolean> {
+    const evidence = await readOwnerEvidence().catch(() => null);
+    if (!evidence || !diskNames(principal, { stamp: { principal: evidence.stamp }, user: { _id: evidence.user } })) return false;
+    deps.onServed();
+    return true;
+  }
+
   // Disk ownership is decided by the disk alone. A caller's own idea of who is
   // signed in proves nothing about rows written by an earlier account, so it is
   // never consulted here.
@@ -154,7 +162,7 @@ export function createCacheOwnership(deps: CacheOwnershipDeps) {
     if (foreign === 0) {
       // Nothing on disk but the principal's own pending input: a fresh cache.
       if (principal === null) return null;
-      if (await restore(principal)) return principal;
+      if (await restore(principal) || await restoredByAnother(principal)) return principal;
       await writeOwnerStamp(principal, "fresh");
       return null;
     }
@@ -168,7 +176,7 @@ export function createCacheOwnership(deps: CacheOwnershipDeps) {
     const owner = named[0];
     const left = principal === null && owner !== undefined && named.every((p) => p === owner) && !askedToSignOut(owner) ? owner : null;
     await deps.purge({ keepPendingInputFor: principal ?? left, signedOut: principal === null, reason, detail });
-    return principal !== null && await restore(principal) ? principal : null;
+    return principal !== null && (await restore(principal) || await restoredByAnother(principal)) ? principal : null;
   }
 
   /** The principal the disk cache may be served to, or null when it must not be

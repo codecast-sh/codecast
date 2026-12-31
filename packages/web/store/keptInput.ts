@@ -28,13 +28,16 @@ const keptKey = (principal: string) => `${KEPT_INPUT_PREFIX}${principal}`;
 
 /** Meta blobs that hold typed text, each a map by conversation. */
 const TYPED_KEYS = ["drafts", "reviewComments"] as const;
-type TypedMaps = Partial<Record<(typeof TYPED_KEYS)[number], Record<string, any>>>;
+type TypedKey = (typeof TYPED_KEYS)[number];
+type TypedMaps = Partial<Record<TypedKey, Record<string, any>>>;
 
 export type KeptPicture = { previewUrl: string; type: string; name: string; bytes: ArrayBuffer };
-export type KeptChatSend = { channelId: string; content: string; opts: Record<string, any> };
+export type KeptChatSend = { clientId: string; channelId: string; content: string; opts: Record<string, any> };
 /** What a window holds in memory as its sign-in ends. */
-export type TypedInput = TypedMaps & { unstarted?: any[]; pictures?: KeptPicture[]; chatSends?: KeptChatSend[] };
-type KeptInput = TypedInput & { outbox: OutboxEntry[] };
+/** One draft, or one conversation's notes, as a window last left it. A null value is a clear, or a send. */
+export type TypedEdit = { key: TypedKey; id: string; at: number; value: any };
+export type TypedInput = { edits?: TypedEdit[]; unstarted?: any[]; pictures?: KeptPicture[]; chatSends?: KeptChatSend[] };
+type KeptInput = Omit<TypedInput, "edits"> & TypedMaps & { outbox: OutboxEntry[]; editedAt?: Partial<Record<TypedKey, Record<string, number>>> };
 
 type KeptDb = Dexie & {
   meta: Dexie.Table<{ key: string; value: any }, string>;
@@ -51,6 +54,19 @@ export function countFiledInput(db: KeptDb, principal: string | null): Promise<n
 }
 
 const byId = <T extends { id: string }>(rows: T[]) => [...new Map(rows.map((row) => [row.id, row])).values()];
+
+/** Lays a window's edits over what is filed. The windows of a browser get here in any order, each with its own copy of
+ *  the same draft, so the later edit wins, and a clear is remembered against an older copy still to come. */
+function layEdits(kept: KeptInput, edits: TypedEdit[]) {
+  for (const { key, id, at, value } of edits) {
+    const times = ((kept.editedAt ??= {})[key] ??= {});
+    if (at <= (times[id] ?? 0)) continue;
+    times[id] = at;
+    const map = (kept[key] ??= {});
+    if (value === null) delete map[id];
+    else map[id] = value;
+  }
+}
 
 /** The sessions the server never had, of these rows. */
 export const unstartedOf = (rows: any[]) => rows.filter((row) => row?._id && !isConvexId(row._id));
@@ -86,17 +102,22 @@ export async function purgeKeepingInput(db: KeptDb, principal: string, opts: {
     if (opts.ownsDisk({ stamp: stamp?.value, user: user?.value })) {
       kept.outbox = byId([...kept.outbox, ...(await db.dispatchOutbox.toArray())]);
       kept.unstarted = [...(kept.unstarted ?? []), ...unstartedOf(await db.table("sessions").toArray())];
-      // A window's memory is newer than the disk it writes to on a delay.
-      for (const key of TYPED_KEYS) if (!typed[key]) typed[key] = (await db.meta.get(key))?.value;
+      // The disk lags the windows, so a dated edit already filed stands over it.
+      for (const key of TYPED_KEYS) {
+        for (const [id, value] of Object.entries((await db.meta.get(key))?.value ?? {})) {
+          if (kept.editedAt?.[key]?.[id] === undefined) (kept[key] ??= {})[id] = value;
+        }
+      }
     }
-    for (const key of TYPED_KEYS) if (typed[key]) kept[key] = { ...kept[key], ...typed[key] };
+    layEdits(kept, typed.edits ?? []);
     kept.unstarted = typedInto(
       [...(kept.unstarted ?? []), ...(typed.unstarted ?? [])], kept.drafts, new Set(pending.map((row) => row.value?.conversationId)));
     kept.pictures = [...(kept.pictures ?? []), ...(typed.pictures ?? [])];
-    kept.chatSends = [...(kept.chatSends ?? []), ...(typed.chatSends ?? [])];
+    // Every window paints the same line, so it is filed once, under the id the server knows it by.
+    kept.chatSends = [...new Map([...(kept.chatSends ?? []), ...(typed.chatSends ?? [])].map((send) => [send.clientId, send])).values()];
     await Promise.all(db.tables.map((table) => table.clear()));
     if (pending.length) await db.meta.bulkPut(pending);
-    const holds = kept.outbox.length || kept.unstarted.length || kept.pictures.length || kept.chatSends.length || TYPED_KEYS.some((key) => Object.keys(kept[key] ?? {}).length);
+    const holds = kept.outbox.length || kept.unstarted.length || kept.pictures.length || kept.chatSends.length || TYPED_KEYS.some((key) => Object.keys(kept[key] ?? {}).length || Object.keys(kept.editedAt?.[key] ?? {}).length);
     if (holds) await db.meta.put({ key: keptKey(principal), value: kept });
     await db.meta.put(opts.stamp);
   });
