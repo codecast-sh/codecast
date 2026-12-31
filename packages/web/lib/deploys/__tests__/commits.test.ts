@@ -31,6 +31,16 @@ describe("commits on main", () => {
     expect(liveIn(next[0])!.mid).toBe(4 * MIN);
     expect(deploysShown(live, [{ _id: "_dp-w", short_id: "dp-w" }])).toEqual(["_dp-w"]);
   });
+  test.each([["can't be read", { known: false }, false], ["is still being read", { reading: true }, true]] as const)("while a target's queue %s, no commit it may owe is called live everywhere", (_, state, reading) => {
+    const backend = target("backend"); Object.assign(backend.queue, state);
+    const { next, live, unread } = list(
+      [target("web", [waits(sha("d"), NOW)]), backend, target("ios", [], { record_only: true, queue: { ...backend.queue } }), target("api", [], { repository: "o/other" })],
+      [...past("web"), deploy("dp-w", "web", "live", NOW - 5 * MIN, { commit_rows: [{ sha: sha("b"), subject: "x" }, { sha: sha("c"), subject: "y" }] }), deploy("dp-k", "backend", "live", NOW - 9 * MIN, { commit_rows: [{ sha: sha("c"), subject: "y" }] })],
+    );
+    expect(unread).toEqual([{ target: "backend", repository: "o/r", reading }]);
+    expect(Object.fromEntries(live.map((c) => [c.sha[0], c.unread]))).toEqual({ b: ["backend"], c: [] });
+    expect(next.map((c) => [c.sha[0], liveIn(c)])).toEqual([["d", null]]);
+  });
   test("what is going out is timed from when it began; what waits behind it goes after it", () => {
     const t = target("web", [waits(sha("d"), NOW), waits(sha("b"), NOW - MIN)]);
     const { next } = list([t], [...past("web"), deploy("dp-w", "web", "running", NOW - 3 * MIN, { sha: sha("b") })]);

@@ -1222,6 +1222,11 @@ opens its own board (DP12), where Roll back, Pause and Deploy are, and a link
 to a target, a deploy or a change opens there. A personal workspace keeps its
 projects.
 
+A target whose queue is unknown or still being read is named under Next deploy,
+and the count there shows it is not whole. A commit live elsewhere that such a
+target may still owe has no green mark and names what is not known. Everything
+on main is called live only when every target that keeps a queue was read.
+
 Times come from what like changes took (`lib/deploys/forecast.ts`). A change at
 a landing station is timed against the last 40 landings, any other against the
 last 40 whole trips from Ship to main, counting only trips that lasted longer
