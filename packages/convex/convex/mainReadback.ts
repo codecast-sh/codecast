@@ -8,7 +8,7 @@ import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { commitBySha, upsertMainCommits } from "./deployTargetsState";
+import { commitBySha, targetDeploys, upsertMainCommits } from "./deployTargetsState";
 import { getInstallationToken } from "./lib/githubAppToken";
 import { filesOf, gh, gitOrder, indexOfSha, mainCommitOf, mainSliceArgs, slicesOf, type MainCommit } from "./lib/mainHistory";
 
@@ -18,6 +18,8 @@ export const READ_EVERY_MS = 10 * 60_000;
 export const CANNOT_MS = 6 * 3600_000;
 /** How long a push may take to be recorded before main counts as missing part of it. */
 export const PUSH_GRACE_MS = 5 * 60_000;
+/** How far back a deploy still has main read back for it. */
+export const PAST_MS = 7 * 86_400_000;
 /** Pages of 100 commits one read lists. */
 const PAGES_MAX = 10;
 /** Missing commits whose files are asked for, newest first: one call each. The rest count as touching every target. */
@@ -40,6 +42,21 @@ export async function missingFromMain(ctx: any, repository: string, queue: { kno
   const read = await readBack(ctx, repository, newest.main_push);
   // What is on record of main is in order, so it goes out when no more of it can be had.
   return read.cannot ? null : `${what}: ${read.why}`;
+}
+
+/**
+ * Ask for main to be read back where an earlier deploy went live at a commit missing from it. The next deploy of a
+ * commit on record makes the queue known again, and the hole under it would stay: its commits in no deploy, its tasks
+ * never marked live. Holds nothing back, since what waits now is known.
+ */
+export async function fillPastHoles(ctx: any, t: Doc<"deploy_targets">): Promise<void> {
+  const since = Date.now() - PAST_MS;
+  for (const d of await targetDeploys(ctx, t.workspace, t.name)) {
+    // A deploy that knows its commits had its place on main when it went live.
+    if (d.repository !== t.repository || d.status !== "live" || !d.sha || d.commits?.length || (d.live_at ?? 0) < since) continue;
+    if ((await commitBySha(ctx, t.repository, d.sha))?.main_at != null) continue;
+    if (!(await readBack(ctx, t.repository, d.sha)).cannot) return;
+  }
 }
 
 /** Ask for a missing commit to be read back, unless that was just tried or cannot help. */

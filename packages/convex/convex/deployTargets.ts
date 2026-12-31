@@ -53,7 +53,7 @@ import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import { liveReaderUrlRefusal, readLiveUrl } from "./lib/liveReaderUrl";
 import { getInstallationToken } from "./lib/githubAppToken";
 import { filesOf, gh, gitOrder, mainCommitOf, mainCommitValidator, mainSliceArgs, slicesOf, type MainCommit } from "./lib/mainHistory";
-import { missingFromMain, placedOf } from "./mainReadback";
+import { fillPastHoles, missingFromMain, placedOf } from "./mainReadback";
 import { targetValidator } from "./deploySchema";
 
 // Where a published target runs, and which machines take a send it cannot.
@@ -348,6 +348,7 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     if (s.open) continue;
     const missing = await missingFromMain(ctx, t.repository, s.queue);
     if (missing) { out.push({ target: t.name, why: missing }); continue; }
+    await fillPastHoles(ctx, t);
     if (!s.queue.commits) continue;
     const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
     const pick = merge ? (await mergePick(ctx, t, waiting)) ?? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha))
