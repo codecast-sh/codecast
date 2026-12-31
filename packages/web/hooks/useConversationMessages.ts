@@ -17,6 +17,7 @@ import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { useOlderPage } from "./useOlderPage";
+import { useOneShotReader } from "./useOneShotReader";
 import { initTailState, readFirstPage, type TailState } from "./conversationFirstPage";
 import { useCleanThread } from "./useCleanThread";
 import { cleanThreadOf } from "./cleanThreadSync";
@@ -213,6 +214,7 @@ export function useConversationMessages(
   });
 
   const convex = useConvex();
+  const reader = useOneShotReader();
   const authToken = useAuthToken();
   const authTokenRef = useRef(authToken);
   authTokenRef.current = authToken;
@@ -299,8 +301,8 @@ export function useConversationMessages(
   // eslint-disable-next-line no-restricted-syntax -- one-shot history backfill; the tail subscription is the live path
   useEffect(() => {
     if (!useNormalMode || tailState.id !== conversationId || tailState.anchor === null || drawsClean) return;
-    void deepenConversation(convex, conversationId, WARM_DEEP_ROWS);
-  }, [useNormalMode, drawsClean, tailState.id, tailState.anchor, conversationId, convex]);
+    void deepenConversation(reader, conversationId, WARM_DEEP_ROWS);
+  }, [useNormalMode, drawsClean, tailState.id, tailState.anchor, conversationId, reader]);
 
   // A hosted visit re-reads its cached window once. A hosted turn streams
   // into one row and keeps adding rows after it, so a copy cached mid-stream
@@ -676,7 +678,7 @@ export function useConversationMessages(
   useEffect(() => {
     if (!canQuery || !targetMode || targetLoadOlderTs === undefined) return;
     let cancelled = false;
-    fetchOlderMessages(convex, conversationId, targetLoadOlderTs, WARM_DEEP_ROWS)
+    fetchOlderMessages(reader, conversationId, targetLoadOlderTs, WARM_DEEP_ROWS)
       .then((res: any) => {
         if (cancelled || !res?.messages) return;
         setTargetAroundData((prev: any) => {
@@ -702,13 +704,13 @@ export function useConversationMessages(
         setTargetLoadOlderTs(undefined);
       });
     return () => { cancelled = true; };
-  }, [canQuery, targetMode, targetLoadOlderTs, convex, conversationId]);
+  }, [canQuery, targetMode, targetLoadOlderTs, reader, conversationId]);
 
   // eslint-disable-next-line no-restricted-syntax -- one-shot newer page into the transient target window
   useEffect(() => {
     if (!canQuery || !targetMode || targetLoadNewerTs === undefined) return;
     let cancelled = false;
-    fetchMessagesAround(convex, conversationId, targetLoadNewerTs, 0, WARM_DEEP_ROWS)
+    fetchMessagesAround(reader, conversationId, targetLoadNewerTs, 0, WARM_DEEP_ROWS)
       .then((res: any) => {
         if (cancelled || !res?.messages) return;
         setTargetAroundData((prev: any) => {
@@ -734,7 +736,7 @@ export function useConversationMessages(
         setTargetLoadNewerTs(undefined);
       });
     return () => { cancelled = true; };
-  }, [canQuery, targetMode, targetLoadNewerTs, convex, conversationId]);
+  }, [canQuery, targetMode, targetLoadNewerTs, reader, conversationId]);
 
   // =============================================
   // Unified message list: store for normal mode, local state for target mode
@@ -852,7 +854,7 @@ export function useConversationMessages(
     setTargetLoadNewerTs(undefined);
     setTargetIsLoadingOlder(true);
     setTargetIsLoadingNewer(false);
-    void fetchMessagesAround(convex, conversationId, 0, 0, 50)
+    void fetchMessagesAround(reader, conversationId, 0, 0, 50)
       .then((res: any) => {
         if (gen !== jumpGenRef.current) return;
         if (!res?.messages) return;
@@ -874,7 +876,7 @@ export function useConversationMessages(
         targetInitializedRef.current = true;
         setTargetIsLoadingOlder(false);
       });
-  }, [convex, conversationId]);
+  }, [reader, conversationId]);
 
   const jumpToEnd = useCallback(() => {
     jumpGenRef.current++;
@@ -902,7 +904,7 @@ export function useConversationMessages(
     setTargetLoadNewerTs(undefined);
     setTargetIsLoadingOlder(true);
     setTargetIsLoadingNewer(false);
-    void fetchMessagesAround(convex, conversationId, ts, 50, 50)
+    void fetchMessagesAround(reader, conversationId, ts, 50, 50)
       .then((res: any) => {
         if (gen !== jumpGenRef.current) return;
         if (!res?.messages) return;
@@ -921,7 +923,7 @@ export function useConversationMessages(
         targetInitializedRef.current = true;
         setTargetIsLoadingOlder(false);
       });
-  }, [convex, conversationId]);
+  }, [reader, conversationId]);
 
   // The reader moved on from a timestamp jump: a window that lands late is
   // ignored. A window already on screen stays, and a reader still on the live
