@@ -1,8 +1,14 @@
-import type { FunctionArgs, FunctionReturnType } from "convex/server";
+import type { RegisteredMutation } from "convex/server";
+import type { ObjectType } from "convex/values";
 import { api } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
+import type { daemonHeartbeat } from "../users";
+import type { daemonHeartbeatArgs } from "./deviceBeat";
 
-export type DaemonBeat = FunctionArgs<typeof api.users.daemonHeartbeat>;
+// Read from the mutation and its validators, never from `typeof api`: `api` names this file too, so its types would
+// loop through themselves and turn into `any` wherever `api` is used.
+export type DaemonBeat = ObjectType<typeof daemonHeartbeatArgs>;
+type BeatReply = typeof daemonHeartbeat extends RegisteredMutation<"public", any, infer R> ? Awaited<R> : never;
 
 /** Fields of a raw beat body that are left out when they have the wrong type, so one bad report never refuses the beat. */
 export function wellTypedBeatFields(body: Record<string, any>): Pick<DaemonBeat, "cloud_agent_blocks" | "opencode_store_unreadable"> {
@@ -24,7 +30,7 @@ export function wellTypedBeatFields(body: Record<string, any>): Pick<DaemonBeat,
  * imports on every request (lib/lazyHttp.ts), and theirs reach the shared
  * contracts.
  */
-export async function recordHeartbeat(ctx: ActionCtx, beat: DaemonBeat): Promise<FunctionReturnType<typeof api.users.daemonHeartbeat>> {
+export async function recordHeartbeat(ctx: ActionCtx, beat: DaemonBeat): Promise<BeatReply> {
   try {
     return await ctx.runMutation(api.users.daemonHeartbeat, beat);
   } catch (err) {

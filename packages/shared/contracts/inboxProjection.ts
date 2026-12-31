@@ -159,7 +159,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 55 as const; // v55: a done pin stays done while a worker it started is at rest (ct-122690). v54: a subagent its parent's end released holds no nested seat once finished (finishedChild, ct-120153). v53: a session that was done when an account stop cut off a machine's turn stays done (stoppedAfterDone), and one stopped on a records machine files dormant. v52: a stop codecast continues by itself files dormant (recoveryWait). v51: a resume hint leaves a dormant pin carried while a wake stands. v50: a session with no messages whose start was refused needs input, whatever its queued brief says (ct-117011). v49: a limited automatic tick keeps the verified wake.
+export const INBOX_PROJECTION_VERSION = 56 as const; // v56: a settle judged done stays done when its process exits (isExitAfterDone). v55: a done pin stays done while a worker it started is at rest (ct-122690). v54: a subagent its parent's end released holds no nested seat once finished (finishedChild, ct-120153). v53: a session that was done when an account stop cut off a machine's turn stays done (stoppedAfterDone), and one stopped on a records machine files dormant. v52: a stop codecast continues by itself files dormant (recoveryWait). v51: a resume hint leaves a dormant pin carried while a wake stands. v50: a session with no messages whose start was refused needs input, whatever its queued brief says (ct-117011). v49: a limited automatic tick keeps the verified wake.
 // v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
@@ -312,13 +312,13 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // Why: without this a resume overwrote a declared `done` with the settled
   // fallthrough and filed the session under Needs You (ct-49533).
   //
-  // A HIBERNATED session reads the same way: the daemon stopped an idle
+  // A HIBERNATED session reads the same way, and an exited one judged done: the daemon stopped an idle
   // process to free the machine, and it resumes on the next send. That says
   // nothing about who acts next, so the row files by the verdict it carries
   // (its pinned declaration, the settle classifier, a structural wake).
   // Filing every hibernated row as dormant parked finished sessions and open
   // asks alike behind a wake that does not exist.
-  const settledStatus = input.sessionBoundary || agentStatus === "hibernated" ? undefined : agentStatus;
+  const settledStatus = input.sessionBoundary || agentStatus === "hibernated" || (!!agentStatus && DEAD_AGENT_STATUSES.has(agentStatus)) ? undefined : agentStatus;
   // A `working` the trust rule decayed to `idle`, under a FRESH pin
   // (pinSpeaks), carries the pin's verdict as if the daemon had reported it:
   // the daemon's pane reconciler can overwrite a declared dormant or done with
@@ -416,10 +416,11 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // keeps is_idle false while work is queued, which used to drop such a row
   // into the "work in flight" arm below and file it WORKING forever (found by
   // the two-replica simulation, 2026-09-01).
-  if (isExitAfterDone(input)) return hasMsgs ? doneRest() : "idle";
+  if (isExitAfterDone(input) && input.declaredStatus === "done" && !input.pinPredatesTurn) return hasMsgs ? doneRest() : "idle";
   if (isExitBeforeArmedWake(input)) return hasMsgs ? "dormant" : "idle";
   if (keepsPinUnserved(input) && hasMsgs) return input.declaredStatus === "done" ? doneRest() : "dormant";
   if (input.recoveryWait && !declaredBlockHolds(input) && hasMsgs) return "dormant"; // the pass restarts it
+  if (isExitAfterDone(input)) return hasMsgs ? restState() : "idle"; // done by the verdict alone: the wakes above speak first, then it files as if idle
   if (dead || isUnresponsive) return hasMsgs ? "needs_input" : "idle";
 
   // Settled with content: who acts next? A rest verdict names a machine (dormant)
@@ -468,14 +469,15 @@ export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "
 // headless run (every trigger run in a fresh session ends this way, and
 // `cast trigger complete` is its declaration), not a death a human must read.
 // The declaration is read off the row because the daemon's "stopped" replaced
-// the settle status that carried it. Queued work or a hanging message on a
-// dead agent still needs a restart, so those keep the dead arm.
+// the settle status that carried it. A settle judged done on these final words
+// says the same, unless a pinned block claims the person. Queued work or a
+// hanging message on a dead agent needs a restart, so those keep the dead arm.
 export function isExitAfterDone(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "hasPending" | "isUnresponsive" | "pinPredatesTurn" | "settleVerdict">): boolean {
   return (
     !!input.agentStatus &&
     DEAD_AGENT_STATUSES.has(input.agentStatus) &&
-    input.declaredStatus === "done" &&
-    !input.pinPredatesTurn && !doneClaimRefuted(input) &&
+    ((input.declaredStatus === "done" && !input.pinPredatesTurn && !doneClaimRefuted(input)) ||
+      (input.settleVerdict === "done" && input.declaredStatus !== "blocked")) &&
     !input.hasPending &&
     !input.isUnresponsive
   );

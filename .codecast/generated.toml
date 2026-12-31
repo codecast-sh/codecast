@@ -9,7 +9,8 @@
 #
 # Not listed, so their conflicts still go to the change's session:
 # - packages/{convex,playground}/convex/_generated/**: Convex's codegen writes
-#   them, and it reads a deployment, not only the tree.
+#   them, and it reads a deployment, not only the tree. Convex's api.d.ts is
+#   listed: with no components mounted it follows from the modules alone.
 # - packages/playground/convex/lib/sdk.generated.ts: scripts/build-sdk.ts
 #   bundles the installed Convex client into it, so its output follows
 #   node_modules as much as the tree; not checked to reproduce from a tree.
@@ -33,3 +34,7 @@ run = "bun packages/cli/scripts/gen-change-graph-fixture.ts"
 [[generated]]
 paths = ["packages/web/lib/line/__tests__/pipelines.fixture.generated.ts"]
 run = "bun packages/web/scripts/gen-pipeline-fixtures.ts"
+
+[[generated]]
+paths = ["packages/convex/convex/_generated/api.d.ts"]
+run = "bun packages/convex/scripts/generated-api.ts"
