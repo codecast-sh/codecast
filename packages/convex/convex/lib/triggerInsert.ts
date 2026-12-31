@@ -198,6 +198,7 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
     max_retries: args.max_retries ?? DEFAULT_MAX_RETRIES,
     run_count: 0,
     created_at: now,
+    touched_at: now,
     ...(args.display_summary ? { display_summary: args.display_summary, summary_for_person: true } : {}),
   });
   // A schedule that names a session (it injects into it, or it made the schedule) is something outside the session.

@@ -908,7 +908,7 @@ export const CLIENT_SYNC_REGISTRY = {
     localFirst: true,
     // A project's new source paints a stub keyed by its client_key; the server row carrying it supersedes it.
     sync: { altKey: "client_key" },
-    feeds: ["agentTasks.webList"],
+    feeds: ["agentTasks.webList", "triggerFeed.webListChanged"],
   },
   // The roster's blind spot, filled: triggers armed under ANOTHER account (a
   // remote daemon's bot login) that drive a conversation the viewer can see.

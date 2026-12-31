@@ -1304,6 +1304,7 @@ import type * as transcriptLease from "../transcriptLease.js";
 import type * as transcripts from "../transcripts.js";
 import type * as transcriptsScribe from "../transcriptsScribe.js";
 import type * as treeSnapshots from "../treeSnapshots.js";
+import type * as triggerFeed from "../triggerFeed.js";
 import type * as usageCalibration from "../usageCalibration.js";
 import type * as usageDays from "../usageDays.js";
 import type * as userMessagesFilter from "../userMessagesFilter.js";
@@ -2638,6 +2639,7 @@ declare const fullApi: ApiFromModules<{
   transcripts: typeof transcripts;
   transcriptsScribe: typeof transcriptsScribe;
   treeSnapshots: typeof treeSnapshots;
+  triggerFeed: typeof triggerFeed;
   usageCalibration: typeof usageCalibration;
   usageDays: typeof usageDays;
   userMessagesFilter: typeof userMessagesFilter;

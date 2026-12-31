@@ -54,6 +54,23 @@ export async function followArmedTrigger(ctx: TaskCtx, conversationId: Id<"conve
   await ctx.db.patch(conversationId, { armed_trigger_kind: after });
 }
 
+// How long word of a departure stays readable: past any window still open on an old cursor.
+const DEPARTURE_KEPT_MS = 30 * 24 * 3_600_000;
+
+/** Leave word that a trigger is no longer this account's, for its windows that watch only changes (triggerFeed.webListChanged). */
+async function noteDeparture(ctx: TaskCtx, userId: Id<"users">, taskId: Id<"agent_tasks">): Promise<void> {
+  const now = Date.now();
+  await ctx.db.insert("agent_task_departures", { user_id: userId, task_id: taskId, departed_at: now });
+  const old = await ctx.db.query("agent_task_departures").withIndex("by_user_departed", (q: any) => q.eq("user_id", userId).lt("departed_at", now - DEPARTURE_KEPT_MS)).take(20);
+  for (const d of old) await ctx.db.delete(d._id);
+}
+
+/** Delete a trigger's row. Its history and its home's armed marker are the caller's. */
+export async function deleteTaskRow(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<void> {
+  await ctx.db.delete(task._id);
+  await noteDeparture(ctx, task.user_id, task._id);
+}
+
 // Patch a trigger and keep its home's armed_trigger_kind in step, and its new
 // home's when the patch moves it.
 export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: Record<string, any>, refreshHomes?: Set<Id<"conversations">>) {
@@ -77,7 +94,7 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   const newHome = moved.originating_conversation_id;
   const after = armedTriggerKindFor([moved]);
   const ends = triggerSpent(moved.status) && !triggerSpent(stored.status);
-  await ctx.db.patch(task._id, patch);
+  await ctx.db.patch(task._id, { ...patch, touched_at: Date.now() });
   if (refreshHomes) {
     if (home) refreshHomes.add(home);
     if (newHome) refreshHomes.add(newHome);
@@ -89,6 +106,7 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
     if (home) await followArmedTrigger(ctx, home, before, "none");
     if (newHome) await followArmedTrigger(ctx, newHome, "none", after);
   }
+  if (patch.user_id && String(patch.user_id) !== String(stored.user_id)) await noteDeparture(ctx, stored.user_id, task._id);
   // A run session the schedule now names as its last: the schedule's link must never dangle (a temporary session is made permanent).
   if (patch.last_run_conversation_id) await makePermanent(ctx, patch.last_run_conversation_id, triggerSpent(next.status) ? "task" : "schedule");
   await followShepherdTrigger(ctx, task, next.status);

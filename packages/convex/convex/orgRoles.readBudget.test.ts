@@ -296,9 +296,9 @@ const STOPS = {
 
 const seatNow = (s: Seat): Promise<any> => s.t.run(async (ctx: any) => (await ctx.db.get((await ctx.db.get(s.role)).anchor_id)).conversation_id);
 
-/** A trigger without what a move may change: where it points. */
+/** A trigger without what a move may change: where it points, and when it was touched. */
 function settings(row: any) {
-  const { updated_at: _u, hosted_home: _h, ...rest } = row;
+  const { updated_at: _u, touched_at: _t, hosted_home: _h, ...rest } = row;
   for (const k of POINTERS) delete rest[k];
   return rest;
 }
