@@ -155,13 +155,15 @@ describe("planJobs", () => {
     expect(cli.every((s) => s.argv.includes("--parallel=4"))).toBe(true);
   });
 
-  test("a change to a file the perf budgets draw runs them; one they never import leaves them to --full", () => {
-    const perf = (changed: string[]) => plan(changed)["test-web"].steps.some((s) => s.name.startsWith("Perf budgets (web)"));
-    expect(perf(["packages/web/components/priorities/Items.tsx"])).toBe(true);
+  // One plan per test: each walks the import graph for many seconds, and four under one timeout ran out on a busy runner.
+  test.each([
+    ["packages/web/components/priorities/Items.tsx", true],
     // Transcript rows the switch and append budgets count, outside packages/web.
-    expect(perf(["packages/shared/render/toolVisual.ts"])).toBe(true);
-    expect(perf(["packages/web/components/EmailVerificationForm.tsx"])).toBe(false);
-    expect(perf(["packages/web/lib/__tests__/navTrail.test.ts"])).toBe(false);
+    ["packages/shared/render/toolVisual.ts", true],
+    ["packages/web/components/EmailVerificationForm.tsx", false],
+    ["packages/web/lib/__tests__/navTrail.test.ts", false],
+  ])("a change to a file the perf budgets draw runs them; one they never import leaves them to --full: %s", (changed, runs) => {
+    expect(plan([changed])["test-web"].steps.some((s) => s.name.startsWith("Perf budgets (web)"))).toBe(runs);
   });
 
   test("--no-typecheck leaves typechecking to CI and plans the rest as before", () => {
