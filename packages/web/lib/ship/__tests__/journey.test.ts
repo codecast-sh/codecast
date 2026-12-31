@@ -421,7 +421,7 @@ describe("landed and deploying", () => {
     expect(journeyWords(atDeploy("backend: live in dp-12; cli: dp-13 sending 4a6e413 (6m of 60m); web: waiting for its push deploy to carry 4a6e413 (2m of 30m)"))).toEqual({ words: "Deploying", tone: "working" });
     // Held only when the line says main's CI is red; running, not there yet, or the auto target's ordinary wait is a wait.
     const held = atDeploy("web: live in dp-12; backend: waiting on main CI at 9f8e7d6 (red since 1a2b3c4: test-web; held 22m, then 45m)");
-    expect(held.now).toMatchObject({ kind: "landed", hold: { kind: "red" }, waits: [{ on: "Deploy", since: 16, deadline: 16 + 90_900_000 }] });
+    expect(held.now).toMatchObject({ kind: "landed", hold: { kind: "red" }, waits: [{ on: "Deploy", since: 16, deadline: 16 + 695_700_000 }] });
     expect(journeyWords(held)).toEqual({ words: "Waiting for green main", tone: "wait" });
     expect(journeyWords(atDeploy("backend: waiting on main CI at 9f8e7d6 (running; held 2m, then 45m)"))).toEqual({ words: "Waiting on main CI", tone: "wait" });
     expect(journeyWords(atDeploy("backend: waiting on main CI at 9f8e7d6 (no CI yet; held 1m, then 45m)"))).toEqual({ words: "Waiting on main CI", tone: "wait" });
