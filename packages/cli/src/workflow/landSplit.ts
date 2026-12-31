@@ -100,7 +100,7 @@ async function judgeOnce(o: Parameters<typeof judgeLanding>[0]): Promise<{ code:
   const mates = batch ? await batchMates(batch) : [];
   const proven = batch ? await provenStack({ ...batch, mates, runner: o.gate!.name }) : null;
   const names = (top: string) => { if (batch) nameTop(o.exec, o.at, o.runId, top, o.log); };
-  if (proven && "top" in proven) { forgetMates(o.exec, o.at, mates); names(proven.top); return proven; }
+  if (proven && "names" in proven) { forgetMates(o.exec, o.at, mates); names(proven.top); return proven; }
   const running = !!proven && "running" in proven, ready = proven && "stacked" in proven ? proven.stacked : undefined;
   const alone = running || !mates.length || (mates.length < WORTH_A_RUN && await ownPass({ ...batch!, runner: o.gate!.name }));
   if (alone) forgetMates(o.exec, o.at, mates);
