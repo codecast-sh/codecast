@@ -66,6 +66,12 @@ beforeEach(() => {
   fs.mkdirSync(bin);
   writeFakeSsh(bin);
   process.env.PATH = `${bin}:${process.env.PATH}`;
+  // The tools step asks the login shell for the version of every CLI on this machine (readLaptopCliVersions). A CI
+  // runner has gcloud, aws and kubectl, whose first start took the 30 s a test here has: this shell knows none.
+  const shell = path.join(dir, "shell", "bash");
+  write(path.dirname(shell), "bash", "#!/bin/sh\nexit 0\n");
+  fs.chmodSync(shell, 0o755);
+  process.env.SHELL = shell;
   process.env.CLOUD_TEST_LOG = path.join(dir, "ssh.log");
   process.env.CLOUD_TEST_BUNDLE = path.join(dir, "received.bundle");
   process.env.CLOUD_TEST_CAST_COMMAND = `${shq(process.execPath)} ${shq(path.resolve(import.meta.dir, "../main.ts"))}`;
