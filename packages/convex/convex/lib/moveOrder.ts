@@ -8,7 +8,7 @@
 //
 // The machine left answers within seconds (settleRelease). One that has gone quiet has no agent answering any more, so
 // the start goes out at once. One that is up and does not answer keeps the session: sessionArrival.ts hands it back.
-import { isMachineSwitchNotice } from "@codecast/shared/contracts";
+import { isClosedSession, isMachineSwitchNotice } from "@codecast/shared/contracts";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
@@ -71,6 +71,15 @@ async function close(ctx: Ctx, id: Id<"daemon_commands">, error: string): Promis
   if (row && !row.executed_at) await ctx.db.patch(id, { executed_at: Date.now(), error, held_for_move: undefined });
 }
 
+/** A session on its way back to `deviceId` is not to be ended there by a release that machine has not picked up. */
+async function closeUnreadReleases(ctx: Ctx, conv: Conv, deviceId: string): Promise<void> {
+  const place = conv.left_places?.find((p) => p.device_id === deviceId);
+  if (!place) return;
+  const pending: Doc<"daemon_commands">[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", place.user_id).eq("executed_at", undefined))
+    .filter((q: any) => q.and(q.eq(q.field("command"), "release_session"), q.eq(q.field("target_device_id"), deviceId))).collect();
+  for (const c of pending) if (!c.claimed_at && JSON.parse(c.args || "{}").conversation_id === conv._id) await close(ctx, c._id, "superseded");
+}
+
 /**
  * A new move ends the wait of the one before it. Its start is closed. What it waited on still counts, unless the session
  * goes back to that very machine before it picked the release up: then its agent never stopped, and the release is
@@ -78,6 +87,7 @@ async function close(ctx: Ctx, id: Id<"daemon_commands">, error: string): Promis
  * waiting; else `on` is the release the new start has to wait on, if any.
  */
 export async function supersedeMoveWait(ctx: Ctx, conv: Conv, toDeviceId: string): Promise<Superseded | null> {
+  await closeUnreadReleases(ctx, conv, toDeviceId);
   const wait = conv.move_wait;
   if (!wait) return null;
   await close(ctx, wait.start, "superseded");
@@ -105,9 +115,23 @@ export async function holdStartForRelease(
   await ctx.scheduler?.runAfter(MOVE_WAIT_CHECK_MS, internal.sessionArrival.checkMoveWait, { conversation_id: conversationId, release: on.release });
 }
 
+/** Whether a person killed or closed the session after `at`, and has not brought it back. */
+export function stoppedSince(conv: Conv, at: number): boolean {
+  return (conv.inbox_killed_at ?? 0) >= at || (isClosedSession(conv) && conv.inbox_closed_at! >= at);
+}
+
+/** A killed or closed session is not started by the move it was in. The machine it left still ends its agent. */
+export async function dropMoveWait(ctx: Ctx, conversationId: Id<"conversations">): Promise<void> {
+  const conv: Conv | null = await ctx.db.get(conversationId);
+  if (!conv?.move_wait) return;
+  await close(ctx, conv.move_wait.start, "session_stopped");
+  await ctx.db.patch(conv._id, { move_wait: undefined });
+}
+
 /** The held start goes out, and the waiting messages with it. */
 export async function endMoveWait(ctx: Ctx, conv: Conv): Promise<void> {
   if (!conv.move_wait) return;
+  if (stoppedSince(conv, conv.move_wait.at)) return dropMoveWait(ctx, conv._id);
   await ctx.db.patch(conv.move_wait.start, { held_for_move: undefined });
   await ctx.db.patch(conv._id, { move_wait: undefined });
 }

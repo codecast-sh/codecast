@@ -3638,7 +3638,7 @@ export const getMyPendingCommands = query({
         : new Set<string>();
 
     const unwanted = new Set<string>();
-    for (const c of commands) if (c.waits_for_device && !(await stillWaitedFor(ctx, c))) unwanted.add(c._id);
+    for (const c of commands) if (c.waits_for_device && (!args.device_id || c.target_device_id === args.device_id) && !(await stillWaitedFor(ctx, c))) unwanted.add(c._id);
 
     return commands
       .filter((c) => (c.waits_for_device ? !unwanted.has(c._id) : now - c._creationTime < COMMAND_TTL_MS))

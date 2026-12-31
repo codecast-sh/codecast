@@ -84,7 +84,7 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
       getProjectInfo: async () => { throw new Error("offline"); },
       pinForResume: async () => { throw new Error("offline"); },
       getConversationOwnerInfo: async (_: string, o?: { strict?: boolean }) => { if (opts.offline && o?.strict) throw new Error("offline"); return { ownerDeviceId: "device-2" }; },
-      handBackMove: async (id: string) => { handBacks.push(id); return opts.handsBackTo ?? null; },
+      handBackMove: async (id: string, commandId: string) => { handBacks.push(`${id} for ${commandId}`); return opts.handsBackTo ?? null; },
       claimConversationForStart: async () => ({ won: true }),
       claimSession: async () => {}, registerManagedSession: async () => {}, createSessionNotification: async () => {}, markSessionActive: async () => {}, updateSessionAgentStatus: async () => {},
     },

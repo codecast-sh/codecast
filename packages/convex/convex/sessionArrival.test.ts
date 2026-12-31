@@ -6,6 +6,8 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import { formatMachineSwitchNotice, parseMachineSwitchNotice } from "@codecast/shared/contracts";
+import { applyHideTransition } from "./cleanup";
+import { killConversation } from "./conversations";
 import { performReassignToDevice, performReparentSessionToDevice } from "./devices";
 import { MOVE_HAND_BACK_MS, MOVE_WAIT_MAX_MS } from "./lib/moveOrder";
 import { collectDeliverableForOwner } from "./lib/deliverableRead";
@@ -175,16 +177,107 @@ test("a session the new machine cannot bring up goes back while the old one is u
   const w = await world();
   await w.move("new-box");
   await w.answer("old-box");
-  expect(await w.me.mutation(anyApi.sessionArrival.handBack, { conversation_id: w.conv, device_id: "third-box" })).toEqual({ handed_back: false });
-  expect(await w.me.mutation(anyApi.sessionArrival.handBack, { conversation_id: w.conv, device_id: "new-box" })).toEqual({ handed_back: true, to: "old-box" });
+  const command_id = (await w.last("resume_session", "new-box"))._id;
+  expect(await w.me.mutation(anyApi.sessionArrival.handBack, { conversation_id: w.conv, device_id: "third-box", command_id })).toEqual({ handed_back: false });
+  expect(await w.me.mutation(anyApi.sessionArrival.handBack, { conversation_id: w.conv, device_id: "new-box", command_id })).toEqual({ handed_back: true, to: "old-box" });
   expect((await w.row()).owner_device_id).toBe("old-box");
   // It does not ask to go back a second time.
   expect(JSON.parse((await w.last("resume_session", "old-box")).args).moved).toBeUndefined();
 
   const gone = await world({ oldSeenMs: 10 * 60_000 });
   await gone.move("new-box");
-  expect(await gone.me.mutation(anyApi.sessionArrival.handBack, { conversation_id: gone.conv, device_id: "new-box" })).toEqual({ handed_back: false });
+  expect(await gone.me.mutation(anyApi.sessionArrival.handBack, { conversation_id: gone.conv, device_id: "new-box", command_id: (await gone.last("resume_session", "new-box"))._id })).toEqual({ handed_back: false });
   expect((await gone.row()).owner_device_id).toBe("new-box");
+});
+
+test("a move that has completed cannot be handed back, nor one still waiting", async () => {
+  const w = await world();
+  await w.move("new-box");
+  const resume = await w.last("resume_session", "new-box");
+  const ask = () => w.me.mutation(anyApi.sessionArrival.handBack, { conversation_id: w.conv, device_id: "new-box", command_id: resume._id });
+  expect(await ask()).toEqual({ handed_back: false });
+  await w.answer("old-box");
+  await w.t.run((ctx) => ctx.db.patch(resume._id, { executed_at: Date.now(), result: "{}" }));
+  expect(await ask()).toEqual({ handed_back: false });
+  expect((await w.row()).owner_device_id).toBe("new-box");
+});
+
+test("another person's machine takes it back only when they share that machine", async () => {
+  for (const shared of [false, true]) {
+    const w = await world();
+    const ben = await w.t.run(async (ctx) => {
+      const user = await ctx.db.insert("users", { name: "Ben" });
+      const team = await ctx.db.insert("teams", { name: "Team", created_at: 1 } as any);
+      for (const u of [w.user, user]) await ctx.db.insert("team_memberships", { user_id: u, team_id: team, role: "member", joined_at: 1 } as any);
+      await ctx.db.insert("devices", { user_id: user, device_id: "ben-box", label: "ben-box", platform: "linux", last_seen: Date.now() } as any);
+      if (shared) await ctx.db.insert("device_shares", { user_id: w.user, device_id: "old-box", team_id: team, shared_at: 1 } as any);
+      await ctx.db.patch(w.conv, { team_id: team, workspace: `team:${team}`, is_private: false, team_visibility: "full" } as any);
+      return user;
+    });
+    await w.t.run((ctx) => performReparentSessionToDevice(ctx, ben, { session_id: String(w.conv), device_id: "ben-box" }));
+    await w.answer("old-box");
+    const resume = await w.last("resume_session", "ben-box");
+    expect(String((await w.row()).user_id)).toBe(String(ben));
+    const back = await w.t.withIdentity({ subject: `${ben}|test` }).mutation(anyApi.sessionArrival.handBack, { conversation_id: w.conv, device_id: "ben-box", command_id: resume._id });
+    expect(back.handed_back).toBe(shared);
+    expect((await w.row()).owner_device_id).toBe(shared ? "old-box" : "ben-box");
+    expect(!!(await w.last("resume_session", "old-box"))).toBe(shared);
+  }
+});
+
+const stops = {
+  kill: (w: Awaited<ReturnType<typeof world>>) => w.t.run((ctx) => killConversation(ctx, w.user, { conversation_id: w.conv, mark_completed: true })),
+  close: (w: Awaited<ReturnType<typeof world>>) => w.t.run(async (ctx) => {
+    const at = Date.now();
+    const doc = await ctx.db.get(w.conv);
+    await ctx.db.patch(w.conv, { inbox_dismissed_at: at });
+    await applyHideTransition(ctx, doc, { inbox_dismissed_at: at }, { close: true, forceKill: true });
+  }),
+};
+for (const [how, stop] of Object.entries(stops)) {
+  test(`${how} during the wait: the held start is closed, and nothing brings the session back`, async () => {
+    const w = await world();
+    await w.t.run((ctx) => ctx.db.insert("messages", { conversation_id: w.conv, role: "user", content: "go", timestamp: 1 } as any));
+    await w.move("new-box");
+    const { move_wait } = await w.row();
+    await stop(w);
+    const stopped = await w.row();
+    expect(stopped.move_wait).toBeUndefined();
+    const start = await w.last("resume_session", "new-box");
+    expect(start).toMatchObject({ error: "session_stopped", executed_at: expect.any(Number) });
+    // The machine it left is still told to end its agent.
+    expect((await w.last("release_session", "old-box")).executed_at).toBeUndefined();
+
+    await w.t.mutation(anyApi.sessionArrival.checkMoveWait, { conversation_id: w.conv, release: move_wait.release });
+    await w.answer("old-box");
+    expect(await w.me.mutation(anyApi.sessionArrival.handBack, { conversation_id: w.conv, device_id: "new-box", command_id: start._id })).toEqual({ handed_back: false });
+    expect(await w.row()).toMatchObject({ owner_device_id: "new-box", status: stopped.status });
+    expect((await w.commands()).filter((c) => c.command === "resume_session" && !c.executed_at)).toEqual([]);
+  });
+}
+
+test("killed while the new machine is resuming it: not handed back. A restart afterwards still starts it", async () => {
+  const w = await world();
+  await w.move("new-box");
+  await w.answer("old-box");
+  const resume = await w.last("resume_session", "new-box");
+  await stops.kill(w);
+  expect(await w.me.mutation(anyApi.sessionArrival.handBack, { conversation_id: w.conv, device_id: "new-box", command_id: resume._id })).toEqual({ handed_back: false });
+
+  const again = await world();
+  await again.move("new-box");
+  await stops.kill(again);
+  await again.me.mutation(anyApi.conversations.restartSession, { conversation_id: again.conv });
+  const fresh = await again.last("resume_session", "new-box");
+  expect(fresh.executed_at).toBeUndefined();
+  expect(fresh.held_for_move).toBeUndefined();
+});
+
+test("a release its machine never read is closed once the session goes back there", async () => {
+  const w = await world({ oldSeenMs: 10 * 60_000 });
+  await w.move("new-box");
+  await w.move("old-box");
+  expect(await w.last("release_session", "old-box")).toMatchObject({ error: "superseded" });
 });
 
 /** The calls a machine's daemon makes, with its person's token. */
