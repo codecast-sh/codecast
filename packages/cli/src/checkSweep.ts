@@ -12,12 +12,23 @@
  * Never a folder a watcher runs in (a state.json whose pid is alive), nor one written in the last hour, nor anything
  * that is not a plain directory named like a checkout's: peaks/, queue/, the lock and the logs stay. Symlinks are
  * neither followed nor counted. What it clears, and how much, goes to SWEEP_LOG.
+ *
+ * It removes only while REMOVE is on and the machine is known to have no reservation (machineMayRemove); otherwise it
+ * logs what it would remove.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { checkHome } from "./checkPlaces.js";
 import { isPidAlive } from "./pidAlive.js";
+import { readOwnReservation, type OwnReservation } from "./workspace/ownReservation.js";
+
+/**
+ * Off: the sweep decides as it would and logs "would remove", and removes nothing. The stop on deletions on every
+ * machine (Ashot, Dec 27, 2026) stands until a person lifts it; only a reviewed change after that yes turns this on.
+ * Nothing else does: no flag, setting or environment variable.
+ */
+const REMOVE = false;
 
 export const CHECKOUT_FILE = "checkout";
 export const SWEEP_LOG = "sweep.log";
@@ -118,14 +129,34 @@ function watcherRuns(treeDir: string, alive: (pid: number) => boolean): boolean 
   return false;
 }
 
-export type SweepResult = { removed: Array<{ name: string; reason: "checkout gone" | "unused"; bytes: number }>; kept: number };
+export type SweepResult = {
+  /** The folders this pass chose, with why and how big. */
+  folders: Array<{ name: string; reason: "checkout gone" | "unused"; bytes: number }>;
+  kept: number;
+  /** Whether it removed them; otherwise it only logged what it would remove, and why not. */
+  removes: boolean;
+  why?: string;
+};
 
-/** One pass over the cache. */
-export function sweepTypecheckCache(o: { home?: string; now?: number; alive?: (pid: number) => boolean } = {}): SweepResult {
+/**
+ * Whether this machine may remove anything, read from the file the daemon keeps of its reservation (ownReservation.ts,
+ * no server call). Only a machine known to have no reservation may: one kept for its records or reserved for anything
+ * else (recovery, CI, off) keeps every folder, and so does one whose reservation was never read here.
+ */
+export function machineMayRemove(own: OwnReservation = readOwnReservation()): { may: boolean; why?: string } {
+  if (!own.known) return { may: false, why: "this machine's reservation is unknown" };
+  if (own.reservedFor !== null) return { may: false, why: `this machine is reserved (${own.reservedFor.slice(0, 80)})` };
+  return { may: true };
+}
+
+/** One pass over the cache. It removes only when asked to and the machine is not reserved; else it logs. */
+export function sweepTypecheckCache(o: { home?: string; now?: number; alive?: (pid: number) => boolean; remove?: boolean; machine?: () => { may: boolean; why?: string } } = {}): SweepResult {
   const home = o.home ?? checkHome();
   const now = o.now ?? Date.now();
   const alive = o.alive ?? isPidAlive;
-  const out: SweepResult = { removed: [], kept: 0 };
+  const asked = o.remove ?? REMOVE;
+  const machine = asked ? (o.machine ?? machineMayRemove)() : { may: false, why: "removal is off in this version" };
+  const out: SweepResult = { folders: [], kept: 0, removes: machine.may, ...(machine.why ? { why: machine.why } : {}) };
   let entries: fs.Dirent[] = [];
   try {
     entries = fs.readdirSync(home, { withFileTypes: true });
@@ -148,17 +179,22 @@ export function sweepTypecheckCache(o: { home?: string; now?: number; alive?: (p
       out.kept++;
       continue;
     }
-    try {
-      fs.rmSync(treeDir, { recursive: true, force: true });
-      out.removed.push({ name: entry.name, reason, bytes });
-    } catch {
-      out.kept++;
+    if (out.removes) {
+      try {
+        fs.rmSync(treeDir, { recursive: true, force: true });
+      } catch {
+        out.kept++;
+        continue;
+      }
     }
+    out.folders.push({ name: entry.name, reason, bytes });
   }
-  if (out.removed.length) {
-    const total = out.removed.reduce((n, r) => n + r.bytes, 0);
-    const lines = out.removed.map((r) => `${new Date(now).toISOString()} removed ${r.name} (${r.reason}, ${(r.bytes / 1048576).toFixed(1)} MB)`);
-    lines.push(`${new Date(now).toISOString()} swept ${out.removed.length} folders, ${(total / 1048576).toFixed(1)} MB, kept ${out.kept}`);
+  if (out.folders.length) {
+    const at = new Date(now).toISOString();
+    const verb = out.removes ? "removed" : "would remove";
+    const total = out.folders.reduce((n, r) => n + r.bytes, 0);
+    const lines = out.folders.map((r) => `${at} ${verb} ${r.name} (${r.reason}, ${(r.bytes / 1048576).toFixed(1)} MB)`);
+    lines.push(`${at} ${verb} ${out.folders.length} folders, ${(total / 1048576).toFixed(1)} MB, kept ${out.kept}${out.why ? `; nothing removed: ${out.why}` : ""}`);
     try {
       fs.appendFileSync(path.join(home, SWEEP_LOG), `${lines.join("\n")}\n`);
     } catch {}
