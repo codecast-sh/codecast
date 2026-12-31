@@ -15,6 +15,7 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Element", 
 }
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
+const { useInboxStore } = await import("../../../store/inboxStore");
 const { MachinePoolRow } = await import("../../../app/settings/devices/page");
 const convex = offlineConvexClient("https://example.convex.cloud");
 
@@ -29,8 +30,8 @@ const text = () => document.body.textContent ?? "";
 const press = (label: string) => act(async () => {
   [...document.querySelectorAll("button")].find((b) => b.textContent?.includes(label))!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
 });
-const show = (machines: any[]) => act(async () => root.render(
-  <ConvexProvider client={convex}><MemoryRouter><MachinePoolRow pool={{ name: "Codecast Worker", machines }} names={new Map()} /></MemoryRouter></ConvexProvider>,
+const show = (machines: any[], team?: string) => act(async () => root.render(
+  <ConvexProvider client={convex}><MemoryRouter><MachinePoolRow pool={{ key: "Codecast Worker", name: "Codecast Worker", team, machines }} names={new Map()} /></MemoryRouter></ConvexProvider>,
 ));
 
 beforeEach(() => {
@@ -62,4 +63,22 @@ test("opening the machine shows the key to copy ahead of its settings", async ()
   await press("Codecast Worker 1");
   expect(text()).toContain("This machine needs access to app");
   expect(text().indexOf("ssh-ed25519")).toBeLessThan(text().indexOf("SSH host"));
+});
+
+test("choosing a team files every machine of the pool, and a pool with a team offers to add the one left out", async () => {
+  const filed: unknown[] = [];
+  const before = useInboxStore.getState();
+  useInboxStore.setState({ teams: [{ _id: "t1", name: "Acme" }, { _id: "t2", name: "Other" }], setRoutingPool: (...a: unknown[]) => { filed.push(a); } } as any);
+  try {
+    const pool = { team: "t1", name: "Codecast Worker" };
+    await show([worker(1), worker(2, { reserved_for: "records" })]);
+    await press("Codecast Worker");
+    const select = document.querySelector<HTMLSelectElement>("[data-pool-team] select")!;
+    await act(async () => { select.value = "t1"; select.dispatchEvent(new dom.window.Event("change", { bubbles: true })); });
+    expect(filed.splice(0)).toEqual([["w1", pool], ["w2", pool]]);
+    await show([worker(1, { routing_pool: pool }), worker(3)], "t1");
+    expect(text()).toContain("Acme");
+    await press("Add 1");
+    expect(filed).toEqual([["w3", pool]]);
+  } finally { useInboxStore.setState({ teams: before.teams, setRoutingPool: before.setRoutingPool } as any); }
 });
