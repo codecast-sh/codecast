@@ -230,7 +230,7 @@ import { shellWords } from "./bunIsolation.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { runCastCommand } from "./runCastCommand.js";
 import { transcriptRebuild, type TranscriptRebuild } from "./transcriptRebuild.js";
-import { dropResumeInFlight, lookThenClaim, noteResumeCancelled, noteResumeStopped, noteSessionRenamed, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeClaim, resumeInFlight, resumeInFlightStarted, resumeOrRepair, resumeReadinessPollMs, resumeStallsForTests, sessionIdsOf, SessionMap, stopWatch, type ResumeClaim } from "./resumeClaim.js";
+import { dropResumeInFlight, forgetResumeInFlight, lookThenClaim, noteResumeCancelled, noteResumeStopped, noteSessionRenamed, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeClaim, resumeInFlight, resumeInFlightStarted, resumeOrRepair, resumeReadinessPollMs, resumeStallsForTests, sessionIdsOf, SessionMap, stopWatch, type ResumeClaim } from "./resumeClaim.js";
 export { MAX_RESUME_READINESS_POLL_MS, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepair, resumeReadinessPollMs } from "./resumeClaim.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
@@ -6507,7 +6507,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
     log(`[backend-switch] ${conversationId.slice(0, 12)} stays put: ${outcome.message}`);
     return { error: outcome.message };
   }
-  if (outcome.fellBack) syncServiceRef?.setSessionError(conversationId, `Could not start the direct connection, so this session runs in the terminal: ${outcome.fellBack}`).catch(logConvexFailure);
+  if (outcome.fellBack) await (await import("./claudeSdk/forkNotice.js")).sayBackendFallback(syncServiceRef, conversationId, outcome.fellBack, log);
   log(`[backend-switch] ${conversationId.slice(0, 12)} (${shortId(sessionId)}) runs on ${outcome.backend}${outcome.already ? " (already)" : ""}`);
   return { result: JSON.stringify({ backend: outcome.backend, ...(outcome.already ? { already: true } : {}), ...(outcome.fellBack ? { fell_back: outcome.fellBack } : {}) }) };
 }
@@ -26132,8 +26132,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
       }
     }
     if (resumeInFlight.get(sessionId) === existing) {
-      resumeInFlight.delete(sessionId);
-      resumeInFlightStarted.delete(sessionId);
+      forgetResumeInFlight(sessionId);
     }
     return autoResumeSession(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
   }
@@ -26185,14 +26184,14 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
   resumeInFlight.set(sessionId, promise);
   resumeInFlightStarted.set(sessionId, Date.now());
   try {
-    return await promise;
+    const [resumed, notice] = await Promise.all([promise, import("./claudeSdk/forkNotice.js")]);
+    return notice.sayForkNotices(resumed, conversationId, { server: syncServiceRef, log });
   } finally {
     claim.release();
     rebuild.settle();
     if (resumeInFlight.get(sessionId) === promise) {
       lastResumeAt.set(resumedAs(sessionId, conversationId), Date.now());
-      resumeInFlight.delete(sessionId);
-      resumeInFlightStarted.delete(sessionId);
+      forgetResumeInFlight(sessionId);
     }
     releaseAccountResume?.();
   }
@@ -26290,7 +26289,7 @@ export const ensureReparentedCheckoutForTests = ensureReparentedCheckout;
 export const hibernationConcurrencyForTests = {
   sendAgentStatus, executeCommandBatch, serializeSessionStatus, sessionStatusQueues, sessionStatusWrites,
   pendingHibernationStamps, hibernationStampWrites, hibernationStampCleared,
-  pendingOpenTaskReports, resumeInFlight, resumeInFlightStarted, autoResumeSession, heartbeatHealthCheck, accountLifecycleGate,
+  pendingOpenTaskReports, resumeInFlight, resumeInFlightStarted, autoResumeSession, repairAndResumeSession, heartbeatHealthCheck, accountLifecycleGate,
   hibernationInFlight, hibernationEvidenceJobs, abandonedEvidenceJobs, subagentActivityByParent, tmuxTargetLocks,
   freshClaims: (pid: number, registryDir: string) => hookClaimsForPid(pid, { fresh: true, registryDir }),
   setResumeInner: (fn: typeof autoResumeSessionInner | null) => { resumeInnerForTests = fn; },

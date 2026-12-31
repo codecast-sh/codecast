@@ -16,6 +16,7 @@
 //     `FORK_BATCH_MAX_BYTES` of message body bytes (whichever hits first),
 //     so it stays under Convex's per-transaction limits.
 
+import { isSessionNoticeUuid } from "@codecast/shared/contracts/sessionNotice";
 import type { Id } from "./_generated/dataModel";
 import { earlySummaryPatch } from "./lib/conversationRead";
 
@@ -170,6 +171,11 @@ export async function advanceForkCopy(
     // First message always goes regardless of size, so we make progress even
     // if a single message body somehow exceeds the per-batch byte cap.
     if (copied > 0 && bytes + sz > FORK_BATCH_MAX_BYTES) break;
+    // A notice says how ONE session opened (a fork that could not keep its account): a later fork does not inherit it.
+    if (isSessionNoticeUuid(msg.message_uuid)) {
+      lastTs = msg.timestamp;
+      continue;
+    }
     const copyId = await ctx.db.insertMessage({
       conversation_id: forkId,
       from_user_id: msg.from_user_id,
