@@ -8,6 +8,7 @@ import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
+import { quiet } from "./scheduledJobs.testkit";
 
 export type User = Id<"users">;
 export const TITLE = "Paint the office blue or green?";
@@ -46,14 +47,13 @@ export async function world() {
       }),
     ) as Promise<Id<"conversations">>;
   const post = async (path: string, body: Record<string, unknown>) => {
+    // A page file is stored outside any transaction, so a job that starts meanwhile takes the write down with it.
+    await quiet(t, 1000);
     const res = await t.fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token, ...body }) });
     return { status: res.status, body: await res.json() };
   };
-  /** Lets the jobs a call queued finish: convex-test keeps one transaction for the whole world, so a job still running takes a page file's write down with it. */
-  const settled = async () => { await new Promise((done) => setTimeout(done, 5)); await t.finishInProgressScheduledFunctions(); };
   /** What `cast decide --report` sends for a page file. */
   const publish = async (conv: Id<"conversations">, extra: Record<string, unknown> = {}) => {
-    await settled();
     const res = await post("/cli/artifacts/publish", { title: TITLE, content: BODY, source_path: "/w/page.html", session_ref: String(conv), access: { card_only: true }, ...extra });
     expect(res.body.error).toBeUndefined();
     return res.body as { slug: string; owner_key: string; card_only: boolean; version: number };
