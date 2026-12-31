@@ -36,6 +36,16 @@ test("a deleted trigger is named as departed to its owner alone", async () => {
   expect((await ask(db, before - 1, "user_2")).departed).toEqual([]);
 });
 
+test("a deletion clears the account's departures older than a month", async () => {
+  const db = world([row(1)]);
+  const old = Date.now() - 31 * 24 * 3_600_000;
+  await db.insert("agent_task_departures", { user_id: "user_1", task_id: "t8", departed_at: old });
+  await db.insert("agent_task_departures", { user_id: "user_2", task_id: "t9", departed_at: old });
+  await deleteTaskRow({ db }, await db.get("t1"));
+  expect((await ask(db, 0)).departed.map((d: any) => d.id)).toEqual(["t1"]);
+  expect((await ask(db, 0, "user_2")).departed.map((d: any) => d.id)).toEqual(["t9"]);
+});
+
 test("a trigger handed to another account departs from the first and arrives at the second", async () => {
   const db = world([row(1)]);
   const before = Date.now();
