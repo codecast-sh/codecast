@@ -38,6 +38,8 @@ const SERVICES = new Set([
   "networkd-dispat", "polkitd", "postgres", "rsyslogd", "snapd", "sshd", "systemd", "systemd-journal", "systemd-logind", "systemd-network",
   "systemd-resolve", "systemd-udevd", "udisksd", "unattended-upgr",
 ]);
+/** Services passed over in their own unit alone: earlyoom runs as a user systemd makes up for it, packagekitd as root. */
+const IN_OWN_UNIT = new Map([["earlyoom", "/system.slice/earlyoom.service"], ["packagekitd", "/system.slice/packagekit.service"]]);
 /** Processes of this user that hide theirs as well, wherever they run. */
 const OWN_BY_NAME = new Set(["gpg-agent", "sshd"]);
 /** Root's half of an SSH login, which runs in the login's own session; newer systems use the second name. */
@@ -348,6 +350,7 @@ export function mayPassOver(p: HiddenProcess, me: number, services: Set<string> 
   if (p.uid === me && own.has(p.name)) return true;
   const at = lines(p.cgroup ?? "").find((l) => l.startsWith("0::"))?.slice(3) ?? "";
   if (p.uid === 0 && LOGIN.has(p.name) && new RegExp(`^/user\\.slice/user-${me}\\.slice/session-[^/]+\\.scope$`).test(at)) return true;
+  if (IN_OWN_UNIT.has(p.name)) return at === IN_OWN_UNIT.get(p.name);
   if (!services.has(p.name)) return false;
   if (at.includes("codecast")) return false;
   return at === "/init.scope" || /^\/system\.slice\/([^/]+\.slice\/)*[^/]+\.service(\/|$)/.test(at) || at.startsWith(`/user.slice/user-${me}.slice/user@${me}.service/`);
