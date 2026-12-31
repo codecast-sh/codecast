@@ -72,6 +72,7 @@ function countingDb(db: any) {
     calls: () => calls,
     queriesOf: (table: string) => byTable.get(table) ?? 0,
     docsOf: (table: string) => docsByTable.get(table) ?? 0,
+    gets: () => new Set(getsById.keys()),
     // Ids one execution got more than once: each duplicate is a read a shared memo saves.
     regets: () => [...getsById].filter(([, n]) => n > 1).map(([id]) => id),
   };
@@ -526,6 +527,28 @@ describe("buildAskingParents probes only children that could be asking", () => {
     const { asking, liftUntil } = await buildAskingParents({ db }, new Map([["P", [child]]]), maps as any, now);
     expect([...asking]).toEqual(["P"]);
     expect(liftUntil("P")).toBe(statusAt + AGENT_IDLE_GRACE_MS);
+  });
+});
+
+describe("what the liveness overlay reads once", () => {
+  test("the live pool takes the rows the scan already read, and newer decisions of the viewer's own runs are not read whole", async () => {
+    const fixture = light();
+    const now = Date.now();
+    // Live workers the subagent window returns, and cards their queue rows carry (asked of someone else).
+    const workers = fixture.data.conversations.filter((c: any) => c.is_subagent && c.user_id === ME && !c.inbox_adopted_at).slice(0, 50);
+    workers.forEach((c: any, i: number) => {
+      fixture.data.managed_sessions.push({ _id: `managed_sessions_w${i}`, session_id: c.session_id, conversation_id: c._id, user_id: ME, pid: i, started_at: now, last_heartbeat: now, agent_status: "idle", agent_status_updated_at: now });
+      fixture.data.session_decisions.push({ _id: `session_decisions_w${i}`, conversation_id: c._id, session_id: c.session_id, user_id: ME, question: "?", options: [], status: "pending", blocking: true, asked_user_ids: [OTHER] });
+    });
+    // One card from before asked_user_ids still lifts its session.
+    fixture.data.session_decisions.push({ _id: "session_decisions_old", conversation_id: "conversations_1", session_id: "s1", user_id: ME, question: "?", options: [], status: "pending", blocking: true });
+    const { db, regets, docsOf, gets } = countingDb(makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }));
+    const { liveness } = await computeSessionsLiveness({ db } as any, ME as any);
+    expect(liveness.conversations_1.asking).toBe(true);
+    expect(docsOf("session_decisions")).toBe(1);
+    expect(workers.length).toBe(50);
+    expect(regets()).toEqual([]);
+    expect(workers.filter((c: any) => gets().has(c._id))).toEqual([]);
   });
 });
 

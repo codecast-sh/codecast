@@ -23,6 +23,12 @@ export function prioritizeLivePoolIds(missing: string[], maps: { agentStatusMap:
 const READ_SIZE_SAMPLE = 0.03;
 const READ_SIZE_LOG_BYTES = 8_000_000;
 
+// A get names no table, so its row does.
+const tableOf = (row: any): string =>
+  row?.session_id && row.message_count !== undefined ? "conversations"
+    : row?.node_statuses ? "workflow_runs"
+      : { ct: "tasks", pl: "plans", sd: "session_decisions" }[String(row?.short_id).split("-")[0]] ?? "other";
+
 type ReadSize = { rows: number; bytes: number; againBytes: number };
 
 /** The ctx, and on a sampled run one that tallies every read by table and
@@ -60,8 +66,7 @@ export function sampledReadSizes<C extends { db: any }>(ctx: C, label: string, s
         if (typeof out?.then === "function") {
           return out.then((v: any) => {
             const rows = (Array.isArray(v) ? v : Array.isArray(v?.page) ? v.page : [v]).filter((x: any) => x?._id);
-            // A get names no table; only a conversation carries session_id and message_count.
-            note(at || (rows[0]?.session_id && rows[0]?.message_count !== undefined ? "conversations.get" : "get"), rows);
+            note(at || `${tableOf(rows[0])}.get`, rows);
             return v;
           });
         }

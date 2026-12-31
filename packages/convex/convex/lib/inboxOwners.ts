@@ -25,6 +25,7 @@ import { deadParentAt, humanStarterUser, ownersModelOn, sessionOwnerFactsOf } fr
 export type InboxOwnerFields = { owners_model: true; implicit_owner: string | null; owner_session_id: string | null };
 
 type Memo = {
+  docs: Map<string, Promise<any>>;
   get: (id: any) => Promise<any>;
   teams: Map<string, Promise<boolean>>;
   memberships: Map<string, Promise<any[]>>;
@@ -38,6 +39,7 @@ function memoOf(ctx: { db: any }): Memo {
   if (!m) {
     const docs = new Map<string, Promise<any>>();
     m = {
+      docs,
       get: (id: any) => {
         const key = String(id);
         let hit = docs.get(key);
@@ -59,6 +61,15 @@ function memoOf(ctx: { db: any }): Memo {
  *  read once whichever asked first. Queries only: it never sees a write. */
 export function inboxMemoGet(ctx: { db: any }): MemoGet {
   return withCtx(memoOf(ctx).get, ctx);
+}
+
+/** Rows a query of this call returned: inboxMemoGet answers them without a second read. */
+export function holdRead(ctx: { db: any }, rows: any[]): void {
+  const { docs } = memoOf(ctx);
+  for (const row of rows) {
+    const key = String(row._id);
+    if (!docs.has(key)) docs.set(key, Promise.resolve(row));
+  }
 }
 
 // A db.get memoized on the PROMISE for one recompute: rows enrich concurrently,

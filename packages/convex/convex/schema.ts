@@ -5828,6 +5828,8 @@ export default defineSchema({
     .index("by_share_token", ["share_token"])
     .index("by_plan_review", ["plan_review.plan_id", "status"])
     .index("by_user_status", ["user_id", "status"])
+    // The few pending cards from before asked_user_ids, without reading the rest (lib/decisionRing ownPendingBeforeAsked).
+    .index("by_user_status_asked", ["user_id", "status", "asked_user_ids"])
     .index("by_conversation_status", ["conversation_id", "status"])
     // Global recency scan for the email digest sweep: recent pending decisions.
     .index("by_status_created", ["status", "created_at"])
