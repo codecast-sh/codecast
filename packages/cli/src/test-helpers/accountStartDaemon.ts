@@ -8,7 +8,7 @@ import { cutDaemon } from "./cutDaemon.js";
 export const ACCOUNT_START_SESSION = "11111111-2222-4333-8444-555555555555";
 const SESSION = ACCOUNT_START_SESSION;
 
-export type AccountStartOpts = { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean; codexServer?: boolean };
+export type AccountStartOpts = { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean; codexServer?: boolean; offline?: boolean };
 
 /** A daemon for conversation `conv`, whose checkout is `repo`. */
 export async function accountStartDaemon({ conv, repo }: { conv: string; repo: string }, opts: AccountStartOpts = {}) {
@@ -38,6 +38,7 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
     log: () => {}, logDelivery: () => {}, logConvexFailure: () => {}, commandLogContext: () => "", dropClaim: () => {}, holdClaim: () => {},
     cloudAgents: { start: async () => null, forConversation: () => null }, refuseMissingAgent: async () => { await opts.missingAgent?.(); }, stableLaunchOptions: () => null,
     launchScopeRefusal: () => null, claudeProfileLaunchFor: async () => null, hasTmux: () => true, isRemoteDevice: () => false, codexAppServerInstance: null,
+    stopLocalSessionBackends: async () => {}, movePlan: async () => ({ stops: [] }), leaveInTmux: async () => [], stopOutsideTree: async () => [],
     teardownConversationBackendsLive: async (id: string) => { cut.startedSessionTmux.delete(id); return {}; },
     appServerConversations: threads, registerAppServerConversation: (id: string, thread: string) => { threads.set(id, thread); },
     readyCodexAppServer: async () => (opts.codexServer ? { threadStart: async () => ({ thread: { id: "thread-1" } }) } : null),
@@ -80,7 +81,7 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
       // Both reads of the conversation's account fail: a launch that asks the server runs on the default login.
       getProjectInfo: async () => { throw new Error("offline"); },
       pinForResume: async () => { throw new Error("offline"); },
-      getConversationOwnerInfo: async () => ({ ownerDeviceId: "device-2" }),
+      getConversationOwnerInfo: async (_: string, o?: { strict?: boolean }) => { if (opts.offline && o?.strict) throw new Error("offline"); return { ownerDeviceId: "device-2" }; },
       claimConversationForStart: async () => ({ won: true }),
       claimSession: async () => {}, registerManagedSession: async () => {}, createSessionNotification: async () => {}, markSessionActive: async () => {}, updateSessionAgentStatus: async () => {},
     },
@@ -95,6 +96,9 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
     start: (id: string, args: object) => batch([{ id, command: "start_session", args: JSON.stringify(args) }]),
     kill: (id: string, cause: string, ...others: string[]) => batch([conv, ...others].map((conversation_id, i) => (
       { id: i ? `${id}-${i}` : id, command: "kill_session", args: JSON.stringify({ conversation_id, session_id: SESSION, cause }) }))),
+    /** What the server sends the machine a session moved away from (sessionRelease.ts). */
+    release: (id: string, more: object = {}) => batch([{ id, command: "release_session", args: JSON.stringify({ conversation_id: conv, session_id: SESSION, ...more }) }]),
+    drop: (id: string, ids: string[]) => batch([{ id, command: "drop_start", args: JSON.stringify({ conversation_id: conv, ids }) }]),
     blank: () => cut.launchBlankAgentPane({ conversationId: conv, agentType: "claude", cwd: repo, config: null }) as Promise<unknown>,
     /** The commands a Restart or a resume of the conversation sends (conversations.ts enqueueKillAndResume, daemonCommandUtils.ts). */
     resume: async (id: string, more: object = {}, kill = true, cause = "restart") => {

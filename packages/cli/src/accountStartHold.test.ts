@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { carriedStart, recordAccountStart, refusedStart, replayStop } from "./accountStartHold.js";
 import { accountSourcePrefix, removeAccountToken, startAccountProblem, writeAccountToken } from "./ccAccounts.js";
 import { codecastPath } from "./codecastDir.js";
-import { isolatedStartOf, isolatedWorktree, recordIsolatedStart } from "./isolatedStart.js";
+import { isolatedStartOf, recordIsolatedStart } from "./isolatedStart.js";
 import { PendingDeliveryHeldError } from "./pendingDeliveryAdmission.js";
 import { BLANK_START_HOLD_RECHECK_MS, BlankStartHoldError } from "./terminalHold.js";
 import { ACCOUNT_START_SESSION as SESSION, accountStartDaemon, type AccountStartOpts } from "./test-helpers/accountStartDaemon.js";
@@ -673,6 +673,15 @@ describe("the saved start", () => {
     expect(saved()[conv].id).toBe("cmd-1");
     await d.kill("cmd-3", "delete");
     expect(readFileSync(file(), "utf8")).not.toContain(conv);
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("is removed when the move away sends it to the new machine, and kept by a move that does not", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", spawnArgs("work"));
+    await d.release("cmd-2");
+    expect(refusedStart(conv)?.id).toBe("cmd-1");
+    await d.drop("cmd-3", ["cmd-1"]);
     expect(refusedStart(conv)).toBeNull();
   });
 
