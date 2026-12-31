@@ -7,7 +7,7 @@ import { notifyNeedsInputWatchers } from "./lib/sessionWatchers";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
 import { focusHolds } from "./lib/priorityFocus";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
-import { ROLE_ANSWER_MS, routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
+import { ROLE_ANSWER_MS, roleWroteSincePin, routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
 import { agentOwnerFor, agentOwnerHears, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { askingCard, escalateWait, ownersModelOnMemo, rerouteEscalatedWait, standingWait } from "./lib/inboxOwners";
 import { declaredOver, liveProcess, reopened } from "./lib/pinReopened";
@@ -1196,9 +1196,9 @@ export const releaseDeadParentChildren = internalMutation({
 
 // The ask a session's role was told about (routeUpWaitingSession), still
 // unanswered after ROLE_ANSWER_MS, goes to its people as if the role had
-// passed it up. Only a real ask: a declared block, a pin's ask that only
-// machines have written after, or a turn the settle check read as needing the
-// person. A block the session keeps pinned over later turns is the same ask and
+// passed it up. Only a real ask: a declared block, a pin's ask that the
+// role has not written to the session since, or a turn the settle check read as
+// needing the person. A block the session keeps pinned over later turns is the same ask and
 // is not told again, so it is looked at again. `once` is the catch-up pass's
 // look (settleCatchUp.ts), which books no other.
 export async function performRaiseHeldAsk(ctx: any, args: { conversation_id: Id<"conversations">; episode: string; once?: boolean }): Promise<"raised" | "later" | "over"> {
@@ -1207,7 +1207,7 @@ export async function performRaiseHeldAsk(ctx: any, args: { conversation_id: Id<
   const blocked = conv.thread_state_status === "blocked";
   const model = await agentOwnerFor(ctx, conv);
   if (model?.agent?.kind !== "role") return "over";
-  const asks = declaredBlocked(conv) || pinAskStands(conv) || (conv.settle_verdict === "needs_input" && !!conv.settle_ask?.need && isSettleVerdictCurrent(conv));
+  const asks = declaredBlocked(conv) || (pinAskStands(conv) && !(await roleWroteSincePin(ctx, model.agent.id, conv))) || (conv.settle_verdict === "needs_input" && !!conv.settle_ask?.need && isSettleVerdictCurrent(conv));
   const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
   const raise = asks && !model.reachedPeople && (await deriveConversationVerdict(ctx, conv, session, Date.now())).state === "needs_input";
   if (raise) {

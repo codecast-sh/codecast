@@ -204,8 +204,9 @@ const accountStopped = (row: StoppedRow) => row.pending_api_error === true && (r
 const pinAsksPerson = (row: { thread_state?: string | null }) => !!row.thread_state && !!threadStateAskRow(threadStateRows(`.\n${row.thread_state}`));
 
 /** The pin asks something of the person and only machines have opened turns
- *  since, so nobody has answered it: a blocked pin's ask, or any pin's when the
- *  account refused that turn and the agent never took it. */
+ *  since: a blocked pin's ask, or any pin's when the account refused that turn
+ *  and the agent never took it. One of those turns can be the answer of the
+ *  role that holds the ask (convex lib/roleRouteUp roleWroteSincePin). */
 export function pinAskStands(row: StoppedRow & { thread_state?: string | null; thread_state_status?: string | null }): boolean {
   return row.last_turn_origin === "machine" && (row.thread_state_status === "blocked" || accountStopped(row)) && pinAsksPerson(row);
 }
