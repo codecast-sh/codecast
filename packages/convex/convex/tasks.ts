@@ -24,7 +24,7 @@ import { linkTaskUnder, priorityForTask } from "./priorityCreate";
 import { linkedTaskMoved } from "./lib/priorityLinks";
 import { outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { formatTaskCommentMessage, fromConvexAgentType, inlineForeignText, toConvexAgentType } from "@codecast/shared/contracts";
-import { blockersHoldingBack, docRelatesToTask, isStaleTask, readinessOf, topologicalOrder } from "@codecast/shared/tasks";
+import { blockersHoldingBack, isStaleTask, readinessOf, topologicalOrder } from "@codecast/shared/tasks";
 import { assertDependencyEdges, getCriticalPath, offFrontierReason, openBlockersOf, orderFrontier, readinessLookups, readyTasks, requireTaskByRef, stampGraphStatus, storedGraphRefs, taskByRef } from "./lib/taskGraph";
 import { patchDepMirror, writeEdges } from "./lib/taskEdges";
 import { addWaitsAtCreate, cliCaller, pendingReleases, tellReleased } from "./taskWaits";
@@ -52,7 +52,7 @@ import {
 } from "@codecast/shared/tasks";
 import { briefGoalRefs, LINE_CATEGORIES, LINE_READINESS, LINE_RISKS } from "@codecast/shared/contracts/goalsBrief";
 import { causeBrief } from "./goals";
-import { Id } from "./_generated/dataModel";
+import { Doc, Id } from "./_generated/dataModel";
 import type { SubscriptionVia } from "./notificationRouter";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { createDataContext, createWorkContext, scopeByProject, explicitWorkspace } from "./data";
@@ -86,7 +86,6 @@ import {
   heldKeysFor,
   parseWorkspaceKey,
   resolveWorkspaceKey,
-  canAccessDoc,
   canAccessPlan,
   canAccessProject,
   isSameWorkspace,
@@ -108,6 +107,11 @@ import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking,
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
 import { nobodyAnswersMessage } from "./lib/assigneeRefusal";
+import { noMemoryFor } from "./lib/sessionStarts";
+import { memoryCaller, startedByCaller } from "./lib/noMemoryDecide";
+import type { Caller } from "./lib/noMemory";
+import { sessionLeftOut } from "./lib/searchSelf";
+import { relatedDocsOf } from "./lib/taskRelatedDocs";
 import { readTrackerFields } from "./lib/trackerFields";
 export { canAccessTask };
 
@@ -1654,6 +1658,7 @@ export async function linkedSessionsFor(
   task: any,
   comments: { conversation_id?: Id<"conversations"> | null; created_at: number }[],
   limit: number,
+  leftOut?: (conv: Doc<"conversations">) => boolean,
 ): Promise<{ short_id: string; title: string | null; conversation_id: Id<"conversations"> }[]> {
   const ordered = [
     ...(task.conversation_ids || []),
@@ -1668,6 +1673,7 @@ export async function linkedSessionsFor(
     const conversation = await ctx.db.get(convId as Id<"conversations">);
     if (
       !conversation
+      || leftOut?.(conversation)
       || !workspacesMatch(workspaceForConversation(conversation), workspaceForResource(task))
       || !(await canAccessConversation(ctx, userId, conversation))
     ) continue;
@@ -2003,6 +2009,9 @@ export const get = query({
     api_token: v.string(),
     short_id: v.optional(v.string()),
     id: v.optional(v.string()),
+    // An agent is asking (the request names its session): the sessions behind the task are left out as sessionLeftOut says (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -2024,7 +2033,8 @@ export const get = query({
     if (!task) return null;
     if (!(await canAccessTask(ctx, auth.userId, task))) return null;
 
-    const comments = await taskCommentsWithSessionInfo(ctx, task!._id, auth.userId);
+    const leftOut = sessionLeftOut(args);
+    const comments = await taskCommentsWithSessionInfo(ctx, task!._id, auth.userId, undefined, leftOut);
 
     // Nesting context, so `cast task show` answers both "what larger work is
     // this part of" and "what did I break this into". Children come off the
@@ -2056,7 +2066,7 @@ export const get = query({
     const changeSession = await changeSessionOf(ctx, task, comments);
     return {
       ...task,
-      change_session: changeSession && (await canAccessConversation(ctx, auth.userId, changeSession))
+      change_session: changeSession && !leftOut?.(changeSession) && (await canAccessConversation(ctx, auth.userId, changeSession))
         ? { short_id: changeSession.short_id ?? String(changeSession._id).slice(0, 7), conversation_id: changeSession._id }
         : null,
       creator_name: assigneeNames[task.user_id],
@@ -2074,7 +2084,7 @@ export const get = query({
       plan: plan && (await canAccessPlan(ctx, auth.userId, plan))
         ? { short_id: plan.short_id, title: plan.title, status: plan.status }
         : null,
-      sessions: await linkedSessionsFor(ctx, auth.userId, task, comments, 10),
+      sessions: await linkedSessionsFor(ctx, auth.userId, task, comments, 10, leftOut),
       comments,
       parent: parent ? { short_id: parent.short_id, title: parent.title, status: parent.status } : null,
       subtask_progress: subtaskProgressOf(children as any[]),
@@ -2836,6 +2846,9 @@ export const context = query({
     api_token: v.string(),
     short_id: v.string(),
     project_path: v.optional(v.string()),
+    // An agent is asking: the sessions behind the task, and the docs they wrote, are left out as sessionLeftOut says.
+    agent_read: v.optional(v.boolean()),
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -2847,13 +2860,14 @@ export const context = query({
       .first();
     if (!task || !(await canAccessTask(ctx, auth.userId, task))) return null;
 
-    const comments = await taskCommentsWithSessionInfo(ctx, task._id, auth.userId);
+    const leftOut = sessionLeftOut(args);
+    const comments = await taskCommentsWithSessionInfo(ctx, task._id, auth.userId, undefined, leftOut);
 
     // Linked sessions (short id + title), each with its insight summary when
     // one exists. `sessionSummaries` stays as the flat list of summaries for
     // callers that predate `sessions`.
     const sessions: { short_id: string; title: string | null; summary: string | null }[] = [];
-    for (const s of await linkedSessionsFor(ctx, auth.userId, task, comments, 5)) {
+    for (const s of await linkedSessionsFor(ctx, auth.userId, task, comments, 5, leftOut)) {
       const insight = await ctx.db
         .query("session_insights")
         .withIndex("by_conversation_id", (q) => q.eq("conversation_id", s.conversation_id))
@@ -2873,41 +2887,8 @@ export const context = query({
       ) project = candidate;
     }
 
-    // Get related docs/plans from linked conversations. Query by conversation_id
-    // so each scan loads only that conversation's docs — collecting the user's
-    // entire docs table (full markdown content and all) per linked conversation
-    // blew the 64 MB UDF heap for prolific doc authors.
-    const relatedDocs: { title: string; doc_type: string; content: string }[] = [];
-    if (task.conversation_ids) {
-      for (const convId of task.conversation_ids.slice(-3)) {
-        const conversation = await ctx.db.get(convId);
-        if (
-          !conversation
-          || !workspacesMatch(workspaceForConversation(conversation), workspaceForResource(task))
-          || !(await canAccessConversation(ctx, auth.userId, conversation))
-        ) continue;
-        const docs = await ctx.db
-          .query("docs")
-          .withIndex("by_conversation_id", (q) => q.eq("conversation_id", convId))
-          .collect();
-        // A session that began after the task existed came to work on it, so
-        // everything it wrote is context. A session that predates the task
-        // (the one that filed it, or a long-lived loop) contributes only what
-        // it wrote for the task (docRelatesToTask).
-        const startedAt = conversation.started_at ?? conversation._creationTime;
-        const cameForTask = typeof startedAt === "number" && startedAt >= task.created_at;
-        for (const d of docs) {
-          if (
-            !d.archived_at
-            && (cameForTask || docRelatesToTask(d, task))
-            && isSameWorkspace(d, workspaceForResource(task))
-            && (await canAccessDoc(ctx, auth.userId, d))
-          ) {
-            relatedDocs.push({ title: d.title, doc_type: d.doc_type, content: d.content || "" });
-          }
-        }
-      }
-    }
+    // Docs from the linked sessions (lib/taskRelatedDocs.ts).
+    const relatedDocs = await relatedDocsOf(ctx, auth.userId, task, leftOut);
 
     // Parent + subtask tree: the surface a resumed/compacted agent regrounds
     // from, so it must see the tree it (or a sibling) already built rather
@@ -4003,6 +3984,8 @@ export async function spawnSessionForTask(
     target_device_id?: string;
     definition?: string;
     caller_user_id?: Id<"users">;
+    // The agent session that asks (lib/noMemoryGate.ts): the worker nests only under a session it may read.
+    caller?: Caller;
     // A person pressed Start (assignToAgent): a lead they typed is their send (lib/userSend counts
     // the lead, not the brief), and the session is theirs, not a worker (resolveWorkerParentConversation).
     person_start?: boolean;
@@ -4037,7 +4020,7 @@ export async function spawnSessionForTask(
       workerPlanId = plan._id;
     }
   }
-  const parentConversationId = await resolveWorkerParentConversation(ctx, userId, workerPlanId, opts.person_start ? { task } : undefined);
+  const { parent: parentConversationId, born } = await startedByCaller(ctx, userId, opts.caller, await resolveWorkerParentConversation(ctx, userId, workerPlanId, opts.person_start ? { task } : undefined));
 
   // Without a project_path the daemon has nowhere to launch the session, so the
   // run silently never starts. Resolve it (and git_root/remote) from the task
@@ -4061,6 +4044,7 @@ export async function spawnSessionForTask(
 
   const conversationId = await ctx.db.insert("conversations", {
     user_id: userId, runs_in_parent: false,
+    ...(await noMemoryFor(ctx, undefined, parentConversationId)), ...born,
     agent_type,
     session_id: sessionId,
     project_path,
@@ -4179,7 +4163,7 @@ export const spawnForTask = mutation({
     isolated: v.optional(v.boolean()),
     worktree_name: v.optional(v.string()),
     device: v.optional(v.string()),
-    definition: v.optional(v.string()),
+    definition: v.optional(v.string()), caller: v.optional(memoryCaller),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -4191,7 +4175,7 @@ export const spawnForTask = mutation({
       worktree_name: args.worktree_name,
       target_device_id: args.device ? await resolveTaskSpawnDevice(ctx, auth.userId, args.device) : undefined,
       definition: args.definition,
-      caller_user_id: auth.userId,
+      caller_user_id: auth.userId, caller: args.caller,
     });
   },
 });

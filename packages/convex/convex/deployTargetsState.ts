@@ -80,10 +80,11 @@ export async function mainCommitsAfter(ctx: any, repository: string, fromSha: st
 /** What a viewer may see of a queue commit's session (its title, owner, priority and branch) and of its tasks: only what they may read. */
 export type QueueReader = { may: LinkReader["may"]; priorityOf: (conv: Doc<"conversations"> | null) => Promise<SessionPriority | null> };
 
-/** A viewer's QueueReader: each session and task judged on its own access (linkReaderFor). */
-export async function queueReaderFor(ctx: any, viewer: Id<"users">, teamId: Id<"teams"> | null): Promise<QueueReader> {
+/** A viewer's QueueReader: each session and task judged on its own access (linkReaderFor). `leftOut`: the sessions an agent is not told of (sessionLeftOut), which read as sessions the viewer may not open. */
+export async function queueReaderFor(ctx: any, viewer: Id<"users">, teamId: Id<"teams"> | null, leftOut?: (conv: Doc<"conversations">) => boolean): Promise<QueueReader> {
+  const { may } = linkReaderFor(ctx, viewer);
   return {
-    may: linkReaderFor(ctx, viewer).may,
+    may: async (table, doc) => !(table === "conversations" && doc && leftOut?.(doc as Doc<"conversations">)) && may(table, doc),
     priorityOf: await sessionPriorityReader(ctx, viewer, teamId),
   };
 }
@@ -353,7 +354,7 @@ export async function waitingOn(ctx: any, t: Doc<"deploy_targets">, sha: string 
 }
 
 /** One target's state: live, going out, recent history, and what waits on main. */
-export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false) {
+export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false, leftOut?: (conv: Doc<"conversations">) => boolean) {
   const direct = t.runs === "here" && !(t.repository === "codecast-sh/codecast" && t.name === "cli-finalize");
   const deploys = await targetDeploys(ctx, t.workspace, t.name);
   const deploysHere = deploys.filter((d) => !d.repository || d.repository === t.repository);
@@ -376,7 +377,7 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
   const shown: QueueCommit[] = [];
   // What the viewer may see of each session: its title, owner, priority and branch only when they may read it.
   const ws = parseWorkspaceKey(t.workspace);
-  const reader = viewer ? await queueReaderFor(ctx, viewer, ws?.type === "team" ? ws.teamId : null) : undefined;
+  const reader = viewer ? await queueReaderFor(ctx, viewer, ws?.type === "team" ? ws.teamId : null, leftOut) : undefined;
   for (const c of waiting.slice(-QUEUE_SHOWN).reverse()) shown.push(await queueCommitOf(ctx, t.workspace, c, convCache, taskCache, reader, t.ci_workflow));
   return {
     name: t.name,
