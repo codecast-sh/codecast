@@ -8,6 +8,7 @@ import {
   selectTitleInput,
   shortTitleRequest,
   titleRequest,
+  type TitleInput,
   type TitleRow,
 } from '../../../../convex/convex/titleGeneration';
 import { triggerSummaryRequest } from '../../../../convex/convex/lib/triggerSummary';
@@ -30,6 +31,8 @@ export interface TitleSnap {
   spine?: Row[];
   latest?: Row[];
   conversation?: { title?: string; subtitle?: string; title_is_custom?: boolean; message_count?: number; agent_type?: string };
+  /** The titles of the work the messages mention by id, as getConversationForTitle looks them up. */
+  named?: TitleInput['named'];
   /** short-title mode: the name-only input. */
   shortTitle?: { kind: 'session' | 'task' | 'plan'; title: string; context?: string };
   /** trigger mode: the scheduled task's prompt and when it runs, as generateDisplaySummary words it. */
@@ -58,7 +61,8 @@ export function titleSurfaceRequest(snap: TitleSnap): SurfaceRequest {
     if (!snap.trigger) throw new Error('a trigger snapshot needs trigger');
     return triggerSummaryRequest(snap.trigger);
   }
-  return pinNonce(titleRequest(selectTitleInput({ spine: snap.spine ?? [], latest: snap.latest ?? [] }, snap.conversation ?? {})));
+  const input = selectTitleInput({ spine: snap.spine ?? [], latest: snap.latest ?? [] }, snap.conversation ?? {});
+  return pinNonce(titleRequest(snap.named?.length ? { ...input, named: snap.named } : input));
 }
 
 /** The rows a title pass reads at a moment, from the session's rows up to it (oldest first). */
@@ -89,7 +93,7 @@ const impl: SurfaceImpl = {
       // hosted title prompt (buildHostedTitlePrompt).
       conversation: { message_count: m.line, ...(m.conversation.agent_type ? { agent_type: m.conversation.agent_type } : {}) },
       currentTitle: m.conversation.title,
-      approximate: ['no current-title anchor: /cli/read has no title history', 'message_count is the /cli/read line, which skips empty rows'],
+      approximate: ['no current-title anchor: /cli/read has no title history', 'message_count is the /cli/read line, which skips empty rows', 'no titles for the tasks and plans mentioned by id'],
     };
     return {
       snapshot,

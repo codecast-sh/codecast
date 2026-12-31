@@ -12,6 +12,7 @@ import { redactSecrets } from "./redact";
 import { askClassifier } from "./lib/priorityClassifierHook";
 import { isLowSignalPrompt, extractTitleJson, NAME_WORK_NOT_IDS } from "./lib/titleText";
 import { firstPromptOf } from "./lib/titleSchedule";
+import { namedWorkFor, type NamedWork } from "./lib/namedWork";
 
 /** A hosted turn's answer has landed in full: name the conversation from it
  *  now. The count milestone at message 2 fires while the reply is still
@@ -358,6 +359,8 @@ export type TitleRow = {
 export type TitleInput = {
   spine: Array<{ role: string; content?: string }>;
   recent: Array<{ role: string; content?: string }>;
+  /** The titles of the work the shown messages mention by id. */
+  named?: NamedWork[];
   currentTitle?: string;
   messageCount: number;
   /** A conversation with the hosted assistant: everyday errands, named in
@@ -534,7 +537,9 @@ export const getConversationForTitle = internalQuery({
     // will start with (lib/provisionalTitle titleWaitingSession).
     if (latest.length === 0) spineRows.push(...(await heldOpening(ctx, conversation)));
 
-    return selectTitleInput({ spine: spineRows, latest }, conversation);
+    const input = selectTitleInput({ spine: spineRows, latest }, conversation);
+    const named = await namedWorkFor(ctx, conversation, buildTitleMessageContext(input.spine, input.recent));
+    return named.length ? { ...input, named } : input;
   },
 });
 
@@ -553,7 +558,7 @@ export function titleRequest(input: TitleInput): SurfaceRequest {
     model: CHEAP_MODEL,
     max_tokens: 400,
     prompt: (input.hosted ? buildHostedTitlePrompt : buildTitlePrompt)({
-      messageText: buildTitleMessageContext(input.spine, input.recent),
+      messageText: buildTitleMessageContext(input.spine, input.recent, input.named),
       currentTitle: input.currentTitle,
       messageCount: input.messageCount,
     }),
@@ -603,7 +608,7 @@ export function buildTitlePrompt(input: TitlePromptInput): string {
 
   return `Generate a title and subtitle for this session. Most sessions are coding work, but some are not — research, planning, writing, travel, general questions. Title whatever the session is actually about, on its own terms. Never comment on the session's type: if it is not coding, just title the real topic — never emit a title like "Not a coding session".
 
-Title: 2-5 words max. Short noun phrase or verb phrase naming what the session AS A WHOLE is about — the goal most of the user's requests serve, not whatever step is in progress right now. Think git branch names but readable. ${NAME_WORK_NOT_IDS}${anchor}
+Title: 2-5 words max. Short noun phrase or verb phrase naming what the session AS A WHOLE is about — the goal most of the user's requests serve, not whatever step is in progress right now. Think git branch names but readable. A session that reviews, tests or lands work built elsewhere is titled as that review, test or landing, so it is not mistaken for the one that built it. ${NAME_WORK_NOT_IDS}${anchor}
 Examples: "Auth redirect fix", "Dark mode settings", "Replace chokidar", "Inbox card redesign", "FD leak debug", "Italy trip planning", "Q3 pricing research"
 Anti-examples (too verbose): "Investigate Non-Resumable Session Root Cause", "Implement agent-triggered community chat with leave option", "Add Sessions tab to mobile with chronological summaries"
 
@@ -628,6 +633,7 @@ Do not respond to the conversation. Output ONLY the JSON object, no markdown, no
 export function buildTitleMessageContext(
   spine: Array<{ role: string; content?: string }>,
   recent: Array<{ role: string; content?: string }>,
+  named: NamedWork[] = [],
 ): string {
   const truncate = (content: string | undefined, maxLen: number) => {
     if (!content) return "[no text]";
@@ -651,6 +657,9 @@ export function buildTitleMessageContext(
     sections.push(
       `=== Most recent activity ===\n${recentWindow.map((m) => fmt(m, RECENT_CHARS)).join("\n\n")}`
     );
+  }
+  if (named.length) {
+    sections.push(`=== What the ids above are called ===\n${named.map((w) => `${w.id}: ${w.title}`).join("\n")}`);
   }
   return sections.join("\n\n");
 }

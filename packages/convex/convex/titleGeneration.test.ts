@@ -596,3 +596,54 @@ describe("fillShortTitles while the scheduler is behind", () => {
     expect(named.map((r) => r.short_title)).toEqual(Array(12).fill("Chokidar"));
   });
 });
+
+// Regression: a reviewer briefed with only "task ct-N" was titled "Independent
+// review of ct-N", since nothing the title model saw named the work.
+describe("work a session's prompts mention only by id", () => {
+  const brief: TitleFixture = {
+    name: "by-id",
+    conversation: { message_count: 2 },
+    messages: [
+      { role: "user", content: "You are the independent reviewer for task ct-1. pl-1 and ct-999 are background.", timestamp: T0 },
+      { role: "assistant", content: "Reading CT-1 now.", timestamp: T0 + MIN },
+    ],
+  };
+  const shown = async (setup: (ids: { user: any; team: any }) => { conversation: object; task: object; plan: object }) => {
+    const { t, conversation_id, task, plan } = await seedTitleFixture(brief);
+    await t.run(async (ctx) => {
+      const user = (await ctx.db.get(conversation_id))!.user_id;
+      const team = await ctx.db.insert("teams", { name: "Fixture", created_at: T0 } as any);
+      await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: T0 } as any);
+      const patch = setup({ user, team });
+      await ctx.db.patch(conversation_id, patch.conversation as any);
+      await ctx.db.patch(task, patch.task as any);
+      await ctx.db.patch(plan, patch.plan as any);
+    });
+    const input = await t.query(internal.titleGeneration.getConversationForTitle, { conversation_id });
+    return { named: input!.named, prompt: titleRequest(input!).prompt };
+  };
+
+  test("reaches the model with its title", async () => {
+    const { named, prompt } = await shown(({ user }) => ({ conversation: {}, task: { workspace: `user:${user}` }, plan: { workspace: `user:${user}` } }));
+    expect(named).toEqual([
+      { id: "ct-1", title: "Replace chokidar with fs.watch" },
+      { id: "pl-1", title: "Unify the AI's context around the broker" },
+    ]);
+    expect(prompt).toContain("ct-1: Replace chokidar with fs.watch");
+  });
+
+  test("a private session takes its owner's team work", async () => {
+    const { named } = await shown(({ team }) => ({ conversation: {}, task: { workspace: `team:${team}` }, plan: { workspace: "user:someone-else" } }));
+    expect(named!.map((w) => w.id)).toEqual(["ct-1"]);
+  });
+
+  test("a session its team sees never takes a private task's title", async () => {
+    const { named, prompt } = await shown(({ user, team }) => ({
+      conversation: { team_id: team, is_private: false, team_visibility: "full" },
+      task: { workspace: `user:${user}` },
+      plan: { workspace: `team:${team}` },
+    }));
+    expect(named!.map((w) => w.id)).toEqual(["pl-1"]);
+    expect(prompt).not.toContain("Replace chokidar with fs.watch");
+  });
+});
