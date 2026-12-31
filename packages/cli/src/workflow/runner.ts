@@ -740,7 +740,7 @@ async function waitOnStation(
   let reattach = !!leftRow && !leftRow.is_killed;
   if (reattach && !leftRow.is_live && !handFinished(leftRow) && !asleepOnItsWait(leftRow) && !(await revivedInTime(() => readHandRow(left!, options), options))) {
     console.log(`${c.yellow}  ${context[`${node.id}.session_id`] || left!.slice(0, 7)} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
-    await cliCall(options, "/cli/sessions/kill", { session: left });
+    await killHand(left!, options, keepsStops(leftRow));
     reattach = false;
   }
 

@@ -3,6 +3,7 @@
 import { c } from "../colors.js";
 import { newestSendSince } from "./asleepHand.js";
 import { cliCall } from "./cliCall.js";
+import { keepsStops } from "./handStop.js";
 import type { RunOptions } from "./runner.js";
 import type { Subject } from "./subjectStation.js";
 import type { WorkflowGraph, WorkflowNode } from "./types.js";
@@ -65,15 +66,15 @@ export async function presenterBack(conversationId: string, since: number | null
   }
 }
 
-/** A presenter that cannot come back is stopped, so a late revive finds it retired, and the cards it left waiting are
- *  taken back, so the fresh hand's card is the only one its gate can adopt. */
+/** A presenter that cannot come back is stopped, so a late revive finds it retired, and the cards it left waiting, for
+ *  a person or for their readers, are taken back, so the fresh hand's card is the only one its gate can adopt. */
 export async function retirePresenter(conversationId: string, shortId: string, options: RunOptions): Promise<void> {
   console.log(`${c.yellow}  ${shortId} did not come back for its brief; a fresh hand presents${c.reset}`);
-  const row = await readHandRow(conversationId, options);
-  await cliCall(options, "/cli/sessions/kill", { session: conversationId });
+  const row = await readHandRow(conversationId, options, true);
+  await killHand(conversationId, options, keepsStops(row));
   const listed = row?.session_id ? await cliCall(options, "/cli/decide", { action: "ls", session_id: row.session_id }) : null;
   for (const d of listed?.decisions ?? []) {
-    if (d.status === "pending") await cliCall(options, "/cli/decide", { action: "cancel", decision_id: d.short_id ?? d.id });
+    if (d.status === "pending" || d.status === "checking") await cliCall(options, "/cli/decide", { action: "cancel", decision_id: d.short_id ?? d.id });
   }
 }
 

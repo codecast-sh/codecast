@@ -376,12 +376,13 @@ describe("workflow/runResume (a run outlives its runner)", () => {
         && calls.some((c) => c.route === "/cli/inbox" && c.body.session_ids?.[0] === "conv_build_2"));
       calls.length = 0;
       hangOn = null;
-      handRow = (id) => (id === "conv_build_2" ? { id, work_state: left, is_live: false } : { id, work_state: "done", is_live: false });
+      handRow = (id) => (id === "conv_build_2" ? { id, work_state: left, is_live: false, stopped: null } : { id, work_state: "done", is_live: false });
 
       gateAnswer = "S";
       const outcome = await runWorkflow(graph(), options({ resume: row({ current_node_id: "build" }), reviveGraceMs: 50 }));
       expect(outcome).toBe("completed");
-      expect(calls.some((c) => c.route === "/cli/sessions/kill" && c.body.session === "conv_build_2")).toBe(true);
+      // Named as the run's, so what the hand started goes on.
+      expect(calls.find((c) => c.route === "/cli/sessions/kill" && c.body.session === "conv_build_2")?.body.run_id).toBe(runId);
       expect(calls.filter((c) => c.route === "/cli/spawn").map((c) => c.body.title)).toEqual(["Build"]);
       expect(calls.some((c) => c.route === "/cli/spawn" && c.body.title === "Ground")).toBe(false);
     }, 30000);

@@ -29,17 +29,21 @@ export function wakeRearmsSince(conv: Stamps): number {
   const stop = currentStop(conv);
   // Hidden by something that recorded no stop, so it took nothing: what is down belongs to the record still kept.
   if (!stop) return conv.stop_record ? Infinity : 0;
-  return stop.user_id && !stop.session && !stop.run_id ? Infinity : stop.at;
+  return stop.user_id && !stop.session && !stop.run_id ? Infinity : stop.since ?? stop.at;
 }
 
 /** The record a stop writes. Whoever stopped it first is named, except that a person's or another session's stop stands
  *  over a run's, whichever came first, until the run's has done its work: ending what a run left finished is no word
- *  about the run. Asked again, it waits for its machine's word afresh.
+ *  about the run. Asked again, it waits for its machine's word afresh, and `since` keeps when it was first stopped, so a
+ *  wake gives back what that stop took too.
  *  A run that asks again for a session stopped before stops were recorded does not make that stop its own. */
 export function recordStop(conv: Stamps & Pick<Doc<"conversations">, "owner_device_id">, stop: { at: number; cause: string; by?: StoppedBy; already?: boolean }): StopRecord {
   const now = { at: stop.at, device_id: conv.owner_device_id ?? conv.stop_record?.device_id, gone_at: undefined };
   const standing = conv.stop_record && currentStop(conv) === conv.stop_record ? conv.stop_record : undefined;
-  if (standing && (stop.by?.run_id || !(stop.by?.user_id || stop.by?.session) || (standing.run_id ? !!standing.gone_at : standing.at === stop.at))) return { ...standing, ...now };
+  if (standing && (stop.by?.run_id || !(stop.by?.user_id || stop.by?.session) || (standing.run_id ? !!standing.gone_at : standing.at === stop.at))) {
+    const since = standing.since ?? standing.at;
+    return { ...standing, ...now, ...(since < stop.at ? { since } : {}) };
+  }
   if (stop.already && stop.by?.run_id) return { ...now, cause: UNKNOWN };
   return { ...now, cause: stop.cause, ...stop.by };
 }
