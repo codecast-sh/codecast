@@ -10761,6 +10761,7 @@ export function placeConversationRow(
       open_tasks_at: lv.open_tasks_at ?? null,
       // The open-task vouch holds only while the row's own heartbeat lives.
       last_heartbeat: lv.last_heartbeat ?? null,
+      turn_completed_at: lv.turn_completed_at ?? null,
       producing_until: lv.producing_until ?? null,
       last_message_preview: lastUserMessage ?? null,
       last_user_message: null,

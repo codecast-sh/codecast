@@ -314,3 +314,19 @@ describe("tallyInboxRows — the Agent SDK host reaches the CLI row", () => {
     expect(byId).toEqual({ sdk: "sdk", tmux: null });
   });
 });
+
+// The turn's end lives on managed_sessions, so the raw conversation doc never
+// has it: only the liveness argument brings it to the server's placement.
+test("a message queued behind a long turn waits from the turn's end, as the liveness facts give it", () => {
+  const now = Date.now();
+  const MIN = 60_000;
+  const conv = {
+    _id: "c", status: "active", title: "Long turn", agent_type: "claude_code", message_count: 12, updated_at: now - 2_000,
+    has_pending_messages: true, pending_since: now - 20 * MIN, last_turn_at: now - 40 * MIN,
+    pending_hold_reason: "waiting for terminal input confirmation",
+  };
+  const place = (turn_completed_at: number | null) =>
+    placeConversationRow(conv, { agent_status: "idle", is_idle: true, last_heartbeat: now, updated_at: conv.updated_at, turn_completed_at }, false, null, now).work_state;
+  expect(place(now - 2_000)).toBe("working");
+  expect(place(now - 16 * MIN)).toBe("needs_input");
+});
