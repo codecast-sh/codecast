@@ -7,10 +7,12 @@
 // (entryClosure.test.ts holds those entries to a budget). They are re-exported
 // here for the modules that read people's names.
 
+import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import type { AccessLevel } from "../privacy";
 import { personNameForAccess, publicPersonLabel, publicTranscriptMessages } from "../sendAttribution";
+import { finderWithin, rowsWithin } from "./commitRows";
 import { personNamer, type Namer } from "./personNaming";
 import { clipText } from "./wellFormed";
 
@@ -96,59 +98,64 @@ export async function attachSenderIdentities<T extends TranscriptMessage>(
   });
 }
 
-/** `cast private --list` prints that there are more when it gets this many. */
-export const PRIVATE_LIST_LIMIT = 200;
 const OPENING_MESSAGES = 20;
-const SCANS_AT_ONCE = 5;
+const MIB = 1024 * 1024;
+/** What titling one answer's nameless rows reads of the messages table. The rows themselves take up to 6 MiB of the 16 a function may read. */
+const TITLE_BYTES = 4 * MIB;
 
 const opening = (text: string | undefined): string => {
   const t = text?.trim() ?? "";
   return t.length > 120 ? `${clipText(t, 120)}...` : t;
 };
 
-/** What a person first typed, read one message at a time up to the first hit. */
-async function firstTypedText(db: QueryCtx["db"], conv: Doc<"conversations">): Promise<string> {
-  let read = 0;
-  const messages = db
-    .query("messages")
-    .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
-    .order("asc");
-  for await (const msg of messages) {
-    const text = msg.role === "user" && !msg.tool_results?.length ? opening(msg.content) : "";
-    if (text) return text;
-    if (++read >= OPENING_MESSAGES) break;
-  }
-  return "";
-}
+const typedText = (m: Doc<"messages">): string => (m.role === "user" && !m.tool_results?.length ? opening(m.content) : "");
+const nameOf = (c: Doc<"conversations">): string => c.title || (c.slug ? formatSlugAsTitle(c.slug) : "") || opening(c.first_prompt);
 
 /**
- * A person's newest private conversations, latest activity first. Messages are
- * whole documents, so only a row that carries no name of its own reads any.
+ * What `cast private --list` prints of each session, in the order given. Messages are whole documents, so only a
+ * session that carries no name of its own reads any, one at a time up to the first a person typed. Past TITLE_BYTES a
+ * nameless session keeps the placeholder: the list loses a title, never a session.
  */
-export async function privateConversationList(db: QueryCtx["db"], userId: Doc<"users">["_id"]) {
-  const conversations = await db
-    .query("conversations")
-    .withIndex("by_user_private", (q) => q.eq("user_id", userId).eq("is_private", true))
-    .order("desc")
-    .take(PRIVATE_LIST_LIMIT);
-
-  const nameOf = (c: Doc<"conversations">) => c.title || (c.slug ? formatSlugAsTitle(c.slug) : "") || opening(c.first_prompt);
-  const unnamed = conversations.filter((c) => !nameOf(c));
-  const typed = new Map<string, string>();
-  for (let i = 0; i < unnamed.length; i += SCANS_AT_ONCE) {
-    await Promise.all(unnamed.slice(i, i + SCANS_AT_ONCE).map(async (c) => typed.set(c._id, await firstTypedText(db, c))));
-  }
-
-  return conversations
-    .map((c) => ({
+export async function privateSessionRows(db: QueryCtx["db"], conversations: Doc<"conversations">[]) {
+  const findOpening = finderWithin(TITLE_BYTES, OPENING_MESSAGES);
+  const rows = [];
+  for (const c of conversations) {
+    const name = nameOf(c);
+    const typed = name ? null : await findOpening(
+      db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", c._id)).order("asc"),
+      (m) => !!typedText(m),
+    );
+    rows.push({
       conversation_id: c._id,
       session_id: c.session_id,
-      title: nameOf(c) || typed.get(c._id) || "New Session",
+      title: name || (typed && typedText(typed)) || "New Session",
       agent_type: c.agent_type,
       started_at: c.started_at,
       updated_at: c.updated_at,
       message_count: c.message_count,
       project_path: c.project_path,
-    }))
-    .sort((a, b) => b.updated_at - a.updated_at);
+    });
+  }
+  return rows;
+}
+
+/** A person's private sessions, newest first. */
+export const privateSessionsOf = (db: QueryCtx["db"], userId: Id<"users">) =>
+  db.query("conversations").withIndex("by_user_private", (q) => q.eq("user_id", userId).eq("is_private", true)).order("desc");
+
+/** The most the one-answer list holds. */
+export const PRIVATE_LIST_LIMIT = 1000;
+const PRIVATE_LIST_BYTES = 6 * MIB;
+
+/**
+ * Every private session in one answer, latest activity first, for casts older than the paged list
+ * (privateSessions.ts). They check with it that a session is private, so it is whole or it is refused.
+ */
+export async function privateConversationList(db: QueryCtx["db"], userId: Id<"users">) {
+  const room = { rows: PRIVATE_LIST_LIMIT + 1, bytes: PRIVATE_LIST_BYTES };
+  const conversations = await rowsWithin(privateSessionsOf(db, userId), room);
+  if (room.rows <= 0 || room.bytes <= 0) {
+    throw new ConvexError("You have more private sessions than this version of cast can list, so it lists none. Run `cast update`, then `cast private --list` again.");
+  }
+  return (await privateSessionRows(db, conversations)).sort((a, b) => b.updated_at - a.updated_at);
 }

@@ -1296,6 +1296,7 @@ import type * as priorityTypedBackfill from "../priorityTypedBackfill.js";
 import type * as priorityWorkSweep from "../priorityWorkSweep.js";
 import type * as priorityWrite from "../priorityWrite.js";
 import type * as privacy from "../privacy.js";
+import type * as privateSessions from "../privateSessions.js";
 import type * as problemMerge from "../problemMerge.js";
 import type * as problemScores from "../problemScores.js";
 import type * as progressEvents from "../progressEvents.js";
@@ -2821,6 +2822,7 @@ declare const fullApi: ApiFromModules<{
   priorityWorkSweep: typeof priorityWorkSweep;
   priorityWrite: typeof priorityWrite;
   privacy: typeof privacy;
+  privateSessions: typeof privateSessions;
   problemMerge: typeof problemMerge;
   problemScores: typeof problemScores;
   progressEvents: typeof progressEvents;
