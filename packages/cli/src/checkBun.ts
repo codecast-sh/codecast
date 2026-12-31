@@ -39,6 +39,7 @@ import {
   lastLogLine, startCheckProcess, startWhenSlotFrees, stopWatcher, watchDir, writeWatchState,
   type CheckProject, type CheckResult, type WatchState,
 } from "./check.js";
+import { recordCheckout, sweepIfDue } from "./checkSweep.js";
 
 /** The bun binary `cast check` runs; `bun` on PATH when unset. */
 export const CHECK_BUN_ENV = "CAST_CHECK_BUN";
@@ -335,6 +336,9 @@ type AskOpts = { budgetMs?: number; fresh?: boolean; protect?: ReadonlySet<strin
 
 /** One project's answer from whichever checker the tree's config names. */
 export function askCheck(target: CheckProject, root: string, opts: AskOpts): Promise<CheckResult> {
+  // The cache folder records its checkout, and old folders are cleared at most once a day (checkSweep.ts).
+  recordCheckout(root);
+  sweepIfDue();
   return readChecker(root) === "bun" ? checkWithBun(target, root, opts) : checkProject(target, root, opts);
 }
 
