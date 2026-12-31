@@ -36,6 +36,7 @@
 [data-stage="land"] > * { grid-column: 5; }
 /* Check and review run side by side, so what is at both spans the two columns, above what is at one. */
 .trk-both { grid-column: 2 / 4; grid-row: 3; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 0 0; z-index: 1; }
+.trk-both h3 { display: none; }
 .trk-both ~ [data-stage="check"] > .trk-on, .trk-both ~ [data-stage="review"] > .trk-on { grid-row: 4; padding-top: 6px; }
 
 /* Stuck */
@@ -120,7 +121,7 @@
   .trk-stage { display: block; }
   .trk-stage h3 { padding-bottom: 6px; }
   .trk-on, .trk-both { padding: 6px 0; }
-  .trk-both { order: 0; }
+  .trk-both h3 { display: block; margin: 0; font-size: 13px; font-weight: 600; color: var(--sol-text-muted); }
   .trk-bricks { border-radius: 8px; }
   .trk-live { min-height: 0; }
   .trk-main, .trk-targets { position: static; transform: none; width: auto; height: auto; }
