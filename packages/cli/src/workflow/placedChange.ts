@@ -215,6 +215,7 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
  */
 export async function startPlacedChange(projectPath: string, placed: FrozenChange, cast: CastRun, runId: string, opts: { ref?: string; hands?: RunHands; claim?: ClaimBranch; move: (branch: string) => Promise<void> }): Promise<FrozenChange> {
   const { KeptTreeError } = await import("./freezeChecks.js");
+  const { UnpushedCommitsError } = await import("./originBranch.js");
   const name = placed.worktree;
   const start = async () => {
     placed.worktree = await runNameHere(projectPath, name, placed.branch, cast);
@@ -226,19 +227,25 @@ export async function startPlacedChange(projectPath: string, placed: FrozenChang
     if (!(err instanceof KeptTreeError)) throw err;
     const held = placed.branch;
     try {
-      const own = pushOwnBranch(projectPath, held);
+      const own = await pushOwnBranch(projectPath, held);
       await opts.move(own);
       placed.branch = own;
     } catch (why) {
+      // Said alone: another machine, which the kept worktree's words offer, would leave those commits out too.
+      if (why instanceof UnpushedCommitsError) throw why;
       throw new Error(`${err.message}. The change could not go on from a branch of its own either: ${why instanceof Error ? why.message : why}`);
     }
-    console.log(`${held} is held by a worktree that must stay, so this change goes on from the same commit on ${placed.branch}`);
+    console.log(`${held} is held by a worktree that must stay, so this change goes on from origin's commit of it on ${placed.branch}. What is uncommitted in that worktree stays there`);
     return start();
   }
 }
 
-/** Put origin's tip of `branch` on origin under the first numbered name (nthRunName) nothing else has, and return that name. The branch itself does not move, here or there. */
-function pushOwnBranch(projectPath: string, branch: string): string {
+/**
+ * Put origin's tip of `branch` on origin under the first numbered name (nthRunName) nothing else has, and return that name.
+ * The branch itself does not move, here or there. One with commits origin never had refuses first, as fetchBranch does: an
+ * ended run's fix may be committed only here, and the new branch would be reviewed and landed without it.
+ */
+async function pushOwnBranch(projectPath: string, branch: string): Promise<string> {
   const git = (...args: string[]) => spawnSync("git", ["-C", projectPath, ...args], { encoding: "utf-8", timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   const need = (what: string, r: ReturnType<typeof git>) => {
     if (r.status !== 0) throw new Error(`${what} failed (${(r.stderr ?? "").trim().split("\n").pop() || "it ran out of time"})`);
@@ -248,6 +255,7 @@ function pushOwnBranch(projectPath: string, branch: string): string {
   const tip = onOrigin(branch);
   if (!tip) throw new Error(`origin has no ${branch}`);
   need(`Fetching ${branch}`, git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `refs/heads/${branch}`));
+  await (await import("./originBranch.js")).refuseUnpushed(projectPath, branch, tip);
   for (let n = 2; ; n++) {
     const own = nthRunName(branch, n);
     if (git("rev-parse", "--verify", "--quiet", `refs/heads/${own}`).status === 0) continue;

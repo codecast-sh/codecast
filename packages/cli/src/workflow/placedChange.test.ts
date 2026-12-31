@@ -330,6 +330,16 @@ describe("a change placed on another machine", () => {
         };
         // Where the change may not move, the start says why the worktree stays and why the change does, and nothing starts.
         await expect(go(async () => { throw new Error("chg-51 has a pull request on it"); }, "run50")).rejects.toThrow(/cannot be released.*(it stays|records are kept).*has a pull request on it/s);
+        // A fix committed there and never pushed would be left out of the change, so nothing starts, moves or is pushed.
+        const heads = () => git(laptop, "ls-remote", "origin", "refs/heads/*");
+        const before = heads();
+        const unpushed = git(tree, "commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "a fix only here");
+        git(tree, "update-ref", `refs/heads/${branch}`, unpushed);
+        await expect(go(async (b) => { moves.push(b); }, "run49")).rejects.toThrow(/^codecast\/held-one here has commits origin does not/);
+        expect([moves, heads(), git(box, "rev-parse", branch)]).toEqual([[], before, unpushed]);
+        // One merely behind origin holds nothing of its own, and goes on.
+        const behind = git(box, "rev-parse", `${tip}~1`);
+        git(tree, "update-ref", `refs/heads/${branch}`, behind);
         const ready = await go(async (b) => { moves.push(b); }, "run51");
         expect(moves).toEqual([`${branch}-3`]);
         expect(ready).toMatchObject({ branch: `${branch}-3`, tip });
@@ -337,7 +347,7 @@ describe("a change placed on another machine", () => {
         expect([git(own, "symbolic-ref", "--short", "HEAD"), git(own, "rev-parse", "HEAD"), fs.readFileSync(path.join(own, "a.ts"), "utf-8")]).toEqual([`${branch}-3`, tip, "held\n"]);
         expect(readFrozenChange(lineRunDir(box, ready.worktree))).toMatchObject({ branch: `${branch}-3`, run: "run51" });
         // What must stay stayed: its files, its branch, and both where they were.
-        expect([git(tree, "symbolic-ref", "--short", "HEAD"), git(box, "rev-parse", branch), git(laptop, "ls-remote", "origin", `refs/heads/${branch}`).split(/\s/)[0]]).toEqual([branch, tip, tip]);
+        expect([git(tree, "symbolic-ref", "--short", "HEAD"), git(box, "rev-parse", branch), git(laptop, "ls-remote", "origin", `refs/heads/${branch}`).split(/\s/)[0]]).toEqual([branch, behind, tip]);
         expect(fs.readFileSync(path.join(tree, "a.ts"), "utf-8")).toBe("left uncommitted\n");
         // Ready for the other holder: this one goes, by hand, as no run may.
         for (const t of [tree, own]) git(box, "worktree", "remove", "--force", t);
