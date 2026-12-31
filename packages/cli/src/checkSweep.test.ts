@@ -119,14 +119,25 @@ describe("the typecheck cache sweep", () => {
     expect(log[1]).toMatch(/swept 1 folders, [\d.]+ MB, kept 0$/);
   });
 
-  test("an ask records its checkout once, under the folder watchDir uses", () => {
+  test("an ask records its checkout once, under the folder watchDir uses, and each ask moves the record's time", () => {
     const root = path.join(trees, "repo");
-    recordCheckout(root, home);
+    recordCheckout(root, home, NOW - 20 * DAY);
     const file = path.join(home, `${keyOf(root)}-repo`, CHECKOUT_FILE);
     expect(fs.readFileSync(file, "utf-8")).toBe(root);
+    expect(Math.abs(fs.statSync(file).mtimeMs - (NOW - 20 * DAY))).toBeLessThan(1000);
     fs.writeFileSync(file, root + "-kept");
-    recordCheckout(root, home);
+    recordCheckout(root, home, NOW);
     expect(fs.readFileSync(file, "utf-8")).toBe(root + "-kept");
+    expect(Math.abs(fs.statSync(file).mtimeMs - NOW)).toBeLessThan(1000);
+  });
+
+  test("an old folder whose checkout asks now is kept: the ask records its use before the sweep", () => {
+    const root = path.join(trees, "idle");
+    fs.mkdirSync(root);
+    const dir = cacheFor(root, 30 * DAY, { record: true });
+    recordCheckout(root, home, NOW);
+    expect(sweepIfDue(home, NOW)?.removed).toEqual([]);
+    expect(fs.existsSync(dir)).toBe(true);
   });
 
   test("runs at most once a day", () => {
