@@ -14,8 +14,15 @@ describe("vaultSession", () => {
   test("the environment's session, else the one the agent above was started with, else none", () => {
     expect(vaultSession({ CODEX_THREAD_ID: OWN }, none)).toBe(OWN);
     expect(vaultSession({}, () => ({ args: `claude --session-id ${OWN}` }))).toBe(OWN);
+    expect(vaultSession({}, () => ({ args: "opencode -s ses_0123456789ab" }))).toBe("ses_0123456789ab");
     expect(vaultSession({}, () => ({ args: "claude --model opus" }))).toBeNull();
     expect(vaultSession({}, none)).toBeNull();
+  });
+  test("a sandbox or a flag in an id's place is no session", () => {
+    for (const args of ["codex -s danger-full-access", "codex -s workspace-write resume", "claude --resume --dangerously-skip-permissions"]) {
+      expect(vaultSession({}, () => ({ args }))).toBeNull();
+    }
+    expect(vaultSession({}, () => ({ args: `codex -s danger-full-access --session ${OWN}` }))).toBe(OWN);
   });
 });
 
