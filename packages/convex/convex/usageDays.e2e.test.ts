@@ -7,7 +7,8 @@ import { makeFakeDb } from "./testDb";
 import { fold } from "./usageDays";
 
 const DAY = 24 * 3600000;
-const T = Date.now() - 2 * DAY;
+// Noon, so a minute or an hour later is still the same day whenever this runs.
+const T = dayStartUtc(Date.now()) - 2 * DAY + DAY / 2;
 const turn = (id: string, timestamp: number, model = "claude-opus-5-5") => ({
   usage: { input_tokens: 10, output_tokens: 1000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 10_000 },
   api_message_id: id,
