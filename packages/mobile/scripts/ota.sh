@@ -42,7 +42,7 @@ fi
 
 ROOT="$(git rev-parse --show-toplevel)"
 WT="$(mktemp -d "${TMPDIR:-/tmp}/codecast-ota.XXXXXX")"
-cleanup() { rm -f "$WT.out"; git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"; }
+cleanup() { rm -f "$WT".out.*; git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"; }
 trap cleanup EXIT
 
 # A connection to GitHub that dies is dropped within a minute: one with no such limit held a CLI release for 77 minutes (dp-9650).
@@ -75,23 +75,40 @@ CHANNELS="$(printf '%s' "$LISTED" | node -e 'let s="";process.stdin.on("data",d=
 NETWORK_ERROR='request to https?://[^ ]+ failed, reason:|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|socket hang up'
 # The build ended partway with no error of its own, eas said "Exported bundle(s)", and there was nothing to upload (dp-9839).
 CUT_OFF_BUILD="Can't read JSON file: .*/dist/metadata\.json"
-# Only the first publish bundles the app, which takes minutes. The rest send the same bundle (dist/): the channel and
-# the app version are in the update's manifest, which eas writes at each publish, and not in the JavaScript.
+# Only the first publish bundles the app, which takes minutes. The rest send the same bundle (dist/), all at once: the
+# channel and the app version are in the update's manifest, which eas writes at each publish, and not in the JavaScript.
+# One after another, each took 20 s, and up to 80 s on a busy machine (dp-10318).
 BUNDLED=
 publish() {
-  local try
+  local try out="$WT.out.$1.$2"
   for try in 1 2 3; do
-    if OTA_APP_VERSION="$2" $EAS update --channel "$1" --platform "$PLATFORM" $BUNDLED --message "$MESSAGE" --non-interactive 2>&1 | tee "$WT.out"; then BUNDLED=--skip-bundler; return 0; fi
-    if [ "$try" = 3 ] || ! tail -n 15 "$WT.out" | grep -E "$NETWORK_ERROR|$CUT_OFF_BUILD" >/dev/null; then return 1; fi
+    if OTA_APP_VERSION="$2" $EAS update --channel "$1" --platform "$PLATFORM" $BUNDLED --message "$MESSAGE" --non-interactive 2>&1 | tee "$out"; then return 0; fi
+    if [ "$try" = 3 ] || ! tail -n 15 "$out" | grep -E "$NETWORK_ERROR|$CUT_OFF_BUILD" >/dev/null; then return 1; fi
     echo "The network failed or the build was cut off on try $try of 3; trying again in $((try * 30))s"
     sleep $((try * 30))
   done
 }
 
 deploy_phase publishing
+REST=()
 for channel in $CHANNELS; do
   for version in $VERSIONS; do
+    if [ -n "$BUNDLED" ]; then REST+=("$channel $version"); continue; fi
     echo "Publishing ${SHA:0:10} to $channel ($PLATFORM, app $version)"
     publish "$channel" "$version"
+    BUNDLED=--skip-bundler
   done
 done
+# Each one's words are kept apart and printed once it has ended, a failed one's last, where the deploy looks for why.
+# The send ends when all of them have.
+PIDS=()
+for one in ${REST[@]+"${REST[@]}"}; do
+  publish $one >"$WT.out.log.${#PIDS[@]}" 2>&1 &
+  PIDS+=($!)
+done
+FAILED=
+for ((i = 0; i < ${#PIDS[@]}; i++)); do
+  if wait "${PIDS[$i]}"; then echo "Published ${SHA:0:10} to ${REST[$i]}"; cat "$WT.out.log.$i"; else FAILED="$FAILED $i"; fi
+done
+for i in $FAILED; do echo "Could not publish ${SHA:0:10} to ${REST[$i]}"; cat "$WT.out.log.$i"; done
+[ -z "$FAILED" ]

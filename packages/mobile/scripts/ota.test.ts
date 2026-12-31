@@ -150,10 +150,29 @@ describe('ota.sh publishes for every supported app version', () => {
     commit({ 'app.json': { expo: { version: '1.0.6', platforms: ['ios', 'android'] } }, 'ota-versions.json': ['1.0.5', '1.0.6'] });
     const r = ota({ VAULT_HAS: '1', CHANNELS: '["production","preview"]' });
     expect(r.code).toBe(0);
-    expect(published(r.log)).toEqual(['1.0.5', '1.0.6', '1.0.5', '1.0.6']);
-    expect(r.log.filter((l) => /^eas .* update /.test(l)).map((l) => l.match(/--channel (.*) --message/)![1])).toEqual([
-      'production --platform all', 'production --platform all --skip-bundler', 'preview --platform all --skip-bundler', 'preview --platform all --skip-bundler',
-    ]);
+    expect(published(r.log).sort()).toEqual(['1.0.5', '1.0.5', '1.0.6', '1.0.6']);
+    const sent = r.log.filter((l) => /^eas .* update /.test(l)).map((l) => l.match(/--channel (.*) --message/)![1]);
+    expect(sent[0]).toBe('production --platform all');
+    expect(sent.slice(1).sort()).toEqual(['preview --platform all --skip-bundler', 'preview --platform all --skip-bundler', 'production --platform all --skip-bundler']);
+  }, SLOW_MS);
+
+  test('once the bundle is made the rest go at the same time, and one that fails fails the send after the others are out', () => {
+    commit({ 'app.json': { expo: { version: '1.0.6', platforms: ['ios', 'android'] } }, 'ota-versions.json': ['1.0.5', '1.0.6'] });
+    // Each of the three waits until all three have begun; then preview's 1.0.6 fails.
+    const begun = path.join(dir, 'begun');
+    const eas = fs.readFileSync(path.join(dir, 'eas'), 'utf-8');
+    write(path.join(dir, 'eas'), eas.replace('  update)\n', () => `  update)
+    if [[ "$*" == *--skip-bundler* ]]; then
+      mkdir -p "${begun}"; : > "${begun}/$$"
+      for _ in $(seq 200); do [ "$(ls "${begun}" | wc -l)" -ge 3 ] && break; /bin/sleep 0.05; done
+      [ "$(ls "${begun}" | wc -l)" -ge 3 ] || { echo "published alone"; exit 1; }
+      if [[ "$*" == *"--channel preview"* && "$OTA_APP_VERSION" = 1.0.6 ]]; then echo "Error: refused" >&2; exit 1; fi
+    fi
+`));
+    const r = ota({ VAULT_HAS: '1', CHANNELS: '["production","preview"]' });
+    expect(r.code).toBe(1);
+    expect(published(r.log).sort()).toEqual(['1.0.5', '1.0.5', '1.0.6']);
+    expect(r.stdout.trim().split('\n').slice(-2)).toEqual([`Could not publish ${sha.slice(0, 10)} to preview 1.0.6`, 'Error: refused']);
   }, SLOW_MS);
 
   test('a first publish that failed is tried again with a bundle of its own', () => {
