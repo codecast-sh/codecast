@@ -166,7 +166,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const inSession = isEdit && triggerRunsInSession(editTask); // a copy runs in sessions of its own
   // A pin is for the agent it was made for: a change of agent takes off what the new one cannot hold (the server refuses it),
   // and an agent the form can pick no pin for sends none. A row stored with both keeps them until its agent or pin is touched,
-  // and a pin the form cannot draw (a Codex profile, or one whose profile is gone) stays, shown, until the person picks another choice.
+  // and a pin the form cannot draw (one of another agent, or one whose profile is gone) stays, shown, until the person picks another choice.
   const agentMoved = agent !== init.agent;
   const heldPin = agentMoved ? pinForAgent(agent, pinBefore) : pinBefore;
   const takesPin = !hostedRoutine && (agentTakesPin(agent) || !!triggerPinLabel(heldPin));

@@ -7,10 +7,11 @@ import { pinEdit, pinForAgent } from "../../app/triggers/triggerFormCheck";
 const report = (ids: string[], can_launch = true) => ({ hash: "h", collected_at: 1, can_launch, profiles: ids.map((id) => ({ id, models: [] })) });
 const machine = (id: string, ids: string[], extra: Partial<PinMachine> = {}): PinMachine => ({ device_id: id, label: id, claude_profiles: report(ids), ...extra });
 
-test("the agents are the table's, and only claude and opencode take a pin", () => {
+test("the agents are the table's, and only claude, codex and opencode take a pin", () => {
   expect(triggerAgentOptions().map((o) => o.id)).toContain("claude");
-  for (const id of ["claude", "opencode"]) expect(agentTakesPin(id)).toBe(true);
-  for (const id of triggerAgentOptions().map((o) => o.id).filter((id) => id !== "claude" && id !== "opencode")) expect(agentTakesPin(id)).toBe(false);
+  const pinned = ["claude", "codex", "opencode"];
+  for (const id of pinned) expect(agentTakesPin(id)).toBe(true);
+  for (const id of triggerAgentOptions().map((o) => o.id).filter((id) => !pinned.includes(id))) expect(agentTakesPin(id)).toBe(false);
 });
 
 test("accounts and profiles are the union of the machines, each with the machines that lack it, and a pool copy is left out", () => {
@@ -23,7 +24,7 @@ test("accounts and profiles are the union of the machines, each with the machine
     held: {},
   });
   expect(out.accounts.map((c) => [c.name, c.missingOn])).toEqual([["home", ["Server"]], ["work", []]]);
-  expect(out.profiles.map((c) => [c.name, c.missingOn])).toEqual([["go", []], ["kimi", ["b"]]]);
+  expect(out.profiles.claude.map((c) => [c.name, c.missingOn])).toEqual([["go", []], ["kimi", ["b"]]]);
 });
 
 test("two machines that carry one label are two machines, and each one that lacks a name is named", () => {
@@ -43,7 +44,7 @@ test("two machines that carry one label are two machines, and each one that lack
 test("a pin the trigger holds stays a choice when no machine reports it, and is marked", () => {
   const out = pinChoices({ accounts: [], machines: [], held: { cc_account: "old" } });
   expect(out.accounts).toEqual([{ name: "old", label: "old", missingOn: [], reported: false }]);
-  expect(out.profiles).toEqual([]);
+  expect(out.profiles.claude).toEqual([]);
 });
 
 test("an edit names a pin only when it moved, and takes one off with an empty string", () => {
@@ -69,11 +70,9 @@ test("a pooled account the trigger holds is on the machine that carries it, and 
   expect(out.accounts.find((c) => c.name === "work")!.missingOn).toEqual(["Mac"]);
 });
 
-test("an OpenCode run is picked a profile and Codex, which has no picker yet, is not", () => {
-  expect(agentTakesPin("opencode")).toBe(true);
-  expect(agentTakesPin("codex")).toBe(false);
-  expect(pinProfileKind("codex")).toBeUndefined(); // a trigger can hold a Codex profile, but the form has no picker for it yet
-  expect(pinProfileKind("opencode")).toBe("opencode");
+test("each agent with profiles is picked its own kind", () => {
+  for (const kind of ["claude", "codex", "opencode"] as const) expect(pinProfileKind(kind)).toBe(kind);
+  expect(pinProfileKind("gemini")).toBeUndefined();
   expect(agentTakesPin("not-an-agent")).toBe(false);
 });
 
@@ -90,13 +89,13 @@ test("OpenCode profiles are the union of the machines that can start one, each w
     ],
     held: {},
   });
-  expect(out.opencodeProfiles.map((c) => [c.name, c.label, c.missingOn])).toEqual([["go", "go", []], ["zen", "Zen coding", ["b"]]]);
-  expect(out.profiles).toEqual([]);
+  expect(out.profiles.opencode.map((c) => [c.name, c.label, c.missingOn])).toEqual([["go", "go", []], ["zen", "Zen coding", ["b"]]]);
+  expect(out.profiles.claude).toEqual([]);
 });
 
 test("an OpenCode profile the trigger holds stays a choice when no machine reports it, and is marked", () => {
   const out = pinChoices({ accounts: [], machines: [machine("a", [], { opencode_profiles: ocReport(["go"]) })], held: { opencode_profile: "old" } });
-  expect(out.opencodeProfiles.map((c) => [c.name, c.reported])).toEqual([["go", true], ["old", false]]);
+  expect(out.profiles.opencode.map((c) => [c.name, c.reported])).toEqual([["go", true], ["old", false]]);
 });
 
 test("a roster whose OpenCode profiles changed wakes the form, and a beat does not", () => {
@@ -113,4 +112,18 @@ test("a pin is cut to what the agent takes: an account and a Claude profile for 
   expect(pinForAgent("opencode", all)).toEqual({ opencode_profile: "go" });
   for (const agent of ["gemini", "pi", "grok", "not-an-agent"]) expect(pinForAgent(agent, all)).toEqual({});
   expect(pinForAgent("codex", all)).toEqual({ codex_profile: "c" });
+});
+
+test("Codex profiles are read as OpenCode's are, from the machines that can start one, and never mix with them", () => {
+  const machines = [
+    machine("a", [], { codex_profiles: ocReport(["work", "side"]), opencode_profiles: ocReport(["go"]), agent_profile_looks: { codex: { side: { name: "Side job" } } } }),
+    machine("b", [], { codex_profiles: ocReport(["work"]) }),
+    machine("c", [], { codex_profiles: ocReport(["hidden"], false) }),
+  ];
+  const out = pinChoices({ accounts: [], machines, held: { codex_profile: "old" } });
+  expect(out.profiles.codex.map((c) => [c.name, c.label, c.missingOn, c.reported])).toEqual([["side", "Side job", ["b"], true], ["work", "work", [], true], ["old", "old", [], false]]);
+  expect(out.profiles.opencode.map((c) => c.name)).toEqual(["go"]);
+  const before = pinRosterSig(machines);
+  expect(pinRosterSig([{ ...machines[0]!, codex_profiles: { ...ocReport(["work"]), hash: "c2" } }, ...machines.slice(1)])).not.toBe(before);
+  expect(pinRosterSig([{ ...machines[0]!, agent_profile_looks: { codex: { side: { name: "Renamed" } } } }, ...machines.slice(1)])).not.toBe(before);
 });

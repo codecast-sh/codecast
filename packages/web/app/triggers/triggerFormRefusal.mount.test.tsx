@@ -237,7 +237,9 @@ test("a teammate sees that the trigger is pinned and no name, has no control to 
 test("a pin beside an agent that cannot take it is shown and can be removed, and a save that touches neither is not held up", async () => {
   const odd = { ...pinned, agent_type: "codex" };
   const f = await mount({ editTask: odd });
-  expect(f.runsOn()).toBe("account:work");
+  expect(f.runsOn()).toBe("held:other");
+  expect(f.text()).toContain("account work");
+  expect(f.host.querySelector<HTMLSelectElement>('select[aria-label="Runs on"]')!.title).toBe("account work");
   expect(f.alert()).toBeNull();
   const title = f.host.querySelector('input[placeholder^="Optional: named"]') as HTMLInputElement;
   await f.typeInto(title, "Renamed");

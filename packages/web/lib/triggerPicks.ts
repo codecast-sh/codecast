@@ -1,10 +1,10 @@
-// What the trigger form offers to pick: every agent a trigger can run, and the Claude accounts, Claude provider profiles and
+// What the trigger form offers to pick: every agent a trigger can run, and the Claude accounts and the Claude, Codex and
 // OpenCode profiles of the viewer's OWN machines (the accounts feed and the device roster only ever hold the viewer's own).
 // A name exists per machine, so the choices are the union of what the machines report, each with the machines that lack it.
 // A pin the trigger already holds stays a choice even when no machine reports it now. PURE: no store or DOM.
 import { AGENT_LAUNCH_OPTIONS } from "@codecast/shared/contracts";
-import { TRIGGER_CLIENT_SUPPORT, triggerClientOf, triggerProfileKindOf } from "@codecast/shared/contracts/triggerAgent";
-import { agentProfilesWithLooks, launchableAgentProfiles } from "@codecast/shared/contracts/agentProfile";
+import { TRIGGER_CLIENT_SUPPORT, triggerClientOf, triggerProfileKindOf, type TriggerProfileKind } from "@codecast/shared/contracts/triggerAgent";
+import { AGENT_PROFILE_AGENTS, agentProfilesWithLooks, launchableAgentProfiles, type AgentProfileAgent } from "@codecast/shared/contracts/agentProfile";
 import { claudeProfilesWithLooks, launchableClaudeProfiles, type ClaudeProfileLooks } from "@codecast/shared/contracts/claudeProfileLook";
 import type { DeviceClaudeProfileInventory } from "@codecast/shared/contracts/modelOptions";
 import type { Device } from "./deviceRow";
@@ -16,16 +16,14 @@ export function triggerAgentOptions(): Array<{ id: string; label: string }> {
   return AGENT_LAUNCH_OPTIONS.filter((o) => Object.prototype.hasOwnProperty.call(TRIGGER_CLIENT_SUPPORT, o.id)).map((o) => ({ id: o.id, label: o.label }));
 }
 
-/** Which profiles the picker lists for this agent: Claude's provider profiles or OpenCode's. A Codex trigger can run under a
- *  profile (`cast trigger --profile`), but the form has no picker for it yet, so Codex lists none. */
-export const pinProfileKind = (agent: string): "claude" | "opencode" | undefined => {
+/** Which profiles the picker lists for this agent: Claude's provider profiles, Codex's or OpenCode's. */
+export const pinProfileKind = (agent: string): TriggerProfileKind | undefined => {
   const client = triggerClientOf(agent);
-  const kind = client !== null && TRIGGER_CLIENT_SUPPORT[client].profile ? triggerProfileKindOf(client) : undefined;
-  return kind === "claude" || kind === "opencode" ? kind : undefined;
+  return client !== null && TRIGGER_CLIENT_SUPPORT[client].profile ? triggerProfileKindOf(client) : undefined;
 };
 
 /** Whether the form can pick an account or a profile for a run on this agent: Claude's accounts and provider profiles, or
- *  OpenCode's profiles. */
+ *  Codex's or OpenCode's profiles. */
 export function agentTakesPin(agent: string): boolean {
   return pinProfileKind(agent) !== undefined;
 }
@@ -41,6 +39,7 @@ export interface PinMachine {
   display_name?: string | null;
   claude_profiles?: DeviceClaudeProfileInventory;
   claude_profile_looks?: ClaudeProfileLooks;
+  codex_profiles?: Device["codex_profiles"];
   opencode_profiles?: Device["opencode_profiles"];
   agent_profile_looks?: Device["agent_profile_looks"];
 }
@@ -72,9 +71,17 @@ function withHeld(choices: PinChoice[], held: string | undefined, carried: Array
   return [...choices, { name: held, label: held, missingOn: reported ? carried.filter((m) => !m.has).map((m) => m.machine) : [], reported }];
 }
 
+/** The profiles of an agent after Claude, from the same roster rows the new-session picker reads. A machine counts only while its daemon can start them. */
+function agentChoices(machines: readonly PinMachine[], agent: AgentProfileAgent): PinChoice[] {
+  return union(machines.filter((m) => launchableAgentProfiles(m, agent).length > 0).map((m) => {
+    const launchable = new Set(launchableAgentProfiles(m, agent).map((p) => p.id));
+    return { id: m.device_id, machine: machineName(m), names: agentProfilesWithLooks(m, agent).filter((p) => launchable.has(p.id)).map((p) => ({ name: p.id, label: p.name })) };
+  }));
+}
+
 /** The accounts and profiles to offer. A saved account a team pool copied onto a machine is not the viewer's own to
  *  name, so it is left out (it carries `pool_share_id`). */
-export function pinChoices(input: { accounts: readonly AccountMachine[]; machines: readonly PinMachine[]; held: TriggerPin }): { accounts: PinChoice[]; profiles: PinChoice[]; opencodeProfiles: PinChoice[] } {
+export function pinChoices(input: { accounts: readonly AccountMachine[]; machines: readonly PinMachine[]; held: TriggerPin }): { accounts: PinChoice[]; profiles: Record<TriggerProfileKind, PinChoice[]> } {
   // A machine that reports no saved account at all reports nothing about accounts (an older daemon, a machine with none
   // set up), so it is not one that lacks this one.
   const reporting = input.accounts.filter((m) => m.profiles.length > 0);
@@ -83,18 +90,23 @@ export function pinChoices(input: { accounts: readonly AccountMachine[]; machine
     const launchable = new Set(launchableClaudeProfiles(m).map((p) => p.id));
     return { id: m.device_id, machine: machineName(m), names: claudeProfilesWithLooks(m).filter((p) => launchable.has(p.id)).map((p) => ({ name: p.id, label: p.name })) };
   }));
-  // The OpenCode profiles come from the same roster rows the new-session picker reads, a machine counting only while its daemon can start them.
-  const opencodeProfiles = union(input.machines.filter((m) => launchableAgentProfiles(m, "opencode").length > 0).map((m) => {
-    const launchable = new Set(launchableAgentProfiles(m, "opencode").map((p) => p.id));
-    return { id: m.device_id, machine: machineName(m), names: agentProfilesWithLooks(m, "opencode").filter((p) => launchable.has(p.id)).map((p) => ({ name: p.id, label: p.name })) };
-  }));
   const carried = reporting.map((m) => ({ machine: m.label, has: m.profiles.some((p) => p.name === input.held.cc_account) }));
-  return { accounts: withHeld(accounts, input.held.cc_account, carried), profiles: withHeld(profiles, input.held.claude_profile), opencodeProfiles: withHeld(opencodeProfiles, input.held.opencode_profile) };
+  return {
+    accounts: withHeld(accounts, input.held.cc_account, carried),
+    profiles: {
+      claude: withHeld(profiles, input.held.claude_profile),
+      codex: withHeld(agentChoices(input.machines, "codex"), input.held.codex_profile),
+      opencode: withHeld(agentChoices(input.machines, "opencode"), input.held.opencode_profile),
+    },
+  };
 }
 
 /** A signature of what the pickers read of the roster, so the form wakes for a changed profile list and not for a beat. */
 export function pinRosterSig(roster: ReadonlyArray<PinMachine>): string {
-  return roster.map((m) => `${m.device_id}|${machineName(m)}|${m.claude_profiles?.hash ?? ""}|${m.claude_profiles?.can_launch ? 1 : 0}|${m.claude_profile_looks ? JSON.stringify(m.claude_profile_looks) : ""}|${m.opencode_profiles?.hash ?? ""}|${m.opencode_profiles?.can_launch ? 1 : 0}|${m.agent_profile_looks?.opencode ? JSON.stringify(m.agent_profile_looks.opencode) : ""}`).join("\n");
+  return roster.map((m) => `${m.device_id}|${machineName(m)}|${m.claude_profiles?.hash ?? ""}|${m.claude_profiles?.can_launch ? 1 : 0}|${m.claude_profile_looks ? JSON.stringify(m.claude_profile_looks) : ""}|${AGENT_PROFILE_AGENTS.map((a) => {
+    const report: { hash?: string; can_launch?: boolean } | null | undefined = m[`${a}_profiles`];
+    return `${report?.hash ?? ""}|${report?.can_launch ? 1 : 0}|${m.agent_profile_looks?.[a] ? JSON.stringify(m.agent_profile_looks[a]) : ""}`;
+  }).join("|")}`).join("\n");
 }
 
 /** A signature of the saved accounts each machine reports. */
