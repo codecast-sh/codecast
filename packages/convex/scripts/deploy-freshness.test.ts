@@ -65,7 +65,7 @@ function deploy(during: string, o: { passed?: "head" | "other"; dirty?: boolean;
   git(dir, "clone", "-q", join(dir, origin), work);
   git(work, "checkout", "-q", "-B", "main");
   if (typeof o.upstream === "string") git(work, "remote", "set-url", "origin", join(dir, "codecast-sh") + o.upstream);
-  for (const f of ["packages/convex/deploy.sh", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh"]) {
+  for (const f of ["packages/convex/deploy.sh", "packages/convex/scripts/push-header.cjs", "scripts/convex-base-remote.sh", "scripts/convex-prod-env.sh"]) {
     mkdirSync(join(work, f, ".."), { recursive: true });
     cpSync(join(REPO, f), join(work, f));
   }
@@ -128,9 +128,9 @@ test("deploy.sh pushes nothing when the auth library cannot be patched: ended to
 });
 
 describe("deploy.sh and files that register no function", () => {
-  test("the CLI runs with the entry filter, beside NODE_OPTIONS already set, and the switch reaches it", () => {
-    expect(deploy("true").filter).toMatch(/^--require="\/.*\/packages\/convex\/scripts\/entry-filter\.cjs"\|$/);
-    expect(deploy("true", { env: { NODE_OPTIONS: "--no-warnings", CONVEX_DEPLOY_ALL_FILES: "1" } }).filter).toMatch(/^--no-warnings --require="[^"]+entry-filter\.cjs"\|1$/);
+  test("the CLI runs with the entry filter and the push header, beside NODE_OPTIONS already set, and the switch reaches it", () => {
+    expect(deploy("true").filter).toMatch(/^--require="\/.*\/packages\/convex\/scripts\/entry-filter\.cjs" --require="[^"]+push-header\.cjs"\|$/);
+    expect(deploy("true", { env: { NODE_OPTIONS: "--no-warnings", CONVEX_DEPLOY_ALL_FILES: "1" } }).filter).toMatch(/^--no-warnings --require="[^"]+entry-filter\.cjs" --require="[^"]+push-header\.cjs"\|1$/);
   });
 });
 
