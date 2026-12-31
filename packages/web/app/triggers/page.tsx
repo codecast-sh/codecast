@@ -34,7 +34,7 @@ import { SelectBox } from "../../components/ui/select-box";
 import { SegmentedToggle } from "../../components/SegmentedToggle";
 import { useInboxStore, useTrackedStore, filterInboxScopeFromState, type TriggerEdit } from "../../store/inboxStore";
 import { runValuesOf, triggerFormFields } from "./triggerFormFields";
-import { definitionLimits, formRefusal, pinEdit, pinOf, readOnlyOffered, samePin, type TriggerPin } from "./triggerFormCheck";
+import { definitionLimits, formRefusal, pinEdit, pinForAgent, pinOf, readOnlyOffered, samePin, type TriggerPin } from "./triggerFormCheck";
 import { deriveInitial, parseDuration, type SchedKind } from "./triggerSchedule";
 import { AgentRow, FormRow, RunsAsRow, RunsOnRow } from "./TriggerFormRows";
 import { agentTakesPin } from "../../lib/triggerPicks";
@@ -162,9 +162,14 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const liveSource = useTrackedStore([(s) => (source?._id ? s.agentTasks[source._id] : undefined)]).agentTasks[source?._id];
   const pinBefore = pinOf(isEdit ? source : liveSource ?? source); // names reach only the trigger's owner: a teammate's row says "pinned" and no more
   const inSession = isEdit && triggerRunsInSession(editTask); // a copy runs in sessions of its own
-  // An agent the form can pick no pin for sends none, and an edit takes off the one the trigger holds unless the agent is the one that pin is for (an OpenCode profile stays, shown, until the person picks another choice). A row stored with both stays as it is until its agent or pin is touched.
-  const takesPin = !hostedRoutine && (agentTakesPin(agent) || (!!triggerPinLabel(pinBefore) && agent === init.agent));
-  const pin = takesPin ? pickedPin ?? pinBefore : {};
+  // A pin is for the agent it was made for: a change of agent takes off what the new one cannot hold (the server refuses it),
+  // and an agent the form can pick no pin for sends none. A row stored with both keeps them until its agent or pin is touched,
+  // and a pin the form cannot draw (a Codex profile, or one whose profile is gone) stays, shown, until the person picks another choice.
+  const agentMoved = agent !== init.agent;
+  const heldPin = agentMoved ? pinForAgent(agent, pinBefore) : pinBefore;
+  const takesPin = !hostedRoutine && (agentTakesPin(agent) || !!triggerPinLabel(heldPin));
+  const pin = takesPin ? (agentMoved ? pinForAgent(agent, pickedPin ?? pinBefore) : pickedPin ?? pinBefore) : {};
+  const droppedPin = agentMoved ? pinOf(Object.fromEntries(Object.entries(pinBefore).filter(([k, v]) => pin[k as keyof TriggerPin] !== v))) : {}; // what the change of agent takes off
   const pinLost = !isEdit && takesPin && !triggerPinLabel(pin) && seedTask?.pinned === true; // a teammate's trigger arrives with no names
   const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: pin }, { isEdit, storedAgent: editTask?.agent_type, definition });
   // What the server refused is that agent, mode and pin together: a change to any of them takes its sentence away.
@@ -357,13 +362,14 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
       {!hostedRoutine && source?.agent_definition && <RunsAsRow name={source.agent_definition} limits={definitionLimits(definition)} />}
       {!hostedRoutine && (
         <RunsOnRow
+          agent={agent}
           session={inSession}
           takesPin={takesPin}
           pin={pin}
-          held={pinBefore}
+          held={heldPin}
           hidden={isEdit && source?.pinned === true}
           none={pinLost}
-          dropped={triggerPinLabel(pinBefore) && t("{pin} comes off", { pin: triggerPinLabel(pinBefore)! })}
+          dropped={triggerPinLabel(droppedPin) && t("{pin} comes off", { pin: triggerPinLabel(droppedPin)! })}
           locked={runLocked}
           onPick={(next) => setPickedPin(samePin(next, pinBefore) ? undefined : next)}
         />

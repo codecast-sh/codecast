@@ -280,3 +280,130 @@ test("the confirm sheet of a hosted routine names no login", async () => {
   expect(sheet).toBeNull();
   expect(args.cc_account).toBeUndefined();
 });
+
+// An OpenCode trigger is picked a profile the way a Claude one is, from the profiles the viewer's machines report for it
+// (the roster the new-session picker reads), with the same words for a machine that lacks one.
+const ocReport = (ids: string[], can_launch = true) => ({ hash: ids.join(","), collected_at: 1, can_launch, profiles: ids.map((id) => ({ id, models: [] })) });
+const OC_MACHINES = [
+  { ...MACHINES[0], opencode_profiles: ocReport(["go", "zen"]), agent_profile_looks: { opencode: { zen: { name: "Zen coding" } } } },
+  { ...MACHINES[1], opencode_profiles: ocReport(["go"]) },
+  { device_id: "old", label: "Laptop", is_remote: false, online: false, platform: "linux", last_seen: 1, local_project_roots: [], opencode_profiles: ocReport(["only-here"], false) },
+];
+
+test("an OpenCode trigger lists the machine's login and the OpenCode profiles of the viewer's machines, with the machines that lack one, and no Claude choice", async () => {
+  const f = await mount({}, { machines: OC_MACHINES });
+  await f.pickAgent("opencode");
+  expect(f.optionTexts("Runs on")).toEqual(["The machine's login", "go", "Zen coding (not on Server)"]);
+  expect(f.host.textContent).not.toMatch(/work|home|claude-go|Kimi|only-here/);
+  expect(f.runsOn()).toBe("");
+});
+
+test("an OpenCode profile picked is what a create sends and the review shows, and nothing of Claude's", async () => {
+  const f = await mount({}, { machines: OC_MACHINES });
+  await f.pickRunsOn("account:home");
+  await f.pickAgent("opencode");
+  expect(f.runsOn()).toBe("");
+  await f.pickRunsOn("opencode:zen");
+  expect(f.host.textContent).toContain("A machine without it refuses the run");
+  const { args, sheet, agentRow } = await setTrigger(f);
+  expect(args).toMatchObject({ agent_type: "opencode", opencode_profile: "zen" });
+  for (const key of ["cc_account", "claude_profile", "codex_profile"]) expect(args[key]).toBeUndefined();
+  expect(sheet).toContain("profile zen");
+  expect(agentRow).toContain("opencode");
+});
+
+test("a profile or account picked for claude does not travel to another agent, and comes back with claude", async () => {
+  const f = await mount({}, { machines: OC_MACHINES });
+  await f.pickRunsOn("profile:kimi");
+  await f.pickAgent("opencode");
+  await f.pickAgent("codex");
+  expect(f.select("Runs on")).toBeNull();
+  const sent = await setTrigger(f);
+  for (const key of ["cc_account", "claude_profile", "opencode_profile", "codex_profile"]) expect(sent.args[key]).toBeUndefined();
+  const g = await mount({}, { machines: OC_MACHINES });
+  await g.pickRunsOn("profile:kimi");
+  await g.pickAgent("opencode");
+  await g.pickAgent("claude");
+  expect(g.runsOn()).toBe("profile:kimi");
+});
+
+test("an edit from a claude profile to an OpenCode one is one save that takes the old off and sets the new, and one undo that restores both", async () => {
+  const f = await mount({ editTask: { ...base, claude_profile: "kimi" } }, { machines: OC_MACHINES });
+  await f.pickAgent("opencode");
+  expect(f.runsOn()).toBe("");
+  expect(f.host.textContent).toContain("profile kimi comes off");
+  await f.pickRunsOn("opencode:go");
+  await f.click(f.button("Save changes"));
+  expect(f.row()).toMatchObject({ agent_type: "opencode", opencode_profile: "go" });
+  expect(f.row().claude_profile).toBeUndefined();
+  expect(undoEntry(getUndoHistory().items[0]!.id)).toBe(true);
+  expect(f.row()).toMatchObject({ agent_type: "claude", claude_profile: "kimi" });
+  expect(f.row().opencode_profile).toBeUndefined();
+});
+
+test("moving a pinned claude trigger to opencode and saving with no pick leaves it on the machine's login", async () => {
+  const f = await mount({ editTask: { ...base, cc_account: "work" } }, { machines: OC_MACHINES });
+  await f.pickAgent("opencode");
+  await f.click(f.button("Save changes"));
+  expect(f.row()).toMatchObject({ agent_type: "opencode" });
+  expect(f.row().cc_account).toBeUndefined();
+  expect(f.row().opencode_profile).toBeUndefined();
+});
+
+test("an OpenCode profile that no machine reports now stays shown and selected, and an unrelated save leaves it alone", async () => {
+  const held = { ...base, agent_type: "opencode", opencode_profile: "retired" };
+  const f = await mount({ editTask: held }, { machines: OC_MACHINES });
+  expect(f.runsOn()).toBe("opencode:retired");
+  expect(f.optionTexts("Runs on")).toContain("retired (no machine has it now)");
+  await f.typePrompt("Sweep again");
+  await f.click(f.button("Save changes"));
+  expect(f.row()).toMatchObject({ prompt: "Sweep again", opencode_profile: "retired" });
+  const picked = await mount({ editTask: held }, { machines: OC_MACHINES });
+  await picked.pickRunsOn("opencode:go");
+  await picked.click(picked.button("Save changes"));
+  expect(picked.row().opencode_profile).toBe("go");
+});
+
+const ocSeed = { ...base, agent_type: "opencode", opencode_profile: "go" };
+
+test("a copy of an OpenCode trigger keeps its profile as the original's, so the server checks it still has it", async () => {
+  const seed = ocSeed;
+  const kept = await mount({ seedTask: seed }, { machines: OC_MACHINES });
+  expect(kept.runsOn()).toBe("opencode:go");
+  const same = await setTrigger(kept);
+  expect(same.args.copy_of).toEqual({ task_id: "tr1", opencode_profile: "go" });
+  expect(same.args.opencode_profile).toBeUndefined();
+});
+
+test("a copy of an OpenCode trigger that takes another profile sends that and names the original without it", async () => {
+  const seed = ocSeed;
+  const other = await mount({ seedTask: seed }, { machines: OC_MACHINES });
+  await other.pickRunsOn("opencode:zen");
+  const sent = await setTrigger(other);
+  expect(sent.args).toMatchObject({ opencode_profile: "zen", copy_of: { task_id: "tr1" } });
+  expect(sent.args.copy_of.opencode_profile).toBeUndefined();
+});
+
+test("a teammate's OpenCode trigger shows no picker and no profile name, only that it is pinned", async () => {
+  const f = await mount({ editTask: { ...base, agent_type: "opencode", opencode_profile: undefined, pinned: true } }, { viewer: "users_mate", machines: OC_MACHINES });
+  expect(f.select("Runs on")).toBeNull();
+  expect(f.host.textContent).toContain("Pinned by its owner");
+  expect(f.host.textContent).not.toMatch(/\bgo\b|zen/i);
+  const copy = await mount({ seedTask: { ...base, user_id: "users_other", agent_type: "opencode", opencode_profile: undefined, pinned: true } }, { machines: OC_MACHINES });
+  expect(copy.runsOn()).toBe("");
+  expect(copy.host.textContent).toContain("no pin");
+});
+
+test("a machine whose daemon cannot start an OpenCode profile lists none, so no run is promised that the machine would refuse", async () => {
+  const f = await mount({}, { machines: [OC_MACHINES[2]] });
+  await f.pickAgent("opencode");
+  expect(f.optionTexts("Runs on")).toEqual(["The machine's login"]);
+});
+
+test("a copy shows the OpenCode profile its original holds now, though no machine reports it", async () => {
+  const f = await mount({ seedTask: ocSeed }, { machines: OC_MACHINES });
+  await act(async () => useInboxStore.setState({ agentTasks: { tr1: { ...ocSeed, opencode_profile: "swapped" } } } as any));
+  expect(f.runsOn()).toBe("opencode:swapped");
+  expect(f.optionTexts("Runs on")).toContain("swapped (no machine has it now)");
+  useInboxStore.setState({ agentTasks: {} } as any);
+});

@@ -50,9 +50,10 @@ export function AgentRow({ agent, locked, lockedTitle, onChange, children }: { a
 
 /** Who pays for the runs. The viewer's own trigger offers the machine's login, an account or a profile in one control.
  *  Another person's shows only that it is pinned (`hidden`). `dropped` is a pin the save takes off, because the picked
- *  agent takes none. `none` is a copy that arrives with no pin, because the original's is its owner's. A trigger that runs
+ *  agent takes none, or takes another kind. `none` is a copy that arrives with no pin, because the original's is its owner's. A trigger that runs
  *  in a session (`session`) uses that session's account. An agent that takes no pin has no row. */
-export function RunsOnRow({ session, takesPin, pin, held, hidden, none, dropped, locked, onPick }: {
+export function RunsOnRow({ agent, session, takesPin, pin, held, hidden, none, dropped, locked, onPick }: {
+  agent: string;
   session: boolean;
   takesPin: boolean;
   pin: TriggerPin;
@@ -68,7 +69,8 @@ export function RunsOnRow({ session, takesPin, pin, held, hidden, none, dropped,
   if (!text && (locked || !takesPin)) return null;
   return (
     <FormRow label={t("Runs on")}>
-      {text ? <span className="min-w-0 break-words py-2 text-meta text-sol-text-dim">{text}</span> : <TriggerPinPicker value={pin} held={held} onChange={onPick} />}
+      {text ? <span className="min-w-0 break-words py-2 text-meta text-sol-text-dim">{text}</span> : <TriggerPinPicker agent={agent} value={pin} held={held} onChange={onPick} />}
+      {!text && dropped && <span className="min-w-0 text-meta text-sol-text-dim">{dropped}</span>}
       {!text && none && !triggerPinLabel(pin) && <span className="text-meta text-sol-text-dim">{t("no pin")}</span>}
     </FormRow>
   );

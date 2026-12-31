@@ -130,46 +130,67 @@ test("a copy keeps the definition its original runs as, leaves the agent to it, 
   useInboxStore.setState({ agentDefinitions: {} } as any);
 });
 
-// An OpenCode profile is set from the command line: the form has no picker for it, so it shows it, keeps it, and says
-// what the agent change does to it.
+// An OpenCode profile is picked in the form like a Claude one (triggerFormPick.mount.test.tsx), and an edit, a copy and an
+// undo keep it. Here: what the form does with one it holds that no machine reports now.
 const opencodePinned = { ...pinned, agent_type: "opencode", cc_account: undefined, opencode_profile: "go" };
 
-test("an edit shows the OpenCode profile it holds as its own choice, and the machine's login takes it off", async () => {
-  const f = await mount({ editTask: opencodePinned });
-  const select = f.host.querySelector('select[aria-label="Runs on"]') as HTMLSelectElement;
-  expect(select.selectedOptions[0].textContent).toBe("profile go");
-  await choose(f.host, "Runs on", "");
-  expect(runsOn(f.host)).toBe("");
-  await f.unmount();
-});
-
-test("an edit that leaves the agent alone sends no pin, so the profile stays, and a pick of the held choice changes nothing", async () => {
+/** Saves an edit through a spy on the store's edit, and returns what the save sent. */
+async function saved(editTask: Record<string, unknown>, act_: (host: HTMLElement) => Promise<void>) {
   const sent: any[] = [];
-  const state = useInboxStore.getState();
-  const real = state.editTrigger;
-  useInboxStore.setState({ agentTasks: { tr1: opencodePinned }, editTrigger: (id: string, fields: any) => { sent.push(fields); return true; } } as any);
+  const real = useInboxStore.getState().editTrigger;
+  useInboxStore.setState({ agentTasks: { tr1: editTask }, editTrigger: (id: string, fields: any) => { sent.push(fields); return true; } } as any);
   try {
-    const f = await mount({ editTask: opencodePinned });
-    await choose(f.host, "Runs on", "held:other");
-    expect(runsOn(f.host)).toBe("held:other");
+    const f = await mount({ editTask });
+    await act_(f.host);
     await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Save changes") as HTMLButtonElement).click());
     await f.unmount();
   } finally {
     useInboxStore.setState({ agentTasks: {}, editTrigger: real } as any);
   }
   expect(sent).toHaveLength(1);
-  for (const key of ["cc_account", "claude_profile", "codex_profile", "opencode_profile"]) expect(key in sent[0]).toBe(false);
+  return sent[0];
+}
+
+test("an edit shows the OpenCode profile it holds as a choice no machine reports now, and the machine's login takes it off", async () => {
+  const f = await mount({ editTask: opencodePinned });
+  const select = f.host.querySelector('select[aria-label="Runs on"]') as HTMLSelectElement;
+  expect(select.selectedOptions[0].textContent).toBe("go (no machine has it now)");
+  await choose(f.host, "Runs on", "");
+  expect(runsOn(f.host)).toBe("");
+  expect(f.host.textContent).not.toContain("comes off"); // the person's own pick of the machine's login is not a change of agent
+  await f.unmount();
 });
 
-test("a change to an agent the profile is not for is refused in plain words until the profile is taken off", async () => {
-  const f = await mount({ editTask: opencodePinned });
-  await choose(f.host, "Agent", "claude");
-  const alert = f.host.querySelector('[role="alert"]')?.textContent ?? "";
-  expect(alert).toContain("claude runs take no OpenCode profile");
-  expect(alert).not.toContain("--");
-  await choose(f.host, "Runs on", "");
-  expect(f.host.querySelector('[role="alert"]')).toBeNull();
-  await f.unmount();
+test("an edit that leaves the agent alone sends no pin, so the profile stays, and a pick of the held choice changes nothing", async () => {
+  const sent = await saved(opencodePinned, async (host) => {
+    await choose(host, "Runs on", "opencode:go");
+    expect(runsOn(host)).toBe("opencode:go");
+  });
+  for (const key of ["cc_account", "claude_profile", "codex_profile", "opencode_profile"]) expect(key in sent).toBe(false);
+});
+
+test("a change of agent takes off the profile of the old one in the same edit, says so, and is never refused for it", async () => {
+  const sent = await saved(opencodePinned, async (host) => {
+    await choose(host, "Agent", "claude");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain("profile go comes off");
+    expect(runsOn(host)).toBe("");
+  });
+  expect(sent).toMatchObject({ agent_type: "claude", opencode_profile: "" });
+  expect("claude_profile" in sent).toBe(false);
+});
+
+test("a change to an agent with no picker takes the pin off too, and moving back shows it again", async () => {
+  const sent = await saved(opencodePinned, async (host) => {
+    await choose(host, "Agent", "codex");
+    expect(runsOn(host)).toBeUndefined();
+    expect(host.textContent).toContain("profile go comes off");
+    await choose(host, "Agent", "opencode");
+    expect(runsOn(host)).toBe("opencode:go");
+    expect(host.textContent).not.toContain("comes off");
+    await choose(host, "Agent", "codex");
+  });
+  expect(sent).toMatchObject({ agent_type: "codex", opencode_profile: "" });
 });
 
 test("a copy of my OpenCode trigger names the original so the server copies its profile", async () => {
