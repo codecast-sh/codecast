@@ -1698,14 +1698,16 @@ export const liveRunsForDevice = mutation({
 });
 
 // The machine that took a pending run is still making its worktree. It leaves the row's updated_at alone, which says when
-// the machine took the run. Asked by the run's owner, like every report of its machine.
+// the machine took the run. Asked by the run's owner, like every report of its machine; one the run moved off keeps it no longer.
 export const reportPreparing = mutation({
-  args: { api_token: v.string(), run_id: v.id("workflow_runs") },
+  args: { api_token: v.string(), run_id: v.id("workflow_runs"), runner_device: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: "Unauthorized" };
     const run = await ctx.db.get(args.run_id);
     if (!run || run.user_id !== auth.userId) return { error: "Not found" };
+    const moved = movedOff(run, args.runner_device);
+    if (moved) return moved;
     if (run.status === "pending") await ctx.db.patch(run._id, { preparing_at: Date.now() });
     return { ok: true };
   },
@@ -1733,7 +1735,9 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
     // A command can wait minutes for its daemon, and the machine's time starts when the daemon takes it.
     const since = Math.max(run.updated_at, ...commands.map((c) => c.executed_at));
     if (!strandedPending(run, since, now)) continue;
-    await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${Math.round((now - since) / 60_000)} minutes ago and nothing claimed it. Rerun it.`);
+    const ago = (at: number) => `${Math.round((now - at) / 60_000)} minutes ago`;
+    const heard = run.preparing_at && run.preparing_at >= since ? `, was last heard from ${ago(run.preparing_at)}` : "";
+    await cancelCore(ctx, run, now, `No runner started it: a machine took the run ${ago(since)}${heard} and nothing claimed it. Rerun it.`);
     await ctx.scheduler.runAfter(0, internal.machineDeaths.noteMachineDeath, { run_id: run._id });
     await scheduleFailedTell(ctx, run._id, now);
     await ctx.scheduler.runAfter(0, internal.owedChanges.note, { run_id: run._id, at: now });

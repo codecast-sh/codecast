@@ -341,6 +341,7 @@ describe("failStrandedPendingRuns", () => {
     took(tables, NOW + 3_000);
     expect(await failStrandedPendingRuns(ctx, HOST, said + PREPARING_GONE_MS - 1)).toEqual([]);
     expect(await failStrandedPendingRuns(ctx, HOST, said + PREPARING_GONE_MS + 1)).toEqual([RUN]);
+    expect(tables.workflow_runs[0].fail_reason).toContain("took the run 50 minutes ago, was last heard from 10 minutes ago and nothing claimed it");
   });
 
   test("a word from an earlier attempt does not count for the next one", async () => {
@@ -370,6 +371,12 @@ describe("failStrandedPendingRuns", () => {
     const started = await seed({ status: "running" });
     await handler(started.ctx, { api_token: TOKEN, run_id: RUN });
     expect(started.tables.workflow_runs[0].preparing_at).toBeUndefined();
+    // A machine the run moved off does not keep it alive for the one that has it now.
+    const moved = await seed({ ...pending, runner_device: "second", anywhere: { origin: "acme/app", needs: [], tried: ["first"] } });
+    expect(await handler(moved.ctx, { api_token: TOKEN, run_id: RUN, runner_device: "first" })).toMatchObject({ ended: { status: "failed" } });
+    expect(moved.tables.workflow_runs[0].preparing_at).toBeUndefined();
+    await handler(moved.ctx, { api_token: TOKEN, run_id: RUN, runner_device: "second" });
+    expect(moved.tables.workflow_runs[0].preparing_at).toBeGreaterThan(0);
     const theirs = await seed({ ...pending, user_id: MATE });
     expect(await handler(theirs.ctx, { api_token: TOKEN, run_id: RUN })).toEqual({ error: "Not found" });
   });
