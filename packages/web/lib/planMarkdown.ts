@@ -86,7 +86,8 @@ const parseTable = (big: Big, definitions: readonly Defined[]): Table | null => 
     const used = said ? definitions.filter((d) => said.includes(d.identifier)).map((d) => d.line) : [];
     const tree = fromMarkdown([slice, ...used].join("\n\n"), OPTIONS);
     const [first, ...rest] = tree.children;
-    const table = first?.type === "table" && rest.every((n) => n.type === "definition" || n.type === "footnoteDefinition") ? first : null;
+    // As many nodes after the table as were given: one more is a definition that stood straight under the rows, and is not a row.
+    const table = first?.type === "table" && rest.length === used.length && rest.every((n) => n.type === "definition" || n.type === "footnoteDefinition") ? first : null;
     if (!table) return null;
     if (!joined) joined = table; else joined.children.push(...table.children.slice(1));
   }
