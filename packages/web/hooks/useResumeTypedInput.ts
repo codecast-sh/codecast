@@ -17,7 +17,7 @@ export async function resumeTypedInput(convex: Uploader): Promise<void> {
   // The drain a sign-in starts may have read the outbox before the restore filled it.
   (useInboxStore.getState() as any)._drainOutbox?.();
   const pictures = takeAdoptedPictures();
-  for (const send of chatSends) useInboxStore.getState().sendChatMessage(send.channelId, send.content, send.opts);
+  for (const send of chatSends) useInboxStore.getState().sendChatMessage(send.channelId, send.content, send.opts, send.clientId);
   const addresses = new Set(pictures.map((picture) => picture.previewUrl));
   const waiting = Object.entries(useInboxStore.getState().pendingMessages).flatMap(([conversationId, messages]) =>
     messages.filter((m: any) => m.images?.some((image: any) => addresses.has(image.preview_url))).map((message: any) => ({ conversationId, message })));

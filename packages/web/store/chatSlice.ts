@@ -580,7 +580,7 @@ export type ChatSendResult = {
 export type ChatSliceActions = {
   /** Paints the message and hands back its client id — the row id the list
    *  renders, the retry handle, and the server's dedupe key. */
-  sendChatMessage: (channelId: string, content: string, opts?: ChatSendOptions) => string;
+  sendChatMessage: (channelId: string, content: string, opts?: ChatSendOptions, clientId?: string) => string;
   /** The durable half of a send. Called by sendChatMessage and by retry; never
    *  call it directly — the client id has to exist first. */
   dispatchChatSend: (channelId: string, content: string, clientId: string, opts?: ChatSendOptions) => Promise<any>;
@@ -865,8 +865,8 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
 
     // ── Sending ─────────────────────────────────────────────────────────────
 
-    sendChatMessage: (channelId: string, content: string, opts?: ChatSendOptions) => {
-      const clientId = newChatMessageClientId();
+    // `clientId` names a line sent before (hooks/useResumeTypedInput), so the server takes it once.
+    sendChatMessage: (channelId: string, content: string, opts?: ChatSendOptions, clientId: string = newChatMessageClientId()) => {
       const { onSent, ...journaled } = opts ?? {};
       const deliver = (text: string, sendOpts: ChatSendOptions | undefined) => {
         const sent = driveChatSend(get, channelId, text, clientId, sendOpts);

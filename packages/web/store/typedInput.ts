@@ -3,21 +3,24 @@
 import { flushAllDraftWrites } from "../lib/pendingDraftWrites";
 import { pendingUploadFiles } from "../lib/pendingUploads";
 import { useInboxStore } from "./inboxStore";
+import { takeTypedEdits } from "./typedEdits";
 import { unstartedOf, type KeptChatSend, type KeptPicture, type TypedInput } from "./keptInput";
 
 /** Synchronous for everything the store holds; the pictures' bytes follow. */
 export function takeTypedInput(): Promise<TypedInput> {
   flushAllDraftWrites();
   const state = useInboxStore.getState() as any;
-  // Until the disk's drafts have landed in the store, the disk holds more than memory does.
-  const typed: TypedInput = state.draftsHydrated ? { drafts: state.drafts, reviewComments: state.reviewComments } : {};
-  typed.unstarted = unstartedOf(Object.values(state.sessions ?? {}));
+  // Only what was typed in this window: the rest of its copy may be older than another window's, and is on disk.
+  const edits = Object.entries(takeTypedEdits()).flatMap(([key, ids]) =>
+    Object.entries(ids).map(([id, at]) => ({ key: key as "drafts" | "reviewComments", id, at, value: state[key]?.[id] ?? null })));
+  const typed: TypedInput = { edits, unstarted: unstartedOf(Object.values(state.sessions ?? {})) };
   const chatSends: KeptChatSend[] = [];
   const lines = state.chatMessages ?? {};
   // Every team's: a line half sent in one is kept whichever is on screen.
   for (const row of Object.values(lines) as any[]) {
     if (!row?.client_id || row._id !== row.client_id || !row.attachments?.some((a: any) => !a.storage_id && a.preview_url)) continue;
     chatSends.push({
+      clientId: row.client_id,
       channelId: row.channel_id,
       content: row.content ?? "",
       opts: {
