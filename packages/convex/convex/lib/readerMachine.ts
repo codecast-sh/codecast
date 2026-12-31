@@ -1,6 +1,6 @@
 // Which machine a card's readers start on when the server starts them (cardRescue.ts). A reader on a spent or signed out
 // Claude login stops before it reads a word and uses up a try, so a machine is taken for its account first.
-import { isReservedMachine, limitWindows, livePercent, pathUnderRoot } from "@codecast/shared/contracts";
+import { isReservedMachine, limitWindows, livePercent, pathHome, pathUnderRoot } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
 import { PoolReads, poolUsageOverlay } from "../accountPool";
 import { claudeSignedOut, isFleetProfile, profileCanRun } from "../ccAccountsShared";
@@ -32,12 +32,22 @@ export async function readerMachines(ctx: { db: any }, userId: Doc<"users">["_id
   return out;
 }
 
-/** The machine for one card's readers: the asker's own, else the one with the most room that has the folder. One whose
- *  account reports no reading comes after every one known to have room. Null: none, so the card waits. */
-export function pickReaderMachine(machines: readonly ReaderMachine[], asker: Pick<Doc<"conversations">, "owner_device_id" | "git_root" | "project_path">): Doc<"devices"> | null {
+/** Whether a machine has `p`'s folder at the same place under a home folder of its own (~/src/app). */
+function sameUnderHome(p: string, root: string): boolean {
+  const [at, home] = [pathHome(p), pathHome(root)];
+  return !!at && !!home && root !== home && pathUnderRoot(p.slice(at.length), root.slice(home.length));
+}
+
+/** The machine for one card's readers: the asker's own, else the one with the most room that has the folder, else one
+ *  that has the asker's repository at the same place under its home, where its daemon finds it by `git_remote_url`
+ *  (resolveLocalProjectPath). One whose account reports no reading comes after every one known to have room. Null:
+ *  none, so the card waits. */
+export function pickReaderMachine(machines: readonly ReaderMachine[], asker: Pick<Doc<"conversations">, "owner_device_id" | "git_root" | "project_path" | "git_remote_url">): Doc<"devices"> | null {
   const paths = [asker.git_root, asker.project_path].filter((p): p is string => !!p);
   const home = (m: ReaderMachine) => m.device.device_id === asker.owner_device_id;
-  const fits = machines.filter((m) => home(m) || (paths.length ? (m.device.local_project_roots ?? []).some((r) => paths.some((p) => pathUnderRoot(p, r))) : !m.device.is_remote));
-  const rank = (m: ReaderMachine) => (m.used === null ? 1000 : m.used) - (home(m) ? 200 : 0);
+  const holds = (m: ReaderMachine, at: (p: string, root: string) => boolean) => (m.device.local_project_roots ?? []).some((r) => paths.some((p) => at(p, r)));
+  const exact = (m: ReaderMachine) => home(m) || (paths.length ? holds(m, pathUnderRoot) : !m.device.is_remote);
+  const fits = machines.filter((m) => exact(m) || (!!asker.git_remote_url && holds(m, sameUnderHome)));
+  const rank = (m: ReaderMachine) => (m.used === null ? 1000 : m.used) - (home(m) ? 200 : 0) + (exact(m) ? 0 : 200);
   return [...fits].sort((a, b) => rank(a) - rank(b) || b.device.last_seen - a.device.last_seen)[0]?.device ?? null;
 }
