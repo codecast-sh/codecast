@@ -520,19 +520,46 @@ async function unheld() {
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
+// Throws, before anything is written, when an edit would take what is only on this machine: a file it lands on, a file
+// where it needs a folder, or a folder that gives way to a file.
+async function refuseLoss(edits) {
+  const stays = (what) => { throw new Error(what + ", which stays on this one; nothing was changed"); };
+  const replaces = (e, rel) => stays("the other machine's " + e.path + " would replace the file " + rel);
+  // A disk that ignores case finds a file about to be renamed under its new name too.
+  const same = (rel) => rel.normalize("NFC").toLowerCase();
+  const going = new Set(edits.filter((e) => e.status === "D").map((e) => same(e.path)));
+  const lstat = (rel) => fs.lstatSync(path.join(cwd, rel), { throwIfNoEntry: false });
+  for (const e of edits) {
+    if (e.status === "D") continue;
+    if (e.status === "A") {
+      const parts = e.path.split("/");
+      for (let n = 1; n < parts.length; n++) {
+        const at = parts.slice(0, n).join("/"), st = lstat(at);
+        if (!st) break;
+        if (!st.isDirectory() && !st.isSymbolicLink() && !going.has(same(at))) replaces(e, at);
+        if (!st.isDirectory()) break;
+      }
+    }
+    const st = lstat(e.path);
+    if (!st) continue;
+    if (!st.isDirectory()) {
+      if (e.status !== "A" || going.has(same(e.path)) || EMPTY_RE.test(e.path)) continue;
+      if (st.isFile() && (await out(["hash-object", "--no-filters", "--", e.path])) === e.sha) continue;
+      replaces(e, e.path);
+    }
+    if (e.mode === "160000") continue;
+    const had = new Set((await git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "--full-tree", req.expectTree, "--", e.path])).stdout.split("\0"));
+    const inside = fs.existsSync(path.join(cwd, e.path, ".git")) ? e.path + "/.git" : staysInside(e.path, had);
+    if (inside) stays(e.path + " is a file on the other machine and a folder here that holds " + inside);
+  }
+}
+
 async function land() {
   const now = await snapshot(false);
   if (now.tree !== req.expectTree) return { landed: false, reason: "moved", tree: now.tree };
   const tree = await out(["rev-parse", req.sha + "^{tree}"]);
   const edits = await editsBetween(req.expectTree, tree);
-  for (const e of edits) {
-    if (e.status === "D") continue;
-    let st; try { st = fs.lstatSync(path.join(cwd, e.path)); } catch { continue; }
-    if (!st.isDirectory() || e.mode === "160000") continue;
-    const had = new Set((await git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "--full-tree", req.expectTree, "--", e.path])).stdout.split("\0"));
-    const inside = fs.existsSync(path.join(cwd, e.path, ".git")) ? e.path + "/.git" : staysInside(e.path, had);
-    if (inside) throw new Error(e.path + " is a file on the other machine and a folder here that holds " + inside + ", which stays on this one; nothing was changed");
-  }
+  await refuseLoss(edits);
   const changed = await applyEdits(edits);
   let backupRef;
   if (req.moveHead) {
