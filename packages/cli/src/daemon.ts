@@ -7892,51 +7892,17 @@ async function executeRemoteCommand(
         const codexPermissions = codexPermissionsFromArgs(binaryArgs);
         const codexApprovalPolicy = codexPermissions.approvalPolicy;
         const codexModel = codexProfile ? codexProfile.model : requestedModelOpt?.cliAlias;
-        let codexProfileFailure: string | undefined;
-        const activeCodexAppServer = agentType === "codex"
-          ? await readyCodexAppServer(conversationId, codexProfile).catch((err) => {
-              const reason = err instanceof Error ? err.message : String(err);
-              if (codexProfile) codexProfileFailure = reason;
-              else log(`[codex-app-server] login refresh before session start failed: ${reason}`);
-              return null;
-            })
-          : null;
-        if (codexProfile && !activeCodexAppServer) {
+        const codexStart = agentType === "codex" ? await import("./codexThreadStart.js") : null;
+        const started = codexStart ? await codexStart.createCodexThread(codexThreadStartDeps(config, stablePrefs), {
+          conversationId, profile: codexProfile, cwd, sandbox: codexPermissions.sandbox, approvalPolicy: codexApprovalPolicy, model: codexModel, effort: requestedEffort,
+        }) : null;
+        if (started && !started.ok && started.profileError) {
           // A profile has no terminal pane to fall back to: that would run on the machine's login.
-          error = codexProfileFailure ?? (await import("./codexProfileServers.js")).profileServerMessage(codexProfile.id);
+          error = started.profileError;
           if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(logConvexFailure);
           break;
         }
-        if (agentType === "codex" && activeCodexAppServer) {
-          try {
-            const sandbox = codexPermissions.sandbox;
-            const builtContext = await buildCodexStableContext(config, cwd, stablePrefs, conversationId || undefined);
-            const resp = await startCodexThreadThenRecordStableContext(
-              () => activeCodexAppServer.threadStart({
-                cwd,
-                sandbox,
-                approvalPolicy: codexApprovalPolicy,
-                ...(builtContext ? { developerInstructions: builtContext.text } : {}),
-                ...(codexModel ? { model: codexModel } : {}),
-                ...(requestedEffort && (CODEX_EFFORT_LEVELS as readonly string[]).includes(requestedEffort)
-                  ? { config: { model_reasoning_effort: requestedEffort } }
-                  : {}),
-              }),
-              builtContext && conversationId
-                ? () => {
-                    void recordStableContext(config, {
-                      conversation_id: conversationId,
-                      data: builtContext.data,
-                    });
-                  }
-                : undefined,
-            );
-            codexThreadId = resp.thread.id;
-            log(`[codex-app-server] pre-created thread ${codexThreadId.slice(0, 8)} (approvalPolicy=${codexApprovalPolicy})`);
-          } catch (err) {
-            log(`[codex-app-server] thread pre-create failed, falling back: ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
+        if (started?.ok) codexThreadId = started.threadId;
 
         if (agentType === "codex" && codexThreadId) {
           const resultObj: Record<string, any> = { agent_type: agentType, project_path: cwd, app_server_thread_id: codexThreadId };
@@ -7949,18 +7915,10 @@ async function executeRemoteCommand(
           result = JSON.stringify(resultObj);
           log(`[REMOTE] Started ${agentType} session via app-server: ${codexThreadId.slice(0, 8)} (cwd: ${cwd})`);
           if (conversationId) {
-            const initialManagedSessionId = getInitialManagedSessionId(agentType, expectedSessionId, codexThreadId);
-            registerAppServerConversation(conversationId, codexThreadId, { cwd, approvalPolicy: codexApprovalPolicy, sandbox: codexPermissions.sandbox, persist: true });
-            // This device now owns and runs the session — claim it and clear any
-            // stale "clone it first" error a different device may have left.
-            syncServiceRef?.claimSession(conversationId).catch(logConvexFailure);
-            if (initialManagedSessionId && syncServiceRef) {
-              syncServiceRef.markSessionActive(conversationId).catch(logConvexFailure);
-              syncServiceRef.registerManagedSession(initialManagedSessionId, process.pid, undefined, conversationId).catch(logConvexFailure);
-              syncServiceRef.updateSessionAgentStatus(conversationId, "connected").catch(logConvexFailure);
-              ensureManagedSessionHeartbeat(initialManagedSessionId);
-            }
-            log(`[codex-app-server] registered conv=${conversationId.slice(0, 12)} -> thread=${codexThreadId.slice(0, 8)}`);
+            codexStart!.bindCodexThread(codexThreadBindDeps(), {
+              conversationId, threadId: codexThreadId, cwd, approvalPolicy: codexApprovalPolicy, sandbox: codexPermissions.sandbox,
+              managedSessionId: getInitialManagedSessionId(agentType, expectedSessionId, codexThreadId),
+            });
           }
           break;
         }
@@ -20692,6 +20650,20 @@ async function readyCodexAppServer(conversationId?: string, profile?: ResolvedCo
   const pin = conversationId ? codexProfilePool?.pinOf(conversationId) : undefined;
   const target = !conversationId ? server : pin?.home === "profile" ? codexProfilePool!.serverOf(conversationId) ?? null : pin || server === codexAppServerInstance ? codexAppServerInstance : null;
   return target?.running && !appServerShuttingDown ? target : null;
+}
+
+/** What the shared Codex thread start (codexThreadStart.ts) needs of this daemon: the ready server, the stable context and the thread registry. */
+function codexThreadStartDeps(config: Config | null, stablePrefs?: StableLaunchPrefs): import("./codexThreadStart.js").CodexThreadStartDeps {
+  return {
+    log,
+    ready: readyCodexAppServer,
+    buildContext: (cwd, conversationId) => buildCodexStableContext(config, cwd, stablePrefs, conversationId),
+    startThenRecord: startCodexThreadThenRecordStableContext,
+    recordContext: (conversationId, data) => { void recordStableContext(config as Config, { conversation_id: conversationId, data: data as never }); },
+  };
+}
+function codexThreadBindDeps(): import("./codexThreadStart.js").CodexThreadBindDeps {
+  return { log, register: registerAppServerConversation, sync: syncServiceRef ?? undefined, heartbeat: (id) => ensureManagedSessionHeartbeat(id), onFailure: logConvexFailure };
 }
 
 export function isSupersededAppServerSession(
