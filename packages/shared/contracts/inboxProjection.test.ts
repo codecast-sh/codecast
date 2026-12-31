@@ -202,6 +202,9 @@ describe("classifyWorkState — an exit with an armed wake", () => {
     }
   });
 
+  test("a settle judged done files as the idle row does", () => {
+    for (const [over, state] of [[{ armedTriggerHome: true }, "dormant"], [{ armedLoopHome: true }, "dormant"], [{ declaredStatus: "dormant", verifiedWake: true }, "dormant"], [{ recoveryWait: true }, "dormant"], [{ prioritySleep: true }, "dormant"], [{ childProducing: true }, "working"], [{}, "done"]] as const) expect(classifyWorkState(input({ agentStatus: "stopped", settleVerdict: "done", ...over }))).toBe(state);
+  });
   test("a declared block, queued work or an unresponsive agent still needs a human", () => {
     expect(classifyWorkState(input({ agentStatus: "stopped", declaredStatus: "blocked", armedTriggerHome: true }))).toBe("needs_input");
     expect(classifyWorkState(input({ agentStatus: "stopped", declaredStatus: "dormant", armedTriggerHome: true, hasPending: true }))).toBe("needs_input");

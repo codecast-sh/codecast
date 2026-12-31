@@ -312,13 +312,13 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // Why: without this a resume overwrote a declared `done` with the settled
   // fallthrough and filed the session under Needs You (ct-49533).
   //
-  // A HIBERNATED session reads the same way: the daemon stopped an idle
+  // A HIBERNATED session reads the same way, and an exited one judged done: the daemon stopped an idle
   // process to free the machine, and it resumes on the next send. That says
   // nothing about who acts next, so the row files by the verdict it carries
   // (its pinned declaration, the settle classifier, a structural wake).
   // Filing every hibernated row as dormant parked finished sessions and open
   // asks alike behind a wake that does not exist.
-  const settledStatus = input.sessionBoundary || agentStatus === "hibernated" ? undefined : agentStatus;
+  const settledStatus = input.sessionBoundary || agentStatus === "hibernated" || (!!agentStatus && DEAD_AGENT_STATUSES.has(agentStatus)) ? undefined : agentStatus;
   // A `working` the trust rule decayed to `idle`, under a FRESH pin
   // (pinSpeaks), carries the pin's verdict as if the daemon had reported it:
   // the daemon's pane reconciler can overwrite a declared dormant or done with
@@ -416,10 +416,11 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // keeps is_idle false while work is queued, which used to drop such a row
   // into the "work in flight" arm below and file it WORKING forever (found by
   // the two-replica simulation, 2026-09-01).
-  if (isExitAfterDone(input)) return hasMsgs ? doneRest() : "idle";
+  if (isExitAfterDone(input) && input.declaredStatus === "done" && !input.pinPredatesTurn) return hasMsgs ? doneRest() : "idle";
   if (isExitBeforeArmedWake(input)) return hasMsgs ? "dormant" : "idle";
   if (keepsPinUnserved(input) && hasMsgs) return input.declaredStatus === "done" ? doneRest() : "dormant";
   if (input.recoveryWait && !declaredBlockHolds(input) && hasMsgs) return "dormant"; // the pass restarts it
+  if (isExitAfterDone(input)) return hasMsgs ? restState() : "idle"; // done by the verdict alone: the wakes above speak first, then it files as if idle
   if (dead || isUnresponsive) return hasMsgs ? "needs_input" : "idle";
 
   // Settled with content: who acts next? A rest verdict names a machine (dormant)
