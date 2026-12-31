@@ -421,6 +421,9 @@ import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
 import { createModelSettingsSlice, type ModelSettingsSliceActions } from "./modelSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
+import { createTemporarySlice, isTemporaryStub, resumePostCreateTemporary, startedTemporary, type TemporaryIntentFields, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
+import { supersedePresses } from "./temporaryDelete";
+import { serverRowChanged } from "./serverRowChanged";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
 import { createPrioritiesSlice, type PrioritiesSliceActions } from "./prioritiesSlice";
@@ -680,7 +683,7 @@ export type SessionRoleSnapshot = { _id: string; short_id: string; name: string;
 
 export type CloudContextTooLarge = { total_bytes: number; cap_bytes: number; files: Array<{ path: string; bytes: number }> };
 
-export type InboxSession = ToolBlockerRow & DialogStamps & {
+export type InboxSession = ToolBlockerRow & DialogStamps & TemporaryIntentFields & {
   _id: string;
   session_id: string;
   title?: string;
@@ -3040,6 +3043,7 @@ export const SESSIONS_PRESERVE_FIELDS: readonly string[] = [
   ...INBOX_FACT_FIELDS,
   // Local-only post-create intent, preserved across the stub→real rekey.
   "_postCreateBucketId",
+  "_postCreateTemporary",
 ];
 
 // The projection STAMP fields, stripped from every sessions row channel before
@@ -5007,7 +5011,7 @@ export function placeInboxRows(
   for (const s of Object.values(mineAll)) {
     if (questionIds.has(s._id) || allIds.has(s._id)) continue;
     if (!askingOf(s)) continue;
-    if (s.inbox_killed_at || s.inbox_dismissed_at || s.inbox_snoozed_until) continue;
+    if (s.inbox_killed_at || s.inbox_dismissed_at || s.inbox_snoozed_until || s.temporary_expired_at) continue;
     if (rollupParentIdOf(s)) continue;
     // A role's session asks its role first: it rides the role's standing
     // session and never lifts itself in front of the person from outside the
@@ -6526,7 +6530,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, PlanReviewActions, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, CodeChangesSliceActions, TrialSliceActions, ExpectationsSliceActions, ClosedDocsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, PlanReviewActions, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, TemporarySettingsState, TemporarySliceActions, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, CodeChangesSliceActions, TrialSliceActions, ExpectationsSliceActions, ClosedDocsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -8068,6 +8072,7 @@ export function appendOptimisticMessage(draft: Draft, convId: string, content: s
   // broadcast (or a racing server echo) can't double-insert.
   const id = clientId ?? `optimistic_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   if (clientId && draft.pendingMessages[convId]?.some((m) => m._clientId === clientId)) return id;
+  if (!isInterruptControlMessage(content)) supersedePresses(convId); // a message sent into a deleting session overtakes its Delete now
   const msg: Message = {
     _id: id,
     role: "user",
@@ -8133,17 +8138,6 @@ function prunePendingEchoes(draft: any, convId: string, incoming: Message[]) {
     }
     draft.pendingMessages[convId] = kept;
   }
-}
-
-/** Whether the server's copy of a row differs from the local one in what a
- *  transcript draws from it. */
-function serverRowChanged(local: Message, server: Message): boolean {
-  return local.content !== server.content
-    || local.thinking !== server.thinking
-    || local.subtype !== server.subtype
-    || JSON.stringify(local.tool_calls ?? null) !== JSON.stringify(server.tool_calls ?? null)
-    || JSON.stringify(local.tool_results ?? null) !== JSON.stringify(server.tool_results ?? null)
-    || JSON.stringify(local.images ?? null) !== JSON.stringify(server.images ?? null);
 }
 
 // Max conversations to keep messages for in the in-memory store. Generous on
@@ -9090,6 +9084,7 @@ function scheduleResolvedSessionContinuations(
         // through a named durable action (the old raw _dispatch could vanish).
         const state = useInboxStore.getState();
         resumePostCreateBucketIntentFor(convexId);
+        resumePostCreateTemporary(state as any, convexId);
         const prefix = `conversations:${convexId}:`;
         const fields: Record<string, any> = {};
         for (const [key, entry] of Object.entries(state.pending || {})) {
@@ -9944,7 +9939,7 @@ function lateAnswerDropped(draft: any, id: string, sent: unknown): boolean {
  *  mirror, which carries none) by the sent value, no newer than the send. */
 function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?: ReadonlyArray<{ key: string; value: unknown }>, sentAt = Infinity): Array<{ key: string; value: unknown }> {
   const settled: Array<{ key: string; value: unknown }> = [];
-  const keys = sent ? sent.map((s) => s.key) : Object.keys(draft.pending ?? {}).filter(isAckSettledLockKey);
+  const keys = sent ? [...new Set([...sent.map((s) => s.key), ...Object.keys(draft.pending ?? {}).filter((k) => isAckSettledLockKey(k) && lockIds.has((draft.pending[k] as any)?.lock))])] : Object.keys(draft.pending ?? {}).filter(isAckSettledLockKey);
   for (const key of keys) {
     if (!isAckSettledLockKey(key)) continue;
     const entry = draft.pending[key] as any;
@@ -11022,6 +11017,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   workQueue: null,
   myVoiceprint: null,
   myPhone: null,
+  temporarySettings: null,
   sessionMetricsAggregate: null,
   migrationCandidates: null,
   migrationBatches: null,
@@ -11864,7 +11860,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // stamps and does not re-announce.
   settleAckedLocks: sync(function (this: Draft, lockIds: readonly string[]) {
     const settled = settleAckedLocksInDraft(this, new Set(lockIds));
-    if (settled.length) broadcastGesture({ kind: "settle", locks: settled, lockIds: [...lockIds], sentAt: Date.now(), ts: Date.now() }, bridgeUserId(this));
+    if (lockIds.length) broadcastGesture({ kind: "settle", locks: settled, lockIds: [...lockIds], sentAt: Date.now(), ts: Date.now() }, bridgeUserId(this));
   }),
 
   stampSyncAck: sync(function (
@@ -12929,6 +12925,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const cur = (s.sessions[stubId] || s.conversations[stubId]) as any;
     const agentType = cur?.agent_type || fallback?.agentType || defaultAgentType(s);
     if (isHostedAgentType(agentType)) {
+      // The composer offers no Temporary switch for the hosted assistant, so the intent an earlier agent left on the stub (on both rows) is dropped, not honored.
+      s.setStubTemporary(stubId, false);
       return s.createSession({
         agent_type: agentType,
         session_id: stubId,
@@ -12939,7 +12937,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
           : {}),
       });
     }
-    return s.createSession(createOptionsFromStub(s, stubId, fallback));
+    return startedTemporary(s, cur, stubId, s.createSession(createOptionsFromStub(s, stubId, fallback)));
   },
 
   // Optimistic session creation, shared by every new-session entry point (the
@@ -14666,7 +14664,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       ...Object.keys(state.conversations),
     ]);
     for (const id of ids) {
-      if (isConvexId(id)) resumePostCreateBucketIntentFor(id);
+      if (isConvexId(id)) { resumePostCreateBucketIntentFor(id); resumePostCreateTemporary(state as any, id); }
     }
   },
 
@@ -16785,6 +16783,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice), and the models a person picks from (modelSettingsSlice).
   ...createVoiceSettingsSlice(),
   ...createPhoneSettingsSlice(),
+  ...createTemporarySlice({ read: () => get(), leaveSelection: (draft, id) => { const next = sessionPastRemoved(draft, [id]); if (next !== undefined) advanceSelection(draft, next); } }),
   ...createModelSettingsSlice(),
 
   // =====================
@@ -17026,6 +17025,7 @@ export function rosterEscalationTargets(ownerId: string, tree: Pick<OrgTree, "pe
  *  links, worktree, context): the composer's send and Ship it (lib/fireAndForget) both create from these. */
 export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallback?: { agentType?: string; projectPath?: string; gitRoot?: string; private?: boolean; model?: string; targetDeviceId?: string; firstMessage?: { content: string; clientId: string } }) {
   const cur = (s.sessions[stubId] || s.conversations[stubId]) as any;
+  const temporary = isTemporaryStub(cur);
   const agentType = cur?.agent_type || fallback?.agentType || defaultAgentType(s);
   const projectPath = cur?.project_path ?? fallback?.projectPath;
   const gitRoot = cur?.git_root ?? fallback?.gitRoot ?? projectPath;
@@ -17073,9 +17073,11 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     // What the team sees (Hidden locks it private from the first write,
     // Summary or Full shares it at that level); Team asks for a team session
     // and outranks it; no pick sends nothing, so the folder rule decides.
-    ...(fallback?.private || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
-    ...(!fallback?.private && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
-    ...(cur?._team === "team" && !fallback?.private ? { team: true } : {}),
+    // A temporary session is private from its first write (markTemporary refuses one the team can read), so the Temporary switch
+    // outranks every sharing pick and the folder rule: it sends `private` and no team or visibility.
+    ...(fallback?.private || temporary || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
+    ...(!fallback?.private && !temporary && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
+    ...(cur?._team === "team" && !fallback?.private && !temporary ? { team: true } : {}),
     ...(targetDeviceId ? { target_device_id: targetDeviceId, target_picked: targetPicked, ...(targetPicked && cur?.picked_pool ? { target_pool: cur.picked_pool } : {}) } : {}),
     ...(cur?._linkedObject?.type && cur?._linkedObject?.id
       ? { linked_object: cur._linkedObject }

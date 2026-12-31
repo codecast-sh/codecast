@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { performClaimDeviceAccount } from "./devices";
 import { HOLDER_READ_CAP } from "./lib/accessKeys";
-import { HOUR, due, leftIds, listPages, plain, relink, row, rowOf, setup, sweep, temporary, token, type World } from "./temporarySessions.testkit";
+import { HOUR, deleteNow, due, leftIds, listPages, markNow, plain, relink, row, rowOf, setup, sweep, temporary, token, type World } from "./temporarySessions.testkit";
 
 const listed = async (w: World) => (await listPages(w)).map((d) => d.session_id).sort();
 const tombstones = (w: World) => w.t.run((ctx: any) => ctx.db.query("deleted_sessions").collect());
@@ -259,7 +259,10 @@ describe("the records", () => {
     const c = await plain(w, "stub-o", { updated_at: Date.now() - 3 * HOUR, is_private: true, team_visibility: "private", team_id: w.team });
     await relink(w, tok, c, "R1");
     await relink(w, tok, c, "R2");
-    await w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: c } as any);
+    await markNow(w, c);
+    // The idle clock starts at the mark: this one was marked as long ago as the session has been idle.
+    const marked = (await rowOf(w.t, c))._id;
+    await w.t.run((ctx: any) => ctx.db.patch(marked, { created_at: Date.now() - 3 * HOUR }));
     await purge(w);
     expect(await alive(w, c)).toBe(false);
     expect(await listed(w)).toEqual(["R1", "R2", "stub-o"]);
@@ -324,7 +327,7 @@ describe("Delete now gives the daemon the expiry it bounds a file by", () => {
     const w = await setup();
     const temp = await temporary(w, 60_000, { session_id: "now-a" });
     const before = Date.now();
-    expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: temp } as any)).toMatchObject({ status: "expired" });
+    expect(await deleteNow(w, temp)).toMatchObject({ status: "expired" });
     await due(w.t);
     await sweep(w.t);
     const page: any = await w.as(w.me).query(api.sessionDelete.temporaryTombstones, { cursor: JSON.stringify({ source: "deleted", cursor: null }) } as any);
