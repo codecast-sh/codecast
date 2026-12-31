@@ -9,6 +9,19 @@ import type { RecentVisit } from "./recentVisitsList";
  */
 export const DISK_WAIT_MS = 8_000;
 
+/**
+ * How long opening one conversation waits for its saved messages before it asks the server. The same held write stops
+ * this read, and without a limit the conversation stayed empty with the server a second away.
+ */
+export const DISK_READ_MS = 3_000;
+
+/** The read's own answer, or `otherwise()` once `ms` have passed without one. The read goes on. */
+export function answerWithin<T>(read: Promise<T>, ms: number, otherwise: () => T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<T>((resolve) => { timer = setTimeout(() => resolve(otherwise()), ms); });
+  return Promise.race([read, late]).finally(() => clearTimeout(timer));
+}
+
 /** One boot's wait. `early`: the app opened before the disk answered. `marks`: the sync marks that came with its rows. */
 export type DiskWait = { early: boolean; marks?: Record<string, any> };
 
