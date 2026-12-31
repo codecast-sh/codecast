@@ -30,7 +30,7 @@ import { noteOnRun } from "./lib/runNotes";
 import { canReadWork, changeRunsIn, owedWords, owedWorkOf, recordsBefore, runsOfWork, shipFlag, takeoverTask, workEntity, workOver, workRef, workWords, type OwedWork } from "./lib/owedWork";
 import { changeSessionToTell } from "./lib/runSpawnerTell";
 import { listResourceSnapshots } from "./lib/startQueue";
-import { changeStands, ownLandedAt } from "./lib/unlandedChange";
+import { landedSince, ownLandedAt } from "./lib/unlandedChange";
 import { givenUp, LOOK_AGAIN_MS, nextOwedMove, noRestartOn, outOfUsage, personIsDue, restartsItself, waitedOut, type CancelThen, type OwedStep } from "./lib/owedRules";
 import { parkResets } from "./lib/spendCaps";
 import { fencedReport, liveBeside, sessionsBehind, tellStop } from "./runStopTell";
@@ -69,8 +69,7 @@ async function isOwed(ctx: any, run: Run, runs: Run[]): Promise<boolean> {
   if (at < 0 || liveBeside(runs, run) || runs.slice(0, at).some((r) => r.status === "completed" || r.org_role_id)) return false;
   // A change says itself that it landed (workOver), from the moment its run merged it.
   if (work.change) return !run.merge;
-  // On main since this run began, by the run itself or by hand, with nothing of the change pushed after.
-  return !(Math.max(ownLandedAt(work.task), run.merge?.at ?? 0) > run.created_at && (await changeStands(ctx, work.task)) === "landed");
+  return !(await landedSince(ctx, run, work.task));
 }
 
 /** What else has the run in hand, in words, or null: these start it again themselves, so nothing here does. */
