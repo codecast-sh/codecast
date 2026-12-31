@@ -46,6 +46,8 @@ const POLL_MS = 500;
 const LOOK_MS = 5_000;
 /** What git runs on a pack as it arrives: a large one is indexed, a small one unpacked. */
 const RECEIVING = /\bgit\b.* (index-pack|unpack-objects) /;
+/** One of git's own processes, by its command. */
+const GIT = /^(\S*\/)?git[\s-]/;
 /** What git runs before a download and after one, to check what the repository holds. */
 const CHECKING = /\bgit\b.* rev-list /;
 /** How long a record may lack its pid: the moment between claiming the repository and git starting. */
@@ -200,8 +202,9 @@ async function fetchAlone(dir: string, cwd: string, args: string[], opts: FetchO
 
 /**
  * Whether a running fetch is at work. Once per `idleMs` it looks at the fetch's process group. One that runs none of
- * git's own programs, and left no pack since it began, waits on an origin that sends nothing. Any other is
- * at work while its processes use CPU, read, or its pack grows: a connection can also die half way.
+ * git's own programs, and left no pack since it began, waits on an origin that sends nothing, unless git itself still
+ * reads or uses CPU: with thousands of refs on a cold disk it reads them for over a minute before it downloads. Any
+ * other is at work while its processes use CPU, read, or its pack grows: a connection can also die half way.
  */
 class FetchWatch {
   received = false;
@@ -209,6 +212,7 @@ class FetchWatch {
   readonly began: number;
   private since: number;
   private mark = "";
+  private own = "";
   private readonly packDir: string;
 
   constructor(dir: string, private readonly held: FetchRecord, private readonly idleMs: number) {
@@ -237,7 +241,14 @@ class FetchWatch {
     if (!group.some((p) => p.pid === this.held.pid && /\bgit\b.* fetch /.test(p.command))) return "gone";
     const receiving = group.some((p) => RECEIVING.test(p.command));
     this.received ||= receiving || packs !== "";
-    if (!this.received && !group.some((p) => CHECKING.test(p.command))) return "idle";
+    if (!this.received && !group.some((p) => CHECKING.test(p.command))) {
+      // Two looks a moment apart tell a git that works from one that waits. The transport is left out, as in bytesRead.
+      const own = JSON.stringify(group.filter((p) => GIT.test(p.command)).map((p) => [p.pid, p.cpu, p.read]));
+      if (own === this.own) return "idle";
+      this.own = own;
+      this.since = Date.now() - this.idleMs + Math.min(LOOK_MS, this.idleMs);
+      return "working";
+    }
     // Where reads are not known, the pack's size tells, and another process's packs count only beside a program that takes one.
     const mark = JSON.stringify([group.map((p) => [p.pid, p.cpu, p.read]), receiving && !group.some((p) => p.read) && packs]);
     if (mark === this.mark) return "idle";
@@ -282,14 +293,15 @@ function readRecord(file: string): FetchRecord | null {
 }
 
 /**
- * On Linux, how much a git process has read, pipes included; "" elsewhere. ps there counts CPU in whole seconds, which
+ * On Linux, how much a git process has read, pipes and pages of mapped files included; "" elsewhere. ps there counts CPU in whole seconds, which
  * a slow download of a small pack (unpack-objects, which leaves no file to watch) never reaches. The transport is left
  * out: an ssh goes on reading keepalives when no data comes.
  */
 function bytesRead(pid: string, command: string): string {
-  if (process.platform !== "linux" || !/^(\S*\/)?git[\s-]/.test(command)) return "";
+  if (process.platform !== "linux" || !GIT.test(command)) return "";
   try {
-    return /^rchar: (\d+)/m.exec(fs.readFileSync(`/proc/${pid}/io`, "utf-8"))?.[1] ?? "";
+    const io = fs.readFileSync(`/proc/${pid}/io`, "utf-8");
+    return [/^rchar: (\d+)/m, /^read_bytes: (\d+)/m].map((n) => n.exec(io)?.[1] ?? "").join("/");
   } catch {
     return ""; // it has ended
   }

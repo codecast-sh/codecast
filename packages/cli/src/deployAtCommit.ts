@@ -13,7 +13,7 @@
 // (dp-5914 to dp-6201, Dec 15-16).
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileAsync, type ChildProcess } from "./proc.js";
+import { execFileAsync, spawn, type ChildProcess } from "./proc.js";
 import type { Wait } from "./lineMerge.js";
 import { gitTry } from "./wipSnapshot.js";
 import { fetchRemote, waitAtMost, FETCH_LIMIT_MS } from "./gitFetch.js";
@@ -140,6 +140,9 @@ const KEPT_TREE_STALE_MS = 6 * 3_600_000;
 /** Files whose change between commits makes the kept tree run its setup again: the package managers' inputs. */
 const SETUP_INPUT = /(?:^|\/)(?:package\.json|bun\.lockb?|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|uv\.lock|poetry\.lock|Pipfile\.lock|Gemfile\.lock|go\.sum|Cargo\.lock)$/;
 
+/** The target's n-th kept tree: `deploy-<target>`, then `deploy-<target>-2`, … */
+const keptName = (target: string, n: number) => `deploy-${target.toLowerCase().replace(/[^a-z0-9]+/g, "-")}${n === 1 ? "" : `-${n}`}`;
+
 /** What git prints for `args` in `cwd`, or null when it gives no clear answer: it fails, or says anything on stderr. */
 async function gitClear(cwd: string, args: string[]): Promise<string | null> {
   try {
@@ -211,15 +214,40 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
  */
 export function keptTree(target: string, log: (line: string) => void = () => {}): (repo: string, at: string) => Promise<ScratchTree> {
   return async (repo, at) => {
-    const base = `deploy-${target.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
     for (let n = 1; ; n++) {
-      const name = n === 1 ? base : `${base}-${n}`;
+      const name = keptName(target, n);
       // Only a held name is left alone, and every name after it is judged as strictly.
       const got = await takeKeptTree(repo, at, name, n > 1);
       if (!("left" in got)) return got;
       log(`The deploy step left its kept tree ${name} alone: ${got.left}.`);
     }
   };
+}
+
+/**
+ * Read the target's kept trees from disk while the deploy fetches its commit, for a checkout whose HEAD lacks it. A step
+ * checks and moves such a tree, and on a busy machine whose disk cache lost its files that took up to 97s after the
+ * fetch (dp-10577). Reads only, takes no lock of git's, and nothing waits for it. Returns the trees it reads.
+ */
+export async function warmKeptTrees(root: string, target: string, sha: string | null): Promise<string[]> {
+  if (!sha || (await headHolds(root, sha))) return [];
+  const { mainCheckout } = await import("./workflow/mergeScratch.js");
+  const { WORKTREES_DIR } = await import("./workspace/trash.js");
+  const repo = mainCheckout(root);
+  const trees: string[] = [];
+  for (let n = 1; ; n++) {
+    const name = keptName(target, n);
+    const tree = path.join(repo, WORKTREES_DIR, name);
+    if (!fs.existsSync(tree)) break;
+    // One with no record is not the step's to use.
+    if (fs.existsSync(path.join(repo, ".git", "codecast", `${name}.head`))) trees.push(tree);
+  }
+  for (const tree of trees) {
+    const child = spawn("git", ["--no-optional-locks", "-C", tree, "status", "--porcelain", "--untracked-files=all"], { stdio: "ignore", detached: true });
+    child.on("error", () => {});
+    child.unref();
+  }
+  return trees;
 }
 
 /** The kept tree `name` at `at`, or why a held machine's step leaves it alone. `strict`: judge it as held in any case. */
