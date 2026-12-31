@@ -4378,7 +4378,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const divider = (label: string) => (
       <RNView style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 16, paddingHorizontal: 16 }}>
         <RNView style={{ flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: Theme.border }} />
-        <RNText style={{ fontSize: 11, color: Theme.textDim }}>{label}</RNText>
+        <RNText style={{ fontSize: 11, color: Theme.textDim, flexShrink: 1, textAlign: 'center' }}>{label}</RNText>
         <RNView style={{ flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: Theme.border }} />
       </RNView>
     );
@@ -4434,7 +4434,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       case 'agent_switch':
         return divider(`now using ${kind.toLabel}`);
       case 'machine_move':
-        return divider(!kind.machineChanged ? 'moved to another directory' : kind.destination ? `now running on ${kind.destination}` : 'machine switched');
+        return divider(!kind.machineChanged ? 'moved to another directory' : kind.destination ? [`now running on ${kind.destination}`, kind.fromLabel && `was ${kind.fromLabel}`, kind.why].filter(Boolean).join(' · ') : 'machine switched');
       case 'session_escalation': {
         const esc = kind.escalation;
         const inChild = (conversation?.short_id ?? String(id).slice(0, 7)) === esc.session.short_id;

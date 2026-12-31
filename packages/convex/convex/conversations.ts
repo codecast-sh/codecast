@@ -15,6 +15,7 @@ import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/
 import { cleanChatCarry } from "@codecast/shared/contracts/cleanChat";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { isOwnRemote, peopleOf } from "./lib/ownRemote";
+import { isOlderCopy, writesFromMachineLeft } from "./lib/moveOrder";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
 import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
@@ -11868,6 +11869,7 @@ export const setSessionError = mutation({
 export const markSessionCompleted = mutation({
   args: {
     conversation_id: v.string(),
+    session_id: v.optional(v.string()), // the copy that ended; absent when the conversation itself is ended
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -11893,6 +11895,7 @@ export const markSessionCompleted = mutation({
     // session is moving, not ending. Completing it here left every session
     // whose move then failed marked ended on its own machine.
     if (conv.migration) return;
+    if (await isOlderCopy(ctx, conv, args.session_id)) return;
     if (conv.status === "active") {
       if (conv.has_pending_messages) {
         return;
@@ -13611,6 +13614,7 @@ export const updateSessionId = mutation({
     // the stub guessed from the chosen folder is cleared. Absent from older
     // daemons, which leave the stored value as it was.
     not_a_repo: v.optional(v.boolean()),
+    device_id: v.optional(v.string()), // the machine the session runs on
     api_token: v.string(),
   },
   handler: async (ctx, args) => {
@@ -13622,6 +13626,7 @@ export const updateSessionId = mutation({
     if (!conv || conv.user_id.toString() !== userId.toString()) {
       throw new Error("Not found");
     }
+    if (writesFromMachineLeft(conv, args.device_id)) return { updated: false };
 
     const patch: Record<string, any> = { session_id: args.session_id, ...rebindRunsInParentPatch(conv, args.session_id) };
     if (args.project_path) patch.project_path = args.project_path;

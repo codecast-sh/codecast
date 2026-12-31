@@ -472,6 +472,7 @@ export function classifyUserMessage(
       kind: "machine_move",
       destination: parsed?.toLabel,
       fromLabel: parsed?.fromLabel,
+      why: parsed?.why,
       machineChanged: parsed?.machineChanged ?? true,
     };
   }

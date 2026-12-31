@@ -27,12 +27,13 @@ import { getAuthenticatedUserId } from "./pendingMessages";
 import { isBelowMinimum } from "@platform/flags";
 import { cloudHostBootable, deviceWakesOnUse, isOffReservation, isReservedDevice, machineHoldRow } from "@codecast/shared/contracts";
 import { chainHeadOf } from "@codecast/shared/contracts/orgAssignee";
-import { ROLE_FAILOVER_QUIET_MS, moveBackRefusal, roleFailoverLine, roleHostQuiet, roleMoveBackState, type RoleFailover, type RoleFailoverReason } from "@codecast/shared/contracts/roleFailover";
+import { ROLE_FAILOVER_QUIET_MS, moveBackRefusal, roleFailoverLine, roleFailoverReasonOf, roleHostQuiet, roleMoveBackState, type RoleFailover, type RoleFailoverReason } from "@codecast/shared/contracts/roleFailover";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { LOOP_FREEZE_ALERT_MS } from "./daemonLogs";
 import { getSystemConfig } from "./systemConfig";
 import { claudeProfileMoveRefusal, listTeamMachines, resolveSessionLaunchDevice } from "./sessionLaunch";
 import { holdRowOf, leaveRefusal } from "./lib/machineChange";
+import { hasSessionFolder } from "./lib/readerMachine";
 import { templateMoveRefusals } from "./lib/templateHost";
 import { checkConversationAccess } from "./privacy";
 import { findPullableConversation } from "./devices";
@@ -93,11 +94,12 @@ export function hostTrouble(
 /**
  * The healthiest always-on machine among the candidates, or null. Always-on
  * is a remote that wakes on use (deviceWakesOnUse): up now, or a cloud host
- * queued work boots. Up beats asleep, a quieter loop beats a busier one, and
+ * queued work boots. One that has the session's checkout comes first, so it
+ * does not resume without its files. Then up beats asleep, a quieter loop beats a busier one, and
  * the latest heartbeat breaks ties. A machine below the floor or frozen is
  * never picked, nor the host being left.
  */
-export function pickFailoverHost<T extends Probe>(candidates: T[], fromDeviceId: string, opts: { now: number; minCliVersion: string | null }): T | null {
+export function pickFailoverHost<T extends Probe>(candidates: T[], fromDeviceId: string, opts: { now: number; minCliVersion: string | null; hasFolder?: (d: T) => boolean }): T | null {
   const { now } = opts;
   const probes = probesOf(candidates, now);
   const fit = candidates.filter((d, i) =>
@@ -107,8 +109,10 @@ export function pickFailoverHost<T extends Probe>(candidates: T[], fromDeviceId:
     && (probes[i].online || cloudHostBootable(probes[i], probes))
     && !(d.cli_version && isBelowMinimum(d.cli_version, opts.minCliVersion))
     && (d.loop_freeze_1h_ms ?? 0) < LOOP_FREEZE_ALERT_MS);
+  const has = opts.hasFolder ?? (() => true);
   fit.sort((a, b) =>
-    Number(online(b, now)) - Number(online(a, now))
+    Number(has(b)) - Number(has(a))
+    || Number(online(b, now)) - Number(online(a, now))
     || (a.loop_freeze_1h_ms ?? 0) - (b.loop_freeze_1h_ms ?? 0)
     || b.last_seen - a.last_seen);
   return fit[0] ?? null;
@@ -224,7 +228,7 @@ async function performRoleFailover(ctx: any, role: any, now: number, minCliVersi
   const mayMove = (await userCanAdminRole(ctx, ownerId, role)) && !!(await findPullableConversation(ctx, ownerId, String(conv._id)));
   // A host kept for its records, or switched off on purpose, keeps its sessions: the role stays and the line says why.
   const stays = leaveRefusal(await holdRowOf(ctx, device)) ?? undefined;
-  const host = mayMove && !stays ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv), conv.owner_device_id, { now, minCliVersion }) : null;
+  const host = mayMove && !stays ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv), conv.owner_device_id, { now, minCliVersion, hasFolder: (d) => hasSessionFolder(d, conv) }) : null;
   const from = device ? hostOf(device) : { device_id: conv.owner_device_id, label: conv.owner_device_id, user_id: conv.user_id };
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
 
@@ -234,7 +238,7 @@ async function performRoleFailover(ctx: any, role: any, now: number, minCliVersi
   const stuck = !host;
   // Said once per stuck host and hold; a host appearing later still moves it.
   if (stuck && last && !last.to && last.from.device_id === from.device_id && last.stays === stays) return null;
-  const moved = host ? await performMoveRole(ctx, ownerId, { role_id: String(role._id), device_id: host.device_id }) : null;
+  const moved = host ? await performMoveRole(ctx, ownerId, { role_id: String(role._id), device_id: host.device_id, why: `${roleFailoverReasonOf(from.label, reason)} with work waiting` }) : null;
   const to = host ? hostOf(host) : undefined;
   const stored = { at: now, reason, owner_user_id: ownerId, from, ...(to ? { to } : update_blocked ? { update_blocked } : {}), ...(moved?.cross_user ? { cross_user: true } : {}), ...(stays ? { stays } : {}) };
   await ctx.db.patch(role._id, { failover: stored, ...(to ? { failover_moved_at: now } : {}) });
@@ -384,7 +388,7 @@ export async function performMoveRoleNow(ctx: any, userId: Id<"users">, args: { 
   const named = conv ? (await candidateHosts(ctx, userId, conv)).filter((d) => d.device_id === args.device_id) : [];
   const host = pickFailoverHost(named, f.from.device_id, { now, minCliVersion: await getSystemConfig(ctx, "min_cli_version") });
   if (!host) throw new Error(`${f.next?.device_id === args.device_id ? f.next.label : "That machine"} can't take it now`);
-  const moved = await performMoveRole(ctx, userId, { role_id: String(role._id), device_id: host.device_id });
+  const moved = await performMoveRole(ctx, userId, { role_id: String(role._id), device_id: host.device_id, why: `${roleFailoverReasonOf(f.from.label, f.reason)}, moved by hand` });
   await ctx.db.patch(role._id, { failover: { at: now, reason: f.reason, owner_user_id: f.owner_user_id, from: f.from, to: hostOf(host), ...(moved.cross_user ? { cross_user: true } : {}) } });
   await explainLastMove(ctx, role._id, f.reason, { byPerson: true });
   return moved;

@@ -399,12 +399,13 @@ describe("the release that drops the old copy", () => {
     expect(await drops(t, "old")).toEqual([[start]]);
   });
 
-  test("an ordinary release still expires", async () => {
-    const { t, move } = await setup();
+  test("an ordinary release waits for its machine too, and is gone once the session is back there", async () => {
+    const { t, conv, run, move } = await setup();
     await move();
     const releases = async () => (await t.query(api.users.getMyPendingCommands, { api_token: presentToken("secret", "old"), device_id: "old" })).filter((c: any) => c.command === "release_session");
+    later(30 * DAYS);
     expect(await releases()).toHaveLength(1);
-    later(DAYS);
+    await run((ctx) => ctx.db.patch(conv, { owner_device_id: "old" }));
     expect(await releases()).toEqual([]);
   });
 });

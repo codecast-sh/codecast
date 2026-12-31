@@ -36,6 +36,7 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
+import { settleRelease } from "./lib/moveOrder";
 import { BLANKED_WHEN_CLOSED, blankBrowseRow, checkBrowseRequest, commandAnswer, commandMasksFor, dropBrowseAnswer, ensureBrowseRowBlanked, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession, withoutFolderNames, noteHeldStart, dropHeldStart, stillWaitedFor } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
@@ -919,6 +920,7 @@ export const reportCommandResult = mutation({
     if (command.command === "start_session") await (args.error ? ctx.runMutation(internal.workerSettle.startRefused, { start_args: command.args, error: args.error }) : stampStarted(ctx, command.args, args.result));
     if (command.command === "start_session") await noteHeldStart(ctx, command, args.error, args.result);
     if (command.command === "resume_session") await settleLateResume(ctx, command, undefined, args.error);
+    if (command.command === "release_session") await settleRelease(ctx, command);
     await noteStopDone(ctx, command, args);
     // A `cast decide --run` the machine could not take fails its card and tells the session.
     if (command.command === "run_cast" && args.error) {
@@ -3640,7 +3642,7 @@ export const getMyPendingCommands = query({
 
     return commands
       .filter((c) => (c.waits_for_device ? !unwanted.has(c._id) : now - c._creationTime < COMMAND_TTL_MS))
-      .filter((c) => !deviceHeld.has(c._id))
+      .filter((c) => !deviceHeld.has(c._id) && !c.held_for_move)
       .filter(
         (c) =>
           // Rollout-safe: a daemon that doesn't identify itself sees everything.

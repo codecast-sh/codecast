@@ -1,3 +1,4 @@
+import { isOlderCopy } from "./lib/moveOrder";
 import { settlePinReopened } from "./lib/pinReopened";
 import { mutation, query, internalMutation, type MutationCtx } from "./functions";
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
@@ -793,6 +794,7 @@ export const updateAgentStatus = mutation({
     session_boundary: v.optional(v.boolean()),
     // When the lead turn behind this status ended (see the schema field).
     turn_completed_at: v.optional(v.number()),
+    session_id: v.optional(v.string()), // sent with "stopped": the copy that ended
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -810,8 +812,13 @@ export const updateAgentStatus = mutation({
     if (!(await canExecuteConversation(ctx, authUserId, args.conversation_id))) return { applied: false, reason: "not_owner" };
     const agent_status = args.agent_status ?? await statusForStatuslessWake(ctx, session, args.hibernated_at);
     if (!agent_status) return { applied: true };
+    if (agent_status === "stopped" && args.session_id) {
+      const conv = await ctx.db.get(args.conversation_id);
+      if (conv && (await isOlderCopy(ctx, conv, args.session_id))) return { applied: false, reason: "older_copy" };
+    }
     if (statusWriteIsStale(session, agent_status, args.client_ts)) return { applied: false, reason: "stale_status" };
-    return await applyAgentStatus(ctx, session, { ...args, agent_status });
+    const { session_id: _copy, ...write } = args;
+    return await applyAgentStatus(ctx, session, { ...write, agent_status });
   },
 });
 

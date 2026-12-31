@@ -10,7 +10,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { publishHookStatus, resolveTurnEndStatus } from "./daemon.js";
-import type { SyncService } from "./syncService.js";
+import { SyncService } from "./syncService.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const line = (o: object) => JSON.stringify(o) + "\n";
 const sync = { updateSessionAgentStatus: async () => true } as unknown as SyncService;
@@ -73,4 +74,16 @@ describe("a restart's replayed status keeps the pin", () => {
       w.restore();
     }
   });
+});
+
+test("a copy that ends names itself, so the server can tell an older one from the one that runs now", async () => {
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const real = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
+  (real as any).mutate = async (fn: string, args: Record<string, unknown>) => { calls.push([fn, args]); return { applied: true }; };
+  const sid = `ended-${process.pid}`;
+  publishHookStatus(real, "conv-ended", sid, { status: "stopped", ts: Date.now() / 1000 } as any, true);
+  const sent = (fn: string) => calls.find(([name]) => name === fn)?.[1];
+  await pollUntil(() => !!sent("conversations:markSessionCompleted") && !!sent("managedSessions:updateAgentStatus"), "both writes of the end");
+  expect(sent("conversations:markSessionCompleted")).toMatchObject({ conversation_id: "conv-ended", session_id: sid });
+  expect(sent("managedSessions:updateAgentStatus")).toMatchObject({ agent_status: "stopped", session_id: sid });
 });

@@ -20,6 +20,8 @@ import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
+import { parseMachineSwitchNotice } from "@codecast/shared/contracts";
+import { hasSessionFolder } from "./lib/readerMachine";
 import { ROLE_FAILOVER_COOLDOWN_MS, ROLE_FAILOVER_QUIET_MS, hostTrouble, pickFailoverHost } from "./roleFailover";
 import { performReparentSessionToDevice } from "./devices";
 import { LOOP_FREEZE_ALERT_MS } from "./daemonLogs";
@@ -384,6 +386,30 @@ test("hostTrouble folds in the unhealthy-host checks", () => {
   const managed = { device_id: "c", last_seen: now - 2 * ROLE_FAILOVER_QUIET_MS, is_remote: true, platform: "linux", cloud_host: { managed_by: "lap", state: "stopped", at: now - 1000 } };
   expect(hostTrouble(managed, {}, opts)).toBeNull();
   expect(hostTrouble({ ...managed, cloud_wake: { status: "failed" } }, {}, opts)).toBe("offline");
+});
+
+test("a machine that has the session's checkout comes before a healthier one without it", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  // Seen later and quieter than cloud-2, but it has another project.
+  await w.t.run(async (ctx: any) => {
+    const one = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "cloud-1");
+    await ctx.db.patch(one._id, { last_seen: w.now, local_project_roots: ["/home/ubuntu/src/other"] });
+    await ctx.db.insert("devices", { user_id: w.seed.ashot, device_id: "cloud-2", label: "cloud-2", platform: "linux", is_remote: true, last_seen: w.now - 30_000, loop_freeze_1h_ms: 5_000, local_project_roots: ["/home/ubuntu/src/union"] });
+  });
+  expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ moved: true, to: "cloud-2" })]);
+  // The session's own thread says from where, to where and why.
+  const line = await w.t.run(async (ctx: any) => (await ctx.db.query("messages").collect()).find((m: any) => m.subtype === "machine_switch"));
+  expect(parseMachineSwitchNotice(line.content)).toEqual({ toLabel: "Cloud Linux", fromLabel: "Jason's MacBook", why: "Jason's MacBook went offline for over 1 hour with work waiting", machineChanged: true });
+});
+
+test("with the checkout on no machine the healthiest still takes it, and a home folder is on every machine", () => {
+  const session = { project_path: "/Users/jason/src/union", git_root: undefined };
+  expect(hasSessionFolder({ local_project_roots: ["/home/ubuntu/src/union"] }, session)).toBe(true);
+  expect(hasSessionFolder({ local_project_roots: ["/home/ubuntu/src/union-two"] }, session)).toBe(false);
+  expect(hasSessionFolder({ local_project_roots: [] }, { project_path: "/Users/jason", git_root: undefined })).toBe(true);
+  const now = 10_000_000;
+  const only = { device_id: "a", last_seen: now, is_remote: true, platform: "linux" };
+  expect(pickFailoverHost([only], "x", { now, minCliVersion: null, hasFolder: () => false })?.device_id).toBe("a");
 });
 
 test("pickFailoverHost takes the healthiest always-on machine", () => {

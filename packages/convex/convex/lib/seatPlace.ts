@@ -44,7 +44,7 @@ export const SEAT_RUNNER_LEFT = "The person whose machine it runs on is no longe
 type SeatHost = { device_id: string; label: string };
 
 /** The reparent placed a role's standing session on `to`; `from` is null when it was there already or had no machine. */
-export async function roleSeatMoved(ctx: { db: any }, roleId: any, move: { from: SeatHost | null; to: SeatHost; by: any }): Promise<void> {
+export async function roleSeatMoved(ctx: { db: any }, roleId: any, move: { from: SeatHost | null; to: SeatHost; by?: any; why?: string }): Promise<void> {
   const role = await ctx.db.get(roleId);
   if (!role) return;
   // The failover line (roleFailover.ts) describes where the session sits; any
@@ -53,7 +53,7 @@ export async function roleSeatMoved(ctx: { db: any }, roleId: any, move: { from:
   if (move.from) await noteRoleMove(ctx, role, { ...move, from: move.from });
 }
 
-async function noteRoleMove(ctx: { db: any }, role: any, move: { from: SeatHost; to: SeatHost; by: any }): Promise<void> {
+async function noteRoleMove(ctx: { db: any }, role: any, move: { from: SeatHost; to: SeatHost; by?: any; why?: string }): Promise<void> {
   await ctx.db.patch(role._id, { moves: [{ at: Date.now(), ...move }, ...(role.moves ?? [])].slice(0, ROLE_MOVES_KEPT) });
 }
 

@@ -286,6 +286,7 @@ export const orgTables = {
       from: v.object({ device_id: v.string(), label: v.string() }),
       to: v.object({ device_id: v.string(), label: v.string() }),
       reason: v.optional(v.union(v.literal("offline"), v.literal("below_floor"), v.literal("freezing"), v.literal("pane_refused"))),
+      why: v.optional(v.string()),
       by: v.optional(v.id("users")),
     }))),
     // When the hourly sweep first saw each goal in the brief (orgGoals.goalKey
