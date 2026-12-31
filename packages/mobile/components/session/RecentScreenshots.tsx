@@ -9,7 +9,7 @@ import { useEffect, useState } from 'react';
 import { Platform, StyleSheet, ScrollView, TouchableOpacity, View as RNView, Image } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
-import { Theme, themedStyles } from '@/constants/Theme';
+import { Theme, themedStyles, useTheme } from '@/constants/Theme';
 import { Text } from '@/components/Themed';
 import { optionalNative } from '@/lib/optionalNative';
 import { ImageGallery } from '@/components/ImageGallery';
@@ -55,6 +55,7 @@ export function RecentScreenshots({ attachedUris, onAttach }: {
   attachedUris: string[];
   onAttach: (shot: { uri: string; mime: string }) => void;
 }) {
+  useTheme();
   const [shots, setShots] = useState<Shot[]>([]);
   useEffect(() => {
     let live = true;

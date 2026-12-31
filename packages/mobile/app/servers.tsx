@@ -10,6 +10,7 @@ import { SettingsScroll } from '@/components/settings/SettingsUI';
 import { ServerForm, type ServerFormStart } from '@/components/auth/ServerForm';
 import { ServerList, useServerRows } from '@/components/auth/ServerList';
 import { Text } from '@/components/Themed';
+import { useTheme } from '@/constants/Theme';
 import { styles } from '@/components/auth/serverStyles';
 import { CONVEX_URL } from '@/lib/convex';
 import { storedAccessHeaders } from '@/lib/accessHeadersConfig';
@@ -20,6 +21,7 @@ import { hostOf } from '@/lib/serverUrl';
 import { appAlert } from '@/lib/popups';
 
 export default function ServersScreen() {
+  useTheme();
   const { signOut } = useAuth();
   const pending = usePendingServerLink();
   const [form, setForm] = useState<ServerFormStart | null>(null);

@@ -1,10 +1,11 @@
 // The new-session sheet's label: the one the session files under, or the offer to pick one.
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Text } from '@/components/Themed';
-import { Spacing, themedStyles } from '@/constants/Theme';
+import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { labelHexColor } from '@/lib/labelColors';
 
 export function LabelPill({ label, empty, onPress }: { label: { name: string } | null | undefined; empty: string; onPress: () => void }) {
+  useTheme();
   return (
     <View style={styles.row}>
       <TouchableOpacity style={[styles.pill, !label && styles.pillEmpty]} onPress={onPress} activeOpacity={0.7}>

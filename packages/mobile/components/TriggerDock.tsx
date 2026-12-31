@@ -3,7 +3,7 @@ import * as Haptics from 'expo-haptics';
 import { appAlert, showActionSheet } from '@/lib/popups';
 import { Text as RNText } from '@/components/Themed';
 import { useRouter } from 'expo-router';
-import { Spacing, themedStyles } from '@/constants/Theme';
+import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { taskDisplayTitle, isTriggerFailing, triggerEndWords, type TriggerRow, type TaskRow } from '@codecast/web/components/triggerTasks';
@@ -35,6 +35,7 @@ export function stampTriggersSeen(): void {
 }
 
 export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
+  useTheme();
   const router = useRouter();
   const ending = triggerEndWords('cancel', 'Trigger');
   const now = useCoarseNow(30_000);

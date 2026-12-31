@@ -7,9 +7,10 @@ import { useT } from '@codecast/web/hooks/useI18n';
 import { Text as RNText } from '@/components/Themed';
 import { EntityKindIcon } from '@/components/marks';
 import { objectStyles } from '@/components/objects/ObjectParts';
-import { CHROME_FONT_CAP, Spacing, themedStyles } from '@/constants/Theme';
+import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 
 export function ChangeKind() {
+  useTheme();
   const t = useT();
   const router = useRouter();
   return (
@@ -22,6 +23,7 @@ export function ChangeKind() {
 
 /** A change's screen while it has no change to draw: the kind, then what it says in the middle. */
 export function ChangeFrame({ children, testID }: { children: ReactNode; testID: string }) {
+  useTheme();
   return (
     <RNView style={[objectStyles.container, styles.frame]} testID={testID}>
       <RNView style={styles.top}><ChangeKind /></RNView>
