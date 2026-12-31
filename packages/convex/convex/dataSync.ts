@@ -119,6 +119,22 @@ export const changes = query({
   },
 });
 
+/**
+ * The newest change and the machine that wrote it. Every machine's daemon
+ * subscribes to this, so a commit on one starts a pass on the others within
+ * seconds. It reads one row, and moves no file. A machine kept for its records
+ * hears nothing, as an answer rather than an error: it would only ask again.
+ */
+export const head = query({
+  args: { api_token: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ seq: number; device_id: string | null } | null> => {
+    const { userId, boundDeviceId } = await requireCaller(ctx, args.api_token);
+    try { await refuseRecordsMachine(ctx, userId, boundDeviceId); } catch { return null; }
+    const row = await ctx.db.query("data_files").withIndex("by_user_seq", (q: any) => q.eq("user_id", userId)).order("desc").first();
+    return row ? { seq: row.seq, device_id: row.device_id ?? null } : null;
+  },
+});
+
 /** Which of these contents are already stored for the caller, so a machine uploads only bytes nobody has sent. */
 export const knownContents = query({
   args: { api_token: v.optional(v.string()), shas: v.array(v.string()) },

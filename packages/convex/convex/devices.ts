@@ -1007,6 +1007,7 @@ export const listDevices = query({
               ...(d.cloud_wake.last_error ? { last_error: d.cloud_wake.last_error } : {}),
             }
           : undefined,
+        routing_pool: d.routing_pool,
         cloud_autoscale: d.cloud_autoscale ?? undefined,
         // A sign-in to an MCP server running on this machine (convex/mcpLogin.ts).
         mcp_login_flow: d.mcp_login_flow ?? undefined,
@@ -1250,6 +1251,7 @@ export const listAgentBoxes = query({
       bot_name: string | null;
       runner_name: string | null;
       is_bot: boolean;
+      routing_teams: Id<"teams">[];
       team_id: Id<"teams">;
       can_edit: boolean;
       label: string;
@@ -1267,13 +1269,14 @@ export const listAgentBoxes = query({
       local_project_roots: string[];
       cli_version: string | undefined;
     }> = [];
-    for (const { device: d, runner, teamId, canEdit } of await listTeamMachines(ctx, userId)) {
+    for (const { device: d, runner, teamId, teams, canEdit } of await listTeamMachines(ctx, userId)) {
       out.push({
         device_id: d.device_id,
         owner_user_id: runner._id,
         bot_name: runner.is_bot ? runner.name ?? null : null,
         runner_name: runner.name ?? null,
         is_bot: !!runner.is_bot,
+        routing_teams: teams,
         team_id: teamId,
         can_edit: canEdit,
         label: d.label,

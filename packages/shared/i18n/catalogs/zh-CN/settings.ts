@@ -161,6 +161,8 @@ export const settingsZhCN: Record<string, string> = {
   "Model badge": "模型徽章",
   "Show each session's model in the inbox session list": "在收件箱会话列表中显示每个会话使用的模型",
   "Machine icon": "设备图标",
+  "Pool": "设备池",
+  "Add {count}": "添加 {count} 台",
   "Mark inbox sessions that run somewhere else: a cloud icon for a cloud machine, a small device icon for another of your machines": "标注运行在其他机器上的收件箱会话：云端主机显示云图标，其他自有设备显示小设备图标",
   "Branch pill": "分支标签",
   "Show a pill on inbox cards when a session sits off the default branch: its branch, or the short commit when its checkout is detached": "会话不在默认分支时在收件箱卡片上显示分支名，分离 HEAD 时显示短提交哈希",

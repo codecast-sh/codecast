@@ -164,3 +164,16 @@ test("dedicated workers stay out while cloud choices collapse behind one control
   expect(selected.host.querySelector("details")?.open).toBe(true);
   selected.unmount();
 });
+
+test("choosing a pool passes placement intent separately from choosing a named host", () => {
+  const picks: unknown[] = [];
+  const worker = { ...cloud, routing_pool: { team: "team", name: "Workers" } };
+  const { host, unmount } = mount(
+    <MachineChips machines={[laptop, worker]} selectedDeviceId="laptop" open onOpen={() => {}} onPick={(d, pool) => picks.push([d.device_id, pool])} />,
+  );
+  try {
+    const chip = Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("Workers"));
+    act(() => chip!.click());
+    expect(picks).toEqual([["cloud", true]]);
+  } finally { unmount(); }
+});

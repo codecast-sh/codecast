@@ -1119,6 +1119,7 @@ export type InboxSession = ToolBlockerRow & DialogStamps & {
   // the default the picker stamps in target_device_id. The picker starts from
   // it when it mounts again, so a chosen machine never falls back to the ladder.
   picked_device_id?: string | null;
+  picked_pool?: import("@codecast/shared/contracts").RoutingPool;
   // The session's author (conversation.user_id). The inbox is user-scoped, so a
   // synced row is always the current user's own — but a teammate's session can be
   // INJECTED into this same cache (deep-link / search / command-palette open). The
@@ -6975,7 +6976,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   confirmSessionCommand: (requestId: string) => void;
   dismissSessionCommand: (requestId: string) => void;
   convCommand: (convId: string, command: string, extraArgs?: Record<string, any>, optimistic?: Record<string, any>) => Promise<any>;
-  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
+  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; target_pool?: { team: string; name: string }; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
   // Create the server session for a DEFERRED stub, sourcing project + agent from
   // the LIVE stub row (the new-session pickers write it via updateSessionProject /
   // setConversationAgent) rather than a begin-time closure. This is what makes a
@@ -7140,7 +7141,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   settleStubFolder: (id: string, projectFolder: string | undefined) => void;
   /** `picked`: a deliberate choice (picked_device_id), not the picker's default;
    *  a null pick clears the choice and leaves the stamp. */
-  setSessionTargetDevice: (id: string, deviceId: string | null, opts?: { picked?: boolean }) => void;
+  setSessionTargetDevice: (id: string, deviceId: string | null, opts?: { picked?: boolean; pool?: import("@codecast/shared/contracts").RoutingPool }) => void;
   setConversationAgent: (id: string, agentType: string) => void;
   /** Blank session: the definition it launches as (compose "as" pill). */
   setConversationAgentDefinition: (id: string, name: string | null) => void;
@@ -7360,6 +7361,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** Wake, sleep, apply setup, save or delete an image on a cloud host, or launch another like it (dispatch cloudHostAction → cloud_host_action on the laptop that manages it). `arg`: the image to delete, or the new host's size. */
   cloudHostAction: (hostDeviceId: string, action: import("@codecast/shared/contracts").CloudHostAction, arg?: string) => void;
   /** Autoscale on or off with this Linux host as the template (dispatch setCloudAutoscale; the preparing laptop reads it). */
+  setRoutingPool: (deviceId: string, pool: import("@codecast/shared/contracts").RoutingPool | null) => void;
   setCloudAutoscale: (hostDeviceId: string, policy: { enabled: boolean; max_extra: number; size: import("@codecast/shared/contracts").CloudHostSize }) => void;
 
   // -- Tier-2 store-fed surfaces (see clientSyncRegistry) --
@@ -10925,6 +10927,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     row.cloud_host.last_action = { action: act, status: "running", at: Date.now() };
     if (act === "delete_image") row.cloud_host.images = row.cloud_host.images.filter((i: { id: string }) => i.id !== arg);
   }),
+  setRoutingPool: action(function (this: Draft, deviceId: string, pool: import("@codecast/shared/contracts").RoutingPool | null) {
+    const row = this.machineRoster.find(d => d.device_id === deviceId) as any;
+    if (row) row.routing_pool = pool ?? undefined;
+  }),
   setCloudAutoscale: action(function (this: Draft, hostDeviceId: string, policy: { enabled: boolean; max_extra: number; size: import("@codecast/shared/contracts").CloudHostSize }) {
     const row = this.machineRoster.find((d) => d.device_id === hostDeviceId) as any;
     if (row) row.cloud_autoscale = { ...policy, at: Date.now() };
@@ -12822,7 +12828,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // first_message/first_message_client_id ride the dispatch only: a hosted
   // conversation's start queues its first message server side, matched to
   // the optimistic bubble by its client id.
-  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
+  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; target_pool?: { team: string; name: string }; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
     const sessionId = opts.session_id || (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
     if (!opts.session_id) opts.session_id = sessionId;
     const existing = this.sessions[sessionId];
@@ -13880,10 +13886,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // The machine row's stamp. Local-only (`sync`): the conversations table has no
   // such column — the value's only job is to survive on the stub row until
   // createSessionFromStub reads it. Null clears a pick the user reverted.
-  setSessionTargetDevice: sync(function (this: Draft, id: string, deviceId: string | null, opts?: { picked?: boolean }) {
+  setSessionTargetDevice: sync(function (this: Draft, id: string, deviceId: string | null, opts?: { picked?: boolean; pool?: import("@codecast/shared/contracts").RoutingPool }) {
     for (const row of [this.sessions[id], this.conversations[id]] as any[]) {
       if (!row) continue;
-      if (opts?.picked) row.picked_device_id = deviceId;
+      if (opts?.picked) {
+        row.picked_device_id = deviceId;
+        row.picked_pool = opts.pool;
+      }
       if (deviceId || !opts?.picked) row.target_device_id = deviceId;
     }
   }),
@@ -17057,7 +17066,7 @@ export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallba
     ...(fallback?.private || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
     ...(!fallback?.private && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
     ...(cur?._team === "team" && !fallback?.private ? { team: true } : {}),
-    ...(targetDeviceId ? { target_device_id: targetDeviceId, target_picked: targetPicked } : {}),
+    ...(targetDeviceId ? { target_device_id: targetDeviceId, target_picked: targetPicked, ...(targetPicked && cur?.picked_pool ? { target_pool: cur.picked_pool } : {}) } : {}),
     ...(cur?._linkedObject?.type && cur?._linkedObject?.id
       ? { linked_object: cur._linkedObject }
       : {}),

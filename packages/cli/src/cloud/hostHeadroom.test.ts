@@ -302,3 +302,21 @@ test("a full default moves with a clean checkout and stops with a changed one; t
   // A folder git cannot read is not known to be clean.
   expect(placementStays(true, "checkout", path.join(os.tmpdir(), "no-such-checkout"))).toBe("changes");
 });
+
+test("fallback never probes or wakes another pool", () => {
+  const d = deps([host("full"), host("outside"), host("sleeping")], {
+    full: { fit: false, why: "busy" }, outside: { fit: true },
+  }, ["sleeping"]);
+  const autoscale = { template: host("full"), maxExtra: 1, size: "t3.2xlarge" };
+  const pick = chooseCloudHost("full", () => {}, { fallback: true, autoscale, eligible: new Set(["dev-full"]) }, d);
+  expect(pick.launch?.like.id).toBe("full");
+  expect(d.probed).toEqual(["full"]);
+});
+
+test("the autoscale cap is per pool: another pool's added hosts leave it free, an unfiled one does not", () => {
+  const roster = [host("full"), { ...host("extra"), autoscaled: true }];
+  const autoscale = { template: roster[0]!, maxExtra: 1, size: "t3.2xlarge" };
+  const pick = (otherPools: string[]) => chooseCloudHost("full", () => {}, { fallback: true, autoscale, eligible: new Set(["dev-full"]), otherPools: new Set(otherPools) }, deps(roster, { full: { fit: false, why: "busy" } }, []));
+  expect(pick(["dev-extra"]).launch?.like.id).toBe("full");
+  expect(() => pick([])).toThrow("already added 1 of 1");
+});

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { hashToken } from "./apiTokens";
 import { enqueueAgentToolSetupCommand, listAgentBoxes, setDeviceShares, watchedCommandOutcome } from "./devices";
-import { autoscalePolicies, setCloudAutoscale } from "./cloud";
+import { autoscalePolicies, setCloudAutoscale, setRoutingPool } from "./cloud";
 import { makeFakeDb } from "./testDb";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 
@@ -118,4 +118,16 @@ describe("cast hosts autoscale over an api token", () => {
     await expect(run(setCloudAutoscale, ctx, { api_token: OWNER_TOKEN, host_device_id: "boxdev", enabled: true, max_extra: 1, size: "t3.xlarge" })).rejects.toThrow("Not a cloud host");
     await expect(run(setCloudAutoscale, ctx, { api_token: MATE_TOKEN, host_device_id: "cloudhost", enabled: true, max_extra: 1, size: "t3.xlarge" })).rejects.toThrow("Not a cloud host");
   });
+});
+
+test("a pool is private routing metadata and only the owner can assign it to their own team", async () => {
+  const ctx = ctxFor(await fixtures());
+  const args = { api_token: OWNER_TOKEN, device_id: "cloudhost", pool: { team: TEAM, name: "Workers" } };
+  await expect(run(setRoutingPool, ctx, { ...args, api_token: MATE_TOKEN })).rejects.toThrow();
+  await expect(run(setRoutingPool, ctx, { ...args, pool: { ...args.pool, team: ELSEWHERE } })).rejects.toThrow();
+  await run(setRoutingPool, ctx, args);
+  expect((await ctx.db.get("d2")).routing_pool).toEqual(args.pool);
+  expect(await run(listAgentBoxes, ctx, { api_token: MATE_TOKEN })).toEqual([]);
+  await run(setRoutingPool, ctx, { ...args, pool: null });
+  expect((await ctx.db.get("d2")).routing_pool).toBeUndefined();
 });

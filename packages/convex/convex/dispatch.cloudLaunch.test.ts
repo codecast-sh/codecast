@@ -30,6 +30,24 @@ describe("createSession — dropdown-targeted cloud host launches (ct-49427)", (
   });
   const commands = (db: any) => db._tables.daemon_commands.map((c: any) => c.command);
 
+  test("a pool pick parks on a member and limits the preparer to that team's pool", async () => {
+    const { placementTarget } = await import("./cloud");
+    const db = cloudDb();
+    const pool = { team: TEAM, name: "Workers" };
+    await db.insert("directory_team_mappings", { user_id: ME, path_prefix: "/Users/me/src/app", team_id: TEAM, auto_share: true });
+    await db.patch("dev_host", { routing_pool: pool });
+    for (const [device_id, team] of [["peer", TEAM], ["outside", "other"]]) {
+      await db.insert("devices", { device_id, user_id: ME, is_remote: true, platform: "linux", routing_pool: { ...pool, team } });
+    }
+    const args = { target_device_id: HOST, cloud_device_id: HOST, target_picked: true };
+    await expect(create(db, { ...args, target_pool: { ...pool, name: "Old" } })).rejects.toThrow("Pool membership changed");
+    const id = await create(db, { ...args, target_pool: pool });
+    const target = await (placementTarget as any)._handler(ctx(db), { conversation_id: id });
+    expect(target.machine_default).toBe(true);
+    expect(target.eligible_hosts.sort()).toEqual([HOST, "peer"]);
+    expect(commands(db)).toEqual(["cloud_spawn"]);
+  });
+
   test("the mobile shape (target_device_id = own host, no cloud_device_id, a /Users path) parks; isolated is dropped", async () => {
     const db = cloudDb();
     const id = await create(db, { target_device_id: HOST, isolated: true });

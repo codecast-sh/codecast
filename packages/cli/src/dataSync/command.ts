@@ -1,6 +1,6 @@
 // `cast datasync`: the folders every machine of yours shares, as your repos
 // declare them ([host] data in .codecast/workspace.toml), and a pass on
-// demand. The daemon runs the same pass every minute (dataSync/loop.ts).
+// demand. The daemon runs the same pass when a file changes (dataSync/loop.ts).
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -14,9 +14,9 @@ import { dataFolderFromManifest } from "@codecast/shared/contracts/dataSync";
 import { convexDataSyncApi } from "./convexApi.js";
 import { declarationsFor, paneProjectPaths } from "./declarations.js";
 import { diskScope } from "../servers/scope.js";
+import { dataSyncStateDir } from "./loop.js";
 import { syncOnce, type DataSyncApi, type SyncReport } from "./engine.js";
 
-export const dataSyncStateDir = (): string => path.join(defaultConfigDir(), "data-sync");
 
 function liveApi(): DataSyncApi {
   const config = readAuthConfig(defaultConfigDir());

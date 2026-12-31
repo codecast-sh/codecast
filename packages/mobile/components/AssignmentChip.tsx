@@ -129,7 +129,8 @@ export function AssignmentChip({
 
   const d = ownerDeviceId ? byId.get(ownerDeviceId) : undefined;
 
-  const sortedDevices = useMemo(() => sessionMoveMachines(devices, ownerDeviceId), [devices, ownerDeviceId]);
+  const sessionTeam = useInboxStore((s) => (conversationId ? s.sessions[conversationId]?.team_id ?? s.conversations[conversationId]?.team_id : undefined));
+  const sortedDevices = useMemo(() => sessionMoveMachines(devices, ownerDeviceId, sessionTeam), [devices, ownerDeviceId, sessionTeam]);
 
   // The shared store's move action: it paints the move's sessionCommands row
   // (the header reads it) and dispatches it; a refusal comes back here.

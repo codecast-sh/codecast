@@ -10,6 +10,8 @@
  * message delivery, resume on wake — treats it like any other device.
  */
 import { requirePlaceable } from "./lib/recordsMachine";
+import { isTeamMember as poolTeamMember } from "./privacy";
+import { placementScope } from "../../shared/contracts/routingPool";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { action, internalQuery, mutation, query } from "./functions";
 import { v } from "convex/values";
@@ -108,6 +110,12 @@ export const placeConversation = mutation({
     if (fence) return { placed: false as const, reason: fence, command_id: null, owner_device_id: conv.owner_device_id ?? null };
     await requirePlaceable(ctx, conv, args.device_id);
     const priorOwner: string | undefined = conv.owner_device_id;
+    // A session sent to a pool stays in it, whatever roster the preparing laptop read; a machine the person named is theirs to change.
+    if (conv.cloud_machine_default && priorOwner && priorOwner !== args.device_id && conv.cloud_placement === "pending") {
+      const fleet = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+      const scope = placementScope(fleet, priorOwner, conv.team_id);
+      if (scope.pool && !scope.eligible.includes(args.device_id)) throw new Error(`That machine is outside the session's pool (${scope.pool.name})`);
+    }
     const mode: CloudWorkspaceMode | undefined = args.cloud_workspace
       ?? (conv.cloud_workspace as CloudWorkspaceMode | undefined)
       ?? (args.worktree_name ? "isolated" : undefined);
@@ -327,7 +335,12 @@ export const placementTarget = query({
     if (!userId) return null;
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || conv.user_id.toString() !== userId.toString()) return null;
+    const fleet = await ctx.db.query("devices").withIndex("by_user_id", q => q.eq("user_id", userId)).collect();
+    const scope = placementScope(fleet, conv.owner_device_id, conv.team_id);
     return {
+      routing_pool: scope.pool,
+      eligible_hosts: scope.eligible,
+      other_pool_hosts: scope.elsewhere,
       project_path: conv.project_path ?? null,
       git_root: conv.git_root ?? null,
       agent_type: conv.agent_type ?? null,
@@ -1145,3 +1158,25 @@ export async function performCloudHostAction(ctx: any, userId: Id<"users">, host
   if (host.cloud_host) await ctx.db.patch(host._id, { cloud_host: { ...host.cloud_host, last_action: { action, status: "running" as const, at: now } } });
   return { command_id: commandId, managed_by: manager.device_id };
 }
+
+
+/** Which pool a machine belongs to (devices.routing_pool). Membership routes sessions; it grants nobody access. */
+export async function performSetRoutingPool(ctx: any, userId: Id<"users">, deviceId: string, pool: { team: string; name: string } | null) {
+  const device = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
+    .filter((q: any) => q.eq(q.field("device_id"), deviceId)).first();
+  if (!device) throw new Error("Machine not found");
+  if (!pool) return await ctx.db.patch(device._id, { routing_pool: undefined });
+  const team = ctx.db.normalizeId("teams", pool.team);
+  const name = pool.name.trim();
+  if (!team || !await poolTeamMember(ctx, userId, team) || !name || name.length > 50) throw new Error("Choose a team and a pool name");
+  await ctx.db.patch(device._id, { routing_pool: { team, name } });
+}
+
+export const setRoutingPool = mutation({
+  args: { api_token: v.optional(v.string()), device_id: v.string(), pool: v.union(v.null(), v.object({ team: v.id("teams"), name: v.string() })) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Sign in first");
+    await performSetRoutingPool(ctx, userId, args.device_id, args.pool);
+  },
+});
