@@ -66,6 +66,20 @@ describe("how a run ended", () => {
     expect(changeRunFacts(run)).toMatchObject({ state: "stopped", stage: "check", resume_at: "pr" });
   });
 
+  test("a stop is somebody's while a session has it, it restarts or it waits; a settled record, or one a person was handed, is nobody's", () => {
+    const by = (owed: ChangeRunRow["owed"], owed_look_at: number | undefined = 9) => changeRunFacts(failed("Stopped: the tests fail", { owed, owed_look_at }))?.owed?.by ?? null;
+    const own = { why: "w", step: "session" as const };
+    expect([by(own), by({ ...own, asked_at: 1, asked: "c1" }), by({ ...own, step: "takeover", asked_at: 1, asked: "c1" })]).toEqual(["session", "session", "session"]);
+    expect([by({ ...own, step: "restart" }), by({ ...own, step: "blocked", handed_at: 1 })]).toEqual(["itself", "blocked"]);
+    // Handed to a person, told to nobody, or looked after no more.
+    expect([by({ ...own, handed_at: 1 }), by({ ...own, asked_at: 1 }), by(null)]).toEqual([null, null, null]);
+    expect(changeRunFacts(failed("Stopped: the tests fail", { owed: own }))?.owed).toBeUndefined();
+    // As a feed sends it.
+    expect([by({ why: "w", by: "blocked" }), by({ why: "w", by: "nobody" }), by({ why: "w" })]).toEqual(["blocked", null, null]);
+    // A person's own stop is over, whatever was owed before it.
+    expect(changeRunFacts(failed("Cancelled by user (Sam Lee)", { owed: own, owed_look_at: 9 }))?.owed).toBeUndefined();
+  });
+
   test("a merge switched off or handed over is with the role, never a failure", () => {
     expect(changeRunFacts(failed("Stopped: @release's merge is off: `cast role line @release --merge on` lets its hands merge"))).toMatchObject({ state: "handed", who: "release" });
     const handed: ChangeRunRow = { status: "completed", current_node_id: "handed", node_statuses: [{ node_id: "merge", status: "failed", visits: 1, started_at: 1, result_preview: "Merge is @release's: handed to it. @release's merge is off." }] };

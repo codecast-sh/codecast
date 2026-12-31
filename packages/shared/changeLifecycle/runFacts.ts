@@ -9,6 +9,7 @@ import { stationLeasePlace, type LeasePlace } from "../contracts/leasePlace";
 import { machineDeathOf, machineDeathWords } from "../contracts/lineWords";
 import { handedRole, handedUnmerged, mergeOffIn, mergeOffRole } from "../contracts/mergeOff";
 import { canAnswer, deployHold, gateOpen, isFixStation, landedSha, LIVE_RUN_STATUSES, shipStageOfNode, whoWords, type GateDecision } from "../contracts/shipRun";
+import type { OwedBy } from "../contracts/codeChange";
 import type { ShipStage } from "../contracts/sessionActivity";
 import type { ChangeRunFacts, ChangeStageId } from "./lifecycle";
 
@@ -47,7 +48,24 @@ export type ChangeRunRow = {
   machine_tries?: { station: string } | null;
   ci_verdict?: { green: boolean } | null;
   review_verdict?: { verdict: string } | null;
+  /** The record of a stop whose change is still to ship (convex owedChanges.ts): the row's own, or what a feed read of it (`by`). */
+  owed?: OwedRecord | null;
+  /** When the row's own record is looked at again; none once it is settled. */
+  owed_look_at?: number;
 };
+
+type OwedRecord = { why: string; by?: OwedBy; step?: "restart" | "blocked" | "session" | "takeover"; asked?: string; asked_at?: number; handed_at?: number };
+
+/** Who has a change whose run stopped, or null once nothing is owed. */
+export function owedBy(run: Pick<ChangeRunRow, "owed" | "owed_look_at">): OwedBy | null {
+  const o = run.owed;
+  if (!o) return null;
+  if (o.by) return o.by;
+  if (!o.step || !run.owed_look_at) return null;
+  if (o.step === "blocked") return "blocked";
+  if (o.handed_at || (o.asked_at && !o.asked)) return "nobody";
+  return o.step === "restart" ? "itself" : "session";
+}
 
 /** Who reads the run, and what they know beyond its row. */
 export type ChangeRunReader = {
@@ -214,6 +232,8 @@ function stoppedFacts(run: ChangeRunRow, reader: ChangeRunReader): ChangeRunFact
   const since = run.updated_at ?? null;
   const last = stationsOf(run, true)[0]?.node_id ?? null;
   const stage: ChangeStageId = last && last !== "start" ? changeStageOfNode(last) : "work";
+  const by = owedBy(run);
+  const owed = by && by !== "nobody" ? { owed: { by, why: run.owed!.why } } : {};
   const base = { stage, live, since, ...(reader.why ? { why: reader.why } : {}) };
   const person = stoppedBy(run.fail_reason);
   if (person) return { ...base, state: "cancelled", who: person.who };
@@ -221,7 +241,7 @@ function stoppedFacts(run: ChangeRunRow, reader: ChangeRunReader): ChangeRunFact
   if (mergeOffIn(run.fail_reason) && !landedSha(run)) return { ...base, state: "handed", stage: "land", who: roleOf(run) };
   const death = machineDeathOf(run.fail_reason);
   const resume_at = reader.resume?.at ?? run.stop_station ?? null;
-  if (death) return { ...base, state: "machine_died", resume_at: death.kind === "checkout_gone" ? null : resume_at ?? run.machine_tries?.station ?? null, why: reader.why ?? `It ended with ${machineDeathWords[death.kind]}` };
+  if (death) return { ...base, ...owed, state: "machine_died", resume_at: death.kind === "checkout_gone" ? null : resume_at ?? run.machine_tries?.station ?? null, why: reader.why ?? `It ended with ${machineDeathWords[death.kind]}` };
   if (deployFailed(run)) return { ...base, state: "deploy_failed", stage: "deploy" };
-  return { ...base, state: "stopped", resume_at };
+  return { ...base, ...owed, state: "stopped", resume_at };
 }

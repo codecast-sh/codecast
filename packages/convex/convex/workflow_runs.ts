@@ -20,6 +20,7 @@ import { projectLeadRole } from "./lib/orgAccess";
 import { CARD_GATE_NODE_ID, costParts, lineRunOutcome, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { STRANDED_PENDING_MS, tookPastStart } from "@codecast/shared/contracts/runStart";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
+import { owedBy } from "@codecast/shared/changeLifecycle";
 import { landingSince, type ShippingRun, type ShippingRuns, type ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { holdsFlow } from "./lib/flowOwner";
@@ -2121,7 +2122,7 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
       pr: run.pr ?? null,
       fail_reason: run.fail_reason ?? null,
       ...(await waitFactsOf(ctx, userId, run, (await links.may("tasks", task)) ? task : null, links)),
-      owed: run.owed && run.owed_look_at ? { why: run.owed.why, since: run.owed.since } : null,
+      owed: run.owed && run.owed_look_at ? { why: run.owed.why, since: run.owed.since, by: owedBy(run)! } : null,
       // The stations' own verdicts, which the stepper reads before the station statuses.
       ci_verdict: run.ci_verdict ? { green: run.ci_verdict.green, head_sha: run.ci_verdict.head_sha, at: run.ci_verdict.at } : null,
       review_verdict: run.review_verdict ? { verdict: run.review_verdict.verdict, at: run.review_verdict.at, head_sha: run.review_verdict.head_sha } : null,

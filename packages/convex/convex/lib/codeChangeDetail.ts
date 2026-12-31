@@ -2,6 +2,7 @@
 // that row's own rule. A row the reader may not see is `{ private: true }`: that it exists, and nothing else.
 import type { Doc, Id } from "../_generated/dataModel";
 import type { CodeChangeCommit, CodeChangeDecision, CodeChangeDetail, CodeChangeFinding, CodeChangeLater, CodeChangeNote, CodeChangePull, CodeChangeReview, CodeChangeRun, CodeChangeSession, CodeChangeStanding, CodeChangeWriter, Judged, PrivateLink, PrivateRun } from "@codecast/shared/contracts/codeChange";
+import { owedBy } from "@codecast/shared/changeLifecycle";
 import { CODE_CHANGE_RUNS_MAX } from "@codecast/shared/contracts/codeChange";
 import { accessJudgeFor, canAccessCommit, canAccessConversation, canAccessPullRequest, workspaceGrantsAccess } from "./access";
 import { landedShas } from "./changeGate";
@@ -110,6 +111,7 @@ export async function slimRun(ctx: Ctx, run: Doc<"workflow_runs">, hears = true)
     _id: String(run._id), user_id: String(run.user_id), ...(run.task_id ? { task_id: String(run.task_id) } : {}),
     ...pick(run as any, RUN_FIELDS as readonly string[]),
     ...(card ? { gate_decision_id: String(card._id), gate_decision_status: card.status } : {}),
+    ...(run.owed && run.owed_look_at ? { owed: { why: run.owed.why, by: owedBy(run)! } } : {}),
     ...(run.pr ? { pr: pick(run.pr, ["repository", "number", "first_head_sha", "head_sha"]) } : {}),
     ...(run.ci_verdict ? { ci_verdict: pick(run.ci_verdict, ["green", "head_sha", "at"]) } : {}),
     ...(run.review_verdict ? { review_verdict: pick(run.review_verdict as any, ["verdict", "head_sha", "at", "note_id"]) } : {}),
@@ -121,7 +123,7 @@ export async function slimRun(ctx: Ctx, run: Doc<"workflow_runs">, hears = true)
 async function owedOf(run: Doc<"workflow_runs">, session: SessionReader): Promise<Pick<CodeChangeRun, "owed">> {
   if (!run.owed || !run.owed_look_at) return {};
   const told = await session(run.owed.asked);
-  return { owed: { why: run.owed.why, ...(told ? { session: told.link } : {}) } };
+  return { owed: { why: run.owed.why, by: owedBy(run)!, ...(told ? { session: told.link } : {}) } };
 }
 
 /** A run as a reader who may not see it reads it: only whether it is still going. */

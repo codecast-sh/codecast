@@ -7,6 +7,7 @@ import { useRouter } from 'expo-router';
 import Feather from '@/components/glyphs/Feather';
 import { vehicleName, type Lifecycle } from '@codecast/shared/changeLifecycle';
 import { isPrivateLink, type CodeChangePull } from '@codecast/shared/contracts/codeChange';
+import { splitAtEntityRefs } from '@codecast/shared/entities';
 import { useChangeAct } from '@codecast/web/hooks/useChangeAct';
 import type { ChangeRunRead } from '@codecast/web/hooks/useChangeRun';
 import { useT } from '@codecast/web/hooks/useI18n';
@@ -19,6 +20,7 @@ import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { codeFont } from '@/constants/fonts';
 import { WebIcon } from '@/components/marks';
+import { EntityPill } from '@/components/EntityPill';
 import { ActionButton, objectStyles } from '@/components/objects/ObjectParts';
 import { ResumeAtAction } from '@/components/session/ResumeAtAction';
 import { shortSha } from '@/lib/changeScreen';
@@ -48,7 +50,7 @@ export function ChangeHead({ change, lifecycle, read, card, live }: Head) {
       </EditableWords>
       {lifecycle ? (
         <>
-          <ChangeStands now={lifecycle.now} at={settledTime(change, lifecycle.now)?.at} testID="change-now" />
+          <ChangeStands now={nextOf(change) ? { ...lifecycle.now, detail: null } : lifecycle.now} at={settledTime(change, lifecycle.now)?.at} testID="change-now" />
           <Next change={change} />
           <Later change={change} />
           {change.closed_note?.trim() ? <RNText style={styles.later} testID="change-closed-note">{change.closed_note.trim()}</RNText> : null}
@@ -105,7 +107,7 @@ function Next({ change }: { change: CodeChangeView }) {
   const { session } = next;
   return (
     <RNText style={styles.later} onPress={session ? () => router.push(`/session/${session.conversation_id}` as never) : undefined} accessibilityRole={session ? 'link' : undefined} testID="change-next">
-      {session ? <RNText style={{ color: Theme.blue }}>{next.why}</RNText> : next.why}
+      {session ? <RNText style={{ color: Theme.blue }}>{next.why}</RNText> : splitAtEntityRefs(next.why).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}
     </RNText>
   );
 }

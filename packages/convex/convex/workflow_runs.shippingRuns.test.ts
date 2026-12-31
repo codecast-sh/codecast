@@ -80,6 +80,16 @@ describe("workflow_runs.shippingRuns", () => {
     expect(rows.find((r: any) => r._id === newest)).toMatchObject({ task_short_id: "ct-1", task_title: "Task 1", workflow_slug: "change", workflow_label: "Change", current_node_label: "Review" });
   });
 
+  test("a stopped run says who has it while it is looked after, and nothing once that is settled", async () => {
+    const { run, read, ids } = await setup();
+    const owed = { since: NOW - 9000, stopped_at: NOW - 9000, step: "session" as const, why: "Its session was told to ship it again", restarts: 0, asked_at: NOW - 8000, asked: ids.open };
+    const told = await run({ status: "failed", extra: { owed, owed_look_at: NOW + 1000 } });
+    const settled = await run({ status: "failed", extra: { owed } });
+    const rows = await read(ids.ana);
+    expect(rows.find((r: any) => r._id === told).owed).toEqual({ why: owed.why, since: owed.since, by: "session" });
+    expect(rows.find((r: any) => r._id === settled).owed).toBeNull();
+  });
+
   test("another flow's later run on the task (a build, an eval) keeps the Ship card", async () => {
     const { run, task, read, ids } = await setup();
     const a = await task(5);

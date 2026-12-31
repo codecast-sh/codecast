@@ -10,7 +10,8 @@ type Now = Lifecycle["now"];
 const AGREES: Partial<Record<ChangeKind, (n: Now) => boolean>> = {
   moving: (n) => n.tone === "yellow" || n.tone === "orange" || n.tone === "green",
   person: (n) => n.state === "you" || n.state === "waiting",
-  failed: (n) => n.tone === "red",
+  // A stop somebody has is no failure to act on, and is a stop all the same.
+  failed: (n) => n.tone === "red" || n.word === "stopped",
   held: (n) => n.state === "stopped" || n.state === "waiting",
   line: (n) => n.stage === "land" && n.state === "waiting",
 };

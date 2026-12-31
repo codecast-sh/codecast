@@ -70,6 +70,8 @@ export type ChangeRunFacts = {
   resume_at?: string | null;
   /** Why, in a sentence, for the stage's hover line. */
   why?: string | null;
+  /** It stopped, and somebody has it or it waits for something: no reader needs to act on it (runFacts.ts owedBy). */
+  owed?: { by: "session" | "itself" | "blocked"; why: string } | null;
 };
 
 export type ChangeFacts = {
@@ -189,6 +191,17 @@ const asRole = (who: string) => (who.startsWith("@") ? who : `@${who}`);
 /** What a run that ended short of its change offers. Once the change is on main, or the run says it landed, another run would land nothing. */
 const goOn = (r: ChangeRunFacts, landed: boolean): ChangeAction => (r.resume_at ? "resume" : landed || r.landed ? "attempt" : "ship_again");
 
+/** A run that stopped by itself: a failure only while nobody has it. */
+const stoppedNow = (r: ChangeRunFacts, landed: boolean, detail: string | null = null): RunNow => {
+  const action = goOn(r, landed);
+  switch (r.owed?.by) {
+    case "session": return { state: "back", word: "stopped", detail: "a session has it", action };
+    case "itself": return { state: "waiting", word: "stopped", detail: "restarts by itself", action };
+    case "blocked": return { state: "waiting", word: "stopped", detail: r.owed.why.charAt(0).toLowerCase() + r.owed.why.slice(1), action };
+    default: return { state: "failed", word: "stopped", detail, action };
+  }
+};
+
 /** CH2's table: what each run state reads as. `stage` is left out where the run's own stage holds it. */
 const RUN_NOW: Record<ChangeRunState, (r: ChangeRunFacts, landed: boolean) => RunNow> = {
   not_started: () => ({ stage: "work", state: "idle", word: "not started" }),
@@ -203,8 +216,8 @@ const RUN_NOW: Record<ChangeRunState, (r: ChangeRunFacts, landed: boolean) => Ru
   main_red: () => ({ stage: "land", state: "waiting", word: "main is red", action: "main_run" }),
   handed: (r) => ({ stage: "land", state: "waiting", word: `with ${r.who ? asRole(r.who) : "a person"}`, ...(r.who ? { action: "role" as const } : {}) }),
   landing_unknown: () => ({ stage: "land", state: "unknown", word: "landing unknown", action: "attempt" }),
-  stopped: (r, landed) => ({ state: "failed", word: "stopped", action: goOn(r, landed) }),
-  machine_died: (r, landed) => ({ state: "failed", word: "stopped", detail: "its machine died", action: goOn(r, landed) }),
+  stopped: (r, landed) => stoppedNow(r, landed),
+  machine_died: (r, landed) => stoppedNow(r, landed, "its machine died"),
   cancelled: (r, landed) => ({ state: "stopped", tone: "muted", word: `stopped by ${r.who ?? "someone"}`, action: landed || r.landed ? "attempt" : "ship_again" }),
   deploy_held: (r) => (r.mine ? { stage: "deploy", state: "you", word: "deploy held", action: "press_deploy" } : { stage: "deploy", state: "waiting", word: "deploy held", detail: r.who ?? null }),
   deploy_waiting: () => ({ stage: "deploy", state: "waiting", word: "not live yet" }),

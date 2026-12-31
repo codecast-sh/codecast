@@ -13,7 +13,7 @@ export type Sample = {
   who?: "me" | "sarah" | "maya" | "jordan" | "priya";
   task?: string;
   /** What this page shows beyond its state. */
-  extra?: "findings" | "notes" | "asked" | "guide" | "code_failed" | "code_private" | "others_card" | "asks_in_words" | "resume";
+  extra?: "findings" | "notes" | "asked" | "guide" | "code_failed" | "code_private" | "others_card" | "asks_in_words" | "resume" | "waits";
 };
 
 const branchOf = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").split("-").slice(0, 4).join("-").replace(/-(?:a|an|the|to|with|for|by|on|in|its|from|under|of|when|you|is|than|beside|after)$/, "");
@@ -40,6 +40,8 @@ export const SAMPLES: ReadonlyArray<Sample> = [
   s("handed", "Handed to the release role", g("handed"), "billing", 1, "Raise the upload limit to 200 MB", "Statements over 50 MB failed without a reason. The limit is 200 MB and the message names it."),
   s("stopped", "Stopped at its checks", t("stopped at its checks"), "web", 4, "Remember the search box after a reload", "The text you typed is still there when the page loads again.", { extra: "resume" }),
   s("cancelled", "Stopped by a person", t("stopped by a person"), "web", 6, "Move the filters under the title", "On a narrow window the filters pushed the title off the screen."),
+  s("stopped_waits", "Stopped, waiting for another change", t("stopped at its checks"), "billing", 4, "Send receipts in the reader's language", "A receipt is written in the language the account is set to.", { extra: "waits" }),
+  s("stopped_alone", "Stopped, and nobody has it", t("stopped at its checks"), "gateway", 6, "Refuse keys that were switched off", "A switched off key got an empty answer. It now gets a 401 that says so."),
   s("machine_died", "Its machine went away", g("machine_died"), "gateway", 5, "Warn before a draft rule is thrown away", "Leaving the rule editor with changes asks first."),
   s("landing_unknown", "Landing unknown", t("landing unknown"), "billing", 2, "Count a merged account once", "Merged accounts were counted twice in the monthly total."),
   s("needs_review", "Needs a review", g("needs_review"), "web", 7, "Keep a pinned customer at the top", "Sorting the list moved pinned customers with the rest. They stay first."),

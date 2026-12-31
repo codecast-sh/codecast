@@ -8,6 +8,7 @@ import { deployElapsed, nowElapsed, sentence, type Lifecycle } from "@codecast/s
 import { isPrivateLink } from "@codecast/shared/contracts/codeChange";
 import { entityRoute } from "@codecast/shared/entities";
 import { useNowWhen } from "../../../hooks/useCoarseNow";
+import { TextWithMentions } from "../../EntityIdPill";
 import type { ChangeAct } from "../../../hooks/useChangeAct";
 import { useT } from "../../../hooks/useI18n";
 import { LATER_WORD, laterOf, nextOf, settledTime } from "../../../lib/changes/page";
@@ -69,7 +70,8 @@ function ChangeNow({ change, lifecycle, live }: { change: CodeChangeView; lifecy
     <span className="cho-now" role="status" data-tone={now.tone} data-change-now={now.word}>
       {Glyph ? <Glyph aria-hidden strokeWidth={2.5} /> : null}
       <b>{sentence(t(now.word))}</b>
-      {now.detail ? <span>{now.detail}</span> : null}
+      {/* What happens next to a stopped one has a line of its own under this, with the session's link. */}
+      {now.detail && !nextOf(change) ? <span>{now.detail}</span> : null}
       {/* Off the live region's words: a clock read aloud every minute says nothing new. */}
       {elapsed && live ? <time aria-hidden>{elapsed}</time> : null}
       {settled ? <span className="cho-since" data-change-settled aria-hidden><When at={settled.at} />{settled.took ? <span>{t("took {time}", { time: deployElapsed(settled.took) })}</span> : null}</span> : null}
@@ -84,7 +86,7 @@ function Next({ change }: { change: CodeChangeView }) {
   const { why, session } = next;
   return (
     <p className="cho-later" data-change-next>
-      {session ? <Link href={`/conversation/${session.conversation_id}`} className="cho-link" title={session.title ?? undefined}>{why}<ChevronRight aria-hidden /></Link> : why}
+      {session ? <Link href={`/conversation/${session.conversation_id}`} className="cho-link" title={session.title ?? undefined}>{why}<ChevronRight aria-hidden /></Link> : <TextWithMentions text={why} bareIds />}
     </p>
   );
 }

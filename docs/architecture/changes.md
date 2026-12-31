@@ -74,8 +74,10 @@ no button.
 | held while main is red | Land | main is red | muted | main's fixer | Open the red run |
 | the merge is off, or handed to a role | Land | with @`<role>` | muted | the role | Open the role |
 | the landing could not be confirmed | Land | landing unknown | dim | whoever shipped it | Open the attempt |
-| stopped, and can resume where it stopped | the stage it stopped at | stopped | red | you | Resume |
-| stopped, and has to run again | the stage it stopped at | stopped | red | you | Ship again |
+| stopped, and nobody has it: it can resume where it stopped | the stage it stopped at | stopped | red | you | Resume |
+| stopped, and nobody has it: it has to run again | the stage it stopped at | stopped | red | you | Ship again |
+| stopped, and a session has it | the stage it stopped at | stopped, a session has it | orange | that session | Resume or Ship again |
+| stopped, and it waits for something or restarts by itself | the stage it stopped at | stopped, and what it waits for | muted | nobody until then | Resume or Ship again |
 | stopped by a person | the stage it stopped at | stopped by `<name>` | muted | you | Ship again |
 | on main, the deploy is held for a person | Deploy | deploy held | blue | you | open the deploy's own press |
 | on main, waiting for a deploy | Deploy | not live yet | muted | whoever deploys | none |

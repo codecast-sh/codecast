@@ -738,3 +738,10 @@ test("a change whose run stopped says who has it now, and opens that session", a
   expect(q("[data-change-next]")!.textContent).toBe("A new session has it");
   expect(q("[data-change-next] a")!.getAttribute("href")).toBe(`/conversation/${session.conversation_id}`);
 });
+
+test("a stopped change that waits opens what it waits for, and says it once", async () => {
+  await page({ runs: [checkingRun("r1", { user_id: VIEWER_ID, status: "failed", fail_reason: "Stopped: the tests fail", owed: { why: "Waits for ct-77", by: "blocked", session } } as any)] });
+  expect(q("[data-change-next] a")!.getAttribute("href")).toContain("/tasks/ct-77");
+  expect(q("[data-change-now]")!.textContent).not.toContain("waits for");
+  expect(q("[data-change-now]")!.dataset.tone).toBe("muted");
+});
