@@ -3318,6 +3318,8 @@ export default defineSchema({
       // Fetch fails with an auth error even via the device key: the machine
       // needs to be granted repo access (the devices page renders the grant card).
       needs_access: v.optional(v.boolean()),
+      // Whether this machine may push there; absent means not known (pushCheck.ts).
+      push_ok: v.optional(v.boolean()),
       // "device" when the per-device fallback git key is the identity in use.
       identity: v.optional(v.string()),
       error: v.optional(v.string()),

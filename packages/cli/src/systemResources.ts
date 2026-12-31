@@ -1,4 +1,5 @@
 import os from "node:os";
+import { allowPushChecks } from "./pushCheck.js";
 import { resourceProbe } from "./resourceProbe.js";
 import { envSessionLookup, type EnvSession } from "./processEnv.js";
 import { annotateLocalData } from "./localData.js";
@@ -342,5 +343,6 @@ export async function reportMachine(sync: SyncService, machine: MachineResourceS
   try {
     if (answer?.accepted) writeRanks(answer.ranks);
   } catch {}
+  if (answer) allowPushChecks(answer.push_checks === true);
   return answer;
 }
