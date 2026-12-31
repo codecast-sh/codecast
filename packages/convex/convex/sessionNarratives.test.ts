@@ -14,6 +14,7 @@ import { stampPriorOwnerPage } from "./ownerAttribution";
 import { supersedeApiErrorBanners } from "./messages";
 import { READY_WAIT_MS, scheduleNarrativeRefresh, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
 import { deleteSessionAsOwner } from "./sessionDelete";
+import { quiet } from "./scheduledJobs.testkit";
 
 setDefaultTimeout(30_000);
 const S0 = Date.now() - 3 * 60 * 60_000;
@@ -27,16 +28,6 @@ const OVERVIEW = { working: "", about: "A mute button for the player.", steps: [
 
 /** The test's own backend. */
 let backend: ReturnType<typeof convexTest> | null = null;
-/** Every scheduled run that is due has finished, and those it started: a settled write schedules one more look. */
-async function quiet(t: ReturnType<typeof convexTest>) {
-  for (let i = 0; i < 1000; i++) {
-    await t.finishInProgressScheduledFunctions();
-    const runs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
-    if (!runs.some((f) => f.state.kind === "inProgress" || (f.state.kind === "pending" && f.scheduledTime <= Date.now()))) return;
-    await new Promise((done) => setTimeout(done, 5));
-  }
-  throw new Error("never quiet");
-}
 
 beforeEach(() => {
   prompts = [];
