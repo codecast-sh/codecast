@@ -1,5 +1,5 @@
 import type { Doc, Id } from "./_generated/dataModel";
-import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, WORK_STARTING_DAEMON_COMMANDS, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, START_STILL_ENDING, START_STOPPED, WORK_STARTING_DAEMON_COMMANDS, carryStartArgs, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
 import { parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { personSendContent } from "./teamSuggestions";
@@ -484,7 +484,8 @@ export async function reissueMissedKills(ctx: DbCtx, userId: Id<"users">, device
   return sent;
 }
 
-// A start_session refused for its account is saved on the machine that refused it (cli accountStartHold.ts).
+// A start_session refused for its account is saved on the machine that refused it (cli accountStartHold.ts), and so is a
+// switch that gave up waiting for that start to stop running again: it takes the refused one's place.
 // `conversations.held_start` names that command while the session has not come up. A start built from it for another
 // machine `waits_for_device`: it does not expire, so it reaches a machine that was away. `held_on` in its args names the
 // other machines that still hold a copy.
@@ -525,13 +526,14 @@ async function releaseHolders(ctx: any, conv: any, holders: Holder[], deviceId: 
 }
 
 /** Close a waiting command that no machine must run any more. */
-async function cancelWaiting(ctx: any, command: any, why: string): Promise<void> {
-  if (command?.waits_for_device && !command.executed_at) await ctx.db.patch(command._id, { executed_at: Date.now(), error: why });
+async function closeWaiting(ctx: any, command: any, error: string | undefined): Promise<void> {
+  if (command?.waits_for_device && !command.executed_at) await ctx.db.patch(command._id, { executed_at: Date.now(), error });
 }
 
 /**
- * Read a start_session's answer from the machine that owns the session: refused, the row keeps the command; up, it keeps
- * none and the other machines drop their copies. A report with neither a result nor an error opened nothing.
+ * Read a start_session's answer from the machine that owns the session: refused, or saved in a refused one's place, the row
+ * keeps the command; up, it keeps none and the other machines drop their copies. A report with neither a result nor an
+ * error opened nothing.
  */
 export async function noteHeldStart(
   ctx: any,
@@ -547,17 +549,22 @@ export async function noteHeldStart(
   if (target && conv.owner_device_id && target !== conv.owner_device_id) return;
   const up = result !== undefined && !error;
   const refused = !!args.cc_account_required && !!error?.startsWith("Not started:");
-  if (!up && !refused) return;
+  // Saved by the machine it was sent to. With no target there is no telling whether that machine still owns the session.
+  const saved = !!target && (error === START_STILL_ENDING || error === START_STOPPED);
+  const kept = refused || saved;
+  if (!up && !kept) return;
   const device = target ?? conv.owner_device_id;
   // A fresh start takes the place of one still held: what held that one is still to be told.
   const prior = conv.held_start && conv.held_start !== command._id ? await ctx.db.get(conv.held_start) : null;
-  await cancelWaiting(ctx, prior, "superseded");
+  await closeWaiting(ctx, prior, "superseded");
   const holders = oneEach([...(args.held_on ?? []), ...(prior ? holdersOf(prior, conv.owner_device_id) : [])]);
-  if (refused) {
+  if (kept) {
+    // As the machine saved it: with what the start it takes the place of says and it does not.
+    const start = prior ? carryStartArgs(args, JSON.parse(prior.args || "{}")) : args;
     const held_on = oneEach([...holders, ...(device ? [{ device_id: device, user_id: command.user_id, saved: [command._id] }] : [])]);
-    await ctx.db.patch(command._id, { args: JSON.stringify({ ...args, held_on }) });
+    await ctx.db.patch(command._id, { args: JSON.stringify({ ...start, held_on }) });
   }
-  const held = refused ? command._id : undefined;
+  const held = kept ? command._id : undefined;
   if (held !== conv.held_start) await ctx.db.patch(conv._id, { held_start: held });
   if (up) await releaseHolders(ctx, conv, holders, device);
 }
@@ -567,7 +574,7 @@ export async function registerOnDevice(ctx: any, conversationId: any, deviceId: 
   const conv = await ctx.db.get(conversationId);
   const start = conv?.held_start ? await ctx.db.get(conv.held_start) : null;
   if (start) {
-    await cancelWaiting(ctx, start, "superseded");
+    await closeWaiting(ctx, start, start.target_device_id === deviceId ? undefined : "superseded");
     await releaseHolders(ctx, conv, holdersOf(start, conv.owner_device_id), deviceId);
   }
   await ctx.db.patch(conversationId, { owner_device_id: deviceId, session_error: undefined, held_start: undefined });
@@ -583,7 +590,7 @@ export async function sendHeldStart(
   if (!start?.args) return null;
   const args = JSON.parse(start.args);
   const held_on = holdersOf(start, conv.owner_device_id);
-  await cancelWaiting(ctx, start, "superseded");
+  await closeWaiting(ctx, start, "superseded");
   const id = await ctx.db.insert("daemon_commands", {
     user_id: opts.userId,
     command: "start_session" as const,
@@ -609,7 +616,7 @@ export async function dropHeldStart(ctx: any, conv: any): Promise<void> {
   if (!conv.held_start) return;
   const start = await ctx.db.get(conv.held_start);
   const holders = start ? holdersOf(start, conv.owner_device_id) : [];
-  await cancelWaiting(ctx, start, "superseded");
+  await closeWaiting(ctx, start, "superseded");
   const owner = conv.owner_device_id;
   if (!holders.some((holder) => holder.device_id === owner)) holders.push({ device_id: owner, user_id: conv.user_id });
   for (const holder of holders) {
