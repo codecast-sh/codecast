@@ -14,8 +14,6 @@
 // hears a wait reads the full owner rows, off the hot path.
 import type { Id } from "../_generated/dataModel";
 import { withCtx, type MemoGet } from "./personNaming";
-import { pinAsksPerson } from "@codecast/shared/contracts/inboxPlacement";
-import { notPriorityCard } from "./priorityCardAccess";
 import { ownersOf, waitAudience, type SessionOwnerFacts, type WaitAudience } from "@codecast/shared/contracts/sessionOwners";
 import { accessStampFor, authorizedFor } from "./accessKeys";
 import { buildLadder, workspaceAdmins } from "./roleLadder";
@@ -228,18 +226,6 @@ export async function unseatedChild(ctx: { db: any }, conv: any): Promise<boolea
 export async function askingCard(ctx: { db: any }, conv: any): Promise<boolean> {
   const cards: any[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).take(50);
   return cards.some((d) => liftsAskingSession(d) && (d.asked_user_ids === undefined || d.asked_user_ids.length > 0));
-}
-
-/** Whether a wait says more than the session's open cards already do. With none open it does. A card is an ask of its
- *  own, put to whoever it names, so beside one the pin has to ask something in a "You:" line, and the wait has to reach
- *  someone no card is in front of. */
-export async function asksBesideCards(ctx: { db: any }, conv: any): Promise<boolean> {
-  const cards: any[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).filter(notPriorityCard).take(50);
-  if (!cards.length) return true;
-  if (conv.thread_state_status !== "blocked" || !pinAsksPerson(conv)) return false;
-  const holds = new Set(cards.flatMap((d) => (d.asked_user_ids ?? [d.user_id]).map(String)));
-  const audience = await waitAudienceOf(ctx, conv, { agentReachable: false });
-  return !!audience?.people.some((id) => !holds.has(String(id)));
 }
 
 // A wait stands on the child: one it told its parent (hand_wake_notified_key,
