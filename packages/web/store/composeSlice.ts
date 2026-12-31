@@ -82,6 +82,9 @@ export type ComposeSliceState = {
   setStubFireAndForget: (id: string, on: boolean) => void;
   /** The composer's Temporary switch on a new-session stub (local only): the create makes the session temporary (startedTemporary). */
   setStubTemporary: (id: string, on: boolean) => void;
+  /** The composer's No memory switch on a new-session stub (local only): the create asks for a session without memory
+   *  (createOptionsFromStub). Written as the row's own `no_memory`, so the mark reads one field before and after the server's row. */
+  setStubNoMemory: (id: string, on: boolean) => void;
 };
 
 type StubDraft = { sessions: Record<string, any>; conversations: Record<string, any> };
@@ -225,6 +228,14 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
       const row = this.sessions[id];
       if (on) { if (row) row._temporary = true; }
       else dropTemporaryIntentEverywhere(this, id, "setStubTemporary", get);
+    }),
+    setStubNoMemory: sync(function (this: StubDraft, id: string, on: boolean) {
+      if (isConvexId(id)) return;
+      for (const row of [this.sessions[id], this.conversations[id]]) {
+        if (!row) continue;
+        if (on) row.no_memory = true;
+        else delete row.no_memory;
+      }
     }),
   };
 }

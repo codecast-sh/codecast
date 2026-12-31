@@ -18,9 +18,9 @@ export interface NoMemoryCoverage {
   env?: Record<string, string>;
   args?: string[];
   threadConfig?: Record<string, unknown>;
-  /** What the switches turn off, as a short phrase for the screen. Absent when the agent has no switch. */
+  /** What the switches turn off, as one whole sentence for the screen. Absent when the agent has no switch. */
   covers?: string;
-  /** What the agent may still keep or read, as a short phrase for the screen. */
+  /** What the agent may still keep or read, as one whole sentence for the screen. */
   notCovered: string;
   /** Where the switch is documented, and when it was read. */
   source: string;
@@ -32,26 +32,26 @@ const NOTHING_NAMED = "Its public docs name no setting for its own notes, so non
 export const NO_MEMORY_COVERAGE: Record<AgentClientId, NoMemoryCoverage> = {
   claude: {
     env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
-    covers: "Claude Code's own notes (auto memory), also the notes its subagents keep",
-    notCovered: "CLAUDE.md files, skills and hooks still load",
+    covers: "Claude Code's auto memory is off, and so are the notes its subagents keep.",
+    notCovered: "CLAUDE.md files, skills and hooks still load.",
     // The docs carry no version for the variable; subagent memory is part of auto memory (sub-agents page).
     source: `code.claude.com/docs/en/env-vars, /memory and /sub-agents, ${READ_ON}`,
   },
   codex: {
     args: ["-c", "memories.use_memories=false", "-c", "memories.generate_memories=false"],
     threadConfig: { "memories.use_memories": false, "memories.generate_memories": false },
-    covers: "Codex memories: it neither reads them nor makes them from this session",
-    notCovered: "AGENTS.md still loads",
+    covers: "Codex neither reads its memories nor makes new ones from this session.",
+    notCovered: "AGENTS.md still loads.",
     source: `developers.openai.com/codex/config-reference and /codex/memories, ${READ_ON}`,
   },
   grok: {
     env: { GROK_MEMORY: "0" },
-    covers: "Grok's cross-session memory",
-    notCovered: "its rules and instruction files still load",
+    covers: "Grok's cross-session memory is off.",
+    notCovered: "Its rules and instruction files still load.",
     source: `docs.grok.com/build/settings/reference (GROK_MEMORY), ${READ_ON}`,
   },
   gemini: {
-    notCovered: "Gemini writes notes into GEMINI.md files, and its docs name no per-launch switch for that",
+    notCovered: "Gemini writes notes into GEMINI.md files, and its docs name no per-launch switch for that.",
     source: `google-gemini/gemini-cli docs/tools/memory.md and docs/reference/configuration.md, ${READ_ON}`,
   },
   cursor: {
@@ -75,7 +75,7 @@ export const NO_MEMORY_COVERAGE: Record<AgentClientId, NoMemoryCoverage> = {
     source: `antigravity.google/docs/home, ${READ_ON}`,
   },
   codecast: {
-    notCovered: "The hosted assistant runs in codecast's backend, where the server's refusals apply and nothing is kept on a machine",
+    notCovered: "The hosted assistant runs in codecast's backend, where the server's refusals apply and nothing is kept on a machine.",
     source: "hosted: no launch",
   },
 };
@@ -98,3 +98,11 @@ export function projectWithoutMemory<T extends { memory: unknown[]; memory_more:
   if (!context || env[NO_MEMORY_ENV] !== "1") return context;
   return { ...context, memory: [], memory_more: 0, no_memory: true };
 }
+
+/** The server's refusal of a session without memory on a machine that cannot start one, and the one phrase that names it. The
+ *  phone reads the phrase to offer "Start with memory" for exactly this refusal, so the sentence and the test for it live here. */
+export const NO_MEMORY_REFUSAL_PHRASE = "cannot start a session without memory yet";
+export function noMemoryRefusalText(machineName?: string | null): string {
+  return `${machineName || "That machine"} ${NO_MEMORY_REFUSAL_PHRASE}. If its Codecast is older, update it there and try again. If that machine uses this server as an extra server, no version can do it yet.`;
+}
+export const isNoMemoryRefusal = (message: unknown): boolean => typeof message === "string" && message.includes(NO_MEMORY_REFUSAL_PHRASE);

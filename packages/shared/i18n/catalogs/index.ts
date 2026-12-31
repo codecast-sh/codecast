@@ -10,6 +10,7 @@ import { conversationZhCN } from "./zh-CN/conversation";
 import { inboxAndPaletteZhCN } from "./zh-CN/inboxAndPalette";
 import { temporaryZhCN } from "./zh-CN/temporary";
 import { changesZhCN } from "./zh-CN/changes";
+import { noMemoryZhCN } from "./zh-CN/noMemory";
 
 export const ZH_CN_DOMAINS = {
   common: commonZhCN,
@@ -19,6 +20,7 @@ export const ZH_CN_DOMAINS = {
   inboxAndPalette: inboxAndPaletteZhCN,
   temporary: temporaryZhCN,
   changes: changesZhCN,
+  noMemory: noMemoryZhCN,
 } as const satisfies Record<string, Readonly<Record<string, string>>>;
 
 /** Every zh-CN answer in one table: an English source string to its text. */
