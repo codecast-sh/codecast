@@ -32,8 +32,8 @@ mock.module("../ContextChatInput", () => ({
 // discipline as mockInboxStore below).
 const realMessageReview = { ...(await import("../MessageReview")) };
 mock.module("../MessageReview", () => ({
-  MessageReview: ({ content }: { content: string }) => (
-    <div data-stub="message-review">{content}</div>
+  MessageReview: ({ content, conversationId, messageId }: { content: string; conversationId: string; messageId: string }) => (
+    <div data-stub="message-review" data-batch={conversationId} data-message={messageId}>{content}</div>
   ),
 }));
 afterAll(() => mock.module("../MessageReview", () => realMessageReview));
@@ -110,6 +110,16 @@ describe("a read only document", () => {
 });
 
 describe("a document with its own review bar", () => {
+  test("files its notes under the document's own key, apart from any session's batch", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(() => root.render(tree(false, <div data-stub="plan-bar" />)));
+    const review = host.querySelector<HTMLElement>('[data-stub="message-review"]')!;
+    expect({ ...review.dataset }).toMatchObject({ batch: "doc:doc1", message: "doc:doc1" });
+    await act(() => root.unmount());
+  });
+
   test("shows that bar over notes waiting under its key, never the generic one that would send them as a message", async () => {
     notes = { "doc:doc1": [{ id: "n1", messageId: "doc:doc1", blockIndex: 1, quote: "q", body: "b", createdAt: 1 }] };
     const host = document.createElement("div");
