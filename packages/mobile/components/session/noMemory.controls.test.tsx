@@ -41,6 +41,7 @@ mock.module('@codecast/web/store/inboxStore', () => {
 
 let TestRenderer: typeof import('react-test-renderer');
 let NewSessionNoMemoryRow: typeof import('./NewSessionNoMemoryRow').NewSessionNoMemoryRow;
+let NewSessionSwitchRow: typeof import('./NewSessionSwitchRow').NewSessionSwitchRow;
 let NewSessionSwitchRows: typeof import('./NewSessionSwitchRows').NewSessionSwitchRows;
 let NoMemoryChip: typeof import('./NoMemoryChip').NoMemoryChip;
 let NoMemoryRowMark: typeof import('../inbox/RowStatusMark').NoMemoryRowMark;
@@ -54,6 +55,7 @@ beforeAll(async () => {
   TestRenderer = await import('react-test-renderer');
   ({ NewSessionNoMemoryRow } = await import('./NewSessionNoMemoryRow'));
   ({ NewSessionSwitchRows, ContextRowSlot } = await import('./NewSessionSwitchRows'));
+  ({ NewSessionSwitchRow } = await import('./NewSessionSwitchRow'));
   ({ NoMemoryChip } = await import('./NoMemoryChip'));
   ({ NoMemoryRowMark } = await import('../inbox/RowStatusMark'));
   ({ launchSwitchArgs } = await import('./launchSwitches'));
@@ -137,6 +139,25 @@ describe('the sheet\'s No memory switch', () => {
     expect(switches).toHaveLength(2);
     TestRenderer.act(() => { switches[0].props.onValueChange(true); switches[1].props.onValueChange(true); });
     expect(calls).toEqual(['temporary true', 'noMemory true']);
+  });
+});
+
+describe('the switches of the sheet', () => {
+  test('one row draws them all: the label gives way and the switch stays whole at the right edge', () => {
+    const sheet = readFileSync(`${import.meta.dir}/NewSessionSheet.tsx`, 'utf8');
+    expect(sheet).toContain('<NewSessionSwitchRow label="Isolated worktree"');
+    expect(sheet).not.toContain('<SettingsSwitch');
+    const launch = { temporary: false, setTemporary: () => {}, noMemory: false, setNoMemory: () => {} };
+    const r = render(<><NewSessionSwitchRow label="Isolated worktree" value={false} onValueChange={() => {}} /><NewSessionSwitchRows launch={launch} agentType="claude" /></>);
+    const switches = r.root.findAllByType('SettingsSwitch' as never);
+    expect(switches.map((s) => s.props.accessibilityLabel)).toEqual(['Isolated worktree', 'Delete after 1 hour idle', 'No memory']);
+    for (const s of switches) {
+      const slot = s.parent!;
+      const row = slot.parent!;
+      expect(slot.props.style.flexShrink).toBe(0);
+      expect([row.props.style].flat()[0]).toMatchObject({ flexDirection: 'row', justifyContent: 'space-between' });
+      expect((row.children[0] as Inst).props.style.flexShrink).toBe(1);
+    }
   });
 });
 

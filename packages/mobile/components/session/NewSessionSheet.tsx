@@ -36,7 +36,7 @@ import { newSessionMachine } from '@/lib/newSessionMachine';
 import { NO_PROFILE, newSessionProfile, type ProfileChoice } from '@/lib/newSessionProfile';
 import { OptionSheet } from '@/components/OptionSheet';
 import { appAlert, showActionSheet } from '@/lib/popups';
-import { SettingsSwitch } from '@/components/settings/SettingsUI';
+import { NewSessionSwitchRow } from './NewSessionSwitchRow';
 import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from '@codecast/web/hooks/usePinnedAgents';
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
@@ -676,12 +676,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               />
             )}
             <ContextRowSlot launch={launch}><SettingRow label="Context" value={stableModeItem.label} onPress={() => setOpenSheet("context")} /></ContextRowSlot>
-            <RNView style={modalStyles.settingRow}>
-              <RNText style={modalStyles.settingLabel}>Isolated worktree</RNText>
-              <RNView style={modalStyles.switchSlot}>
-                <SettingsSwitch value={isolated} onValueChange={setIsolated} />
-              </RNView>
-            </RNView>
+            <NewSessionSwitchRow label="Isolated worktree" value={isolated} onValueChange={setIsolated} testID="new-session-isolated" />
             <NewSessionSwitchRows launch={launch} agentType={toConvexAgentType(agentId)} deviceId={targetDeviceId} />
           </RNView>
           </>)}
@@ -835,8 +830,6 @@ const modalStyles = themedStyles((Theme) => StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: Theme.borderLight,
   },
-  settingRowLast: { borderBottomWidth: 0, justifyContent: "space-between" },
-  switchSlot: { height: 48, justifyContent: "center" },
   settingLabel: { fontSize: 14, color: Theme.textMuted, fontWeight: "500" },
   settingValueWrap: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0 },
   settingValue: { fontSize: 14, color: Theme.text, fontWeight: "600", flexShrink: 1 },
