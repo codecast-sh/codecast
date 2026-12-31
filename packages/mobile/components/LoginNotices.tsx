@@ -2,7 +2,7 @@
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Text } from '@/components/Themed';
-import { Spacing, themedStyles } from '@/constants/Theme';
+import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { reviewSwitch } from '@/lib/reviewSwitch';
 import { leavingNotices, loginsFrom, loginsFromWords, type LoginMachine } from '@codecast/web/lib/loginNotices';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
@@ -11,6 +11,7 @@ import { useInboxStore } from '@codecast/web/store/inboxStore';
 
 /** A login that is signed out on this computer and about to leave the person's machines, with the two answers to it. */
 export function LeavingLogins({ d, devices }: { d: LoginMachine; devices: LoginMachine[] }) {
+  useTheme();
   const t = useT();
   const now = useCoarseNow(60_000);
   const answer = (login: string, since: number, says: 'remove' | 'keep') => {
@@ -40,6 +41,7 @@ export function LeavingLogins({ d, devices }: { d: LoginMachine; devices: LoginM
 
 /** On a machine: which computer its logins come from, where another one's were refused. */
 export function LoginsFrom({ d, devices }: { d: LoginMachine; devices: LoginMachine[] }) {
+  useTheme();
   const t = useT();
   return loginsFrom(d.device_id, devices).map((x) => <Text key={x.logins.join()} style={styles.from}>{loginsFromWords(x, t)}</Text>);
 }

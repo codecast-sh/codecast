@@ -16,11 +16,12 @@ import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { Text as RNText } from '@/components/Themed';
 import { appAlert } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
-import { Spacing, themedStyles } from '@/constants/Theme';
+import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 
 type Row = TagRequest & { grant_id: string; status: string };
 
 export function TagRequests({ conversationId }: { conversationId: string }) {
+  useTheme();
   const rows = (useStoredQuery(api.collab.collabRequests, { conversation_id: conversationId }).data ?? []) as Row[];
   const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   const title = useInboxStore((s) => ((s.conversations[conversationId] ?? s.sessions[conversationId]) as { title?: string } | undefined)?.title);

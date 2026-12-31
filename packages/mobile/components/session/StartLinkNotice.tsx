@@ -12,12 +12,13 @@ import { priorityWorkspaceIn } from '@codecast/web/lib/priorityStartFolder';
 import { startLinkForecast, type StartDestination } from '@codecast/web/lib/priorityStartLink';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { Text } from '@/components/Themed';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 
 const api = _api as any;
 
 /** `shared`: the person pressed Share summary, which the create carries as its team visibility; one press takes it back. */
 export function StartLinkNotice({ priority, path, shared, onShare }: { priority: string; path: string; shared: boolean; onShare: (on: boolean) => void }) {
+  useTheme();
   const workspace = useInboxStore((s) => priorityWorkspaceIn(s as any, priority) ?? '');
   const activeTeam = useInboxStore((s) => activeTeamIdOf(s) ?? '');
   const destination = useQueryNoThrow(api.sessionVisibilityPreview.creationTeam, { path: path || undefined, priority }).data as StartDestination;

@@ -1,12 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { AccessibilityInfo, Animated, StyleSheet } from 'react-native';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 
 /** The quiet pulse beside "Writing the note": one small dot that fades in and out
  *  for as long as it is mounted. The tile is a row of the transcript list, which
  *  unmounts it once it scrolls away, and the note landing replaces it, so nothing
  *  runs unseen. With Reduce Motion on it holds still. */
 export function RecapPulse() {
+  useTheme();
   const opacity = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     let loop: Animated.CompositeAnimation | null = null;
