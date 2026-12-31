@@ -43,19 +43,24 @@ function age(root = home): void {
 }
 
 function push(kind: string, body: unknown) {
-  return raw(JSON.stringify({ kind, body }));
+  return raw(JSON.stringify({ kind, body, from: "D" }));
 }
 function raw(input: string) {
-  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", RENEW_RECEIVER], { input, encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "1" }, timeout: 30_000 });
+  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -B -c \"$0\"", RENEW_RECEIVER], { input, encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "1" }, timeout: 30_000 });
   expect(r.stderr).toBe("");
   return { status: r.status, stdout: r.stdout, ...parseAgentAuthReceiverOutput(r.stdout, r.status, r.stderr) };
 }
+/** The machine's own note of what was renewed, which every renewal writes. */
+const NOTES = ".codecast/login-renewals.jsonl";
+const notes = () => read(NOTES).trim().split("\n").map((l) => JSON.parse(l));
 /** Which paths a push changed, added or removed. Folders holding a replaced file, and ~/.codecast for its lock, get a new time. */
 function changes(run: () => void): string[] {
   age();
   const before = look();
   run();
   const after = look();
+  delete before[NOTES];
+  delete after[NOTES];
   expect(Object.keys(after)).toEqual(Object.keys(before));
   return Object.keys(before).filter((k) => before[k] !== after[k] && !before[k].endsWith(" dir"));
 }
@@ -70,6 +75,9 @@ const file = (p: string, content: string, more: object = {}) => ({ path: p, cont
 const bundle = (b: Record<string, unknown>) => ({ origin: { user_id: "U", device_id: "D", pushed_at: "2026-12-28T00:00:00Z" }, files: [] as Array<ReturnType<typeof file>>, absent: [], codexTrustPaths: [], ...b });
 const codex = (last_refresh: string, token = "t") => JSON.stringify({ tokens: { access_token: token }, last_refresh });
 
+const claude = (token: string, others = {}) => JSON.stringify({ claudeAiOauth: { accessToken: token }, ...others });
+/** What else Claude Code keeps in the same file on the machine. */
+const OTHERS = { mcpOAuth: { "notion|1": { accessToken: "the machine's own" } }, later: 1 };
 /** A machine this device pushed everything to, with codex accounts, a login of its own and a foreign settings key beside it. */
 function machine(): void {
   put(".codecast/config.json", '{"user_id":"U"}');
@@ -80,7 +88,7 @@ function machine(): void {
   put(".codecast/codex-accounts.json", "{}");
   put(".codecast/codex-usage-accounts.json", "{}");
   put(".codecast/daemon.log", "a line\n", 0o644);
-  put(".claude/.credentials.json", '{"claude":"old"}');
+  put(".claude/.credentials.json", claude("old", OTHERS));
   put(".claude/settings.json", '{\n  "model": "x",\n  "env": {\n    "OWN": "own",\n    "OPENAI_API_KEY": "old-1",\n    "GEMINI_API_KEY": "g"\n  },\n  "hooks": {}\n}\n', 0o644);
   put(".codex/auth.json", codex("2026-12-01T00:00:00Z", "old"));
   put(".codex/config.toml", 'model = "m"\n');
@@ -101,7 +109,7 @@ d("a sign-in push to a machine kept for its records", () => {
   test("an unchanged login is not rewritten", () => {
     machine();
     nothingWritten(() => {
-      for (const r of [push("claude", '{"claude":"old"}'), push("keys", '{"groq":"stays","openai":"old-1"}'), push("agents", inStep())]) {
+      for (const r of [push("claude", claude("old")), push("keys", '{"groq":"stays","openai":"old-1"}'), push("agents", inStep())]) {
         expect(r).toMatchObject({ status: 0, pushed: true, files: 0, deleted: 0, env: [], kept: [] });
         expect(r.errors).toBeUndefined();
       }
@@ -120,14 +128,26 @@ d("a sign-in push to a machine kept for its records", () => {
   test("a changed login replaces that file alone: its mode stays, and the machine's log, stamp and manifest are not written", () => {
     machine();
     fs.chmodSync(at(".claude/.credentials.json"), 0o640);
-    expect(changes(() => expect(push("claude", '{"claude":"new"}')).toMatchObject({ files: 1 }))).toEqual([".claude/.credentials.json"]);
-    expect(read(".claude/.credentials.json")).toBe('{"claude":"new"}');
+    expect(changes(() => expect(push("claude", claude("new"))).toMatchObject({ files: 1 }))).toEqual([".claude/.credentials.json"]);
+    expect(JSON.parse(read(".claude/.credentials.json"))).toEqual(JSON.parse(claude("new", OTHERS)));
     expect(fs.statSync(at(".claude/.credentials.json")).mode & 0o777).toBe(0o640);
     const b = inStep();
     b.files[1]!.content = "gemini-new";
     b.files[2]!.content = Buffer.from([0, 255, 7]).toString("base64");
     expect(changes(() => expect(push("agents", b)).toMatchObject({ files: 2, kept: [] }))).toEqual([".config/gcloud/credentials.db", ".gemini/oauth_creds.json"]);
     expect(fs.readFileSync(at(".config/gcloud/credentials.db")).equals(Buffer.from([0, 255, 7]))).toBe(true);
+  });
+
+  test("the Claude login is set inside the file: sign-ins made there stay, one pushed beside it is not taken, and a file without a login or that cannot be read is left", () => {
+    machine();
+    push("claude", claude("new", { mcpOAuth: { "notion|1": { accessToken: "pushed" }, "linear|2": { accessToken: "pushed" } } }));
+    expect(JSON.parse(read(".claude/.credentials.json"))).toEqual(JSON.parse(claude("new", OTHERS)));
+    put(".claude/.credentials.json", JSON.stringify(OTHERS));
+    nothingWritten(() => expect(push("claude", claude("new")).kept).toEqual(["claude not-there"]));
+    put(".claude/.credentials.json", "{ broken");
+    nothingWritten(() => expect(push("claude", claude("new")).errors).toHaveLength(1));
+    put(".claude/.credentials.json", claude("old"));
+    nothingWritten(() => { for (const none of ["{}", '{"claudeAiOauth":{}}', '{"claudeAiOauth":"x"}', "[]"]) expect(push("claude", none).errors).toEqual(["~/.claude/.credentials.json:no Claude login"]); });
   });
 
   test("a renewed codex login leaves the codex accounts in place, and a newer one on the machine stays", () => {
@@ -140,7 +160,7 @@ d("a sign-in push to a machine kept for its records", () => {
 
   test("what is not there is not created, not even a folder or the lock", () => {
     nothingWritten(() => {
-      expect(push("claude", "{}").kept).toEqual(["claude not-there"]);
+      expect(push("claude", claude("new")).kept).toEqual(["claude not-there"]);
       expect(push("keys", '{"openai":"k"}').kept).toEqual(["keys not-there"]);
       expect(push("agents", bundle({ files: [file("~/.codex/auth.json", "x"), file("~/.aws/config", "x"), file("~/.aws/credentials", "x")], claudeEnv: { A_API_KEY: "a" }, codexTrustPaths: ["/x"] }))).toMatchObject({ files: 0, env: [], trust: 0 });
     });
@@ -182,7 +202,7 @@ d("a sign-in push to a machine kept for its records", () => {
     fs.mkdirSync(at(".codex/auth.json"));
     const behind = look(away);
     nothingWritten(() => {
-      expect(push("claude", '{"claude":"new"}').errors).toEqual(["~/.claude/.credentials.json:unsafe destination file"]);
+      expect(push("claude", claude("new")).errors).toEqual(["~/.claude/.credentials.json:unsafe destination file"]);
       expect(push("agents", bundle({ files: [file("~/.gemini/oauth_creds.json", "new"), file("~/.codex/auth.json", "new")] })).errors).toHaveLength(2);
     });
     expect(look(away)).toEqual(behind);
@@ -226,13 +246,37 @@ d("a sign-in push to a machine kept for its records", () => {
     nothingWritten(() => expect(push("agents", bundle({ files, awsPin: { profiles: null, set_at: 9 } })).kept).toEqual(["~/.aws other-profiles"]));
   });
 
+  test("each file replaced is noted with its time and the device that sent it, and no value; nothing replaced, nothing noted", () => {
+    machine();
+    nothingWritten(() => push("agents", inStep()));
+    push("claude", claude("secret-1"));
+    raw(JSON.stringify({ kind: "agents", from: "E", body: { ...bundle({ files: [file("~/.codex/auth.json", codex("2026-12-20T00:00:00Z", "secret-2"), { last_refresh: Date.parse("2026-12-20T00:00:00Z") })] }) } }));
+    expect(notes()).toEqual([
+      { at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/), login: "~/.claude/.credentials.json", from: "D" },
+      { at: expect.any(String), login: "~/.codex/auth.json", from: "E" },
+    ]);
+    expect(read(NOTES)).not.toContain("secret");
+    expect(fs.statSync(at(NOTES)).mode & 0o777).toBe(0o600);
+  });
+
+  test("a note that cannot be written says so, is not written through a link, and the login is renewed all the same", () => {
+    machine();
+    fs.writeFileSync(path.join(dir, "away"), "behind");
+    fs.symlinkSync(path.join(dir, "away"), at(NOTES));
+    const r = push("claude", claude("new"));
+    expect(r).toMatchObject({ status: 0, files: 1 });
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors![0]).toStartWith("login-renewals:");
+    expect(fs.readFileSync(path.join(dir, "away"), "utf-8")).toBe("behind");
+  });
+
   test("a failed second file puts the first of the pair back", () => {
     machine();
     // os.replace onto a folder fails after the first rename; the folder appears between the check and the rename.
     const script = RENEW_RECEIVER.replace("os.replace(tmp, dest)\n                done", "(os.replace(tmp, dest) if not done else 1 / 0)\n                done");
     expect(script).not.toBe(RENEW_RECEIVER);
     const names = Object.keys(look());
-    const r = spawnSync("python3", ["-c", script], { input: JSON.stringify({ kind: "agents", body: bundle({ files: [file("~/.aws/credentials", "n"), file("~/.aws/config", "n")] }) }), encoding: "utf-8", env: { ...process.env, HOME: home } });
+    const r = spawnSync("python3", ["-B", "-c", script], { input: JSON.stringify({ kind: "agents", body: bundle({ files: [file("~/.aws/credentials", "n"), file("~/.aws/config", "n")] }) }), encoding: "utf-8", env: { ...process.env, HOME: home } });
     expect(r.stdout).toContain("error:~/.aws/credentials+~/.aws/config:");
     expect([read(".aws/credentials"), read(".aws/config")]).toEqual(["[default]\nk = old\n", "[default]\nregion = old\n"]);
     expect(Object.keys(look())).toEqual(names);
@@ -240,7 +284,7 @@ d("a sign-in push to a machine kept for its records", () => {
 
   test("a transfer cut short changes nothing", () => {
     machine();
-    const whole = JSON.stringify({ kind: "claude", body: '{"claude":"new"}' });
+    const whole = JSON.stringify({ kind: "claude", body: claude("new") });
     nothingWritten(() => { for (const n of [0, 5, whole.length - 1]) expect(raw(whole.slice(0, n))).toMatchObject({ status: 1, pushed: false }); });
   });
 
@@ -248,8 +292,8 @@ d("a sign-in push to a machine kept for its records", () => {
     machine();
     put(".codecast/mirror.lock", JSON.stringify({ pid: process.pid, token: "other" }));
     nothingWritten(() => {
-      expect(push("claude", '{"claude":"old"}').pushed).toBe(true);
-      expect(push("claude", '{"claude":"new"}').pushed).toBe(false);
+      expect(push("claude", claude("old")).pushed).toBe(true);
+      expect(push("claude", claude("new")).pushed).toBe(false);
     });
   });
 });
