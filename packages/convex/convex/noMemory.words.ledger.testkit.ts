@@ -113,7 +113,7 @@ export const SESSION_WORD_READS: Record<string, number> = {
   "secrets": 1,
   "sessionAsk": 2,
   "sessionDecisions": 10,
-  "sessionDelete": 2,
+  "sessionDelete": 3,
   "sessionGoals": 1,
   "sessionInsights": 13,
   "sessionMigrations": 3,
