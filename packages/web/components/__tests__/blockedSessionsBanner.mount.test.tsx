@@ -694,3 +694,52 @@ test("a single full-context session alongside limit blocks has a checkbox so it 
     void client.close();
   }
 }, 60_000);
+
+test("Dismiss puts the banner away for good, a later outage included, and the header pill still opens it", async () => {
+  const { clientState } = useInboxStore.getState();
+  useInboxStore.setState({ clientState: { ...clientState, dismissed: {} } });
+  const button = (host: HTMLElement, label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+  const devices = [machine("Mac", "ashley")];
+  const outage = (at: number) => [0, 1, 2].map((i) => parked(`d${at}${i}`, "Mac", { pending_api_error_at: at }));
+  try {
+    await withBanner(devices, outage(Date.now()), async (host) => {
+      await act(async () => button(host, "Dismiss")!.click());
+      expect(host.querySelector("[data-blocked-banner]")).toBeNull();
+    }, false);
+    // Two days on, past any snooze, with new sessions stopped.
+    const realNow = Date.now;
+    const later = realNow() + 48 * 3_600_000;
+    Date.now = () => later;
+    try {
+      await withBanner(devices, outage(later), (host) => { expect(host.querySelector("[data-blocked-banner]")).toBeNull(); }, false);
+      await withBanner(devices, outage(later), async (host) => {
+        expect(host.querySelector("[data-blocked-banner]")).not.toBeNull();
+        await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Open this by itself when sessions stop']")!.click());
+      });
+      await withBanner(devices, outage(later), (host) => { expect(host.querySelector("[data-blocked-banner]")).not.toBeNull(); }, false);
+    } finally { Date.now = realNow; }
+  } finally { useInboxStore.setState({ clientState }); }
+}, 60_000);
+
+test("Fix everything reviews first, then switches a spent Codex session to Claude and tells it to continue", async () => {
+  const now = Date.now();
+  const mac = { ...machine("Mac", "ashley"), codex_accounts: { active_email: "cx@example.com", profiles: [{ name: "cx", email: "cx@example.com", usage: { fetched_at: now, weekly: { percent: 100, resets_at: now + 3_600_000 } } }] } };
+  const id = "c".repeat(32);
+  const { convCommand, sendMessage, sessions } = useInboxStore.getState();
+  const calls: any[] = [];
+  const row = parked(id, "Mac", { agent_type: "codex" });
+  useInboxStore.setState({
+    sessions: { [id]: row } as any,
+    convCommand: (async (conv: string, command: string, args: any) => { calls.push([command, conv, args.agent_type]); return {}; }) as any,
+    sendMessage: ((conv: string, text: string) => { calls.push(["send", conv, text]); }) as any,
+  });
+  try {
+    await withBanner([mac], [row], async (host) => {
+      expect(host.querySelector("[data-blocked-lane=wait]")).not.toBeNull();
+      await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Fix everything")!.click());
+      expect(calls).toEqual([]);
+      await act(async () => document.querySelector<HTMLButtonElement>("[data-switch-confirm]")!.click());
+      expect(calls).toEqual([["switchSessionAgent", id, "claude_code"], ["send", id, "continue"]]);
+    });
+  } finally { useInboxStore.setState({ convCommand, sendMessage, sessions }); }
+}, 60_000);
