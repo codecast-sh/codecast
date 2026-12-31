@@ -25,10 +25,11 @@ const noteOf = (p: Place | null | undefined): LandingNote | null => {
   } catch { return null; }
 };
 
-/** The tree to test `head` as, or null when it cannot be told: `head` is then tested by itself. */
+/** The tree to test `head` as, or null when it cannot be told: `head` is then tested as it stands. `byItself` leaves the
+ *  landings ahead out: the change on the default branch as it is now, the commit it lands as when none of them does. */
 export async function trainFor(o: {
   post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; into: string;
-  runId: string; head: string; sleep: (ms: number) => Promise<unknown>; now?: () => number; log: (line: string) => void;
+  runId: string; head: string; byItself?: boolean; sleep: (ms: number) => Promise<unknown>; now?: () => number; log: (line: string) => void;
 }): Promise<Train | null> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
   const now = o.now ?? Date.now, until = now() + HOLDER_TOP_MS;
@@ -55,9 +56,9 @@ export async function trainFor(o: {
     } else if (line.holder) return null;
     return base ? { base, mates: mates as Mate[] } : null;
   };
-  let seen = await ahead();
+  let seen = o.byItself ? { base: tipOf(o.into), mates: [] } : await ahead();
   while (seen === undefined && now() < until) { await o.sleep(LOOK_MS); seen = await ahead(); }
-  if (!seen) return null;
+  if (!seen?.base) return null;
   const { base, mates } = seen;
   if (fetchOrigin(o.exec, o.at, [o.into]).status !== 0) return null;
   // By sha, with no ref of their own: a holder on this machine keeps refs of the same landings.

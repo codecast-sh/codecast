@@ -8,7 +8,7 @@
 
 import { fetchForCheck } from "./fetchHold.js";
 import { gitEnvFor } from "./gitIdentity.js";
-import { gitRead } from "./gitRead.js";
+import { commitsHere, gitRead } from "./gitRead.js";
 
 const ASK_MS = 30_000;
 
@@ -42,14 +42,6 @@ async function askRemote(cwd: string, remote: string, env?: NodeJS.ProcessEnv): 
   return found;
 }
 
-/** Those of `oids` that are commits this repository holds. */
-async function commitsHere(cwd: string, oids: Iterable<string>): Promise<Set<string>> {
-  const asked = [...new Set(oids)];
-  if (!asked.length) return new Set();
-  const out = await gitRead(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: `${asked.join("\n")}\n`, env: { GIT_NO_LAZY_FETCH: "1" } });
-  return new Set(lines(out).filter((l) => l.endsWith(" commit")).map((l) => l.split(" ")[0]));
-}
-
 /** Ask every remote of `cwd`'s repository, or those named. `failed` when one did not answer. */
 export async function remotesNow(cwd: string, opts: { remotes?: readonly string[]; env?: NodeJS.ProcessEnv } = {}): Promise<RemotesNow | { failed: string }> {
   try {
@@ -66,7 +58,7 @@ export async function remotesNow(cwd: string, opts: { remotes?: readonly string[
       const oid = origin.refs.get(`refs/heads/${branch}`);
       if (oid) main = { oid, name: `origin/${branch}` };
     }
-    const here = await commitsHere(cwd, [...asked.flatMap((a) => [...a.refs.values()]), ...(main ? [main.oid] : [])]);
+    const here = new Set(await commitsHere(cwd, [...asked.flatMap((a) => [...a.refs.values()]), ...(main ? [main.oid] : [])]));
     return { tips: [...here], main: main && { ...main, here: here.has(main.oid) } };
   } catch (err) {
     return { failed: `could not ask the remotes (${why(err)})` };
