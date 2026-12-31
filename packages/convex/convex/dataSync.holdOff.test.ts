@@ -200,7 +200,7 @@ describe("after the hold is switched off", () => {
     expect(await text(lost.storage_id)).toBe("v2");
   });
 
-  test("a held deletion still lapses when its file comes back after the off, also with a write in between", async () => {
+  test("a held deletion still lapses when its file comes back there after the off, also with another machine's writes in between", async () => {
     const { a, b, ana } = await level({ "x.txt": "one" });
     a.rm("x.txt");
     await a.sync();
@@ -210,6 +210,9 @@ describe("after the hold is switched off", () => {
     expect(await ana.file("x.txt")).toMatchObject({ deleted: true, on_hold: true });
     b.write("x.txt", "back");
     await b.sync();
+    expect(await ana.file("x.txt")).toMatchObject({ deleted: false, on_hold: true });
+    a.write("x.txt", "back here too");
+    await a.sync();
     expect((await ana.file("x.txt")).on_hold).toBeUndefined();
     expect((await ana.list()).filter((r) => r.kind === "deleted").map((r) => r.lapsed_at !== null)).toEqual([true]);
   });
