@@ -512,6 +512,7 @@ import type * as lib_deviceHeartbeatFields from "../lib/deviceHeartbeatFields.js
 import type * as lib_deviceRoots from "../lib/deviceRoots.js";
 import type * as lib_deviceSelector from "../lib/deviceSelector.js";
 import type * as lib_deviceUpdate from "../lib/deviceUpdate.js";
+import type * as lib_deviceUsage from "../lib/deviceUsage.js";
 import type * as lib_dialogPeople from "../lib/dialogPeople.js";
 import type * as lib_displayNames from "../lib/displayNames.js";
 import type * as lib_docBody from "../lib/docBody.js";
@@ -2050,6 +2051,7 @@ declare const fullApi: ApiFromModules<{
   "lib/deviceRoots": typeof lib_deviceRoots;
   "lib/deviceSelector": typeof lib_deviceSelector;
   "lib/deviceUpdate": typeof lib_deviceUpdate;
+  "lib/deviceUsage": typeof lib_deviceUsage;
   "lib/dialogPeople": typeof lib_dialogPeople;
   "lib/displayNames": typeof lib_displayNames;
   "lib/docBody": typeof lib_docBody;
