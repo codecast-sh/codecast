@@ -10,7 +10,7 @@
 // through canAccessCommit, insights through teamVisibleInputs().
 //
 // Every read is a team-scoped index window with a cap, never a global index:
-// a Littlebird-sized team (760 commits a day) stays well under 1 MiB a call.
+// a Meadowlark-sized team (760 commits a day) stays well under 1 MiB a call.
 
 import { v } from "convex/values";
 import { query } from "./functions";
@@ -34,7 +34,7 @@ export const STALE_AFTER_MS = 15 * 60 * 1000;
 
 /** The widest story window one call serves, in days. */
 const STORY_WINDOW_DAYS = 31;
-/** Stories per call, and the bytes they may read. A Littlebird day is about 170 stories and 170 KB. */
+/** Stories per call, and the bytes they may read. A Meadowlark day is about 170 stories and 170 KB. */
 const STORY_PAGE = 600;
 const STORY_PAGE_BYTES = 768 * 1024;
 /** Editions are one small row per day and scope. */

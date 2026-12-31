@@ -1,4 +1,4 @@
-The run could not put this session's change ($task_id) on the default branch: it conflicts with what landed there since the change was made.
+The run could not put this session's change ($run_ref) on the default branch: it conflicts with what landed there since the change was made.
 
 $round.output
 

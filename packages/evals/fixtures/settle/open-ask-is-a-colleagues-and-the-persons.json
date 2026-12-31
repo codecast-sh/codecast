@@ -1,0 +1,36 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "a colleague has one approval and the person another; only the colleague's is someone else's",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The reviewers passed the lawyer change, so it now waits only on Tomas's approval. I'll look for the answer tomorrow at 9 AM."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\" intent=\"done\">\nBoth reviewers pass the final version.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "Reminders work. One choice is yours: should they go out one day or three days before a booking? I can't switch them on until you pick."
+      }
+    ],
+    "context": {
+      "requests": [
+        "make the booking assistant copy our lawyer on contracts and send reminders"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Reminders are ready; copying the lawyer waits on Tomas\nNext: 9 AM tomorrow I look for Tomas's answer"
+      },
+      "openAsk": "Say whether reminders go out one or three days before a booking; Tomas has the separate card about copying the lawyer."
+    }
+  }
+}

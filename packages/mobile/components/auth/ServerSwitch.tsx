@@ -10,6 +10,7 @@ import { useEffect, useState } from 'react';
 import { TouchableOpacity, View } from 'react-native';
 import { useAuth } from '@/lib/auth';
 import { Text } from '@/components/Themed';
+import { useTheme } from '@/constants/Theme';
 import { CONVEX_URL, IS_CUSTOM_SERVER } from '@/lib/convex';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
 import { storedAccessHeaders } from '@/lib/accessHeadersConfig';
@@ -19,6 +20,7 @@ import { ServerList, useServerRows } from '@/components/auth/ServerList';
 import { styles } from './serverStyles';
 
 export function ServerSwitch() {
+  useTheme();
   const { isAuthenticated, isLoading } = useAuth();
   const pending = usePendingServerLink();
   const [form, setForm] = useState<ServerFormStart | null>(null);

@@ -619,8 +619,18 @@ chrome.alarms.onAlarm.addListener((a) => {
 chrome.runtime.onStartup.addListener(() => connect("startup"));
 chrome.runtime.onInstalled.addListener((details) => {
   connect("installed");
-  if (details.reason === "install") void showSetupPage();
+  if (details.reason === "install") void welcome();
 });
+
+/**
+ * A copy loaded unpacked is one cast put into a cloud host's own Chrome
+ * (hostExtension.ts), or a developer's. Nobody there would read the setup page
+ * or close it: one left open on a host for four days held 7.5 GB (ct-122285).
+ */
+async function welcome() {
+  const self = await chrome.management.getSelf().catch(() => null);
+  if (self?.installType !== "development") await showSetupPage();
+}
 
 /**
  * A fresh install from the Web Store lands nowhere on its own, and the next
@@ -701,9 +711,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   // The human's trusted click on Continue, from the card page.js draws in that same tab.
   if (msg && msg.op === "handoff-done" && sender.tab && sender.tab.id !== undefined && sender.frameId === 0) {
-    const h = handoffs.get(sender.tab.id);
-    sendResponse({ ok: !!h && h.id === msg.id && settleHandoff(sender.tab.id, "done") });
-    return false;
+    loadOwnership()
+      .then(() => {
+        const h = handoffs.get(sender.tab.id);
+        sendResponse({ ok: !!h && h.id === msg.id && settleHandoff(sender.tab.id, "done") });
+      })
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  // The human clicked the asking session on the handoff card: open that session's URL from our stored record.
+  if (msg && msg.op === "handoff-open-session" && sender.tab && sender.tab.id !== undefined && sender.frameId === 0) {
+    loadOwnership()
+      .then(async () => {
+        const h = handoffs.get(sender.tab.id);
+        const url = h && h.state === "waiting" && h.id === msg.id && h.session ? h.session.url : null;
+        return url ? openSessionUrl(url) : false;
+      })
+      .then((ok) => sendResponse({ ok }), () => sendResponse({ ok: false }));
+    return true;
   }
   // The toolbar popup: one tab's roles, and the human's actions on it. Only
   // this extension's own pages reach these, never a content script (whose
@@ -1121,7 +1146,7 @@ const lentTabs = new Set();
 const reclaimed = new Set();
 const claimed = new Set();
 const adoptedFrom = new Map();
-const handoffs = new Map(); // tabId → { id, text, at, expires, state: "waiting" | "done" | "expired" | "cancelled", settledAt? }
+const handoffs = new Map(); // tabId → { id, text, at, expires, signIn?, state: "waiting" | "done" | "answered" | "expired" | "cancelled", settledAt? }
 const touched = new Map();
 const humanUsed = new Set();
 const madeTabs = new Map();
@@ -1620,7 +1645,10 @@ function paintBadge(tabId) {
 /** What the in-page script (page.js) should be doing on this tab. */
 function pageStatus(tabId) {
   const h = handoffs.get(tabId);
-  if (h && h.state === "waiting") return { state: "waiting", handoff: { id: h.id, text: h.text } };
+  if (h && h.state === "waiting") {
+    const session = formatHandoffSession(h.session);
+    return { state: "waiting", handoff: { id: h.id, text: h.text, ...(session ? { session } : {}) } };
+  }
   if (attached.has(tabId)) return { state: "running" };
   return { state: "idle" };
 }
@@ -1676,6 +1704,85 @@ function refreshTab(tabId) {
 
 // ------------------------------------------------------------- handoff
 
+function isSafeSessionUrl(url) {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeHandoffSession(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const clip = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  const title = clip(raw.title, 140);
+  const shortId = clip(raw.shortId, 16);
+  const role = clip(raw.role, 60);
+  const roleHandle = clip(raw.roleHandle, 40);
+  const task = clip(raw.task, 24);
+  const rawUrl = clip(raw.url, 512);
+  const url = isSafeSessionUrl(rawUrl) ? rawUrl : "";
+  const out = {
+    ...(title ? { title } : {}),
+    ...(shortId ? { shortId } : {}),
+    ...(role ? { role } : {}),
+    ...(roleHandle ? { roleHandle } : {}),
+    ...(task ? { task } : {}),
+    ...(url ? { url } : {}),
+  };
+  return Object.keys(out).length ? out : null;
+}
+
+/**
+ * Turn stored session metadata into the display view shared by the in-page
+ * handoff card (page.js) and the toolbar popup (popup.js), keeping the raw URL
+ * inside this worker.
+ */
+function formatHandoffSession(s) {
+  if (!s || typeof s !== "object") return null;
+  const title = s.title || s.role || s.roleHandle || s.shortId || "";
+  if (!title && !s.url) return null;
+  let roleLabel = "";
+  if (s.roleHandle && s.role) {
+    roleLabel = title.toLowerCase() === s.role.toLowerCase() ? s.roleHandle : `${s.roleHandle} · ${s.role}`;
+  } else {
+    const single = s.roleHandle || s.role || "";
+    roleLabel = single && title.toLowerCase() !== single.toLowerCase() ? single : "";
+  }
+  const task = s.task || "";
+  const shortId = s.shortId && s.shortId !== title ? s.shortId : "";
+  return {
+    title: title || "Open session",
+    roleLabel,
+    task,
+    shortId,
+    clickable: Boolean(s.url),
+  };
+}
+
+/** Open a Codecast session URL in a normal tab, focusing an existing non-agent tab if already on it. */
+async function openSessionUrl(url) {
+  if (!isSafeSessionUrl(url)) return false;
+  try {
+    const clean = url.split("#")[0];
+    const tabs = await chrome.tabs.query({});
+    const existing = tabs.find(
+      (t) => t.id !== undefined && !isAgentTab(t.id) && typeof t.url === "string" && t.url.split("#")[0] === clean,
+    );
+    if (existing) {
+      await chrome.tabs.update(existing.id, { active: true });
+      if (existing.windowId !== undefined) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+      return true;
+    }
+    await chrome.tabs.create({ url, active: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * `cast browser handoff`: the CLI sends `Cast.handoff` over the tab's CDP
  * session and this worker answers it itself. The card waits until the human
@@ -1683,6 +1790,10 @@ function refreshTab(tabId) {
  * timeout passes, or the CLI cancels. The tab's description carries
  * `handoff: {id, state}`, which the CLI's subscription reads from the host's
  * tab list to wake the session.
+ *
+ * `signIn` names the site a sign-in is for. Tabs here share their logins, so
+ * when the human finishes one such card, every other card waiting on that site
+ * is "answered": it comes down, and its session looks at its own tab again.
  */
 async function setHandoff(tabId, p) {
   await loadOwnership();
@@ -1695,7 +1806,9 @@ async function setHandoff(tabId, p) {
   if (!text) throw new Error("a handoff needs words for the human: what to do on this page");
   const id = typeof p.id === "string" && /^[\w-]{4,64}$/.test(p.id) ? p.id : randomHex(8);
   const wait = Math.min(Math.max(Number(p.timeoutMs) || HANDOFF_DEFAULT_MS, 10_000), HANDOFF_MAX_MS);
-  handoffs.set(tabId, { id, text, at: Date.now(), expires: Date.now() + wait, state: "waiting" });
+  const session = sanitizeHandoffSession(p.session);
+  const signIn = typeof p.signIn === "string" && /^[a-z0-9.-]{1,253}$/.test(p.signIn) ? p.signIn : null;
+  handoffs.set(tabId, { id, text, ...(signIn ? { signIn } : {}), ...(session ? { session } : {}), at: Date.now(), expires: Date.now() + wait, state: "waiting" });
   persistOwned();
   paintBadge(tabId);
   const shown = await syncPage(tabId);
@@ -1717,6 +1830,9 @@ function settleHandoff(tabId, state) {
   persistOwned();
   note(`handoff ${h.id} on tab ${tabId} ${state}`);
   refreshTab(tabId);
+  if (state === "done" && h.signIn) {
+    for (const [other, o] of handoffs) if (o.signIn === h.signIn) settleHandoff(other, "answered");
+  }
   return true;
 }
 
@@ -1981,6 +2097,10 @@ async function tabAction(msg) {
   else if (msg.op === "tab-unlend") await lendTab(tabId, false);
   else if (msg.op === "tab-take-back") await takeBack(tabId);
   else if (msg.op === "tab-continue") settleHandoff(tabId, "done");
+  else if (msg.op === "tab-open-session") {
+    const h = handoffs.get(tabId);
+    if (h && h.session && h.session.url) await openSessionUrl(h.session.url);
+  }
   else if (msg.op !== "tab-state") throw new Error(`unknown op ${msg.op}`);
   const t = await chrome.tabs.get(tabId).catch(() => null);
   if (!t) return { gone: true };
@@ -1996,7 +2116,12 @@ async function tabAction(msg) {
     adopted: adoptedFrom.has(tabId),
     keep: keepReason(t) || null,
     group: g ? { title: plainOf(g.title), color: g.color } : null,
-    handoff: h ? { id: h.id, text: h.text, state: h.state, expires: h.expires } : null,
+    handoff: h
+      ? (() => {
+          const session = formatHandoffSession(h.session);
+          return { id: h.id, text: h.text, ...(session ? { session } : {}), state: h.state, expires: h.expires };
+        })()
+      : null,
     // Chrome refuses scripts and debuggers on its own pages and the Web Store.
     lendable: /^(https?|file):/i.test(t.url || ""),
   };

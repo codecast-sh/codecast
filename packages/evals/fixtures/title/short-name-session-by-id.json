@@ -1,0 +1,12 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic name-only pass for a session titled by its task id",
+ "snapshot": {
+  "mode": "short-title",
+  "shortTitle": {
+   "kind": "session",
+   "title": "Billing agents: ct-4417 build",
+   "context": "- Refunds on annual plans now pay back only the months left\n- Tests pass, ct-4417 waits for review"
+  }
+ }
+}

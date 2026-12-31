@@ -36,7 +36,7 @@ type Notification = {
   read: boolean;
   created_at: number;
   conversation_id?: Id<"conversations">;
-  entity_type?: "task" | "doc" | "plan" | "conversation" | "artifact" | "chat_channel" | "device" | "machine" | "passkey" | "weekly_card" | "metric_watch" | "priority" | "deploy";
+  entity_type?: "task" | "doc" | "plan" | "conversation" | "artifact" | "chat_channel" | "device" | "machine" | "passkey" | "weekly_card" | "metric_watch" | "priority" | "deploy" | "change";
   entity_id?: string;
   chat_message_id?: string;
   link?: string;
@@ -116,6 +116,7 @@ function notificationIcon(type: string): { name: React.ComponentProps<typeof Fon
     case "decision_escalated": return { name: "level-up", color: Theme.orange };
     case "decision_assigned": return { name: "inbox", color: Theme.yellow };
     case "decision_waiting": return { name: "question-circle", color: Theme.orange };
+    case "decision_time_moved": return { name: "clock-o", color: Theme.orange };
     case "decision_comment": return { name: "comment", color: Theme.accent };
     case "passkey_changed": return { name: "key", color: Theme.red };
     case "weekly_card": return { name: "bar-chart", color: Theme.accent };

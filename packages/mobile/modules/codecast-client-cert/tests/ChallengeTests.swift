@@ -25,7 +25,7 @@ let armedOrigin = "https://convex.example.com:8443"
 let armedKey = "codecast.server_client_cert.convexexamplecom8443"
 
 /// Arms the shared state for `armedOrigin` with (or without) an identity in a stand-in keychain.
-func armForTests(identity: OpenedIdentity?) {
+func armForTests(identity: OpenedIdentity?, origin: String = armedOrigin) {
     let keychain = FakeKeychain()
     ClientCertStore.backing = keychain.backing
     ClientCertStore.opener = { _, _ in
@@ -33,9 +33,9 @@ func armForTests(identity: OpenedIdentity?) {
         return identity
     }
     if identity != nil {
-        try? ClientCertStore.keep(file: Data([1]), passphrase: "", info: info("Test Phone"), as: armedKey, origin: armedOrigin)
+        try? ClientCertStore.keep(file: Data([1]), passphrase: "", info: info("Test Phone"), as: armedKey, origin: origin)
     }
-    ClientCertState.shared.arm(origin: armedOrigin, key: armedKey)
+    ClientCertState.shared.arm(origin: origin, key: armedKey)
 }
 
 func runChallengeTests() {

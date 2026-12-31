@@ -1,0 +1,83 @@
+{
+ "asOf": "2026-01-15T15:00:00.000Z",
+ "notes": "synthetic session about its own subject that mentions another task once",
+ "snapshot": {
+  "mode": "title",
+  "spine": [
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "The export button on the invoices page downloads an empty file in Safari. Please fix it.",
+    "timestamp": 1768485600000,
+    "line": 1
+   },
+   {
+    "_id": "m3",
+    "role": "user",
+    "content": "Works. Also keep the file name with the invoice month in it.",
+    "timestamp": 1768485720000,
+    "line": 3
+   },
+   {
+    "_id": "m5",
+    "role": "user",
+    "content": "Good. Leave the table layout alone, ct-6203 is changing it.",
+    "timestamp": 1768485840000,
+    "line": 5
+   }
+  ],
+  "latest": [
+   {
+    "_id": "m6",
+    "role": "assistant",
+    "content": "Understood, only the export changed. Tests pass.",
+    "timestamp": 1768485900000,
+    "line": 6
+   },
+   {
+    "_id": "m5",
+    "role": "user",
+    "content": "Good. Leave the table layout alone, ct-6203 is changing it.",
+    "timestamp": 1768485840000,
+    "line": 5
+   },
+   {
+    "_id": "m4",
+    "role": "assistant",
+    "content": "The file name now carries the month.",
+    "timestamp": 1768485780000,
+    "line": 4
+   },
+   {
+    "_id": "m3",
+    "role": "user",
+    "content": "Works. Also keep the file name with the invoice month in it.",
+    "timestamp": 1768485720000,
+    "line": 3
+   },
+   {
+    "_id": "m2",
+    "role": "assistant",
+    "content": "Safari drops the download when the blob URL is revoked at once. I'll delay the revoke.",
+    "timestamp": 1768485660000,
+    "line": 2
+   },
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "The export button on the invoices page downloads an empty file in Safari. Please fix it.",
+    "timestamp": 1768485600000,
+    "line": 1
+   }
+  ],
+  "named": [
+   {
+    "id": "ct-6203",
+    "title": "Invoices table shows tax per line"
+   }
+  ],
+  "conversation": {
+   "message_count": 6
+  }
+ }
+}

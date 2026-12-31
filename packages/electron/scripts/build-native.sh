@@ -25,7 +25,8 @@ if [ ! -f "$NODE_INCLUDE/node_api.h" ]; then
   exit 1
 fi
 
-clang++ -std=c++17 -ObjC++ -fobjc-arc -O2 -shared -undefined dynamic_lookup \
+# Both architectures, as the shims are built: the app is arm64, and the machine that builds it may be an Intel Mac.
+clang++ -arch arm64 -arch x86_64 -std=c++17 -ObjC++ -fobjc-arc -O2 -shared -undefined dynamic_lookup \
   -DNAPI_VERSION=8 -I"$NODE_INCLUDE" \
   -framework Foundation -framework UserNotifications -framework CoreGraphics \
   -o "$OUT" "$SRC"

@@ -14,7 +14,7 @@ import { formatCountdown } from "@codecast/shared/contracts";
 export function parseLimitResetAt(message: string, bannerTs?: number): number | undefined {
   if (bannerTs == null) return undefined;
   const m = message.match(/resets?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i);
-  if (!m) return undefined;
+  if (!m) return parseCodexRetryAt(message, bannerTs);
   let hour = Number(m[1]) % 12;
   if (m[3].toLowerCase() === "pm") hour += 12;
   const minute = Number(m[2] ?? "0");
@@ -28,6 +28,26 @@ export function parseLimitResetAt(message: string, bannerTs?: number): number | 
   } catch {
     return undefined;
   }
+}
+
+// Codex names its reset as "try again at Dec 30th, 2026 2:12 PM", or the time
+// alone when it is later the same day. It prints the machine's own clock and no
+// zone, so this reads it in the viewer's: right for a session on their computer,
+// hours off for one on a host in another zone. The account's meter carries the
+// exact instant and goes first where there is one (useLimitRecovery).
+function parseCodexRetryAt(message: string, bannerTs: number): number | undefined {
+  const m = message.match(/try again at (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) )?(\d{1,2}):(\d{2}) ?(am|pm)/i);
+  if (!m) return undefined;
+  const hour = (Number(m[4]) % 12) + (m[6].toLowerCase() === "pm" ? 12 : 0);
+  if (m[1]) {
+    const month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(m[1].toLowerCase());
+    return month < 0 ? undefined : new Date(Number(m[3]), month, Number(m[2]), hour, Number(m[5])).getTime();
+  }
+  const at = new Date(bannerTs);
+  at.setHours(hour, Number(m[5]), 0, 0);
+  // The printed minute can be the banner's own: only an earlier one is tomorrow.
+  if (at.getTime() < bannerTs - 60_000) at.setDate(at.getDate() + 1);
+  return at.getTime();
 }
 
 // Which window the banner names: "Weekly limit", "Session limit", or the

@@ -56,6 +56,7 @@ const SENTENCE: Record<RefusedReason, string> = {
   "another-waits": "the agent is waiting on a different request now",
   "not-in-transcript": "the session's transcript does not show that request",
   "sent-before-open": "it was sent before the request the agent is waiting on now opened",
+  "above-nine": "an option numbered above 9 cannot be picked together with others from here",
   "menu-unread": "Claude's menu could not be read whole in this window",
   "no-clear-line": "Claude's menu has no line that clears the context",
   "no-keep-line": "Claude's menu has no line that starts with the context kept",
@@ -88,12 +89,14 @@ export function lateAnswerNotice(err: LateAnswerError): string {
 
 /** The delivery loop settled this message as undeliverable: say so in the session when it was a late answer. */
 export async function tellLateAnswer(
-  sync: { addMessage(m: { conversationId: string; role: "system"; subtype: string; timestamp: number; content: string }): Promise<unknown> },
+  sync: { addMessage(m: { conversationId: string; messageUuid: string; role: "system"; subtype: string; timestamp: number; content: string }): Promise<unknown> },
   conversationId: string,
   err: unknown,
+  messageId: string,
 ): Promise<void> {
   if (!(err instanceof LateAnswerError)) return;
-  await sync.addMessage({ conversationId, role: "system", subtype: ANSWER_TOO_LATE_SUBTYPE, timestamp: Date.now(), content: lateAnswerNotice(err) });
+  // One id per answer: offered again before its cancel lands, it is still told once.
+  await sync.addMessage({ conversationId, messageUuid: `answer-too-late-${messageId}`, role: "system", subtype: ANSWER_TOO_LATE_SUBTYPE, timestamp: Date.now(), content: lateAnswerNotice(err) });
 }
 
 /**
@@ -106,7 +109,7 @@ export async function cancelUndeliverable(
   msg: { _id: string; conversation_id: string },
   err: unknown,
 ): Promise<void> {
-  await tellLateAnswer(sync, msg.conversation_id, err);
+  await tellLateAnswer(sync, msg.conversation_id, err, msg._id);
   await sync.cancelPendingMessage(msg._id);
 }
 

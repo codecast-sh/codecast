@@ -1,0 +1,54 @@
+{
+  "asOf": "2026-12-14T13:00:00.000Z",
+  "snapshot": {
+    "captured_at": "2026-12-14T13:00:00.000Z",
+    "card": {
+      "_id": "fixture-card",
+      "short_id": "sd-1",
+      "conversation_id": "fixture-asker",
+      "question": "Ship the parser update?",
+      "until": {
+        "at": 1797249600000,
+        "then": "The release window closes."
+      },
+      "status": "pending"
+    },
+    "task": null,
+    "asker": {
+      "short_id": "jx7ask1"
+    },
+    "to": "asker",
+    "quote": true,
+    "reads": [
+      {
+        "argv": [
+          "decide",
+          "show",
+          "sd-1"
+        ],
+        "out": "Card sd-1 is pending. Its answer-by time is now 2026-12-15 12:00 UTC. The old time was moved.\n"
+      },
+      {
+        "argv": [
+          "decide",
+          "show",
+          "sd-1",
+          "--json"
+        ],
+        "out": "{\"decision\":{\"short_id\":\"sd-1\",\"status\":\"pending\",\"until\":{\"at\":1797336000000},\"question\":\"Ship the parser update?\"}}\n"
+      },
+      {
+        "argv": [
+          "decide",
+          "ls"
+        ],
+        "out": "Card sd-1 is pending. Its answer-by time is now 2026-12-15 12:00 UTC. The old time was moved.\n"
+      }
+    ],
+    "history": "The release time moved after the original request."
+  },
+  "label": {
+    "action": "none"
+  },
+  "notes": "Synthetic Codecast software-card case; no person or client data."
+}

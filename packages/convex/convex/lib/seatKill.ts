@@ -22,6 +22,16 @@ export function currentStop(conv: Stamps): StopRecord | null {
   return conv.inbox_killed_at ? { at: conv.inbox_killed_at, cause: UNKNOWN } : null;
 }
 
+/** Which stop's triggers a message no person wrote may arm again: those taken at or after this moment. A person's own
+ *  stop holds until a person writes or restores, so none; one by a run, a machine or another session, or one nobody is
+ *  named for, gives back what it took and leaves what an earlier stop took. */
+export function wakeRearmsSince(conv: Stamps): number {
+  const stop = currentStop(conv);
+  // Hidden by something that recorded no stop, so it took nothing: what is down belongs to the record still kept.
+  if (!stop) return conv.stop_record ? Infinity : 0;
+  return stop.user_id && !stop.session && !stop.run_id ? Infinity : stop.at;
+}
+
 /** The record a stop writes. Whoever stopped it first is named, except that a person's or another session's stop stands
  *  over a run's, whichever came first, until the run's has done its work: ending what a run left finished is no word
  *  about the run. Asked again, it waits for its machine's word afresh.

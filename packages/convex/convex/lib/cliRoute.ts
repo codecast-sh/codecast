@@ -17,7 +17,8 @@ export type CliRouteOptions = { forwardDeviceId?: boolean };
 export function registerCliRoute(
   http: HttpRouter,
   path: string,
-  handler: (ctx: any, body: any) => Promise<any>,
+  // A handler that answers with a Response of its own has it sent as it is.
+  handler: (ctx: any, body: any, request: Request) => Promise<any>,
   // forwardDeviceId: this route's own function takes device_id as a real
   // argument (cast pull's destination, a terminal pane's machine, …), so the
   // field must survive into the body instead of being stripped. It is only
@@ -63,7 +64,8 @@ export function registerCliRoute(
         if (!opts?.forwardDeviceId && body && typeof body === "object" && "device_id" in body) {
           delete body.device_id;
         }
-        const result = await handler(ctx, body);
+        const result = await handler(ctx, body, request);
+        if (result instanceof Response) return result;
         return new Response(JSON.stringify(result), {
           status: 200,
           headers: { "Content-Type": "application/json", ...corsHeaders },

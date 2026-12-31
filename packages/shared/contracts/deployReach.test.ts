@@ -107,6 +107,9 @@ describe("one target's reach", () => {
     expect(live.deploy).toEqual({ short_id: expect.any(String), status: "live", sha: SHA, at: 15, url: "https://x/1" });
     const failed = targetReach("web", [dp("failed", { sha: SHA, created_at: 10, finished_at: 16 })], ON_MAIN);
     expect(failed.deploy).toMatchObject({ status: "failed", at: 16, url: null });
+    // Why it failed goes with it, and a note on one that did not fail is no reason.
+    const said = (status: "failed" | "live") => targetReach("web", [dp(status, { sha: SHA, created_at: 10, note: " the build ran out of memory\n" })], ON_MAIN).deploy?.note;
+    expect([said("failed"), said("live")]).toEqual(["the build ran out of memory", undefined]);
     const open = targetReach("web", [dp("running", { sha: SHA, created_at: 10 })], ON_MAIN);
     expect(open.deploy).toMatchObject({ status: "running", at: 10 });
   });

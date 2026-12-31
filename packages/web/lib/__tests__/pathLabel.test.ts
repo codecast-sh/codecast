@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { conversationTabPath, deepLinkSessionId, pathLabel, inboxTabSessionId, poppedTabPath, urlSessionId, tabNeedsUrlRestore, tabAddressPath } from "../pathLabel";
+import { editionHref } from "../changesEdition";
+import { conversationTabPath, deepLinkSessionId, desktopLinkSessionId, pathLabel, inboxTabSessionId, poppedTabPath, urlSessionId, tabNeedsUrlRestore, tabAddressPath } from "../pathLabel";
 
 // A tab is labeled by its ROUTE, never its query string. The regression here:
 // stampedTabPath normalizes a conversation tab to /inbox?s=<id>, and the raw
@@ -43,20 +44,28 @@ describe("pathLabel — query strings never leak into labels", () => {
     expect(pathLabel("/chat/threads?m=abc")).toBe("Threads");
   });
 
-  it("titles a Changes tab by the edition's day, and the bare page as Changes", () => {
-    expect(pathLabel("/changes")).toBe("Changes");
-    expect(pathLabel("/changes?d=2026-10-02")).toBe("Changes, Fri 2 Oct");
-    expect(pathLabel("/changes?repo=codecast-sh/codecast&d=2026-10-01&area=cli,web&story=abc#top")).toBe("Changes, Thu 1 Oct");
-    expect(pathLabel("/changes?risk=1")).toBe("Changes");
-    expect(pathLabel("/changes?d=2026-02-31")).toBe("Changes");
-    expect(pathLabel("/changes?d=yesterday")).toBe("Changes");
+  it("titles a code change by its id, and the list as Changes", () => {
+    expect(pathLabel("/changes/chg-7")).toBe("Change chg-7");
+    expect(pathLabel("/changes/CHG-7?tab=code#files")).toBe("Change chg-7");
+    expect(pathLabel("/changes/k57abcdefghijklmnopqrstuvwxyz012")).toBe("Change");
+    for (const path of ["/changes", "/changes?repo=a/b", "/changes?w="]) expect(pathLabel(path)).toBe("Changes");
   });
 
-  it("titles a Changes week by its Monday, over the day a week URL keeps", () => {
-    expect(pathLabel("/changes?w=2026-W40")).toBe("Changes, week of Mon 28 Sep");
-    expect(pathLabel("/changes?d=2026-10-02&w=2026-W40")).toBe("Changes, week of Mon 28 Sep");
-    expect(pathLabel("/changes?d=2026-10-02&w=2026-W99")).toBe("Changes, Fri 2 Oct");
-    expect(pathLabel("/changes?w=")).toBe("Changes");
+  it("titles an edition tab by its day, at its address and from an old /changes link", () => {
+    expect(pathLabel("/edition")).toBe("Daily edition");
+    expect(pathLabel("/edition?risk=1")).toBe("Daily edition");
+    for (const page of ["/edition", "/changes"]) {
+      expect(pathLabel(`${page}?d=2026-10-02`)).toBe("Daily edition, Fri 2 Oct");
+      expect(pathLabel(`${page}?repo=codecast-sh/codecast&d=2026-10-01&area=cli,web&story=abc#top`)).toBe("Daily edition, Thu 1 Oct");
+      expect(pathLabel(`${page}?d=2026-02-31`)).toBe("Daily edition");
+      expect(pathLabel(`${page}?d=yesterday`)).toBe("Daily edition");
+    }
+  });
+
+  it("titles an edition week by its Monday, over the day a week URL keeps", () => {
+    expect(pathLabel("/changes?w=2026-W40")).toBe("Daily edition, week of Mon 28 Sep");
+    expect(pathLabel("/changes?d=2026-10-02&w=2026-W40")).toBe("Daily edition, week of Mon 28 Sep");
+    expect(pathLabel("/changes?d=2026-10-02&w=2026-W99")).toBe("Daily edition, Fri 2 Oct");
   });
 });
 
@@ -226,6 +235,21 @@ describe("poppedTabPath — traversing onto a session entry from another page", 
   });
 });
 
+describe("desktopLinkSessionId: what the desktop picks from the sessions it holds", () => {
+  const full = "jx7000000000000000000000foreign1";
+  const stub = "2qmbqgr8pwbnyq33ze6vc";
+  const held = { [full]: {}, [stub]: {} };
+  it("sends a share link to its route even when the session is held here", () => {
+    expect(desktopLinkSessionId(`/conversation/${full}?share=tok`, held)).toBeNull();
+    expect(desktopLinkSessionId(`/conversation/${stub}?share=tok`, held)).toBeNull();
+  });
+  it("picks a full id, and a stub only while this window holds it", () => {
+    expect(desktopLinkSessionId(`/conversation/${full}`, {})).toBe(full);
+    expect(desktopLinkSessionId(`/conversation/${stub}`, held)).toBe(stub);
+    expect(desktopLinkSessionId(`/conversation/${stub}`, {})).toBeNull();
+  });
+});
+
 describe("deepLinkSessionId — what a desktop deep link selects in place", () => {
   const id = "jx7etg8nap9wz7zt0npak20tax8f3k33";
   it("selects a full id in either spelling, anchors and all", () => {
@@ -276,5 +300,15 @@ describe("tabAddressPath — a tab is restored to the bar in the inbox's own spe
     expect(tabAddressPath("/inbox?s=jx7etg8")).toBe("/inbox?s=jx7etg8");
     expect(tabAddressPath(`/inbox?s=${id}&highlight=x`)).toBe(`/inbox?s=${id}&highlight=x`);
     expect(tabAddressPath(`/inbox?s=${id}#msg-1`)).toBe(`/inbox?s=${id}#msg-1`);
+  });
+});
+
+describe("editionHref", () => {
+  it("sends an old link to a view of the edition there, with its query and hash", () => {
+    expect(editionHref("/changes?d=2026-10-02&repo=a%2Fb#top")).toBe("/edition?d=2026-10-02&repo=a%2Fb#top");
+    expect(editionHref("https://codecast.sh/changes?story=s_1")).toBe("/edition?story=s_1");
+  });
+  it("leaves the list, one change and every other page alone", () => {
+    for (const href of ["/changes", "/changes?repo=a/b", "/changes?w=", "/changes/chg-7?d=1", "/prompts?d=2026-10-02"]) expect(editionHref(href)).toBeNull();
   });
 });

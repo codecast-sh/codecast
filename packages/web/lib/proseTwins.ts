@@ -34,18 +34,24 @@ export function isScrapedProseTwin(uuid: string | null | undefined): boolean {
  * reason the daemon emits it.
  */
 export function dropScrapedProseTwins<T extends ProseCandidate>(messages: T[]): T[] {
-  let anyTwin = false;
-  const realProse = new Set<string>();
-  for (const m of messages) {
-    if (isScrapedProseTwin(m.message_uuid)) { anyTwin = true; continue; }
-    if (m.role !== "assistant") continue;
+  // Most transcripts have no scraped prose. Check the small identifiers
+  // before trimming and hashing every assistant's full message body.
+  if (!messages.some((m) => isScrapedProseTwin(m.message_uuid))) return messages;
+  const remaining = new Set<string>();
+  for (const m of messages) if (isScrapedProseTwin(m.message_uuid)) {
     const text = (m.content ?? "").trim();
-    if (text.length > 0) realProse.add(text);
+    if (text) remaining.add(text);
   }
-  // Keep the array identity stable in the common case (no twins at all) so the
-  // memo above this doesn't hand the message list a new ref every render.
-  if (!anyTwin || realProse.size === 0) return messages;
+  if (remaining.size === 0) return messages;
+  const matched = new Set<string>();
+  for (const m of messages) {
+    if (isScrapedProseTwin(m.message_uuid) || m.role !== "assistant") continue;
+    const text = (m.content ?? "").trim();
+    if (remaining.delete(text)) matched.add(text);
+    if (remaining.size === 0) break;
+  }
+  if (matched.size === 0) return messages;
   return messages.filter(
-    (m) => !(isScrapedProseTwin(m.message_uuid) && realProse.has((m.content ?? "").trim()))
+    (m) => !(isScrapedProseTwin(m.message_uuid) && matched.has((m.content ?? "").trim()))
   );
 }

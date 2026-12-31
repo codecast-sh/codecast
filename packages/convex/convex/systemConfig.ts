@@ -2,8 +2,9 @@ import { query, mutation } from "./functions";
 import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
 import { isStaff } from "./lib/staff";
-import { effectiveMinCliVersion, getSystemConfig, highestFloor } from "./lib/systemConfigRead";
+import { effectiveMinCliVersion, getSystemConfig, highestFloor, JOB_QUEUE_CHECKS_KEY, OPTIONAL_WORK_KEY } from "./lib/systemConfigRead";
 import { serverStamp } from "./lib/expoPushMessage";
+import { normalizeRepository, parseOwnerRepo } from "@codecast/shared/contracts";
 
 // The readers moved to lib/systemConfigRead so a module that only needs the
 // floor (devices.ts) does not load this one, with its public functions and the
@@ -87,6 +88,36 @@ export const setMinDesktopVersion = mutation({
   },
   handler: async (ctx, args) =>
     setSystemConfig(ctx, "min_desktop_version", args.version, args.api_token),
+});
+
+/** Staff only: stops or starts the checks on the queue of scheduled jobs at once, with no deploy (JOB_QUEUE_CHECKS_KEY). */
+export const setJobQueueChecks = mutation({
+  args: { on: v.boolean(), api_token: v.string() },
+  handler: async (ctx, args): Promise<{ on: boolean }> => {
+    await setSystemConfig(ctx, JOB_QUEUE_CHECKS_KEY, args.on ? "on" : "off", args.api_token);
+    return { on: args.on };
+  },
+});
+
+/** Staff only: when session insights and fresh titles are left out, at once and with no deploy (OPTIONAL_WORK_KEY). */
+export const setOptionalWorkSkip = mutation({
+  args: { skip: v.union(v.literal("automatic"), v.literal("always"), v.literal("never")), api_token: v.string() },
+  handler: async (ctx, args): Promise<{ skip: string }> => {
+    await setSystemConfig(ctx, OPTIONAL_WORK_KEY, args.skip, args.api_token);
+    return { skip: args.skip };
+  },
+});
+
+/** Staff only: starts or stops recording changes, or Land refusing a head no review covers, at once and with no deploy (docs/architecture/changes.md CH15). */
+export const setChangeSwitch = mutation({
+  // `repositories`: record changes in these alone. Each press replaces the one before.
+  args: { which: v.union(v.literal("minting"), v.literal("enforce")), on: v.boolean(), repositories: v.optional(v.array(v.string())), api_token: v.string() },
+  handler: async (ctx, args): Promise<{ which: "minting" | "enforce"; on: boolean; repositories?: string[] }> => {
+    const named = args.repositories?.map((r) => { const known = parseOwnerRepo(r); if (!known) throw new Error(`${r} is not a repository: name it owner/name`); return normalizeRepository(known); });
+    if (named && !(args.on && args.which === "minting" && named.length)) throw new Error("Only recording changes can be turned on for some repositories");
+    await setSystemConfig(ctx, `change_${args.which}`, named ? named.join(",") : args.on ? "on" : "off", args.api_token);
+    return { which: args.which, on: args.on, ...(named ? { repositories: named } : {}) };
+  },
 });
 
 // The API level this deployment serves. The phone app compares it against the

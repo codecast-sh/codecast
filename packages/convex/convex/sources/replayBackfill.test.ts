@@ -2,7 +2,8 @@
 // page at a time, skipping what is already ours, waiting out a 429, advancing
 // the cursor only past a finished page, and stopping the source on a refused
 // token.
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "../lib/publicDns.testkit";
 import schema from "../schema";
 import { makeFakeDb, schemaIndexes } from "../testDb";
 import { REPLAY_BACKFILL_PAGE, REPLAY_FOLLOW, listPostHogPage, runBackfillPage, savePage, tend, tendImport, type BackfillVendor } from "./replayBackfill";
@@ -144,6 +145,8 @@ describe("runBackfillPage", () => {
 });
 
 describe("listPostHogPage", () => {
+  beforeEach(() => knowPublicHosts("us.posthog.com"));
+
   const conn = { token: "phx_secret", host: "https://us.posthog.com", project_id: "42" };
 
   test("asks for one page inside the pinned window and answers the next offset", async () => {

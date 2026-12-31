@@ -97,8 +97,8 @@ function account(perWindow: (w: Window) => number, world: { model?: boolean; dec
     { _id: OTHER, name: "Bot", email: "bot@example.com" },
   ];
   for (let k = 0; k < 20; k++) {
-    plans.push({ _id: `plans_${k}`, short_id: `pl-${k}`, title: `Plan ${k}`, status: "active" });
-    tasks.push({ _id: `tasks_${k}`, short_id: `ct-${k}`, title: `Task ${k}`, status: "in_progress" });
+    plans.push({ _id: `plans_${k}`, user_id: OTHER, workspace: `team:${TEAM}`, short_id: `pl-${k}`, title: `Plan ${k}`, status: "active" });
+    tasks.push({ _id: `tasks_${k}`, user_id: OTHER, workspace: `team:${TEAM}`, short_id: `ct-${k}`, title: `Task ${k}`, status: "in_progress" });
   }
   let n = 0;
   const conv = (window: Window | null, extra: any, opts: { parked?: boolean; owner?: { user: string; by: string; seen: boolean } } = {}) => {
@@ -322,8 +322,8 @@ describe("listInboxSessions read budget on a full account", () => {
     expectNoSilentDrop(fixture, (await run(fixture, { ...WEB, show_all: true })).result);
     expectNoSilentDrop(fixture, (await run(fixture, { ...CLI, show_all: true })).result);
     // The same rows the pre-change code (798caddd8) returns on this account.
-    expect(snapshot((await run(fixture, WEB)).result)).toEqual(FULL_BEFORE.web);
-    expect(snapshot((await run(fixture, CLI)).result)).toEqual(FULL_BEFORE.cli);
+    expect(snapshot(fixture, (await run(fixture, WEB)).result)).toEqual(FULL_BEFORE.web);
+    expect(snapshot(fixture, (await run(fixture, CLI)).result)).toEqual(FULL_BEFORE.cli);
   });
 
   test("a light account (20 per window) returns every row, the same as before the change", async () => {
@@ -333,13 +333,20 @@ describe("listInboxSessions read budget on a full account", () => {
     expectNoSilentDrop(fixture, (await run(fixture, { ...WEB, show_all: true })).result);
     // Recorded from the pre-change code (798caddd8) on this fixture: the
     // returned ids (sorted, hashed), hidden_count and truncated.
-    expect(snapshot(web)).toEqual(LIGHT_BEFORE.web);
-    expect(snapshot(cli)).toEqual(LIGHT_BEFORE.cli);
+    expect(snapshot(fixture, web)).toEqual(LIGHT_BEFORE.web);
+    expect(snapshot(fixture, cli)).toEqual(LIGHT_BEFORE.cli);
   });
 });
 
-function snapshot(result: { sessions: any[]; hidden_count: number; truncated: string[] }) {
-  const ids = result.sessions.map((r) => r._id.toString()).sort();
+// The one difference from that code: a child another account runs and shares
+// with nobody stays off my list (lib/ownedChildRows listingRule). Those are
+// checked to be absent, and counted back in for the comparison.
+function snapshot(fixture: ReturnType<typeof account>, result: { sessions: any[]; hidden_count: number; truncated: string[] }) {
+  const returned = new Set(result.sessions.map((r) => r._id.toString()));
+  const unshared = fixture.data.conversations.filter((c) => c.user_id === OTHER && c.is_subagent && returned.has(c.parent_conversation_id)).map((c) => c._id);
+  expect(unshared.length).toBeGreaterThan(0);
+  expect(unshared.filter((id) => returned.has(id))).toEqual([]);
+  const ids = [...returned, ...unshared].sort();
   return { rows: ids.length, ids: Bun.hash(ids.join(",")).toString(16), hidden_count: result.hidden_count, truncated: result.truncated };
 }
 
@@ -391,6 +398,33 @@ describe("sessionsLiveness read budget with thousands of live hidden sessions", 
     console.log(`cli listInboxSessions with 2,000 live hidden sessions: ${cli.calls()} db calls, truncated=${JSON.stringify(listed.truncated)}`);
     expect(listed.truncated).toContain("child_probe");
     expect(cli.calls()).toBeLessThan(4096);
+  });
+});
+
+describe("sessionsLiveness reads that need nothing from each other", () => {
+  // Each read is a wait on the database. In line, an account with 4,800 parked sessions waited 8 s a run (2026-12-31).
+  test("the inbox windows, the managed rows and both decision reads start before any of them answers", async () => {
+    const world = account(() => 2);
+    const waitingFor = new Set(["conversations", "managed_sessions", "decision_inbox", "session_decisions"]);
+    let open!: (together: boolean) => void;
+    const allAsked = new Promise<boolean>((resolve) => { open = resolve; });
+    const timer = setTimeout(() => open(false), 1000);
+    const gate = (q: any): any => new Proxy(q, {
+      get(target, prop) {
+        const value = target[prop];
+        if (typeof value !== "function") return value;
+        return (...args: any[]) => {
+          if (prop === "query" && waitingFor.delete(String(args[0])) && waitingFor.size === 0) open(true);
+          const out = value.apply(target, args);
+          if (out && typeof out.then === "function") return allAsked.then(() => out);
+          return out && typeof out === "object" ? gate(out) : out;
+        };
+      },
+    });
+    const { liveness } = await computeSessionsLiveness({ db: gate(makeFakeDb(world.data, { indexes: schemaIndexes(schema as any) })) }, ME as any);
+    clearTimeout(timer);
+    expect(await allAsked).toBe(true);
+    expect(Object.keys(liveness).length).toBeGreaterThan(0);
   });
 });
 

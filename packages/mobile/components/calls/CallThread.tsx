@@ -24,7 +24,7 @@ import {
 } from '@codecast/web/components/calls/roomThreadModel';
 import { humanizeConvexError, isCallLive } from '@codecast/shared/contracts';
 import { Text } from '@/components/Themed';
-import { CHROME_FONT_CAP, Spacing, themedStyles } from '@/constants/Theme';
+import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { MessageRow, type MobileChatMessage } from '@/components/chat/MessageRow';
 import { ChatComposerBar } from '@/components/chat/ChatComposerBar';
 import { MAX_CALL_CHAT_TEXT } from '@codecast/convex/convex/chatText';
@@ -44,6 +44,7 @@ export function CallThread({
    *  marks them seen. */
   rows: ThreadRow[] | null | undefined;
 }) {
+  useTheme();
   const me = useMyUserId();
   const now = useCoarseNow(30_000);
   // When this opened: before the huddle has a record, the lines typed since
@@ -153,6 +154,7 @@ export function CallThread({
  *  to every turn by a tap. The newest passage of a live call stays open and
  *  follows the words, as the captions do on the stage. */
 function PassageBlock({ passage, following }: { passage: Passage; following: boolean }) {
+  useTheme();
   const [open, setOpen] = useState(false);
   const full = open || following;
   const names = passage.speakers.map((s) => firstName(s.name)).join(', ');

@@ -1,6 +1,5 @@
-import { lazy } from "react";
 import type { LazyExoticComponent, ComponentType } from "react";
-import { lazyNamed } from "../lib/lazyNamed";
+import { lazy, lazyNamed } from "../lib/lazyNamed";
 
 /**
  * routes.manifest.ts — PROPOSED single source of truth for web routing (Wave 1 seed).
@@ -126,6 +125,8 @@ const JoinTeam = lazy(() => import("@/app/join/[code]/page"));
 const Inbox = lazy(() => import("@/app/inbox/page"));
 const Feed = lazy(() => import("@/app/feed/page"));
 const Changes = lazy(() => import("@/app/changes/page"));
+const ChangeObject = lazy(() => import("@/app/changes/[id]/page"));
+const Edition = lazy(() => import("@/app/edition/page"));
 const Deploys = lazy(() => import("@/app/deploys/page"));
 const Prompts = lazy(() => import("@/app/prompts/page"));
 const Mods = lazy(() => import("@/app/mods/page"));
@@ -228,6 +229,8 @@ const ShareDecision = lazy(() => import("@/app/share/decision/[token]/page"));
 const ShareStack = lazy(() => import("@/app/share/stack/[token]/page"));
 const ShareTrigger = lazy(() => import("@/app/share/trigger/[token]/page"));
 const ShareRun = lazy(() => import("@/app/share/run/[token]/page"));
+const ClosedPicturePage = lazy(() => import("@/app/i/[token]/page"));
+const ShareChange = lazy(() => import("@/app/share/change/[token]/page"));
 const ReloadOutsideApp = lazyNamed(() => import("@/components/ReloadOutsideApp"), "ReloadOutsideApp");
 
 // Browsing a repository
@@ -330,8 +333,12 @@ export const ROUTES: RouteEntry[] = [
   // -- Dashboard tab shell (DashboardShell) — tab-routable; conversation routes are guest-OK --
   { path: "inbox", component: cast(Inbox), layout: "dashboardShell", tab: "/inbox", fullWidth: true },
   { path: "feed", component: cast(Feed), layout: "dashboardShell", tab: "/feed" },
-  // The daily edition owns its 1180px reading column (changes-page.md 4).
+  // Every code change, grouped by where it stands (docs/architecture/changes.md CH13).
   { path: "changes", component: cast(Changes), layout: "dashboardShell", tab: "/changes", fullWidth: true },
+  // One change, chg-N, from its first edit to live (CH12).
+  { path: "changes/:id", component: cast(ChangeObject), layout: "dashboardShell", tab: "/changes/:id", fullWidth: true },
+  // The daily edition owns its 1180px reading column (changes-page.md 4).
+  { path: "edition", component: cast(Edition), layout: "dashboardShell", tab: "/edition", fullWidth: true },
   // Every place the team's code goes live and what waits to go out there.
   { path: "deploys", component: cast(Deploys), layout: "dashboardShell", tab: "/deploys", fullWidth: true },
   // One day of what each person typed into sessions, a column each.
@@ -461,7 +468,10 @@ export const ROUTES: RouteEntry[] = [
   { path: "share/decision/:token", component: cast(ShareDecision), layout: "share", guestOk: true, guestKind: "public" },
   { path: "share/stack/:token", component: cast(ShareStack), layout: "share", guestOk: true, guestKind: "public" },
   { path: "share/trigger/:token", component: cast(ShareTrigger), layout: "share", guestOk: true, guestKind: "public" },
+  // A closed picture's own address: asks a visitor to sign in, then shows it to people of its workspace.
+  { path: "i/:token", component: cast(ClosedPicturePage), layout: "share", guestOk: true, guestKind: "public" },
   { path: "share/run/:token", component: cast(ShareRun), layout: "share", guestOk: true, guestKind: "public" },
+  { path: "share/change/:token", component: cast(ShareChange), layout: "share", guestOk: true, guestKind: "public" },
   // A guest's meeting page boots standalone (shareBoot); inside the app this
   // route only turns an in-app navigation into the full load the page needs.
   { path: "meet/:token", component: cast(ReloadOutsideApp), layout: "share", guestOk: true, guestKind: "public" },

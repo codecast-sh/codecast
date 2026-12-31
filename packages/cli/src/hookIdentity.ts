@@ -40,6 +40,12 @@ CODECAST_HOOK_TOKEN=
 [ -f "$CC_DIR/hook-token" ] && IFS= read -r CODECAST_HOOK_TOKEN <"$CC_DIR/hook-token" 2>/dev/null
 `;
 
+/** Shell: `header = "Name: $VAR"` as a line of a curl config, for `-K /dev/fd/3`
+ *  with the config on descriptor 3. Any account on the machine can read a
+ *  process's arguments, so a secret never goes in curl's. The here-document
+ *  costs no extra process, and stdin stays free for the request body. */
+export const curlHeaderLine = (name: string, variable: string): string => `header = "${name}: $${variable}"`;
+
 export function readHookToken(configDir: string): string {
   try {
     return fs.readFileSync(hookTokenFile(configDir), "utf-8").trim();

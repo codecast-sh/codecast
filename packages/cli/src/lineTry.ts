@@ -403,9 +403,10 @@ export function harnessScriptPath(): string | null {
   return fs.existsSync(p) ? p : null;
 }
 
-/** A case's run dir: under the machine's own temp dir, which the try's sandbox opens to it alone. */
+let tryRoot: string | null = null;
+/** A case's run dir: under the machine's temp dir, which the try's sandbox opens to it alone, in a folder this process made for its tries. */
 export const tryRunDir = (tryId: string, rowId: string) =>
-  path.join(fs.realpathSync(os.tmpdir()), "cast-line-try", tryId.replace(/[^\w-]/g, ""), rowId.replace(/[^\w-]/g, ""));
+  path.join((tryRoot ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "cast-line-try-"))), tryId.replace(/[^\w-]/g, ""), rowId.replace(/[^\w-]/g, ""));
 
 /** Run the harness under bun, resolving with its exit code. */
 export function spawnHarness(argv: string[], opts: { cwd: string; timeoutMs?: number; env?: NodeJS.ProcessEnv }): Promise<number> {

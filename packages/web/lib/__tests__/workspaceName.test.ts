@@ -3,10 +3,10 @@ import { workspaceNameOf } from "../projectColors";
 
 describe("workspaceNameOf", () => {
   test("a repository's folder name", () => {
-    expect(workspaceNameOf({ git_root: "/Users/r/Documents/GitHub/littlebird" })).toBe("littlebird");
+    expect(workspaceNameOf({ git_root: "/Users/r/Documents/GitHub/meadowlark" })).toBe("meadowlark");
   });
   test("a worktree counts as its repository", () => {
-    expect(workspaceNameOf({ git_root: "/Users/r/Documents/GitHub/littlebird/.claude/worktrees/agent-a1" })).toBe("littlebird");
+    expect(workspaceNameOf({ git_root: "/Users/r/Documents/GitHub/meadowlark/.claude/worktrees/agent-a1" })).toBe("meadowlark");
     expect(workspaceNameOf({ git_root: "/Users/r/x/codecast/.codecast/worktrees/fix" })).toBe("codecast");
     expect(workspaceNameOf({ git_root: "/Users/r/x/codecast/.conductor/oslo" })).toBe("codecast");
   });

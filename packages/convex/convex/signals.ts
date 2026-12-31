@@ -32,7 +32,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { createDataContext, createWorkContext } from "./data";
-import { canAccessSignal, canAccessTask } from "./lib/access";
+import { canAccessSignal, canAccessTask, linkReaderFor } from "./lib/access";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { notFound } from "./lib/auth";
 import { liveRoleByHandle } from "./lib/orgAccess";
@@ -1198,13 +1198,8 @@ export const listForCli = query({
       if (visible.length < limit) visible.push(row);
       else if (!args.task) break;
     }
-    const tasks = new Map<string, Doc<"tasks"> | null>();
-    for (const row of visible) {
-      if (!row.task_id) continue;
-      const key = String(row.task_id);
-      if (!tasks.has(key)) tasks.set(key, await ctx.db.get(row.task_id));
-    }
-    const signals = visible.map((row) => signalView(row, row.task_id ? tasks.get(String(row.task_id)) ?? null : null));
+    const links = linkReaderFor(ctx, userId);
+    const signals = await Promise.all(visible.map(async (row) => signalView(row, await links.row("tasks", row.task_id))));
     return args.task ? { signals, total } : { signals, more: total > visible.length };
   },
 });

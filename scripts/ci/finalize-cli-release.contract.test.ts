@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +34,7 @@ const DRAFT_ASSERTION = "Verify the release is still a draft";
 const ASSET_CHECK = "Verify every required release asset is present";
 const PUBLISH = "Publish the GitHub release";
 const LATEST_JSON = "Publish latest.json last";
+const NEW_TOKEN = "Get a new GitHub token";
 
 describe("the job as a whole", () => {
   test("serializes against every other release run", () => {
@@ -174,7 +175,7 @@ describe("nothing publishes the release before the checks", () => {
     expect(step(ASSET_CHECK).run.trim()).toBe(
       'bun scripts/ci/verify-release-required-assets.ts "v$RELEASE_VERSION"',
     );
-    expect(step(ASSET_CHECK).env.GH_TOKEN).toBe("${{ github.token }}");
+    expect(step(ASSET_CHECK).env.GH_TOKEN).toBe("${{ env.RELEASE_TOKEN || github.token }}");
   });
 
   test("the publish step converges and is not a prerelease", () => {
@@ -232,6 +233,8 @@ describe("step order", () => {
 
 type PublicRelease = {
   corruptImmutable?: boolean;
+  /** The CDN ends its first answer for a binary part way, as a dropped connection does. */
+  cutOffOnce?: boolean;
   failAliasCopy?: boolean;
   publicVersion?: string;
   /** Whose commit the public latest.json names: the source's parent (default), a newer main commit, or one main lacks. */
@@ -363,6 +366,7 @@ fi
       }
       if (pathname.startsWith(`/${prefix}/`)) {
         const name = pathname.slice(prefix.length + 2);
+        if (options.cutOffOnce && name === "codecast-linux-x64" && requests.filter((r) => r === pathname).length === 1) return new Response("veri");
         if (options.corruptImmutable && name === "codecast-windows-x64.exe") {
           return new Response("corrupted immutable bytes");
         }
@@ -443,6 +447,7 @@ fi
       manifest: JSON.parse(readFileSync(join(r2, "latest.json"), "utf8")),
       signature: existsSync(sig) ? readFileSync(sig, "utf8") : null,
       firstSignature,
+      publicFiles: Object.fromEntries(readdirSync(join(root, "cli-public")).map((f) => [f, readFileSync(join(root, "cli-public", f), "utf8")])),
       gh: existsSync(gh) ? readFileSync(gh, "utf8") : "",
       out: (name: string) => results.filter((r) => r.name === name).map((r) => r.stdout + r.stderr).join("\n"),
     };
@@ -527,6 +532,46 @@ describe("the darwin pair from the builder, the rest built here", () => {
     expect(unknown.out).toContain("artifact manifest contains an unexpected filename");
   });
 
+  /** The build step up to its manifest, with a git, a bun and a jq that write down what they were given. */
+  function build(bunInstall: string) {
+    const run = step("Build the non-macOS binaries").run as string;
+    const root = mkdtempSync(join(tmpdir(), "cli-build-packages-"));
+    const bin = join(root, "bin");
+    const shared = join(root, "machine-cache");
+    try {
+      for (const d of [bin, shared]) mkdirSync(d);
+      writeFileSync(join(shared, "kept"), "kept");
+      const fake = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+      fake("git", `case "$2" in add) mkdir -p "$4/packages/cli/scripts"; echo : > "$4/packages/cli/scripts/guard-no-src-shadow.sh"; echo '{}' > "$4/packages/cli/package.json"; echo 'const finalizeTargets = 1' > "$4/packages/cli/scripts/build-with-native.ts" ;; remove) rm -rf "$4" ;; esac`);
+      fake("bun", `echo "$1 $BUN_INSTALL_CACHE_DIR" >> "${join(root, "bun.log")}"\n[[ "$1" == install ]] || exit 0\n${bunInstall}`);
+      fake("timeout", 'while [[ "$1" == --* ]]; do shift; done\necho "limit $1"; shift; exec "$@"');
+      writeFileSync(join(root, "release-expected.json"), "{}");
+      const r = Bun.spawnSync(["bash", "-c", run.slice(0, run.lastIndexOf("for artifact in \\"))], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, GITHUB_WORKSPACE: root, SOURCE_COMMIT: "abc", RELEASE_VERSION: "1.2.4", BUN_INSTALL_CACHE_DIR: shared },
+      });
+      return { code: r.exitCode, out: r.stdout.toString(), root, calls: readFileSync(join(root, "bun.log"), "utf8").trim().split("\n"), left: readdirSync(root), shared: readdirSync(shared) };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("the build installs into a folder of its own, uses only that one, and takes it away", () => {
+    const r = build('mkdir -p "$BUN_INSTALL_CACHE_DIR"; echo x > "$BUN_INSTALL_CACHE_DIR/a-package"');
+    expect(r.code).toBe(0);
+    expect(r.calls.map((c) => c.split(" ")[0])).toEqual(["install", "scripts/build-with-native.ts", `${r.root}/packages/cli/scripts/verify-no-autoload.ts`]);
+    expect(new Set(r.calls.map((c) => c.split(" ")[1]))).toEqual(new Set([join(r.root, "cli-build-packages")]));
+    expect(r.out).toContain("limit 600");
+    expect(r.left).not.toContain("cli-build-packages");
+    expect(r.left).not.toContain("cli-build");
+    expect(r.shared).toEqual(["kept"]);
+  });
+
+  test("an install that fails or runs out of time stops the release, with nothing built", () => {
+    const r = build("exit 124");
+    expect(r.code).toBe(124);
+    expect(r.calls).toHaveLength(1);
+  });
+
   test("the build step adds each linux and windows binary it built to the manifest", () => {
     const run = step("Build the non-macOS binaries").run as string;
     const merge = run.slice(run.lastIndexOf("for artifact in \\"));
@@ -605,8 +650,9 @@ case "$2" in
   *) echo "PE32+ executable (console) x86-64" ;;
 esac
 `, { mode: 0o755 });
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, GITHUB_WORKSPACE: join(import.meta.dir, "../.."), RELEASE_VERSION: "1.2.4", R2_BUCKET: "fixture", R2_ENDPOINT: "http://unused.invalid" };
       const child = Bun.spawn(["bash", "-c", step("Download and validate the builder artifacts").run], {
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, RELEASE_VERSION: "1.2.4", R2_BUCKET: "fixture", R2_ENDPOINT: "http://unused.invalid" },
+        env,
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -616,6 +662,10 @@ esac
       expect(readFileSync(join(root, "cli-release/codecast-windows-x64.exe"), "utf8")).toBe("new codecast-windows-x64.exe");
       expect(readFileSync(join(root, "cli-release/codecast-darwin-arm64"), "utf8")).toBe("new codecast-darwin-arm64");
       expect(existsSync(join(root, "cli-release/codecast-darwin-arm64.zst"))).toBe(false);
+      // Moved out of the build's folder: run again over what is left, the step stops rather than publish a part of the set.
+      expect(existsSync(join(root, "cli-build-output/codecast-linux-x64"))).toBe(false);
+      const again = Bun.spawnSync(["bash", "-c", step("Download and validate the builder artifacts").run], { env });
+      expect(again.exitCode).not.toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -642,6 +692,15 @@ describe("public release publication", () => {
     expect(result.failed).toBe(true);
     expect(result.manifest.version).toBe("1.2.3");
     expect(result.results.at(-1)?.stdout).toContain("immutable public checksum did not converge");
+  }, 30_000);
+
+  test("a download cut off part way is taken again from its start, and no binary is saved", async () => {
+    const result = await runPublicRelease({ cutOffOnce: true });
+    expect(result.failed, JSON.stringify(result.results)).toBe(false);
+    expect(result.requests.filter((r) => r.endsWith("/codecast-linux-x64"))).toHaveLength(2);
+    const sums = Object.fromEntries((Object.values(result.manifest.binaries) as { url: string; sha256: string }[]).map((b) => [`${b.url.split("/").at(-1)}.sha256`, `${b.sha256}\n`]));
+    expect(result.publicFiles).toMatchObject(sums);
+    expect(Object.keys(result.publicFiles).filter((f) => f.startsWith("codecast-") && !f.endsWith(".sha256"))).toEqual([]);
   }, 30_000);
 
   test("publishes over any older public version, gaps included, with the signature over its exact bytes", async () => {
@@ -755,7 +814,7 @@ describe("the CI gate on the source commit", () => {
    */
   async function gate(
     runs: Array<{ id: number; on: "S" | "D"; status: string; conclusion: string | null; verify?: [string, string | null] }>,
-    opts: { flaky?: boolean; statuses?: Partial<Record<"S" | "D", object[]>>; pushedMinutesAgo?: number } = {},
+    opts: { flaky?: boolean; statuses?: Partial<Record<"S" | "D" | "E", object[]>>; pushedMinutesAgo?: number; later?: boolean } = {},
   ) {
     const root = mkdtempSync(join(tmpdir(), "finalize-ci-gate-"));
     const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-C", cwd, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).stdout.toString().trim();
@@ -769,6 +828,7 @@ describe("the CI gate on the source commit", () => {
       commit("base");
       const S = commit("source");
       const D = commit("later");
+      const E = opts.later ? commit("latest, no CI job") : "";
       git(work, "push", "-q", "origin", "HEAD:main");
       const sha = { S, D };
       const fixtures = join(root, "fixtures");
@@ -777,7 +837,7 @@ describe("the CI gate on the source commit", () => {
       writeFileSync(join(fixtures, "main.json"), JSON.stringify({ workflow_runs: runs.map(run) }));
       writeFileSync(join(fixtures, "own.json"), JSON.stringify({ workflow_runs: runs.map(run).filter((r) => r.head_sha === S) }));
       for (const r of runs) writeFileSync(join(fixtures, `jobs-${r.id}.json`), JSON.stringify({ jobs: r.verify ? [{ name: "test-cli", status: "completed", conclusion: "success" }, { name: "verify", status: r.verify[0], conclusion: r.verify[1] }] : [] }));
-      for (const on of ["S", "D"] as const) writeFileSync(join(fixtures, `statuses-${sha[on]}.json`), JSON.stringify(opts.statuses?.[on] ?? []));
+      for (const on of ["S", "D", "E"] as const) writeFileSync(join(fixtures, `statuses-${{ ...sha, E }[on]}.json`), JSON.stringify(opts.statuses?.[on] ?? []));
       const bin = join(root, "bin");
       mkdirSync(bin);
       writeFileSync(join(bin, "gh"), `#!/bin/bash
@@ -832,7 +892,7 @@ jq -r "$filter" "$FIXTURES/$f"
     const later = (state: string, verify: string, pushedMinutesAgo?: number) =>
       gate([{ id: 2, on: "D", status: "completed", conclusion: verify, verify: ["completed", verify] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }], { statuses: { D: [status(state)] }, pushedMinutesAgo });
     expect(await later("success", "failure")).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
-    expect(await later("failure", "success")).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D, the newest main run holding S") });
+    expect(await later("failure", "success")).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D, the newest main commit holding S") });
     expect(await later("pending", "failure", 9)).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
     expect(await later("pending", "success", 9)).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
     expect(await later("pending", "success", 11)).toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on D, which holds S (run 2") });
@@ -844,6 +904,21 @@ jq -r "$filter" "$FIXTURES/$f"
     // The source's GitHub run was replaced: codecast's pass on a later commit holding it counts, as GitHub's would.
     expect(await gate([{ id: 2, on: "D", status: "in_progress", conclusion: null, verify: ["in_progress", null] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }], { statuses: { D: [status("success")] } }))
       .toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
+  }, 60_000);
+
+  test("with no CI run on GitHub at all, codecast's statuses alone decide", async () => {
+    expect(await gate([], { statuses: { S: [status("success")] } })).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on S") });
+    expect(await gate([], { statuses: { S: [status("failure")] } })).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on S") });
+    // Still going on the source: no later commit stands in for it.
+    expect(await gate([], { statuses: { S: [status("pending")], D: [status("success")] } })).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+    // Superseded on the source: the later commit whose run replaced it decides.
+    expect(await gate([], { statuses: { S: [status("error")], D: [status("success")] } })).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
+    expect(await gate([], { statuses: { S: [status("error")], D: [status("failure")] } })).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D") });
+    expect(await gate([])).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+    // A newer commit that ran no job hides neither a red nor a green under it.
+    const untriggered = status("success", { description: "not triggered: no CI job runs for this change" });
+    for (const [state, code] of [["failure", 1], ["success", 0]] as const)
+      expect(await gate([], { later: true, statuses: { S: [status("error")], D: [status(state)], E: [untriggered] } })).toMatchObject({ code, out: expect.stringContaining(code ? "codecast CI ended failure on D" : "codecast CI is green on D") });
   }, 60_000);
 
   test("a 502 from GitHub's API is retried, not fatal", async () => {
@@ -860,7 +935,7 @@ jq -r "$filter" "$FIXTURES/$f"
       const green = await gate([{ id: 2, on: "D", status: "completed", conclusion: "success", verify: ["completed", "success"] }, { id: 1, on: "S", ...own }]);
       expect(green).toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on D, which holds S (run 2") });
       const red = await gate([{ id: 2, on: "D", status: "completed", conclusion: "failure", verify: ["completed", "failure"] }, { id: 1, on: "S", ...own }]);
-      expect(red).toMatchObject({ code: 1, out: expect.stringContaining("CI verify ended failure on D, the newest main run holding S (run 2)") });
+      expect(red).toMatchObject({ code: 1, out: expect.stringContaining("CI verify ended failure on D, the newest main commit holding S (run 2)") });
     }
     // The later run is still going: the gate waits for it.
     expect(await gate([{ id: 2, on: "D", status: "in_progress", conclusion: null, verify: ["in_progress", null] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }]))
@@ -897,9 +972,27 @@ describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'co
   test("a dry run writes nothing: every step that stages, tags or publishes is skipped", () => {
     const writes = ["Wait for the two darwin staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Tag the source commit", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
     for (const name of writes) expect(step(name).if, name).toBe("${{ !inputs.dry_run }}");
+    // The one step that asks for a token is skipped too, and it runs only for a release codecast itself sends.
+    expect(step(NEW_TOKEN).if).toBe("${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER == 'codecast' && inputs.deploy != '' }}");
     // Every step after the validation is either one of those, the build, or a gate.
     const free = new Set(["Use the host's own tools", "Validate immutable release identity and source", "Build the non-macOS binaries", "Wait for CI on the source commit", CODECAST_GATE]);
-    for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect(writes, s.name).toContain(s.name);
+    for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect([...writes, NEW_TOKEN], s.name).toContain(s.name);
+  });
+
+  test("no step goes on after the token is refused, and nothing before the tag uses the new one", () => {
+    const from = at(NEW_TOKEN);
+    expect(names[from + 1]).toBe("Tag the source commit");
+    expect(steps[from]["continue-on-error"]).toBeUndefined();
+    for (const s of steps.slice(from)) expect(String(s.if ?? ""), s.name).not.toMatch(/always\(\)|failure\(\)|cancelled\(\)/);
+    for (const s of steps.slice(0, from)) expect(JSON.stringify(s), s.name).not.toContain("RELEASE_TOKEN");
+  });
+
+  test("the new GitHub token is asked for after the publication claim, and every later GitHub call uses it", () => {
+    const claim = runs.find(({ run }) => run.includes("http://localhost/publish"))!;
+    expect(at(claim.name)).toBeLessThan(at(NEW_TOKEN));
+    const later = steps.slice(at(NEW_TOKEN)).flatMap((s) => s.env?.GH_TOKEN ? [{ name: s.name, token: String(s.env.GH_TOKEN) }] : []);
+    expect(later.length).toBeGreaterThan(0);
+    for (const s of later) expect(s.token, s.name).toBe("${{ env.RELEASE_TOKEN || github.token }}");
   });
 
   test("a dry run builds the non-macOS binaries too", () => {

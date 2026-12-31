@@ -252,5 +252,6 @@ export const TITLE_ROWS: Record<string, string> = {
 export const NOT_SHOWN: Record<string, string> = {
   "/cli/priorities/session-not-this": "the session it names leaves the priority, so the answer never holds that session's row, only its siblings'",
   "/cli/deploys/targets": "noMemory.deploys.test.ts: the sweep world has no deploy target",
+  "/cli/code-changes/get": "noMemory.changes.test.ts: the sweep world has no change",
   "/cli/sessions/owners": "noMemory.titles.test.ts: the title is the parent's, and the sweep world has no parent",
 };

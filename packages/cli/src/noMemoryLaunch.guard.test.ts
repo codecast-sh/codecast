@@ -18,7 +18,7 @@ const PRIMITIVES: RegExp[] = [
   /\.threadFork\(/,
   /\bclaudeSdkBackend\.start\(/,
   /\bspawnAgentTmux\(/,
-  /\bspawn(?:Sync)?\(\s*"(?:claude|codex|opencode|grok|cursor-agent)"(?!, \["auth")/, // `claude auth login` starts no agent
+  /\bspawn(?:Sync)?\(\s*"(?:claude|codex|opencode|grok|cursor-agent)"(?!, \["(?:auth|login)")/, // `claude auth login` and `codex login` start no agent
   /\bspawn(?:Sync)?\(\s*claudeBinary\(\)/,
   /\blaunchBinary\("claude"\)/,
   /\btmuxPaneCommand\(/, // the workflow runner's agent in a pane, whose "new-session" is on another line

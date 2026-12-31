@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readLocalConfig } from "../config/readLocalConfig.js";
+import { leftOutNames, setupEntries } from "../workspace/leftOut.js";
 import { parseManifest } from "../workspace/manifest.js";
 import type { SyncScope } from "./syncSide.js";
 
@@ -21,5 +22,7 @@ export function readSyncScope(repoRoot: string, config = readLocalConfig()): Syn
   }
   const always = [...(spec?.always ?? []), ...list(config?.sync_always)];
   const never = [...(spec?.never ?? []), ...list(config?.sync_never)];
-  return always.length || never.length ? { always, never } : undefined;
+  // Throws when the leave-out list cannot be read: a sync carries a file whole, so it must not run on a guess.
+  const setup = leftOutNames(repoRoot).length ? setupEntries(repoRoot) : undefined;
+  return always.length || never.length || setup ? { always, never, ...(setup ? { setup } : {}) } : undefined;
 }

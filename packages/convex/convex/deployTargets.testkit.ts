@@ -13,17 +13,24 @@ export const TOKEN = "cast_targets_token";
 export const BO = "user_bo";
 export const BO_TOKEN = "cast_targets_token_bo";
 export const REPO = "acme/app";
-export const NOW = Date.now();
+/** The test's own time. Each test takes it at its start (`beforeEach(takeNow)`): in
+ *  one process over the whole suite, a time taken when this file loads is minutes old by the time a test runs. */
+export let NOW = Date.now();
+export function takeNow() { NOW = Date.now(); }
 
 export const sha = (n: number) => String(n).padStart(2, "0").repeat(20);
 
-export async function seed() {
+/** The world; `role` is Ana's, who publishes: what the targets declare is an admin's to change (lib/targetPublish.ts). */
+export async function seed(role: "admin" | "member" = "member") {
   return {
     users: [{ _id: ME, name: "Ana" }, { _id: BO, name: "Bo", email: "bo@acme.dev" }],
     api_tokens: [{ _id: "tok_1", user_id: ME, token_hash: await hashToken(TOKEN) }, { _id: "tok_2", user_id: BO, token_hash: await hashToken(BO_TOKEN) }],
-    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "member" }, { _id: "m2", user_id: BO, team_id: TEAM, role: "member" }],
+    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role }, { _id: "m2", user_id: BO, team_id: TEAM, role: "member" }],
     teams: [{ _id: TEAM, name: "Acme" }],
-    devices: [{ _id: "dev_row", user_id: ME, device_id: "ana-mac" }],
+    devices: [
+      ...["ana-mac", "old-mac", "box-0001", "a1b2c3d4e5f60718"].map((device_id, i) => ({ _id: i ? `dev_row_${i}` : "dev_row", user_id: ME, device_id })),
+      { _id: "dev_row_bo", user_id: BO, device_id: "bo-box" },
+    ],
     github_app_installations: [],
     repo_sources: [{ _id: "rs1", repository: REPO, team_id: TEAM }],
     conversations: [

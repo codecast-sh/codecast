@@ -17,14 +17,14 @@ const sig = (id: string, over: Partial<AskSignal>): AskSignal => ({
 });
 const fifth = sig("sg-3067", {
   detail_md: detail("Deliver", "approved counterparty pitches unsendable from contact run", "FIFTH escalation. A client has been waiting 19 days…"),
-  evidence_url: "https://admin.unionmatching.com/worker/task/057a5439", task_id: "t58847", ask_due: day("2026-10-15"),
+  evidence_url: "https://admin.unionmatching.com/worker/task/0a0b0c01", task_id: "t58847", ask_due: day("2026-10-15"),
 });
 const undated = sig("sg-3066", {
-  detail_md: detail("Call", "call cards expire undialed, email ceiling reached", "Stathis Ventouris answered once"),
-  evidence_url: "https://admin.unionmatching.com/worker/task/6b870afe",
+  detail_md: detail("Call", "call cards expire undialed, email ceiling reached", "Evander Kallstrom answered once"),
+  evidence_url: "https://admin.unionmatching.com/worker/task/0a0b0c02",
 });
 const past = sig("sg-2739", {
-  detail_md: detail("Call", "no phone on file and email pitch unanswered", "Jennah Ward has three term sheets; we promised her an update by today (Oct 12)."),
+  detail_md: detail("Call", "no phone on file and email pitch unanswered", "Marika Holt has three term sheets; we promised her an update by today (Oct 12)."),
   evidence_url: "https://admin.unionmatching.com/worker/task/aa", ask_due: day("2026-10-12"),
 });
 

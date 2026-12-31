@@ -457,6 +457,8 @@ export interface GenericListViewProps<T> {
   hasMore?: boolean;
   isLoadingMore?: boolean;
   onLoadMore?: () => void;
+  /** The last load failed: the button says this, and only a press loads again, never the scroll. */
+  loadMoreError?: string;
 
   paletteTargetType?: 'task' | 'doc' | 'decision';
   /** Short-ID ref for an item (e.g. a task's `ct-…`). When provided, Ctrl+N with
@@ -557,6 +559,7 @@ export function GenericListView<T>({
   hasMore,
   isLoadingMore,
   onLoadMore,
+  loadMoreError,
   paletteTargetType,
   getComposeRef,
   paletteShortcuts,
@@ -976,7 +979,7 @@ export function GenericListView<T>({
   const previewItem = previewId ? visibleItems.find((item) => getItemId(item) === previewId) || null : null;
 
   useEffect(() => {
-    if (!hasMore || !onLoadMore || isLoadingMore) return;
+    if (!hasMore || !onLoadMore || isLoadingMore || loadMoreError) return;
     const root = scrollRef.current;
     const target = loadMoreRef.current;
     if (!root || !target) return;
@@ -990,7 +993,7 @@ export function GenericListView<T>({
 
     observer.observe(target);
     return () => observer.disconnect();
-  }, [hasMore, onLoadMore, isLoadingMore, visibleItems.length]);
+  }, [hasMore, onLoadMore, isLoadingMore, loadMoreError, visibleItems.length]);
 
   const renderItemRow = (item: T, globalIdx: number, groupKey: string | null) => {
     const id = getItemId(item);
@@ -1392,7 +1395,7 @@ export function GenericListView<T>({
             {hasMore && onLoadMore && (
               <div ref={loadMoreRef} className="px-6 py-3 border-t border-sol-border/20">
                 <button onClick={onLoadMore} className="text-xs text-sol-text-dim hover:text-sol-text transition-colors">
-                  {isLoadingMore ? "Loading..." : "Load more"}
+                  {isLoadingMore ? "Loading..." : loadMoreError ?? "Load more"}
                 </button>
               </div>
             )}

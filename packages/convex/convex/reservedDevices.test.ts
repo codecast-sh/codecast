@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
+import { getMyPendingCommands } from "./users";
 import { api } from "./_generated/api";
 import { listOnlineDevices } from "./ccAccountsShared";
 
@@ -54,6 +55,24 @@ describe("a reserved machine takes work only by name", () => {
     expect(seen.map((c: any) => c.command).sort()).toEqual(["start_session", "status"]);
     const unreserved = await t.query(api.users.getMyPendingCommands, { api_token: TOKEN, device_id: "laptop" });
     expect(unreserved.filter((c: any) => c.command === "start_session")).toHaveLength(1);
+  });
+
+  // A machine's row moves with every beat, so a poll that read it ran again for each one.
+  test("its poll reads the machine's row only while an untargeted start is pending", async () => {
+    const { t, user } = await seed();
+    const tablesRead = () => t.run(async (ctx) => {
+      const read = new Set<string>();
+      const db = new Proxy(ctx.db, { get: (of: any, key) => key === "query" ? (table: string) => { read.add(table); return of.query(table); } : typeof of[key] === "function" ? of[key].bind(of) : of[key] });
+      await (getMyPendingCommands as any)._handler({ ...ctx, db }, { api_token: TOKEN, device_id: "line-4" });
+      return [...read];
+    });
+    expect(await tablesRead()).toContain("devices");
+    await t.run(async (ctx) => {
+      for (const c of await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q) => q.eq("user_id", user)).collect()) {
+        if (c.command === "start_session" && !c.target_device_id) await ctx.db.patch(c._id, { executed_at: 1 });
+      }
+    });
+    expect(await tablesRead()).not.toContain("devices");
   });
 
   test("opening it again lets it claim like any machine", async () => {
@@ -120,4 +139,21 @@ describe("an account switch with every local machine reserved", () => {
     expect(JSON.stringify(switches.map((c) => c.args))).not.toContain(conv);
     expect(res.devices).toBe(1);
   });
+});
+
+test("the list of sessions a kept machine lets go on is read back with the machine", async () => {
+  const { t, conv } = await seed();
+  const set = (args: Record<string, unknown>) => t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "line-4", ...args } as any);
+  const row = async () => (await t.query(api.devices.listDevices, { api_token: TOKEN })).find((d: any) => d.device_id === "line-4");
+  await t.run(async (ctx) => { await ctx.db.patch(conv, { owner_device_id: "line-4" }); });
+  await set({ purpose: "records, for a test" });
+  expect((await row())?.records_allow).toBeUndefined();
+  await set({ allow: [{ conversation_id: conv, move: true }] });
+  expect(await row()).toMatchObject({ reserved_for: "records, for a test", records_allow: [{ conversation_id: conv, move: true }] });
+  // The same session with and without `move`, in either order, is refused and the list before it stands.
+  const [plain, move] = [{ conversation_id: conv }, { conversation_id: conv, move: true }];
+  for (const allow of [[plain, move], [move, plain]]) {
+    await expect(set({ allow })).rejects.toThrow("on that list twice");
+    expect((await row())?.records_allow).toEqual([move]);
+  }
 });

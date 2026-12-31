@@ -18,7 +18,7 @@ const NO_NETWORK = (async () => { throw new Error("no network in the sweep"); })
 // Routes that hand back a doc named by its own id. The docs routes stay open: a doc is a work object a person can point
 // an agent at (docs/architecture/no-memory.md, "What it does not cover"), and the live routes answer in the doc's title.
 // The doc list and search do leave out what a session without memory wrote. Nothing else is allowed to leak.
-const NAMED_DOC = new Set(["/cli/docs/get", "/cli/live/apply", "/cli/live/checkpoint", "/cli/live/presence", "/cli/live/restore", "/cli/live/state-at"]);
+const NAMED_DOC = new Set(["/cli/docs/get", "/cli/docs/limit", "/cli/live/apply", "/cli/live/checkpoint", "/cli/live/presence", "/cli/live/restore", "/cli/live/state-at"]);
 // A chat line names the session that typed it, as every member of the room sees it. The line of a session without
 // memory carries no title (chat.ts, chatSessionReplies.ts), so the agent direction needs no exemption. The other way,
 // a session without memory reads the room it is in, with the lines of the ordinary sessions that wrote there.

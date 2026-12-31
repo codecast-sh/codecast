@@ -1,0 +1,17 @@
+/* The change in the Ship panel's head (RunSubject.tsx) and the session's other changes under its run. */
+.shp-change { display: inline-flex; align-items: baseline; gap: 8px; flex: 1 1 auto; min-width: 0; color: var(--sol-text); text-decoration: none; }
+.shp-change .shp-change-title { font-size: 13.5px; font-weight: 600; }
+.shp-flow-label { flex: none; font-size: var(--fs-meta); color: var(--sol-text-dim); }
+.shp-change-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shp-change-id { flex: none; font-size: var(--fs-meta); color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.shp-change:hover .shp-change-title { text-decoration: underline; }
+.shp-change:focus-visible { outline: 2px solid var(--sol-blue); outline-offset: 2px; border-radius: 3px; }
+.shp-changes { padding: 10px 14px 13px; border-top: 1px solid var(--sj-rule-2); }
+/* Under the panel's head, before the flows. */
+.shp-head + .shp-changes { border-top: 0; border-bottom: 1px solid var(--sj-rule-2); }
+.shp-changes h3 { margin: 0 0 7px; font-size: var(--fs-meta); font-weight: 500; color: var(--sol-text-dim); }
+/* Long lists scroll in place: the panel keeps its run in view. */
+.shp-changes .chrw-list { max-height: 208px; overflow-y: auto; }
+/* The phone's sheet: the change is the way in, so it is a full target, and its title wraps rather than being cut. */
+.shp-sheet .shp-change { min-height: 44px; align-items: center; }
+.shp-sheet .shp-change-title { white-space: normal; }

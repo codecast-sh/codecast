@@ -68,16 +68,18 @@ export function PRReviewers({ pr, reviews }: { pr: any; reviews: PrReviewRow[] }
   );
 }
 
-/** The sessions that worked on it (the shepherd has its own line) and the
- *  tasks it closes, as pills that open them. */
-export function PRLinked({ pr, sessionIds }: { pr: any; sessionIds: string[] }) {
+/** The change it carries (`chg-N`; an open one is named in its Shipping strip), the
+ *  sessions that worked on it (the shepherd has its own line) and the tasks it
+ *  closes, as pills that open them. */
+export function PRLinked({ pr, sessionIds, change = null }: { pr: any; sessionIds: string[]; change?: string | null }) {
   const shepherd = pr.shepherd_conversation_id as string | undefined;
   const sessions = sessionIds.filter((id) => id !== shepherd);
   const tasks: string[] = pr.task_ids ?? [];
-  if (sessions.length === 0 && tasks.length === 0) return null;
+  if (!change && sessions.length === 0 && tasks.length === 0) return null;
   return (
     <span className="inline-flex items-center gap-1.5 flex-wrap text-meta">
       <span className="text-sol-text-dim">Linked</span>
+      {change && <EntityIdPill shortId={change} type="change" />}
       {sessions.map((id) => (
         <EntityIdPill key={id} id={id} type="session" />
       ))}

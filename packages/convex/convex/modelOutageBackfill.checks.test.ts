@@ -20,7 +20,7 @@ describe("modelOutageBackfill checks", () => {
     delete process.env.OPENROUTER_API_KEY;
     globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
       // Only the settle's own call counts: a job another file left running may ask the model too.
-      if (init.body.includes("VERDICT: <needs_input")) { calls++; await onCall(); }
+      if (init.body.includes("VERDICT: <done")) { calls++; await onCall(); }
       return Response.json({ content: [{ type: "text", text: `VERDICT: ${verdict}\nSUMMARY: Choose a price band` }], usage: { input_tokens: tokens, output_tokens: 0 } });
     }) as any;
   });

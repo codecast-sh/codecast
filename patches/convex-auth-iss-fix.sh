@@ -8,6 +8,9 @@
 #   3. ios-oauth — Chrome iOS GitHub sign-in (see convex-auth-ios-oauth.mjs)
 #   4. refresh-keep — a failed refresh keeps the refresh token (see convex-auth-refresh-keep.mjs)
 #   5. refresh-signout — no refresh token signs the library out too (see convex-auth-refresh.mjs)
+#   6. session — a sign-in ends with its session (see convex-auth-session.mjs)
+#   7. signing — tokens are signed by the key service (see convex-auth-signing.mjs)
+#   8. tool sessions — mark and cap tokens for tools
 #
 # ---------------------------------------------------------------------------
 # Patch 1: OAuth callback "unexpected iss (issuer) response parameter value"
@@ -33,44 +36,9 @@
 
 set -euo pipefail
 
-# Every copy of the package in the tree, the same list convex-auth-ios-oauth.mjs
-# walks: bun gives each workspace package its own node_modules entry, and code
-# resolves the package from ITS package, so a patch applied only at the root
-# can be invisible to the file that reads it. Both patches are idempotent, so
-# a copy reached through two symlinks is patched once.
-AUTH_ROOTS=()
-for root in node_modules/@convex-dev/auth \
-            node_modules/.bun/@convex-dev+auth@*/node_modules/@convex-dev/auth \
-            packages/*/node_modules/@convex-dev/auth \
-            packages/*/node_modules/.bun/@convex-dev+auth@*/node_modules/@convex-dev/auth; do
-  if [ -d "$root" ]; then AUTH_ROOTS+=("$root"); fi
-done
-# Nothing installed (a fresh checkout mid-install): nothing to patch.
-if [ "${#AUTH_ROOTS[@]}" -eq 0 ]; then exit 0; fi
-
-apply_patch() {
-  local file="$1"
-  [ -f "$file" ] || return 0
-  grep -q 'delete("iss")' "$file" 2>/dev/null && return 0
-
-  # The sed pattern matches both the .ts (multi-line) and .js (single-line) forms
-  if [[ "$file" == *.ts ]]; then
-    # TypeScript src: replace multi-line validateAuthResponse call
-    sed -i.bak '/new URLSearchParams(params),/{
-      s/new URLSearchParams(params),/(() => { const p = new URLSearchParams(params); p.delete("iss"); return p; })(),/
-    }' "$file"
-  else
-    # JavaScript dist: same replacement on single line
-    sed -i.bak 's/new URLSearchParams(params),/(() => { const p = new URLSearchParams(params); p.delete("iss"); return p; })(),/' "$file"
-  fi
-  rm -f "$file.bak"
-  echo "[convex-auth-iss-fix] Patched $file"
-}
-
-for root in "${AUTH_ROOTS[@]}"; do
-  apply_patch "$root/src/server/oauth/callback.ts"
-  apply_patch "$root/dist/server/oauth/callback.js"
-done
+# Every copy of the package in the tree is patched, each file replaced rather than written into (convexAuthFiles.mjs).
+# With nothing installed (a fresh checkout mid-install) there is nothing to patch. Patches 1 and 2 are rewritten by
+# convex-auth-server.mjs; all of them are idempotent.
 
 # ---------------------------------------------------------------------------
 # Patch 2: widen the refresh-token reuse window from 10s to 30 days.
@@ -90,23 +58,15 @@ done
 # up to 30 days (acceptable for this self-hosted personal/team deployment).
 #
 # The constant is hardcoded and not configurable via the auth config, so we
-# rewrite it in place. Remove if @convex-dev/auth ever exposes this as a config.
+# rewrite it. Remove if @convex-dev/auth ever exposes this as a config.
 
-apply_reuse_window_patch() {
-  local file="$1"
-  [ -f "$file" ] || return 0
-  # Idempotent: skip if already widened (no 10-second literal left).
-  grep -q 'REFRESH_TOKEN_REUSE_WINDOW_MS = 10 \* 1000' "$file" 2>/dev/null || return 0
+bun "$(dirname "$0")/convex-auth-server.mjs"
 
-  sed -i.bak 's/REFRESH_TOKEN_REUSE_WINDOW_MS = 10 \* 1000;.*/REFRESH_TOKEN_REUSE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000; \/\/ codecast: widened from 10s to 30 days (reconnect-churn logout fix)/' "$file"
-  rm -f "$file.bak"
-  echo "[convex-auth-reuse-window] Patched $file"
-}
+# ---------------------------------------------------------------------------
+# Patch 7: with SIGN_IN_KEY_SOURCE=kms the library leaves the token unsigned
+# and the action signs it. The rewrite lives in convex-auth-signing.mjs.
 
-for root in "${AUTH_ROOTS[@]}"; do
-  apply_reuse_window_patch "$root/src/server/implementation/refreshTokens.ts"
-  apply_reuse_window_patch "$root/dist/server/implementation/refreshTokens.js"
-done
+bun "$(dirname "$0")/convex-auth-signing.mjs"
 
 # ---------------------------------------------------------------------------
 # Patch 3: Chrome iOS GitHub OAuth.
@@ -139,3 +99,13 @@ bun "$(dirname "$0")/convex-auth-refresh-keep.mjs"
 # lives in convex-auth-refresh.mjs and runs after patch 4.
 
 bun "$(dirname "$0")/convex-auth-refresh.mjs"
+
+# ---------------------------------------------------------------------------
+# Patch 6: a token whose session was removed names nobody, and an emailed code
+# is judged the same whatever address it comes with. The rewrite lives in
+# convex-auth-session.mjs.
+
+bun "$(dirname "$0")/convex-auth-session.mjs"
+
+# Patch 8: the session check above covers tools too.
+bun "$(dirname "$0")/convex-auth-tool-sessions.mjs"

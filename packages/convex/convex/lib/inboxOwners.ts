@@ -15,10 +15,11 @@
 import type { Id } from "../_generated/dataModel";
 import { withCtx, type MemoGet } from "./personNaming";
 import { ownersOf, waitAudience, type SessionOwnerFacts, type WaitAudience } from "@codecast/shared/contracts/sessionOwners";
+import { accessStampFor, authorizedFor } from "./accessKeys";
 import { buildLadder, workspaceAdmins } from "./roleLadder";
 import { checkConversationAccess } from "../privacy";
 import { internal } from "../_generated/api";
-import { waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
+import { finishedChild, HISTORY_IMPORT_INBOX_MS, liftsAskingSession, shouldShowInInbox, waitReachedPeople, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { deadParentAt, humanStarterUser, ownersModelOn, sessionOwnerFactsOf } from "../sessionOwners";
 
 export type InboxOwnerFields = { owners_model: true; implicit_owner: string | null; owner_session_id: string | null };
@@ -28,6 +29,7 @@ type Memo = {
   teams: Map<string, Promise<boolean>>;
   memberships: Map<string, Promise<any[]>>;
   fields: Map<string, Promise<InboxOwnerFields | null>>;
+  items: Map<string, Promise<boolean>>;
 };
 const memos = new WeakMap<object, Memo>();
 
@@ -45,6 +47,7 @@ function memoOf(ctx: { db: any }): Memo {
       teams: new Map(),
       memberships: new Map(),
       fields: new Map(),
+      items: new Map(),
     };
     memos.set(ctx, m);
   }
@@ -58,6 +61,22 @@ export function inboxMemoGet(ctx: { db: any }): MemoGet {
   return withCtx(memoOf(ctx).get, ctx);
 }
 
+// A db.get memoized on the PROMISE for one recompute: rows enrich concurrently,
+// and two rows asking for the same plan, task, workflow run or user must share
+// one read — every duplicate counts against the system-operation budget.
+export function makeMemoGet(ctx: any): MemoGet {
+  const cache = new Map<string, Promise<any>>();
+  return withCtx((id: any) => {
+    const key = id.toString();
+    let hit = cache.get(key);
+    if (!hit) {
+      hit = Promise.resolve(ctx.db.get(id)).catch(() => null);
+      cache.set(key, hit);
+    }
+    return hit;
+  }, ctx);
+}
+
 /** A user's team memberships, read once per call: the scan's team window
  *  (teamOwnerRowsForUser) and the personal owners check share the one read. */
 export function userMembershipsMemo(ctx: { db: any }, userId: Id<"users">): Promise<any[]> {
@@ -68,6 +87,22 @@ export function userMembershipsMemo(ctx: { db: any }, userId: Id<"users">): Prom
     m.memberships.set(String(userId), hit);
   }
   return hit;
+}
+
+/** Drops the plan and the task from an inbox row whose viewer may not open them (canAccessPlan, canAccessTask), whatever
+ *  they are shown of the session. The viewer's teams are the shared read, and each plan or task is judged once per call. */
+export async function stampWorkItems(row: any, session: { active_plan_id?: unknown; active_task_id?: unknown }, viewer: Id<"users">, getDoc: MemoGet): Promise<void> {
+  const ctx = getDoc.ctx;
+  const reads = (table: "plans" | "tasks", id: unknown): Promise<boolean> => {
+    const { items } = memoOf(ctx!);
+    const key = `${viewer}|${id}`;
+    let hit = items.get(key);
+    if (!hit) items.set(key, (hit = Promise.all([getDoc(id).then((item) => accessStampFor(ctx!, table, item)), userMembershipsMemo(ctx!, viewer)])
+      .then(([stamp, teams]) => authorizedFor(stamp, String(viewer), new Set([`user:${viewer}`, ...teams.map((m: any) => `team:${m.team_id}`)])))));
+    return hit;
+  };
+  if (row.active_plan && !(ctx && await reads("plans", session.active_plan_id))) row.active_plan = undefined;
+  if (row.active_task && !(ctx && await reads("tasks", session.active_task_id))) row.active_task = undefined;
 }
 
 /** ownersModelOn for a conversation, read once per team (or per runner, for
@@ -175,12 +210,30 @@ export async function waitAudienceOf(ctx: { db: any }, conv: any, opts: { agentR
  *    (notifications.releaseDeadParentChildren writes it);
  *  - a released subagent its runner did not start (one moved to another
  *    account): the nested seat is its runner's, and the runner is not who
- *    owns it. */
+ *    owns it;
+ *  - a released subagent that reads finished (shared finishedChild), which
+ *    the nested seat leaves out until its wait is stamped. */
 export async function unseatedChild(ctx: { db: any }, conv: any): Promise<boolean> {
   if (conv.parent_released_at == null) return (await deadParentAt(ctx, conv)) != null;
   if (conv.is_subagent !== true) return false;
+  if (finishedChild(conv)) return true;
   const owners = await inboxOwnersOf(ctx, conv);
   return !!owners?.implicit_owner && owners.implicit_owner !== String(conv.user_id);
+}
+
+/** A question of the session's own is open in front of a person: a pending card that lifts it into Questions (shared
+ *  liftsAskingSession), whatever its pin says. */
+export async function askingCard(ctx: { db: any }, conv: any): Promise<boolean> {
+  const cards: any[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).take(50);
+  return cards.some((d) => liftsAskingSession(d) && (d.asked_user_ids === undefined || d.asked_user_ids.length > 0));
+}
+
+// A wait stands on the child: one it told its parent (hand_wake_notified_key,
+// "<message_count>:<state>") with no message since, or one that already
+// reached its people.
+export function standingWait(child: any): boolean {
+  const told = typeof child.hand_wake_notified_key === "string" && Number(child.hand_wake_notified_key.split(":")[0]) === (child.message_count ?? 0);
+  return told || waitReachedPeople(child);
 }
 
 /** The wait reaches its people (waitAudienceOf, never one of `exclude`):
@@ -215,8 +268,9 @@ export async function rerouteEscalatedWait(ctx: { db: any; scheduler?: any }, co
   if (!gone.includes(person) && (await canOpen(ctx, person, conv))) return false;
   await escalateWait(ctx, conv, { exclude: [...new Set([person, ...gone])] });
   // The person who was rung is gone; the episode's new people were not.
-  await ctx.db.patch(conv._id, { needs_input_notified_key: undefined });
-  conv.needs_input_notified_key = undefined;
+  const again = { needs_input_notified_key: undefined, dialog_route: undefined };
+  await ctx.db.patch(conv._id, again);
+  Object.assign(conv, again);
   if (ctx.scheduler) await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
   return true;
 }
@@ -228,10 +282,90 @@ export async function rerouteEscalatedWait(ctx: { db: any; scheduler?: any }, co
  *  The episode key stays: the agent path never reads it, and a wait that
  *  already rang its people does not ring them again (the check's `dup`). */
 export async function rehandWait(ctx: { db: any; scheduler?: any }, conv: any): Promise<void> {
-  const stale = ["wait_up_at", "wait_up_count", "wait_up_person", "hand_wake_notified_key"].filter((k) => conv[k] !== undefined);
+  const stale = ["wait_up_at", "wait_up_count", "wait_up_person", "hand_wake_notified_key", "dialog_route"].filter((k) => conv[k] !== undefined);
   if (stale.length) {
     await ctx.db.patch(conv._id, Object.fromEntries(stale.map((k) => [k, undefined])));
     for (const k of stale) conv[k] = undefined;
   }
   if (ctx.scheduler) await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
+}
+
+// The scan's recent window (conversations scanInboxConversations): which unfiled
+// rows may take a seat, the person's own rows read apart from the agents', and
+// the cut once non-members have left.
+
+/** The filter every recent read applies: live or completed, and not a stale
+ *  history import (isStaleHistoryImport, as the replica's inWorkingSet reads it). */
+export const recentEligible = (now: number) => (q: any) => q.and(
+  q.or(q.eq(q.field("status"), "active"), q.eq(q.field("status"), "completed")),
+  q.or(q.neq(q.field("history_import"), true), q.gte(q.field("updated_at"), now - HISTORY_IMPORT_INBOX_MS)),
+);
+
+/** A row that can be the person's own: listed at all, with no person owner and
+ *  no role that started it. One the viewer owns by an owner row has the owned
+ *  window, and one another person owns must take no seat here. */
+const ownRow = (now: number) => (q: any) => q.and(
+  recentEligible(now)(q),
+  q.or(q.eq(q.field("status"), "active"), q.gt(q.field("message_count"), 0)),
+  q.eq(q.field("owner_user_id"), undefined),
+  q.neq(q.field("role_started"), true),
+  q.eq(q.field("temporary_expired_at"), undefined),
+);
+
+/** The person's own unfiled rows. Under the owners model most of what runs on
+ *  a busy account is an agent's (a role's runs, a lead's workers), and those
+ *  rows leave the scan only after the shared recent window has given them its
+ *  seats: with 200 of them fresher, a session waiting on the person was in no
+ *  list at all. A workflow run's own log is never listed either, and a machine
+ *  that deploys and tests all day writes hundreds. Here the index leaves both
+ *  out, so none of them can take a seat. Two ranges: rows that never had a
+ *  parent, by activity, and top-level rows released from theirs, by release.
+ *  Rows off the model are all the runner's, whatever their role or parent, so
+ *  the shared window serves those, and one whose parent died unreleased. */
+export async function ownPlainRows(ctx: { db: any }, userId: Id<"users">, isSubagent: false | undefined, at: { now: number; cutoff: number; take: number }): Promise<any[]> {
+  const [plain, released] = await Promise.all([
+    ctx.db
+      .query("conversations")
+      .withIndex("by_user_own_unlogged_updated", (q: any) => q
+        .eq("user_id", userId)
+        .eq("is_subagent", isSubagent)
+        .eq("org_role_id", undefined)
+        .eq("parent_conversation_id", undefined)
+        .eq("is_workflow_primary", undefined)
+        .eq("inbox_killed_at", undefined)
+        .eq("inbox_pinned_at", undefined)
+        .eq("inbox_dismissed_at", undefined)
+        .eq("inbox_stashed_at", undefined)
+        .eq("inbox_snoozed_until", undefined)
+        .gte("updated_at", at.cutoff))
+      .order("desc")
+      .filter(ownRow(at.now))
+      .take(at.take),
+    ctx.db
+      .query("conversations")
+      .withIndex("by_user_subagent_released", (q: any) => q.eq("user_id", userId).eq("is_subagent", isSubagent).gte("parent_released_at", at.cutoff))
+      .order("desc")
+      .filter((q: any) => q.and(
+        ownRow(at.now)(q),
+        q.gte(q.field("updated_at"), at.cutoff),
+        q.eq(q.field("org_role_id"), undefined),
+        q.eq(q.field("inbox_killed_at"), undefined),
+        q.eq(q.field("inbox_pinned_at"), undefined),
+        q.eq(q.field("inbox_dismissed_at"), undefined),
+        q.eq(q.field("inbox_stashed_at"), undefined),
+        q.eq(q.field("inbox_snoozed_until"), undefined),
+      ))
+      .take(at.take),
+  ]);
+  return [...plain, ...released];
+}
+
+/** The two recent reads together can hold more than the window: the ids past
+ *  its newest `cap` members, as the shared selection cuts it. `kept` names the
+ *  rows that hold a seat of another kind. */
+export function recentPastCap(read: any[], byId: ReadonlyMap<string, any>, cap: number, kept: (id: string) => boolean): string[] {
+  return [...new Set(read.map((c) => String(c._id)))]
+    .filter((id) => byId.has(id) && shouldShowInInbox(byId.get(id)) && !kept(id))
+    .sort((a, b) => byId.get(b).updated_at - byId.get(a).updated_at)
+    .slice(cap);
 }

@@ -9,14 +9,13 @@ import * as path from "node:path";
 import { carriedStart, recordAccountStart, refusedStart, replayStop } from "./accountStartHold.js";
 import { accountSourcePrefix, removeAccountToken, startAccountProblem, writeAccountToken } from "./ccAccounts.js";
 import { codecastPath } from "./codecastDir.js";
-import { isolatedStartOf, isolatedWorktree, recordIsolatedStart } from "./isolatedStart.js";
+import { isolatedStartOf, recordIsolatedStart } from "./isolatedStart.js";
 import { PendingDeliveryHeldError } from "./pendingDeliveryAdmission.js";
 import { BLANK_START_HOLD_RECHECK_MS, BlankStartHoldError } from "./terminalHold.js";
+import { ACCOUNT_START_SESSION as SESSION, accountStartDaemon, type AccountStartOpts } from "./test-helpers/accountStartDaemon.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { startDaemon } from "./test-helpers/startDaemon.js";
 
 const TOKEN = `sk-ant-oat01-${"a".repeat(95)}`;
-const SESSION = "11111111-2222-4333-8444-555555555555";
 const signIn = (name: string) => writeAccountToken(name, TOKEN);
 
 let dir: IsolatedCodecastDir;
@@ -38,8 +37,7 @@ const spawnArgs = (account: string, more: object = {}) => ({
   cc_account: account, cc_account_required: true, ...more,
 });
 
-
-const daemon = (opts: Parameters<typeof startDaemon>[1] = {}) => startDaemon({ conv: () => conv, repo: () => repo }, opts);
+const daemon = (opts?: AccountStartOpts) => accountStartDaemon({ conv, repo }, opts);
 
 const held = async (run: Promise<unknown>) => {
   const err = await run.then(() => null, (e) => e);
@@ -53,7 +51,7 @@ describe("the first message of a spawn refused for its account", () => {
     await d.start("cmd-1", spawnArgs("nope"));
     const hold = await held(d.deliver());
     expect(hold.holdReason).toBe(
-      'no saved account named "nope" on this machine (saved: none). Sign into it, then run: cast accounts save nope; it is sent within 5 minutes of signing in',
+      'no saved account named "nope" on this machine (saved: none). Sign into it, then run: cast accounts save nope; it is sent within 5 minutes of the account being ready here',
     );
     expect(hold.recheckMs).toBe(BLANK_START_HOLD_RECHECK_MS);
     expect(BLANK_START_HOLD_RECHECK_MS).toBe(5 * 60_000);
@@ -87,6 +85,14 @@ describe("the first message of a spawn refused for its account", () => {
     expect(d.claims).toEqual([]);
   });
 
+  test("moved off the account it named, it reports that account, so the server takes it off the session", async () => {
+    const d = await daemon();
+    const { cc_account: _named, cc_account_required: _required, ...rest } = spawnArgs("pool-a");
+    recordAccountStart(conv, { id: "cmd-1", args: JSON.stringify({ ...rest, cc_account_left: "pool-a" }), at: 1 });
+    await d.deliver();
+    expect(d.results["cmd-1"]).toMatchObject({ cc_account_left: "pool-a" });
+  });
+
   test("starts on the account it named even when the server cannot say which that is", async () => {
     const d = await daemon();
     await d.start("cmd-1", spawnArgs("late"));
@@ -100,7 +106,7 @@ describe("the first message of a spawn refused for its account", () => {
     const d = await daemon();
     recordIsolatedStart(conv, "fix-login");
     await d.start("cmd-1", spawnArgs("late", { isolated: true, worktree_name: "fix-login" }));
-    expect((await held(d.deliver())).holdReason).toContain("within 5 minutes of signing in");
+    expect((await held(d.deliver())).holdReason).toContain("within 5 minutes of the account being ready here");
     signIn("late");
     expect((await d.deliver())?.worktreePath).toEndWith("fix-login");
   });
@@ -667,6 +673,15 @@ describe("the saved start", () => {
     expect(saved()[conv].id).toBe("cmd-1");
     await d.kill("cmd-3", "delete");
     expect(readFileSync(file(), "utf8")).not.toContain(conv);
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("is removed when the move away sends it to the new machine, and kept by a move that does not", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", spawnArgs("work"));
+    await d.release("cmd-2");
+    expect(refusedStart(conv)?.id).toBe("cmd-1");
+    await d.drop("cmd-3", ["cmd-1"]);
     expect(refusedStart(conv)).toBeNull();
   });
 

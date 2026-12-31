@@ -50,7 +50,15 @@ type Gathered = {
   work: any | null;
   pr: any | null;
   gate: any | null;
+  /** The change is part of a trial, whether or not this person may open its task. */
+  trial: boolean;
 };
+
+/** The ship session's name: the change in words. The target's label opens with its id, which a title never carries. */
+export function shipTitle(got: Pick<Gathered, "facts" | "task" | "work" | "pr">): string {
+  const named = { pull_request: got.pr, task: got.task, conversation: got.work }[got.facts.target.kind];
+  return ["Ship", named?.title?.trim()].filter(Boolean).join(" · ").slice(0, 80);
+}
 
 function profileFacts(project: any): ShipProfileFacts | null {
   const p = project?.line_profile;
@@ -137,12 +145,16 @@ export async function gatherShipFacts(ctx: Ctx, userId: Id<"users">, target: Shi
     }
     work ??= shepherd;
     task = pr.task_ids?.length ? await ctx.db.get(pr.task_ids[0]).catch(() => null) : (work?.active_task_id ? await ctx.db.get(work.active_task_id).catch(() => null) : null);
-    if (task && !(await canAccessTask(ctx, userId, task))) task = null;
   }
+  // A task found through its session or pull request is named only to a person who may open it. Its trial still refuses
+  // the press, and its project's profile is not replaced by the one its folder would give.
+  const trial = !!gate?.trial || !!(await trialProjectOf(ctx, task));
+  const inProject = !!task?.project_id;
+  if (target.kind !== "task" && task && !(await canAccessTask(ctx, userId, task))) task = null;
   if (!pr && work) pr = openFirst(await pullRequestsLinkedToConversation(ctx, work._id));
 
   const taskProject = task?.project_id ? await ctx.db.get(task.project_id).catch(() => null) : null;
-  const project = task?.project_id
+  const project = inProject
     ? (taskProject && (await canAccessProject(ctx as any, userId, taskProject)) ? taskProject : null)
     : await projectForPath(ctx, userId, work);
   let projectPath = checkoutOf(work);
@@ -174,7 +186,7 @@ export async function gatherShipFacts(ctx: Ctx, userId: Id<"users">, target: Shi
   };
   // A flow run names the branch its change was frozen on: that snapshot ships, never the work session's live edits.
   if (committedBranch && !pr) Object.assign(facts, { branch: committedBranch, committed: true, sessionShortId: null });
-  return { facts, task, work, pr, gate };
+  return { facts, task, work, pr, gate, trial };
 }
 
 /**
@@ -246,12 +258,12 @@ export async function startShipCore(
   ctx: Ctx,
   userId: Id<"users">,
   target: ShipTarget,
-  opts: { clientKey?: string; requester?: any; decisionId?: string; branch?: string } = {},
+  opts: { clientKey?: string; requester?: any; decisionId?: string; branch?: string; signed_in?: boolean; /** The recorded route (lib/answerRoute.ts). */ agentTab?: boolean } = {},
 ): Promise<StartShipResult> {
   const got = await gatherShipFacts(ctx, userId, target, opts.decisionId, opts.branch);
   if ("error" in got) throw new Error(got.error);
   // A trial's change never ships: its card's answer only records what the person would have done (learning-loop.md LL12).
-  if (got.gate?.trial || (await trialProjectOf(ctx, got.task))) throw new Error("This change is part of a trial: answering records the choice, and nothing ships");
+  if (got.trial) throw new Error("This change is part of a trial: answering records the choice, and nothing ships");
   const plan = resolveShipPlan(got.facts);
   if (plan.blocked) throw new Error(plan.blocked);
   const key = shipTargetKey(got.facts.target);
@@ -262,7 +274,7 @@ export async function startShipCore(
     // The web already answered the card on its own rail (the store's
     // answerDecision, same settle); answer here only when it is still open.
     if (got.gate.status === "pending") {
-      const out = await answerCore(ctx as any, { userId }, { decision_id: String(got.gate._id), answer_index: index });
+      const out = await answerCore(ctx as any, { userId, signed_in: opts.signed_in }, { decision_id: String(got.gate._id), answer_index: index, agent_tab: opts.agentTab });
       if (out?.error && !/already/.test(out.error)) throw new Error(out.error);
     }
     const runId = await ctx.db.insert("ship_runs", {
@@ -282,7 +294,7 @@ export async function startShipCore(
     targetDeviceId,
     projectPath: got.facts.projectPath ?? undefined,
     gitRoot: got.work?.git_root ?? got.facts.projectPath ?? undefined,
-    title: `Ship · ${plan.label}`.slice(0, 80),
+    title: shipTitle(got),
     prompt: shipBrief(plan, got.facts),
     subagentFields: parent ? { parent_conversation_id: parent._id, is_subagent: true } : null,
     spawnerConversationId: opts.requester?._id,

@@ -21,7 +21,7 @@ async function setup() {
     const other = await ctx.db.insert("teams", { name: "Other", created_at: T0 } as any);
     await ctx.db.insert("team_memberships", { user_id: owner, team_id: team, role: "admin", joined_at: T0 } as any);
     await ctx.db.insert("api_tokens", { user_id: owner, token_hash: await hashToken(TOKEN), name: "cli", created_at: T0, last_used_at: T0 } as any);
-    const task = await ctx.db.insert("tasks", { short_id: "ct-7", title: "a problem", status: "in_progress", created_at: T0, updated_at: T0 } as any);
+    const task = await ctx.db.insert("tasks", { short_id: "ct-7", title: "a problem", user_id: owner, team_id: team, workspace: `team:${team}`, status: "in_progress", created_at: T0, updated_at: T0 } as any);
     return { owner, team, other, task, workspace: `team:${team}` };
   });
   const run = (o: { node?: string; flow?: string; status?: string; workspace?: string; at?: number; harm?: number; preview?: string } = {}) => t.run((ctx) => ctx.db.insert("workflow_runs", {
@@ -67,6 +67,13 @@ describe("workflow_runs.listRunsAtStations", () => {
     const [bare] = (await read()).runs;
     expect(bare.results).toEqual({});
     expect("task_short_id" in bare).toBe(false);
+  });
+
+  test("a task that went to its owner's own workspace is not named to the team that reads the run", async () => {
+    const { t, ids, run, read } = await setup();
+    await run();
+    await t.run((ctx) => ctx.db.patch(ids.task, { workspace: `user:${ids.owner}` } as any));
+    expect((await read({ tasks: true })).runs[0].task_short_id).toBeNull();
   });
 
   test("stops before a query's read limit and says the answer is not whole", async () => {

@@ -59,12 +59,13 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function bootAndCrash(extraEnv: Record<string, string> = {}): Promise<number | null> {
-  child = spawn(process.execPath, [daemonEntry], {
+async function bootAndCrash(extraEnv: Record<string, string> = {}): Promise<number | string | null> {
+  const booted = child = spawn(process.execPath, [daemonEntry], {
     env: { ...personEnv(process.env), HOME: dir, CODECAST_DIR: dir, CODECAST_NO_AUTOSTART: "1", NO_COLOR: "1", NODE_ENV: "production", ...extraEnv },
     stdio: "ignore",
   });
-  return childDone(child);
+  // A daemon ended by a signal has no exit code; name the signal, so a failure says what ended it.
+  return (await childDone(booted)) ?? booted.signalCode;
 }
 
 // The local log always has the crash, so a report that never arrives is the switch's doing and not a boot that went elsewhere.

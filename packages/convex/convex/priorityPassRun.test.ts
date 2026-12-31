@@ -435,6 +435,50 @@ describe("what a pass may read, and how far", () => {
     expect(model.prompts[1]).not.toContain("already read once");
   });
 
+  describe("beside the call listener, whose runs share its table", () => {
+    /** A listener run for Ana in the pair, at the cursor its gate read. */
+    const listen = (w: Awaited<ReturnType<typeof world>>, fields: Record<string, unknown> = {}) => w.t.run(async (ctx) => {
+      const transcript_id = await ctx.db.insert("transcripts", { room_key: "channel:x", team_id: w.acme, started_by: w.ana, status: "ended", started_at: 1, routes: [], last_seq: 0, short_id: "cl-5" } as any);
+      return ctx.db.insert("priority_pass_runs", { user_id: w.ana, workspace: w.team, started_at: Date.now(), finished_at: Date.now(), status: "ok", cursor_at: w.now - 20 * 60_000, model: "m", cost_usd: 0.01, transcript_id, counts: { created: 0, updated: 0, merged: 0, mapped_sessions: 0 }, ...fields } as any);
+    });
+
+    test("a message synced late, before a listener run, is still read by the next pass", async () => {
+      const w = await world();
+      await w.send(w.ana, w.teamConv, w.now - 8 * 60_000, "already read once");
+      await new Promise((r) => setTimeout(r, 5));
+      expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
+      await w.send(w.ana, w.teamConv, w.now - 7 * 60_000, "synced late");
+      await new Promise((r) => setTimeout(r, 5));
+      await listen(w, { cursor_at: (await w.runs()).at(-1)!.cursor_at });
+      expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
+      expect(model.prompts[1]).toContain("synced late");
+    });
+
+    test("thirty listener runs since the last pass do not hide its cursor", async () => {
+      const w = await world();
+      await w.t.run((ctx) => ctx.db.insert("priority_pass_runs", { user_id: w.ana, workspace: w.team, started_at: w.now - DAY, finished_at: w.now - DAY, status: "ok", cursor_at: w.now - DAY, model: "m", counts: { created: 0, updated: 0, merged: 0, mapped_sessions: 0 } } as any));
+      for (let i = 0; i < 31; i++) await listen(w, { cursor_at: 5 });
+      expect((await w.t.query(pass.passGate, { user_id: w.ana, workspace: w.team })).cursor_at).toBe(w.now - DAY);
+    });
+
+    test("a listener that finishes while a pass reads does not discard the pass", async () => {
+      const w = await world();
+      const plan: MergePlan = { creates: [{ ref: "new-1", first_seen_at: 1, title: "Grader", summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, written_at: 1 }], updates: [], merges: [], sessions: [{ session: "jx7team", priority: "new-1" }], unmap: [], notes: [], rewritten: [] };
+      const started_at = Date.now() - 1_000;
+      await listen(w);
+      expect(await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at, from_cursor: 50, cursor_at: 200, model: "m", plan })).toMatchObject({ created: 1 });
+    });
+
+    test("a pass due while a listener runs goes ahead, on the first catch-up's allowance when no pass finished yet", async () => {
+      const w = await world();
+      await w.send(w.ana, w.teamConv, w.now - H, "grader work");
+      await listen(w);
+      await listen(w, { status: "running" });
+      expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
+      expect((await w.runs()).filter((r: any) => !r.transcript_id)).toEqual([expect.objectContaining({ status: "ok", catch_up: true })]);
+    });
+  });
+
   test("a pair whose window is full of another workspace's activity is swept, and its pass moves the cursor past it", async () => {
     const w = await world();
     await w.t.run(async (ctx) => {
@@ -603,7 +647,7 @@ describe("what a pass may read, and how far", () => {
       });
       return { used, found };
     };
-    expect(await read()).toEqual({ used: ["by_user_workspace_status"], found: false });
+    expect(await read()).toEqual({ used: ["by_user_workspace_status_transcript"], found: false });
     await w.t.run((ctx) => ctx.db.insert("priority_pass_runs", run(5000, "ok") as any));
     expect((await read()).found).toBe(true);
   });

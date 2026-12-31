@@ -1,0 +1,253 @@
+// The agent and account a trigger's runs launch on, as the backend holds them: what a write may set (the refusal the
+// CLI and the apps share, contracts/triggerAgent) and what a daemon too old to honor them is told. A pin is a choice
+// about who pays, so a run never starts on another account because a machine could not read it.
+import { type Infer, v } from "convex/values";
+import { isHostedAgentType } from "@codecast/shared/contracts";
+import { OLD_DAEMON_PIN_ERROR, TRIGGER_PROFILE_FIELDS, definitionGoneReason, isPinFailure, type TriggerAgentChoice, type TriggerDefinitionLimits, type TriggerPins, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerHasNewProfile, triggerHasPin, triggerNeedsNewDaemon, triggerProfileFieldOf, triggerRefusalOf, triggerRunsInSession } from "@codecast/shared/contracts/triggerAgent";
+import type { Doc, Id } from "../_generated/dataModel";
+import { heldKeysFor, workspaceKey } from "./access";
+import { type TaskCtx, parkedRunKept, patchTask, rewriterOf } from "./agentTaskRows";
+
+/** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
+ *  that sets none of them has nothing to check. */
+export function refuseTaskAgent(choice: TriggerAgentChoice, plain = false): void {
+  if (isHostedAgentType(choice.agent_type)) return;
+  const refusal = triggerRefusalOf(choice); // an app's person reads the plain sentence, the command line the one that names its flags
+  if (refusal) throw new Error(plain ? refusal.plain : refusal.cli);
+}
+
+/** A trigger that runs inside a session (bound with --for, a project's main session, a role's seat) is a turn of that
+ *  session, which keeps the account and profile it already runs on: a pin there would be stored and ignored. Throws
+ *  when the trigger has one. */
+export function refusePinInSession(t: TriggerPins & {
+  originating_conversation_id?: unknown;
+  role_id?: unknown;
+  project_id?: unknown;
+  project_spawn?: boolean | null;
+}): void {
+  if (!triggerHasPin(t)) return;
+  if (triggerRunsInSession(t)) {
+    throw new Error("A trigger that runs inside a session keeps the account that session runs on, so it takes no --account or --profile: add --spawn to start a fresh session for each run, or remove the pin");
+  }
+}
+
+/** A trigger as another person sees it: which account or profile pays for its runs is its owner's business (a
+ *  conversation keeps the same to its owner), so the names go, a bare `pinned` says there is one, and a failed run's
+ *  summary that names them is worded without. The owner's own row is returned as it is. Every path that returns a
+ *  trigger or one of its edit snapshots goes through this. */
+export function pinsForViewer<T extends TriggerPins & { last_run_summary?: string | null }>(row: T, isOwn: boolean): T & { pinned?: true } {
+  if (isOwn) return row;
+  const rest: Record<string, unknown> = { ...(row as Record<string, unknown>) };
+  for (const field of PIN_FIELDS) delete rest[field];
+  const summary = runSummaryForOthers(row.last_run_summary, row);
+  const hidden = { ...rest, ...(row.last_run_summary ? { last_run_summary: summary } : {}) };
+  return (triggerHasPin(row) ? { ...hidden, pinned: true } : hidden) as unknown as T & { pinned?: true };
+}
+
+/** Every field a trigger row holds a pin in: the account, and one profile per client. */
+export const PIN_FIELDS = ["cc_account", ...TRIGGER_PROFILE_FIELDS] as const;
+type PinField = (typeof PIN_FIELDS)[number];
+
+/** The pins a write carries, with "" (the edit's way to clear one) read as none. */
+export function pinsOf(args: TriggerPins): { [K in PinField]?: string } {
+  const out: { [K in PinField]?: string } = {};
+  for (const field of PIN_FIELDS) if (args[field]?.trim()) out[field] = args[field]!.trim();
+  return out;
+}
+
+/** The pin fields a write may carry: `profile` is `--profile`, whose kind follows the agent the trigger runs. */
+export const PIN_ARGS = { cc_account: v.optional(v.string()), claude_profile: v.optional(v.string()), codex_profile: v.optional(v.string()), opencode_profile: v.optional(v.string()), profile: v.optional(v.string()) };
+export type PinArgs = TriggerPins & { profile?: string };
+
+/** `profile` and a named client's profile in one write are two answers to one question, so neither is picked. */
+function refuseTwoProfiles(args: PinArgs): void {
+  const named = args.profile === undefined ? undefined : TRIGGER_PROFILE_FIELDS.find((f) => args[f] !== undefined);
+  if (named) throw new Error(`Pass profile or ${named}, not both`);
+}
+
+/** A create's `profile` (`--profile <id>`) as the field of the client the trigger runs: claude's, opencode's or codex's
+ *  own, by the agent it names or the definition it runs as. A client with no profiles gets claude's, which the refusal
+ *  then says is for claude runs. */
+export async function withProfileField<T extends PinArgs & { agent_type?: string | null; agent_definition?: string | null }>(ctx: { db: any }, userId: Id<"users">, args: T): Promise<Omit<T, "profile">> {
+  refuseTwoProfiles(args);
+  const { profile: given, ...rest } = args;
+  const profile = given?.trim();
+  if (!profile) return rest;
+  const agent = args.agent_type || (args.agent_definition ? await definitionClientOf(ctx, userId, args.agent_definition) : undefined);
+  return { ...rest, [triggerProfileFieldOf(agent)]: profile };
+}
+
+/** What an edit's pin arguments set on the row: `""` clears one, and `profile` (`--profile`) sets the profile of the
+ *  client the trigger will run (the agent this edit names, else the stored one, else the definition's) and clears the
+ *  profiles of the others, so changing the agent and the profile in one edit leaves nothing of the old client behind.
+ *  An edit of the agent alone keeps the old client's profile, which the refusal then names. */
+export async function pinPatchOf(ctx: { db: any }, task: Pick<Doc<"agent_tasks">, "user_id" | "agent_type" | "agent_definition">, args: PinArgs & { agent_type?: string; agent_definition?: string }): Promise<{ [K in PinField]?: string | undefined }> {
+  refuseTwoProfiles(args);
+  const patch: { [K in PinField]?: string | undefined } = {};
+  for (const field of PIN_FIELDS) if (args[field] !== undefined) patch[field] = args[field]!.trim() || undefined;
+  if (args.profile === undefined) return patch;
+  const definition = args.agent_definition !== undefined ? args.agent_definition : task.agent_definition;
+  const agent = (args.agent_type !== undefined ? args.agent_type : task.agent_type) || (definition ? await definitionClientOf(ctx, task.user_id, definition) : undefined);
+  for (const field of TRIGGER_PROFILE_FIELDS) patch[field] = undefined;
+  patch[triggerProfileFieldOf(agent)] = args.profile.trim() || undefined;
+  return patch;
+}
+
+/** The pins a row holds, as the snapshot of an edit keeps them. */
+export const pinSnapshotOf = (t: TriggerPins): { [K in PinField]?: string } => Object.fromEntries(PIN_FIELDS.map((f) => [f, t[f] ?? undefined]));
+
+/** The keys of an edit that change what a run launches on or as, which the refusal and a parked run read. */
+export const PIN_AND_AGENT_KEYS: readonly string[] = ["agent_type", "mode", ...PIN_FIELDS, "agent_definition"];
+
+// The client a trigger's `--as` definition names, read when the run is claimed. A trigger that names a definition and
+// no agent stores no agent_type, so what runs follows the definition as it is now, edited or not.
+/** The definition `name` the user can see (their personal one first, as `agent_definitions.resolve` orders them): the
+ *  client it names and what it limits, or undefined when it does not exist. */
+export async function definitionOf(ctx: { db: any }, userId: Id<"users">, name: string): Promise<(TriggerDefinitionLimits & { id: string; agent?: string }) | undefined> {
+  const personal = workspaceKey({ type: "personal", userId });
+  const keys = await heldKeysFor(ctx as any, userId);
+  for (const key of [personal, ...[...keys].filter((k) => k !== personal)]) {
+    const row: any | null = await ctx.db
+      .query("agent_definitions")
+      .withIndex("by_workspace_name", (q: any) => q.eq("workspace", key).eq("name", name))
+      .first();
+    if (row) return { id: String(row._id), name, agent: row.agent ?? undefined, mode: row.mode, tools: row.tools, disallowed_tools: row.disallowed_tools, subagents: row.subagents };
+  }
+  return undefined;
+}
+
+/** The `agent` of the definition `name`, or undefined when it names none or does not exist. */
+export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, name: string): Promise<string | undefined> {
+  return (await definitionOf(ctx, userId, name))?.agent;
+}
+
+/** The trigger as a claim hands it to the daemon, and what the run it starts or resumes may do. One answer for the first
+ *  claim, a retried one and the old-daemon check, so they cannot differ on it. A run parked at a limit is resumed only
+ *  while it is still what the trigger starts (parkedRunKept): otherwise the parked session is dropped and the run starts
+ *  fresh on the trigger's settings as they are now. */
+export async function claimView(ctx: TaskCtx, task: Doc<"agent_tasks">) {
+  const definition = task.agent_definition ? await definitionOf(ctx, task.user_id, task.agent_definition) : undefined;
+  const agent = task.agent_type ?? definition?.agent;
+  const kept = await parkedRunKept(ctx, task, triggerClientOf(agent));
+  return { row: { ...task, parked_run_session_uuid: kept ? task.parked_run_session_uuid : undefined, ...kept }, agent, definition };
+}
+
+/** What a daemon says of itself when it polls or claims: `run_pins` that it keeps a trigger's account and Claude profile pins,
+ *  and `profile_pins` that it also knows the Codex and OpenCode ones (a daemon without it would start such a run on the
+ *  machine's own login, so it is told what an older one is told). */
+export type DaemonSays = { run_pins?: boolean; profile_pins?: boolean };
+export const DAEMON_SAYS_ARGS = { run_pins: v.optional(v.boolean()), profile_pins: v.optional(v.boolean()) };
+const honors = (says: DaemonSays, task: TriggerPins): boolean => !!says.run_pins && (!triggerHasNewProfile(task) || !!says.profile_pins);
+
+/** Why a daemon that did not say it honors pins may not start this trigger, as the summary its log gets, or null. */
+function oldDaemonRefusal(task: Doc<"agent_tasks">, { row, agent, definition }: Awaited<ReturnType<typeof claimView>>): string | null {
+  if (task.originating_conversation_id) return null;
+  const named = triggerClientOf(agent);
+  const limited = triggerAgentRefusal({ agent_type: named === null ? "claude" : agent, storedAgent: task.agent_type, mode: task.mode, ...pinsOf(row), existing: true, definition });
+  // An older daemon writes the run's script by the stored agent: exactly `codex` is Codex and all else is Claude. A Codex
+  // run it is told of any other way (the definition's agent, a stored "Codex") it starts wrong, or on Claude.
+  const misread = named === "codex" && task.agent_type !== "codex";
+  if (misread || !!limited || triggerNeedsNewDaemon({ ...row, agent_type: agent })) return `Failed: ${OLD_DAEMON_PIN_ERROR}`;
+  // An older daemon would run without the definition, and without the read-only mode it set.
+  return task.agent_definition && !definition ? `Failed: ${definitionGoneReason(task.agent_definition)}` : null;
+}
+
+const saysRefusal = (task: Doc<"agent_tasks">, summary: string): boolean => task.last_run_summary === summary && task.last_run_failed === true;
+
+/** What a due trigger is to the daemon that polls. "run" is handed out. A daemon that did not say it honors pins starts only
+ *  the first few rows it is given, so one it may not start is never among them: "tell" is handed out behind the rest,
+ *  once, so that its claim puts the reason on the trigger's log, and "skip" has it there already. */
+export async function dueFor(ctx: TaskCtx, task: Doc<"agent_tasks">, says: DaemonSays): Promise<"run" | "tell" | "skip"> {
+  if (honors(says, task)) return "run";
+  const refusal = oldDaemonRefusal(task, await claimView(ctx, task));
+  return !refusal ? "run" : saysRefusal(task, refusal) ? "skip" : "tell";
+}
+
+/** A claim by a daemon that did not say it honors pins, of a trigger the newer clients made (its agent, possibly the one its
+ *  definition names now, its pin or the pin of the run it resumes, or limits its client cannot hold): the run is not started
+ *  and the failure is on the trigger's log. The schedule is left alone, because the trigger is any machine's to run and
+ *  another one on a newer codecast must still find it due. The note is written once, not on every poll of the old one. */
+export async function refusedForOldDaemon(ctx: TaskCtx, task: Doc<"agent_tasks">, says: DaemonSays, view: Awaited<ReturnType<typeof claimView>>): Promise<boolean> {
+  const summary = honors(says, task) ? null : oldDaemonRefusal(task, view);
+  if (!summary) return false;
+  if (!saysRefusal(task, summary)) await patchTask(ctx, task, { last_run_summary: summary, last_run_failed: true });
+  return true;
+}
+
+/** What a copy of a trigger says of its original: which one it is, and the pin the person reviewed (none for a copy that is
+ *  to run unpinned). */
+export const copyOfValidator = v.object({ task_id: v.id("agent_tasks"), cc_account: v.optional(v.string()), claude_profile: v.optional(v.string()), codex_profile: v.optional(v.string()), opencode_profile: v.optional(v.string()) });
+
+/** What the web's create says of the pin: the one the person picked, or for a copy that keeps its original's, `copy_of`. */
+export const CREATE_PIN_ARGS = { cc_account: v.optional(v.string()), claude_profile: v.optional(v.string()), codex_profile: v.optional(v.string()), opencode_profile: v.optional(v.string()), copy_of: v.optional(copyOfValidator) };
+
+/** A copy of a trigger, with the pin the person reviewed. The pin is taken only while the original, their own, still has
+ *  exactly that one, read in the transaction that writes the copy: a pin is a choice about who pays, so one that moved or
+ *  went is reviewed again. The definition must be the one the original runs as, since it may be what makes it read-only:
+ *  a copy that cannot see it, or would find another of the same name, is refused. What the copy is must be runnable. */
+export async function copiedWithPins<T extends { agent_type?: string | null; mode?: string | null; agent_definition?: string | null }>(ctx: { db: any }, userId: Id<"users">, args: T, from: Infer<typeof copyOfValidator> | undefined): Promise<T> {
+  const original = from ? await ctx.db.get(from.task_id) : null;
+  const reviewed = pinsOf(from ?? {});
+  if (triggerHasPin(reviewed)) {
+    const now: TriggerPins = original && String(original.user_id) === String(userId) ? pinsOf(original) : {};
+    if (PIN_FIELDS.some((field) => now[field] !== reviewed[field])) {
+      throw new Error("What the original trigger runs on changed after you reviewed this copy, so nothing was set. Check what the copy runs on and set it again");
+    }
+  }
+  if (from && args.agent_definition) {
+    const mine = await definitionOf(ctx, userId, args.agent_definition);
+    const theirs = original?.agent_definition === args.agent_definition && String(original.user_id) !== String(userId) ? await definitionOf(ctx, original.user_id, args.agent_definition) : mine;
+    if (!mine || theirs?.id !== mine.id) throw new Error(`The agent definition "${args.agent_definition}" this trigger runs as is not one you have, so a copy would run without its limits. Nothing was set`);
+  }
+  // One of them at most: a pin picked for the copy is not the original's, so a request with both says two things about who pays.
+  const picked = pinsOf(args as TriggerPins);
+  if (Object.keys(picked).length && Object.keys(reviewed).length) throw new Error("A copy keeps its original's pin or takes another one, not both. Nothing was set");
+  const copy = { ...args, ...reviewed };
+  await refuseTaskAgentFor(ctx, userId, copy, true);
+  return copy;
+}
+
+/** refuseTaskAgent with the trigger's definition read in: a read-only mode or tool limits the definition carries must
+ *  hold on the client the run lands on, which the definition may name itself when the trigger names none. */
+export async function refuseTaskAgentFor(
+  ctx: { db: any },
+  userId: Id<"users">,
+  choice: TriggerPins & { agent_type?: string | null; mode?: string | null; agent_definition?: string | null; existing?: boolean },
+  plain = false,
+): Promise<void> {
+  const definition = choice.agent_definition ? await definitionOf(ctx, userId, choice.agent_definition) : undefined;
+  refuseTaskAgent({ ...choice, agent_type: choice.agent_type || definition?.agent, storedAgent: choice.agent_type, definition }, plain);
+}
+
+// What a trigger runs and where are one account's (ct-96220): the precheck is
+// a shell command its daemon runs, the home and target are the sessions it
+// lands in, and the prompt, agent, checkout and permissions are what a run
+// starts with. The event it waits for is read as that account too: a channel,
+// mail or messages the editor may not see. Anyone who may manage a trigger
+// still pauses, cancels, runs, reschedules and retitles it; a person changing
+// what it runs must be the account rewriterOf names. The server's own rewrites
+// of a role's routines (a prompt brought up to date) are not a person's and pass.
+const RUN_FIELD_WORDS: Record<string, string> = {
+  watch: "watch priority", precheck: "precheck", precheck_mode: "precheck", originating_conversation_id: "the session it runs in", target_conversation_id: "the thread it posts to",
+  prompt: "prompt", agent_type: "agent", model: "model", agent_definition: "agent definition", cc_account: "account", claude_profile: "profile", codex_profile: "profile", opencode_profile: "profile", project_path: "checkout", mode: "permissions",
+  created_device_id: "machine", event_filter: "event",
+};
+
+export async function assertMayRewrite(ctx: TaskCtx, task: Doc<"agent_tasks">, changed: string[], userId: Id<"users">): Promise<void> {
+  const words = [...new Set(changed.map((k) => RUN_FIELD_WORDS[k]).filter(Boolean))];
+  if (!words.length) return;
+  const rewriter = await rewriterOf(ctx, task);
+  if (String(rewriter.userId) === String(userId)) return;
+  const what = words.join(", ");
+  throw new Error(rewriter.seat
+    ? `Only the account running this role's session can change its ${what}: it runs on that machine`
+    : `Only the trigger's owner can change its ${what}: it runs on their machine`);
+}
+
+/** A failed run's detail as the arming session reads it, which a team may see: a pin failure names the owner's
+ *  account or profile and the accounts they saved, so it says only that the pin was not available. Any other failure keeps
+ *  its words, without the pin's name. The trigger's own
+ *  log keeps the names (only its owner reads it, `runSummaryForOthers` scrubs it for everyone else). */
+export function failureForArmingSession(task: TriggerPins, detail: string | undefined): string | undefined {
+  return detail && isPinFailure(detail) ? "the account or profile this trigger is pinned to was not available" : runSummaryForOthers(detail, task);
+}

@@ -164,6 +164,7 @@ export const TOKEN = "r".repeat(64);
 const modules = {
   "./_generated/server.ts": () => import("./_generated/server"),
   "./syncOutbox.ts": () => import("./syncOutbox"),
+  "./closedPictures.ts": () => import("./closedPictures"),
   "./callRecordings.ts": () => import("./callRecordings"),
   "./callRecordingStart.ts": () => import("./callRecordingStart"),
   "./vendorCoverage.ts": () => import("./vendorCoverage"),

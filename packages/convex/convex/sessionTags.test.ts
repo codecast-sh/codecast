@@ -182,3 +182,28 @@ describe("tagging a teammate into a session", () => {
     expect(await typeable(t, out, session)).toBe(false);
   });
 });
+
+describe("someone brought in who then left the team", () => {
+  const leave = (t: any, user: any) => t.run(async (ctx: any) => { for (const m of await ctx.db.query("team_memberships").collect()) if (m.user_id === user) await ctx.db.delete(m._id); });
+  const openLink = (t: any, user: any, session: any) => t.run(async (ctx: any) => {
+    await ctx.db.patch(session, { share_token: "tok" });
+    await ctx.db.insert("share_redemptions", { conversation_id: session, user_id: user, token: "tok", created_at: 1 });
+  });
+
+  test("reads through the share link like anyone, and types again only once the runner approves them anew", async () => {
+    const { t, ada, cy, session } = await world({ is_private: true });
+    await bring(t, ada, session, [cy]);
+    await openLink(t, cy, session);
+    expect(await typeable(t, cy, session)).toBe(true);
+    await leave(t, cy);
+    expect(await reads(t, cy, session)).toBe("shared");
+    expect(await typeable(t, cy, session)).toBe(false);
+    const as = (user: any) => t.withIdentity({ subject: `${user}|session` } as any);
+    expect(await as(cy).query(api.collab.mySendAccess, { conversation_id: String(session) })).toEqual({ level: "shared" });
+    const asked: any = await as(cy).mutation(api.collab.requestSendAccess, { conversation_id: String(session) });
+    expect(asked.level).toBe("requested");
+    expect(await typeable(t, cy, session)).toBe(false);
+    await as(ada).mutation(api.collab.decideSendAccess, { grant_id: asked.grant_id, allow: true });
+    expect(await typeable(t, cy, session)).toBe(true);
+  });
+});

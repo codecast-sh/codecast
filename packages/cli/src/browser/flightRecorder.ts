@@ -26,6 +26,7 @@ import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
 import { resolveCastInvocation } from "../castInvocation.js";
 import { spawn } from "../proc.js";
+import { listenPrivately } from "../privateSocket.js";
 import { CdpConnection, type CdpClient } from "./cdp.js";
 import { imageSize } from "./shotFile.js";
 import type { Command } from "commander";
@@ -365,8 +366,7 @@ export async function runRecorder(cfg: RecorderConfig, connect: (url: string) =>
     });
     sock.on("error", () => {});
   });
-  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(cfg.sock, () => resolve()));
-  fs.chmodSync(cfg.sock, 0o600);
+  await listenPrivately(server, cfg.sock);
   fs.writeFileSync(cfg.state, JSON.stringify(state), { mode: 0o600 });
 
   await done;

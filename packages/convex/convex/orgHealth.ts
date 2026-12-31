@@ -5,7 +5,7 @@ import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
 import { api } from "./_generated/api";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
-import { scopedFetch } from "./data";
+import { rowsOfWorkspace, scopedFetch } from "./data";
 import { collectOrgSessions, computeScopeFeed, requireWorkspaceCaller, resolveScope, sessionsInScope, stateOf, waitingSinceOf, type OrgScan, type ResolvedScope } from "./org";
 import { findRoleRoutineInAnyStatus } from "./lib/orgRoutine";
 import { parseStandingSection } from "@codecast/shared/contracts/briefStanding";
@@ -19,10 +19,11 @@ import { ownsWork, projectsWithoutAnOwnerAmongWatchers } from "@codecast/shared/
 import { atCap, capacity, capacityFlags, DAILY_CAP_KEYS, type HealthFlag, isOverloaded, overloadDetails, overloadRatio, type RoleLedger, type RoleLoad } from "@codecast/shared/contracts/orgCapacity";
 import { computeReportingPeople } from "./orgGoals";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
-import { activityPlanOf, computeStale, type ActivityCommit, type ActivitySession } from "./lib/orgActivity";
+import { activityPlanOf, computeStale, type ActivitySession } from "./lib/orgActivity";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { approxMessageBytes, isNavigableUserMessage, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
-import { roleCharterOf } from "./lib/roleCharter";
+import { shownCharterOf } from "./lib/roleCharter";
+import { NOBODY, openRoleDoc, type RoleDocViewer } from "./lib/roleDocs";
 import { teamRooms } from "./chatAccess";
 import { roleReportsOf } from "./orgPeople";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
@@ -90,6 +91,59 @@ export function latestEventAnywhere(tasks: any[], plans: any[], scan: OrgScan): 
   return latest;
 }
 
+/** What a scope holds, over a workspace's rows already read: its projects, the
+ *  plans it names and every plan of its projects, and the tasks filed under
+ *  either (org.resolveScope's rule, without its index reads). */
+export function scopeItemsOf(scope: any, rows: { projects: ReadonlySet<string>; plans: any[]; tasks: any[] }): { projectIds: Set<string>; plans: any[]; tasks: any[] } {
+  const ids = scopeIds(scope ?? { project_ids: [], plan_ids: [] });
+  const projectIds = new Set(ids.project_ids.filter((id) => rows.projects.has(id)));
+  const named = new Set(ids.plan_ids);
+  const plans = rows.plans.filter((p) => named.has(String(p._id)) || (p.project_id && projectIds.has(String(p.project_id))));
+  const planIds = new Set(plans.map((p) => String(p._id)));
+  const tasks = rows.tasks.filter((t) => (t.project_id && projectIds.has(String(t.project_id))) || (t.plan_id && planIds.has(String(t.plan_id))));
+  return { projectIds, plans, tasks };
+}
+/** The newest change among a scope's tasks and plans. */
+export function latestItemOf(items: { plans: any[]; tasks: any[] }): number | null {
+  let latest: number | null = null;
+  const see = (t: number | undefined | null) => { if (t && (latest === null || t > latest)) latest = t; };
+  for (const t of items.tasks) see(t.updated_at);
+  for (const p of items.plans) see(p.updated_at ?? p._creationTime);
+  return latest;
+}
+/** A scope's last event from rows in hand: `latest` (latestItemOf) and the
+ *  sessions in scope by the feed's session rule (org.sessionsInScope over the
+ *  scan), so no role costs a second read of its scope: resolveScope takes every
+ *  plan and task its projects ever had, whole, and one query over all roles
+ *  passes the read limit (ct-121353). */
+export async function lastScopeEventOf(ctx: Ctx, owner: { userId: Id<"users">; teamId?: Id<"teams"> }, role: any, items: { projectIds: Set<string>; plans: any[]; tasks: any[] }, latest: number | null, now: number, scan: OrgScan): Promise<number | null> {
+  const see = (t: number | undefined | null) => { if (t && (latest === null || t > latest)) latest = t; };
+  const pseudo: ResolvedScope = { userId: owner.userId, teamId: owner.teamId, role, scope: role.scope ?? { project_ids: [], plan_ids: [] }, projects: Array.from(items.projectIds).map((id) => ({ _id: id })), plans: items.plans, tasks: items.tasks };
+  for (const { session } of await sessionsInScope(ctx, pseudo, now, scan)) see(session.updated_at);
+  // The rows in hand are the open ones and the window's changes. A scope whose
+  // last task closed before it has neither, and would read as "never had an
+  // event": ask each scope project and plan for its newest task (one row each)
+  // before falling back to the seat's age.
+  if (latest === null) {
+    for (const pid of items.projectIds) see(await newestTaskAt(ctx, owner, ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", pid))));
+    for (const p of items.plans) see(await newestTaskAt(ctx, owner, ctx.db.query("tasks").withIndex("by_plan_id", (q: any) => q.eq("plan_id", p._id))));
+  }
+  return latest;
+}
+/** Rows passed over in search of one this workspace may read. */
+const NEWEST_TASK_WALK = 50;
+/** When the newest task of a project or plan changed. Those indexes hold every
+ *  workspace's rows, a teammate's private task among them, so the walk stops at
+ *  the first active task of the owner's own workspace. */
+async function newestTaskAt(ctx: Ctx, owner: { userId: Id<"users">; teamId?: Id<"teams"> }, query: any): Promise<number | null> {
+  let walked = 0;
+  for await (const row of query.order("desc")) {
+    if (isActiveTask(row) && (await rowsOfWorkspace(ctx, owner, [row])).length) return row.updated_at ?? null;
+    if (++walked >= NEWEST_TASK_WALK) break;
+  }
+  return null;
+}
+
 /** A role's last scope event and its wake log over the week. One reading for
  *  org.health and the analyzer inputs: the idle rule is the model's
  *  `idle_days` over the seat's age when it never had an event, and
@@ -139,8 +193,6 @@ const isOpen = (t: any) => t.status !== "done" && t.status !== "dropped";
 /** A plan no longer carrying work: done, dropped or abandoned. */
 const PLAN_CLOSED = new Set(["done", "dropped", "abandoned"]);
 const bump = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
-
-export const ACTIVITY_COMMITS_PER_REPO = 500;
 
 /** When the standing session was told something inside the window: the
  *  timestamps of its inbound turns, newest first, capped. This is what the load
@@ -245,7 +297,7 @@ export async function readWorkTasks(ctx: Ctx, userId: Id<"users">, teamId: Id<"t
  *  list fails the tests rather than prod. */
 // The four board fields (source, promoted, assignee, triage_status) are what
 // isOnProjectBoard reads: the analyzer's activity part takes its tasks in this
-// shape too (orgInit analysisPart "worktasks"), and coverage counts only
+// shape too (orgInputPages), and coverage counts only
 // board rows.
 export const HEALTH_TASK_FIELDS = ["_id", "_creationTime", "short_id", "title", "status", "execution_status", "plan_id", "project_id", "updated_at", "conversation_ids", "source", "promoted", "assignee", "triage_status"] as const;
 export type HealthTask = { [K in (typeof HEALTH_TASK_FIELDS)[number]]?: any };
@@ -256,14 +308,6 @@ export function slimHealthTask(t: any): HealthTask {
 }
 /** A WorkTasks read with each row cut to the fields health reads. */
 export const slimWorkTasks = (work: WorkTasks): WorkTasks => ({ ...work, tasks: work.tasks.map(slimHealthTask) });
-
-/** The repos the scanned sessions touch (org-staffing.md S9): where to read
- *  the commit history from. */
-export function reposFromScan(scan: OrgScan): string[] {
-  const s = new Set<string>();
-  for (const { raw } of scan.sessions.values()) { const r = extractRepoFromRemoteUrl(raw.git_remote_url); if (r) s.add(r); }
-  return Array.from(s);
-}
 
 /** The scan's sessions as the activity computation reads them. */
 export function activitySessionsFromScan(scan: OrgScan): ActivitySession[] {
@@ -280,42 +324,6 @@ export function activitySessionsFromScan(scan: OrgScan): ActivitySession[] {
       active_plan_id: raw.active_plan_id ? String(raw.active_plan_id) : null,
       active_task_id: raw.active_task_id ? String(raw.active_task_id) : null,
     });
-  }
-  return out;
-}
-
-/** Whose commits a workspace's activity may read: its team (or, for a
- *  personal workspace, its person) and the sessions the scan already read. */
-export type CommitOwner = { teamId?: Id<"teams">; userId: Id<"users">; sessionIds: ReadonlySet<string> };
-
-/** The commits of a set of repos over a window, capped per repo, and only the
- *  ones this workspace made. A repository is shared ground: several workspaces
- *  can work in one checkout, and the commits table holds every author's. A row
- *  belongs here when the webhook stamped this team on it, or when the session
- *  that made it is one the scan read or is routed to this workspace; a row
- *  that names neither a team nor a session belongs to nobody we can name and
- *  is left out. Without this, four Union sessions in another product's
- *  checkout read as 301 commits of Union work with no project (2026-09-20). */
-/** A commit message's first line, the one `git log --oneline` shows. */
-export const firstLine = (message: string | null | undefined): string => (message ?? "").split("\n")[0].trim();
-export async function readActivityCommits(ctx: Ctx, repos: string[], since: number, owner: CommitOwner, perRepoCap = ACTIVITY_COMMITS_PER_REPO, stats?: { truncated: string[] }): Promise<ActivityCommit[]> {
-  const out: ActivityCommit[] = [];
-  const sessionIsOurs = new Map<string, boolean>();
-  const ours = async (c: any): Promise<boolean> => {
-    if (c.team_id) return !!owner.teamId && String(c.team_id) === String(owner.teamId);
-    if (!c.conversation_id) return false;
-    const key = String(c.conversation_id);
-    if (owner.sessionIds.has(key)) return true;
-    if (!sessionIsOurs.has(key)) {
-      const conv: any = await ctx.db.get(c.conversation_id);
-      sessionIsOurs.set(key, !!conv && (owner.teamId ? String(conv.team_id ?? "") === String(owner.teamId) : !conv.team_id && String(conv.user_id) === String(owner.userId)));
-    }
-    return sessionIsOurs.get(key)!;
-  };
-  for (const repo of repos) {
-    const rows: any[] = await ctx.db.query("commits").withIndex("by_repository_timestamp", (q: any) => q.eq("repository", repo).gte("timestamp", since)).order("desc").take(perRepoCap);
-    if (rows.length >= perRepoCap) stats?.truncated.push(repo);
-    for (const c of rows) if ((c.timestamp ?? 0) >= since && (await ours(c))) out.push({ repository: c.repository, timestamp: c.timestamp, author_name: c.author_name, author_email: c.author_email, files: c.files ?? null, task_ids: (c.task_ids ?? []).map((id: any) => String(id)), branch: c.branch ?? null, sha: c.sha ?? null, message: firstLine(c.message) });
   }
   return out;
 }
@@ -414,7 +422,8 @@ export async function readHealthDecisions(ctx: Ctx, teamId: Id<"teams"> | undefi
 
 export type OrgHealth = Awaited<ReturnType<typeof computeOrgHealth>>;
 
-export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, opts?: { decisions?: HealthDecisions; work?: WorkTasks; unplaced?: OrgUnplaced | UnplacedUnread | null; leaveOutNoMemory?: boolean }) {
+export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, opts?: { decisions?: HealthDecisions; work?: WorkTasks; unplaced?: OrgUnplaced | UnplacedUnread | null; /** The pass stores or sends what it finds to others, so it reads no brief or charter limited to its owner. */ for_others?: boolean; leaveOutNoMemory?: boolean }) {
+  const docsReader: RoleDocViewer = opts?.for_others ? NOBODY : userId;
   const unplacedRead = opts?.unplaced ?? null;
   const unplaced = unplacedRead && !("unread" in unplacedRead) ? unplacedRead : null;
   const cut7 = now - HEALTH_WINDOW_7D_MS;
@@ -442,11 +451,10 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
   const tasks: any[] = opts?.work ? work.tasks : work.tasks.map(slimHealthTask);
   // The live series the goals' numbers read, so the health panel shows what a role's brief shows.
   const initiativeSeries = await seriesLookup(ctx, teamId ? `team:${teamId}` : `user:${userId}`, initiativeRows);
-  const plansByProject = new Map<string, any[]>();
-  for (const p of plans) if (p.project_id) plansByProject.set(String(p.project_id), [...(plansByProject.get(String(p.project_id)) ?? []), p]);
   const planProjectOf = await planProjectsOf(ctx, roles.map((r) => r.scope));
   const planById = new Map<string, any>(plans.map((p) => [String(p._id), p]));
   const projectById = new Map<string, any>(projects.map((p) => [String(p._id), p]));
+  const projectIdSet = new Set(projectById.keys());
 
   // Stale records (org-staffing.md S9): the one reading of "the evidence says
   // this is finished", over the rows and the scan already in hand. Health
@@ -476,12 +484,6 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
     for (const id of ids.project_ids) coveredProjects.add(id);
     for (const id of ids.plan_ids) { const pr = planProjectOf.get(id); if (pr) coveredProjects.add(pr); }
   }
-  const inScope = (projectIds: Set<string>, planIds: Set<string>) => ({
-    tasks: tasks.filter((t) => (t.project_id && projectIds.has(String(t.project_id))) || (t.plan_id && planIds.has(String(t.plan_id)))),
-    plans: plans.filter((p) => planIds.has(String(p._id))),
-    projectIds,
-  });
-
   // A role's tasks and plans, by the ONE scope rule the scope feed, the scope
   // page and `cast task ls` read (org.resolveScope): the scope's projects, the
   // scope's plans plus every plan of a scope project, and the tasks filed
@@ -515,18 +517,15 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
         },
       };
     }
-    const projectIds = new Set(ids.project_ids.filter((id) => projectById.has(id)));
-    const planIds = new Set(ids.plan_ids.filter((id) => planById.has(id)));
-    for (const pid of projectIds) for (const p of plansByProject.get(pid) ?? []) planIds.add(String(p._id));
-    const items = inScope(projectIds, planIds);
+    const items = scopeItemsOf(role.scope, { projects: projectIdSet, plans, tasks });
     return {
       ...items,
       resolved: null as ResolvedScope | null,
       counted: {
         rule: "scope" as const,
-        projects: projectIds.size, plans: planIds.size, tasks: items.tasks.length,
+        projects: items.projectIds.size, plans: items.plans.length, tasks: items.tasks.length,
         complete: !tasksTruncated,
-        note: `${projectIds.size} projects and ${planIds.size} plans in scope (${ids.plan_ids.length} named, the rest under the projects) and every open task filed under either plus this week's closes: ${items.tasks.length} tasks by the scope rule, the same rows the scope feed and the task list show${tasksTruncated ? ` (a floor: a status slice hit its cap of ${HEALTH_CAPS.tasks})` : ""}`,
+        note: `${items.projectIds.size} projects and ${items.plans.length} plans in scope (${ids.plan_ids.length} named, the rest under the projects) and every open task filed under either plus this week's closes: ${items.tasks.length} tasks by the scope rule, the same rows the scope feed and the task list show${tasksTruncated ? ` (a floor: a status slice hit its cap of ${HEALTH_CAPS.tasks})` : ""}`,
       },
     };
   };
@@ -612,27 +611,8 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
       else if (t.execution_status === "needs_context") handoffs.needs_context++;
     }
     for (const p of items.plans) if ((p.updated_at ?? p._creationTime ?? 0) >= cut7) changed7++;
-    // The scope's last event, from rows already in hand: its tasks and plans,
-    // and the sessions in scope by the feed's session rule (org.sessionsInScope
-    // over the scan), so no role costs a second read of its scope.
-    let lastScopeEventAt: number | null | undefined = undefined;
-    if (!isWholeWorkspaceRole(role)) {
-      let latest: number | null = null;
-      const see = (t: number | undefined | null) => { if (t && (latest === null || t > latest)) latest = t; };
-      for (const t of items.tasks) see(t.updated_at);
-      for (const p of items.plans) see(p.updated_at ?? p._creationTime);
-      const pseudo: ResolvedScope = { userId, role, teamId, scope: role.scope ?? { project_ids: [], plan_ids: [] }, projects: Array.from(items.projectIds).map((id) => projectById.get(id)).filter(Boolean), plans: items.plans, tasks: items.tasks };
-      for (const { session } of await sessionsInScope(ctx, pseudo, now, scan)) see(session.updated_at);
-      // The rows in hand are the open ones and this week's changes. A scope
-      // whose last task closed nine days ago has neither, and would read as
-      // "never had an event": ask each scope project and plan for its newest
-      // task (one row each) before falling back to the seat's age.
-      if (latest === null) {
-        for (const pid of items.projectIds) { const row = await ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", pid)).order("desc").first(); see(row?.updated_at); }
-        for (const p of items.plans) { const row = await ctx.db.query("tasks").withIndex("by_plan_id", (q: any) => q.eq("plan_id", p._id)).order("desc").first(); see(row?.updated_at); }
-      }
-      lastScopeEventAt = latest;
-    }
+    // The scope's last event, from rows already in hand.
+    const lastScopeEventAt = isWholeWorkspaceRole(role) ? undefined : await lastScopeEventOf(ctx, { userId, teamId }, role, items, latestItemOf(items), now, scan);
     const activity = await roleActivity(ctx, userId, role, now, { wholeWorkspaceLatest: latestAnywhere, resolved: items.resolved, lastScopeEventAt });
     const decisions7 = dec.decisionsOf[rid] ?? 0;
     // The load: what reached the seat this week and asked for its attention.
@@ -662,7 +642,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
     // A goal of a person who reports to the role that stalled or has had
     // nothing matched to it for the unmatched window (org-roles-run-work.md
     // R6) is a stall the role chases, counted with the rest.
-    const briefDoc = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
+    const briefDoc = await openRoleDoc(ctx, role, "brief", docsReader);
     const people = await computeReportingPeople(ctx, userId, role, briefDoc ? { content: briefDoc.content ?? "", updated_at: briefDoc.updated_at ?? briefDoc._creationTime ?? 0 } : null, null, now, now);
     const goalStalls = people.reduce((n, p) => n + p.goals.filter((g) => g.stalled || g.unmatched).length, 0);
     // What of the area is stuck on the people who report to it (org-people.md
@@ -804,7 +784,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
       flow: { decisions_7d: flow.decisions_7d, median_recommend_min: flow.median_recommend_min, review_stalls: stalls, done_7d: done7, hands_window: hands.length, sends_7d: { to: toRows.map((r) => ({ handle: r.handle, n: r.n })), from: fromRows.map((r) => ({ handle: r.handle, n: r.n })) } },
       idle_days: activity.idle_days,
       age_days: activity.age_days,
-      has_charter: !!(await roleCharterOf(ctx, role)),
+      has_charter: !!(await shownCharterOf(ctx, role, docsReader)),
       breaches: role.overload_streak ?? 0,
       program_ended: programEnded,
     });

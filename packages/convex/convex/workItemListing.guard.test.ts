@@ -29,10 +29,8 @@ const GATE = /\b(canAccess\w+|requireAccessible\w+|scopedFetch|createDataContext
 // `file::function` reads that are not a listing for a viewer, or are judged by
 // their table's own rule. One line each on why.
 const ALLOWED: Record<string, string> = {
-  "deploys.ts::autoDeployCore": "cron with no viewer; it asks each project's owning role, returns nothing to a person",
   "changesQueries.ts::inTheWorks": "sourceless external_events are team GitHub PR events; access is team membership (changesReader), as for pull requests",
   "externalEvents.ts::listForContainer": "every row goes through filterReadable -> canReadEvent, the events table's own key check",
-  "chat.ts::createChannel": "name-uniqueness lookup inside the caller's team; returns no other channel",
   "chatAccess.ts::teamRooms": "a helper, not a listing: every caller applies chat's own access rule (listChannels filters restricted rooms by membership, orgInit/orgSaid/digest call canAccessChannel, orgWhere returns default-room names, orgHealth counts role mentions only, createChannel only counts); a new caller must too",
   "orgChannels.ts::resolveChannel": "by-name lookup; the channel then goes through loadChannel's access check",
   "orgUnplaced.ts::readOpenPlans": "the team index only bounds the read by status; each row is kept only when its stored workspace equals the caller's key (p.workspace === key)",
@@ -82,7 +80,7 @@ function sourceFiles(dir: string): string[] {
 }
 
 // A secret's satellite tables live in secretValuesSchema.ts and the org's in orgSchema.ts, and stay covered.
-const TABLES = workspaceKeyedTables(["schema.ts", "secretValuesSchema.ts", "orgSchema.ts"].map((f) => readFileSync(join(DIR, f), "utf8")).join("\n"));
+const TABLES = workspaceKeyedTables(["schema.ts", "secretValuesSchema.ts", "orgSchema.ts", "codeChangesSchema.ts"].map((f) => readFileSync(join(DIR, f), "utf8")).join("\n"));
 const READS = sourceFiles(DIR)
   .map((path) => relative(DIR, path))
   .filter((file) => !EXEMPT_FILES.has(file))

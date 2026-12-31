@@ -27,11 +27,11 @@ mock.module("../../../../hooks/useQueryNoThrow", () => ({ ...realQuery, useQuery
 let body: { at: number; refs: unknown[]; blocks: unknown[] } = {
   at: 1_791_700_000_000, refs: [],
   blocks: [
-    { type: "message", direction: "in", sender: "Kerri", channel: "imessage", at: 1, body: "Hi, I'm looking for funders." },
-    { type: "message", direction: "in", sender: "Kerri", channel: "imessage", at: 2, body: "My name is Kerri Lake." },
-    { type: "message", direction: "out", sender: "Union", channel: "imessage", at: 3, body: "Thanks Kerri. A first pass turned up an impact allocator in New York." },
+    { type: "message", direction: "in", sender: "Tilda", channel: "imessage", at: 1, body: "Hi, I'm looking for funders." },
+    { type: "message", direction: "in", sender: "Tilda", channel: "imessage", at: 2, body: "My name is Tilda Moor." },
+    { type: "message", direction: "out", sender: "Union", channel: "imessage", at: 3, body: "Thanks Tilda. A first pass turned up an impact allocator in New York." },
     { type: "message", direction: "out", sender: "Union", channel: "imessage", at: 4, body: "What's the best email for you?" },
-    { type: "message", direction: "in", sender: "Kerri", channel: "imessage", at: 5, body: "kerri@example.org" },
+    { type: "message", direction: "in", sender: "Tilda", channel: "imessage", at: 5, body: "tilda@example.org" },
   ],
 };
 const reads: string[] = [];

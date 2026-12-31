@@ -175,6 +175,21 @@ describe("a run stopped at Deploy reads Live once a later deploy carries its cha
     expect(told(t, "conv_subject").length).toBe(1);
   });
 
+  // ct-120098, Dec 30: its fix was in cli, its last commit in a test, and it read Live with the cli release failed.
+  test("a run whose last commit only touches a test waits for the target its earlier commits touch", async () => {
+    const { t, mark, drain } = await world();
+    Object.assign(t.commits[2], { main_push: sha(4) });
+    Object.assign(t.commits[3], { message: "the test\n\nCodecast-Run: run_b", files: [file("cli/fix.guard.ts")], main_push: sha(4) });
+    run(t, "run_b").merge.sha = sha(4);
+    await mark("web", 1, "live", NOW - 60_000); // web has gone out before: a target that never has says nothing
+    await drain();
+    await mark("cli", 4, "live");
+    expect(await drain()).not.toContain("run_b");
+    expect(run(t, "run_b").status).toBe("failed");
+    await mark("web", 4, "live");
+    expect(await drain()).toContain("run_b");
+  });
+
   test("a run that ended completed at Deploy failed, its stop lost, goes Live like a failed one, by deploy or by the heal", async () => {
     const away = "This run could not send cli: cli is sent only from Bo's machine (bo-mac), not from this machine. a is on main and goes out with cli's next deploy.";
     const lost = (id: string, task: string) => {
@@ -502,4 +517,14 @@ describe("which runs a live deploy reads", () => {
     const other = { ...GRAPH, nodes: GRAPH.nodes.map((n) => (n.id === "deploy__wait" ? { ...n, script: "make release" } : n)) };
     expect(liveExitOf(other as any, "deploy")).toBeNull();
   });
+});
+
+test("a run whose change has no task completes at Live too, and the change's writer hears it", async () => {
+  const { t, mark, drain } = await world();
+  t.code_changes = [{ _id: "change_1", short_id: "chg-1", user_id: ME, workspace: WS, title: "the fix", writer_conversation_id: "conv_subject", current_run: "run_a", landed_at: NOW - 40_000, landed_sha: sha(1), started_at: 1, created_at: 1, updated_at: 1 }];
+  Object.assign(run(t, "run_a"), { task_id: undefined, change_id: "change_1" });
+  await mark("cli", 2, "live");
+  expect(await drain()).toEqual(["run_a"]);
+  expect(run(t, "run_a").status).toBe("completed");
+  expect(told(t, "conv_subject").map((m) => m.content.includes("The Ship run on chg-1 is over: Live"))).toEqual([true]);
 });

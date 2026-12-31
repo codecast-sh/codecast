@@ -2,7 +2,7 @@
 // server can see, so the inbox classifier counts it as verified with no read
 // (shared/contracts/inboxProjection.ts). "blocker": its active task is held by
 // an open task in its blocked_by, exact because every task write recomputes
-// it. "run": a live routine run the session spawned, on its own machine.
+// it. "run": a live routine run the session spawned, on whatever machine.
 // "worker": a `cast spawn --subagent` worker it launched still holds its fleet
 // slot (subagent_slot queued or running, subagentFleet.ts): the slot frees
 // when the worker ends (done, blocked, killed, or settled at rest), and that
@@ -49,7 +49,14 @@ export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "priority" 
 export const LIVE_RUN_STATUSES = ["pending", "running", "paused"] as const;
 const RUNS_PER_STATUS = 50;
 
-type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "owner_device_id" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind; persistent?: boolean; priority_id?: Id<"priorities"> };
+/** The run whose session is `sessionId`, while it goes on; null when there is none or it has ended. */
+export async function liveRunOfSession(ctx: { db: any }, sessionId: Id<"conversations"> | undefined): Promise<Doc<"workflow_runs"> | null> {
+  const session = sessionId ? await ctx.db.get(sessionId) : null;
+  const run = session?.workflow_run_id ? await ctx.db.get(session.workflow_run_id) : null;
+  return run && (LIVE_RUN_STATUSES as readonly string[]).includes(run.status) ? run : null;
+}
+
+type Conv = Pick<Doc<"conversations">, "_id" | "active_task_id" | "review_of_task_id" | "parked_on_task_ids" | "waiting_on"> & { parked_wake_kind?: ParkedWakeKind; persistent?: boolean; priority_id?: Id<"priorities"> };
 
 /** How many tasks a session's waits elsewhere are remembered on, newest last. */
 export const PARKED_ON_CAP = 10;
@@ -60,16 +67,12 @@ export const PARKED_ON_CAP = 10;
  *  is itself the wake: a status change restamps its spawner (runChanged below),
  *  so the session comes back whether or not the end message reached it. A
  *  paused run waits at a gate on a person, so it parks only while that gate's
- *  card is out (gate_decision_id): with none, nobody sees it. A run counts only
- *  on the spawner's own machine (runner_device unset, or the session's
- *  owner_device_id): that run's end resumes the spawner through its own
- *  daemon, held until the machine is back and bounded by PARKED_WAKE_TTL_MS
- *  while it is off, while a run placed on another machine (`cast flow run
- *  --device`, a cloud host) can die there unseen, so the spawner falls back to
- *  the 2h claim window. */
+ *  card is out (gate_decision_id): with none, nobody sees it. Which machine
+ *  the run is on changes nothing: a run that stops or fails tells its spawner
+ *  from the server (runStopTell.ts), and one left live on a machine that is
+ *  off parks it for PARKED_WAKE_TTL_MS of quiet at most. */
 export function runParksSpawner(run: Doc<"workflow_runs">, conv: Conv): boolean {
   if (run.run_kind === "workflow") return false;
-  if (run.runner_device && run.runner_device !== conv.owner_device_id) return false;
   if (run.status === "paused" && !run.gate_decision_id) return false;
   return run.waiting_on_session?.conversation_id !== String(conv._id);
 }
@@ -181,17 +184,14 @@ export function workerParksLead(c: any): boolean {
  *  instead), and is scheduled or running. A failed or flagged run does not
  *  disarm it: that run's report already woke the session. */
 async function hasArmedSpawnTrigger(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
-  const created: Doc<"agent_tasks">[] = await ctx.db
-    .query("agent_tasks")
-    .withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", convId))
-    .order("desc")
-    .take(SPAWN_TRIGGER_SCAN);
-  return created.some(isArmedSpawnTrigger);
+  for (const status of ARMED_TRIGGER_STATUSES) {
+    const trigger = await ctx.db.query("agent_tasks")
+      .withIndex("by_creator_status_origin", (q: any) => q.eq("created_by_conversation_id", convId).eq("status", status).eq("originating_conversation_id", undefined))
+      .first();
+    if (trigger) return true;
+  }
+  return false;
 }
-/** How many of the triggers a session created the "spawn" stamp reads, newest
- *  first: the history only grows, and one past it surfaces the session (the
- *  2h claim window), never hides it. */
-const SPAWN_TRIGGER_SCAN = 100;
 const isArmedSpawnTrigger = (t: any): boolean =>
   !!t?.created_by_conversation_id && !t.originating_conversation_id && (ARMED_TRIGGER_STATUSES as readonly string[]).includes(t.status);
 
@@ -289,9 +289,9 @@ export async function stampParkedWake(ctx: { db: any }, writeDb: any, conv: Conv
 // Bound on the sessions holding one task (one, normally) that a write recomputes.
 const BOUND_CAP = 20;
 
-const RUN_FIELDS = ["status", "spawner_conversation_id", "waiting_on_session", "run_kind", "gate_decision_id", "runner_device"] as const;
+const RUN_FIELDS = ["status", "spawner_conversation_id", "waiting_on_session", "run_kind", "gate_decision_id"] as const;
 const TASK_FIELDS = ["status", "blocked_by", "waits"] as const;
-const CONV_FIELDS = ["active_task_id", "review_of_task_id", "parked_on_task_ids", "owner_device_id", "waiting_on"] as const;
+const CONV_FIELDS = ["active_task_id", "review_of_task_id", "parked_on_task_ids", "waiting_on"] as const;
 // What makes a session stop holding its task (holdsTask): leaving it, being
 // killed, or turning to review it. Completing does not: a wake resumes it.
 const HOLDER_FIELDS = ["active_task_id", "inbox_killed_at", "review_of_task_id"] as const;
@@ -311,6 +311,15 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 const runMoved = (a: any, b: any) => RUN_FIELDS.some((f) => !same(a?.[f], b?.[f]));
 const closedFlipped = (a: any, b: any) => isTerminalTaskStatus(a?.status) !== isTerminalTaskStatus(b?.status);
 const blockersMoved = (a: any, b: any) => !same(a?.blocked_by, b?.blocked_by) || !same(a?.waits, b?.waits);
+
+const triggerWakeBatch = Symbol("triggerWakeBatch");
+
+// A bulk trigger move is atomic. Refresh each creator from the final rows,
+// rather than rereading its remaining triggers after every individual move.
+export async function withTriggerWakeBatch(db: any, write: () => Promise<void>): Promise<void> {
+  if (db[triggerWakeBatch]) await db[triggerWakeBatch](write);
+  else await write();
+}
 
 /**
  * The db a mutation sees, with parked_wake_kind following the writes it
@@ -333,6 +342,14 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
   }
   const restampIds = async (ids: (Id<"conversations"> | undefined)[]) =>
     restamp(await Promise.all(ids.filter(Boolean).map((id) => rawDb.get(id))));
+
+  let triggerBatchDepth = 0;
+  const triggerCreators = new Set<Id<"conversations">>();
+  async function triggerChanged(ids: (Id<"conversations"> | undefined)[]) {
+    if (triggerBatchDepth) {
+      for (const id of ids) if (id) triggerCreators.add(id);
+    } else await restampIds(ids);
+  }
 
   // Sessions whose active task is `taskId`. Review sessions included: the
   // fact is about any session's active task.
@@ -393,6 +410,18 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
 
   return {
     ...db,
+    async [triggerWakeBatch](write: () => Promise<void>) {
+      triggerBatchDepth++;
+      try {
+        await write();
+      } finally {
+        if (--triggerBatchDepth === 0) {
+          const ids = [...triggerCreators];
+          triggerCreators.clear();
+          await restampIds(ids);
+        }
+      }
+    },
     get: (...args: any[]) => db.get(...args),
     query: (...args: any[]) => db.query(...args),
     normalizeId: (...args: any[]) => db.normalizeId(...args),
@@ -424,7 +453,7 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       else if (priorityField) {
         if (PRIORITY_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([before.session_id, after.session_id]);
       } else if (triggerField) {
-        if (isArmedSpawnTrigger(before) !== isArmedSpawnTrigger(after) || !same(before.created_by_conversation_id, after.created_by_conversation_id)) await restampIds([before.created_by_conversation_id, after.created_by_conversation_id]);
+        if (isArmedSpawnTrigger(before) !== isArmedSpawnTrigger(after) || !same(before.created_by_conversation_id, after.created_by_conversation_id)) await triggerChanged([before.created_by_conversation_id, after.created_by_conversation_id]);
       } else {
         if (workerParksLead(before) !== workerParksLead(after)) await restampIds([after.parent_conversation_id]);
         if (CONV_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([id]);

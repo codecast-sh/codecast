@@ -5,6 +5,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { parseCodeThreadRootKey } from "@codecast/shared/comments";
 import { plainPreview } from "./chatText";
 import { canAccessComment, codeThreadRows } from "./codeComments";
+import { mayNamePage } from "./lib/cardPages";
 import {
   type ReadCtx,
   type PageCache,
@@ -46,12 +47,13 @@ export const pageKind: ThreadKindResolver = {
   async access(ctx, userId, row, cache) {
     // The owner and the verified commenters. A mention alone files the row
     // but does not open the discussion: access arrives with their first
-    // comment. Anonymous commenters have no account and no inbox.
+    // comment. Anonymous commenters have no account and no inbox. A closed
+    // page's discussion closes with it: having commented once is no key.
     const artifact = await artifactFor(ctx, row, cache);
     if (!artifact) return false;
     if (String(artifact.user_id) === String(userId)) return true;
     const comments = await pageCommentsFor(ctx, row, cache);
-    return comments.some((c) => String(c.author_user_id) === String(userId));
+    return comments.some((c) => String(c.author_user_id) === String(userId)) && (await mayNamePage(ctx, artifact, userId));
   },
   async unread(ctx, userId, row, cache) {
     const rows = await pageCommentsFor(ctx, row, cache);

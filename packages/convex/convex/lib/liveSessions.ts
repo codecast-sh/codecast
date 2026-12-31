@@ -78,3 +78,23 @@ export async function liveConversationIdSet(
     sessions.filter((s) => s.conversation_id).map((s) => s.conversation_id!.toString()),
   );
 }
+
+/** Up to this many subagents are looked up one by one; a wider pick reads the person's live rows at once, to stay under the call limit. */
+export const LIVE_LOOKUPS = 50;
+
+/**
+ * Which of these conversations have a live agent process, asked only of the
+ * subagents, the only ones a move is judged by it for (sessionMigrations.heldReason). Heartbeats rewrite every
+ * live row every few seconds, so a mutation that reads all of a busy person's
+ * keeps conflicting with them until Convex gives up on it: starting the move of
+ * one session failed that way three times in four on 2026-12-26.
+ */
+export async function liveAgentsOf(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; is_subagent?: boolean }>): Promise<Set<string>> {
+  const ids = [...new Set(convs.filter((c) => c.is_subagent && c._id).map((c) => String(c._id)))];
+  const since = Date.now() - HEARTBEAT_ALIVE_MS;
+  const rows = ids.length > LIVE_LOOKUPS
+    ? await listLiveManagedSessions(ctx, userId)
+    : (await Promise.all(ids.map((id) => ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", id)).collect())))
+        .flat().filter((s: any) => String(s.user_id) === String(userId) && s.last_heartbeat > since);
+  return new Set(rows.filter((s: any) => s.conversation_id && isDaemonManagedRow(s)).map((s: any) => String(s.conversation_id)));
+}

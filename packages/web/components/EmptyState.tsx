@@ -9,9 +9,10 @@ import { cliJustConnected, markCliConnected } from "../lib/cliConnected";
 import { bridge, type DaemonSetupState } from "../lib/desktop";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { Cloud, MessageSquare, TerminalSquare } from "lucide-react";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useInboxStore } from "../store/inboxStore";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
+import { ConnectAccount } from "./ConnectAccount";
 import { Button } from "./ui/button";
 import { EmptyState as ModernEmptyState } from "./ui/empty-state";
 
@@ -377,6 +378,7 @@ function OnboardingEmptyState({ hasOtherSessions }: { hasOtherSessions?: boolean
                   </section>
                   <StartOnCastMachine />
                   <StartTeamLink />
+                  <ConnectAccount />
                 </div>
               </>
             )}
@@ -391,7 +393,7 @@ function OnboardingEmptyState({ hasOtherSessions }: { hasOtherSessions?: boolean
 // nothing to install. Shown to people the backend enables for it; the start
 // opens the composer on Cast, whose create launches or wakes the machine.
 function StartOnCastMachine() {
-  const { data: machine } = useQueryNoThrow(api.castMachines.mine, {});
+  const { data: machine } = useStoredQuery(api.castMachines.mine, {});
   if (!machine?.enabled) return null;
   const start = () => {
     track("first_run_start_chosen", { start: "cast_machine" });

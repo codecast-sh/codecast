@@ -163,6 +163,20 @@ describe("pendingLocalReads and answerLocalRead", () => {
     expect(scanned.map((r: any) => r.status)).toEqual(["pending"]);
   });
 
+  // Every daemon holds this query open, and each heartbeat writes the user's row.
+  test("with nothing waiting it asks once per repository and reads no person or team", async () => {
+    const root = (i: number) => ({ _id: `s${i}`, user_id: "publisher", team_id: "team", repository: "acme/demo", root: `/home/p/src/demo${i}`, enabled: true, last_synced_at: 1, created_at: 1, updated_at: 1 });
+    const ctx = context("publisher", { repo_sources: Array.from({ length: 40 }, (_, i) => root(i)) });
+    const read: string[] = [];
+    const [query, get] = [ctx.db.query.bind(ctx.db), ctx.db.get.bind(ctx.db)];
+    ctx.db.query = (table: string) => { read.push(table); return query(table); };
+    ctx.db.get = (id: any) => { read.push(`get ${id}`); return get(id); };
+    expect(await pending(ctx)).toEqual([]);
+    expect(read).toEqual(["repo_sources", "repo_read_requests"]);
+    await request(ctx, {});
+    expect((await pending(ctx)).map((r: any) => r.root)).toHaveLength(40);
+  });
+
   test("an answer lands under the request's key and closes it", async () => {
     const ctx = context("publisher");
     await request(ctx, {});

@@ -1,4 +1,4 @@
-Land could not put this session's change ($task_id) on $default_branch: it does not rebase cleanly onto what landed there since, or the check fails once it does. $human_message
+Land could not put this session's change ($run_ref) on $default_branch: it does not rebase cleanly onto what landed there since, or the check fails once it does. $human_message
 
 $stop_reason
 

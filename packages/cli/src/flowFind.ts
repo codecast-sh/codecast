@@ -37,6 +37,15 @@ export async function poolWorkspace(deps: FlowDeps, team?: string, subjects?: ()
   return deps.directoryWorkspace(subjects);
 }
 
+/** The workspace whose library a command changes: the team named, else the one this directory's flows are read from. A
+ *  directory no team maps has none of its own, and there a write goes to the calling session's workspace, or stops when
+ *  that cannot be read, where a read takes the active team. */
+export async function libraryForWrite(deps: Pick<FlowDeps, "directoryWorkspace" | "writeWorkspace">, team?: string, opts?: { teamRequired?: boolean }): PoolAt {
+  if (team) return { ws: await deps.writeWorkspace(team, opts), ownsDefault: true, personal: false };
+  const at = await deps.directoryWorkspace();
+  return at.ownsDefault ? at : { ...at, ws: await deps.writeWorkspace(undefined, opts) };
+}
+
 /** The flows published to the workspace's pool (/cli/workflows/pool, flows.md FL2), and the default flow this directory takes from it. */
 export async function fetchPool(deps: FlowDeps, at: PoolAt): Promise<{ flows: PushedPoolRow[]; default_flow: string | null; retired_flows: string[] }> {
   const { ws, ownsDefault } = await at;

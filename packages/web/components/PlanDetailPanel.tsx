@@ -21,6 +21,7 @@ import { ExternalEventRow } from "./feed/ExternalEventRow";
 import { externalEventRowToExternalEvent, type ExternalEventRecord } from "../lib/externalEvents";
 import { useSyncPlanExternalEvents, useExternalEvents, externalEventsNewestFirst } from "../hooks/useSyncExternalEvents";
 import { toast } from "sonner";
+import { serverErrorText } from "../lib/errorCause";
 import {
   Circle,
   CircleDot,
@@ -956,8 +957,8 @@ export function StartWorkflowButton({ workflowId, planId, planTitle }: { workflo
     try {
       await createRun({ workflow_id: workflowId, plan_id: planId });
       toast.success("Workflow started");
-    } catch (e: any) {
-      toast.error(e.message || "Failed to start workflow");
+    } catch (e) {
+      toast.error("Couldn't start the run", { description: serverErrorText(e) });
     } finally {
       setPending(false);
     }

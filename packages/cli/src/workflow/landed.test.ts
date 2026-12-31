@@ -287,6 +287,28 @@ test("a branch that merged main in lands with only its own commits' files", asyn
   expect(await landedCommit(work, "merged-in", "main", { since: start })).toEqual({ sha: git(work, "rev-parse", "HEAD"), files: ["own/b.txt"] });
 });
 
+// Dec 29 (ct-121344): a batch carried the change onto a neighbour's edit of the next line. It was on main with its run's
+// trailer, and Land still said nothing was merged.
+test("a change a batch carried onto a neighbour's edit lands as the commit with its run's trailer", async () => {
+  git(work, "fetch", "-q", "origin", "main");
+  git(work, "checkout", "-q", "-b", "carried", "origin/main");
+  const since = git(work, "rev-parse", "HEAD");
+  write(work, "api/a.ts", "mine\n");
+  git(work, "commit", "-qam", "my change");
+  git(other, "pull", "-q", "--rebase", "origin", "main");
+  write(other, "api/a.ts", "theirs\n");
+  git(other, "commit", "-qam", "a neighbour's");
+  write(other, "api/a.ts", "theirs\nmine\n");
+  git(other, "commit", "-qam", "my change\n\nCodecast-Run: run-carried");
+  const sha = git(other, "rev-parse", "HEAD");
+  expect(await landedCommit(work, "carried", "main", { since, run: "run-carried" })).toBeNull();
+  git(other, "push", "-q", "origin", "HEAD:main");
+  expect(await landedCommit(work, "carried", "main", { since, run: "run-carried" })).toEqual({ sha, files: ["api/a.ts"] });
+  // Another run's trailer proves nothing about this one.
+  expect(await landedCommit(work, "carried", "main", { since, run: "run-other" })).toBeNull();
+  expect(await landedCommit(work, "carried", "main", { since })).toBeNull();
+});
+
 describe("cast flow landed", () => {
   const capture = async (opts: Parameters<typeof runLanded>[1]) => {
     const lines: string[] = [];

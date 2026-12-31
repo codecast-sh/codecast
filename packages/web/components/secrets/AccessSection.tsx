@@ -12,13 +12,16 @@ import { tActive } from "@codecast/shared/i18n";
 import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronLeft, Lock, Plus, ShieldAlert, Users, UserRound, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, Lock, Plus, ShieldAlert, ShieldCheck, Users, UserRound, X } from "lucide-react";
 import {
+  ADMINS_NAME,
   ROLE_LABEL,
+  grantKey,
   inputOfSummary,
   type AccessInput,
   type AccessSummary,
   type GrantRole,
+  type GrantTo,
   type VaultRole,
 } from "@codecast/shared/contracts/secretAccess";
 import { GIVE_FOR_SESSION, DECLINE_ACCESS } from "@codecast/shared/contracts/secretAccess";
@@ -26,9 +29,9 @@ import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { peopleOf } from "@codecast/shared/team/memberKind";
 import { useInboxStore, useMyUserId } from "../../store/inboxStore";
-import { teamMembersOf, isAdminOfTeam } from "../../lib/activeTeam";
+import { rosterOfTeam, isAdminOfTeam } from "../../lib/activeTeam";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
-import { useSyncVaultGroups, useVaultActions, useVaultGroups, type VaultGroup } from "../../hooks/useSyncSecrets";
+import { useSyncVaultGroups, useVaultActions, useVaultAdminsOnly, useVaultGroups, type VaultGroup } from "../../hooks/useSyncSecrets";
 import { usePresence } from "../../lib/passkeyPresence";
 import type { OnlyPick } from "../../hooks/useCreateSecret";
 import { isStub, type CanUsePick } from "./vaultModel";
@@ -49,11 +52,11 @@ const teamOf = (row: SecretMeta) => (row.workspace.startsWith("team:") ? row.wor
 const OPEN: AccessSummary = { team: "manage", grants: [] };
 const ROLE_TONE: Record<VaultRole, string> = { manage: "text-sol-text", use: "text-sol-text-muted", none: "text-sol-text-dim" };
 
-/** The people of the row's team (the active roster), for names and the picker. */
-function useTeamPeople(): { _id: string; name: string }[] {
-  // teamMembersOf is cached per roster; filtering happens here, so the store subscription stays one stable ref.
-  const roster = useInboxStore((s) => teamMembersOf(s));
-  return useMemo(() => peopleOf(roster).map((m: any) => ({ _id: String(m._id), name: m.name || m.github_username || m.email || "Someone" })).sort((a, b) => a.name.localeCompare(b.name)), [roster]);
+/** The people of the row's team, for names and the picker: none while its roster is not held, never the open workspace's in their place. */
+function useTeamPeople(teamId: string | null | undefined): { _id: string; name: string; admin: boolean }[] {
+  // rosterOfTeam is stable per roster; filtering happens here, so the store subscription stays one stable ref.
+  const roster = useInboxStore((s) => rosterOfTeam(s, teamId));
+  return useMemo(() => peopleOf(roster ?? []).map((m: any) => ({ _id: String(m._id), name: m.name || m.github_username || m.email || "Someone", admin: m.role === "admin" })).sort((a, b) => a.name.localeCompare(b.name)), [roster]);
 }
 
 /** The list's access chip: the first group or person a restricted secret is open to, "+N" for the rest. */
@@ -104,8 +107,14 @@ function RoleMenu({ role, roles, onPick, onRemove, disabled, label }: { role: Va
   );
 }
 
-/** One picker over the team's groups (first) and people not already granted. */
-function AddGrant({ groups, people, taken, onPick, label = "Add people or groups" }: { groups: VaultGroup[]; people: { _id: string; name: string }[]; taken: Set<string>; onPick: (to: { group: string } | { user: string }, name: string, count?: number) => void; label?: string }) {
+/** A grant's subject as a glyph: the team's admins, a group, or a person. */
+function GrantGlyph({ to, size = 13 }: { to: { group?: string; admins?: boolean }; size?: number }) {
+  const Glyph = to.admins ? ShieldCheck : to.group ? Users : UserRound;
+  return <Glyph size={size} className="shrink-0 text-sol-text-dim" />;
+}
+
+/** One picker over the team's admins, its groups and people not already granted. */
+function AddGrant({ groups, people, taken, onPick, label = "Add people or groups" }: { groups: VaultGroup[]; people: { _id: string; name: string }[]; taken: Set<string>; onPick: (to: GrantTo, name: string, count?: number) => void; label?: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const freeGroups = groups.filter((g) => !taken.has(`group:${g._id}`) && !g._id.startsWith("stub-"));
@@ -121,6 +130,14 @@ function AddGrant({ groups, people, taken, onPick, label = "Add people or groups
           <CommandInput placeholder={t("Group or person")} />
           <CommandList>
             <CommandEmpty>{t("Nobody left to add")}</CommandEmpty>
+            {!taken.has("admins") && (
+              <CommandGroup>
+                <CommandItem value={`group ${ADMINS_NAME}`} onSelect={() => { setOpen(false); onPick({ admins: true }, ADMINS_NAME); }} data-vault-pick-admins>
+                  <ShieldCheck size={13} className="mr-1.5 text-sol-text-dim" />
+                  <span className="truncate">{t(ADMINS_NAME)}</span>
+                </CommandItem>
+              </CommandGroup>
+            )}
             {freeGroups.length > 0 && (
               <CommandGroup heading={t("Groups")}>
                 {freeGroups.map((g) => (
@@ -349,7 +366,7 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
   const teamId = teamOf(row);
   useSyncVaultGroups(teamId);
   const groups = useVaultGroups(teamId);
-  const people = useTeamPeople();
+  const people = useTeamPeople(teamId);
   // An admin of the secret's own team, whatever team is active.
   const isAdmin = useInboxStore((s) => isAdminOfTeam(s, teamId));
   const me = useMyUserId();
@@ -365,7 +382,7 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
   // A secret still on its way to the server has no access to change yet.
   const edits = manages && !agentTab && !isStub(row);
   const propose = (summary: AccessSummary, verb: string) => { setError(null); setProposal({ summary, verb }); };
-  const taken = new Set(access.grants.map((g) => (g.to.group ? `group:${g.to.group}` : `user:${g.to.user}`)));
+  const taken = new Set(access.grants.map((g) => grantKey(g.to)));
   const setGrant = (i: number, role: GrantRole | null) => {
     const grants = role ? access.grants.map((g, j) => (j === i ? { ...g, role } : g)) : access.grants.filter((_, j) => j !== i);
     propose({ ...access, grants }, role ? t("Change access") : t("Remove {name}", { name: access.grants[i].name }));
@@ -386,8 +403,8 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
             />
           </li>
           {access.grants.map((g, i) => (
-            <li key={g.to.group ?? g.to.user} className="flex min-h-6 items-center gap-1.5" data-vault-access-grant={g.name}>
-              {g.to.group ? <Users size={13} className="shrink-0 text-sol-text-dim" /> : <UserRound size={13} className="shrink-0 text-sol-text-dim" />}
+            <li key={grantKey(g.to)} className="flex min-h-6 items-center gap-1.5" data-vault-access-grant={g.name}>
+              <GrantGlyph to={g.to} />
               <span className="min-w-0 flex-1 truncate text-[12.5px] text-sol-text">
                 {g.name}
                 {g.people !== undefined && <span className="ml-1.5 text-meta text-sol-text-dim">{t("{count, plural, one {# person} other {# people}}", { count: g.people })}</span>}
@@ -446,28 +463,37 @@ export function AccessSection({ row, onRotate }: { row: SecretMeta; onRotate?: (
 
 /**
  * The Add dialog's Only: the groups and people a new team secret is restricted
- * to from the moment its value lands. Empty is everyone in the team.
+ * to from the moment its value lands. Empty is everyone in the team, or its
+ * admins where the team's Vault is admins only. `ownAccess`: with nobody picked
+ * the caller's own access applies instead, so the admins are not shown.
  */
-export function OnlyPicker({ teamId, value, onChange }: { teamId: string; value: OnlyPick[]; onChange: (next: OnlyPick[]) => void }) {
+export function OnlyPicker({ teamId, value, onChange, ownAccess }: { teamId: string; value: OnlyPick[]; onChange: (next: OnlyPick[]) => void; ownAccess?: boolean }) {
   const t = useT();
   useSyncVaultGroups(teamId);
   const groups = useVaultGroups(teamId);
   const me = useInboxStore((s) => String(s.currentUser?._id ?? ""));
-  const people = useTeamPeople().filter((p) => p._id !== me);
-  const taken = new Set(value.map((p) => ("group" in p.to ? `group:${p.to.group}` : `user:${p.to.user}`)));
+  const people = useTeamPeople(teamId).filter((p) => p._id !== me);
+  const adminsOnly = useVaultAdminsOnly(teamId) && !ownAccess;
+  const taken = new Set(value.map((p) => grantKey(p.to)));
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-1" data-vault-only>
-      {value.length ? <span className="text-[12px] text-sol-text-dim">{t("Only")}</span> : null}
+      {value.length || adminsOnly ? <span className="text-[12px] text-sol-text-dim">{t("Only")}</span> : null}
+      {!value.length && adminsOnly && (
+        <span className="inline-flex items-center gap-1 rounded border border-sol-border/70 px-1.5 py-px text-[12px] text-sol-text" data-vault-only-admins>
+          <GrantGlyph to={{ admins: true }} size={11} />
+          {t(ADMINS_NAME)}
+        </span>
+      )}
       {value.map((p) => (
-        <span key={"group" in p.to ? p.to.group : p.to.user} className="inline-flex items-center gap-1 rounded border border-sol-border/70 px-1.5 py-px text-[12px] text-sol-text">
-          {"group" in p.to ? <Users size={11} className="text-sol-text-dim" /> : <UserRound size={11} className="text-sol-text-dim" />}
+        <span key={grantKey(p.to)} className="inline-flex items-center gap-1 rounded border border-sol-border/70 px-1.5 py-px text-[12px] text-sol-text">
+          <GrantGlyph to={p.to} size={11} />
           {p.name}
           <button type="button" aria-label={t("Remove {name}", { name: p.name })} onClick={() => onChange(value.filter((x) => x !== p))} className="text-sol-text-dim hover:text-sol-text">
             <X size={11} />
           </button>
         </span>
       ))}
-      <AddGrant groups={groups} people={people} taken={taken} onPick={(to, name) => onChange([...value, { to, name }])} label={value.length ? "Add" : "Restrict to people or groups"} />
+      <AddGrant groups={groups} people={people} taken={taken} onPick={(to, name) => onChange([...value, { to, name }])} label={value.length ? "Add" : adminsOnly ? "Choose others" : "Restrict to people or groups"} />
     </div>
   );
 }
@@ -518,7 +544,7 @@ function CanUseFilter({ teamId, value, onChange }: { teamId: string; value: CanU
   const t = useT();
   useSyncVaultGroups(teamId);
   const groups = useVaultGroups(teamId);
-  const people = useTeamPeople();
+  const people = useTeamPeople(teamId);
   const [open, setOpen] = useState(false);
   if (value) {
     return (
@@ -556,7 +582,7 @@ function CanUseFilter({ teamId, value, onChange }: { teamId: string; value: CanU
                 <CommandItem
                   key={p._id}
                   value={`person ${p.name}`}
-                  onSelect={() => { setOpen(false); onChange({ user: p._id, name: p.name, groups: groups.filter((g) => g.people.some((x) => x._id === p._id)).map((g) => g._id) }); }}
+                  onSelect={() => { setOpen(false); onChange({ user: p._id, name: p.name, admin: p.admin, groups: groups.filter((g) => g.people.some((x) => x._id === p._id)).map((g) => g._id) }); }}
                 >
                   <UserRound size={12} className="mr-1.5 text-sol-text-dim" />
                   {p.name}
@@ -609,8 +635,8 @@ export function LockedDetail({ row, over, onClose, children }: { row: SecretMeta
           <ul className="flex flex-col gap-0.5 text-[12.5px] text-sol-text">
             {access.team !== "none" && <li>{t("Everyone in the team · {role}", { role: t(ROLE_LABEL[access.team]) })}</li>}
             {access.grants.map((g) => (
-              <li key={g.to.group ?? g.to.user} className="flex items-center gap-1.5">
-                {g.to.group ? <Users size={12} className="text-sol-text-dim" /> : <UserRound size={12} className="text-sol-text-dim" />}
+              <li key={grantKey(g.to)} className="flex items-center gap-1.5">
+                <GrantGlyph to={g.to} size={12} />
                 {g.name}
                 {g.people !== undefined && <span className="text-meta text-sol-text-dim">{t("{count, plural, one {# person} other {# people}}", { count: g.people })}</span>}
                 <span className="text-meta text-sol-text-dim">· {t(ROLE_LABEL[g.role])}</span>

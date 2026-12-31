@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { classifyWorkState } from "@codecast/shared/contracts";
+import { addOwnMessages } from "./ownMessages.js";
 import { closeSyntheticPrompt, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES, selectHighlightedOption, selectRowHasLabel } from "./daemon.js";
 import * as interactivePrompt from "./interactivePrompt.js";
+import { stopWatch } from "./resumeClaim.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
-import { CLAUDE_KEEP_BYPASS_OPTION, isClaudeAutoDefaultOffer, isClaudeOnboardingScreen } from "./tmuxPaneState.js";
+import { CLAUDE_KEEP_BYPASS_OPTION, claudeOfferKeepOption, isClaudeAutoDefaultOffer } from "./claudeOffers.js";
+import { isClaudeOnboardingScreen } from "./tmuxPaneState.js";
 
 // Claude Code's offer to make auto mode the default, found already open on a
 // pane (claudeOnboarding.ts declines it before a launch), and the status a
@@ -43,7 +46,7 @@ async function check(screen: string, opts: { target: string; frozen?: boolean; a
     return { stdout: "", stderr: "" };
   };
   const deps: Record<string, unknown> = {
-    ...interactivePrompt, tmuxExec, isClaudeAutoDefaultOffer, CLAUDE_KEEP_BYPASS_OPTION, selectRowHasLabel, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES,
+    ...interactivePrompt, tmuxExec, claudeOfferKeepOption, selectRowHasLabel, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES,
     selectHighlightedOption, pendingInteractivePrompts: new Map(), lastEmittedSyntheticPrompt: new Map(), permissionRecordPending: new Set(),
     findSessionFile: () => null, primeOpenTaskScan: async () => {}, reconcileStatusFromPane: () => {}, log: () => {},
     isAgentLoginScreen: () => false, isClaudeOnboardingScreen, isClaudeBypassWarning: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
@@ -52,7 +55,7 @@ async function check(screen: string, opts: { target: string; frozen?: boolean; a
     extractAssistantProseAbovePrompt: () => "", sessionJsonlHasAssistantProse: () => false, readAskUserQuestionInput: () => null,
     sendAgentStatus: (_s: unknown, _c: string, _id: string, status: string) => { statuses.push(status); order.push(status); },
     closeSyntheticPrompt: opts.realClose ? closeSyntheticPrompt : async (_id: string, _c: string, _s: unknown, resolution: string) => { closed.push(resolution); },
-    daemonStartedAt: 1000, tmuxSessionCreatedAtMs: async () => opts.paneCreatedAt ?? 2000,
+    addOwnMessages, daemonStartedAt: 1000, tmuxSessionCreatedAtMs: async () => opts.paneCreatedAt ?? 2000,
     withTmuxLock: async (target: string, fn: () => Promise<unknown>) => {
       const mine = (locks.get(target) ?? Promise.resolve()).then(fn);
       locks.set(target, mine.catch(() => {}));
@@ -69,6 +72,32 @@ test("an offer already open is answered No, keep bypass permissions, with no car
   expect(await check(offer, { target: "open" })).toEqual({
     keys: ["Down", "Enter"], picked: [CLAUDE_KEEP_BYPASS_OPTION], statuses: [], closed: [CLAUDE_KEEP_BYPASS_OPTION], cards: [], order: [],
   });
+});
+
+// Rebuilt from the card the daemon posted for it on 2026-12-31 (Claude Code
+// 2.1.358): the title, body and rows are that card's, the frame is the offer's above.
+const compactNotice = `${"─".repeat(142)}
+  Autocompact now defaults to 400k tokens
+
+  Auto will now compact near 400k tokens instead of 1M. Quality should stay the same for most tasks at lower usage and cost, especially on long
+  sessions. You can change your model's compaction threshold at any time with /autocompact.
+
+  ❯ Apply (all models)
+    Apply (Opus 5.6 only)
+    Keep 1M
+`;
+
+test.each([["no footer", compactNotice], ["a footer", `${compactNotice}\n  enter to confirm · esc to decline\n`]])("the smaller autocompact default is answered Keep 1M, with no card (%s)", async (name, screen) => {
+  expect(await check(screen, { target: `compact ${name}` })).toEqual({
+    keys: ["Down", "Down", "Enter"], picked: ["Keep 1M"], statuses: [], closed: ["Keep 1M"], cards: [], order: [],
+  });
+});
+
+test("an autocompact notice is an offer only on its own title, with a row that keeps the size", () => {
+  expect(claudeOfferKeepOption(compactNotice)).toBe("Keep 1M");
+  expect(claudeOfferKeepOption(compactNotice.replace("Autocompact now defaults to 400k tokens", "Which size should we use?"))).toBeNull();
+  expect(claudeOfferKeepOption(compactNotice.replace("    Keep 1M\n", ""))).toBeNull();
+  expect(claudeOfferKeepOption(`${compactNotice}\n❯ \n  ⏵⏵ bypass permissions on`)).toBeNull();
 });
 
 test("checks that race for one pane answer it once", async () => {
@@ -146,7 +175,7 @@ test.each(["theme-picker.txt", "theme-picker-80.txt"])("the first-run theme pick
 test.each([["idle", ["permission_blocked"]], ["permission_blocked", []]])("a dialog still up on a later pass leaves the session blocked (last sent: %s)", async (last, want) => {
   const sent: string[] = [];
   const deps: Record<string, unknown> = {
-    ...interactivePrompt, swapHeld: () => false, isSupersededInPass: () => false, resumeSessionCache: new Map([["sid", "t"]]), resumeInFlight: new Set(),
+    ...interactivePrompt, stopWatch, swapHeld: () => false, isSupersededInPass: () => false, resumeSessionCache: new Map([["sid", "t"]]), resumeInFlight: new Set(),
     expectedHibernationExits: new Set(), restartingSessionIds: new Map(), RESTART_GUARD_TTL_MS: 0, log: () => {}, isTmuxSessionMissingError: () => false,
     tmuxExec: async () => ({ stdout: pane("external-imports.txt"), stderr: "" }), syncServiceRef: {}, readConversationCache: () => ({ sid: "conv" }),
     pendingInteractivePrompts: new Map([["sid", { timestamp: 0, options: [], terminalDialog: true }]]), lastSentAgentStatus: new Map([["sid", last]]),

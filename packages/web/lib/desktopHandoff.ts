@@ -134,7 +134,7 @@ const HANDOFF_DENY = [
 // this set, so drift fails loudly.
 export const IN_SHELL_ROOT_SEGMENTS = new Set([
   // Tab pages (RoutePane patterns)
-  "inbox", "feed", "changes", "deploys", "prompts", "crosstalk", "map", "org", "browser", "simulator", "triage", "chat", "community", "search", "notifications", "decisions", "flows", "line", "expectations", "trial", "view", "threads", "docs", "capabilities", "agent-features", "week", "priorities", "plans", "goals", "projects", "tasks", "files", "vault", "pages", "artifacts",
+  "inbox", "feed", "changes", "edition", "deploys", "prompts", "crosstalk", "map", "org", "browser", "simulator", "triage", "chat", "community", "search", "notifications", "decisions", "flows", "line", "expectations", "trial", "view", "threads", "docs", "capabilities", "agent-features", "week", "priorities", "plans", "goals", "projects", "tasks", "files", "vault", "pages", "artifacts",
   "workflows", "routines", "triggers", "schedules", "sessions", "resources", "anchor", "config", "memory", "evals", "calls", "ops", "mods",
   // Standalone shell pages (own <Route>, not in RoutePane)
   "explore", "windows", "orchestration", "cli", "start",
@@ -203,6 +203,11 @@ export const AGENT_TAB_EVENT = "cast:driven";
 
 export function isAgentDrivenTab(): boolean {
   return readSession(AGENT_TAB_KEY) === "1";
+}
+
+/** What an action that answers a card on the server sends as its result: the recorded route (convex lib/answerRoute.ts). */
+export function answerRoute(): { agent: true } | undefined {
+  return isAgentDrivenTab() ? { agent: true } : undefined;
 }
 
 // A clicked/typed link reads as "navigate"; reload / back-forward should be

@@ -23,6 +23,7 @@ import { useMountEffect } from "@/hooks/useMountEffect";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { identifyUser, keepReplay, resetUser } from "@/lib/analytics";
 import { CodecastAuthRoot } from "@/lib/authRoot";
+import { EndedSignIn } from "@/components/EndedSignIn";
 import { CONVEX_URL } from "@/lib/localAuth";
 import { DOCS_SHOTS, docsShotsConvex } from "@/lib/docsShots/flag";
 import { AgentTabOverride } from "@/lib/agentTabGuard";
@@ -162,6 +163,7 @@ export function Providers({ children }: { children: ReactNode }) {
         <LocaleSync />
         <GestureBridge />
         <AnalyticsIdentify />
+        <EndedSignIn />
         <DispatchFailureToast />
         <Toaster position="bottom-right" />
         </TipProvider>

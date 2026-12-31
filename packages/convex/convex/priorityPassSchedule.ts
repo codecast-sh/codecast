@@ -8,7 +8,8 @@ import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { PASS_DEBOUNCE_MS, nextPassDue, passOn, pending, scheduleRow } from "./lib/priorityPassSchedule";
-import { DAY, MINUTE, RESERVATION_TTL_MS } from "./priorityPassInputs";
+import { RESERVATION_TTL_MS } from "./priorityCallReads";
+import { DAY, MINUTE } from "./priorityPassInputs";
 import { PRIORITY_PASS_DAILY_USD, isPaidRun, runsOfDay } from "./priorityPassRun";
 
 // Codegen catches up on the next push.
@@ -107,10 +108,10 @@ async function requestPass(ctx: { db: any; scheduler: any }, userId: Id<"users">
   return next.due_at;
 }
 
-/** What a correction asks for: a pass PASS_DEBOUNCE_MS after the person's last one (passActivity); a landed call's summary passes its own delay (passAfterCall). */
+/** What a correction asks for: a pass PASS_DEBOUNCE_MS after the person's last one (passActivity). */
 export const request = internalMutation({
-  args: { ...pair, delay_ms: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<number | null> => requestPass(ctx, args.user_id, args.workspace, args.delay_ms ?? PASS_DEBOUNCE_MS),
+  args: pair,
+  handler: async (ctx, args): Promise<number | null> => requestPass(ctx, args.user_id, args.workspace, PASS_DEBOUNCE_MS),
 });
 
 /** The pair's job: stands down when another job owns the row, waits while the pass is not due or the gap holds it, else starts the pass. */

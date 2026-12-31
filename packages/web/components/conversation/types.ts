@@ -122,6 +122,7 @@ export type ConversationData = {
     inbox_pinned_at?: number | null;
   } | null;
   is_favorite?: boolean;
+  clean_chat?: boolean;
   profile_pinned_at?: number;
   workflow_run_id?: string | null;
   is_workflow_primary?: boolean;
@@ -179,7 +180,10 @@ export type Commit = {
   deletions: number;
   author_name: string;
   author_email: string;
+  author_login?: string;
+  author_avatar_url?: string;
   repository?: string;
+  branch?: string;
   files?: CommitFile[];
 };
 
@@ -222,6 +226,8 @@ export type ConversationViewProps = {
   hasMoreAbove?: boolean;
   hasMoreBelow?: boolean;
   isLoadingOlder?: boolean;
+  /** Reading the rows above failed; the view offers it again. */
+  olderFailed?: boolean;
   isLoadingNewer?: boolean;
   onLoadOlder?: () => void;
   onLoadNewer?: () => void;
@@ -313,6 +319,9 @@ export type ConversationViewProps = {
    *  (default). A host that puts panes beside the conversation (the diff
    *  panel) docks the rail at its outer edge instead and passes false. */
   hostsCommentRail?: boolean;
+  /** Dock the session overview at the right edge (components/overview). Only the
+   *  full session view asks for it; an embedded conversation has no room. */
+  hostsOverview?: boolean;
   /** The messages on screen ARE the store's live tail for this conversation
    *  (useConversationMessages outside target mode), so a reply being written
    *  may draw after them. Off by default: a deep-linked window holds its own

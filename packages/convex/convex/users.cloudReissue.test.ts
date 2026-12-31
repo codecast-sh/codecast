@@ -3,6 +3,7 @@ import { makeFakeDb } from "./testDb";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { hashToken } from "./apiTokens";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { startParkedSessions } from "./deviceReservation";
 import { getFunctionName } from "convex/server";
 import { catchUpCameOnline, daemonHeartbeat } from "./users";
 
@@ -101,6 +102,60 @@ describe("daemonHeartbeat re-issues stranded cloud_spawns on a local device's of
     await beat(db, { local_project_roots: [] });
     expect(spawns(db)).toHaveLength(1);
     expect(spawns(db)[0].target_device_id).toBe("desk");
+  });
+});
+
+describe("a cloud host that is switched off", () => {
+  test("its parked session waits, and a laptop that comes back after the reservation is lifted starts it", async () => {
+    const db = await fixture({
+      laptopLastSeen: stale(),
+      extraDevices: [{ _id: "dev_off", user_id: USER, device_id: "off-host", label: "Linux - ip-5-6-7-8", platform: "linux", is_remote: true, last_seen: stale(), reserved_for: "off" }],
+    });
+    await db.insert("conversations", { ...(await db.get("conv_1")), _id: "conv_off", session_id: "s_off", owner_device_id: "off-host", cloud_placement_token: "tok_off" });
+    const parked = () => db._tables.conversations.find((c: any) => c.session_id === "s_off");
+    const sent = () => spawns(db).map((c: any) => JSON.parse(c.args).cloud_device_id);
+    const before = structuredClone(parked());
+
+    await beat(db);
+    expect(sent()).toEqual(["host"]);
+    expect(parked()).toEqual(before);
+
+    await db.patch("dev_off", { reserved_for: undefined });
+    await db.patch("dev_laptop", { last_seen: stale() });
+    await beat(db);
+    expect(sent()).toEqual(["host", "off-host"]);
+  });
+
+  test("one that runs all the same gets its parked session when it comes online, or when the laptop does, once", async () => {
+    const hostBeat = { device_id: "host", device_label: "Linux - ip-1-2-3-4", platform: "linux", is_remote_device: true, local_project_roots: [] };
+    const scheduledStarts = async (db: any) => {
+      const scheduled: Scheduled[] = [];
+      await (daemonHeartbeat as any)._handler(ctx(db, scheduled), { api_token: TOKEN, version: "1.0.0", pid: 1, ...hostBeat });
+      const starts = scheduled.filter((s) => s.name === "deviceReservation:startParkedSessions");
+      for (const s of starts) await (startParkedSessions as any)._handler(ctx(db), s.args);
+      return starts.length;
+    };
+    const off = async (laptopLastSeen: number, reserved_for: string | undefined = "off until Friday") => {
+      const db = await fixture({ laptopLastSeen });
+      await db.patch("dev_host", { reserved_for });
+      return db;
+    };
+
+    const db = await off(Date.now() - 10_000);
+    expect(await scheduledStarts(db)).toBe(1);
+    expect(spawns(db).map((c: any) => [c.target_device_id, JSON.parse(c.args).cloud_device_id])).toEqual([["laptop", "host"]]);
+    expect(await scheduledStarts(db)).toBe(0);
+    expect(spawns(db)).toHaveLength(1);
+
+    // No laptop is online when the host comes up: the one that comes back while the host runs sends it.
+    const later = await off(stale());
+    expect(await scheduledStarts(later)).toBe(1);
+    expect(spawns(later)).toHaveLength(0);
+    await beat(later);
+    expect(spawns(later)).toHaveLength(1);
+
+    // Any other host's return looks for nothing, as before.
+    expect(await scheduledStarts(await off(Date.now() - 10_000, "Union CI"))).toBe(0);
   });
 });
 

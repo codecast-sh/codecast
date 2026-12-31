@@ -3,10 +3,11 @@
 import { useMemo, useRef, useState } from "react";
 import { ArrowUp, Users } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
-import { gestureToast } from "../../store/undoStack";
 import { sessionWorkspaceOf, workspaceChoices } from "../../lib/sessionWorkspace";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useHandoffParty } from "../../hooks/useHandoffParty";
+import { moveSession, type WorkspaceMove } from "../../hooks/useTeamShareActions";
+import { HideFromTeamReview } from "../HideFromTeamReview";
 import { FilterOptionList } from "../FilterDropdown";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { modernButton } from "../ui/modernLook";
@@ -56,7 +57,7 @@ export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = 
   const teamsRef = useInboxStore((s) => s.teams);
   const passDecision = useInboxStore((s) => s.passDecision);
   const escalateDecision = useInboxStore((s) => s.escalateDecision);
-  const moveSessionToWorkspace = useInboxStore((s) => s.moveSessionToWorkspace);
+  const [leaving, setLeaving] = useState<WorkspaceMove | null>(null);
 
   const takers = useMemo(() => [
     ...people.filter((p) => p.key !== meId && holderKey !== `user:${p.key}`).map((p) => ({ ...p, section: "People" })),
@@ -82,21 +83,27 @@ export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = 
     onOpenChange(next);
   };
 
+  // The review of a move is drawn outside the picker, and its presses and its Escape are its own.
+  const listens = open && !leaving;
   useWatchEffect(() => {
-    if (!open) return;
+    if (!listens) return;
     const away = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); setOpen(false); } };
     document.addEventListener("mousedown", away);
     window.addEventListener("keydown", esc, true);
     return () => { document.removeEventListener("mousedown", away); window.removeEventListener("keydown", esc, true); };
-  }, [open, onOpenChange]);
+  }, [listens, onOpenChange]);
 
   const pick = (key: string) => {
     const option = options.find((o) => o.key === key);
     if (key.startsWith(MOVE)) {
       const teamId = key.slice(MOVE.length);
       // Stays open: the team's people take the rows' place once the card is restamped.
-      if (teamId !== movedTo?.teamId) gestureToast(`Moved to ${option?.label ?? "the team"}`, () => moveSessionToWorkspace(sessionId, teamId));
+      const to = { teamId, name: option?.label ?? "the team" };
+      if (teamId === movedTo?.teamId) return;
+      // From one team to another: the first keeps the changes the session made with it, so they are listed first.
+      if (sessionAt) setLeaving(to);
+      else moveSession(sessionId, to);
       return;
     }
     setStep({ kind: "note", to: { kind: roleIds.has(key) ? "role" : "user", id: key, label: option?.label ?? "them" } });
@@ -115,6 +122,7 @@ export function PassDecision({ decisionId, open, onOpenChange, onPassed, keys = 
 
   return (
     <div ref={ref} className="relative flex items-center gap-3">
+      {leaving ? <HideFromTeamReview conversationId={sessionId} move={leaving} onClose={() => setLeaving(null)} /> : null}
       <button onClick={() => (open && !escalating ? setOpen(false) : setOpen(true))} className="flex items-center gap-1.5 hover:text-sol-text transition-colors" aria-expanded={open && !escalating}>
         {keys && <KeyCap size="xs">p</KeyCap>}<span>{label}</span>
       </button>

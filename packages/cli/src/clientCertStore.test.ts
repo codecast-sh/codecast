@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createPrivateKey, generateKeyPairSync } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -90,5 +91,22 @@ describe.skipIf(!hasOpenssl)("reading an identity", () => {
     expect(id.notAfter.getTime()).toBeGreaterThan(Date.now());
     expect(() => loadIdentity({ cert: pki.file("ca.key"), key: pki.file("rsa.key") }, "https://s.example")).toThrow(/is not a PEM certificate/);
     expect(() => loadIdentity({ cert: pki.file("rsa.pem"), key: pki.file("rsa.pem") }, "https://s.example")).toThrow(/is not a readable private key/);
+  });
+
+  test("a wrong passphrase is always named, also one that decrypts the key to garbage that ends like a key", () => {
+    const pem = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "sec1", format: "pem", cipher: "aes-256-cbc", passphrase: "right" }) as string;
+    const garbles = (passphrase: string) => {
+      try { createPrivateKey({ key: pem, passphrase }); return false; } catch (e) { return (e as { code?: string }).code !== "ERR_OSSL_BAD_DECRYPT"; }
+    };
+    // About one wrong passphrase in 260 does.
+    const wrong = Array.from({ length: 8000 }, (_, i) => `wrong-${i}`).find(garbles)!;
+    expect(wrong).toBeDefined();
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "client-key-")), "enc.key");
+    fs.writeFileSync(file, pem);
+    try {
+      expect(() => loadIdentity({ cert: pki.file("rsa.pem"), key: file, passphrase: wrong }, "https://s.example")).toThrow(/not opened by the passphrase/);
+    } finally {
+      fs.rmSync(path.dirname(file), { recursive: true, force: true });
+    }
   });
 });

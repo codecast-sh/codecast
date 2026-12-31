@@ -9,6 +9,7 @@ import { v, type ObjectType } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { enqueuePush } from "./pushRouter";
 import { isTeamMember } from "./privacy";
+import { canAccessConversation, canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { isEphemeralTask } from "./lib/taskExecution";
 import { projectNameOf, pushesStrippedFor, stripPushContent } from "./lib/pushPrivacy";
@@ -90,6 +91,7 @@ export const PREFERENCE_MAP: Record<string, string> = {
   decision_waiting: "decision",
   // and a comment on a decision you own or discuss.
   decision_comment: "decision",
+  decision_time_moved: "decision",
   // Someone asking into your team (yours to decide), and being let into one:
   // both addressed to one person by name, the same class as a mention.
   team_join_request: "mention",
@@ -289,13 +291,35 @@ function notificationPushData(args: ObjectType<typeof EMIT_ARGS>): Record<string
   };
 }
 
+/** Whether someone watching a work item or a session may read it now. Any other kind has no watchers' rule of its own. */
+async function watcherReads(ctx: MutationCtx, userId: Id<"users">, type: string, id: string): Promise<boolean> {
+  if (type === "task") {
+    const rowId = ctx.db.normalizeId("tasks", id);
+    const row = rowId && (await ctx.db.get(rowId));
+    return !!row && (await canAccessTask(ctx, userId, row));
+  }
+  if (type === "plan") {
+    const rowId = ctx.db.normalizeId("plans", id);
+    const row = rowId && (await ctx.db.get(rowId));
+    return !!row && (await canAccessPlan(ctx, userId, row));
+  }
+  if (type === "conversation") {
+    const rowId = ctx.db.normalizeId("conversations", id);
+    const row = rowId && (await ctx.db.get(rowId));
+    return !!row && (await canAccessConversation(ctx, userId, row));
+  }
+  return true;
+}
+
 // The one fan-out. Callable inside a mutation's own transaction, so a
 // caller with a plain ctx (sessionDecisions) notifies without a nested
 // runMutation.
 export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof EMIT_ARGS>) {
   // Ephemeral bookkeeping rings nobody (task-graph.md TG9). A comment on it
-  // arrives already narrowed to the people it calls on (commentReaches).
-  if (args.event_type !== "task_commented" && (await isEphemeralTask(ctx, args.entity_type, args.entity_id))) return { notified: 0 };
+  // arrives already narrowed to the people it calls on (commentReaches), and a
+  // run's card waits on the one person it names, whose only notice this is
+  // (lib/decisionRing.ts lineNoticesCard): the task may just carry the run.
+  if (args.event_type !== "task_commented" && args.event_type !== "card_waiting" && (await isEphemeralTask(ctx, args.entity_type, args.entity_id))) return { notified: 0 };
   const now = Date.now();
   const actor = args.actor_user_id ? await ctx.db.get(args.actor_user_id) : null;
   // A snapshot wins: Slack inbound names the person who posted, not the
@@ -332,7 +356,8 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
       if (uid === actorId || seen.has(uid)) continue;
       seen.add(uid);
       const u = await ctx.db.get(sub.user_id);
-      if (u) recipients.push(u);
+      // The notice carries the thing's title or a comment's words, and a watch outlives the watcher's access.
+      if (u && (await watcherReads(ctx, u._id, args.entity_type, args.entity_id))) recipients.push(u);
     }
   }
 
@@ -358,6 +383,18 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
       }
     }
     allowed = members;
+  }
+  // A doc's notice carries its title or a comment's words: a subscription that
+  // outlived the reader's access brings nothing.
+  if (args.entity_type === "doc") {
+    const docId = ctx.db.normalizeId("docs", args.entity_id);
+    const doc = docId ? await ctx.db.get(docId) : null;
+    if (!doc) return { notified: 0 };
+    const readers: typeof recipients = [];
+    for (const recipient of recipients) {
+      if (await canAccessDoc(ctx, recipient._id, doc)) readers.push(recipient);
+    }
+    allowed = readers;
   }
 
   let created = 0;

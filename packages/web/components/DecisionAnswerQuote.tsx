@@ -6,7 +6,7 @@ import Link from "next/link";
 import { pickAnsweredDecision, type DecisionAnswerMessage } from "@codecast/shared/contracts";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { type SessionDecisionItem, useInboxStore, isConvexId } from "../store/inboxStore";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useJumpToDecisionAsk } from "../hooks/useJumpToDecisionAsk";
 import { MarkdownRenderer } from "./tools/MarkdownRenderer";
 import { PublishedPageEmbed } from "./PublishedPageEmbed";
@@ -41,12 +41,12 @@ export function DecisionAnswerQuote({ decision, conversationId, timestamp }: { d
     );
     return pickAnsweredDecision(rows, decision.answer, timestamp) ?? undefined;
   });
-  const { data: fetchedById } = useQueryNoThrow(
+  const { data: fetchedById } = useStoredQuery(
     api.sessionDecisions.get,
     open && !storeRow && isConvexId(decision.id) ? { decision_id: decision.id as any } : "skip",
   );
   const legacyLookup = !decision.id && !storeRow && !!conversationId && isConvexId(conversationId);
-  const { data: fetchedByAnswer } = useQueryNoThrow(
+  const { data: fetchedByAnswer } = useStoredQuery(
     api.sessionDecisions.findByAnswer,
     legacyLookup ? { conversation_id: conversationId as any, answer: decision.answer, near: timestamp } : "skip",
   );

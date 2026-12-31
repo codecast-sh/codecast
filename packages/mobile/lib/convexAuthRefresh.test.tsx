@@ -7,6 +7,7 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { ConvexAuthProvider, useAuthActions } from '@convex-dev/auth/react';
 import { useConvexAuth } from 'convex/react';
+import { installSignInRenewal } from '../../web/lib/signInRenewal';
 import { withAccessHeaders } from './accessHeaders';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -146,6 +147,70 @@ describe('patched @convex-dev/auth refresh', () => {
     expect(storage.items[REFRESH]).toBe('refresh-2');
   }, 10_000);
 
+  describe('a call or a window that never answers', () => {
+    const realSetTimeout = globalThis.setTimeout;
+    const realNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    // The bounds are seconds long: every wait here runs a hundred times faster.
+    beforeEach(() => { globalThis.setTimeout = ((fn: any, ms?: number, ...rest: any[]) => realSetTimeout(fn, (ms ?? 0) / 100, ...rest)) as any; });
+    afterEach(() => {
+      globalThis.setTimeout = realSetTimeout;
+      if (realNavigator) Object.defineProperty(globalThis, 'navigator', realNavigator);
+      else delete (globalThis as any).navigator;
+    });
+    /** A fetch that settles only when it is aborted, before its answer or halfway through it. */
+    const hangs = (signal: AbortSignal | undefined, answered = false) => {
+      const aborted = new Promise<never>((_, reject) => signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))));
+      return answered ? Promise.resolve({ ok: true, status: 200, json: () => aborted, text: () => aborted } as any) : aborted;
+    };
+
+    for (const answered of [false, true]) {
+      it(`retries a refresh that ${answered ? 'stops halfway through its answer' : 'is never answered'}, and signs nobody out`, async () => {
+        const storage = memoryStorage({ [JWT]: 'old-jwt', [REFRESH]: 'refresh-1' });
+        const { client, setAuthCalls } = fakeConvex(() => ({}));
+        let calls = 0;
+        globalThis.fetch = (async (_url: string, init: any) => (++calls === 1 ? hangs(init.signal, answered) : actionAnswer({ tokens: { token: 'new-jwt', refreshToken: 'refresh-2' } }))) as any;
+        await mount(client, storage);
+        let got: string | null = null;
+        await act(async () => { got = await setAuthCalls[0].fetchToken({ forceRefreshToken: true }); });
+        expect(got).toBe('new-jwt');
+        expect(calls).toBe(2);
+        expect(storage.items[REFRESH]).toBe('refresh-2');
+      }, 3_000);
+    }
+
+    it('refreshes on its own when another window keeps the lock', async () => {
+      const locks = {
+        request: (_name: string, options: any, _callback?: any) => new Promise((_, reject) => {
+          options?.signal?.addEventListener('abort', () => reject(options.signal.reason));
+        }),
+      };
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks } });
+      const storage = memoryStorage({ [JWT]: 'old-jwt', [REFRESH]: 'refresh-1' });
+      const { client, setAuthCalls } = fakeConvex(() => ({}));
+      fetchImpl = async () => actionAnswer({ tokens: { token: 'new-jwt', refreshToken: 'refresh-2' } });
+      await mount(client, storage);
+      let got: string | null = null;
+      await act(async () => { got = await setAuthCalls[0].fetchToken({ forceRefreshToken: true }); });
+      expect(got).toBe('new-jwt');
+      expect(storage.items[REFRESH]).toBe('refresh-2');
+    }, 3_000);
+
+    it('waits its turn, and refreshes once, when the lock comes free', async () => {
+      let ran = 0;
+      const locks = { request: async (_name: string, options: any, callback: any) => { await new Promise((r) => realSetTimeout(r, 20)); ran++; expect(options.signal.aborted).toBe(false); return callback({}); } };
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks } });
+      const storage = memoryStorage({ [JWT]: 'old-jwt', [REFRESH]: 'refresh-1' });
+      const { client, setAuthCalls } = fakeConvex(() => ({}));
+      let calls = 0;
+      fetchImpl = async () => { calls++; await new Promise((r) => realSetTimeout(r, 200)); return actionAnswer({ tokens: { token: 'new-jwt', refreshToken: 'refresh-2' } }); };
+      // Held past the bound: a lock once taken is never given up on.
+      globalThis.setTimeout = ((fn: any, ms?: number) => realSetTimeout(fn, (ms ?? 0) / (ms === 15_000 ? 10 : 100))) as any;
+      await mount(client, storage);
+      await act(async () => { expect(await setAuthCalls[0].fetchToken({ forceRefreshToken: true })).toBe('new-jwt'); });
+      expect([ran, calls]).toEqual([1, 1]);
+    }, 3_000);
+  });
+
   it('lets the next sign-in through after Convex signed the socket out', async () => {
     // An expired JWT with no refresh token: what a lost refresh left behind.
     const storage = memoryStorage({ [JWT]: 'expired-jwt' });
@@ -174,4 +239,36 @@ describe('patched @convex-dev/auth refresh', () => {
     await act(async () => setAuthCalls[1].onChange(true));
     expect(seen!.auth).toEqual({ isLoading: false, isAuthenticated: true });
   });
+
+  // The client lib/convex.ts builds. A call answered "you are not signed in"
+  // asks once for new tokens; only the server's answer to that signs out.
+  const refused = () => Promise.reject(Object.assign(new Error('Server Error'), { data: { code: 'UNAUTHENTICATED' } }));
+  async function refusedOnce(answer: () => Promise<Response>) {
+    const storage = memoryStorage({ [JWT]: 'old-jwt', [REFRESH]: 'refresh-1' });
+    const { client, setAuthCalls } = fakeConvex(() => ({}));
+    client.mutation = refused;
+    fetchImpl = answer;
+    await mount(installSignInRenewal(client), storage);
+    await act(async () => setAuthCalls[0].onChange(true));
+    await act(async () => { await client.mutation('messages:send', {}).catch(() => {}); });
+    expect(setAuthCalls.length).toBe(2);
+    await act(async () => {
+      await setAuthCalls[1].fetchToken({ forceRefreshToken: false });
+      const token = await setAuthCalls[1].fetchToken({ forceRefreshToken: true });
+      setAuthCalls[1].onChange(token != null);
+    });
+    return storage;
+  }
+
+  it('signs out when a call is refused and the server says the sign-in is over', async () => {
+    const storage = await refusedOnce(async () => actionAnswer({ tokens: null }));
+    expect(seen!.auth).toEqual({ isLoading: false, isAuthenticated: false });
+    expect(storage.items).toEqual({});
+  });
+
+  it('stays signed in when that question gets no answer', async () => {
+    const storage = await refusedOnce(async () => { throw new TypeError('Network request failed'); });
+    expect(seen!.auth.isAuthenticated).toBe(true);
+    expect(storage.items[REFRESH]).toBe('refresh-1');
+  }, 10_000);
 });

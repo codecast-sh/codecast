@@ -34,7 +34,7 @@ export function registerDeployPauseCommands(deploy: Command, deps: GroupDeps): v
 
   deploy
     .command("pause")
-    .description("Pause production: nothing is sent to this repository's targets until it lifts. Held by founders, engineers and the Release Captain")
+    .description("Pause production: nothing is sent to this repository's targets until it lifts. Held by team admins and members granted the production pause permission")
     .requiredOption("--reason <why>", "Why production is paused")
     .option("--repository <owner/name>", "The repository (default: this checkout's GitHub origin)")
     .option("--json", "Machine-readable output")
@@ -46,7 +46,7 @@ export function registerDeployPauseCommands(deploy: Command, deps: GroupDeps): v
 
   deploy
     .command("lift")
-    .description("Lift production's pause: whoever paused it, or the Release Captain")
+    .description("Lift production's pause: only the person who paused it")
     .option("--repository <owner/name>", "The repository (default: this checkout's GitHub origin)")
     .action(async (_o: any, cmd: any) => {
       const options = cmd.optsWithGlobals();
@@ -56,7 +56,7 @@ export function registerDeployPauseCommands(deploy: Command, deps: GroupDeps): v
 
   deploy
     .command("rollback")
-    .description("Roll production back to an earlier deploy (the one before the live one, or the one named): pause first, redeploy it behind whatever is going out, and file the revert or fix forward that ends the pause to the Release Captain")
+    .description("Roll production back to an earlier deploy (the one before the live one, or the one named): pause first, redeploy it behind whatever is going out, and file the revert or fix forward that ends the pause as a task for the owner of the change it took off")
     .argument("[deploy]", "The earlier deploy (dp-N) to put back")
     .requiredOption("--reason <why>", "Why production is rolled back")
     .option("--target <name>", "The target, when more than one of this repository runs a workflow")

@@ -26,6 +26,7 @@ import { viewerSeesPage } from "./artifacts";
 import { effectiveSessionProjectId, sessionProjectCache } from "./sessionProjects";
 import { sessionImages } from "./lib/sessionMedia";
 import { getPullRequest, PR_LIST_PARTS } from "./lib/prParts";
+import { tasksOfPull } from "./lib/changeTasks";
 import { codecastPrPath, foldShepherdState } from "@codecast/shared/contracts";
 import {
   joinProjectOutputs,
@@ -255,7 +256,7 @@ export async function computeProjectItems(ctx: Ctx, viewerId: Id<"users">, proje
     if (!pr) continue;
     prBudget -= prBytes(pr);
     if (!(await mayTeam(String(pr.team_id)))) continue;
-    const namedTask = (pr.task_ids ?? []).map(String).find((id) => taskSet.has(id)) ?? null;
+    const namedTask = (await tasksOfPull(ctx, pr)).map(String).find((id) => taskSet.has(id)) ?? null;
     const ours = link.sessions.filter((s) => inProject.has(s.id));
     if (!ours.length && !namedTask) continue;
     const maker = ours.find((s) => s.committed) ?? (pr.shepherd_conversation_id && inProject.has(String(pr.shepherd_conversation_id)) ? { id: String(pr.shepherd_conversation_id) } : null) ?? ours[0] ?? link.sessions[0];

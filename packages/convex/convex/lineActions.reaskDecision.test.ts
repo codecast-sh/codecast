@@ -80,3 +80,19 @@ test("a run no longer waiting on this decision is not asked again", async () => 
   await expect(newer.t.run((ctx: any) => reaskDecisionCore(ctx, newer.ana, newer.decision))).rejects.toThrow(/newer run/);
   expect(await newer.commands()).toHaveLength(0);
 });
+
+test("a change's run is asked by itself, whatever run its task has since, and by the change when it has no task", async () => {
+  const { t, ana, bo, task, runId, decision, commands } = await seed();
+  const change = await t.run((ctx: any) => ctx.db.insert("code_changes", { short_id: "chg-3", user_id: ana, workspace: `user:${ana}`, title: "Fee", title_source: "files", source: "session", task_id: task, created_at: 1, updated_at: 1 }));
+  await t.run(async (ctx: any) => {
+    await ctx.db.patch(runId, { change_id: change });
+    await ctx.db.patch(change, { current_run: runId, started_at: 1 });
+    const other = await ctx.db.insert("workflow_runs", { user_id: ana, workflow_name: "change", status: "running", node_statuses: [], task_id: task, created_at: 2, updated_at: 2 });
+    await ctx.db.patch(task, { workflow_run_id: other });
+  });
+  await expect(t.run((ctx: any) => reaskDecisionCore(ctx, bo, decision))).rejects.toThrow("Only the run's owner");
+  expect(await t.run((ctx: any) => reaskDecisionCore(ctx, ana, decision))).toMatchObject({ task: "ct-7", queued: false });
+  await t.run((ctx: any) => ctx.db.patch(runId, { task_id: undefined }));
+  expect(await t.run((ctx: any) => reaskDecisionCore(ctx, ana, decision))).toMatchObject({ task: "chg-3", queued: false });
+  expect((await commands()).map((c: any) => JSON.parse(c.args))).toEqual([{ task: "ct-7", run: String(runId), project_path: "/repo" }, { task: "chg-3", run: String(runId), project_path: "/repo" }]);
+});

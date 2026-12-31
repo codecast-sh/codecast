@@ -16,6 +16,8 @@ Look before you post: `cast decide kit page.html --serve` serves the page exactl
 
 The reader runs the product and does not live in the code, but wants to see the actual prompt or code change. So lead with what a person experienced, in their words and the product's, and show the real artifact wherever a summary would stand in for it. A page that needs its prose to be understood has too little on it; a page of prose has nothing on it.
 
+Who can open the page decides how people appear on it. A page only the team can open, which is what `cast decide` makes, shows the case as it happened, with people's names and their words; the rest of this guide is written for that page. A page people outside the team can open, such as one posted with `--public`, may reach anyone, so it names and quotes nobody. It uses the same pieces and stays as whole: each person appears by role wherever a piece takes a name, and what they wrote or said is retold, turn by turn, and marked as retold. The product's own messages stay as sent, with a role in place of any name in them.
+
 Size the page to the decision; it has no word limit. A one-line change that alters nothing anyone receives is a few screens; a change to what many people get earns more. Whatever its size, the page follows one spine, in this order: what they would be saying yes to; why the decision is theirs; what is already settled and not being asked; the case before and after; how often; what else it reaches; what cuts against your lean; what each answer does; the exact change; what was not run. A decision about behaviour or wording always owes the before and the after, the after rendered by running it, never written by hand.
 
 Everything on the page comes from the record or from something you ran. Every thread, side and count carries a `data-source` attribute holding the command that produced it (a conversation export, a replay's results, a query), so a reader can rebuild it. The kit draws nothing from it; the person deciding never sees it. The after is produced, not described: run the changed code or prompt on the real conversation and show what came out, in the person's own words, for every case the page shows. Never write by hand the message the change "would" send.
@@ -36,7 +38,7 @@ Nothing is cut. The text the decision turns on (the message at fault, every befo
 </main>
 ```
 
-The page continues the decision card above it: the card carries the question, the recommendation and the answers, and the page holds what the card could not, without telling it again. Its `<header>` is for the page read on its own: the headline that opens the decision's context, short enough to take in at once (also the `<title>`), and the bottom line in a sentence or two. The question belongs to the card. Framed under the card, the kit hides the header, so the first section is where the founder lands: it holds what they would be saying yes to (the fact the decision turns on, and the exact words or rule of the course you lean to), and the evidence follows. Each `<section>` opens with an `<h2>` that says what the section shows; a rule and a breath separate sections. Paragraphs keep to the reading column; threads, pairs, diffs, cases, facts and answers run wider on their own.
+The page is what the person reads between the decision's question and its answers. The card around it draws those two and nothing else of the asker's: the context written on the card (`--context`) waits behind one press beside the page, and reads in full only where there is no page (a notification, a page that did not load). So the page carries everything the choice needs, the recommendation and the main downside included, and never repeats the question. Its `<header>` holds the headline, short enough to take in at once (also the `<title>`), and the bottom line in a sentence or two: what you would do, and what could make you wrong. Inside a decision the headline is hidden, since the question stands there, and the bottom line is the first thing the person reads. The first section holds what they would be saying yes to (the fact the decision turns on, and the exact words or rule of the course you lean to), and the evidence follows. Each `<section>` opens with an `<h2>` that says what the section shows; a rule and a breath separate sections. Paragraphs keep to the reading column; threads, pairs, diffs, cases, facts and answers run wider on their own.
 
 ## The pieces
 
@@ -225,7 +227,7 @@ A number written as a count out of a whole (`57 of 300`) draws its share as a ba
 </dk-tally>
 ```
 
-**Answers.** The decision's options are drawn once, by the decision card around the page, so a page posted with `cast decide --report` ends on what makes the question open and what you would do, and carries no answers of its own. `<dk-answers>` is for a page read on its own: the decision's options in the same order, `lean` on the one you would pick.
+**Answers.** The decision's options are drawn once, live, by the decision itself, after the page's last section and out of reach of the page's styles. So a page posted with `cast decide --report` ends on what makes the question open and what you would do, and carries no answers of its own. `<dk-answers>` is for a page read on its own: the decision's options in the same order, `lean` on the one you would pick.
 
 ```html
 <dk-answers>
@@ -233,6 +235,10 @@ A number written as a count out of a whole (`57 of 300`) draws its share as a ba
   <dk-answer><h3>Something else</h3> Tell me what, and I rework it.</dk-answer>
 </dk-answers>
 ```
+
+## A page of your own code
+
+A decision draws a kit page as part of itself, with its own copy of the kit, in the reader's theme and at the width of the pane it sits in. A page that brings anything of its own to run or load (a script, a form, an embed, a picture or stylesheet from another site) is shown whole in a frame instead, and its answers follow it.
 
 ## Real data
 

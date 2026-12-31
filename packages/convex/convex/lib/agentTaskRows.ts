@@ -5,12 +5,19 @@
 // importing agentTasks, which reaches the big import cycle (ct-92432).
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import { armedTriggerKindFor, type ArmedTriggerKind } from "../dormancy";
+import { armedTriggerKindFor, liveTasksOf, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
+import { TRIGGER_PROFILE_FIELDS } from "@codecast/shared/contracts/triggerAgent";
 import { hostedHomeStamp } from "../assistant/routines";
+import { canAccessConversation } from "./access";
 import { makePermanent } from "./accessKeys";
 import { inheritNoMemory, noMemoryFor } from "./sessionStarts";
+import { withTriggerWakeBatch } from "./parkedWake";
+import { roleAgendaWanted } from "./orgOwnership";
 import { nextCadenceRun } from "@platform/assistant/cadence";
+
+/** The role's morning agenda (orgAgenda.ts), known by its title. */
+export const ROLE_AGENDA_TITLE = "Morning agenda";
 
 export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
 
@@ -26,7 +33,7 @@ export async function refreshArmedTriggerKind(
   ctx: TaskCtx,
   conversationId: Id<"conversations">,
 ): Promise<void> {
-  const kind = armedTriggerKindFor(await tasksOriginatedBy(ctx, conversationId));
+  const kind = armedTriggerKindFor(await liveTasksOf(ctx, conversationId));
   const conv = await ctx.db.get(conversationId);
   if (!conv) return;
   if ((conv.armed_trigger_kind ?? "none") === kind) return;
@@ -50,9 +57,27 @@ export async function followArmedTrigger(ctx: TaskCtx, conversationId: Id<"conve
   await ctx.db.patch(conversationId, { armed_trigger_kind: after });
 }
 
+// How long word of a departure stays readable: past any window still open on an old cursor.
+const DEPARTURE_KEPT_MS = 30 * 24 * 3_600_000;
+
+/** Leave word that a trigger is no longer this account's, for its windows that watch only changes (triggerFeed.webListChanged). */
+async function noteDeparture(ctx: TaskCtx, userId: Id<"users">, taskId: Id<"agent_tasks">): Promise<void> {
+  await ctx.db.insert("agent_task_departures", { user_id: userId, task_id: taskId, departed_at: Date.now() });
+}
+
+/** Delete a trigger's row. Its history and its home's armed marker are the
+ *  caller's. Old departures go here and not where one is noted: a hand-over
+ *  is a plain edit, and an edit deletes nothing (deleteActions.guard). */
+export async function deleteTaskRow(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<void> {
+  await ctx.db.delete(task._id);
+  await noteDeparture(ctx, task.user_id, task._id);
+  const old = await ctx.db.query("agent_task_departures").withIndex("by_user_departed", (q: any) => q.eq("user_id", task.user_id).lt("departed_at", Date.now() - DEPARTURE_KEPT_MS)).take(20);
+  for (const d of old) await ctx.db.delete(d._id);
+}
+
 // Patch a trigger and keep its home's armed_trigger_kind in step, and its new
 // home's when the patch moves it.
-export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: Record<string, any>) {
+export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: Record<string, any>, refreshHomes?: Set<Id<"conversations">>) {
   if ("originating_conversation_id" in patch) {
     patch = { ...patch, hosted_home: await hostedHomeStamp(ctx, patch.originating_conversation_id) };
   }
@@ -73,8 +98,11 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   const newHome = moved.originating_conversation_id;
   const after = armedTriggerKindFor([moved]);
   const ends = triggerSpent(moved.status) && !triggerSpent(stored.status);
-  await ctx.db.patch(task._id, patch);
-  if (String(home) === String(newHome)) {
+  await ctx.db.patch(task._id, { ...patch, touched_at: Date.now() });
+  if (refreshHomes) {
+    if (home) refreshHomes.add(home);
+    if (newHome) refreshHomes.add(newHome);
+  } else if (String(home) === String(newHome)) {
     // A trigger that ends recomputes its home outright: it may be the last to write there, so nothing later would correct a wrong stamp.
     if (home && ends) await refreshArmedTriggerKind(ctx, home);
     else if (home) await followArmedTrigger(ctx, home, before, after);
@@ -82,10 +110,21 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
     if (home) await followArmedTrigger(ctx, home, before, "none");
     if (newHome) await followArmedTrigger(ctx, newHome, "none", after);
   }
+  if (patch.user_id && String(patch.user_id) !== String(stored.user_id)) await noteDeparture(ctx, stored.user_id, task._id);
   // A run session the schedule now names as its last: the schedule's link must never dangle (a temporary session is made permanent).
   if (patch.last_run_conversation_id) await makePermanent(ctx, patch.last_run_conversation_id, triggerSpent(next.status) ? "task" : "schedule");
   await followShepherdTrigger(ctx, task, next.status);
   if (("run_at" in patch || "status" in patch) && next.status === "scheduled") await scheduleProjectFire(ctx, next, next.run_at);
+}
+
+// A batch is one transaction: keep every normal trigger side effect, then
+// recompute each affected home's armed marker once, after all rows moved.
+export async function patchTasks(ctx: TaskCtx, changes: Array<{ task: Doc<"agent_tasks">; patch: Record<string, any> }>): Promise<void> {
+  const homes = new Set<Id<"conversations">>();
+  await withTriggerWakeBatch(ctx.db, async () => {
+    for (const { task, patch } of changes) await patchTask(ctx, task, patch, homes);
+    for (const home of homes) await refreshArmedTriggerKind(ctx, home);
+  });
 }
 
 /** A trigger in one of these states never fires again unless a person or a restore re-arms it. */
@@ -149,17 +188,42 @@ export function nextRecurringRun(task: Pick<Doc<"agent_tasks">, "interval_ms"> &
   return task.cadence ? nextCadenceRun(task.cadence, after) : after + (task.interval_ms ?? 0);
 }
 
+/** The first recurring slot after now, keeping a future slot or the existing
+ * interval rhythm. Shared by completion, precheck skips and wake recovery. */
+export function nextRecurringSlot(task: Pick<Doc<"agent_tasks">, "interval_ms" | "run_at" | "cadence_slot_at"> & Partial<Pick<Doc<"agent_tasks">, "cadence">>, now: number): number {
+  const slot = task.cadence_slot_at ?? task.run_at ?? now;
+  if (slot > now) return slot;
+  if (task.cadence || !task.interval_ms) return nextRecurringRun(task, now);
+  return slot + (Math.floor((now - slot) / task.interval_ms) + 1) * task.interval_ms;
+}
+
+/** A delivered event firing consumes what it saw. Events received after its
+ * claim remain due for the next run; an empty subscription stays disarmed. */
+export function eventBatchAfterFiring(task: Pick<Doc<"agent_tasks">, "pending_events">, now: number): Pick<Doc<"agent_tasks">, "pending_events" | "run_at"> {
+  const late = (task.pending_events ?? []).filter((event) => event.after_claim);
+  return { pending_events: late.length ? late : undefined, run_at: late.length ? now : undefined };
+}
+
+const clearedFiringLease = { lease_holder: undefined, lease_expires_at: undefined, firing_claimed_at: undefined, firing_message_id: undefined };
+
 // Re-arm a retired schedule. Exists for the hide-gesture affordance: killing a
 // session cancels its injecting schedules as a side effect (see
 // cancelTasksBoundToConversation), and both the "Keep schedule" toast action
 // and undo-of-hide need to reverse exactly that side effect. Also revives a
-// failed schedule. Recurring re-arms one interval out (not an immediate fire);
-// a once-task keeps its future run_at or re-arms a minute out.
+// failed schedule. Recurring re-arms one interval out (not an immediate fire),
+// or at the next slot it already had when a stop took it;
+// a once-task keeps its future run_at or re-arms a minute out. Pending event
+// batches keep their future time or become due now; empty event triggers stay disarmed.
 export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "completed" && task.status !== "failed") return false;
+  const now = Date.now();
   await patchTask(ctx, task, {
     status: "scheduled",
+    ...clearedFiringLease,
     canceled_on_kill_at: undefined,
+    canceled_on_kill_from: undefined,
+    paused_by_project_id: undefined,
+    paused_by_role_id: undefined,
     requested_run_source: undefined,
     // A revived schedule starts fresh: its first firing is not a retry of
     // the dead one (triggerFiringContinues), carries none of its message, and
@@ -170,18 +234,85 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
     last_run_failed: false,
     failed_slots: undefined,
     precheck_message: undefined,
+    precheck_delivery_pending: undefined,
     precheck_state: undefined,
     cadence_slot_at: undefined,
     run_at:
       task.schedule_type === "event"
-        ? undefined
-        : task.schedule_type === "recurring" && task.interval_ms
-          ? nextRecurringRun(task, Date.now())
-          : task.run_at && task.run_at > Date.now()
+        ? (task.pending_events?.length ? Math.max(task.run_at ?? now, now) : undefined)
+        : task.schedule_type === "recurring" && (task.interval_ms || task.cadence)
+          ? (task.canceled_on_kill_at ? nextRecurringSlot(task, now) : nextRecurringRun(task, now))
+          : task.run_at && task.run_at > now
             ? task.run_at
-            : Date.now() + 60_000,
+            : now + 60_000,
   });
   return true;
+}
+
+/** Whether `conv` is the conversation the claim in flight began, and not a session that existed before it (a parked run
+ *  it resumes included: that run keeps the pins it began with) or the one the trigger was armed from. */
+export function beganWithThisRun(
+  task: Pick<Doc<"agent_tasks">, "firing_claimed_at" | "created_by_conversation_id">,
+  conv: Pick<Doc<"conversations">, "_id" | "_creationTime">,
+): boolean {
+  if (task.created_by_conversation_id && String(task.created_by_conversation_id) === String(conv._id)) return false;
+  return conv._creationTime >= (task.firing_claimed_at ?? 0);
+}
+
+/** The pins a trigger's run carries on its own conversation row, for a spawned run only (an inject trigger has no
+ *  run of its own). Every later launch of the run reads its account and profile from that row: a person's reply,
+ *  a revived pane, limit recovery. `cc_pin_fixed` tells the account rules (resumePinFor, the switch and the model
+ *  room moves) that this pin is a choice about who pays and is never moved to an account with room. */
+export function runPinsOf(
+  task: Pick<Doc<"agent_tasks">, "cc_account" | "claude_profile" | "codex_profile" | "opencode_profile" | "originating_conversation_id">,
+  conv: Pick<Doc<"conversations">, "cc_account" | "claude_profile" | "codex_profile" | "opencode_profile" | "cc_pin_fixed" | "cc_account_auto">,
+): Record<string, unknown> {
+  // A Codex or OpenCode run is no Claude account's: its profile goes on the row unless the row already has one, which
+  // is the one the run launched under and keeps whatever a later edit of the trigger says. cc_pin_fixed is false: no
+  // Claude account rule holds the run, and a reader who is not the trigger's owner is told no profile name (pinKeptFrom).
+  if (!task.originating_conversation_id && !task.claude_profile && !task.cc_account) {
+    const pinned = (["codex_profile", "opencode_profile"] as const).filter((f) => task[f]);
+    if (!pinned.length || conv.cc_pin_fixed !== undefined) return {};
+    return { ...Object.fromEntries(pinned.filter((f) => !conv[f]).map((f) => [f, task[f]])), cc_pin_fixed: false };
+  }
+  // The pin a run started with is the pin it keeps: a later edit of the trigger, or taking its pin away, changes the
+  // next run and leaves this one on what it was launched under.
+  if (conv.cc_pin_fixed !== undefined || task.originating_conversation_id || (!task.cc_account && !task.claude_profile)) return {};
+  const patch: Record<string, unknown> = {};
+  if (conv.cc_account !== task.cc_account) patch.cc_account = task.cc_account;
+  if (conv.claude_profile !== task.claude_profile) patch.claude_profile = task.claude_profile;
+  patch.cc_pin_fixed = true;
+  if (conv.cc_account_auto === true) patch.cc_account_auto = false;
+  return patch;
+}
+
+/** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the
+ *  agent, account, profile or definition drops the parked session (the patch says so, in every path that edits them), and
+ *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept. */
+export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "agent_type">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined } {
+  const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", ...TRIGGER_PROFILE_FIELDS, "agent_definition"].includes(k)));
+  return task.parked_run_session_uuid && moved ? { parked_run_session_uuid: undefined } : {};
+}
+
+/** Whether a run parked at a limit is still the one the trigger starts, and what its claim then carries (undefined: not
+ *  the same run, start fresh on the trigger's settings as they are now). `cc_pin_fixed` on the run's conversation says
+ *  whose pin it holds: true is the trigger's, kept only while it equals the trigger's pin now, and undefined is a run
+ *  that never had one. false is a person's: they moved the run off the pin (a switch, a profile pick), so it resumes
+ *  on the account and profile its own conversation holds, which the returned override puts on the claim in place of the
+ *  trigger's. A client that is not claude never resumes. A run whose conversation has not synced yet is the trigger's own. */
+export async function parkedRunKept(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid" | "cc_account" | "claude_profile">, client: string | null): Promise<Record<string, unknown> | undefined> {
+  const uuid = task.parked_run_session_uuid;
+  if (!uuid || (client !== "claude" && client !== null)) return undefined;
+  const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
+  if (!conv) return {};
+  // A run holds an account or a profile, never both (the daemon refuses a claim that carries both). A profile on the
+  // conversation wins: it is what a person's pick left there, and an account beside it is only a restart's own pin.
+  const own = conv.claude_profile ? { cc_account: undefined, claude_profile: conv.claude_profile as string } : { cc_account: conv.cc_account || undefined, claude_profile: undefined };
+  if (conv.cc_pin_fixed === false) return own;
+  const same = (conv.cc_account || undefined) === (task.cc_account || undefined) && (conv.claude_profile || undefined) === (task.claude_profile || undefined);
+  if (conv.cc_pin_fixed === true) return same ? {} : undefined;
+  if (!task.cc_account && !task.claude_profile) return {};
+  return conv.cc_account && conv.cc_account_auto !== true ? own : undefined;
 }
 
 // Resolve a spawned run's conversation (session_id IS the uuid the daemon
@@ -198,7 +329,10 @@ export async function stampRunConversation(
   userId: Id<"users">,
   task: Doc<"agent_tasks">,
   runSessionUuid: string,
-  opts: { backfill?: boolean } = {},
+  // `spawned`: the caller is the daemon naming a run it launched (the run's own create or its link). Only such a call
+  // pins, and only the conversation that run began: one born after this claim (or the run being resumed), never the
+  // session that armed the trigger or any other that a hand-typed `cast trigger complete` names.
+  opts: { backfill?: boolean; spawned?: boolean } = {},
 ): Promise<Doc<"conversations"> | null> {
   const conv = await ctx.db
     .query("conversations")
@@ -240,6 +374,7 @@ export async function stampRunConversation(
     // Born with its parent already linked: the flag comes from that parent the first time the run is stamped.
     Object.assign(patch, await noMemoryFor(ctx, undefined, conv.parent_conversation_id));
   }
+  if (opts.spawned && beganWithThisRun(task, conv)) Object.assign(patch, runPinsOf(task, conv));
   if (Object.keys(patch).length > 0) {
     await ctx.db.patch(conv._id, patch);
     Object.assign(conv, patch);
@@ -262,16 +397,10 @@ export async function cancelTasksBoundToConversation(
   userId: Id<"users">,
   conversationId: Id<"conversations">
 ): Promise<number> {
-  let cancelled = 0;
-  for (const task of await runnerTasksOriginatedBy(ctx, userId, conversationId)) {
-    if (task.status !== "scheduled" && task.status !== "running" && task.status !== "paused") continue;
-    // Stamp WHY it completed: a restore of the killed session re-arms exactly
-    // the schedules this kill took down (reactivateTasksCanceledOnKill),
-    // without touching schedules that ran to natural completion.
-    await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: Date.now() });
-    cancelled++;
-  }
-  return cancelled;
+  const tasks = (await liveTasksOf(ctx, conversationId)).filter((task) => String(task.user_id) === String(userId));
+  // A restore re-arms exactly what this kill stopped, not naturally finished work.
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now(), canceled_on_kill_from: task.status } })));
+  return tasks.length;
 }
 
 // The tasks one conversation originated, read through the conversation's own
@@ -336,7 +465,9 @@ export async function rewriterOf(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "r
  *  it. Returns how many changed hands. */
 export async function handRoleTriggersToRunner(ctx: TaskCtx, conversationId: Id<"conversations">): Promise<number> {
   let handed = 0;
-  for (const task of await tasksOriginatedBy(ctx, conversationId)) {
+  const tasks: Doc<"agent_tasks">[] = await ctx.db.query("agent_tasks")
+    .withIndex("by_origin_role", (q: any) => q.eq("originating_conversation_id", conversationId).gt("role_id", undefined)).collect();
+  for (const task of tasks) {
     const runner = await roleTriggerRunnerOf(ctx, task);
     if (!runner) continue;
     await patchTask(ctx, task, { user_id: runner });
@@ -350,32 +481,183 @@ export async function handRoleTriggersToRunner(ctx: TaskCtx, conversationId: Id<
 // `only` narrows the cancel to the tasks a caller owns (a seat's own routine),
 // leaving whatever else the person armed on the thread alone.
 export async function cancelTasksOriginatingFrom(ctx: TaskCtx, conversationId: Id<"conversations">, now = Date.now(), only?: (task: any) => boolean): Promise<number> {
-  let cancelled = 0;
-  for (const task of await tasksOriginatedBy(ctx, conversationId)) {
-    if (task.status === "cancelled" || task.status === "completed" || task.status === "failed") continue;
-    if (only && !only(task)) continue;
-    await patchTask(ctx, task, { status: "cancelled", updated_at: now });
-    cancelled++;
-  }
-  return cancelled;
+  // A trigger a stop took reads completed, but a wake would arm it again, so it is cancelled with the live ones.
+  const taken = (await ctx.db
+    .query("agent_tasks")
+    .withIndex("by_origin_status", (q: any) => q.eq("originating_conversation_id", conversationId).eq("status", "completed"))
+    .collect()).filter((task: any) => task.canceled_on_kill_at !== undefined);
+  const tasks = [...await liveTasksOf(ctx, conversationId), ...taken].filter((task) => !only || only(task));
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "cancelled", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, updated_at: now } })));
+  return tasks.length;
 }
 
-// The mirror of cancelTasksBoundToConversation: re-arm the schedules a kill
-// canceled, called on the un-kill transition (web restore / undo, cast
-// undismiss). Only tasks stamped canceled_on_kill_at qualify — a schedule that
-// completed naturally stays completed. Reuses applyReactivate, which also
-// clears the stamp so a second restore is a no-op.
+// The mirror of cancelTasksBoundToConversation: bring back the schedules a stop
+// took. Only tasks stamped canceled_on_kill_at qualify, so a schedule that
+// completed naturally stays completed, and so does a once trigger whose firing
+// had landed when the stop came. One a pause holds returns paused
+// (pauseOnReturn), any other armed. Every way clears the stamp, so a second
+// call is a no-op. `since` leaves out what an earlier stop took. Returns how
+// many are armed again.
 export async function reactivateTasksCanceledOnKill(
   ctx: TaskCtx,
   userId: Id<"users">,
-  conversationId: Id<"conversations">
+  conversationId: Id<"conversations">,
+  since = 0,
 ): Promise<number> {
-  let rearmed = 0;
-  for (const task of await runnerTasksOriginatedBy(ctx, userId, conversationId)) {
+  return (await bringBackTaken(ctx, userId, conversationId, since)).armed.length;
+}
+
+/** The rows as they were while stopped. `left` stays down: an earlier stop's, and anyone else's. */
+type BroughtBackRows = Record<"armed" | "paused" | "left", Doc<"agent_tasks">[]>;
+
+async function bringBackTaken(ctx: TaskCtx, userId: Id<"users">, conversationId: Id<"conversations">, since: number): Promise<BroughtBackRows> {
+  const out: BroughtBackRows = { armed: [], paused: [], left: [] };
+  for (let task of await tasksOriginatedBy(ctx, conversationId)) {
     if (task.status !== "completed" || !task.canceled_on_kill_at) continue;
-    if (await applyReactivate(ctx, task)) rearmed++;
+    if (String(task.user_id) !== String(userId) || task.canceled_on_kill_at < since) {
+      out.left.push(task);
+      continue;
+    }
+    const due = await withoutLandedFiring(ctx, task);
+    if (!due) continue;
+    task = due;
+    const pause = await pauseOnReturn(ctx, task);
+    if (pause) {
+      await patchTask(ctx, task, { status: "paused", ...unmark, ...pause });
+      out.paused.push(task);
+    } else if (await applyReactivate(ctx, task)) out.armed.push(task);
   }
-  return rearmed;
+  return out;
+}
+
+const unmark = { canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...clearedFiringLease };
+
+/** A stopped trigger before it is armed again, less a firing that had landed:
+ *  null for a one-time one, which has had its run and stays ended. */
+export async function withoutLandedFiring(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"agent_tasks"> | null> {
+  if (!(await firingLanded(ctx, task))) return task;
+  if (task.schedule_type === "once") {
+    await patchTask(ctx, task, unmark);
+    return null;
+  }
+  const batch = eventBatchAfterFiring(task, Date.now());
+  await patchTask(ctx, task, batch);
+  return { ...task, ...batch };
+}
+
+/** Whether a one-shot or event firing had its message reach the session,
+ *  or is on its way there: replaying it would deliver twice. A message the stop
+ *  cancelled before any machine took it never landed. */
+async function firingLanded(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<boolean> {
+  if ((task.schedule_type !== "once" && task.schedule_type !== "event") || task.canceled_on_kill_from !== "running" || task.firing_claimed_at === undefined) return false;
+  return (await messagesForFiring(ctx, task)).some((m) => m.status !== "cancelled"
+    || !!(m.claimed_at || m.paste_verified_at || m.delivered_at || m.echo_message_id));
+}
+
+/** New claims name their receipt; pre-deployment claims use the existing timestamp lookup. */
+export async function messagesForFiring(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"pending_messages">[]> {
+  if (!task.originating_conversation_id || task.firing_claimed_at === undefined) return [];
+  const rows: Array<Doc<"pending_messages"> | null> = task.firing_generation !== undefined
+    ? (task.firing_message_id ? [await ctx.db.get(task.firing_message_id)] : [])
+    : await ctx.db.query("pending_messages")
+      .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", task.originating_conversation_id).gte("created_at", task.firing_claimed_at))
+      .collect();
+  return rows.filter((m): m is Doc<"pending_messages"> => m !== null && m.origin === "scheduler"
+    && m.content.includes(`task-id="${task._id}"`));
+}
+
+/** The pause a trigger returns under, or null when it returns armed. A project
+ *  or a role is asked how it stands now, since a pause or a resume made while
+ *  the session was stopped passed the trigger by; the stamp lets its later
+ *  resume bring the trigger back. */
+async function pauseOnReturn(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Partial<Pick<Doc<"agent_tasks">, "paused_by_project_id" | "paused_by_role_id">> | null> {
+  if (task.canceled_on_kill_from === "paused") {
+    // By hand, or by a project or role that is gone: nobody's resume is coming but a person's.
+    const id = task.paused_by_project_id ?? task.paused_by_role_id;
+    const by = id ? await ctx.db.get(id) : null;
+    if (!by || by.status === "retired") return {};
+  }
+  return currentTriggerPause(ctx, task);
+}
+
+/** The current automatic holds, read together on wake and on either resume.
+ * Manual pauses are handled by their caller, independently of these holds. */
+export async function currentTriggerPause(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Pick<Doc<"agent_tasks">, "paused_by_project_id" | "paused_by_role_id"> | null> {
+  const project = task.project_id ? await ctx.db.get(task.project_id) : null;
+  const home = task.originating_conversation_id ? await ctx.db.get(task.originating_conversation_id) : null;
+  const role = home?.standing_role_id ? await ctx.db.get(home.standing_role_id) : null;
+  const agenda = role && task.title === ROLE_AGENDA_TITLE && String(task.role_id ?? "") === String(role._id);
+  const projectHeld = project && projectQuiet(project.status);
+  const roleHeld = role && (role.status === "paused" || (agenda && !(await roleAgendaWanted(ctx, role))));
+  return projectHeld || roleHeld ? {
+    paused_by_project_id: projectHeld ? project._id : undefined,
+    paused_by_role_id: roleHeld ? role._id : undefined,
+  } : null;
+}
+
+/**
+ * A stopped session is back: arm the triggers its stop took. The one path for a
+ * restore, a Restart and a message (agentTasks.rearmOnWake).
+ *
+ * `by` is the person bringing it back. It scans the runner's triggers, and that
+ * person's own when they are someone else, the two scans a stop makes. With no
+ * person, `since` says which stop's triggers may come back (seatKill
+ * wakeRearmsSince).
+ *
+ * The stop record stays on the row while any stamped triggers remain down,
+ * including another owner's. So a record on a session that is not
+ * stopped means triggers still wait for a person, and a send into any other
+ * session reads nothing for this.
+ */
+export async function rearmStoppedTriggers(
+  ctx: TaskCtx,
+  conv: Pick<Doc<"conversations">, "_id" | "user_id" | "stop_record">,
+  wake: { by: Id<"users"> } | { since: number },
+): Promise<number> {
+  return (await bringBackStoppedTriggers(ctx, conv, wake)).armed.length;
+}
+
+/** rearmStoppedTriggers, naming the triggers for the note a woken session reads (closedTriggers.ts). */
+export async function bringBackStoppedTriggers(
+  ctx: TaskCtx,
+  conv: Pick<Doc<"conversations">, "_id" | "user_id" | "stop_record">,
+  wake: { by: Id<"users"> } | { since: number },
+): Promise<BroughtBackRows> {
+  const person = "by" in wake ? wake.by : null;
+  const own = await bringBackTaken(ctx, conv.user_id, conv._id, "since" in wake ? wake.since : 0);
+  let out = own;
+  if (person && String(person) !== String(conv.user_id)) {
+    const theirs = await bringBackTaken(ctx, person, conv._id, 0);
+    out = { armed: [...own.armed, ...theirs.armed], paused: [...own.paused, ...theirs.paused], left: theirs.left };
+  }
+  if (conv.stop_record && !out.left.length) await ctx.db.patch(conv._id, { stop_record: undefined });
+  return out;
+}
+
+/**
+ * Whether a patch on a session's row is the restore or undo gesture that brings
+ * its triggers back (dispatch.ts): it clears a hide stamp the row had. Read it on
+ * the row as it was before the patch.
+ *
+ * Both stamps count, because the two kill surfaces do not write the same fields:
+ * applyHideTransition stamps inbox_dismissed_at and inbox_killed_at, while the
+ * killSession command stamps inbox_killed_at alone.
+ *
+ * A session a machine's message already brought back has neither, and keeps its
+ * stop record while triggers a person stopped are still down. The same gesture on
+ * it, which then clears only its stash, brings those back.
+ */
+export function patchBringsTriggersBack(
+  row: Pick<Doc<"conversations">, "inbox_dismissed_at" | "inbox_killed_at" | "stop_record">,
+  patch: Record<string, unknown>,
+): boolean {
+  // A new kill may clear the stash in the same patch. Its clears are not a restore.
+  if (patch.inbox_dismissed_at || patch.inbox_killed_at) return false;
+  const clears = (field: string) => field in patch && !patch[field];
+  if (row.inbox_dismissed_at || row.inbox_killed_at) {
+    return (clears("inbox_dismissed_at") && !!row.inbox_dismissed_at) || (clears("inbox_killed_at") && !!row.inbox_killed_at);
+  }
+  return !!row.stop_record && (clears("inbox_dismissed_at") || clears("inbox_killed_at") || clears("inbox_stashed_at"));
 }
 
 /** A project at rest: paused, or done. Its triggers wait with it. */
@@ -398,13 +680,65 @@ export async function syncProjectTriggers(ctx: TaskCtx, projectId: Id<"projects"
     } else if (!projectQuiet(to) && t.status === "paused" && String(t.paused_by_project_id ?? "") === String(projectId)) {
       // An event trigger stays disarmed until its next event, as applyResume
       // leaves it, unless a window was open at the pause: its lines run now.
-      const now = Date.now();
-      const run_at = t.schedule_type === "event" ? (t.pending_events?.length ? now : undefined) : Math.max(t.run_at ?? 0, now);
-      await patchTask(ctx, t, { status: "scheduled", paused_by_project_id: undefined, run_at });
+      const pause = await currentTriggerPause(ctx, t);
+      if (pause) await patchTask(ctx, t, { status: "paused", ...pause });
+      else {
+        const now = Date.now();
+        const run_at = t.schedule_type === "event" ? (t.pending_events?.length ? now : undefined) : Math.max(t.run_at ?? 0, now);
+        await patchTask(ctx, t, { status: "scheduled", paused_by_project_id: undefined, paused_by_role_id: undefined, run_at });
+      }
       moved++;
     }
   }
   return moved;
+}
+
+export function offCadence(task: Doc<"agent_tasks">, runAt: number): { run_at: number; cadence_slot_at?: number } {
+  return task.schedule_type === "recurring"
+    ? { run_at: runAt, cadence_slot_at: task.cadence_slot_at ?? task.run_at }
+    : { run_at: runAt };
+}
+
+// The newest conversation stamped as a run of this task (linkRunConversation
+// stamps agent_task_id within seconds of the spawn), for callers that hold
+// no run uuid: the reclaim sweep judging a lapsed lease.
+export async function latestRunConversation(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"conversations"> | null> {
+  if (task.originating_conversation_id) return null;
+  const runs: Doc<"conversations">[] = await ctx.db
+    .query("conversations")
+    .withIndex("by_agent_task", (q: any) => q.eq("agent_task_id", task._id))
+    .collect();
+  const latest = runs.sort((a, b) => b._creationTime - a._creationTime)[0];
+  // Through the stamp, so the run nests under its owner like every other path.
+  return latest ? stampRunConversation(ctx, task.user_id, task, latest.session_id) : null;
+}
+
+/** The run the firing holding the lease started, or null. A run conversation from before this firing's claim belongs
+ *  to an earlier firing: judging a lapsed lease by it retired healthy triggers on a two-day-old run (ct-92447). A row
+ *  claimed before firing_claimed_at existed falls back to when the previous firing ended. */
+export function runOfCurrentFiring<T extends { _creationTime: number }>(
+  task: Pick<Doc<"agent_tasks">, "firing_claimed_at" | "last_run_at" | "last_precheck_skip_at">,
+  latest: T | null,
+): T | null {
+  const firingBegan = task.firing_claimed_at ?? Math.max(task.last_run_at ?? 0, task.last_precheck_skip_at ?? 0);
+  return latest && latest._creationTime >= firingBegan ? latest : null;
+}
+
+export async function firingRunConversation(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<Doc<"conversations"> | null> {
+  return runOfCurrentFiring(task, await latestRunConversation(ctx, task));
+}
+
+/** A firing its daemon lost before any run began: due again at once, with no
+ *  retry counted. A watch keeps the time it was owed, so its overdue alert
+ *  still counts from there. */
+export function lostFiringFields(task: Doc<"agent_tasks">, now: number) {
+  return {
+    status: "scheduled" as const,
+    ...offCadence(task, task.watch ? task.run_at ?? now : now),
+    requested_run_source: task.last_run_source === "manual" ? "manual" as const : undefined,
+    lease_holder: undefined,
+    lease_expires_at: undefined,
+  };
 }
 
 /** The run record of a firing its --precheck gate refused: no agent ran, so
@@ -429,6 +763,14 @@ export async function recordPrecheckSkip(
     retry_count: 0,
     lease_holder: undefined,
     lease_expires_at: undefined,
+    parked_run_session_uuid: undefined, // the claim kept it for a launch, and this firing launched nothing: the next one starts new
     ...fields,
   });
+}
+
+/** The conversation `id` names, or null when the caller cannot read it. */
+export async function accessibleConversationId(ctx: { db: any }, userId: Id<"users">, id: string): Promise<Id<"conversations"> | null> {
+  const convId = ctx.db.normalizeId("conversations", id);
+  const conv = convId ? await ctx.db.get(convId) : null;
+  return conv && (await canAccessConversation(ctx, userId, conv)) ? convId : null;
 }

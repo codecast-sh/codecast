@@ -1,9 +1,10 @@
 import { useContext, useEffect, useRef, type ReactNode } from 'react';
 import { NavigationContext } from '@react-navigation/native';
-import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { CoverModal } from '@/components/CoverModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 
 // The slide-up sheet shell: dimmed backdrop that closes on tap, a rounded card
 // with a grabber, safe-area padding, and keyboard avoidance so a sheet holding
@@ -26,6 +27,7 @@ export function BottomSheet({
   maxHeight?: number;
   children: ReactNode;
 }) {
+  useTheme();
   const insets = useSafeAreaInsets();
   const nav = useContext(NavigationContext);
   const close = useRef(onClose);

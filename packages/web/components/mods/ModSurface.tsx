@@ -39,7 +39,7 @@ export function ModSurfaceView({ runtime, surface, instance, fallback, frame }: 
   const tree = (
     // A tree that throws while drawing breaks only its own surface, never the sidebar or conversation around it.
     <ErrorBoundary key={runtime.row.rev} name={`mod:${runtime.row.name}`} fallback={({ error }) => <ErrorBox title={`${name} drew something codecast cannot show`} text={error.message} retry={state.retry} />}>
-      <ModTree tree={state.tree} invoke={invoke} navigate={modNavigate} framed={!!frame} />
+      <ModTree tree={state.tree} invoke={invoke} navigate={modNavigate} framed={!!frame} fetch={runtime.row.manifest?.permissions?.fetch} />
     </ErrorBoundary>
   );
   const body = (
@@ -61,7 +61,7 @@ export function ModSurfaceView({ runtime, surface, instance, fallback, frame }: 
   return (
     <BlockFrame
       title={typeof cardTitle === "string" && cardTitle ? cardTitle : frame.title}
-      actions={card?.p?.actions ? <ModTree tree={card.p.actions as ModNode} invoke={invoke} navigate={modNavigate} /> : undefined}
+      actions={card?.p?.actions ? <ModTree tree={card.p.actions as ModNode} invoke={invoke} navigate={modNavigate} fetch={runtime.row.manifest?.permissions?.fetch} /> : undefined}
       icon={frame.icon ? <DynamicIcon name={frame.icon as any} size={13} className="shrink-0" /> : undefined}
       source={<CodeBlock code={frame.source} language={frame.lang} />}
       copyText={frame.source}

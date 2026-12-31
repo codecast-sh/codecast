@@ -6,6 +6,8 @@ import * as path from "node:path";
 import { sweepHostDisk } from "./hostDiskSweep.js";
 import { LANDED_REF } from "./remote/session-move.js";
 import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
 
@@ -16,8 +18,16 @@ afterAll(() => {
   else process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = presetLockDir;
 });
 beforeEach(() => {
+  ownReservationIs(null);
   process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = fs.mkdtempSync(path.join(presetLockDir ?? os.tmpdir(), "host-sweep-lock-"));
 });
+
+/** An origin whose main holds what `repo`'s HEAD does: a worktree goes only when origin says so. */
+function withOrigin(repo: string) {
+  const origin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-origin-")), "r.git");
+  execFileSync("git", ["clone", "-q", "--bare", repo, origin]);
+  git(repo, "remote", "add", "origin", origin);
+}
 
 function world() {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-"));
@@ -155,7 +165,7 @@ test("a destroyed worktree is deleted once its grace is over, with no git probe;
 test("a worktree that vanishes while the sweep reads its neighbours stops nothing: the later trees and every root's trash still go (union-line-1, 2026-12-21)", async () => {
   const { work, repo } = world();
   const root = path.join(repo, ".codecast", "worktrees");
-  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+  withOrigin(repo);
   for (const name of ["a", "b", "c"]) git(repo, "worktree", "add", "-q", "-b", `codecast/${name}`, path.join(root, name));
   // A second checkout, swept after the first, whose own trash is due.
   const checkout = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-home-")), "repo");
@@ -174,9 +184,13 @@ test("a worktree that vanishes while the sweep reads its neighbours stops nothin
     fs.rmSync(vanished, { recursive: true });
     return [];
   };
-  const r = await sweepHostDisk({ workDir: work, checkouts: [checkout], inUsePaths: [], processCwds, processArgs: async () => [], log: () => {} });
+  const sweep = () => sweepHostDisk({ workDir: work, checkouts: [checkout], inUsePaths: [], processCwds, processArgs: async () => [], log: () => {} });
+  const r = await sweep();
   const left = ["a", "b", "c"].map((n) => path.join(root, n)).filter((p) => p !== vanished);
-  expect(r.released.sort()).toEqual([...left, old].sort());
+  // The first checkout's trees go in a delete that runs on beside the sweep. While it does, the second's trash is left for a later one.
+  const waits = r.kept.some((k) => k.path === old && k.reason.startsWith("another delete is running on this disk"));
+  expect(r.released.sort()).toEqual((waits ? left : [...left, old]).sort());
+  if (waits) await pollUntil(async () => (await sweep()).released.includes(old), "the second checkout's trash to go in a later sweep", { ms: 20_000, every: 50 });
   expect(fs.existsSync(old)).toBe(false);
 }, 30_000);
 
@@ -217,7 +231,7 @@ test("a repository with a linked worktree beside it in the work folder has each 
   const { work, repo } = world();
   const side = path.join(work, "repo-side");
   git(repo, "worktree", "add", "-q", "-b", "side", side);
-  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+  withOrigin(repo);
   // Clean and on origin: this pass releases it, into the root both checkouts reach.
   const done = path.join(repo, ".codecast", "worktrees", "done");
   git(repo, "worktree", "add", "-q", "-b", "codecast/done", done);

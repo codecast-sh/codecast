@@ -6,7 +6,7 @@ import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { deviceManagedKeys } from "../../lib/useProviderKeyCommand";
 
 type ConnectedCheck = (device: Device) => boolean;
-/** Where a machine's sign-in stands: connected, or when the sign-in it had ran out. */
+/** Where a machine's sign-in stands: connected, or when its access token ran out (the login is still there; the provider's CLI renews it). */
 type SignInCheck = (device: Device) => { connected: boolean; expiredAt?: number };
 
 /** A machine is connected to a key-based provider when it manages that provider's key. */
@@ -16,8 +16,9 @@ function hasCloudAgentKey(keyProvider: string): ConnectedCheck {
 
 /**
  * A machine is signed in to Codex when its daemon reports the Codex login's
- * account (the accounts feed) and that login has not run out: codecast never
- * refreshes it, so past its expiry the daemon stops reading Codex Cloud.
+ * account (the accounts feed) and its access token has not run out: codecast
+ * never refreshes it, so past its expiry the daemon stops reading Codex Cloud
+ * until Codex renews it, which it does when it is used on that machine.
  */
 function useCodexSignIn(): SignInCheck {
   const devices = useSettingsData("accountProfiles").data?.devices;

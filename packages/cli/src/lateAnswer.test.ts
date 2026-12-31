@@ -267,11 +267,11 @@ describe("what the person is told", () => {
   });
 
   test("a refused answer is said in the session and only a refused answer", async () => {
-    const said: Array<{ conversationId: string; subtype: string; content: string }> = [];
+    const said: Array<{ conversationId: string; messageUuid: string; subtype: string; content: string }> = [];
     const sync = { addMessage: async (m: any) => { said.push(m); } };
-    await tellLateAnswer(sync, "conv1", new LateAnswerError("no-longer-waiting", poll()));
-    await tellLateAnswer(sync, "conv1", new UndeliverableMessageError("something else"));
-    expect(said.map((m) => [m.conversationId, m.subtype])).toEqual([["conv1", "answer_too_late"]]);
+    await tellLateAnswer(sync, "conv1", new LateAnswerError("no-longer-waiting", poll()), "m1");
+    await tellLateAnswer(sync, "conv1", new UndeliverableMessageError("something else"), "m2");
+    expect(said.map((m) => [m.conversationId, m.subtype, m.messageUuid])).toEqual([["conv1", "answer_too_late", "answer-too-late-m1"]]);
   });
 
   test("the delivery path counts a late answer as a verdict, not a failure to retry", () => {
@@ -517,7 +517,7 @@ describe("the daemon's wiring (source scans: the delivery loop is too large to d
 
   test("the branch that cancels an undeliverable message says a late answer was refused before it cancels", () => {
     const branch = source.slice(source.indexOf("err instanceof UndeliverableMessageError || err instanceof CloudAgentUnsentError"));
-    expect(branch.slice(0, 900)).toContain("m.cancelUndeliverable(syncService, msg, err)");
+    expect(branch.slice(0, 900)).toContain("m.cancelUndeliverable(ownLines(syncService), msg, err)");
     expect(branch.slice(0, 900)).not.toContain("syncService.cancelPendingMessage(msg._id)");
   });
 

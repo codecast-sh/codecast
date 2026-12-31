@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
-import { QUEUE_ENTRY_MAX_AGE_MS, SWITCH_DRAIN_INTERVAL_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
+import { HELD_RECHECK_MS, QUEUE_ENTRY_MAX_AGE_MS, SWITCH_DRAIN_INTERVAL_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 
 import { waitingForRestart } from "./ccFleetState.js";
 
@@ -27,6 +27,8 @@ function host(file?: string) {
   const state = {
     now: 1_800_000_000_000,
     parks: new Map<string, SwitchPark>(),
+    held: new Set<string>(),
+    restarts: [] as string[],
     memoryAvailable: 40 * GB,
     sent: [] as string[],
     startedAt: [] as number[],
@@ -38,6 +40,7 @@ function host(file?: string) {
     deviceId: () => "mac",
     sample: async (): Promise<QueueSample> => ({ at: state.now, memoryTotal: 64 * GB, memoryAvailable: state.memoryAvailable, memoryAvailableIsEstimate: false, pressure: "normal" }),
     parkOf: (id) => state.parks.get(id) ?? { owed: true, mark: `limit:${id}` },
+    restart: async (id) => { state.restarts.push(id); return state.held.has(id) ? "local-timer" : null; },
     enqueue: async (id) => { state.sent.push(id); state.startedAt.push(state.now); state.memoryAvailable -= state.perResume; return true; },
     log: () => {},
     file,
@@ -93,7 +96,7 @@ test("a restarted daemon takes up the waiting continues one at a time, never as 
   try {
     const h = host(path.join(dir, "queue.json"));
     const before = h.make();
-    expect(before.offer(offers(["a", "b", "c", "d"]))).toEqual({ queued: 4, finished: 0, already: 0 });
+    expect(before.offer(offers(["a", "b", "c", "d"]))).toEqual({ queued: 4, finished: 0, already: 0, continues: ["a", "b", "c", "d"] });
     expect(await before.drain()).toBe(1);
 
     const after = h.make();
@@ -101,7 +104,7 @@ test("a restarted daemon takes up the waiting continues one at a time, never as 
     // Inside the spacing of the start before the restart: nothing goes out.
     expect(await after.drain()).toBe(0);
     // A switch re-sent after the restart adds nothing it already holds or sent.
-    expect(after.offer(offers(["a", "b"]))).toEqual({ queued: 0, finished: 0, already: 2 });
+    expect(after.offer(offers(["a", "b"]))).toEqual({ queued: 0, finished: 0, already: 2, continues: [] });
     for (let i = 0; i < 3; i++) {
       h.state.now += QUEUE_START_SPACING_MS;
       expect(await after.drain()).toBe(1);
@@ -123,10 +126,10 @@ test("a session answered while it waited is dropped; one that parks again later 
   expect(q.waiting).toEqual([]);
 
   // a's continue went out, but its transcript has not moved: the same park.
-  expect(q.offer(offers(["a"]))).toEqual({ queued: 0, finished: 0, already: 1 });
+  expect(q.offer(offers(["a"]))).toEqual({ queued: 0, finished: 0, already: 1, continues: [] });
   // It resumed and hit a limit again: a new park, owed a new continue.
   h.state.parks.set("a", { owed: true, mark: "limit:a:2" });
-  expect(q.offer(offers(["a"]))).toEqual({ queued: 1, finished: 0, already: 0 });
+  expect(q.offer(offers(["a"]))).toEqual({ queued: 1, finished: 0, already: 0, continues: ["a"] });
   expect(await q.drain()).toBe(1);
   expect(h.state.sent).toEqual(["a", "a"]);
 });
@@ -165,11 +168,46 @@ test("short memory holds the queue until room comes back", async () => {
   expect(await q.drain()).toBe(1);
 });
 
+test("a held session never blocks the others, survives a daemon restart, and is continued only after its process stops", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "switch-continues-held-"));
+  try {
+    const h = host(path.join(dir, "queue.json"));
+    h.state.held.add("a");
+    // The switch's report names a held session too: its continue still goes out under this switch.
+    expect(h.make().offer([{ ...offers(["a"])[0], held: true }, ...offers(["b"])]).continues).toEqual(["a", "b"]);
+    const q = h.make();
+    expect(await q.drain()).toBe(1);
+    expect(h.state.sent).toEqual(["b"]);
+    expect(h.state.restarts).toEqual([]);
+    await tick(h, q, 3 * HELD_RECHECK_MS);
+    // Asked once per recheck, not on every drain.
+    expect(h.state.restarts).toEqual(["a", "a", "a"]);
+    expect(h.state.sent).toEqual(["b"]);
+    expect(q.waiting).toEqual(["a"]);
+    h.state.held.clear();
+    await tick(h, q, HELD_RECHECK_MS);
+    expect(h.state.sent).toEqual(["b", "a"]);
+    expect(q.waiting).toEqual([]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a held session that finished by itself is left alone", async () => {
+  const h = host();
+  const q = h.make();
+  q.offer([{ ...offers(["a"])[0], held: true }]);
+  h.state.parks.set("a", { owed: false, why: "turn finished" });
+  await tick(h, q, HELD_RECHECK_MS);
+  expect(h.state.restarts).toEqual([]);
+  expect(q.waiting).toEqual([]);
+});
+
 // The daemon's reader for a switched session (daemon.ts switchParkOf), run on real transcripts.
 test("a switched session is owed a continue on a limit banner or an open turn, and nothing once it answered", async () => {
   const { readFileSync } = await import("node:fs");
   const { functionBlock } = await import("./test-helpers/sourceRegion.js");
-  const { classifyTranscriptTail, jsonlTailApiError, readFileTailSync } = await import("./daemon.js");
+  const { tailTurnFinished, readFileTailSync } = await import("./daemon.js");
   const source = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
   const code = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, "switchParkOf").text);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "switch-park-"));
@@ -183,8 +221,8 @@ test("a switched session is owed a continue on a limit banner or an open turn, a
   };
   try {
     for (const [id, text] of Object.entries(transcripts)) fs.writeFileSync(path.join(dir, `${id}.jsonl`), text + "\n");
-    const parkOf = new Function("fs", "findSessionFile", "readFileTailSync", "jsonlTailApiError", "classifyTranscriptTail", "buildReverseConversationCache", "readConversationCache", `${code}; return switchParkOf;`)(
-      fs, (id: string) => (transcripts[id] ? { path: path.join(dir, `${id}.jsonl`) } : null), readFileTailSync, jsonlTailApiError, classifyTranscriptTail, () => ({}), () => ({}),
+    const parkOf = new Function("fs", "findSessionFile", "readFileTailSync", "tailTurnFinished", "buildReverseConversationCache", "readConversationCache", `${code}; return switchParkOf;`)(
+      fs, (id: string) => (transcripts[id] ? { path: path.join(dir, `${id}.jsonl`) } : null), readFileTailSync, tailTurnFinished, () => ({}), () => ({}),
     ) as (conv: string, session?: string) => SwitchPark;
     expect(parkOf("c1", "banner")).toMatchObject({ owed: true });
     expect(parkOf("c2", "dialog")).toMatchObject({ owed: true });

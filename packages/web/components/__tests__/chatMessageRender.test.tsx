@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { renderToStaticMarkup } from "react-dom/server";
+import type { ReactElement } from "react";
+import { renderToStaticMarkup as renderMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import { ChatMessage } from "../chat/ChatMessage";
 import type { ChatMessageView } from "../chat/chatTypes";
 
 // What the message row actually emits. Two of these are regressions with teeth:
 // the timestamp's link, and the markdown pipeline chat renders teammate text
 // through.
+
+// A message is always drawn inside the app's router, which its links need.
+const renderToStaticMarkup = (row: ReactElement) => renderMarkup(<MemoryRouter>{row}</MemoryRouter>);
 
 const CHANNEL = "chan1234567890123456789012345678";
 const MESSAGE = "msg12345678901234567890123456789";

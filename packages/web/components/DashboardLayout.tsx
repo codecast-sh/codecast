@@ -30,7 +30,8 @@ import { MobileDrawer } from "./MobileDrawer";
 import { TeamSwitcher } from "./TeamSwitcher";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { ComposeHost } from "./ComposeHost";
-import { subscribeComposeOptimistic, subscribeComposeStarted } from "../lib/composeBridge";
+import { subscribeComposeStarted } from "../lib/composeBridge";
+import { receiveComposeHandoffs } from "../lib/composeHandoff";
 import { NEW_SESSION_EVENT } from "../lib/utils";
 import { PanelLeft, PanelRight, Menu, SquareTerminal, ChevronLeft, ChevronRight } from "lucide-react";
 import { SetupPromptBanner } from "./SetupPromptBanner";
@@ -67,6 +68,7 @@ import { useSyncUserRepoIcons } from "../hooks/useSyncUserRepoIcons";
 import { useSyncProjectRepoLinks } from "../hooks/useSyncProjectRepoLinks";
 import { useSyncAnchors } from "../hooks/useSyncAnchors";
 import { useSyncTeamExternalEvents } from "../hooks/useSyncExternalEvents";
+import { useSyncCodeChanges } from "../hooks/useCodeChanges";
 import { useSyncIssueSyncSources } from "../hooks/useSyncIssueSyncSources";
 import { useAdoptTimezone } from "../hooks/useAdoptTimezone";
 import { useSyncAgentDefinitions } from "../hooks/useSyncAgentDefinitions";
@@ -89,11 +91,12 @@ import { FindBar } from "./FindBar";
 import { KeyboardShortcutsPanel, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { AppLoader, SlowBootNote } from "./AppLoader";
 import { freshHomeLaunchPending, settleFreshHomeLaunch } from "../store/viewNav";
-import { useInboxStore, useTrackedStore, selectSessionRailOpen, selectSessionRailUserClosed, selectNavCollapsed, selectNavHidden, bucketProjectPath, ownCheckoutPath, projectAxisKeys, projectOfFromState, priorityRankOfFromState, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, resolveInboxHome, isModernFocused, chipBucketFilters, chipProjectFilters, resolveInboxArrange } from "../store/inboxStore";
+import { useInboxStore, useTrackedStore, selectSessionRailOpen, selectSessionRailUserClosed, selectNavCollapsed, selectNavHidden, bucketProjectPath, filteredProjectPath, passesFilterTerms, ownCheckoutPath, projectAxisKeys, projectOfFromState, priorityRankOfFromState, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, resolveInboxHome, isModernFocused, chipBucketFilters, chipProjectFilters, resolveInboxArrange } from "../store/inboxStore";
 import { newConversationAgentType } from "../lib/defaultAgent";
 import { ConnectToast } from "./simple/ConnectToast";
 import { pathOnMyMachines, savedDefaultProject } from "../lib/machinePicker";
 import { liveMachineRoster } from "../hooks/useSyncDevices";
+import { SessionDoneHost } from "./inbox/SessionActions";
 import { useShortcutAction, useShortcutContext, useGlobalShortcutActions, useShortcuts } from "../shortcuts";
 import { useFollowMode } from "../hooks/useFollowMode";
 import { usePrefetch } from "../hooks/usePrefetch";
@@ -112,9 +115,11 @@ import { ProfileSignInDialogHost } from "./ProfileSignInDialog";
 import { useChatToasts } from "../hooks/useChatToasts";
 import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
 import { AddressedPrefetchFeeder } from "../hooks/useAddressedPrefetch";
+import { OverviewAheadFeeder } from "../hooks/useOverviewAhead";
 import { useSyncLineDecisionsEverywhere } from "../hooks/useSyncSessionDecisions";
 import { useSyncOpenDecisionDetails } from "../hooks/useSyncDecisionDetail";
-import { DecisionPagesFeeder, DecisionFramesPreload } from "./decisions/DecisionPagePrefetch";
+import { DecisionPagesFeeder, DecisionPagesPreload } from "./decisions/DecisionPagePrefetch";
+import { SessionPagesFeeder } from "../hooks/SessionPagesFeeder";
 import { useSyncCallsAhead } from "../hooks/useSyncCalls";
 import { useSyncPlanDetailsAhead } from "../hooks/useSyncPlans";
 import { useSyncDocs } from "../hooks/useSyncDocs";
@@ -142,6 +147,7 @@ import { useLocalAuth } from "../lib/localAuth";
 import { ModRuntimes } from "./mods/ModRuntimes";
 import { useSyncMods } from "../lib/mods/useMods";
 import { CommentsToggle } from "./CommentsToggle";
+import { OverviewToggle } from "./overview/OverviewToggle";
 import { lazyNamed } from "../lib/lazyNamed";
 import { InstalledAppsFacts } from "./installedApps/InstalledAppsFacts";
 import { ReadAloudRuntime } from "./readAloud/ReadAloudRuntime";
@@ -178,9 +184,9 @@ const noop = () => {};
 // The session list, wherever the shell draws it (the rail, the right peek,
 // the phone drawer). It reads its own highlight pointers, so a session switch
 // re-renders the list, not the shell around it.
-const SessionRailList = memo(function SessionRailList({ pathname, onSessionSelect }: { pathname: string | null; onSessionSelect: (id: string) => void }) {
+const SessionRailList = memo(function SessionRailList({ pathname, onSessionSelect, collapsed }: { collapsed?: boolean; pathname: string | null; onSessionSelect: (id: string) => void }) {
   const activeSessionId = useInboxStore((st) => sessionListActiveIdOf(st, pathname));
-  return <SessionListPanel onSessionSelect={onSessionSelect} activeSessionId={activeSessionId} />;
+  return <SessionListPanel collapsed={collapsed} onSessionSelect={onSessionSelect} activeSessionId={activeSessionId} />;
 });
 
 // The shell's prop-less chrome, grouped into memo leaves: each part reads the
@@ -365,7 +371,7 @@ export function DashboardLayout(props: DashboardLayoutProps) {
   const isNested = useContext(DashboardNestCtx);
   const authGate = useAuthGate(useLocalAuth);
   // Hold the boot loader until the IDB hydration pass lands (clientStateInitialized
-  // flips true even when the cache is empty or unreadable, so this can't hang).
+  // flips true even when the cache is empty, unreadable or slower than bootPersistence waits, so this can't hang).
   // Without it, React's first frame races loadCache(): the shell mounts on an
   // empty store and paints zero-session null states ("No sessions") for a beat
   // before cached content pops in. AppLoader is pixel-identical to the static
@@ -403,6 +409,7 @@ export function DashboardLayout(props: DashboardLayoutProps) {
     <DashboardNestCtx.Provider value={true}>
       <DashboardLayoutInner {...props} />
       <UndoTimelineHost />
+      <SessionDoneHost />
     </DashboardNestCtx.Provider>
   );
 }
@@ -446,6 +453,8 @@ function HostFeeders() {
   // The team's git activity: the team feed reads it, and so does any page that
   // wants recent events without opening a scope of its own.
   useSyncTeamExternalEvents();
+  // The workspace's code changes, chg-N: the changes list, the boards and every pill's first paint read them.
+  useSyncCodeChanges();
   // Imported Linear/GitHub containers. Small, workspace-wide and read by the
   // integrations panel and any project surface that shows where its tasks
   // came from — one subscription rather than one per opened card.
@@ -497,8 +506,8 @@ function HostFeeders() {
   // live; a leaf of its own, so its wakes re-render nothing here.
   // Machine resource reports (one feeder per device): the pressure notice and /resources read them.
   // Installed apps: each one's page facts (version, relation, policy) handed to the desktop's main process, which has no sign-in.
-  // The work queue's places: every inbox card's "Queued · Nth" reads them.
-  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /><InstalledAppsFacts /><DecisionPagesFeeder /><CallsAheadFeeder /><PlanDetailsAheadFeeder /><WorkQueuePlacesFeeder /></>;
+  // The work queue's places: every inbox card's "Waiting to start · Nth" reads them.
+  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /><InstalledAppsFacts /><DecisionPagesFeeder /><SessionPagesFeeder /><CallsAheadFeeder /><PlanDetailsAheadFeeder /><WorkQueuePlacesFeeder /></>;
 }
 
 // A leaf, so each change of place re-renders nothing else.
@@ -537,7 +546,7 @@ const PlanDetailsAheadFeeder = memo(function PlanDetailsAheadFeeder() {
  *  do not replicate): open pull requests' diffs, the leading decisions' reports. */
 const WindowPrefetch = memo(function WindowPrefetch() {
   usePrefetchOpenPullRequestDetails();
-  return <DecisionFramesPreload />;
+  return <DecisionPagesPreload />;
 });
 
 /** The store's feeders and write wiring for one window. An embedded pane
@@ -572,7 +581,8 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
     <LocalDeviceProbe />
     {isSyncHost ? <HostFeeders /> : null}
     {isSyncHost ? <ChatPrefetchFeeder /> : null}
-    {isSyncHost ? <AddressedPrefetchFeeder /> : null}
+    <AddressedPrefetchFeeder />
+    {isSyncHost ? <OverviewAheadFeeder /> : null}
   </>;
 }
 
@@ -770,8 +780,9 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
   const isOnModPage = pathname?.startsWith("/m/") ?? false;
   const isOnModObjectsPage = pathname?.startsWith("/objects/") ?? false;
   const isOnModObjectPage = pathname?.startsWith("/o/") ?? false;
-  // The daily edition sets its own 1180px column (changes-page.md 4).
+  // The list of changes and the daily edition each set their own column.
   const isOnChangesPage = pathname === "/changes";
+  const isOnEditionPage = pathname === "/edition";
   const isOnDeploysPage = pathname === "/deploys";
   // Prompts: a column per person, each its own scroll region.
   const isOnPromptsPage = pathname === "/prompts";
@@ -782,7 +793,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
   // isFullWidthRoute folds in the self-contained full-bleed pages (sessions,
   // admin) so the non-tab path matches the tab shell; the inbox check stays
   // explicit because it is source-aware, not just path-based.
-  const isFullWidthPage = isOnConversationPage || isOnCommitPage || isOnPRPage || isOnInboxPage || isOnTasksPage || isOnWorkflowsPage || isOnRoutinesPage || isOnTriggersPage || isOnSchedulesPage || isOnPlansPage || isOnGoalsPage || isOnCallsPage || isOnDocsPage || isOnCapabilitiesPage || isOnFilesPage || isOnVaultPage || isOnProjectsPage || isOnWindowsPage || isOnCrosstalkPage || isOnSessionMapPage || isOnRepoPage || isOnOrgPage || isOnChangesPage || isOnDeploysPage || isOnPromptsPage || isOnModPage || isOnModObjectsPage || isOnModObjectPage || isFullWidthRoute(pathname ?? "");
+  const isFullWidthPage = isOnConversationPage || isOnCommitPage || isOnPRPage || isOnInboxPage || isOnTasksPage || isOnWorkflowsPage || isOnRoutinesPage || isOnTriggersPage || isOnSchedulesPage || isOnPlansPage || isOnGoalsPage || isOnCallsPage || isOnDocsPage || isOnCapabilitiesPage || isOnFilesPage || isOnVaultPage || isOnProjectsPage || isOnWindowsPage || isOnCrosstalkPage || isOnSessionMapPage || isOnRepoPage || isOnOrgPage || isOnChangesPage || isOnEditionPage || isOnDeploysPage || isOnPromptsPage || isOnModPage || isOnModObjectsPage || isOnModObjectPage || isFullWidthRoute(pathname ?? "");
 
   // The rail is ONLY ever the session list — a conversation never renders
   // inside it (clicking a session promotes it to the stage instead; see
@@ -900,9 +911,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
     const store = useInboxStore.getState();
     // An exclude chip ("everything but X") expresses no project preference for
     // new sessions — only include mode constrains/seeds below.
-    const activeProjectFilter = store.projectFilterExclude ? null : store.activeProjectFilter;
-    // A label chip nulls activeProjectPath — derive the label's directory instead.
-    const activeProjectPath = store.projectFilterExclude ? null : store.activeProjectPath ?? bucketProjectPath(store);
+    const includedTerms = chipProjectFilters(store).filter((t) => !t.exclude);
     // Ctrl+N clones the selected session's project path (preserving its worktree /
     // subdirectory) — the session the user sees highlighted (sessionListActiveIdOf).
     // But a project-filter chip is an explicit "I'm working in this project": when
@@ -913,9 +922,10 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
     // Only a LIVE roster may veto a path: the persisted roster paints chips at
     // boot but a stale copy must not block a freshly cloned checkout.
     const seedable = (p: string | null | undefined) => pathOnMyMachines(liveMachineRoster(store), p);
-    // The project the person saved as their default outranks every guess below.
+    // One included project outranks the saved default, which outranks every guess below.
+    const filterPath = filteredProjectPath({ ...store, machineRoster: liveMachineRoster(store) });
     const saved = savedDefaultProject(store.clientState.ui, liveMachineRoster(store));
-    if (saved) return { path: saved, gitRoot: saved, agentType: store.currentConversation.agentType };
+    if (saved && !filterPath) return { path: saved, gitRoot: saved, agentType: store.currentConversation.agentType };
     const sessionListActiveId = sessionListActiveIdOf(store, pathname ?? null);
     const selected = sessionListActiveId
       ? (store.sessions[sessionListActiveId]
@@ -925,7 +935,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
       selected?.project_path &&
       seedable(selected.project_path) &&
       // Any key the session answers to on the chip axis: its folder, project, machine or Top N.
-      (!activeProjectFilter || projectAxisKeys(selected, projectOfFromState(store), priorityRankOfFromState(store)).includes(activeProjectFilter))
+      passesFilterTerms(includedTerms, projectAxisKeys(selected, projectOfFromState(store), priorityRankOfFromState(store)))
     ) {
       return {
         path: selected.project_path,
@@ -938,7 +948,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
     // URL directory filter or the last conversation's git root. Both name a
     // project; ownCheckoutPath turns a teammate's copy of it into ours.
     const mine = { sessions: store.sessions, recentProjects: store.recentProjects, machineRoster: liveMachineRoster(store) };
-    const chipPath = ownCheckoutPath(activeProjectPath, { ...mine, name: activeProjectFilter });
+    const chipPath = filterPath ?? ownCheckoutPath(store.projectFilterExclude ? null : bucketProjectPath(store), mine);
     if (chipPath) {
       return { path: chipPath, gitRoot: chipPath, agentType: ctx.agentType };
     }
@@ -993,6 +1003,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
       deferCreate: true,
       reuse: true,
       landing: opts?.landing,
+      inheritFilter: { openedOn: path },
       // Source project + agent from the LIVE stub at create time (not these
       // closure values) so a project/agent switch in NewSessionView before the
       // first send sticks — same contract as the compose popup.
@@ -1038,18 +1049,11 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
     };
   });
 
-  // Main-window receiver for the compose popup's "send & open". The popup is a
-  // separate window/store, so it broadcasts the {conversationId, content, clientId}
-  // of the send it already dispatched; we paint the same message optimistically
-  // here so it's visible the instant we navigate onto the new conversation. The
-  // shared clientId dedupes it against the server echo (no duplicate bubble), and
-  // there's no send here — the popup owns delivery, so a missed broadcast just
-  // falls back to the server pending_messages rail (never a lost message).
-  useMountEffect(() => subscribeComposeOptimistic(({ conversationId, content, clientId }) => {
-    useInboxStore.getState().addOptimisticMessage(conversationId, content, undefined, clientId);
-  }));
-  // A session started from the popup joins this window's recents, opened or
-  // not. Its title is the label until the session's own row syncs here.
+  // A session started in the compose popup (a separate window and store) is
+  // here from the keypress: its row, its first message, and its place in
+  // recents. The popup owns the create and the send (lib/composeHandoff).
+  useMountEffect(() => receiveComposeHandoffs());
+  // One it shipped fire and forget has no page to open, only its recents row.
   useMountEffect(() => subscribeComposeStarted(({ conversationId, label }) => {
     useInboxStore.getState().recordRecentVisit({ kind: "session", key: conversationId, label }, { belowCurrent: true });
   }));
@@ -1340,7 +1344,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
             {!isMobile && (
               <ErrorBoundary name="SessionList" level="panel">
                 <div className="w-full h-full border-l border-sol-border/30">
-                  <SessionRailList pathname={pathname ?? null} onSessionSelect={sessionListOnSelect} />
+                  <SessionRailList collapsed={!showSessionList} pathname={pathname ?? null} onSessionSelect={sessionListOnSelect} />
                 </div>
               </ErrorBoundary>
             )}
@@ -1435,6 +1439,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
           status={<HeaderStatus isOnInboxPage={isOnInboxPage} />}
           actions={<HeaderActions />}
           panels={<>
+            <OverviewToggle isOnConversationPage={isOnConversationPage} isOnInboxPage={isOnInboxPage} />
             <CommentsToggle isOnConversationPage={isOnConversationPage} isOnInboxPage={isOnInboxPage} />
             {!isMobile && (
               <ShortcutTooltip label="Toggle terminal" action="terminal.toggle">

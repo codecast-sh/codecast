@@ -1,5 +1,6 @@
 import { v } from "convex/values";
-import { mutation, query } from "./functions";
+import { internalMutation, mutation, query } from "./functions";
+import { handDownItemsValidator, handDownNoMemory } from "./lib/sessionStarts";
 import { getAuthenticatedUserId, bounceFromEndedSession, NON_TERMINAL_PENDING_STATUSES } from "./pendingMessages";
 import { checkRateLimit } from "./rateLimit";
 import { isDeletedSession } from "./lib/deletedSessions";
@@ -171,4 +172,10 @@ export const registeredForDevice = query({
       .filter((c) => c.delivery_target && c.session_id)
       .map((c) => ({ session_id: c.session_id!, delivery_target: c.delivery_target!, short_id: c.short_id ?? c._id.toString().slice(0, 7), registered_at: c.registered_at ?? c.started_at }));
   },
+});
+
+/** The rest of a flag's hand-down to the sessions below a session that got it late (lib/sessionStarts.ts handDownNoMemory). */
+export const handDownNoMemoryPage = internalMutation({
+  args: { stack: handDownItemsValidator },
+  handler: async (ctx, args) => handDownNoMemory(ctx.db, ctx.scheduler, args.stack),
 });

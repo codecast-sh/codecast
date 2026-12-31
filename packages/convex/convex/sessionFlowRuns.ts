@@ -9,7 +9,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { canReadRun, enrichRun, feedWorkflowOf, newRunReads, withAgentSessions, type RunReads } from "./workflow_runs";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { LIVE_RUN_STATUSES, SHIPPING_FLOWS } from "@codecast/shared/contracts/shipRun";
-import { workspaceGrantsAccess } from "./lib/access";
+import { linkReaderFor, workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
 
 /** A run of a flow a session's change goes through (its graph takes a branch: the session's edits frozen onto one), a flow the session wrote for it included, not a deploy or a line run it also started. */
@@ -48,7 +48,8 @@ export const forConversation = query({
     const reads = newRunReads();
     for (const r of runs) if ((await countsAsChangeRun(ctx, r, reads)) && (await canReadRun(ctx, userId, r))) readable.push(r);
     const budget = { reads: 120 };
-    const out = await Promise.all(readable.map(async (r) => enrichRun(ctx, await withAgentSessions(ctx, r, budget), reads)));
+    const links = linkReaderFor(ctx, userId);
+    const out = await Promise.all(readable.map(async (r) => enrichRun(ctx, await withAgentSessions(ctx, r, budget), links, reads)));
     return out.sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
   },
 });
@@ -67,16 +68,18 @@ export const forPullRequest = query({
     const readable = [];
     for (const r of runs) if (await canReadRun(ctx, userId, r)) readable.push(r);
     const budget = { reads: 60 };
+    const links = linkReaderFor(ctx, userId);
     const reads = newRunReads();
-    return await Promise.all(readable.map(async (r) => enrichRun(ctx, await withAgentSessions(ctx, r, budget), reads)));
+    return await Promise.all(readable.map(async (r) => enrichRun(ctx, await withAgentSessions(ctx, r, budget), links, reads)));
   },
 });
 
 const RECENT_RUNS = 120;
 
 /**
- * A team's sessions' newest change runs, one per session (the newest it started): what an inbox card reads to say
- * where the session's change is. Runs of other flows a session started (a deploy, a line run) are left out.
+ * A team's sessions' newest change runs, one per session (the newest it started or whose change is its own) and one per
+ * change (chg-N), whoever started it: what an inbox card reads to say where the session's change is, and what a list of
+ * changes reads of each. Runs of other flows a session started (a deploy, a line run) are left out.
  */
 export const forTeam = query({
   args: { team_id: v.id("teams") },
@@ -90,16 +93,19 @@ export const forTeam = query({
     const seen = new Set<string>();
     const picked: any[] = [];
     for (const r of runs) {
-      if (!r.spawner_conversation_id || r.run_kind === "workflow" || seen.has(String(r.spawner_conversation_id))) continue;
-      if (!(await countsAsChangeRun(ctx, r, reads))) continue;
-      seen.add(String(r.spawner_conversation_id));
-      if (await canReadRun(ctx, userId, r)) picked.push(r);
+      // It speaks for the session that started it for the one whose change it carries, and for that change.
+      const about = [r.spawner_conversation_id, r.subject_conversation_id, r.change_id].filter(Boolean).map(String).filter((id) => !seen.has(id));
+      if (!about.length || r.run_kind === "workflow") continue;
+      if (!(await countsAsChangeRun(ctx, r, reads)) || !(await canReadRun(ctx, userId, r))) continue;
+      for (const id of about) seen.add(id);
+      picked.push(r);
     }
     // The same rows every run feed writes (one home: workflowRuns), so an inbox card and a run card read one run.
     // Without the stations' sessions: a card reads only each node's status, and the store keeps the sessions a run's
     // own feed attached (carryNodeSessions). Joined here they read every running station's conversation and its task's
     // comments, so each message any station wrote re-ran this for every window of the team (12 MB a call, 3 a second).
-    return await Promise.all(picked.map((r) => enrichRun(ctx, r, reads)));
+    const links = linkReaderFor(ctx, userId);
+    return await Promise.all(picked.map((r) => enrichRun(ctx, r, links, reads)));
   },
 });
 
@@ -123,6 +129,7 @@ export const ofSession = query({
     if (!runId) return [];
     const run = await ctx.db.get(runId);
     if (!run || !(await canReadRun(ctx, userId, run))) return [];
-    return [await enrichRun(ctx, await withAgentSessions(ctx, run))];
+    const links = linkReaderFor(ctx, userId);
+    return [await enrichRun(ctx, await withAgentSessions(ctx, run), links)];
   },
 });

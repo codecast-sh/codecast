@@ -28,7 +28,8 @@ mock.module("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(useLocation().search),
 }));
 mock.module("next/link", () => ({ default: ({ children, ...props }: any) => <a {...props}>{children}</a> }));
-mock.module("../../../lib/localAuth", () => ({ useLocalAuth: () => false }));
+const localAuth = await import("../../../lib/localAuth");
+mock.module("../../../lib/localAuth", () => ({ ...localAuth, useLocalAuth: () => false }));
 const platform = await import("@platform/auth/web");
 mock.module("@platform/auth/web", () => ({ ...platform, useProviderSignIn: (options: any) => {
   providerOptions = options;
@@ -151,7 +152,7 @@ describe("Slack callback and sign-in", () => {
     expect(sessionStorage.getItem(SLACK_RETURN_KEY)).toBeNull();
   });
 
-  test.each(["bad_state", "wrong_user", "not_admin", "workspace_taken", "invalid_code", "code_already_used", "wrong_workspace", "no_user_token"])("shows server refusal %s without claiming success", async (error) => {
+  test.each(["bad_state", "wrong_user", "not_admin", "workspace_taken", "invalid_code", "code_already_used", "wrong_workspace", "not_a_member", "no_user_token"])("shows server refusal %s without claiming success", async (error) => {
     auth = { isAuthenticated: true, isLoading: false };
     answer = async () => ({ ok: false, error, return_to: "/settings/integrations" });
     await render();

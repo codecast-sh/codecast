@@ -18,6 +18,7 @@ const DAY_MS = 86_400_000;
 const shortDate = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 function SeatDots({ members, pending, capacity }: { members: number; pending: number; capacity: number }) {
+  if (capacity > 10) return null;
   return (
     <span className="inline-flex items-center gap-1" aria-hidden>
       {Array.from({ length: capacity }, (_, i) => (
@@ -40,7 +41,7 @@ export function SeatPlanRow({ teamId, state }: { teamId: Id<"teams">; state: Enf
   if (state.grandfathered && freeUntil === null) return null;
   const pro = state.plan === "pro";
   const used = state.members + state.pending;
-  const needsPlan = state.full || state.lapsed;
+  const needsPlan = state.full;
 
   const trialDays = state.trial_end ? Math.max(0, Math.ceil((state.trial_end - Date.now()) / DAY_MS)) : null;
 

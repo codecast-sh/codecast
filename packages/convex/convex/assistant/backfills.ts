@@ -18,6 +18,13 @@ export function needsHostedTitle(conv: Pick<Doc<"conversations">, "title" | "sub
   return !!title && !!first && title.length >= 12 && first.startsWith(title);
 }
 
+/** The name a person, a caller or the title pass gave the session, or null
+ *  while its title is only the opening words of its brief. Those are cut
+ *  mid-sentence, so read apart from the brief they can say something else. */
+export function settledTitle(conv: Parameters<typeof needsHostedTitle>[0]): string | null {
+  return (conv.title_is_custom || conv.subtitle !== undefined) && !needsHostedTitle(conv) ? (conv.title ?? null) : null;
+}
+
 /** Retitles hosted conversations that still carry their first message as a
  *  name, through the hosted title prompt (titleGeneration.ts
  *  buildHostedTitlePrompt, chosen by agent_type). Found through their turns,

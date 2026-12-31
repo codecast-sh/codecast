@@ -9,6 +9,7 @@
 // developer tool: no agent, session, model, token, repo or device.
 
 import { ACTIVE_AGENT_STATUSES, isHostedAgentType } from "@codecast/shared/contracts";
+import { whenSaid } from "@codecast/shared/time";
 import { ASKS } from "./assistantPromise";
 export { ASKS };
 import { APPROVAL_ANSWERS, PLANS, TOPUP, topupCredit, type BillingReturnOutcome, type PlanId, type PlanSpec } from "@codecast/shared/contracts/assistant";
@@ -153,25 +154,6 @@ export function routineLastRun(
   if (t.last_run_needs_attention) return { trouble: true, text: `Ran ${when} and has something for you. Open it to see.` };
   const result = lastRunHeadline(t, now);
   return result ? { trouble: false, text: `Last ran ${when}: ${result}` } : null;
-}
-
-function clock(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
-
-/** When something happens next, said the way a person would: "today at 8:00
- *  AM", "tomorrow at 9:30 AM", "Thursday at 7:00 PM", "Oct 21 at 8:00 AM". */
-export function whenSaid(at: number, now: number): string {
-  const day = (t: number) => {
-    const d = new Date(t);
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  };
-  const days = Math.round((day(at) - day(now)) / 86_400_000);
-  if (days === 0) return `today at ${clock(at)}`;
-  if (days === 1) return `tomorrow at ${clock(at)}`;
-  if (days === -1) return `yesterday at ${clock(at)}`;
-  if (days > 1 && days < 7) return `${new Date(at).toLocaleDateString([], { weekday: "long" })} at ${clock(at)}`;
-  return `${new Date(at).toLocaleDateString([], { month: "short", day: "numeric" })} at ${clock(at)}`;
 }
 
 /** A routine's schedule as one line, in the web routine row's words

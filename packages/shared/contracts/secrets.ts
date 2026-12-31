@@ -485,13 +485,24 @@ function storagePieces(storage: SigninPayload["local_storage"]): string[] {
   return out;
 }
 
-/** A value past SECRET_REDACTION_MAX as consecutive pieces from its start (the last one ending at its end), so printed whole it is redacted piece by piece, and a part of it from any piece boundary on. */
+/** A value past SECRET_REDACTION_MAX as consecutive pieces from its start (the last one ending at its end), so printed whole it is redacted piece by piece, and a part of it from any piece boundary on. No cut lands inside an emoji. */
 function redactionChunks(v: string): string[] {
   const out: string[] = [];
-  for (let i = 0; i + SECRET_REDACTION_CHUNK < v.length; i += SECRET_REDACTION_CHUNK) out.push(v.slice(i, i + SECRET_REDACTION_CHUNK));
-  out.push(v.slice(-SECRET_REDACTION_CHUNK));
+  const splitsPair = (at: number) => /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(v.slice(at - 1, at + 1));
+  let from = 0;
+  while (from + SECRET_REDACTION_CHUNK < v.length) {
+    const cut = from + SECRET_REDACTION_CHUNK;
+    const to = splitsPair(cut) ? cut - 1 : cut;
+    out.push(v.slice(from, to));
+    from = to;
+  }
+  const last = v.length - SECRET_REDACTION_CHUNK;
+  out.push(v.slice(splitsPair(last) ? last + 1 : last));
   return out;
 }
+
+/** The parts of a value around half an emoji (a `\ud83d` escape in a file's JSON parses to one), each long enough to match on its own. */
+const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\uD800-\uDFFF]/u).filter((p) => p.length >= FILE_PIECE_MIN) : [v]);
 
 /** The values in a payload worth redacting wherever they appear: a key, a
  *  password, a 2FA seed (bare and as its otpauth link), a file whole and in
@@ -501,7 +512,7 @@ function redactionChunks(v: string): string[] {
  *  match whole goes in as redactionChunks. Usernames and urls are not secret,
  *  nor is the word a program writes for a missing value (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 4;
+export const REDACTION_RULES_VERSION = 5;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -532,7 +543,7 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
     for (const c of p.cookies) if (holdsSession(c)) push(c.value);
     for (const piece of storagePieces(p.local_storage)) push(piece);
   }
-  return [...new Set(out)].filter((v) => !isMissingValue(v));
+  return [...new Set(out.flatMap(wellFormedParts))].filter((v) => !isMissingValue(v));
 }
 
 // ---------------------------------------------------------------------------

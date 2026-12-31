@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { chipFilterOpts, chipMatchesSession, computeChipCounts, type InboxSession } from "../inboxStore";
-import { projectAxisLabel, projectAxisNoun, workspaceChipKeyOf, workspaceChipName } from "../workProjects";
+import { projectAxisLabel, projectAxisNoun, workspaceChipKeyOf, workspaceChipName, workspaceMenuKeys } from "../workProjects";
 
 // Workspaces as an inbox filter: a session answers to `ws:team:<id>` (its
 // team_id) or `ws:user:<id>` (routed to no team) on the folder chip axis, so
@@ -36,6 +36,17 @@ describe("workspace chips", () => {
     const { projectCounts, workspaceCounts } = computeChipCounts(all, {});
     expect(workspaceCounts).toEqual([[UNION, 2], ["ws:team:codecast", 1], [PERSONAL, 1]]);
     expect(projectCounts.every(([k]) => projectAxisNoun(k) === "folder")).toBe(true);
+  });
+
+  it("the menu lists every workspace the viewer is in, the ones without sessions last", () => {
+    const teams = [{ _id: "empty" }, { _id: "union" }, { _id: "codecast" }];
+    const { workspaceCounts } = computeChipCounts([u1, u2, c1], {});
+    expect(workspaceMenuKeys(workspaceCounts, teams, "me", [])).toEqual([UNION, "ws:team:codecast", "ws:team:empty", PERSONAL]);
+    expect(workspaceMenuKeys([], teams, "me", [])).toEqual(["ws:team:empty", UNION, "ws:team:codecast", PERSONAL]);
+    // Only Personal: nothing to choose between, unless it is in the filter.
+    expect(workspaceMenuKeys([[PERSONAL, 4]], [], "me", [])).toEqual([]);
+    expect(workspaceMenuKeys([[PERSONAL, 4]], [], "me", [{ id: PERSONAL }])).toEqual([PERSONAL]);
+    expect(workspaceMenuKeys([[PERSONAL, 4]], null, "me", [{ id: "codecast" }])).toEqual([]);
   });
 
   it("include shows only that workspace's sessions; exclude hides them", () => {

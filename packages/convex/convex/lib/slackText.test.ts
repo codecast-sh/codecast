@@ -7,6 +7,7 @@ import {
   shortcodeToEmoji,
   slackAttachmentsToMarkdown,
   slackDisplayName,
+  slackEntityUrl,
   slackToMarkdown,
   slackUserIdsIn,
   inboundTextParts,
@@ -15,7 +16,7 @@ import {
 
 const users: Record<string, { handle?: string | null; name?: string | null }> = {
   U1: { handle: "ashot", name: "Ashot Petrosian" },
-  U2: { name: "Jordan Belman" },
+  U2: { name: "Sander Kolbek" },
   U3: { name: "Aivery", href: "/chat?with=kd7" },
 };
 const resolve = {
@@ -26,7 +27,7 @@ const resolve = {
 
 describe("slackToMarkdown", () => {
   test("mapped mention becomes a codecast handle, unmapped becomes guarded bold", () => {
-    expect(slackToMarkdown("hi <@U1> and <@U2>", resolve)).toBe("hi @ashot and **@​Jordan Belman**");
+    expect(slackToMarkdown("hi <@U1> and <@U2>", resolve)).toBe("hi @ashot and **@​Sander Kolbek**");
     // A Slack person codecast can open is a link, still outside the mention grammar.
     expect(slackToMarkdown("<@U3> look", resolve)).toBe("[@​Aivery](/chat?with=kd7) look");
   });
@@ -97,10 +98,10 @@ describe("attachments", () => {
     is_share: true,
     is_msg_unfurl: true,
     author_id: "U2",
-    author_name: "Riley Baskali",
+    author_name: "Tobin Ashmere",
     channel_id: "C7",
-    ts: "1790893978.215669",
-    from_url: "https://x.slack.com/archives/C7/p1790893978215669",
+    ts: "1790000000.000100",
+    from_url: "https://x.slack.com/archives/C7/p1790000000000100",
     text: "<@U1> You got a clear *yes*",
     footer: "Thread in Slack Conversation",
   };
@@ -109,10 +110,10 @@ describe("attachments", () => {
       ...resolve,
       message: (c, ts) => (c === "C7" && ts === share.ts ? "/chat/ch1?m=m1" : null),
     });
-    expect(md).toBe("> [Riley Baskali](/chat/ch1?m=m1)\n>\n> @ashot You got a clear **yes**");
+    expect(md).toBe("> [Tobin Ashmere](/chat/ch1?m=m1)\n>\n> @ashot You got a clear **yes**");
   });
   test("a shared message from an unmirrored channel links to Slack", () => {
-    expect(slackAttachmentsToMarkdown([share], resolve).split("\n")[0]).toBe(`> [Riley Baskali](${share.from_url})`);
+    expect(slackAttachmentsToMarkdown([share], resolve).split("\n")[0]).toBe(`> [Tobin Ashmere](${share.from_url})`);
   });
   test("mentions inside a quoted message are found for resolving", () => {
     expect(slackUserIdsIn("hi <@U9>", [share]).sort()).toEqual(["U1", "U2", "U9"]);
@@ -149,7 +150,7 @@ describe("attachments", () => {
   test("bot cards and quoted messages stay", () => {
     const card = { author_name: "GitHub", title: "PR #12", title_link: "https://codecast.sh/x", text: "Fixes it" };
     expect(inboundTextParts({ text: "", attachments: [card] }, resolve)[0]).toContain("Fixes it");
-    expect(inboundTextParts({ text: "", attachments: [share] }, resolve)[0]).toContain("Riley Baskali");
+    expect(inboundTextParts({ text: "", attachments: [share] }, resolve)[0]).toContain("Tobin Ashmere");
   });
   test("a redraw takes each message's newest event only, edits included, and skips lines with files", () => {
     const card = [unfurl("https://codecast.sh/x")];
@@ -187,6 +188,22 @@ describe("markdownToSlack", () => {
   });
   test("entity ids become links", () => {
     expect(markdownToSlack("see ct-12 and ct-99", out)).toBe("see <https://codecast.sh/tasks/ct-12|ct-12> and ct-99");
+  });
+  test("a change links as a task, a plan and a trigger do, and no other prefix does", () => {
+    const linked = (text: string) => markdownToSlack(text, { ...out, entityUrl: (id) => slackEntityUrl(id, "https://codecast.sh") });
+    expect(linked("chg-7 for ct-3, live on dp-9")).toBe("<https://codecast.sh/changes/chg-7|chg-7> for <https://codecast.sh/tasks/ct-3|ct-3>, live on dp-9");
+    expect(linked("build in-3 days, sec-808, sd-12")).toBe("build in-3 days, sec-808, sd-12");
+    expect(linked("a 2-in-1 laptop, chg-over, tr-42-draft")).toBe("a 2-in-1 laptop, chg-over, tr-42-draft");
+  });
+  test("an id inside a bare address stays part of the address, in ours and in anybody's", () => {
+    const linked = (text: string) => markdownToSlack(text, { ...out, entityUrl: (id) => slackEntityUrl(id, "https://codecast.sh") });
+    for (const url of [
+      "https://codecast.sh/changes/chg-7", "https://codecast.sh/tasks/ct-12", "https://codecast.sh/deploys?deploy=dp-9",
+      "https://x.com/rp-4/a", "https://x.com/?to=@ashot", "codecast.sh/changes/chg-7",
+    ]) expect(linked(url)).toBe(url);
+    expect(linked("(see https://codecast.sh/changes/chg-7), for ct-3")).toBe("(see https://codecast.sh/changes/chg-7), for <https://codecast.sh/tasks/ct-3|ct-3>");
+    expect(linked("**https://codecast.sh/decisions/sd-12** <https://a.b/dp-9?x=1&y=2> chg-7")).toBe("*https://codecast.sh/decisions/sd-12* &lt;https://a.b/dp-9?x=1&amp;y=2&gt; <https://codecast.sh/changes/chg-7|chg-7>");
+    expect(linked("ct-3/chg-7")).toBe("<https://codecast.sh/tasks/ct-3|ct-3>/<https://codecast.sh/changes/chg-7|chg-7>");
   });
   test("code is protected and escaped", () => {
     expect(markdownToSlack("run `a && b` then\n```\n**not bold** <x>\n```", out))

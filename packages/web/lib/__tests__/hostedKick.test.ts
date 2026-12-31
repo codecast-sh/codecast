@@ -35,10 +35,9 @@ describe("hosted kick", () => {
     useInboxStore.setState({ sessions: rest } as any);
   });
 
-  it("kicks a hosted conversation after a send, a release, a retry, and a hosted create lands", async () => {
+  it("kicks a hosted conversation after a send, a retry, and a hosted create lands", async () => {
     seed();
     expect(await run("sendMessage", [HOSTED, "hi", undefined, "client-1"])).toEqual([HOSTED]);
-    expect(await run("releaseQueued", [HOSTED])).toEqual([HOSTED]);
     expect(await run("retryPendingMessage", [HOSTED, { clientId: "client-1" }])).toEqual([HOSTED]);
     expect(await run("createSession", [{ agent_type: "codecast", session_id: "stub" }], NEW)).toEqual([NEW]);
   });

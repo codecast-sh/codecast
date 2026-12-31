@@ -6,9 +6,11 @@
 // conversations.ts loads this one already, and its closure budget
 // (entryClosure.test.ts) has no room for another. What a new session takes from
 // its parents is in lib/sessionStarts.ts.
-import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
+import { leavesNoMemory, sessionLeftOut } from "./sessionStarts";
+
+export { hiddenSessions, leavesNoMemory, sessionLeftOut } from "./sessionStarts";
 
 // The session a worker's results belong under: a subagent's parent, or the
 // primary session of the workflow run a workflow sub ran in. One lookup per
@@ -79,19 +81,6 @@ export function selfFamilyTest(ctx: QueryCtx, selfId: Id<"conversations">) {
     memo.set(key, inFamily);
     return inFamily;
   };
-}
-
-/** THE rule for staying out of memory: a session started without memory is not offered to any agent that looks through the others (search, context, the recent sessions list, similar, blame, Ask, the MCP cards). What a person sees in the app, their own list, search and the session itself, never asks it. */
-export function leavesNoMemory(conv: Pick<Doc<"conversations">, "no_memory">): boolean {
-  return conv.no_memory === true;
-}
-
-/** The two fields the gate adds to the body of a route that hides sessions (`reads: "hides"`, lib/noMemory.ts): spread them into the function's args, and give the args to `sessionLeftOut`. */
-export const hiddenSessions = { agent_read: v.optional(v.boolean()), no_memory: v.optional(v.boolean()) };
-
-/** Which sessions a read that stays open (a task's context) leaves out of its answer for an agent: those that ran without memory, and all of them for a caller that runs without memory itself (`no_memory`, which the gate sets). None for a person's own shell. */
-export function sessionLeftOut(args: { agent_read?: boolean; no_memory?: boolean }): ((conv: Pick<Doc<"conversations">, "no_memory">) => boolean) | undefined {
-  return args.no_memory ? () => true : args.agent_read ? leavesNoMemory : undefined;
 }
 
 /** The words a session carries (the fields a person typed or an agent wrote about it). */

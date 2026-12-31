@@ -242,6 +242,11 @@ describe("readiness", () => {
     expect(isReady({ status: "open", ephemeral: true }, { ...opts, viewer: "undefined" })).toBe(false);
   });
 
+  test("a task that only carries a change's run is nobody's to take, its own person's included", () => {
+    const carrier = { status: "open", ephemeral: true, user_id: "u1", carrier_of: "change1" };
+    expect(readinessOf(carrier, { ...opts, viewer: "u1" })).toEqual({ ready: false, reason: "ephemeral" });
+  });
+
   test("an ephemeral task a session filed is that session's, not its person's other sessions'", () => {
     const filed = { status: "open", ephemeral: true, user_id: "u1", created_from_conversation: "c1" };
     expect(isReady(filed, { ...opts, viewerSession: "c1" })).toBe(true);

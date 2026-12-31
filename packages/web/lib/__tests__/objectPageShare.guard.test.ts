@@ -38,6 +38,7 @@ const ENTITY_PAGES: Record<EntityType, Page> = {
   secret: ["components/secrets/SecretDetail.tsx"],
   flow: ["components/line/workspace/LineWorkspace.tsx"],
   priority: ["components/priorities/PriorityPage.tsx"],
+  change: ["components/changes/ChangeObjectPage.tsx"],
 };
 
 // Object pages that are not entity types of their own.

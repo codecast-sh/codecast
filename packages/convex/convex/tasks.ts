@@ -10,13 +10,14 @@ import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
 import { resolveActor, roleOfConversation } from "./lib/actor";
 import { agentPriorityNote } from "./lib/agentPriority";
-import { allRolesInBoundary, liveRoleByHandle, roleByHandleForRead } from "./lib/orgAccess";
+import { allRolesInBoundary, liveRoleByHandle, machineryRole, roleByHandleForRead } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
 import { ownerOf } from "@codecast/shared/contracts/orgLead";
 import { matchHandle, teamRoster } from "./lib/mentionResolve";
 import { chainAssignees, roleAssigneeInfo, type AssigneeInfo } from "@codecast/shared/contracts/orgAssignee";
 import { enqueueStartSession } from "./lib/startQueue";
 import { resolveSpawnDefinition, resolveTaskSpawnDevice } from "./spawn";
+import { refuseMissingAgent } from "./lib/missingAgent";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { fromCallWorkspace, resolveFromCall } from "./callReads";
 import { linkTaskUnder, priorityForTask } from "./priorityCreate";
@@ -24,11 +25,11 @@ import { linkedTaskMoved } from "./lib/priorityLinks";
 import { outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { formatTaskCommentMessage, fromConvexAgentType, inlineForeignText, toConvexAgentType } from "@codecast/shared/contracts";
 import { blockersHoldingBack, isStaleTask, readinessOf, topologicalOrder } from "@codecast/shared/tasks";
-import { assertDependencyEdges, offFrontierReason, openBlockersOf, orderFrontier, readinessLookups, readyTasks, requireTaskByRef, stampGraphStatus, storedGraphRefs, taskByRef } from "./lib/taskGraph";
+import { assertDependencyEdges, getCriticalPath, offFrontierReason, openBlockersOf, orderFrontier, readinessLookups, readyTasks, requireTaskByRef, stampGraphStatus, storedGraphRefs, taskByRef } from "./lib/taskGraph";
 import { patchDepMirror, writeEdges } from "./lib/taskEdges";
 import { addWaitsAtCreate, cliCaller, pendingReleases, tellReleased } from "./taskWaits";
 import { commentReaches, executionHintArgs, executionHintPatch, isEphemeralTask } from "./lib/taskExecution";
-import { bySystem, byUser, recordTaskChange, type TaskChangeBy } from "./lib/taskHistory";
+import { bySystem, byUser, recordTaskChange, taskMoves, type TaskChangeBy } from "./lib/taskHistory";
 import { afterDuplicateCleared, afterStatusEdges, foundDuringForCreate, redirectDependents, requireLiveReplacement, taskLinksOf } from "./taskLinks";
 import {
   MAX_TASK_DEPTH,
@@ -62,7 +63,7 @@ import { requireInitiative } from "./lib/initiativeRef";
 import { projectTasks, projectTasksIn } from "./lib/projectWork";
 import { taskCommentsWithSessionInfo, type CommentSessionCache } from "./lib/commentSessionInfo";
 import { bucketTs } from "./presenceState";
-import { canSendProductMessage, enqueuePendingMessage, tellRole } from "./pendingMessages";
+import { canSendProductMessage, enqueuePendingMessage, refusedAsDone, tellRole } from "./pendingMessages";
 import { addConversationToWorkItem, linkConversationToEntityBestEffort, linkedEntityIdsForConversation } from "./conversationLinks";
 import { agentCommentLevelOf, dropThreadRead, postedByFlowStep, taskCommentAuthorKind, taskCommentIsNews, taskThreadParticipants, touchThread, type TaskCommentAuthorKind } from "./threadReads";
 import { extractMentionHandles } from "@codecast/shared/chat";
@@ -97,7 +98,7 @@ import {
   workspacesMatch,
   visibleInTeamList,
   activeTeamMembershipFor,
-  accessJudgeFor,
+  accessJudgeFor, linkReaderFor,
   makePermanent,
 } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
@@ -111,6 +112,7 @@ import { memoryCaller, startedByCaller } from "./lib/noMemoryDecide";
 import type { Caller } from "./lib/noMemory";
 import { sessionLeftOut } from "./lib/searchSelf";
 import { relatedDocsOf } from "./lib/taskRelatedDocs";
+import { readTrackerFields } from "./lib/trackerFields";
 export { canAccessTask };
 
 // The six status CATEGORIES (see @codecast/shared/tasks/statuses.ts). Teams
@@ -195,7 +197,7 @@ export async function resolveStatusWrite(
 // conversations.ts: exact match on github_username/name/email first, then a
 // UNIQUE case-insensitive substring on name/email. Returns null when nothing
 // matches or a substring is ambiguous — it never guesses between two people.
-async function findTeamMemberId(
+export async function findTeamMemberId(
   ctx: any,
   query: string,
   teamId?: Id<"teams">,
@@ -367,7 +369,7 @@ export async function resolveAssigneeStr(
     const handle = assignee.slice(1).trim();
     const match = lookupTeam ? matchHandle(await teamRoster(ctx, lookupTeam), handle) : null;
     if (match && !match.is_bot) return match._id.toString();
-    const role = await roleByHandle(handle);
+    const role = (await roleByHandle(handle)) ?? (handle.toLowerCase() === "release" && lookupSeat && !opts.read ? await machineryRole(ctx, lookupSeat) : null);
     if (role) return settle(role);
     const anyone = await resolveAssigneeToUserId(ctx, handle, lookupTeam);
     if (!anyone) throw new Error(await nobodyAnswersMessage(ctx, handle, lookupTeam));
@@ -581,20 +583,15 @@ async function handoffTaskThread(
   await dropThreadRead(ctx, actorId, "task", String(taskId));
 }
 
-// A task has a new assignee: tell them. ONE path for every writer (create,
-// update, the board, bulk assign), so a person and a role are each told the
-// same way wherever the assignment came from.
-//
-// A person is subscribed, the assigner's follow is handed over when a human
-// did it, and they are notified; assigning yourself is not an event. A role
-// (org-roles-run-work.md R5) is woken with the task as the cause, a fold row
-// on its wake rail. The rail's loop rules decide who counts as somebody else:
-// a role's own session or hand taking a task never wakes it, a person or the
-// role above it does. The assigner keeps their follow, since a person who
-// hands work to a role wants to hear how it went.
+// All assignment writers come here. Notify and subscribe a person, handing
+// over the assigner's follow on human assignments. Self-assignment is silent.
+// For a role, keep the assigner's follow and send a fold row to the wake rail
+// (org-roles-run-work.md R5). Its loop rules suppress wakes from the role's
+// own session or hand, but allow a person or the role above it.
 async function announceAssignment(
   ctx: any,
   o: { task: { _id: Id<"tasks">; short_id: string; title: string; team_id?: Id<"teams"> }; assignee: string | undefined; actorUserId: Id<"users">; actorName?: string; via: SubscriptionVia; fromConversationId?: Id<"conversations">; note?: string; quiet?: boolean },
+  runnerChecks?: Map<string, boolean>,
 ): Promise<void> {
   if (!o.assignee) return;
   const role = await roleAssigneeOf(ctx, o.assignee);
@@ -605,7 +602,7 @@ async function announceAssignment(
       client_id: `assigned:${o.task._id}:${role._id}`,
       from_user_id: o.actorUserId,
       from_conversation_id: o.fromConversationId,
-    });
+    }, runnerChecks);
     return;
   }
   const assigneeId = await resolveAssigneeToUserId(ctx, o.assignee, o.task.team_id);
@@ -1109,7 +1106,7 @@ async function rollUpParentStart(ctx: any, task: any, newStatus: string | undefi
 // push, which is what keeps provider and codecast from echoing at each other
 // (S4.1).
 
-async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">) {
+export async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">) {
   if (!task?.external) return;
   await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: commentId });
 }
@@ -1480,6 +1477,9 @@ export const snippet = query({
 
     let sessionPlans: { title: string; doc_type: string }[] = [];
     let activePlanSnippet = "";
+    // The session may be a teammate's shared one, so its plan, that plan's tasks and its task's parent are each named
+    // only when the caller may open them.
+    const mayRead = await accessJudgeFor(ctx, auth.userId);
     if (args.conversation_id) {
       const conv = await resolveSessionConversation(ctx, auth.userId, args.conversation_id);
       if (conv) {
@@ -1502,20 +1502,16 @@ export const snippet = query({
 
         if (conv.active_plan_id) {
           const plan = await ctx.db.get(conv.active_plan_id);
-          if (plan) {
+          if (plan && (await mayRead("plans", plan))) {
             const planLines: string[] = [];
             planLines.push(`Active Plan: ${inlineForeignText(plan.title)} (${plan.short_id}) [${plan.status}]`);
             if (plan.goal) planLines.push(`Goal: ${inlineForeignText(plan.goal)}`);
-            if (plan.progress) {
-              const p = plan.progress;
-              planLines.push(`Progress: ${p.done}/${p.total} done, ${p.in_progress} in progress, ${p.open} open`);
-            }
-            if (plan.task_ids) {
-              for (const tid of plan.task_ids.slice(0, 10)) {
-                const t = await ctx.db.get(tid);
-                // Skip subtasks that predate the task_ids exclusion rule.
-                if (t && !t.parent_id) planLines.push(`  - ${t.short_id}: ${inlineForeignText(t.title)} [${t.status}]`);
-              }
+            const p = plan.progress;
+            if (p) planLines.push(`Progress: ${p.done}/${p.total} done, ${p.in_progress} in progress, ${p.open} open`);
+            for (const tid of plan.task_ids?.slice(0, 10) ?? []) {
+              const t = await ctx.db.get(tid);
+              // Skip subtasks that predate the task_ids exclusion rule.
+              if (t && !t.parent_id && (await mayRead("tasks", t))) planLines.push(`  - ${t.short_id}: ${inlineForeignText(t.title)} [${t.status}]`);
             }
             activePlanSnippet = planLines.join("\n");
           }
@@ -1583,7 +1579,8 @@ export const snippet = query({
           // subtasks, so a session that claimed a leaf subtask would otherwise
           // never see the row it is working. Show its parent breadcrumb too.
           if (bound.parent_id) {
-            const bp: any = await ctx.db.get(bound.parent_id);
+            const parent: any = await ctx.db.get(bound.parent_id);
+            const bp = parent && (await mayRead("tasks", parent)) ? parent : null;
             lines.push(`Your task ${bound.short_id}: ${inlineForeignText(bound.title)} [${bound.status}]${bp ? ` — subtask of ${bp.short_id} ${inlineForeignText(bp.title)}` : ""}`);
           } else if (p.total > 0) {
             lines.push(`Your task ${bound.short_id} — ${p.done}/${p.total} subtasks done, open ones:`);
@@ -2041,16 +2038,16 @@ export const get = query({
 
     // Nesting context, so `cast task show` answers both "what larger work is
     // this part of" and "what did I break this into". Children come off the
-    // by_parent_id index; both sides are already same-workspace by
-    // construction (resolveParentTask), so no extra access check is needed.
-    const parent = task.parent_id ? await ctx.db.get(task.parent_id) : null;
+    // by_parent_id index. Each is named only to a reader of its own.
+    const links = linkReaderFor(ctx, auth.userId);
+    const parent = await links.row("tasks", task.parent_id);
     const allChildren = await ctx.db
       .query("tasks")
       .withIndex("by_parent_id", (q) => q.eq("parent_id", task!._id))
       .collect();
     // Same active predicate as every other surface (chip, context, close-guard)
     // so the count `cast task show` prints matches them all.
-    const children = allChildren.filter((c: any) => isActiveTask(c));
+    const children = await links.only("tasks", allChildren.filter((c: any) => isActiveTask(c)));
 
     // The audit trail: who made the task and every recorded change since. The
     // web page shows the same rows in its Activity timeline.
@@ -2099,6 +2096,7 @@ export const get = query({
       })),
       links: await taskLinksOf(ctx, auth.userId, task),
       not_ready: await offFrontierReason(ctx, task),
+      tracker_fields: task.external ? await readTrackerFields(ctx, task._id) : undefined,
     };
   },
 });
@@ -2393,7 +2391,7 @@ export const update = mutation({
       // session the task's one owner and moves its own focus here, so a
       // session bound to another task rebinds rather than silently staying.
       if (explicitStart) {
-        releasedOwners = (await claimTaskOwnership(ctx, conv, task, { take: args.take === true, now })).released;
+        releasedOwners = (await claimTaskOwnership(ctx, conv, task, { take: args.take === true, now, viewer: auth.userId })).released;
         // The binding may file the session under the lead that owns the work (S35).
         await ctx.scheduler.runAfter(0, internal.sessionOwnership.reconcileHold, { conversation_id: conv._id });
         if (task.plan_id && !conv.active_plan_id) {
@@ -2438,17 +2436,6 @@ export const update = mutation({
     // Did the parent actually change? (Reparent/detach need history + plan reconcile.)
     const parentChanged = "parent_id" in updates && String(updates.parent_id ?? "") !== String(task.parent_id ?? "");
 
-    // Record history for changed fields
-    const trackFields: [string, any, any][] = [];
-    if (nextStatus && nextStatus !== task.status) trackFields.push(["status", task.status, nextStatus]);
-    if (args.priority && args.priority !== task.priority) trackFields.push(["priority", task.priority, args.priority]);
-    if (args.title && args.title !== task.title) trackFields.push(["title", task.title, args.title]);
-    if ("assignee" in updates && updates.assignee !== task.assignee) trackFields.push(["assignee", task.assignee || "", updates.assignee || ""]);
-    if (parentChanged) trackFields.push(["parent", task.parent_id ?? "", updates.parent_id ?? ""]);
-    if (args.review_verdict) trackFields.push(["review_verdict", task.review_verdict?.verdict ?? "", args.review_verdict]);
-    if (args.labels) trackFields.push(["labels", task.labels, args.labels]);
-    if (args.blocked_by) trackFields.push(["blocked_by", prevDeps.blocked_by, args.blocked_by]);
-
     // A new edge on either side must stay in the workspace and not close a
     // loop (TG4). Edges join tasks by their stored access key, as addDep and
     // readiness judge them, never by the team the task is routed to (a team
@@ -2465,9 +2452,15 @@ export const update = mutation({
     // bot user; a hand keeps its host.
     const actor = await resolveActor(ctx, auth.userId, conv);
     const changedBy: TaskChangeBy = { user_id: actor.user_id, actor_type: actor.kind === "role" ? "agent" : "user", conversation_id: linkedConvId };
-    await recordTaskChange(ctx, task._id, changedBy, trackFields, now);
+    await recordTaskChange(ctx, task._id, changedBy, taskMoves(task, {
+      status: nextStatus || undefined, priority: args.priority || undefined, title: args.title || undefined, labels: args.labels, blocked_by: args.blocked_by,
+      review_verdict: args.review_verdict,
+      ...("assignee" in updates ? { assignee: updates.assignee ?? "" } : {}), ...(parentChanged ? { parent: updates.parent_id ?? "" } : {}),
+    }), now);
 
     await patchTask(ctx, task, updates);
+    // A run's verdict is on the run, whichever command its reviewer filed it with (changes.md CH11).
+    if (args.review_verdict && conv && task.workflow_run_id && (await ctx.db.get(task.workflow_run_id))?.change_id) await ctx.runMutation(internal.orgLineMerge.taskVerdict, { run_id: task.workflow_run_id, user_id: auth.userId, session_id: String(conv._id), verdict: args.review_verdict, note: args.review_note });
     if (priorityNote) await insertTaskComment(ctx, task._id, { author: actor.name || "unknown", text: priorityNote, comment_type: "note", conversation_id: conv?._id }, auth.userId);
     await schedulePushKeptTask(ctx, task, updates);
     if (hold) await noteMovedPastHold(ctx, task, hold, nextStatus ?? task.status, actor.name || "unknown", auth.userId);
@@ -2575,7 +2568,7 @@ async function deliverCommentToOwner(
   const [owner] = await boundSessionsOf(ctx, task);
   if (!owner) return null;
   if (!(await isSessionWorking(ctx, owner, Date.now()))) return null;
-  if (!(await canSendProductMessage(ctx, c.actorId, owner))) return null;
+  if (!(await canSendProductMessage(ctx, c.actorId, owner)) || await refusedAsDone(ctx, c.actorId, owner)) return null;
   await enqueuePendingMessage(ctx, owner, c.actorId, {
     content: formatTaskCommentMessage({ task: task.short_id, title: task.title ?? "", from: c.from, body: c.text.trim() }),
     client_id: `task-comment:${c.commentId}`,
@@ -2903,8 +2896,9 @@ export const context = query({
     // matching the depth cap. Assignee names included so a second agent can
     // tell which open subtasks are already claimed.
     let parent: { short_id: string; title: string; status: string } | null = null;
+    const links = linkReaderFor(ctx, auth.userId);
     if (task.parent_id) {
-      const p: any = await ctx.db.get(task.parent_id);
+      const p: any = await links.row("tasks", task.parent_id);
       if (p && isSameWorkspace(p, workspaceForResource(task))) {
         parent = { short_id: p.short_id, title: p.title, status: p.status };
       }
@@ -2920,8 +2914,7 @@ export const context = query({
         .withIndex("by_parent_id", (q: any) => q.eq("parent_id", parentId))
         .collect();
       const out: any[] = [];
-      for (const c of children) {
-        if (!isActiveTask(c)) continue;
+      for (const c of await links.only("tasks", children.filter(isActiveTask))) {
         out.push({
           short_id: c.short_id,
           title: c.title,
@@ -2935,10 +2928,10 @@ export const context = query({
     };
     const subtasks = await describeChildren(task._id, 1);
     const subtaskProgress = subtasks.length > 0
-      ? subtaskProgressOf(await ctx.db
+      ? subtaskProgressOf(await links.only("tasks", await ctx.db
           .query("tasks")
           .withIndex("by_parent_id", (q: any) => q.eq("parent_id", task._id))
-          .collect())
+          .collect()))
       : null;
 
     return {
@@ -3894,19 +3887,12 @@ export async function updateTaskAs(ctx: MutationCtx, userId: Id<"users">, args: 
   const hold = await holdingDecisionFor(ctx, task, nextStatus, statusWrite.statusId);
 
   const resolvedAssignee = updates.assignee || args.assignee;
-  // Record history for changed fields
-  const trackFields: [string, any, any][] = [];
-  if (nextStatus && nextStatus !== task.status) trackFields.push(["status", task.status, nextStatus]);
-  if (args.priority && args.priority !== task.priority) trackFields.push(["priority", task.priority, args.priority]);
-  if (args.title && args.title !== task.title) trackFields.push(["title", task.title, args.title]);
-  if (args.assignee !== undefined && resolvedAssignee !== task.assignee) trackFields.push(["assignee", task.assignee || "", resolvedAssignee || ""]);
-  if (updates.review_verdict) trackFields.push(["review_verdict", task.review_verdict?.verdict ?? "", updates.review_verdict.verdict]);
-  if (args.execution_status !== undefined && args.execution_status !== (task.execution_status || "")) trackFields.push(["execution_status", task.execution_status || "", args.execution_status || ""]);
   const parentChanged = "parent_id" in updates && String(updates.parent_id ?? "") !== String(task.parent_id ?? "");
-  if (parentChanged) trackFields.push(["parent", task.parent_id ?? "", updates.parent_id ?? ""]);
-  if (args.labels) trackFields.push(["labels", task.labels, args.labels]);
-
-  await recordTaskChange(ctx, task._id, byUser(userId), trackFields, now);
+  await recordTaskChange(ctx, task._id, byUser(userId), taskMoves(task, {
+    status: nextStatus || undefined, priority: args.priority || undefined, title: args.title || undefined, labels: args.labels,
+    review_verdict: updates.review_verdict?.verdict, execution_status: args.execution_status,
+    ...(args.assignee !== undefined ? { assignee: resolvedAssignee ?? "" } : {}), ...(parentChanged ? { parent: updates.parent_id ?? "" } : {}),
+  }), now);
 
   await patchTask(ctx, task, updates);
   await schedulePushKeptTask(ctx, task, updates);
@@ -4092,7 +4078,7 @@ export async function spawnSessionForTask(
   await addConversationToWorkItem(ctx, userId, "task", task, conversationId);
   // The launcher chose this session to do the work: it becomes the task's one
   // owner, and any earlier bound session lets go.
-  await claimTaskOwnership(ctx, await ctx.db.get(conversationId), task, { take: true, now });
+  await claimTaskOwnership(ctx, await ctx.db.get(conversationId), task, { take: true, now, viewer: userId });
   await ctx.scheduler.runAfter(0, internal.sessionOwnership.reconcileHold, { conversation_id: conversationId });
 
   // NB: intentionally do NOT reassign the task to "agent" — the launcher stays
@@ -4141,6 +4127,16 @@ export async function notePickupOnIssue(ctx: any, task: any, conversationId: Id<
   await schedulePushComment(ctx, task, await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "note", conversation_id: conversationId }));
 }
 
+/** A person's start of a task, from the app or the CLI, refused where the machine lacks the agent. */
+async function startTaskSession(ctx: any, userId: Id<"users">, shortId: string, opts: NonNullable<Parameters<typeof spawnSessionForTask>[3]>) {
+  const task = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first();
+  if (!task) throw new Error("Task not found");
+  if (!(await canLaunchTaskSession(ctx, userId, task))) throw new Error("Unauthorized");
+  const started = await spawnSessionForTask(ctx, userId, task, opts);
+  await refuseMissingAgent(ctx, userId, started.conversationId, opts.target_device_id);
+  return started;
+}
+
 export const assignToAgent = mutation({
   args: {
     short_id: v.string(),
@@ -4152,15 +4148,7 @@ export const assignToAgent = mutation({
   handler: async (ctx, { short_id, agent_type, initial_message }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-
-    const task = await ctx.db
-      .query("tasks")
-      .withIndex("by_short_id", (q) => q.eq("short_id", short_id))
-      .first();
-    if (!task) throw new Error("Task not found");
-    if (!(await canLaunchTaskSession(ctx, userId, task))) throw new Error("Unauthorized");
-
-    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, person_start: true });
+    return await startTaskSession(ctx, userId, short_id, { agent_type, initial_message, person_start: true });
   },
 });
 
@@ -4180,15 +4168,7 @@ export const spawnForTask = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
-
-    const task = await ctx.db
-      .query("tasks")
-      .withIndex("by_short_id", (q) => q.eq("short_id", args.short_id))
-      .first();
-    if (!task) throw new Error("Task not found");
-    if (!(await canLaunchTaskSession(ctx, auth.userId, task))) throw new Error("Unauthorized");
-
-    return await spawnSessionForTask(ctx, auth.userId, task, {
+    return await startTaskSession(ctx, auth.userId, args.short_id, {
       agent_type: args.agent_type,
       initial_message: args.initial_message,
       isolated: args.isolated,
@@ -4645,6 +4625,7 @@ export const batchAssign = mutation({
 
     // The handle resolves once per boundary, not once per task: resolving
     // reads the roster, and the whole batch usually sits in one workspace.
+    const runnerChecks = new Map<string, boolean>();
     const resolvedIn = new Map<string, Promise<string>>();
     const resolveFor = async (task: any): Promise<string> => {
       const boundary = await assigneeScopeOf(ctx, task);
@@ -4671,11 +4652,9 @@ export const batchAssign = mutation({
       await recordTaskChange(ctx, task._id, byUser(auth.userId), [["assignee", task.assignee, resolvedAssignee]], now);
 
       await patchTask(ctx, task, { assignee: resolvedAssignee, updated_at: now });
-
       if (resolvedAssignee !== task.assignee) {
-        await announceAssignment(ctx, { task, assignee: resolvedAssignee, actorUserId: auth.userId, via: "human" });
+        await announceAssignment(ctx, { task, assignee: resolvedAssignee, actorUserId: auth.userId, via: "human" }, runnerChecks);
       }
-
       results.push({ short_id, success: true });
     }
 
@@ -4746,58 +4725,6 @@ export const heartbeat = mutation({
     return { success: true };
   },
 });
-
-// --- Dependency graph helpers ---
-
-type TaskNode = { short_id: string; blocked_by?: string[]; status?: string };
-
-function getCriticalPath(tasks: TaskNode[]): string[] {
-  const taskMap = new Map<string, TaskNode>();
-  for (const t of tasks) taskMap.set(t.short_id, t);
-
-  const { sorted, cycles } = topologicalOrder(tasks);
-  if (cycles.length > 0) return [];
-
-  const dist = new Map<string, number>();
-  const prev = new Map<string, string | null>();
-  for (const id of sorted) {
-    dist.set(id, 0);
-    prev.set(id, null);
-  }
-
-  for (const id of sorted) {
-    const node = taskMap.get(id);
-    if (node?.blocked_by) {
-      for (const dep of node.blocked_by) {
-        if (taskMap.has(dep)) {
-          const newDist = (dist.get(dep) || 0) + 1;
-          if (newDist > (dist.get(id) || 0)) {
-            dist.set(id, newDist);
-            prev.set(id, dep);
-          }
-        }
-      }
-    }
-  }
-
-  let maxId = sorted[0];
-  let maxDist = 0;
-  for (const [id, d] of dist) {
-    if (d > maxDist) {
-      maxDist = d;
-      maxId = id;
-    }
-  }
-
-  const path: string[] = [];
-  let cur: string | null | undefined = maxId;
-  while (cur) {
-    path.unshift(cur);
-    cur = prev.get(cur);
-  }
-
-  return path;
-}
 
 export const getReadyTasks = query({
   args: {
@@ -4921,7 +4848,7 @@ export const adminDeleteTask = internalMutation({
       .withIndex("by_short_id", (q) => q.eq("short_id", args.short_id))
       .first();
     if (!task) return { found: false };
-    for (const table of ["task_comments", "task_history"] as const) {
+    for (const table of ["task_comments", "task_history", "task_tracker_fields"] as const) {
       const rows = await ctx.db
         .query(table)
         .withIndex("by_task_id", (q: any) => q.eq("task_id", task._id))

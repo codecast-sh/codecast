@@ -18,7 +18,7 @@ import { isTriageBarCompact, toggleTriageBarCompact } from "./graduation";
 
 import { useMountEffect } from "../../hooks/useMountEffect";
 // The triage bar: one quiet row under the composer, in the composer's own
-// column. At rest it says three words — Defer, Stash, Close — the verbs that
+// column. At rest it says three words — Defer, Hide, Done — the verbs that
 // settle nearly every card. Nothing else is printed: the chord and the
 // meaning of each verb live in its hover tooltip, and the rest of the
 // vocabulary (dormant, hide, pin, label) sits one click away behind the
@@ -139,7 +139,7 @@ export function TriageBar() {
     else if (verb.id === "label") triage.label(activeId);
     // Label opens a picker; flashing "Labeled" before a label is chosen would
     // lie. Pin flashes its real direction.
-    if (verb.id === "label") return;
+    if (verb.id === "label" || verb.id === "close") return;
     const done = verb.id === "pin" && activePinned ? { ...verb, done: "Unpinned" } : verb;
     setFlash({ verb: done, key: Date.now() });
     if (flashTimer.current) clearTimeout(flashTimer.current);

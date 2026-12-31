@@ -25,7 +25,7 @@ export interface AgentJudgeSpec {
   timeout_ms: number;
   /** A file beside the judge (relative to .codecast/judges) installed as the session's user-level CLAUDE.md. */
   claude_md?: string;
-  /** A script beside the judge (relative to .codecast/judges) the reviewing machine starts once: a loopback gateway to the product's read-only data. It prints one JSON line {"env": {...}} when ready; that env reaches every review session. */
+  /** A script beside the judge (relative to .codecast/judges) the reviewing machine starts once: a loopback gateway to the product's read-only data. It prints one JSON line {"env": {...}} when ready; that env reaches every review session. With "session": "<loopback url>" beside it, that address is asked, {"subject": …}, as each review starts, and answers {"env": {...}} for that session alone or {"refused": "why"}, which cancels the review. */
   gateway?: string;
 }
 

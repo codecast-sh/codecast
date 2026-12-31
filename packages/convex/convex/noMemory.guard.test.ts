@@ -104,8 +104,10 @@ describe("the rule for staying out of memory has a list of users", () => {
     "lib/sessionCard.ts": "the MCP session cards an outside agent reads",
     "lib/noMemoryDecide.ts": "the gate: the target of a read, and the sessions a caller runs under",
     "lib/noMemory.ts": "the table of routes, which names the rule",
-    "lib/searchSelf.ts": "the definition",
-    "lib/sessionStarts.ts": "the hand-down a new session takes from its parent",
+    "lib/searchSelf.ts": "hands the rule on to the reads that search",
+    "lib/sessionStarts.ts": "the definition, and the hand-down a new session takes from its parent",
+    "codeChanges.ts": "a change's page hands the rule to its reader",
+    "lib/codeChangeDetail.ts": "a change names its sessions, their stations and their card only where an agent may be told of them",
     "lib/agentTaskRows.ts": "a trigger run takes the flag of the session that armed it",
     "composerSuggestions.ts": "the profile of typed lines an agent can read back is mined without them",
     "priorityPassInputs.ts": "the daily priorities pass does not read them, and agents read what it writes",
@@ -145,7 +147,7 @@ describe("the rule for staying out of memory has a list of users", () => {
 describe("every place that makes a conversation says whether it hands the flag down", () => {
   // inserts: `insert("conversations"` in the file. The ones with none below are sessions born from nothing: a person's own start, a registered session, a standing seat's, a workflow's own primary started by a person.
   const INSERTS: Record<string, number> = {
-    "dispatch.ts": 1, "spawn.ts": 1, "tasks.ts": 1, "workflow_runs.ts": 2, "conversations.ts": 5,
+    "dispatch.ts": 1, "spawn.ts": 1, "tasks.ts": 1, "workflow_runs.ts": 1, "conversations.ts": 5,
     "anchors.ts": 1, "registeredSessions.ts": 1, "users.ts": 1, "testDecisions.ts": 1,
   };
   // hand-downs: calls of noMemoryFor (a birth, or a parent learned later: a link, a station joining its run, a run stamped under its parent).
@@ -174,7 +176,7 @@ describe("every place that links a session to a parent, a spawner or a fork says
   test("a patch that turns the flag on hands it down, with a follow-up the scheduler can reach", () => {
     expect(readFileSync(join(DIR, "lib/sessionStarts.ts"), "utf8")).toContain("if (turnsOn) await handDownNoMemory(db, scheduler, handDownItems(id));");
     expect(readFileSync(join(DIR, "functions.ts"), "utf8")).toContain("makeSessionStartsDb(tracked, ctx.db, ctx.scheduler)");
-    expect(readFileSync(join(DIR, "spawn.ts"), "utf8")).toContain("export const handDownNoMemoryPage");
+    expect(readFileSync(join(DIR, "registeredSessions.ts"), "utf8")).toContain("export const handDownNoMemoryPage");
   });
   test("the late links of conversations.ts take the parent's flag", () => {
     const text = sources.find((s) => s.file === "conversations.ts")!.text;

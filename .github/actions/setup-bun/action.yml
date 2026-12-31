@@ -6,7 +6,7 @@ description: >
 inputs:
   deps:
     description: >
-      "install" runs `bun install` at the repo root; "cache" and "none" set
+      "install" runs `bun install --frozen-lockfile` at the repo root; "cache" and "none" set
       up bun alone, for a job that installs on its own or has no dependencies.
     default: install
   bun-version:
@@ -25,4 +25,5 @@ runs:
     - if: inputs.deps == 'install'
       name: Install dependencies
       shell: bash
-      run: bun install
+      # The lockfile as committed: a package.json that moved without it fails here.
+      run: bun install --frozen-lockfile

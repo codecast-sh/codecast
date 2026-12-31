@@ -6,10 +6,12 @@
 // mono. Prose a person or an agent wrote is not split: it is theirs to mark
 // up with backticks.
 
+import { BARE_ID_AFTER, BARE_ID_BEFORE, shortIdSource } from "../entities";
+
 /** Each kind, in the order they are tried. */
 export const CODE_LIKE_KINDS = {
-  /** A codecast object's short id: task, plan, trigger, call, doc, decision, deploy, bug, replay. */
-  id: String.raw`\b(?:ct|pl|tr|cl|doc|sd|dc|dp|bug|rp)-\d+\b`,
+  /** A codecast object's short id: every registered kind, and the older ones that name no kind of their own. */
+  id: String.raw`${BARE_ID_BEFORE}(?:${shortIdSource(String.raw`\d+`)}|(?:doc|dc|bug)-\d+)${BARE_ID_AFTER}`,
   /** A session's short id. */
   session: String.raw`\bjx[0-9a-z]{5}\b`,
   /** A commit or content hash: hex, 7 to 40 long, with at least one digit and one letter. */

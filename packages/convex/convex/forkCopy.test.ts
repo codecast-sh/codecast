@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { forkNoticeUuid } from "@codecast/shared/contracts/sessionNotice";
 import {
   advanceForkCopy,
   FORK_BATCH_DOCS,
@@ -138,6 +139,16 @@ describe("advanceForkCopy", () => {
     expect(h.daemonCommands.length).toBe(1);
     // Daemon args should have been cleared after emit (no double-fire under retry).
     expect((h.conversations.get("fork1") as Record<string, unknown>).fork_daemon_args).toBeUndefined();
+  });
+
+  test("the fork points at its own copy of the newest summary written ahead", async () => {
+    const messages = makeMessages(FORK_BATCH_DOCS + 40);
+    messages[10].covers_until = 5;
+    messages[FORK_BATCH_DOCS + 20].covers_until = 6;
+    const h = makeHarness({ _id: "srcSum", messages }, { _id: "forkSum", user_id: "u1", forked_from: "srcSum", fork_cutoff_timestamp: 9_999_999 });
+    await advanceForkCopy(h.ctx, "forkSum");
+    await h.drain();
+    expect(h.conversations.get("forkSum")!.early_summary as unknown).toEqual({ message_id: `msg_${FORK_BATCH_DOCS + 21}`, timestamp: messages[FORK_BATCH_DOCS + 20].timestamp });
   });
 
   test("per-message sender attribution (from_user_id) survives the copy", async () => {
@@ -455,5 +466,15 @@ describe("advanceForkCopy", () => {
     expect(inserted.length).toBe(2000);
     // No drift_* uuids made it into the fork.
     expect(inserted.every((m) => m.message_uuid?.startsWith("uuid_"))).toBe(true);
+  });
+
+  test("a notice of how the source session opened is not copied, and the copy still finishes", async () => {
+    const messages = makeMessages(4);
+    messages.splice(2, 0, { message_uuid: forkNoticeUuid("src1"), role: "system", subtype: "informational", content: "This fork runs on this machine's default Claude account.", timestamp: 1_000_015 });
+    const h = makeHarness({ _id: "src1", messages }, { _id: "fork1", user_id: "u1", forked_from: "src1", fork_cutoff_timestamp: 9_999_999 });
+    await advanceForkCopy(h.ctx, "fork1");
+    await h.drain();
+    expect(h.insertedMessagesByFork.get("fork1")!.map((m) => m.message_uuid)).toEqual(["uuid_0", "uuid_1", "uuid_2", "uuid_3"]);
+    expect(h.conversations.get("fork1")!.fork_status).toBe("complete");
   });
 });

@@ -63,7 +63,7 @@ export async function performTextFlush(ctx: any, messageId: Id<"channel_messages
       return "held";
     }
   }
-  await ctx.db.patch(row._id, { status: "sending", body, linq_chat_id: link.linq_chat_id, phone_link_id: link._id, updated_at: now });
+  await ctx.db.patch(row._id, { status: "sending", body, handle: link.handle, linq_chat_id: link.linq_chat_id, phone_link_id: link._id, updated_at: now });
   await ctx.scheduler.runAfter(0, internal.channels.linq.deliver, { message_id: messageId });
   return "sent";
 }
@@ -150,7 +150,7 @@ export async function textPersonCore(
   if (!link) {
     const any = await ctx.db.query("phone_links").withIndex("by_user", (q: any) => q.eq("user_id", who.userId)).first();
     if (any?.opted_out_at) return { ok: false, error: `${them} texted STOP; codecast does not text them until they text START` };
-    return { ok: false, error: toSelf ? "Your person has not paired a phone. They pair one in codecast under Settings > Phone" : `${them} has not paired a phone with codecast, so they can't get texts` };
+    return { ok: false, error: toSelf ? "Your person has not paired a phone. They pair one in codecast under Settings > Text messages" : `${them} has not paired a phone with codecast, so they can't get texts` };
   }
   if (!toSelf && link.text_from_team === false) return { ok: false, error: `${them} turned off texts from teammates' agents; reach them with \`cast chat dm @${who.handle}\`` };
   // Every person shares codecast's one line and its daily volume, so a looping

@@ -6,7 +6,7 @@ import { allModules } from "./testModules.testkit";
 import type { CcUsage } from "@codecast/shared/contracts";
 import { usageMayBlockAnyModel } from "./lib/modelRoom";
 
-// Anthesis's Dec 21 revive failed twice on unrelated updateSessionId and
+// A Dec 21 revive failed twice on unrelated updateSessionId and
 // addMessages writes, despite the selected account having room. Exercise the
 // real handler and DB, recording the indexes that enter its transaction.
 async function setup(usage: (now: number) => CcUsage | undefined, model = "claude-opus-5-5") {

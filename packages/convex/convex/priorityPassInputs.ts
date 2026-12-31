@@ -9,9 +9,11 @@
 import { v } from "convex/values";
 import { internalQuery } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
+import { canAccessPullRequest, prStatusFor, readsPullRequestsOf } from "./lib/access";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { placedAcrossWorkspaces, sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
-import { callSegments, passReadsCall } from "./priorityCallReads";
+import { callSegments, listenerFreed, passReadsCall } from "./priorityCallReads";
+import { sessionRun } from "./lib/prioritySessionGate";
 import { isStandingSession } from "./lib/orgOwnership";
 import { notMaterial } from "./lib/priorityFixSessions";
 import { isWorker, personTyped } from "./lib/priorityPassSchedule";
@@ -19,6 +21,7 @@ import { refsOf } from "./lib/priorityRefs";
 import { isRunLog } from "@codecast/shared/contracts";
 import { isCriticalTask } from "@codecast/shared/contracts/priorities";
 import { PLAN_TASKS_READ } from "./lib/priorityLinks";
+import { pinsAsRead } from "./lib/roleDocs";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassLinkedTask, type PassPlan, type PassPlanRef, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
 import { passMayTier } from "./lib/priorityTaskTier";
@@ -48,6 +51,8 @@ const PR_LINKS_PER_SESSION = 10;
 const RUNS_PER_SESSION = 10;
 /** Pull request rows one pass loads beyond what sessions fold: a row carries its files and can reach 1 MB. */
 const PR_ROWS_READ = 8;
+/** Repositories of its sessions' runs one pass asks about; it loads a pull request row or two for each. */
+const PR_REPOSITORIES_READ = 6;
 const PRIORITIES_READ = 200;
 /** The newest calls one pass looks through for the ones the person was in; the prompt keeps fewer (PRIORITY_PASS_CAPS.calls). */
 const CALLS_READ = 30;
@@ -62,8 +67,6 @@ const INITIATIVES_READ = 200;
 const UNFILED_READ = 200;
 /** The newest runs read for the cursor and the failures in a row. */
 const RECENT_RUNS = 30;
-/** A reservation older than this belongs to a run that died (an action stops at 10 minutes). */
-export const RESERVATION_TTL_MS = 15 * MINUTE;
 
 export type PassInputs = {
   input: PriorityPassInput;
@@ -152,12 +155,19 @@ export async function filedAcrossFrom(ctx: { db: any }, conv: Doc<"conversations
   return !!held && held.workspace !== workspace;
 }
 
-/** The pair's newest runs by start, newest first; runs started in one millisecond in creation order (the index's own tie-break). */
+/**
+ * A call listener's run. It shares the pass's table and its daily spend, and is no pass: it reads no
+ * session activity, so it moves no cursor, holds no reservation and supersedes no plan.
+ */
+export const isListen = (r: Pick<Doc<"priority_pass_runs">, "transcript_id">): boolean => r.transcript_id !== undefined;
+
+/** The pair's newest passes (no listener run, isListen) by start, newest first; runs started in one millisecond in creation order (the index's own tie-break). */
 export const recentRuns = (ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<Doc<"priority_pass_runs">[]> =>
   ctx.db
     .query("priority_pass_runs")
     .withIndex("by_user_workspace_started", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
     .order("desc")
+    .filter((q: any) => q.eq(q.field("transcript_id"), undefined))
     .take(RECENT_RUNS);
 
 /**
@@ -203,7 +213,8 @@ export async function activitySince(ctx: { db: any }, userId: Id<"users">, since
     sends = sends.filter((s) => s.timestamp < horizon);
     pins = pins.filter((p) => p.at < horizon);
   }
-  return { sends, pins, more: horizon !== Infinity, read_to: horizon !== Infinity ? horizon - 1 : until };
+  const asRead = pinsAsRead(ctx);
+  return { sends, pins: await Promise.all(pins.map(asRead)), more: horizon !== Infinity, read_to: horizon !== Infinity ? horizon - 1 : until };
 }
 
 /**
@@ -233,7 +244,10 @@ export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">,
   for (const row of rail) if (row.entity_type === "task" && by(row)) ids.add(String(row.entity_id));
   const filed = await ctx.db.query("tasks").withIndex("by_created_from_conversation", (q: any) => q.eq("created_from_conversation", conv._id)).take(TASKS_PER_SESSION);
   for (const t of filed) if (by(t)) ids.add(String(t._id));
-  for (const run of runs ?? (await startedRuns(ctx, conv, asOf))) if (run.task_id) ids.add(String(run.task_id));
+  for (const run of runs ?? (await startedRuns(ctx, conv, asOf))) {
+    const task = run.task_id ?? (run.change_id && ((await ctx.db.get(run.change_id)) as Doc<"code_changes"> | null)?.task_id);
+    if (task) ids.add(String(task));
+  }
   if (conv.active_task_id && asOf === undefined) ids.add(String(conv.active_task_id));
   const out: PassTask[] = [];
   for (const raw of ids) {
@@ -287,18 +301,23 @@ async function taskStatusAsOf(ctx: { db: any }, task: Doc<"tasks">, at: number):
 
 /**
  * The pull requests a session links: the one it shepherds (folded on the row,
- * no read), then those of the workflow runs it started (on the run, no read;
+ * no read), then those of the workflow runs it started (on the run, one question for each repository;
  * merged once the run merged it), then its linked rows, its own commits
  * first, while the pass's row budget lasts. `asOf` keeps only the pull
  * requests opened and linked by then, merged only if they had merged by
  * then; the folded one is current, so a replay reads it through its link.
+ * Only those `viewer`, whose pass it is, may read.
  */
-async function sessionPrs(ctx: { db: any }, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null> }, runs: Doc<"workflow_runs">[], asOf?: number) {
+async function sessionPrs(ctx: { db: any }, viewer: Id<"users">, conv: Doc<"conversations">, budget: { left: number; seen: Map<string, { ref: string; merged: boolean } | null>; repositories: Map<string, boolean> }, runs: Doc<"workflow_runs">[], asOf?: number) {
   const out = new Map<string, { ref: string; merged: boolean }>();
-  if (conv.pr_status && asOf === undefined) out.set(String(conv.pr_status.pr_id), { ref: `${conv.pr_status.repository}#${conv.pr_status.number}`, merged: conv.pr_status.state === "merged" });
+  const own = asOf === undefined ? await prStatusFor(ctx, viewer, conv) : null;
+  if (own) out.set(String(own.pr_id), { ref: `${own.repository}#${own.number}`, merged: own.state === "merged" });
   for (const run of runs) {
     if (!run.pr || (asOf !== undefined && run.pr.at > asOf)) continue;
     const ref = `${run.pr.repository}#${run.pr.number}`;
+    const asked = `${run.pr.repository}|${run.user_id}`;
+    if (!budget.repositories.has(asked)) budget.repositories.set(asked, budget.repositories.size < PR_REPOSITORIES_READ && (await readsPullRequestsOf(ctx, viewer, run.pr.repository, run.user_id)));
+    if (!budget.repositories.get(asked)) continue;
     if (!out.get(`run:${ref}`)?.merged) out.set(`run:${ref}`, { ref, merged: !!run.merge && (asOf === undefined || run.merge.at <= asOf) });
   }
   const links = await ctx.db.query("pull_request_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id)).take(PR_LINKS_PER_SESSION);
@@ -311,7 +330,7 @@ async function sessionPrs(ctx: { db: any }, conv: Doc<"conversations">, budget: 
       if (budget.left <= 0) break;
       budget.left--;
       const row: Doc<"pull_requests"> | null = await ctx.db.get(link.pull_request_id);
-      pr = !row || (asOf !== undefined && row.created_at > asOf) ? null : { ref: `${row.repository}#${row.number}`, merged: asOf === undefined ? row.state === "merged" : (row.merged_at ?? Infinity) <= asOf };
+      pr = !row || !(await canAccessPullRequest(ctx, viewer, row)) || (asOf !== undefined && row.created_at > asOf) ? null : { ref: `${row.repository}#${row.number}`, merged: asOf === undefined ? row.state === "merged" : (row.merged_at ?? Infinity) <= asOf };
       budget.seen.set(key, pr);
     }
     if (pr) out.set(key, pr);
@@ -424,44 +443,58 @@ async function callTasksFor(ctx: { db: any }, t: Doc<"transcripts">, me: string,
   return out;
 }
 
+/** A team's newest calls started by `until`, newest first: the ones a pass looks through (callsRead). */
+export const teamCalls = (ctx: { db: any }, teamId: Id<"teams">, until: number): Promise<Doc<"transcripts">[]> =>
+  ctx.db.query("transcripts").withIndex("by_team_started", (q: any) => q.eq("team_id", teamId).lte("started_at", until)).order("desc").take(CALLS_READ);
+
 /**
- * The team's calls whose summary landed in (since, until] and that `fresh`
- * keeps (a summary below the cursor counts only if it landed after the run
- * that set it), which the person was in (spoke, was filmed, or ran the scribe)
- * and the whole team may read, oldest first, with what the person said on
- * each and the tasks made from it for them. A call is a team's record: a
- * personal workspace has none.
+ * Of a team's calls (teamCalls), the ones a person's pass over (since, until]
+ * reads: each whose summary landed in it, or that the call listener left to
+ * the pass in it (listenerFreed), and that `fresh` keeps (a summary below the
+ * cursor counts only if it landed after the run that set it), which the person
+ * was in (spoke, was filmed, or ran the scribe) and the whole team may read.
+ * The daily sweep asks the same question to see whether a pass is due
+ * (priorityPassSweep sweepCandidates).
  */
-async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, teamId: Id<"teams">, workspace: string, since: number, until: number, asOf: number | undefined, fresh: (landed: number) => boolean = () => true): Promise<PassCall[]> {
-  const rows: Doc<"transcripts">[] = await ctx.db
-    .query("transcripts")
-    .withIndex("by_team_started", (q: any) => q.eq("team_id", teamId).gt("started_at", since - CALL_LONGEST_MS).lte("started_at", until))
-    .order("desc")
-    .take(CALLS_READ);
-  const me = String(userId);
-  const kept: Array<{ t: Doc<"transcripts">; landed: number }> = [];
+export async function callsRead(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, rows: Doc<"transcripts">[], since: number, until: number, asOf?: number, fresh: (landed: number) => boolean = () => true): Promise<Array<{ t: Doc<"transcripts">; landed: number; heard: boolean }>> {
+  const inWindow = (at: number) => at > since && at <= until && fresh(at);
+  const kept: Array<{ t: Doc<"transcripts">; landed: number; heard: boolean }> = [];
   for (const t of rows) {
     const landed = t.summary_at ?? t.ended_at;
-    if (!t.ended_at || !landed || landed <= since || landed > until || !fresh(landed) || !(t.summary?.trim() || t.action_items?.length)) continue;
+    if (t.started_at <= since - CALL_LONGEST_MS || !t.ended_at || !landed || landed > until || !(t.summary?.trim() || t.action_items?.length)) continue;
     if (!(await passReadsCall(ctx, vis, userId, t))) continue;
-    kept.push({ t, landed });
+    // A replay of a past window reads calls as a pass of then did: nothing says what the listener held then.
+    const freed = asOf === undefined ? await listenerFreed(ctx, userId, t, landed, until) : landed;
+    if (!inWindow(landed) && !(freed !== null && inWindow(freed))) continue;
+    kept.push({ t, landed, heard: freed === null });
   }
+  return kept;
+}
+
+/**
+ * The calls a pass reads (callsRead), oldest first, with what the person said
+ * on each and the tasks made from it for them. A call is a team's record: a
+ * personal workspace has none.
+ */
+async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, teamId: Id<"teams">, workspace: string, since: number, until: number, asOf: number | undefined, fresh: (landed: number) => boolean): Promise<PassCall[]> {
+  const me = String(userId);
+  const kept = await callsRead(ctx, vis, userId, await teamCalls(ctx, teamId, until), since, until, asOf, fresh);
   kept.sort((a, b) => a.landed - b.landed);
   // Words and tasks only for the calls a prompt shows (lib/priorityPass shownCalls, the newest). A chunked first pass
   // shows each chunk the newest of its own calls, so there an older chunk's calls come with their summary alone.
   const worded = new Set(kept.slice(-PRIORITY_PASS_CAPS.calls).map((k) => k.t));
   const out: PassCall[] = [];
-  for (const { t, landed } of kept) {
+  for (const { t, landed, heard } of kept) {
     const said = worded.has(t) ? await saidOn(ctx, t, me) : [];
     const tasks = worded.has(t) ? await callTasksFor(ctx, t, me, workspace, asOf) : [];
-    out.push({ id: t.short_id ?? String(t._id), title: t.title ?? "Call", at: landed, summary: t.summary ?? "", action_items: t.action_items ?? [], ...(said.length ? { said } : {}), ...(tasks.length ? { tasks } : {}) });
+    out.push({ id: t.short_id ?? String(t._id), title: t.title ?? "Call", at: landed, summary: t.summary ?? "", action_items: t.action_items ?? [], ...(said.length ? { said } : {}), ...(tasks.length ? { tasks } : {}), ...(heard ? { heard } : {}) });
   }
   return out;
 }
 
 /**
  * One person's priorities in one workspace the pass reads, newest first (one
- * read of their newest 4 × `limit`): the active and set-aside ones, and the
+ * read of their newest 4 × `limit`): the active, evaluating and set-aside ones, and the
  * done or quiet ones that moved within PRIORITY_PASS_CAPS.finished_days
  * (older ones the prompt hides are left out whole), at most `limit` of each,
  * and every one that needs a rewrite (up to `limit`), however old.
@@ -474,12 +507,12 @@ export async function livePriorities(ctx: { db: any }, userId: Id<"users">, work
     .take(4 * limit);
   const hiddenBefore = now - PRIORITY_PASS_CAPS.finished_days * DAY;
   const of = (status: Doc<"priorities">["status"]) =>
-    rows.filter((p) => p.status === status && (status === "active" || status === "set_aside" || p.last_active_at >= hiddenBefore)).slice(0, limit);
+    rows.filter((p) => p.status === status && (status === "active" || status === "evaluating" || status === "set_aside" || p.last_active_at >= hiddenBefore)).slice(0, limit);
   const rewrite: Doc<"priorities">[] = await ctx.db
     .query("priorities")
     .withIndex("by_user_workspace_rewrite", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).eq("needs_rewrite", true))
     .take(limit);
-  const out = new Map([...of("active"), ...of("set_aside"), ...of("done"), ...of("quiet"), ...rewrite.filter((p) => p.status !== "merged")].map((p) => [String(p._id), p]));
+  const out = new Map([...of("active"), ...of("evaluating"), ...of("set_aside"), ...of("done"), ...of("quiet"), ...rewrite.filter((p) => p.status !== "merged")].map((p) => [String(p._id), p]));
   return [...out.values()].sort((a, b) => b.last_active_at - a.last_active_at);
 }
 
@@ -495,7 +528,7 @@ async function pinAsOf(ctx: { db: any }, conv: Doc<"conversations">, asOf: numbe
     return conv.thread_state ? { text: conv.thread_state, ...(conv.thread_state_status ? { status: conv.thread_state_status } : {}) } : null;
   }
   const then: Doc<"thread_state_events"> | null = await ctx.db.query("thread_state_events").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id).lte("at", asOf)).order("desc").first();
-  return then?.text ? { text: then.text, status: then.status } : null;
+  return then?.text ? { text: (await pinsAsRead(ctx)(then)).text, status: then.status } : null;
 }
 
 /** The most task refs of one priority the pass reads (its newest links), and plan refs. */
@@ -601,6 +634,7 @@ export const passInputs = internalQuery({
     const touched = new Map<string, { conv: Doc<"conversations">; last: number; typed: PassSession["typed"]; pin_events: PassSession["pin_events"]; serves?: string }>();
     const sendRows = ctx.db.query("user_sends").withIndex("by_user_timestamp", (q: any) => q.eq("user_id", args.user_id).gt("timestamp", since).lte("timestamp", until))[Symbol.asyncIterator]();
     const pinRows = ctx.db.query("thread_state_events").withIndex("by_user_at", (q: any) => q.eq("user_id", args.user_id).gt("at", since).lte("at", until))[Symbol.asyncIterator]();
+    const pinText = pinsAsRead(ctx);
     let send = await sendRows.next();
     let pin = await pinRows.next();
     let scanned = 0;
@@ -619,7 +653,7 @@ export const passInputs = internalQuery({
           t.last = Math.max(t.last, at);
           if (isSend) t.typed.push({ at, text: row.text });
           else {
-            t.pin_events.push({ at, text: row.text });
+            t.pin_events.push({ at, text: (await pinText(row)).text });
             if (t.pin_events.length > PRIORITY_PASS_CAPS.pin_events) t.pin_events.shift();
             // The newest `serves` hint read stands.
             if (row.serves) t.serves = row.serves;
@@ -633,7 +667,7 @@ export const passInputs = internalQuery({
 
     // Earliest first activity first, as they were read.
     const oldestFirst = [...touched.values()].sort((a, b) => firstAfter(a, cursor_at) - firstAfter(b, cursor_at));
-    const prBudget = { left: PR_ROWS_READ, seen: new Map<string, { ref: string; merged: boolean } | null>() };
+    const prBudget = { left: PR_ROWS_READ, seen: new Map<string, { ref: string; merged: boolean } | null>(), repositories: new Map<string, boolean>() };
     const shortId = shortIds(ctx);
     const rows = await livePriorities(ctx, args.user_id, args.workspace, now, PRIORITIES_READ);
     const names = sessionNames();
@@ -653,7 +687,7 @@ export const passInputs = internalQuery({
         last_active: t.last,
         tasks: await sessionTasks(ctx, conv, args.workspace, args.now, runs, planIds, args.user_id),
         plans: await sessionPlans(ctx, conv, args.workspace, planIds, args.now),
-        prs: await sessionPrs(ctx, conv, prBudget, runs, args.now),
+        prs: await sessionPrs(ctx, args.user_id, conv, prBudget, runs, args.now),
         pin_events: t.pin_events,
         typed: t.typed,
         ...(await personLinks(conv, shortId)),
@@ -704,6 +738,7 @@ export const passInputs = internalQuery({
         ...(p.archived ? { archived: true as const } : {}),
         serves: p.serves ?? null,
         ...(await linkedWork(ctx, p, args.workspace)),
+        ...(args.now === undefined && (await sessionRun(ctx, p)) ? { session_run: true as const } : {}),
         last_active_at: p.last_active_at,
         sessions: sessionsOf,
         // Its title and summary may come from a session it no longer holds: the pass writes them again.

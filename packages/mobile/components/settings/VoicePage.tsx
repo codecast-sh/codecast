@@ -14,8 +14,10 @@ import { voiceIdLedger } from '@codecast/web/components/settings/voiceIdLedger';
 import { formatRelativeTime } from '@/components/sessionFormat';
 import { View as RNView } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
-import { appAlert } from '@/lib/popups';
+import { DICTATION_LANGUAGES, dictationLanguageLabel } from '@codecast/shared/contracts/dictation';
+import { appAlert, showActionSheet } from '@/lib/popups';
 import { vendorBlockOf } from '@/lib/dictation';
+import { setDictationLanguage, useDictationLanguage } from '@/lib/dictationLanguage';
 import { showNotice } from '@/lib/undoBar';
 import { readAloudAvailable } from '@/lib/readAloud/available';
 import { useSettingsUser } from './SettingsPages';
@@ -44,8 +46,19 @@ export function VoicePage() {
   const dictationBlocked = useInboxStore(vendorBlockOf);
   const setDictation = (v: boolean) => void useInboxStore.getState().setDictationEnabled(v).catch(failed);
 
+  // The language is this phone's own choice (lib/dictationLanguage), not the account's.
+  const language = useDictationLanguage();
+  const pickLanguage = () =>
+    showActionSheet(
+      'Dictation language',
+      DICTATION_LANGUAGES.map((l) => ({ label: l.label, selected: l.code === language, onPress: () => setDictationLanguage(l.code) })),
+    );
+
   const readAloud = user?.read_aloud === 'on';
   const setReadAloud = (v: boolean) => void useInboxStore.getState().setReadAloud(v).catch(failed);
+  // Read new replies rests on Read aloud (same voice, key and limit): its row shows only while that is on.
+  const readReplies = readAloud && user?.read_aloud_replies === 'on';
+  const setReadReplies = (v: boolean) => void useInboxStore.getState().setReadAloudReplies(v).catch(failed);
 
   const set = (v: boolean) => void useInboxStore.getState().setVoiceIdEnabled(v).catch(failed);
   const flip = (v: boolean) => {
@@ -78,11 +91,13 @@ export function VoicePage() {
     <SettingsScroll>
       <SettingsGroup footnote={dictationBlocked ?? 'A mic in the message boxes types what you say.'}>
         <ToggleRow label="Dictation" value={dictation} onValueChange={setDictation} />
+        {dictation ? <NavRow label="Language" detail={dictationLanguageLabel(language)} onPress={pickLanguage} /> : null}
       </SettingsGroup>
       {/* Where this binary cannot play a clip the switch would do nothing here (it stays for someone who already turned it on). */}
       {readAloudAvailable() || readAloud ? (
         <SettingsGroup footnote="Press and hold a reply, then choose Read aloud.">
           <ToggleRow label="Read aloud" value={readAloud} onValueChange={setReadAloud} />
+          {readAloud ? <ToggleRow label="Read new replies" value={readReplies} onValueChange={setReadReplies} /> : null}
         </SettingsGroup>
       ) : null}
       <SettingsGroup footnote="Stores samples of your voice. Only you see them.">

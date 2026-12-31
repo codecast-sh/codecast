@@ -5,7 +5,7 @@
 const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { harness, openCallWindow } = require("./mainTestRig");
-const { recoveryPageUrl, isRecoveryUrl } = require("./shellRecovery");
+const { recoveryPageUrl, isRecoveryUrl, RELOAD_COOLDOWN_MS } = require("./shellRecovery");
 
 beforeEach(harness.setup);
 afterEach(harness.teardown);
@@ -41,18 +41,34 @@ test("when every load retry fails, the window shows the recovery page pointed ba
   assert.equal(win.last("loadURL")[0], appUrl);
 });
 
-test("a crashed renderer shows the recovery page for the page it was on; a clean exit does not", () => {
+test("a crashed renderer reloads the page it was on; dying again right after shows the recovery page", () => {
   const rig = harness.loadShell();
   const win = rig.mainWindow;
   win.show();
   win.webContents.emit("did-navigate", {}, "https://codecast.sh/conversation/abc");
   win.webContents.emit("render-process-gone", {}, { reason: "clean-exit" });
-  assert.ok(!isRecoveryUrl(win.last("loadURL")[0]));
+  assert.notEqual(win.last("loadURL")[0], "https://codecast.sh/conversation/abc", "a clean exit recovers nothing");
+
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.equal(win.last("loadURL")[0], "https://codecast.sh/conversation/abc");
 
   win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
   const html = pageOf(win.last("loadURL")[0]);
   assert.match(html, /This window crashed/);
   assert.ok(html.includes('"https://codecast.sh/conversation/abc"'));
+});
+
+test("a crash after the cooldown reloads by itself again", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const rig = harness.loadShell();
+  const win = openBreakout(rig);
+  win.webContents.emit("did-navigate", {}, "https://codecast.sh/conversation/abc");
+  const before = win.did("loadURL").length;
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  t.mock.timers.tick(RELOAD_COOLDOWN_MS);
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.equal(win.did("loadURL").length, before + 2);
+  assert.equal(win.last("loadURL")[0], "https://codecast.sh/conversation/abc");
 });
 
 test("the page escapes the URL it embeds", () => {
@@ -75,17 +91,19 @@ function recordSends(win) {
   return sent;
 }
 
-test("a breakout window whose renderer dies shows the recovery page for the route it was on", () => {
+test("a breakout window whose renderer dies reloads the route it was on, then shows the recovery page for it", () => {
   const rig = harness.loadShell();
   const win = openBreakout(rig);
   win.webContents.emit("did-navigate-in-page", {}, "https://codecast.sh/conversation/xyz", true);
+  win.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 5 });
+  assert.equal(win.last("loadURL")[0], "https://codecast.sh/conversation/xyz");
   win.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 5 });
   const html = pageOf(win.last("loadURL")[0]);
   assert.match(html, /This window crashed/);
   assert.ok(html.includes('"https://codecast.sh/conversation/xyz"'));
 });
 
-test("a hidden window reloads in place instead, at most once per cooldown", () => {
+test("a hidden window that dies twice inside the cooldown waits on the recovery page, not a blank window", () => {
   const rig = harness.loadShell();
   const win = openBreakout(rig);
   win.hide();
@@ -94,7 +112,8 @@ test("a hidden window reloads in place instead, at most once per cooldown", () =
   win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
   assert.equal(win.last("loadURL")[0], "https://codecast.sh/conversation/abc");
   win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
-  assert.equal(win.did("loadURL").length, before + 1, "a second death inside the cooldown does not reload again");
+  assert.match(pageOf(win.last("loadURL")[0]), /This window crashed/);
+  assert.equal(win.did("loadURL").length, before + 2);
 });
 
 test("every death reaches the main window's page, held while that page is not up", () => {

@@ -98,8 +98,8 @@ export function AnchorPanel() {
         e.stopPropagation();
         close();
       }}
-      className={`absolute inset-y-0 right-0 z-[45] flex flex-col bg-sol-bg border-l border-sol-border/60 shadow-[-12px_0_32px_-16px_rgba(0,0,0,0.45)] transition-transform ease-out ${
-        open ? "translate-x-0" : "translate-x-full pointer-events-none"
+      className={`absolute inset-y-0 right-0 z-[45] flex flex-col bg-sol-bg border-l border-sol-border/60 transition-[transform,box-shadow] ease-out ${
+        open ? "translate-x-0 shadow-[-12px_0_32px_-16px_rgba(0,0,0,0.45)]" : "translate-x-full pointer-events-none"
       }`}
       style={{ width: "min(480px, 92vw)", transitionDuration: "var(--cc-panel-motion, 220ms)" }}
     >

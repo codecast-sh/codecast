@@ -9,7 +9,7 @@ import { createContext, useContext, type ReactNode } from 'react';
 import { StyleSheet } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Text } from '@/components/Themed';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 
 const MsgJumpContext = createContext<((messageId: string) => void) | null>(null);
 
@@ -18,6 +18,7 @@ export function MsgJumpProvider({ onJump, children }: { onJump: (messageId: stri
 }
 
 export function MsgChip({ messageId, children }: { messageId: string; children: ReactNode }) {
+  useTheme();
   const onJump = useContext(MsgJumpContext);
   if (!onJump) return <Text>{children}</Text>;
   return (

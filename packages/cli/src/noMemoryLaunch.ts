@@ -334,9 +334,10 @@ export type LaunchDecision = "applies" | "refuses" | "exempt";
 export interface LaunchPath { file: string; fn: string; decision: LaunchDecision; launches: number; why: string }
 export const LAUNCH_PATHS: readonly LaunchPath[] = [
   { file: "daemon.ts", fn: "executeRemoteCommand", decision: "applies", launches: 3, why: "start_session: tmux for every client, the Claude SDK host, the Codex thread, and the Codex fork; cloud and remote machines run this same command" },
-  { file: "daemon.ts", fn: "startClaudeSdkSession", decision: "exempt", launches: 1, why: "the SDK host's env arrives in stableEnvVars from executeRemoteCommand and switchConversationBackend, both listed here; a host revived from its saved spec asks again through the backend's launchEnv dep" },
+  { file: "daemon.ts", fn: "startClaudeSdkSession", decision: "exempt", launches: 1, why: "the SDK host's env arrives in stableEnvVars from executeRemoteCommand and startSdkResumed, both listed here; a host revived from its saved spec asks again through the backend's launchEnv dep" },
   { file: "daemon.ts", fn: "startGrokDirectSession", decision: "applies", launches: 1, why: "Grok's direct host" },
-  { file: "daemon.ts", fn: "switchConversationBackend", decision: "applies", launches: 0, why: "a backend switch asks again and hands the switches to the other backend" },
+  { file: "daemon.ts", fn: "switchConversationBackend", decision: "exempt", launches: 0, why: "a backend switch starts the other backend through startSdkResumed (the SDK host) or autoResumeSessionInner (a pane), and each asks again" },
+  { file: "daemon.ts", fn: "startSdkResumed", decision: "applies", launches: 0, why: "a resume, a fork or a backend switch in an SDK host (claudeSdk/forkHost.ts through sdkResumeDeps) asks the row and hands the switches to the host" },
   { file: "daemon.ts", fn: "buildResumeEnvPrefix", decision: "applies", launches: 1, why: "the env of every tmux resume line (revive, account switch, agent switch, herdr)" },
   { file: "daemon.ts", fn: "resumeLaunchLine", decision: "applies", launches: 1, why: "the line a resume types, with the flag read for it" },
   { file: "daemon.ts", fn: "autoResumeSessionInner", decision: "applies", launches: 0, why: "the resume of a session in a pane, for every client" },
@@ -348,7 +349,8 @@ export const LAUNCH_PATHS: readonly LaunchPath[] = [
   { file: "taskScheduler.ts", fn: "executeTask", decision: "applies", launches: 1, why: "a trigger run is a child of the session that set the trigger and takes its flag" },
   { file: "execCommand.ts", fn: "resolveLaunch", decision: "applies", launches: 0, why: "cast exec runs its child on the caller's terms (the caller's env names the flag)" },
   { file: "execution/drivers/codexAppServer.ts", fn: "start", decision: "exempt", launches: 1, why: "reached only through the fenced runtime, which daemon.ts main wraps with guardStarts (the entry above)" },
-  { file: "agents/runtime.ts", fn: "spawn", decision: "exempt", launches: 3, why: "a workflow runner's inline agent has no row of its own and takes the flag of its run's session from the runner's env (daemon.ts launchWorkflowRun puts it there): Claude inherits the env and gets the line in inlineClaudeArgs, Codex gets its switches in codexExecArgs, a tmux pane in tmuxPaneCommand" },
+  { file: "agents/runtime.ts", fn: "spawn", decision: "exempt", launches: 2, why: "a workflow runner's inline agent has no row of its own and takes the flag of its run's session from the runner's env (daemon.ts launchWorkflowRun puts it there): Codex gets its switches in codexExecArgs, a tmux pane in tmuxPaneCommand" },
+  { file: "agents/runtime.ts", fn: "claudeArgv", decision: "exempt", launches: 1, why: "puts the argv of the runner's inline Claude (ClaudeCodeRuntime.spawn, paneCommand) on the launch account: Claude inherits the runner's env, and both callers pass their arguments through inlineClaudeArgs for the line" },
   { file: "index.ts", fn: "launchCodex", decision: "exempt", launches: 1, why: "cast codex resumes in the person's own terminal; no server row, so it starts as today" },
   { file: "claudeWrapper.ts", fn: "runClaudeWrapper", decision: "exempt", launches: 2, why: "cast claude is the person's own terminal; no server row, so it starts as today" },
   { file: "delivery/spawnAgentTmux.ts", fn: "spawnAgentTmux", decision: "exempt", launches: 0, why: "the pane primitive; its caller (the task scheduler) puts the switches in the command" },

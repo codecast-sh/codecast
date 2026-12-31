@@ -1121,6 +1121,17 @@ describe("thread read side effects: both arg shapes", () => {
     }]);
   });
 
+  test("a viewed chat thread forwards its root and the reply on screen, never a stub id", async () => {
+    const { ctx, calls } = makeCtx();
+    const REPLY = "p".repeat(32);
+    await run(ctx, "markChatThreadViewed", [CHAT_ROOT, "chatstub-1"]);
+    await run(ctx, "markChatThreadViewed", [CHAT_ROOT, REPLY]);
+    expect(calls).toEqual([{
+      name: "chat:markThreadViewed",
+      args: { root_id: CHAT_ROOT, last_read_message_id: REPLY },
+    }]);
+  });
+
   test("new [kind, rootKey] shape forwards the kind", async () => {
     const { ctx, calls } = makeCtx();
     await run(ctx, "markThreadRead", ["task", TASK]);

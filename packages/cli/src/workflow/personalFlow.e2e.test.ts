@@ -411,7 +411,7 @@ describe("the shipped personal flow", () => {
     expect(await run(w)).toBe("completed");
     expect(s.sent().at(-1).body).toMatch(/is over: Live[.:] /);
     const log = fs.readFileSync(path.join(process.env.FAKE_STATE!, "calls.log"), "utf-8");
-    expect(log).toContain(`task comment ct-9 One step left for you: ${step} -t review`);
+    expect(log).toContain(`flow note One step left for you: ${step} -t review`);
     expect(JSON.parse(s.result("deploy")!)).toMatchObject({ outcome: "live", left_for_you: step });
     expectLanded(w);
   }, 120_000);

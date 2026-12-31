@@ -26,7 +26,9 @@ import {
   type ReplicationHost,
   type ReplicationUpdate,
 } from "@platform/engine";
+import { followerTees, offerRows, type FollowerTee } from "./hostOffer";
 import { useInboxStore, hasSyncRegistryEntry, syncLogScopeMetaKey, SESSIONS_PRESERVE_FIELDS, whenCacheHydrated } from "./inboxStore";
+import { noteEvictedRows } from "./idbCollectionDiff";
 import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 import { CACHE_SCHEMA_VERSION, writePatchesToIDB } from "./idbCache";
 import { followerPersistencePatches } from "./followerPersistence";
@@ -181,12 +183,6 @@ const REPLICA_SESSIONS_OPTS = {
   preserveFields: SESSIONS_PRESERVE_FIELDS.filter((f) => !(INBOX_FACT_FIELDS as readonly string[]).includes(f)),
 };
 
-type FollowerTee = ReplicationFollower["mutTee"];
-
-// The tee each store offers its writes through while its window follows a
-// host, keyed by the store's own tee setter (one per store).
-const followerTees = new WeakMap<object, FollowerTee>();
-
 /** Wire `state`'s store to offer its writes through `tee`, or stop with null. */
 export function setFollowerTee(state: any, tee: FollowerTee | null): void {
   if (tee) followerTees.set(state._setActionTee, tee);
@@ -221,6 +217,23 @@ export function offerRollbackToHost(actionName: string, key: string, field: stri
   }
   if (patches.length > 0) followerTee(actionName, patches, state, { refused });
 }
+
+/** `offerRows` for this window's store: see store hostOffer. */
+export function offerRowsToHost(actionName: string, key: string, ids: readonly string[] | null): void {
+  offerRows(useInboxStore.getState(), actionName, key, ids);
+}
+
+/**
+ * Rows the server refused this window, which it has just dropped from a shared collection: the host drops its copies
+ * too, from disk as well (REFUSED_KEYS), so no window draws them again. A no-op unless this window follows a host.
+ */
+export function offerRefusalToHost(key: RefusedKey, ids: readonly string[]): void {
+  const state = useInboxStore.getState() as any;
+  followerTees.get(state._setActionTee)?.("refusedRows", ids.map((id) => ({ op: "remove", path: [key, id] }) as any), state);
+}
+type RefusedKey = "codeChanges";
+/** The shared collections whose rows a follower removes only on the server's refusal. */
+const REFUSED_KEYS: ReadonlySet<string> = new Set<RefusedKey>(["codeChanges"]);
 
 /**
  * The store as the host's runtime sees it: the engine plants a follower's
@@ -461,7 +474,9 @@ function applyUpdatesToStoreInner(updates: ReplicationUpdate[], opts?: { optimis
         state.syncTable(u.key, upserts, { isDelta: true, ...(u.key === "sessions" ? REPLICA_SESSIONS_OPTS : {}) });
       }
     }
-    if (u.removes?.length) state._applyReplicatedRemovals(u.key, u.removes);
+    if (!u.removes?.length) continue;
+    if (opts?.optimistic && REFUSED_KEYS.has(u.key)) noteEvictedRows(u.key, u.removes);
+    state._applyReplicatedRemovals(u.key, u.removes);
   }
 }
 

@@ -97,7 +97,7 @@ const TRAVELS = [
   "your branch and unpushed commits",
   "uncommitted edits, staged or not",
   "untracked files",
-  "gitignored files: .env.local and friends",
+  "gitignored files, and the setup files your project lists",
   "tracked files of any size",
 ];
 
@@ -109,6 +109,7 @@ const STAYS: [string, string][] = [
   ["untracked files past 1 GB, largest first", "total"],
   ["sockets, pid files, database journals", "live"],
   ["a repository nested inside this one", "repo"],
+  ["an untracked key your project does not list", "credential"],
 ];
 
 export function TravelFigure() {

@@ -14,9 +14,10 @@ import { hostProvider } from "../hosts/providers/registry.js";
 import { estimateHostCost } from "../hosts/cli.js";
 import { listImages } from "../hosts/image.js";
 import { collectAgentAuthBundle, laptopHome } from "../remote/agentAuth.js";
+import { deviceWritesRefused } from "../remote/recordsHost.js";
 import { remoteHome } from "../remote/session-move.js";
 import { toRemoteHost } from "../browser/cloudHost.js";
-import { CLOUD_HOST_SIZES, isCloudHostSize, parseWakePhaseLine, type CloudHostAction, type CloudHostReport } from "@codecast/shared/contracts";
+import { CLOUD_HOST_OFFERED_SIZES, isOfferedCloudHostSize, parseWakePhaseLine, type CloudHostAction, type CloudHostReport } from "@codecast/shared/contracts";
 
 export function buildCloudHostReport(host: CloudHost, managedBy: string, now = Date.now()): CloudHostReport {
   const facts = inspectHost(host);
@@ -56,7 +57,7 @@ export function hostActionArgs(action: CloudHostAction, hostId: string, imageId?
   switch (action) {
     case "clone":
       // Linux only: a Mac needs a dedicated host allocated first (24-hour minimum).
-      if (!isCloudHostSize(instanceType)) throw new Error(`clone needs a host size (${CLOUD_HOST_SIZES.map((s) => s.type).join(", ")})`);
+      if (!isOfferedCloudHostSize(instanceType)) throw new Error(`clone needs a host size (${CLOUD_HOST_OFFERED_SIZES.map((s) => s.type).join(", ")})`);
       return ["hosts", "create", "linux", "--like", hostId, "--type", instanceType];
     case "wake": return ["hosts", "wake", hostId];
     case "sleep": return ["hosts", "sleep", hostId];
@@ -67,6 +68,9 @@ export function hostActionArgs(action: CloudHostAction, hostId: string, imageId?
       return ["hosts", "image", hostId, "--delete", imageId];
   }
 }
+
+/** The actions that change what is on a host, or write its disk out for a snapshot. */
+const WRITES_THERE: ReadonlySet<CloudHostAction> = new Set(["setup", "image"]);
 
 /** Room for an SSH timeout on a pinned host whole: its reason and the two commands that change the rule (hosts/providers/ec2Start.ts sshBlock). */
 const TAIL_MAX = 1_000;
@@ -79,6 +83,8 @@ export interface HostReportsDeps {
   report: (hostDeviceId: string, report: CloudHostReport) => Promise<void>;
   hostIdForDevice: (hostDeviceId: string) => string | null;
   log: (line: string) => void;
+  /** Test seam: the server's device rows. */
+  reservations?: Parameters<typeof deviceWritesRefused>[1];
   /** Tests shorten the phase report window; the daemon keeps PHASE_REPORT_MIN_MS. */
   phaseReportMinMs?: number;
 }
@@ -123,8 +129,7 @@ export class HostReports {
     const started = Date.now();
     this.lastAction.set(hostDeviceId, { action, status: "running", at: started });
     const failed = (what: string) => (err: unknown) => this.deps.log(`[HOSTS] ${action} ${what} report failed: ${err instanceof Error ? err.message : String(err)}`);
-    const known = this.lastReport.get(hostDeviceId);
-    void (known ? this.send(hostDeviceId, known) : this.refresh()).catch(failed("start"));
+    void this.sendLast(hostDeviceId).catch(failed("start"));
 
     // Each phase the child announces rides the running action's detail, at
     // most one report per PHASE_REPORT_MIN_MS; the last phase inside a window
@@ -158,10 +163,30 @@ export class HostReports {
     return { ok: r.code === 0, code: r.code, tail };
   }
 
+  /** An action the daemon is holding back, shown on the host's row as failed with the reason. False, and nothing shown, while an action is running there. */
+  async held(hostDeviceId: string, action: CloudHostAction, why: string): Promise<boolean> {
+    if (this.lastAction.get(hostDeviceId)?.status === "running") return false;
+    this.lastAction.set(hostDeviceId, { action, status: "failed", detail: why.slice(0, TAIL_MAX), at: Date.now() });
+    await this.sendLast(hostDeviceId).catch((err) => this.deps.log(`[HOSTS] held ${action} not reported: ${err instanceof Error ? err.message : String(err)}`));
+    return true;
+  }
+
+  /** The last action on the last report, or on a fresh pass when there is none yet. */
+  private sendLast(hostDeviceId: string): Promise<void> {
+    const known = this.lastReport.get(hostDeviceId);
+    return known ? this.send(hostDeviceId, known) : this.refresh();
+  }
+
   async act(args: { host_device_id: string; action: CloudHostAction; image_id?: string; instance_type?: string }): Promise<string> {
     const hostId = this.deps.hostIdForDevice(args.host_device_id);
     if (!hostId) throw new Error("this laptop does not manage that cloud host");
     const cmd = hostActionArgs(args.action, hostId, args.image_id, args.instance_type);
+    const kept = WRITES_THERE.has(args.action) ? await deviceWritesRefused(args.host_device_id, this.deps.reservations) : undefined;
+    if (kept) {
+      this.lastAction.set(args.host_device_id, { action: args.action, status: "failed", detail: kept.slice(0, TAIL_MAX), at: Date.now() });
+      await this.sendLast(args.host_device_id).catch((err) => this.deps.log(`[HOSTS] ${args.action} refusal not reported: ${err instanceof Error ? err.message : String(err)}`));
+      throw new Error(kept);
+    }
     const r = await this.run(args.host_device_id, args.action, cmd, 30 * 60_000);
     if (!r.ok) throw new Error(r.tail || `cast ${cmd.join(" ")} exited ${r.code}`);
     return r.tail;

@@ -87,3 +87,13 @@ describe("what a target's unless exempts ships nowhere", () => {
     expect(offenders).toEqual([]);
   }, 60_000);
 });
+
+// patches/ rewrites @convex-dev/auth at install, so a change there alone changes what is bundled. Left out of a
+// target's paths, it is called live while that target still runs the code from before it (chg-11).
+test("a target that bundles the patched sign-in library ships its patches", async () => {
+  const patches = (await git(ROOT, ["ls-files", "patches"])).split("\n").filter(Boolean);
+  const bundles = (await git(ROOT, ["ls-files", "packages/*/package.json"])).split("\n").filter((f) => f && JSON.parse(fs.readFileSync(path.join(ROOT, f), "utf-8")).dependencies?.["@convex-dev/auth"]);
+  const targets = (await checkoutTargets(ROOT)).filter((t) => t.paths.length && bundles.some((f) => fileShipsTo(t, f)));
+  expect(targets.map((t) => t.name).sort()).toEqual(["backend", "mobile", "web"]);
+  for (const t of targets) expect([t.name, patches.filter((f) => !fileShipsTo(t, f))]).toEqual([t.name, []]);
+});

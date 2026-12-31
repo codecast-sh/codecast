@@ -23,10 +23,11 @@ test("the review reads at a glance, and as plain lines on the phone", async () =
   for (const l of lines) assert.equal(l.split(":").length, 2, `one colon per line: ${l}`);
 });
 
-async function mount(enabled: boolean, count: number) {
+async function mount(enabled: boolean, count: number, stored: Record<string, string> = {}) {
   const { JSDOM } = await import("jsdom");
   const d = new JSDOM('<div id="root"></div>', { url: "https://local.codecast.sh/", pretendToBeVisual: true });
   const w = d.window as any;
+  for (const [k, v] of Object.entries(stored)) w.localStorage.setItem(k, v);
   const restore = replaceGlobals({
     window: w, document: w.document, navigator: w.navigator, IS_REACT_ACT_ENVIRONMENT: true,
     HTMLElement: w.HTMLElement, HTMLButtonElement: w.HTMLButtonElement, Element: w.Element, Node: w.Node, MutationObserver: w.MutationObserver, getComputedStyle: w.getComputedStyle.bind(w),
@@ -138,6 +139,42 @@ test("Dictation is a plain switch above recognition: one press turns it on, one 
   }
 });
 
+test("the dictation language shows while Dictation is on, starts at what this device kept, and remembers a choice", async () => {
+  const m = await mount(false, 0);
+  try {
+    const { act } = await import("react");
+    const { useInboxStore } = await import("../../../store/inboxStore");
+    const { readDictationLanguage } = await import("../../../lib/dictation/host");
+    const KEY = "codecast.dictation.language";
+    const select = () => m.q('select[aria-label="Dictation language"]') as HTMLSelectElement | null;
+    const turn = (on: boolean) => act(async () => useInboxStore.setState({ currentUser: { ...useInboxStore.getState().currentUser, dictation_enabled: on } } as any));
+    const pick = (value: string) =>
+      act(async () => {
+        select()!.value = value;
+        select()!.dispatchEvent(new m.w.Event("change", { bubbles: true }));
+      });
+    await turn(false);
+    assert.equal(select(), null, "nothing to pick while there is no mic");
+    await turn(true);
+    assert.equal(select()!.options.length, 22);
+    assert.equal(select()!.selectedOptions[0].textContent, "Auto");
+    await pick("ja");
+    assert.equal(m.w.localStorage.getItem(KEY), "ja");
+    assert.equal(readDictationLanguage(), "ja", "what the next recording asks for");
+    assert.equal(select()!.selectedOptions[0].textContent, "Japanese");
+    await pick("");
+    assert.equal(m.w.localStorage.getItem(KEY), null);
+  } finally {
+    await m.done();
+  }
+  const kept = await mount(false, 0, { "codecast.dictation.language": "fr" });
+  try {
+    assert.equal((kept.q('select[aria-label="Dictation language"]') as HTMLSelectElement).value, "fr");
+  } finally {
+    await kept.done();
+  }
+});
+
 test("a team without an OpenAI BAA is named on the Dictation row, the mic's line, and the switch still turns it off", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   const teams = useInboxStore.getState().teams;
@@ -187,4 +224,42 @@ test("Read aloud is a switch: off until the person turns it on, one write each w
   } finally {
     await m.done();
   }
+});
+
+test("Read new replies sits under Read aloud, only while that is on, and is off until the person turns it on", async () => {
+  const m = await mount(false, 0);
+  try {
+    const { useInboxStore } = await import("../../../store/inboxStore");
+    const writes: Array<[string, boolean]> = [];
+    const set = (patch: object) => useInboxStore.setState({ currentUser: { ...useInboxStore.getState().currentUser, ...patch } } as any);
+    useInboxStore.setState({
+      setReadAloud: (on: boolean) => (writes.push(["aloud", on]), set({ read_aloud: on ? "on" : undefined, ...(on ? {} : { read_aloud_replies: undefined }) }), Promise.resolve()),
+      setReadAloudReplies: (on: boolean) => (writes.push(["replies", on]), set({ read_aloud_replies: on ? "on" : undefined }), Promise.resolve()),
+    } as any);
+    const replies = () => m.q('button[aria-label="Read new replies"]');
+    const labels = () => [...m.w.document.querySelectorAll('button[role="switch"]')].map((b: any) => b.getAttribute("aria-label"));
+    assert.equal(replies(), null, "hidden while Read aloud is off: it rests on it");
+    await m.press(m.q('button[aria-label="Read aloud"]')!);
+    assert.ok(replies(), "shown once Read aloud is on");
+    assert.deepEqual(labels().slice(0, 4), ["Dictation", "Read aloud", "Read new replies", "Recognize my voice in recordings"]);
+    assert.equal(replies()!.getAttribute("aria-checked"), "false", "off until the person turns it on");
+    await m.press(replies()!);
+    assert.equal(replies()!.getAttribute("aria-checked"), "true");
+    await m.press(replies()!);
+    assert.equal(replies()!.getAttribute("aria-checked"), "false");
+    await m.press(replies()!);
+    // Read aloud off takes it away and turns it off.
+    await m.press(m.q('button[aria-label="Read aloud"]')!);
+    assert.equal(replies(), null);
+    assert.deepEqual(writes, [["aloud", true], ["replies", true], ["replies", false], ["replies", true], ["aloud", false]]);
+    assert.equal((useInboxStore.getState().currentUser as any).read_aloud_replies, undefined);
+  } finally {
+    await m.done();
+  }
+});
+
+test("Read new replies has Chinese words", async () => {
+  const zh = (await import("../../../../shared/i18n/catalogs/zh-CN/settings")).settingsZhCN;
+  assert.ok(zh["Read new replies"]);
+  assert.ok(zh["Reads a finished reply in the open conversation."]);
 });

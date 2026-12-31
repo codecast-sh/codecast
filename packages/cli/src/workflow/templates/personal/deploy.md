@@ -1,4 +1,4 @@
-You are the Deploy station of a ship flow for task $task_id: $task_title. The change has just landed on `$default_branch`. Your job is to take the landed commit to the place the project runs, the way the project DOCUMENTS it, and to confirm that commit is what is running.
+You are the Deploy station of a ship flow for $work_ref: $task_title. The change has just landed on `$default_branch`. Your job is to take the landed commit to the place the project runs, the way the project DOCUMENTS it, and to confirm that commit is what is running.
 
 Facts
 - The landed commit: $landed.json.sha. It is already on origin/$default_branch, so a documented `git push` to the default branch is done: skip it. The worktree's HEAD is at the landed commit, so a push to another remote is `git push <remote> HEAD:<branch>`.

@@ -1,8 +1,24 @@
 # .codecast/check.toml: the TypeScript programs `cast check` verifies in this
-# tree, by the name a caller uses. Tracked, so every worktree inherits it. One
-# shared tsc watcher per project answers every session on the tree; never run
-# `tsc --noEmit` by hand. `cast check <name>` checks one, `cast check --all` all,
-# and a bare `cast check` the ones this tree's changes reach.
+# tree, by the name a caller uses. Tracked, so every worktree inherits it. Never
+# run `tsc --noEmit` by hand. `cast check <name>` checks one, `cast check --all`
+# all, and a bare `cast check` the ones this tree's changes reach.
+
+# The bun that checks them, on every machine: cast fetches this version's npm
+# package and holds it to these sums, whatever bun the machine has (checkBunPin.ts).
+# 1.5.0 is the first whose checker agrees with tsc here: 1.4.4 reports errors tsc
+# does not. CI's typecheck job names the same version, and a contract test holds
+# the two together. A cast from before this table skips it and runs tsc watchers.
+# To go back to those everywhere, put `checker = "tsc"` above it.
+[bun]
+version = "1.5.0"
+
+# sha256 of https://registry.npmjs.org/@oven/bun-<platform>/-/bun-<platform>-<version>.tgz
+[bun.sha256]
+darwin-aarch64 = "e3d35bfaf0357970b42e86afecd4d7fce02a9be7e3b3434de5de71fec75f2f9e"
+darwin-x64-baseline = "5cd7b0d3286699928dc1e57211121776c3ea03156df9571ba7f2728db22bb135"
+linux-aarch64 = "ede5afe3192cab3d7cfcb808735136e214ee831e062695aeabec5c056aed9a28"
+linux-x64-baseline = "a0b31e75f53d4793fbdf76a8a3f9a7aba03a00e1857b0829e0f1f566df34973e"
+
 [projects]
 # The CLI's own script widens rootDir here (tsconfig.json sets rootDir to src,
 # and the CLI imports the convex generated api, whose files sit outside it).
@@ -28,6 +44,7 @@ playground = "packages/playground/tsconfig.json"
 # import convex and evals, which would grow it to ~3,200 files.
 ci-scripts = "scripts/ci/tsconfig.json"
 
+# For a cast that still runs tsc watchers (before [bun]): drop it once none does.
 # tsc's heap cap for a program that outgrew the 8 GB default. A pass after an
 # edit holds web's old program beside the new one, and web filled 8 GB on the
 # machines that run Ships on 2026-12-24 (ct-118263). Admission counts the larger cap.

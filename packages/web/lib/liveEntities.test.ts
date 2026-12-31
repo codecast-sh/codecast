@@ -1,11 +1,26 @@
 import { describe, expect, it, test } from "bun:test";
-import { isForeignSession, findEntityInStore, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
+import { isForeignSession, opensAsOwn, entityTypeInStore, findEntityInStore, heldSessionTitle, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
 
 // Regression for "dismiss doesn't stick on a session assigned to me": the
 // resolver ignored the owner signals, so hideSessionInDraft treated an
 // assigned session (run by a teammate, routed to my inbox via session_owners)
 // as foreign — dismiss degraded to delete-my-local-copy with no server write,
 // and the live inbox subscription re-delivered the row seconds later.
+describe("opensAsOwn", () => {
+  test("a teammate's session is not the viewer's while the server's verdict is missing", () => {
+    expect(opensAsOwn({ user_id: "mate" }, "me")).toBe(false);
+    expect(opensAsOwn({ user_id: "me" }, "me")).toBe(true);
+    expect(opensAsOwn({ user_id: "mate", owned_by_me: true }, "me")).toBe(true);
+    expect(opensAsOwn({ user_id: "mate", owner_user_id: "me" }, "me")).toBe(true);
+  });
+  test("the server's verdict wins, and a session with no known owner is the viewer's", () => {
+    expect(opensAsOwn({ user_id: "mate", is_own: true }, "me")).toBe(true);
+    expect(opensAsOwn({ user_id: "me", is_own: false }, "me")).toBe(false);
+    expect(opensAsOwn({}, "me")).toBe(true);
+    expect(opensAsOwn({ user_id: "mate" }, null)).toBe(true);
+  });
+});
+
 describe("isForeignSession", () => {
   const ME = "users_me";
   const OTHER = "users_other";
@@ -141,7 +156,7 @@ describe("findEntityInStore", () => {
   });
 });
 
-// Regression for Littlebird's "Chief 19" (2026-09-23): a role's standing
+// Regression for Meadowlark's "Chief 19" (2026-09-23): a role's standing
 // session is run by a human host (user_id) and rendered as the bot
 // (acting_user_id), and the server stamps author_name with the bot's name for
 // that one row. Keying people by user_id filed the seat under the host and,
@@ -154,14 +169,14 @@ describe("derivePeople", () => {
     { user_id: HOST, acting_user_id: BOT, author_name: "Head of People", author_avatar: null },
     { user_id: HOST, author_name: "Alexander Green", author_avatar: "a.png" },
     { user_id: HOST, author_name: "Alexander Green", author_avatar: "a.png" },
-    { user_id: "users_david", author_name: "David Lu", author_avatar: null },
+    { user_id: "users_dana", author_name: "Dana Cole", author_avatar: null },
   ];
 
   it("gives the bot its own pill and keeps the host's name and count", () => {
     expect(derivePeople(rows)).toEqual([
       { id: HOST, name: "Alexander Green", image: "a.png", sessions: 2, isRole: false },
       { id: BOT, name: "Head of People", image: null, sessions: 1, isRole: true },
-      { id: "users_david", name: "David Lu", image: null, sessions: 1, isRole: false },
+      { id: "users_dana", name: "Dana Cole", image: null, sessions: 1, isRole: false },
     ]);
   });
 
@@ -169,6 +184,32 @@ describe("derivePeople", () => {
     expect(feedActorId(rows[0])).toBe(BOT);
     expect(feedActorId(rows[1])).toBe(HOST);
     expect(feedActorId({ user_id: "" })).toBeUndefined();
+  });
+});
+
+describe("heldSessionTitle", () => {
+  const ID = "jx7c6zkfhz63vxwbaarvcmrg9h8ca720";
+  const TWIN = "jx7c6zk" + "0".repeat(25);
+
+  // Synced session rows carry no short_id field: all 3,652 in one real store.
+  it("names a session by the start of its id when the row has no short_id", () => {
+    const sessions = { [ID]: { _id: ID, title: "Fork flicker" } };
+    expect(heldSessionTitle({ sessions }, "JX7C6ZK")).toBe("Fork flicker");
+    // A deep link seeds a titleless conversation row beside the session row.
+    expect(heldSessionTitle({ sessions, conversations: { [ID]: { _id: ID, is_own: true } } }, "jx7c6zk")).toBe("Fork flicker");
+  });
+
+  it("says nothing when two held sessions share the short id, and a longer one tells them apart", () => {
+    const shared = { sessions: { [ID]: { title: "Fork flicker" } }, conversations: { [TWIN]: { title: "Twin" } } };
+    expect(heldSessionTitle(shared, "jx7c6zk")).toBeUndefined();
+    expect(heldSessionTitle(shared, "jx7c6zkf")).toBe("Fork flicker");
+    expect(heldSessionTitle(shared, "jx7c6zk0")).toBe("Twin");
+  });
+
+  it("says nothing for a session the store does not hold, or a reference of another kind", () => {
+    expect(heldSessionTitle({ sessions: {} }, "jx7c6zk")).toBeUndefined();
+    expect(heldSessionTitle(null, "jx7c6zk")).toBeUndefined();
+    expect(heldSessionTitle({ sessions: { [ID]: { title: "x" } } }, "ct-1")).toBeUndefined();
   });
 });
 
@@ -184,5 +225,22 @@ describe("a task's one owning session", () => {
   test("the snapshot flag stands in only for a session the store does not hold", () => {
     expect(taskOwnerOf(linked, {}, "t1")?._id).toBe("a");
     expect(taskOwnerOf([{ _id: "b" }], {}, "t1")).toBeNull();
+  });
+});
+
+describe("a code change in the store", () => {
+  const row = (updated_at: number, title: string) => ({ _id: "c1", short_id: "chg-7", title, updated_at });
+  const state = (list: any, detail: any) => ({ codeChanges: list ? { c1: list } : {}, codeChangeDetails: detail ? { c1: detail } : {} });
+
+  test("resolves by chg-N and by Convex id", () => {
+    expect(findEntityInStore(state(row(1, "Fix it"), null), "change", "CHG-7")?.title).toBe("Fix it");
+    expect(findEntityInStore(state(row(1, "Fix it"), null), "change", "c1")?.title).toBe("Fix it");
+    expect(entityTypeInStore(state(row(1, "Fix it"), null), "c1")).toBe("change");
+    expect(findEntityInStore({}, "change", "chg-7")).toBeUndefined();
+  });
+
+  test("its own read lays on what only that read returns, and the record keeps its words", () => {
+    const found: any = findEntityInStore(state(row(2, "Renamed"), { _id: "c1", short_id: "chg-7", owner: "Dana" }), "change", "chg-7");
+    expect([found.title, found.owner]).toEqual(["Renamed", "Dana"]);
   });
 });

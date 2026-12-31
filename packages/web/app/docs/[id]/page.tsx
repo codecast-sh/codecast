@@ -5,12 +5,16 @@ import { useParams, useRouter } from "next/navigation";
 import { useInboxStore, DocDetail, type DocItem } from "../../../store/inboxStore";
 import { useWorkspaceCollection } from "../../../hooks/useWorkspaceCollection";
 import { useSyncDocDetail } from "../../../hooks/useSyncDocs";
+import { usePlanDocReview } from "../../../hooks/useSyncPlanReview";
+import { usePlanChanges } from "../../../hooks/usePlanChanges";
+import { PlanReviewBar } from "../../../components/PlanReviewBar";
+import { planUnderRevision } from "../../../lib/planReview";
 import { useOpenLinkedSession } from "../../../hooks/useOpenLinkedSession";
 import { DetailSplitLayout } from "../../../components/DetailSplitLayout";
 import { AuthGuard } from "../../../components/AuthGuard";
 import { AppLoader } from "../../../components/AppLoader";
 import { DocListContent } from "../page";
-import { RETYPABLE_DOC_TYPES, DOC_TYPE_LABELS, docTypeLabel } from "@codecast/shared/docs";
+import { RETYPABLE_DOC_TYPES, DOC_TYPE_LABELS, docTypeLabel, stripTitleHeading, leadingHeading } from "@codecast/shared/docs";
 import { docTypeStyle } from "../../../lib/docTypeStyle";
 import { DocumentDetailLayout } from "../../../components/DocumentDetailLayout";
 import { LiveArtifactPage } from "../../../components/live/LiveArtifactPage";
@@ -35,8 +39,14 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { DocDates } from "../../../components/DocDates";
 
+import { windowOrgTree } from "../../../store/orgSlice";
+import { ClosedRoleDoc } from "../../../components/org/scope/ScopeTabs";
+import { useT } from "../../../hooks/useI18n";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { modernPill, modernToneOf } from "../../../components/ui/modernLook";
+
+// The docs page draws the title apart from the blocks, so the Changes view takes it off the text and compares it by itself.
+const PLAN_READING = { prepare: stripTitleHeading, titleOf: leadingHeading };
 
 function DocTypeSelector({
   value,
@@ -101,6 +111,7 @@ function DocDetailContent() {
   const openLinkedSession = useOpenLinkedSession();
   const id = params.id as string;
 
+  const t = useT();
   const detailResult = useSyncDocDetail(id);
 
   const detail = useInboxStore((s) => s.docDetails[id]) as DocDetail | undefined;
@@ -108,12 +119,27 @@ function DocDetailContent() {
   // Backlinks and child pages are LISTS, so they read through the sanctioned
   // workspace reader — the store caches docs from every workspace viewed.
   const allDocs = useWorkspaceCollection<DocItem>("docs");
-  const data = detail || listItem;
+  // null is the server's answer that there is no doc here this person can
+  // open, whatever a cache still holds.
+  const notADoc = detailResult === null;
+  const data = notADoc ? undefined : detail || listItem;
+  // A plan document an agent waits on is read only and draws the round, as the plan page does (one rule: lib/planReview).
+  const planOfDoc = (data as any)?.plan_id ? String((data as any).plan_id) : undefined;
+  const planReview = usePlanDocReview(planOfDoc, planOfDoc ? String(data!._id) : undefined);
+  const underRevision = planUnderRevision(planReview.review?.standing);
+  // The text the page draws: the round's while somebody revises the plan, else the document's.
+  const shownText = underRevision ? (planReview.roundText ?? detail?.content ?? "") : (listItem?.content || (data as any)?.content || "");
+  const changes = usePlanChanges(planOfDoc, planReview.review, shownText, PLAN_READING);
 
   // The id may be a conversation's (malformed /docs/<conversationId> link).
   // When the server says "not a doc" and the id is a session we know, land in
   // the conversation instead of a dead-end. Mirrors /tasks/[id].
-  const notADoc = detailResult === null && !listItem;
+  // A role's brief or charter says which it is instead of "not found".
+  const closedAs = useInboxStore((s) => {
+    if (!notADoc) return null;
+    const roles = windowOrgTree(s)?.roles ?? [];
+    return roles.some((r) => r.brief_doc_id === id) ? "brief" : roles.some((r) => r.charter_doc_id === id) ? "charter" : null;
+  });
   const sessionForBadId = useInboxStore((s) => (notADoc ? s.sessions[id] : undefined));
   useWatchEffect(() => {
     if (notADoc && sessionForBadId) router.replace(`/conversation/${id}`);
@@ -173,7 +199,7 @@ function DocDetailContent() {
       if (sessionForBadId) return <AppLoader className="min-h-[16rem] h-full" />;
       return (
         <div className="flex flex-col items-center justify-center h-full gap-2 text-sol-text-dim text-sm">
-          <span>Document not found</span>
+          {closedAs ? <ClosedRoleDoc kind={closedAs} /> : <span>{t("This document doesn't exist, or you can't open it")}</span>}
           <Link href="/docs" className="text-sol-blue hover:underline text-xs">
             Back to docs
           </Link>
@@ -206,7 +232,10 @@ function DocDetailContent() {
         <DocumentDetailLayout
           docId={doc._id}
           title={(doc as any).display_title ?? doc.title}
-          markdownContent={listItem?.content || doc.content || ""}
+          markdownContent={underRevision ? (planReview.roundText ?? detail?.content ?? "") : (listItem?.content || doc.content || "")}
+          changes={changes?.view}
+          editable={!underRevision}
+          reviewBar={planReview.review ? <PlanReviewBar review={planReview.review} reviewKey={`doc:${doc._id}`} shownHash={planReview.shownHash} changes={changes} /> : undefined}
           titleInBody
           backHref="/docs"
           linkedObjectId={doc._id}

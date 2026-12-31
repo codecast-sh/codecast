@@ -45,7 +45,7 @@ const RUNS_FEED = { limit: 200 };
 const RUNS_SHOWN = 20;
 /** A session change's journey tone as a run tone (the web's Flows view does the same). */
 const JOURNEY_TONE: Record<string, Tone> = { idle: 'running', working: 'running', agent: 'running', session: 'waiting', you: 'waiting', wait: 'waiting', ok: 'passed', bad: 'stopped' };
-const TAKES_WORDS: Record<string, string> = { branch: "a branch or a session's edits", task: 'a task' };
+const TAKES_WORDS: Record<string, string> = { branch: "a branch or a session's edits", task: 'a task', change: 'a change with no task' };
 
 export default function FlowScreen() {
   const Theme = useTheme();

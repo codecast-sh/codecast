@@ -10,7 +10,7 @@ import { codecastPath } from "./codecastDir.js";
 import { NO_MEMORY_UNKNOWN_START_TEXT } from "./noMemoryLaunch.js";
 import { BlankStartHoldError } from "./terminalHold.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { startDaemon } from "./test-helpers/startDaemon.js";
+import { accountStartDaemon } from "./test-helpers/accountStartDaemon.js";
 
 const SESSION = "11111111-2222-4333-8444-555555555555";
 let dir: IsolatedCodecastDir;
@@ -28,7 +28,7 @@ beforeEach(() => {
 });
 afterEach(() => dir.restore());
 
-const daemon = () => startDaemon({ conv: () => conv, repo: () => repo }, {
+const daemon = () => accountStartDaemon({ conv, repo }, {
   projectInfo: async () => { if (down) throw new Error("server unreachable"); return { no_memory: false }; },
 });
 const start = (more: object = {}) => ({

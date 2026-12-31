@@ -38,13 +38,12 @@ async function world() {
     await ctx.db.insert("pull_requests", { team_id: team, github_pr_id: 1, repository: REPO, number: 12, title: "x", body: "", state: "open", author_github_username: "ana", linked_session_ids: [], created_at: 1, updated_at: 1, head_ref: "f", base_ref: "main", head_sha: "h" });
   });
   let n = 0;
-  const send = async (event_type: keyof typeof PROCESSORS, { repository, ...payload }: Record<string, any>) => {
-    const event_id = await t.run((ctx) => ctx.db.insert("github_webhook_events", {
+  const store = (event_type: keyof typeof PROCESSORS, { repository, ...payload }: Record<string, any>) => t.run((ctx) => ctx.db.insert("github_webhook_events", {
       delivery_id: `d-${++n}`, event_type: event_type === "pull_request_conversation" ? "issue_comment" : event_type, action: payload.action, processed: false, created_at: Date.now(),
       payload: JSON.stringify({ repository: { full_name: REPO, default_branch: "main", ...repository }, installation: { id: 7 }, sender: { login: "zed", id: 5 }, ...payload }),
     }));
-    return await t.mutation(PROCESSORS[event_type] as any, event_type === "pull_request_conversation" ? {} : { event_id });
-  };
+  const job = (event_type: keyof typeof PROCESSORS, event_id: any) => t.mutation(PROCESSORS[event_type] as any, event_type === "pull_request_conversation" ? {} : { event_id });
+  const send = async (event_type: keyof typeof PROCESSORS, payload: Record<string, any>) => job(event_type, await store(event_type, payload));
   const all = (table: any) => t.run((ctx) => ctx.db.query(table).collect()) as Promise<any[]>;
   // Feed rows of issues are written by a scheduled job, which this file does not run.
   const told = () => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j) => j.name.startsWith("externalEvents")).map((j) => (j.args[0] as any).kind)) as Promise<string[]>;
@@ -52,7 +51,7 @@ async function world() {
   /** What the missed-delivery count says of sending a comment's `created` again. */
   const resend = async (comment_id: number) => (await t.query(internal.githubMissedDeliveries.verdict, { repository: REPO, number: 12, comment_id })).verdict;
   const patch = (id: any, fields: any) => t.run((ctx) => ctx.db.patch(id, fields));
-  return { send, all, told, jobs, patch, resend };
+  return { send, store, job, all, told, jobs, patch, resend };
 }
 
 const at = (time: string) => Date.parse(`2026-12-22T${time}Z`);
@@ -196,4 +195,31 @@ test("a late issue comment leaves its edited text standing", async () => {
   await comment("edited", "fourth", "16:50:00");
   await comment("edited", "in between", "16:40:00");
   expect(await texts()).toEqual(["fourth"]);
+});
+
+for (const kind of ["pull_request_review", "pull_request_review_comment"] as const) test(`${kind}: of two edits within one second, or with no time named, the one sent last stands though its job runs first`, async () => {
+  const w = await world();
+  let id = 30;
+  // [text, time] as GitHub sent them; the later one's job runs first.
+  for (const [older, newer] of [["16:10:00", "16:10:00"], [undefined, "16:10:00"], ["16:10:00", undefined], [undefined, undefined]]) {
+    id++;
+    const payload = (body: string, time?: string) => ({
+      action: "edited", pull_request: { id: 1, number: 12, user: { login: "ana", id: 100 } },
+      [kind === "pull_request_review" ? "review" : "comment"]: {
+        id, state: "commented", body, path: "a.ts", line: 3, side: "RIGHT", commit_id: "h", html_url: "u", user: { login: "bob", id: 6 }, submitted_at: "2026-12-22T16:00:00Z", created_at: "2026-12-22T16:00:00Z",
+        ...(time ? { updated_at: `2026-12-22T${time}Z` } : {}),
+      },
+    });
+    if (kind === "pull_request_review_comment" && !(older && newer)) continue;
+    const first = await w.store(kind, payload("old", older));
+    const second = await w.store(kind, payload("new", newer));
+    await w.job(kind, second);
+    await w.job(kind, first);
+    const row = kind === "pull_request_review" ? (await w.all("reviews")).find((r) => r.github_review_id === id).body : (await w.all("review_comments")).find((r) => r.github_comment_id === id).content;
+    expect([older, newer, row]).toEqual([older, newer, "new"]);
+    // One sent after both still counts.
+    await w.send(kind, payload("newest", newer));
+    const after = kind === "pull_request_review" ? (await w.all("reviews")).find((r) => r.github_review_id === id).body : (await w.all("review_comments")).find((r) => r.github_comment_id === id).content;
+    expect([older, newer, after]).toEqual([older, newer, "newest"]);
+  }
 });

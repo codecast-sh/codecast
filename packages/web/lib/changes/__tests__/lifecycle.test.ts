@@ -89,7 +89,7 @@ describe("a change's now", () => {
   });
 
   test("a landed change whose deploys are still being read says it is on main, never that it touches nothing", () => {
-    const l = changeLifecycle({ vehicle: { kind: "pr", number: 9 }, land: { state: "landed", how: "merged", sha: "abcdef1234" }, reach_pending: true });
+    const l = changeLifecycle({ vehicle: { kind: "pr", number: 9 }, land: { state: "landed", how: "merged", sha: "abcdef1234" }, reach_read: "loading" });
     expect(l.now).toMatchObject({ stage: "deploy", word: "on main", tone: "muted" });
     expect(l.stages[3].line).toBe("Reading its deploys");
   });

@@ -7,9 +7,10 @@ const KIND_WORDS: Record<StaleKind, string> = {
   reasked: "re-asked after approval, with no new reason",
   dismissed_settled: "dismissed after it was settled elsewhere",
   pending_on_closed_task: "waiting on a done or dropped task",
+  time_passed: "waiting past the time it gave for an answer",
   hidden_waiting: "hidden while its run waits",
 };
-const KIND_HEAD: Record<StaleKind, string> = { reasked: "Re-asked", dismissed_settled: "Settled", pending_on_closed_task: "Task closed", hidden_waiting: "Hidden" };
+const KIND_HEAD: Record<StaleKind, string> = { reasked: "Re-asked", dismissed_settled: "Settled", pending_on_closed_task: "Task closed", time_passed: "Time passed", hidden_waiting: "Hidden" };
 
 export type StaleReport = { person: string | null; since: number; now: number; read: number; days: StaleDay[] };
 
@@ -23,8 +24,8 @@ export async function readStaleCards(call: (body: Record<string, unknown>) => Pr
     read += r.read ?? 0;
     for (const s of (r.stale ?? []) as StaleCard[]) stale.set(`${s.id}:${s.kind}`, s);
   };
-  take(await call({ user, from: 0, to: 0, pending: true }));
-  for (let from = since; from < now; from += DAY) take(await call({ user, from, to: Math.min(from + DAY, now) }));
+  take(await call({ user, from: 0, to: 0, pending: true, time_passed: true }));
+  for (let from = since; from < now; from += DAY) take(await call({ user, from, to: Math.min(from + DAY, now), time_passed: true }));
   return { person, since, now, read, days: staleDays([...stale.values()], since, now) };
 }
 

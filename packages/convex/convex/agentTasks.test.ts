@@ -131,7 +131,7 @@ describe("kill and restore read only the conversation's own tasks", () => {
     expect(await cancelTasksBoundToConversation(ctx as any, USER as any, CONV as any)).toBe(1);
     expect(await reactivateTasksCanceledOnKill(ctx as any, USER as any, CONV as any)).toBe(1);
 
-    expect(new Set(indexes)).toEqual(new Set(["by_originating_conversation"]));
+    expect(new Set(indexes)).toEqual(new Set(["by_originating_conversation", "by_origin_status"]));
     expect(mine.status).toBe("scheduled");
     expect(teammates.status).toBe("scheduled");
     expect((teammates as any).canceled_on_kill_at).toBeUndefined();

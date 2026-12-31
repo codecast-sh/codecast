@@ -141,6 +141,7 @@ test("a session's line names the session, not the human it ran as", async () => 
     currentUser: { _id: "viewer" },
     chatRail: [row],
     chatMessages: {},
+    tasks: { release: { _id: "release", short_id: "ct-42", title: "Fix release checks" } },
     chatChannels: { [channelId]: { name: "team", kind: "channel" } },
     ...withTeamRoster([{ _id: "jason", name: "Jason", image: "https://a/jason.png" }]),
   });
@@ -152,7 +153,7 @@ test("a session's line names the session, not the human it ran as", async () => 
   try {
     await act(async () => root.render(<Probe />));
     const typed = {
-      _id: "typed", user_id: "jason", created_at: Date.now(), preview: "Deploys no longer re-run the tests",
+      _id: "typed", user_id: "jason", created_at: Date.now(), preview: "ct-42: Deploys no longer re-run the tests",
       origin: "agent", origin_session_id: "sess-1", origin_session_title: "Build machine unblock", origin_agent_type: "codex",
     };
     await act(async () => useInboxStore.setState({ chatRail: [{ ...row, last_message: typed, unread: 1 }] }));
@@ -160,6 +161,7 @@ test("a session's line names the session, not the human it ran as", async () => 
     await act(async () => useInboxStore.setState({ chatMessages: { typed: { ...typed, channel_id: channelId, content: typed.preview } } }));
     expect(toasts).toHaveLength(1);
     const popup = toasts[0]();
+    expect(popup.props.data.preview).toBe("Fix release checks: Deploys no longer re-run the tests");
     expect(popup.props.data.authorName).toBe("Build machine unblock");
     expect(popup.props.data.authorAvatarUrl).toBeUndefined();
     expect(popup.props.data.authorIsAgent).toBe(true);
@@ -171,4 +173,14 @@ test("a session's line names the session, not the human it ran as", async () => 
     await act(async () => root.unmount());
     host.remove();
   }
+});
+
+test("a task preview keeps the update readable when the title is long or missing", async () => {
+  const { toastPreview } = await import("../../chat/ChatToast");
+  const preview = (body: string) => toastPreview(body, 160, (id) =>
+    id === "ct-42" ? "Stop follow-ups on deals marked private by the team" : undefined);
+  expect(preview("**ct-42**: Ready again")).toBe("Stop follow-ups on deals…: Ready again");
+  expect(preview("ct-12: Ready again")).toBe("Ready again");
+  expect(preview("See ct-12 and @[Release checks ct-42]")).toBe("See this task and Release checks");
+  expect(preview("https://codecast.sh/tasks/ct-42 and branch-ct-42")).toBe("https://codecast.sh/tasks/ct-42 and branch-ct-42");
 });

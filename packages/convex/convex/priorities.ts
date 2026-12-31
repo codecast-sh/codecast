@@ -30,23 +30,23 @@ import { OPEN_STATUSES, type Priority, type Result, cliWorkspace, criticalCounts
 import { positionOf } from "./lib/priorityGroup";
 import { hiddenSessions, sessionLeftOut } from "./lib/searchSelf";
 import { historyFor } from "./priorityHistory";
-import { passOn, prioritiesOn } from "./lib/priorityPassSchedule";
-import { doCreate, doWebCreate, typedOrigin } from "./priorityCreate";
+import { prioritiesOn } from "./lib/priorityPassSchedule";
+import { doCreate, doWebCreate } from "./priorityCreate";
 import { doPass, takersOf, type PriorityTakers } from "./priorityHandoff";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { canReadCall } from "./lib/callReadAccess";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
-import { callWait, listenerReads, listenerRun } from "./priorityListener";
-import { passReadsCall } from "./priorityCallReads";
+import { callWait, listenerReads } from "./priorityListener";
+import { listenerRun } from "./priorityCallReads";
 import { passTiming } from "./priorityPassSweep";
 import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doTaskMove, doUndoPriorityDone, doCheck } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
 import { linkWork, unlinkWork } from "./lib/priorityLinks";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { markNotesSeen, sessionFieldsFor, tellPriority } from "./prioritySessions";
-import { inRollout, prioritySessionsOn } from "./lib/prioritySessionGate";
 import { actingPersonOf } from "./lib/userSend";
+import { orchestratorLeftAsleep } from "./lib/prioritySessionGate";
 import { priorityOfNest, priorityOfOwnSession } from "./lib/prioritySessionRow";
 
 function orThrow<T>(res: Result<T>): T {
@@ -145,8 +145,7 @@ const LINE_CALLS = 30;
 
 /**
  * The viewer's newest call that ended in the last CALL_LINE_WINDOW_MS whose
- * summary feeds their priorities (the listener reads it for them, or their
- * pass does), for the /priorities live line: until when it is still on its
+ * summary feeds their priorities (the listener reads it for them), for the /priorities live line: until when it is still on its
  * way (callWait), and what the listener did with it once its run is ok.
  */
 export const callLine = query({
@@ -171,10 +170,9 @@ export const callLine = query({
     calls.sort((a, b) => (b.ended_at ?? b.started_at) - (a.ended_at ?? a.started_at));
     for (const t of calls) {
       if (t.summary_status !== "pending" && !(t.summary_status === "done" && (t.summary?.trim() || t.action_items?.length))) continue;
-      const listener = await listenerReads(ctx, viewer, t);
-      if (listener === "skips") continue;
-      if (listener === "off" && !((await passOn(ctx, viewer, `team:${t.team_id}`)) && (await passReadsCall(ctx, vis, viewer, t)))) continue;
-      const run = listener === "reads" ? await listenerRun(ctx, viewer, t._id) : null;
+      const listener = await listenerReads(ctx, vis, viewer, t);
+      if (listener !== "reads") continue;
+      const run = await listenerRun(ctx, viewer, t._id);
       return {
         call: { _id: String(t._id), short_id: t.short_id, title: t.title, room_key: t.room_key, started_at: t.started_at, participants: (await callNames(ctx, t, [])).people(), team_id: String(t.team_id) },
         ended_at: t.ended_at ?? t.started_at,
@@ -376,43 +374,44 @@ export const cliShow = query({
     if (!viewer) return { error: "Unauthorized" };
     const detail = await showFor(ctx, viewer, args.short_id, sessionLeftOut(args));
     if ("error" in detail) return detail;
-    // Its owner, in the rollout, also reads its session, its done condition and the notes since the session last looked.
+    // Its owner also reads its session, its done condition and the notes since the session last looked.
     const p = await owned(ctx, viewer, args.short_id);
-    if ("error" in p || !isOwner(viewer, p) || !(await prioritySessionsOn(ctx, p))) return detail;
+    if ("error" in p || !isOwner(viewer, p)) return detail;
     return { ...detail, ...(await sessionFieldsFor(ctx, p, Date.now())) };
   },
 });
 
 /**
- * A priority-sessions write through the CLI: its owner's own priority, the owner
- * in the rollout, and the calling session (when the CLI names one) resolved among
+ * A priority-sessions write through the CLI: its owner's own priority, and the calling session (when the CLI names one) resolved among
  * the owner's own. `own_session` says the caller is the priority's own session.
  * Refused when a teammate is driving the turn in the owner's session: their
- * words are not the owner's (actingPersonOf).
+ * words are not the owner's (actingPersonOf). Refused too from an orchestrator
+ * left asleep, or a worker nested under one (orchestratorLeftAsleep).
  */
 async function sessionWriter(ctx: any, viewer: Id<"users">, shortId: string, conversationRef: string | undefined): Promise<Result<{ p: Priority; caller: Doc<"conversations"> | null; own_session: boolean }>> {
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
-  if (!(await prioritySessionsOn(ctx, p))) return { error: `priority sessions are not on for ${p.short_id}` };
   const caller: Doc<"conversations"> | null = conversationRef ? await findConversationByAnyRef(ctx, conversationRef, viewer) : null;
   const own = !!caller && String(caller.user_id) === String(viewer);
   if (own && String(actingPersonOf(caller, viewer)) !== String(viewer)) {
     return { error: `someone else is driving this session's turn; only ${p.short_id}'s owner can write to it, from a turn of their own` };
   }
+  const runs = own ? await priorityOfNest(ctx, caller) : null;
+  if (runs && (await orchestratorLeftAsleep(ctx, runs))) return { error: `priority sessions are not on for ${runs.short_id} until its owner writes in its orchestrator` };
   return { p, caller: own ? caller : null, own_session: own && String(caller!._id) === String(p.session_id ?? "") };
 }
 
 /**
  * The priority the calling session is the own session of, for the verbs any
  * caller may run (rename, done, session move, not-this): the owner's own
- * session, the owner driving its turn, the owner in the rollout; else null.
+ * session, the owner driving its turn, and not one left asleep; else null.
  * The CLI names the calling session from exact evidence only.
  */
 async function callerPriority(ctx: any, viewer: Id<"users">, conversationRef: string | undefined): Promise<Priority | null> {
   const caller: Doc<"conversations"> | null = conversationRef ? await findConversationByAnyRef(ctx, conversationRef, viewer) : null;
   if (!caller || String(caller.user_id) !== String(viewer) || String(actingPersonOf(caller, viewer)) !== String(viewer)) return null;
   const p = await priorityOfOwnSession(ctx, caller);
-  return p && (await prioritySessionsOn(ctx, p)) ? p : null;
+  return p && !(await orchestratorLeftAsleep(ctx, p)) ? p : null;
 }
 
 /**
@@ -578,8 +577,7 @@ export const cliCreate = mutation({
     // A priority pulled from one person's own huddle is theirs (fromCallWorkspace).
     const callWorkspace = await fromCallWorkspace(ctx, viewer, args.from_call);
     const { db } = await createWorkContext(ctx, { userId: viewer, workspace: callWorkspace ?? args.workspace, team_id: callWorkspace ? undefined : args.team_id, project_path: args.project_path, conversation_id: args.conversation_id });
-    const origin = await typedOrigin(ctx, viewer, args.conversation_id);
-    return doCreate(ctx, viewer, { workspace: db.workspaceKey, title: args.title, summary: args.summary, owner: args.owner, from_call: args.from_call, origin });
+    return doCreate(ctx, viewer, { workspace: db.workspaceKey, title: args.title, summary: args.summary, owner: args.owner, from_call: args.from_call });
   },
 });
 
@@ -662,9 +660,6 @@ export const cliSnooze = cliWrite({ short_id: v.string(), until: v.union(v.numbe
 
 export const cliRestore = cliWrite({ short_id: v.string() }, (ctx, viewer, args) => doSetAside(ctx, viewer, args.short_id, false));
 
-/** Why Run now refuses a person in the priority-sessions rollout. */
-export const LISTENER_REPLACES_PASS = "The call listener replaces the priorities pass for you here: it runs when a call ends, so there is no pass to run.";
-
 /**
  * One pass now, for the caller, in the named workspace (one they belong to)
  * or in every workspace of theirs with the feature on. Returns at once with
@@ -680,7 +675,6 @@ async function runFor(ctx: any, viewer: Id<"users">, named: string | undefined):
   let first = false;
   for (const workspace of named ? [named] : held) {
     if (!(await featureOn(workspace))) continue;
-    if (await inRollout(ctx, viewer, workspace)) { skipped.push({ workspace, reason: LISTENER_REPLACES_PASS }); continue; }
     // runNow's own checks, read-only: reserve decides for real when the pass starts.
     const catchUp = !(await hasOkRun(ctx, viewer, workspace));
     const blocked = await runBlocker(ctx, viewer, workspace, now, true, catchUp);

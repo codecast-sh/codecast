@@ -16,6 +16,7 @@ import {
 } from "@codecast/shared/contracts/triage";
 import type { InboxSession, PlacedInbox } from "../../store/inboxStore";
 import { liveFactsOf } from "../liveness";
+import { sendIsHeld } from "../../store/inboxOverlays";
 
 export type TriagedRow = {
   s: InboxSession;
@@ -49,6 +50,7 @@ export function triageFactsOf(s: InboxSession, now: number, asking: boolean): Tr
     sessionError: !!s.session_error,
     unresponsive: live.is_unresponsive,
     hasPending: !!s.has_pending,
+    sendHeld: sendIsHeld(s, now),
     childProducing: childProducingAt(s, now),
     loopArmed: !!loop && loop.status === "armed" && isLoopFresh(loop, now),
     loopWakeAt: loop?.status === "armed" ? loop.wakeup_at : null,

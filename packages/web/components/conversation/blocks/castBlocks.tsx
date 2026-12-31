@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { CastFlowBlock } from "./CastFlowBlock";
+import { CastChangeBlock } from "./CastChangeBlock";
 import { VaultRequestCard } from "./VaultRequestCard";
 import { useRouter } from "next/navigation";
 import { useState, useMemo, useContext } from "react";
@@ -19,8 +20,9 @@ import { THREAD_STATE_STATUS_META } from "../../../lib/threadState";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS } from "../../messageMarkdown";
 import { extractChatSendArgs, normalizeCastCategory, extractCastBodyParts, extractStateArgs, extractBrowserDoSteps, splitBrowserDoOutput, extractDecideArgs, extractVaultArgs, browserTabOf, textSendOf, type CastBodyPart, type ChatSendArgs, type DecideArgs } from "../../castCommand";
+import { untilSig } from "@codecast/shared/contracts/decisionUntil";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem } from "../../../store/inboxStore";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { DocDates } from "../../DocDates";
 import { DecisionCompactCard } from "../../decisions/DecisionCompactCard";
@@ -209,7 +211,7 @@ function clipBody(text: string): string {
   return text.length > CAST_BODY_CLIP ? text.slice(0, CAST_BODY_CLIP) : text;
 }
 
-function CastMutationBody({ parts, accent }: { parts: CastBodyPart[]; accent: string }) {
+export function CastMutationBody({ parts, accent }: { parts: CastBodyPart[]; accent: string }) {
   return (
     <div data-cc-row-sub className={`mt-1 ml-1 border-l-2 pl-2.5 space-y-1.5 ${accent}`}>
       {parts.map((part, i) => (
@@ -330,7 +332,7 @@ function CastDecideRefBlock({ decide, rawCmd, output, isError }: { decide: Decid
     for (const d of Object.values(st.sessionDecisions)) if (d._id === ref || d.short_id === ref) return d;
     return undefined;
   });
-  const { data: fetched } = useQueryNoThrow(api.sessionDecisions.get, !stored && decide.verb !== "show" ? { decision_id: ref } : "skip");
+  const { data: fetched } = useStoredQuery(api.sessionDecisions.get, !stored && decide.verb !== "show" ? { decision_id: ref } : "skip");
   const options = (stored ?? fetched)?.options;
   const chosen = decide.verb === "show" ? null : choiceLabel(decide.choice, options);
   return (
@@ -370,7 +372,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
       if (!convKey) return "";
       let sig = "";
       for (const d of Object.values(st.sessionDecisions)) {
-        if (d.conversation_id === convKey) sig += `${d._id}:${d.status}:${d.updated_at ?? 0}:${d.answer_index ?? ""}:${d.answer_text ?? ""}|`;
+        if (d.conversation_id === convKey) sig += `${d._id}:${d.status}:${d.updated_at ?? 0}:${d.answer_index ?? ""}:${d.answer_text ?? ""}:${untilSig(d.until)}|`;
       }
       return sig;
     },
@@ -547,7 +549,7 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
   // each pill is a live lookup.
   const entityIds = useMemo(() => {
     const ids: string[] = [];
-    const patterns = [/\b(ct-[a-z0-9]+)\b/gi, /\b(pl-[a-z0-9]+)\b/gi];
+    const patterns = [/\b(ct-[a-z0-9]+)\b/gi, /\b(pl-[a-z0-9]+)\b/gi, /\b(chg-\d+)\b/gi];
     const sources = isCreate ? [args, stripAnsi(output)] : [args];
     for (const src of sources) {
       for (const pattern of patterns) {
@@ -816,6 +818,9 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
   if (cat === "flow") {
     return <CastFlowBlock subcommand={subcommand} args={args} rawCmd={cast.raw} output={output} isError={!!isError} conversationId={conversationId ? String(conversationId) : null} toolId={tool.id} />;
   }
+  if (cat === "change") {
+    return <CastChangeBlock subcommand={subcommand} args={args} rawCmd={cast.raw} output={stripAnsi(output)} isError={!!isError} />;
+  }
   if (cat === "state") {
     return <CastStateBlock subcommand={subcommand} args={args} rawCmd={cast.raw} output={output} isError={!!isError} />;
   }
@@ -862,7 +867,7 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
 
       {bodyParts.length > 0 && <CastMutationBody parts={bodyParts} accent={config.accent} />}
 
-      {isEntityCommand && entityIds.length > 0 && cat !== "doc" && entityIds.map(id => (
+      {isEntityCommand && entityIds.length > 0 && cat !== "doc" && entityIds.filter(id => !id.startsWith("chg-")).map(id => (
         <CastEntityCard
           key={id}
           type={id.startsWith("pl-") ? "plan" : "task"}

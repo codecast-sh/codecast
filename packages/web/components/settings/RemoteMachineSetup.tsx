@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { CLOUD_HOST_OFFERED_SIZES } from "@codecast/shared/contracts";
 import { Cloud, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "../ui/button";
@@ -52,7 +53,7 @@ export function RemoteMachineSetup({ open, onOpenChange }: { open: boolean; onOp
             {field("keyName", "AWS key pair name", "dev-key")}
             {field("subnet", "Public subnet ID", "subnet-…")}
             {field("securityGroup", "SSH security group ID", "sg-…")}
-            {field("instanceType", "Instance type (optional)", form.platform === "mac" ? "mac2.metal" : "t3.medium")}
+            {field("instanceType", "Instance type (optional)", form.platform === "mac" ? "mac2.metal" : CLOUD_HOST_OFFERED_SIZES[0].type)}
             {form.platform === "mac" && field("dedicatedHost", "Matching dedicated host ID", "h-…")}
           </>}
           {field("region", "AWS region", "us-west-2")}

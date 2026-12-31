@@ -81,7 +81,22 @@ const webSocketManager = {
   closeAndReconnect: (reason) => void reconnects.push(reason),
   tryReconnectImmediately: () => {},
 };
+// calls.ringLive over plain HTTPS, beside the socket: what the server says now,
+// or a request that never comes back.
+const https = new Map();
+let httpsReads = 0;
+mock.module("convex/browser", () => ({
+  ConvexHttpClient: class {
+    query(_fn, args) {
+      httpsReads++;
+      const v = https.get(args.invite_id);
+      if (v === "hang") return new Promise(() => {});
+      return v === undefined ? Promise.reject(new Error("offline")) : Promise.resolve(v);
+    }
+  },
+}));
 mock.module("../../convex", () => ({
+  CONVEX_URL: "https://convex.codecast.sh",
   convex: {
     sync: { webSocketManager },
     mutation: async () => {},
@@ -193,6 +208,44 @@ listeners.answered({ id: "ck9", requestId: "r9" });
 await flush();
 await advance(6_000);
 assert.deepEqual(reconnects, [], "a ring answered on the phone keeps the socket");
+
+// 10. The socket is held by sign-in (paused, or stopped for a token refresh), so
+// the watch hears nothing and nothing replaces the socket: the HTTPS read still
+// ends the ring within seconds of the answer on web.
+for (const state of ["ready", "stopped", "connecting"]) {
+  ended.length = 0;
+  socket.state = state;
+  const id = `inv10-${state}`;
+  https.set(id, true);
+  await ring(`ck10-${state}`, id);
+  await advance(2_000);
+  await advance(2_000);
+  assert.deepEqual(ended, [], "still ringing everywhere: the phone keeps ringing");
+  https.set(id, false);
+  await advance(2_000);
+  assert.deepEqual(ended, [{ id: `ck10-${state}`, reason: "remoteEnded" }], `ends with the socket ${state}`);
+  const reads = httpsReads;
+  for (let i = 0; i < 5; i++) await advance(2_000);
+  assert.equal(httpsReads, reads, "reads stop with the ring");
+}
+socket.state = "ready";
+
+// 11. A request that never returns does not stop the next one.
+ended.length = 0;
+https.set("inv11", "hang");
+await ring("ck11", "inv11");
+https.set("inv11", false);
+for (let i = 0; i < 4; i++) await advance(2_000);
+assert.deepEqual(ended, [{ id: "ck11", reason: "remoteEnded" }]);
+
+// 12. Answered on the phone: a read already in flight must not end the call.
+ended.length = 0;
+https.set("inv12", true);
+await ring("ck12", "inv12");
+https.set("inv12", false);
+listeners.answered({ id: "ck12", requestId: "r12" });
+for (let i = 0; i < 4; i++) await advance(2_000);
+assert.deepEqual(ended, []);
 
 process.exitCode = 0;
 console.log("callKit settle: ok");

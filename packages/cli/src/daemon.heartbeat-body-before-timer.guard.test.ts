@@ -26,4 +26,10 @@ describe("heartbeat body is built before the abort timer starts", () => {
       expect(options).toContain("AbortSignal.timeout(");
     }
   });
+
+  // Without it the server refuses every start of a trigger's pinned run on this machine (convex lib/startQueue.ts).
+  test("the full beat says this daemon keeps a trigger's pin", () => {
+    const from = src.indexOf("async function sendHeartbeat(");
+    expect(src.slice(from, src.indexOf("fetch(`${siteUrl}/cli/heartbeat`", from))).toContain("run_pins: true,");
+  });
 });

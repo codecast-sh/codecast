@@ -7,7 +7,10 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
+import { hashToken } from "./apiTokens";
 import type { PurgeNode } from "./lib/purgeTree";
+import { revOf } from "./lib/temporaryPress";
+import { pressTail } from "./lib/temporaryTail";
 
 setDefaultTimeout(240_000);
 export const tables = (schema as any).tables as Record<string, any>;
@@ -79,8 +82,8 @@ export async function setup() {
 }
 export type World = Awaited<ReturnType<typeof setup>>;
 
-/** A session idle for `idleMs`, marked temporary through the person's own mutation. */
-export async function temporary(w: World, idleMs: number, extra: Record<string, unknown> = {}): Promise<Id<"conversations">> {
+/** A session idle for `idleMs`, marked temporary through the person's own mutation (`markedNow`: the mark stays at this instant, as for a session idle before it was marked). */
+export async function temporary(w: World, idleMs: number, extra: Record<string, unknown> = {}, opts: { markedNow?: boolean } = {}): Promise<Id<"conversations">> {
   const conv: Id<"conversations"> = await w.t.run((ctx: any) =>
     ctx.db.insert("conversations", {
       user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1,
@@ -88,6 +91,8 @@ export async function temporary(w: World, idleMs: number, extra: Record<string, 
     }),
   );
   await w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv });
+  // The idle clock starts no earlier than the mark, so a session that "sat idle for idleMs" was marked that long ago.
+  if (!opts.markedNow) await w.t.run(async (ctx: any) => { const r = await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first(); await ctx.db.patch(r._id, { created_at: Date.now() - idleMs }); });
   return conv;
 }
 
@@ -108,3 +113,52 @@ export const live = (w: World, conv: Id<"conversations">, status: string, ageMs 
  *  session was marked, which the delete's check reads (a row written after the mark is the write hooks' business, not the check's). */
 export const due = (t: any) =>
   t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000, created_at: Date.now() + 60_000 }); });
+
+/** What a window names in its press: the row's revision, and the message count, transcript revision and signature of the server's own
+ *  read of the end of the session (sessionDelete.readForPress), as the dialog's press carries them. */
+export async function seen(w: World, conv: unknown): Promise<{ rev: number | null; messages: number; transcript: number; tail: string | null }> {
+  return w.t.run(async (ctx: any) => {
+    const c = await ctx.db.get(conv);
+    const r = await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first();
+    // A stub id is no conversation yet: it has nothing to read.
+    const signature = c ? (await pressTail(ctx, c)).signature : null;
+    return { rev: r ? revOf(r) : null, messages: c?.message_count ?? 0, transcript: c?.transcript_revision ?? 0, tail: signature };
+  });
+}
+const seqs = new Map<string, number>();
+/** A press that saw the session as it is now, from a window (one per page load: its seq goes 1, 2, 3 per session). */
+export async function pressNow(w: World, conv: unknown, over: Record<string, unknown> = {}, window = "win-A") {
+  const key = `${window}:${String(conv)}`;
+  const seq = (seqs.get(key) ?? 0) + 1;
+  seqs.set(key, seq);
+  // `at` is the press made just now, on the server's clock (a test has one): a Delete now older than PRESS_MAX_AGE_MS is refused.
+  return { window, seq, ...(await seen(w, conv)), at: Date.now(), ...over };
+}
+/** Delete now and Make temporary as a window that looks at the session right now presses them. */
+export const deleteNow = async (w: World, conv: unknown, window?: string) => w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv as any, press: await pressNow(w, conv, {}, window) as any });
+export const markNow = async (w: World, conv: unknown, window?: string) => w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv as any, press: await pressNow(w, conv, {}, window) as any });
+
+/** The session ids a conversation left, as recorded (left_session_ids), sorted. */
+export const leftIds = async (t: any, conv: Id<"conversations">): Promise<string[]> =>
+  (await t.run((ctx: any) => ctx.db.query("left_session_ids").withIndex("by_conversation", (q: any) => q.eq("conversation_id", String(conv))).collect())).map((r: any) => r.session_id).sort();
+
+/** An api token of a person, for the mutations the daemon calls. */
+export const token = async (w: World, user: any = w.me, seed = "7") => {
+  const t = seed.repeat(64);
+  await w.t.run(async (ctx: any) => ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(t), name: "cli", created_at: 1, last_used_at: 1 }));
+  return t;
+};
+export const plain = (w: World, id: string, extra: Record<string, unknown> = {}) =>
+  w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, agent_type: "claude_code", session_id: id, started_at: 1, updated_at: Date.now(), message_count: 1, status: "active", ...extra }));
+export const relink = (w: World, tok: string, conv: any, id: string) => w.t.mutation(api.conversations.updateSessionId, { api_token: tok, conversation_id: conv, session_id: id } as any);
+export const listPages = async (w: World, user: any = w.me): Promise<any[]> => {
+  const out: any[] = [];
+  let cursor: string | null = null;
+  for (let i = 0; i < 20; i++) {
+    const page: any = await w.as(user).query(api.sessionDelete.temporaryTombstones, { limit: 500, ...(cursor ? { cursor } : {}) } as any);
+    out.push(...page.deleted);
+    cursor = page.next;
+    if (!cursor) return out;
+  }
+  throw new Error("never ended");
+};

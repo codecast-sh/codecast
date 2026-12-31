@@ -84,7 +84,11 @@ https://github.com/codecast-sh/codecast/pull/42
 
 A video file in image markdown plays in the cast player, captioned like an image:
 
-![Setup, from the tour](https://media.codecast.sh/media/4d0722e7c34931c0b94d88c6ac7fde48fbebaa323a6c45ea0c602e46395ebb29.mp4)`;
+![Setup, from the tour](https://media.codecast.sh/media/4d0722e7c34931c0b94d88c6ac7fde48fbebaa323a6c45ea0c602e46395ebb29.mp4)
+
+A closed picture draws for people of its session's workspace and is a grey box for everyone else. This one was never uploaded, so it is always the grey box:
+
+![A made-up chart](https://codecast.sh/i/0123456789abcdef0123456789abcdef)`;
 
 export const HANDOFF = `# Handed off from jx7bm3n: iOS app performance tuning
 

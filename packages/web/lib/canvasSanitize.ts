@@ -52,8 +52,10 @@ function takeHref(el: Element): string {
 // export binds to the global window at import time, which yields a dead stub if
 // anything pulls this module in before a DOM exists (SSR, tests).
 let purify: ReturnType<typeof createDOMPurify> | null = null;
+let purifyWindow: Window | null = null;
 function getPurify() {
-  if (purify) return purify;
+  if (purify && purifyWindow === window) return purify;
+  purifyWindow = window;
   purify = createDOMPurify(window);
   purify.addHook("afterSanitizeAttributes", (node) => {
     const el = node as Element;
@@ -114,6 +116,30 @@ function getPurify() {
 
 export function sanitizeCanvasHtml(code: string): string {
   return getPurify().sanitize(code, PURIFY_CONFIG);
+}
+
+/** A diagram's SVG under the canvas's rules. Mermaid writes its labels as HTML inside foreignObject, which stays. */
+export function sanitizeDiagramSvg(svg: string): string {
+  return getPurify().sanitize(svg, {
+    ...PURIFY_CONFIG,
+    ADD_TAGS: [...PURIFY_CONFIG.ADD_TAGS, "foreignobject"],
+    ADD_ATTR: [...PURIFY_CONFIG.ADD_ATTR, "dominant-baseline"],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+  });
+}
+
+// A decision's page (lib/decisionPage.ts) says what it shows in the decision
+// kit's elements and their attributes (who wrote a message, when, which one is
+// at fault), so those stay whole. The rest of the policy is a canvas's: links
+// and image addresses are checked on these elements as on any other.
+const PAGE_CONFIG = {
+  ...PURIFY_CONFIG,
+  ADD_ATTR: [...PURIFY_CONFIG.ADD_ATTR, "note"],
+  CUSTOM_ELEMENT_HANDLING: { tagNameCheck: /^(dk-[a-z-]+|page-html|page-body)$/, attributeNameCheck: /^(?!on)[a-z][a-z-]*$/, allowCustomizedBuiltInElements: false },
+};
+
+export function sanitizePageHtml(code: string): string {
+  return getPurify().sanitize(code, PAGE_CONFIG);
 }
 
 export function sanitizeCanvasElement(element: Element): void {

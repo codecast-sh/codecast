@@ -1,6 +1,5 @@
 import { AGENT_MODEL_CONFIG, findModelOption, fromConvexAgentType, isHostedAgentType, localAgentTypeOf, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
-import { noMemoryDeviceProblem, noMemoryRefusal } from "./lib/ownDevice";
 import { opencodeProfileMoveRefusal, opencodeProfileReconfigure, opencodeProfileResumeArgs, opencodeProfileRestartRefusal, opencodeProfileRestartRefusalOn, refuseOpencodeProfileHandoff, refuseHostedOpencodeProfile, type OpencodeProfileDevice, type OpencodeProfiledRow } from "./opencodeProfileLaunch";
 import { codexProfileMoveRefusal, codexProfileReconfigure, codexProfileResumeArgs, codexProfileRestartRefusal, codexProfileRestartRefusalOn, refuseCodexProfileHandoff, refuseHostedCodexProfile, type CodexProfileDevice, type CodexProfiledRow } from "./codexProfileLaunch";
 import { isClaudeProviderModelId, isClaudeProviderProfileId } from "@codecast/shared/contracts/modelOptions";
@@ -23,12 +22,18 @@ import { addSessionOwnerRow, isSessionOwner, syncPrimaryOwnerCache } from "./ses
 export async function listTeamMachines(ctx: { db: any }, userId: Id<"users">) {
   const memberships = await ctx.db.query("team_memberships")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-  const machines: Array<{ device: any; runner: any; teamId: Id<"teams">; canEdit: boolean }> = [];
-  const seen = new Set<string>();
+  const machines: Array<{ device: any; runner: any; teamId: Id<"teams">; teams: Id<"teams">[]; canEdit: boolean }> = [];
+  const seen = new Map<string, Id<"teams">[]>();
   const add = (device: any, runner: any, teamId: Id<"teams">, canEdit: boolean) => {
-    if (seen.has(device._id.toString())) return;
-    seen.add(device._id.toString());
-    machines.push({ device, runner, teamId, canEdit });
+    const key = device._id.toString();
+    const teams = seen.get(key);
+    if (teams) {
+      if (!teams.includes(teamId)) teams.push(teamId);
+      return;
+    }
+    const shared = [teamId];
+    seen.set(key, shared);
+    machines.push({ device, runner, teamId, teams: shared, canEdit });
   };
   for (const membership of memberships) {
     const users = await ctx.db.query("users")
@@ -133,12 +138,37 @@ export async function findAgentBoxSessionCreatedBy(
 }
 
 const CLAUDE_PROFILE_NOT_CLAUDE = "claude_profile only applies to Claude Code sessions";
-type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model"> & { no_memory?: boolean } & Partial<CodexProfiledRow> & Partial<OpencodeProfiledRow>;
-type ProfileDevice = (Pick<Doc<"devices">, "claude_profiles"> & Partial<Exclude<CodexProfileDevice, null | undefined>> & Partial<Exclude<OpencodeProfileDevice, null | undefined>>) | null | undefined;
+type ProfiledRow = Pick<Doc<"conversations">, "agent_type" | "claude_profile" | "claude_profile_model"> & Partial<Pick<Doc<"conversations">, "cc_pin_fixed">> & { no_memory?: boolean } & Partial<CodexProfiledRow> & Partial<OpencodeProfiledRow>;
+type ProfileDevice = (Pick<Doc<"devices">, "claude_profiles"> & Partial<Pick<Doc<"devices">, "run_pins">> & Partial<Exclude<CodexProfileDevice, null | undefined>> & Partial<Exclude<OpencodeProfileDevice, null | undefined>>) | null | undefined;
 
 async function deviceRow(ctx: { db: any }, userId: Id<"users">, deviceId: string | null | undefined) {
   if (!deviceId) return null;
   return await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
+}
+
+/**
+ * Why a session without memory cannot go to this machine, or null when it can (or the session has memory, or no machine
+ * is named). The machine says what it can do: its daemon reports `no_memory_launch` in its heartbeat settings, and a
+ * machine that says nothing (an older Codecast, which has no code that reads the flag) cannot. Without this such a
+ * machine would start the session with memory and answer with a plain success.
+ */
+export function noMemoryRefusal(device: { device_id?: string; label?: string; display_name?: string; settings?: { no_memory_launch?: boolean } } | null | undefined, noMemory: unknown, deviceId?: string | null): string | null {
+  if (noMemory !== true || (!device && !deviceId)) return null;
+  if (device?.settings?.no_memory_launch === true) return null;
+  return `${device?.display_name || device?.label || deviceId} cannot start a session without memory yet, because its Codecast is too old. Update Codecast there and try again.`;
+}
+
+/** noMemoryRefusal for a machine named by its id (the user's own device row is read only for a session without memory). */
+export async function noMemoryDeviceProblem(ctx: { db: any }, userId: Id<"users">, deviceId: string | null | undefined, noMemory: unknown): Promise<string | null> {
+  if (noMemory !== true || !deviceId) return null;
+  return noMemoryRefusal(await deviceRow(ctx, userId, deviceId), noMemory, deviceId);
+}
+
+/** `deviceId` as it came, or a throw with the refusal when a session without memory is sent to a machine that cannot start one. */
+export async function noMemoryTarget<T extends string | null | undefined>(ctx: { db: any }, userId: Id<"users">, deviceId: T, noMemory: unknown): Promise<T> {
+  const problem = await noMemoryDeviceProblem(ctx, userId, deviceId, noMemory);
+  if (problem) throw new Error(problem);
+  return deviceId;
 }
 
 /**
@@ -207,6 +237,41 @@ export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"u
     : {};
 }
 
+/** What a session says of a refused profile: a trigger's pin (cc_pin_fixed) is its owner's, so whoever opens the session
+ *  reads no profile id (the caller keeps the full reason). */
+export const shownProfileRefusal = (conv: { cc_pin_fixed?: boolean }, refusal: string): string =>
+  conv.cc_pin_fixed === true ? "The profile this trigger is pinned to is not available on this machine" : refusal;
+
+/**
+ * What a fork keeps of its source's pinned Claude account. An account is a
+ * name on one machine, so the pin travels only when the same person forks on
+ * the machine that runs the source: the fork row holds it, and the daemon's
+ * resume reads it as it reads any pin. Elsewhere the fork opens on that
+ * machine's own account, and for a pin a person chose the command says so
+ * (`fork_account`, never the account's name: the fork's row holds the command,
+ * and the row's readers do not read the owner's accounts) so the daemon can say
+ * on the session what it knows once it runs. A teammate's fork gets neither the
+ * pin nor the notice: the account is the owner's. A provider-profile session
+ * has its own credentials, so no account applies to it. A fork of a trigger's
+ * run is a person's session, not held to the pin, but the account it names is
+ * still kept from everyone else (pinKeptFrom): `cc_pin_fixed: false` says both.
+ */
+export function claudeAccountFork(
+  source: Doc<"conversations">,
+  forkerId: Id<"users">,
+  forkAgentType: string | undefined,
+  targetDeviceId: string | undefined,
+): { fields: { cc_account?: string; cc_account_auto?: boolean; cc_pin_fixed?: false }; command: { fork_account?: "kept" | "elsewhere" } } {
+  const none = { fields: {}, command: {} };
+  if (!source.cc_account || source.claude_profile || fromConvexAgentType(forkAgentType) !== "claude" || source.user_id !== forkerId) return none;
+  const person = source.cc_account_auto !== true;
+  if (!targetDeviceId || targetDeviceId !== source.owner_device_id) return person ? { fields: {}, command: { fork_account: "elsewhere" } } : none;
+  return {
+    fields: { cc_account: source.cc_account, ...(source.cc_account_auto ? { cc_account_auto: true } : {}), ...(typeof source.cc_pin_fixed === "boolean" ? { cc_pin_fixed: false as const } : {}) },
+    command: person ? { fork_account: "kept" } : {},
+  };
+}
+
 /**
  * enqueueStartSession's profile step: a conversation created under a profile
  * starts under it or not at all. Null when there is no profile to apply. A
@@ -215,14 +280,14 @@ export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"u
 export async function claudeProfileStart(
   ctx: { db: any },
   userId: Id<"users">,
-  conv: Pick<Doc<"conversations">, "_id" | "claude_profile" | "claude_profile_model"> | null | undefined,
+  conv: Pick<Doc<"conversations">, "_id" | "claude_profile" | "claude_profile_model" | "cc_pin_fixed"> | null | undefined,
   agentType: string,
   deviceId: string | null,
 ): Promise<{ refused: boolean; model: string | undefined; args: { claude_profile: string } } | null> {
   if (!conv?.claude_profile || agentType !== "claude") return null;
   const device = await deviceRow(ctx, userId, deviceId);
   const refusal = claudeProfileRefusal(device, agentType, conv.claude_profile, conv.claude_profile_model);
-  if (refusal) await ctx.db.patch(conv._id, { session_error: refusal, updated_at: Date.now() });
+  if (refusal) await ctx.db.patch(conv._id, { session_error: shownProfileRefusal(conv, refusal), updated_at: Date.now() });
   return { refused: refusal !== null, model: conv.claude_profile_model, args: { claude_profile: conv.claude_profile } };
 }
 
@@ -248,15 +313,22 @@ export function runsOnClaudeProfile(conv: Pick<Doc<"conversations">, "agent_type
   return !!conv.claude_profile && fromConvexAgentType(conv.agent_type) === "claude";
 }
 
-/** Why `device` can't take over this session: it runs under a Claude provider
+/** What a run held to its trigger's pin (cc_pin_fixed) says of a machine whose daemon does not keep such pins: it would run
+ *  a pooled one on the account its store is on. It names no account, since whoever may open the session reads it. */
+export const PIN_NEEDS_NEWER_DAEMON = "The codecast on that machine is too old to keep the account or profile this run's trigger is pinned to. Update codecast there and try again";
+
+/** Why `device` can't take over this session: it is a trigger's run and that
+ *  machine would not keep its pin (a move, `live`: a restart is refused by
+ *  enqueueStartSession), it runs under a Claude provider
  *  profile that machine could not start, or (a move, `live`) one whose daemon
  *  predates reading a session's profile from the server and would resume it on
  *  the default account. Null when it can, or has no profile. */
 export function claudeProfileMoveRefusal(conv: ProfiledRow, device: ProfileDevice, live = true): string | null {
-  // A session without memory goes only to a machine that says it can start one (lib/ownDevice.ts), the same kind of
+  // A session without memory goes only to a machine that says it can start one (noMemoryRefusal above), the same kind of
   // ability as a daemon that reads a session's profile, so every move and every relaunch on another machine asks here.
   const noMemory = noMemoryRefusal(device as any, conv.no_memory);
   if (noMemory) return noMemory;
+  if (live && conv.cc_pin_fixed === true && !device?.run_pins) return PIN_NEEDS_NEWER_DAEMON;
   // A Codex profile is held to the same rule (codexProfileLaunch.ts).
   const codexRefusal = codexProfileMoveRefusal(conv as CodexProfiledRow, device as CodexProfileDevice, live);
   if (codexRefusal) return codexRefusal;

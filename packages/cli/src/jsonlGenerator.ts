@@ -11,7 +11,8 @@ import * as crypto from "crypto";
 import { isCompactionSummaryMessage, isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { latestCompactionSummaryIndex, summaryCoverageEnd } from "./compactionCoverage.js";
 import { CODECAST_IMPORT_NOTICE_PREFIX } from "./parser";
-import { claudeProjectDirName, encodePiCwdSlug } from "./projectPathResolver.js";
+import { inheritedClaudeProjectsDir } from "./claudeConfigDirs.js";
+import { encodePiCwdSlug, localClaudeProjectDirName } from "./projectPathResolver.js";
 import { buildCodexImportContext, type CodexImportItem } from "./codexImportContext.js";
 
 const uuidv4 = () => crypto.randomUUID();
@@ -525,6 +526,11 @@ function partitionToolResultsByExpected(
   return { matched, orphaned };
 }
 
+// The server copy says nothing of the mode the session ran in. `codecastRebuilt`
+// marks the first line, which every rebuilt file has, and each user line whose
+// bypass is only a stand-in, so a resume uses the mode on record and falls back
+// to bypass (lastPermissionMode, resumeCommand.ts). A cast that does not know
+// the mark reads the bypass alone.
 export function generateClaudeCodeJsonl(
   data: ExportResult,
   options: GenerateClaudeCodeJsonlOptions = {}
@@ -541,6 +547,7 @@ export function generateClaudeCodeJsonl(
     messageId: firstUuid,
     snapshot: { messageId: firstUuid, trackedFileBackups: {}, timestamp: data.conversation.started_at },
     isSnapshotUpdate: false,
+    codecastRebuilt: true,
   }));
 
   const messages = applyImportTailTrim(data, options.tailMessages, "Claude's context window (an over-long session breaks Claude Code /compact)");
@@ -586,7 +593,7 @@ export function generateClaudeCodeJsonl(
           message: { role: "user", content: msg.content },
           uuid, timestamp: msg.timestamp,
           ...(msg.isMeta ? { isMeta: true } : {}),
-          thinkingMetadata: { maxThinkingTokens: 31999 }, todos: [], permissionMode: "bypassPermissions",
+          thinkingMetadata: { maxThinkingTokens: 31999 }, todos: [], permissionMode: "bypassPermissions", codecastRebuilt: true,
         }));
         parentUuid = uuid;
       }
@@ -653,12 +660,12 @@ export function generateClaudeCodeJsonl(
 }
 
 /** `projectsDir` is another config dir's projects tree (a provider profile's). */
-export function writeClaudeCodeSession(jsonl: string, sessionId: string, projectPath?: string, projectsDir?: string): { sessionId: string; filePath: string } {
-  const projectSlug = claudeProjectDirName(projectPath || process.cwd());
-  const projectDir = path.join(projectsDir ?? path.join(process.env.HOME!, ".claude", "projects"), projectSlug);
+export function writeClaudeCodeSession(jsonl: string, sessionId: string, projectPath?: string, projectsDir?: string, write: (file: string, text: string) => void = fs.writeFileSync): { sessionId: string; filePath: string } {
+  const projectSlug = localClaudeProjectDirName(projectPath || process.cwd());
+  const projectDir = path.join(projectsDir ?? inheritedClaudeProjectsDir(), projectSlug);
   fs.mkdirSync(projectDir, { recursive: true });
   const filePath = path.join(projectDir, `${sessionId}.jsonl`);
-  fs.writeFileSync(filePath, jsonl);
+  write(filePath, jsonl);
   return { sessionId, filePath };
 }
 
@@ -1023,7 +1030,7 @@ export function writePiSession(jsonl: string, sessionId: string, cwd: string, pi
  * `codex resume <id>` only finds files named `rollout-*`: any other name answers
  * "No saved session found". Only an import the app-server opens by path may differ.
  */
-export function writeCodexSession(jsonl: string, sessionId: string, name = "rollout", codexHome?: string): { sessionId: string; filePath: string } {
+export function writeCodexSession(jsonl: string, sessionId: string, name = "rollout", codexHome?: string, write: (file: string, text: string) => void = fs.writeFileSync): { sessionId: string; filePath: string } {
   const now = new Date();
   const dateDir = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}`;
   const ts = now.toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -1031,6 +1038,6 @@ export function writeCodexSession(jsonl: string, sessionId: string, name = "roll
   const sessionsDir = path.join(codexHome || process.env.CODEX_HOME || path.join(process.env.HOME!, ".codex"), "sessions", dateDir);
   fs.mkdirSync(sessionsDir, { recursive: true });
   const filePath = path.join(sessionsDir, fileName);
-  fs.writeFileSync(filePath, jsonl);
+  write(filePath, jsonl);
   return { sessionId, filePath };
 }

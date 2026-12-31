@@ -1,3 +1,4 @@
+import { neutralizeFrameTags, restoreFrameTags } from "./frameTags";
 import { escapeTagAttr, stripInjectionNoise, unescapeTagAttr } from "./machineMessages";
 import type { AreaChange } from "./orgAreas";
 
@@ -11,6 +12,8 @@ export interface RoleCard {
   /** What it looks after, by title; empty when the role names no scope. */
   scope: string[];
   charter?: string;
+  /** What to know of its brief when that is limited to its owner; absent otherwise. */
+  brief?: string;
   /** The goals written on the projects it looks after. */
   goals: string[];
   /** The initiatives its work feeds (the ones it owns, and the ones its
@@ -54,6 +57,7 @@ export function roleCardLines(r: RoleCard): string[] {
   return [
     r.scope.length ? `Looks after: ${r.scope.join(", ")}` : "Looks after no area of its own: it runs its routine and answers what it is asked.",
     r.charter ? `Charter: ${r.charter}` : "",
+    r.brief ? `Brief: ${r.brief}` : "",
     r.goals.length ? `Goals: ${r.goals.join("; ")}` : "",
     ...(r.initiatives ?? []).map((i) => `Serves: ${roleCardInitiativeLine(i)}`),
     ...(r.people ?? []).map((p) => `Reports to it: ${roleCardPersonLine(p)}`),
@@ -124,12 +128,15 @@ const tagAttr = (head: string, k: string) => {
   return a ? unescapeTagAttr(a[1]) : "";
 };
 
+// A prompt, a state or a card is text somebody wrote. The fences in a body are codecast's own (precheckMessageBlock) and stay.
+const foreign = (text: string) => neutralizeFrameTags(text, ["untrusted"]);
+
 /** The one writer of the frame a trigger run arrives in. */
 export function formatScheduledTask(f: ScheduledTaskFrame): string {
   const head = tagAttrs([["title", f.title], ["task-id", f.task_id], ["trigger", f.trigger], ["event", f.event], ["focus", f.focus]]);
   const w = f.waiting;
   const waiting = w
-    ? `\n<waiting-session ${tagAttrs([["id", w.short_id], ["title", w.title], ["why", w.why], ["since", String(w.since)], ["role", w.role], ["decision", w.decision], ["silent-lead", w.silent_lead]])}>${w.state.trim()}</waiting-session>\n\n`
+    ? `\n<waiting-session ${tagAttrs([["id", w.short_id], ["title", w.title], ["why", w.why], ["since", String(w.since)], ["role", w.role], ["decision", w.decision], ["silent-lead", w.silent_lead]])}>${foreign(w.state.trim())}</waiting-session>\n\n`
     : "";
   const c = f.change;
   const change = c
@@ -137,15 +144,15 @@ export function formatScheduledTask(f: ScheduledTaskFrame): string {
         ? [["kind", c.kind], ["role", c.role_handle], ["name", c.role_name], ["from", c.from ?? undefined], ["to", c.to], ["since", String(c.since)]]
         : c.kind === "unowned_project"
           ? [["kind", c.kind], ["project", c.project_id], ["title", c.project_title], ["since", String(c.since)]]
-          : [["kind", c.kind], ["record", c.record], ["title", c.record_title], ["since", String(c.since)]])}>${c.line.trim()}</area-change>\n\n`
+          : [["kind", c.kind], ["record", c.record], ["title", c.record_title], ["since", String(c.since)]])}>${foreign(c.line.trim())}</area-change>\n\n`
     : "";
   const workers = f.workers?.length
-    ? `\n${f.workers.map((w) => `<worker-report ${tagAttrs([["id", w.short_id], ["title", w.title], ["why", w.why], ["since", String(w.since)]])}>${w.state.trim()}</worker-report>`).join("\n")}\n\n`
+    ? `\n${f.workers.map((w) => `<worker-report ${tagAttrs([["id", w.short_id], ["title", w.title], ["why", w.why], ["since", String(w.since)]])}>${foreign(w.state.trim())}</worker-report>`).join("\n")}\n\n`
     : "";
   const r = f.role;
-  const roleLines = r ? roleCardLines(r).join("\n") : "";
+  const roleLines = r ? foreign(roleCardLines(r).join("\n")) : "";
   const role = r ? `\n<role-card ${tagAttrs([["handle", r.handle], ["name", r.name], ["reports-to", r.reports_to]])}>${roleLines}</role-card>\n` : "";
-  return `<scheduled-task ${head}>${role}${waiting}${change}${workers}${f.body}</scheduled-task>`;
+  return `<scheduled-task ${head}>${role}${waiting}${change}${workers}${foreign(f.body)}</scheduled-task>`;
 }
 
 /** What a spawned worker settled on, in the reader's words (a `<worker-report>` why). */
@@ -155,7 +162,13 @@ export const WORKER_SETTLE_WORDS: Record<string, string> = {
   stopped: "has stopped",
   permission_blocked: "waits on a permission",
   ended: "ended its turn",
+  not_started: "could not start",
+  dialog: "shows a dialog only a person can answer",
 };
+
+/** Whether a worker's report is routine. One that is blocked, has stopped or
+ *  waits on a permission stays in front of the person, whatever its parent says. */
+export const isQuietWorkerSettle = (why: string): boolean => why === "done" || why === "ended";
 
 /** The one reader. Tolerates a missing closing tag: a preview slice can cut the body. */
 export function parseScheduledTask(rawContent: string | null | undefined): ScheduledTaskFrame | null {
@@ -167,7 +180,8 @@ export function parseScheduledTask(rawContent: string | null | undefined): Sched
   const rc = body.match(/^\s*<role-card((?:\s+[a-z-]+="[^"]*")*)\s*>([\s\S]*?)<\/role-card>\s*/);
   if (rc) {
     body = body.slice(rc[0].length);
-    const line = (label: string) => rc[2].split("\n").find((l) => l.startsWith(`${label}: `))?.slice(label.length + 2) ?? "";
+    const card = restoreFrameTags(rc[2]);
+    const line = (label: string) => card.split("\n").find((l) => l.startsWith(`${label}: `))?.slice(label.length + 2) ?? "";
     const scope = line("Looks after");
     role = {
       handle: tagAttr(rc[1], "handle"),
@@ -175,11 +189,12 @@ export function parseScheduledTask(rawContent: string | null | undefined): Sched
       reports_to: tagAttr(rc[1], "reports-to"),
       scope: scope ? scope.split(", ") : [],
       ...(line("Charter") ? { charter: line("Charter") } : {}),
+      ...(line("Brief") ? { brief: line("Brief") } : {}),
       goals: line("Goals") ? line("Goals").split("; ") : [],
     };
-    const serves = rc[2].split("\n").filter((l) => l.startsWith("Serves: ")).map((l) => parseRoleCardInitiativeLine(l.slice("Serves: ".length)));
+    const serves = card.split("\n").filter((l) => l.startsWith("Serves: ")).map((l) => parseRoleCardInitiativeLine(l.slice("Serves: ".length)));
     if (serves.length) role.initiatives = serves;
-    const people = rc[2].split("\n").filter((l) => l.startsWith("Reports to it: ")).map((l) => parseRoleCardPersonLine(l.slice("Reports to it: ".length)));
+    const people = card.split("\n").filter((l) => l.startsWith("Reports to it: ")).map((l) => parseRoleCardPersonLine(l.slice("Reports to it: ".length)));
     if (people.length) role.people = people;
   }
   let waiting: WaitingSession | null = null;
@@ -194,7 +209,7 @@ export function parseScheduledTask(rawContent: string | null | undefined): Sched
       ...(tagAttr(w[1], "role") ? { role: tagAttr(w[1], "role") } : {}),
       ...(tagAttr(w[1], "decision") ? { decision: tagAttr(w[1], "decision") } : {}),
       ...(tagAttr(w[1], "silent-lead") ? { silent_lead: tagAttr(w[1], "silent-lead") } : {}),
-      state: w[2].trim(),
+      state: restoreFrameTags(w[2].trim()),
     };
   }
   let change: AreaChange | null = null;
@@ -205,15 +220,15 @@ export function parseScheduledTask(rawContent: string | null | undefined): Sched
     const since = Number(at("since")) || 0;
     const kind = at("kind");
     change = kind === "unowned_project"
-      ? { kind: "unowned_project", project_id: at("project"), project_title: at("title"), since, line: ch[2].trim() }
+      ? { kind: "unowned_project", project_id: at("project"), project_title: at("title"), since, line: restoreFrameTags(ch[2].trim()) }
       : kind === "plan_without_project" || kind === "project_without_goal"
-      ? { kind, record: at("record"), record_title: at("title"), since, line: ch[2].trim() }
-      : { kind: "status", role_handle: at("role"), role_name: at("name"), from: (at("from") || null) as Extract<AreaChange, { kind: "status" }>["from"], to: at("to") as Extract<AreaChange, { kind: "status" }>["to"], since, line: ch[2].trim() };
+      ? { kind, record: at("record"), record_title: at("title"), since, line: restoreFrameTags(ch[2].trim()) }
+      : { kind: "status", role_handle: at("role"), role_name: at("name"), from: (at("from") || null) as Extract<AreaChange, { kind: "status" }>["from"], to: at("to") as Extract<AreaChange, { kind: "status" }>["to"], since, line: restoreFrameTags(ch[2].trim()) };
   }
   const workers: WaitingSession[] = [];
   for (let wr; (wr = body.match(/^\s*<worker-report((?:\s+[a-z-]+="[^"]*")*)\s*>([\s\S]*?)<\/worker-report>\s*/));) {
     body = body.slice(wr[0].length);
-    workers.push({ short_id: tagAttr(wr[1], "id"), title: tagAttr(wr[1], "title"), why: tagAttr(wr[1], "why"), since: Number(tagAttr(wr[1], "since")) || 0, state: wr[2].trim() });
+    workers.push({ short_id: tagAttr(wr[1], "id"), title: tagAttr(wr[1], "title"), why: tagAttr(wr[1], "why"), since: Number(tagAttr(wr[1], "since")) || 0, state: restoreFrameTags(wr[2].trim()) });
   }
   return {
     title: tagAttr(m[1], "title"),
@@ -225,6 +240,6 @@ export function parseScheduledTask(rawContent: string | null | undefined): Sched
     ...(change ? { change } : {}),
     ...(workers.length ? { workers } : {}),
     role,
-    body: body.trim(),
+    body: restoreFrameTags(body.trim()),
   };
 }

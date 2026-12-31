@@ -152,20 +152,22 @@ export async function shippedPersonalRefusal(shipsPersonal: boolean, where: () =
 
 /**
  * The other sessions a run's change comes from, for directoryWorkspace (read only once the checkout reads personal),
- * and the checks that rule personal out before them: a task the run names that is a team's or cannot be read, and any
+ * and the checks that rule personal out before them: a task or change the run names that is a team's or cannot be read, and any
  * open team task a session here is bound to, under every id its pulse may be written under.
  */
-export function runSubjects(io: { post: (route: string, body: Record<string, unknown>) => Promise<any>; task?: string; session?: string; pulseIds: ReadonlyArray<string | null | undefined> }): () => Promise<string[]> {
+export function runSubjects(io: { post: (route: string, body: Record<string, unknown>) => Promise<any>; task?: string; change?: string; session?: string; pulseIds: ReadonlyArray<string | null | undefined> }): () => Promise<string[]> {
   return async () => {
     const task = io.task ? await io.post("/cli/work/get", { short_id: io.task }) : null;
     if (io.task && (!task || task.team_id)) throw new Error(`${io.task} is a team's task, or unreadable`);
+    const change = io.change ? await io.post("/cli/code-changes/get", { change: io.change }) : null;
+    if (io.change && !String(change?.workspace ?? "").startsWith("user:")) throw new Error(`${io.change} is a team's change, or unreadable`);
     const { readTaskPulseFor } = await import("./taskPulse.js");
     const pulsed = [...new Set(io.pulseIds.map((id) => readTaskPulseFor(id)?.task).filter((t): t is string => !!t))];
     for (const short of pulsed) {
       const bound = await io.post("/cli/work/get", { short_id: short });
       if (!bound || (bound.team_id && bound.status !== "done" && bound.status !== "dropped")) throw new Error(`${short} is a team's task, or unreadable`);
     }
-    const changeSession = task?.change_session?.conversation_id;
-    return [...(io.session ? [io.session] : []), ...(typeof changeSession === "string" ? [changeSession] : [])];
+    const from = [io.session, task?.change_session?.conversation_id, change?.writer?.conversation_id];
+    return [...new Set(from.filter((id): id is string => typeof id === "string" && !!id))];
   };
 }

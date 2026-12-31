@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
 import fs from "fs";
 import os from "os";
@@ -275,6 +275,31 @@ describe("stable-context at session start", () => {
     expect(built!.stale).toBe(true);
   });
 
+  test("overlapping warmer passes share admission and release it after failure", async () => {
+    const cacheDir = scratch();
+    const original = fs.promises.readdir;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const read = spyOn(fs.promises, "readdir").mockImplementation(async () => {
+      await gate;
+      throw new Error("injected read failure");
+    });
+    try {
+      const first = warmStableCaches(null, cacheDir);
+      for (let i = 0; i < 100; i++) {
+        expect(await warmStableCaches(null, cacheDir)).toBe(0);
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+      release();
+      expect(await first).toBe(0);
+    } finally {
+      release();
+      read.mockRestore();
+    }
+    expect(fs.promises.readdir).toBe(original);
+    expect(await warmStableCaches(null, cacheDir)).toBe(0);
+  });
+
   test("the warmer refreshes only folders that exist and were used lately, and drops removed ones", async () => {
     const cacheDir = scratch();
     const live = fs.mkdtempSync(path.join(cacheDir, "live-"));
@@ -298,9 +323,14 @@ describe("stable-context at session start", () => {
     const asked: string[] = [];
     const inner = serve();
     globalThis.fetch = (async (input: unknown, init?: RequestInit) => { asked.push(String(input)); return inner(input as string, init); }) as typeof fetch;
-    expect(await warmStableCaches(config, cacheDir, now)).toBe(1);
+    for (let i = 0; i < 100; i++) {
+      expect(await warmStableCaches(config, cacheDir, now, () => 8)).toBe(0);
+    }
+    expect(asked).toHaveLength(0);
+    expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
+    expect(await warmStableCaches(config, cacheDir, now, () => 1)).toBe(1);
     const calls = asked.length;
-    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(await warmStableCaches(config, cacheDir, now + 60_000, () => 1)).toBe(0);
     expect(asked).toHaveLength(calls);
     expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
     expect(fs.statSync(liveFile).mtimeMs).toBe(before.mtimeMs);
@@ -308,9 +338,9 @@ describe("stable-context at session start", () => {
     expect(asked.some((u) => u.endsWith("/cli/org/where"))).toBe(true);
     fs.utimesSync(liveFile + ".refreshed", 1, 1);
     await refreshStableCache(config, { mode: "team", global: false, cwd: live, cacheDir });
-    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(await warmStableCaches(config, cacheDir, now + 60_000, () => 1)).toBe(0);
     fs.rmSync(live, { recursive: true });
-    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(await warmStableCaches(config, cacheDir, now + 60_000, () => 1)).toBe(0);
     expect(fs.existsSync(liveFile + ".refreshed")).toBe(false);
   });
 
@@ -443,6 +473,32 @@ describe("stable-context at session start", () => {
     expect(built!.text).not.toContain("<project-context");
   });
 
+  test("a resumed or compacted session reads how it talks now, not what its start kept", async () => {
+    const session = "jx7eeeeeeeeeeeeeeee";
+    const say = "<clean-chat>\nsay it\n</clean-chat>";
+    // null: a workspace with nothing to say of its org answers so once clean chat is off.
+    const answering = (talk: string | undefined | null, down = false) => (async (input: unknown, init?: RequestInit) =>
+      // Flows off: the line that names them reads git for every block, and nothing here is about it.
+      String(input).endsWith("/cli/workflows/pool") ? new Response(JSON.stringify({ flows: [], flows_on: false }), { status: 200 })
+        : !String(input).endsWith("/cli/org/where") ? serve()(input as any, init)
+        : down ? new Response("{}", { status: 500 }) : new Response(JSON.stringify(talk === null ? null : { ...where, talk_context: talk }), { status: 200 })) as typeof fetch;
+    const opts = { mode: "team" as const, global: false, cwd: "/repo", session };
+    for (const source of ["compact", "resume"]) {
+      for (const [before, after] of [[say, undefined], [say, null], [undefined, say]]) {
+        const cacheDir = scratch();
+        globalThis.fetch = answering(before);
+        await refreshStableCache(config, { ...opts, cacheDir });
+        const build = async () => (await buildStableContext(config, { ...opts, cacheDir, start: { budgetMs: 1500, source } }))!.text.includes("<clean-chat>");
+        // Unreachable, the read kept from its start still answers.
+        globalThis.fetch = answering(after, true);
+        expect(await build()).toBe(!!before);
+        globalThis.fetch = answering(after);
+        expect(await build()).toBe(!!after);
+        fs.rmSync(cacheDir, { recursive: true, force: true });
+      }
+    }
+  }, 30_000);
+
   test("long instructions beside a big org still fit the hook budget", async () => {
     const cacheDir = scratch();
     const big = { ...where, roles: Array.from({ length: 20 }, (_, i) => ({ ...where.roles[0], handle: `role${i}`, name: `A long role name number ${i}`, scope: ["Area one", "Area two", "Area three"] })),
@@ -462,6 +518,7 @@ describe("stable-context at session start", () => {
     expect(filled.roles[0].seat).toBe(false);
     expect(filled.people).toEqual(where.people);
     expect(whereForNewSession({ ...where, project_context: projectContext } as any).project_context).toBeNull();
+    expect(whereForNewSession({ ...where, talk_context: "<clean-chat>say</clean-chat>" }).talk_context).toBeUndefined();
   });
 });
 

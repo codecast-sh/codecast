@@ -43,7 +43,7 @@ the change.
 | whole flow | a flow that takes a change all the way to done | a flow whose graph says `kind="line"`, or the shipped `line` |
 | segment | a flow that does one part of the path, such as check, eval, review, decide or ship, or prove then implement | a flow whose graph says `kind="segment"` |
 | pool | every graph a team can run: shipped, the repo's, and the team's pushed ones | `cast flow ls`, the flow list on /flows |
-| change | what runs through a flow: a task's branch, a session's own edits, a branch, a pull request | the run's bound task, `$branch`, `$worktree` |
+| change | what runs through a flow: a session's own edits, a branch, a pull request, a shared checkout's pass (changes.md) | the change's record, `chg-N`: `$change_id`, `$branch`, `$worktree` |
 
 Every flow is run, versioned, gated and drawn the same way (the-line.md).
 Nothing here adds an engine, a decision rail or an evidence model. Identifiers
@@ -221,6 +221,8 @@ and the Flows page. Nothing is deleted: a run already on a retired flow keeps th
 row stays readable for its versions and as a segment a run resolves. A repository's own flow of that slug still lists.
 A flow another listed flow composes (runs as a segment, or extends) refuses to retire, naming them, unless they retire
 in the same command; the team's default flow (its `default_flow`, else `change`) cannot retire. `cast flow restore <flow>` with no version brings one back.
+A command that changes a library (`retire`, `restore`, `pin`) takes the team named, else the one the directory is mapped to,
+else the calling session's own workspace, and stops when that cannot be read (`libraryForWrite`).
 
 ## FL3. Segments compose
 
@@ -256,18 +258,24 @@ it. The map groups an expanded segment's stations under the segment's name.
 the workspace's default flow (below, `defaultFlowOf`), says which, and `cast
 flow ls` marks it, so instructions that say `cast flow run` outlive a rename:
 
-| Flag | The change | Bound task |
-|---|---|---|
-| `--task ct-N` | the task's branch (`line-<task>`, or the one an earlier run of it left); with none, from inside a session, that session's own edits | that task |
-| `--session [id]` (the default from inside a session) | the session's own edits | the session's bound task while it is open, else a new task titled for the session and bound to it, so a second run finds the same task, branch and worktree |
-| `--branch <name>` | that branch | a new task titled for the branch |
-| `--pr <n>` | the pull request's head branch | the task linked to the pull request, else a new one |
-| `--checkout` | everything uncommitted in the shared checkout, a commit per session that wrote it | a new task titled for the pass |
+| Flag | What runs | Its change (changes.md CH7) | Its task |
+|---|---|---|---|
+| `--change chg-N` | that change's branch, or its session's edits frozen again; a landed change resumes its deploy | that change | the one it is linked to, if any |
+| `--session [id]` (the default from inside a session) | the session's own edits | the session's open change in this repository when no run of it is live, else a new one | the task the session is bound to, while it is open and in the session's workspace, else none |
+| `--branch <name>` | that branch | the change that has it, else a new one; a dropped change's branch is refused | none, unless `--task` names it |
+| `--pr <n>` | the pull request's head branch | the change on its head branch, else a new one | none, unless `--task` names it |
+| `--checkout` | everything uncommitted in the shared checkout, a commit per session that wrote it | the checkout's open pass, else a new one | none |
+| `--task ct-N` | with one of the above, that; alone, the branch of the task's one open change (or `line-<task>`); with none, from inside a session, that session's own edits | as the row it is used with, linked to the task | that task |
+
+A second run on the same change finds the same branch and worktree. A flow that
+does not say `takes="change,branch"` may name `$task_id` in its own text, so when
+its change has no task one is made to carry the run, marked as a carrier and kept
+out of task lists (changes.md CH8).
 
 A session's own edits in a shared checkout are frozen the way `cast ship
 checkout` freezes them (ship-checkout.md, `freezeAndAttribute`): every changed
 file the session wrote since that file's last commit becomes one commit on
-`codecast/<flow>-<task>`, and nothing in the shared tree, its index or HEAD
+`codecast/<flow>-<chg-N>`, and nothing in the shared tree, its index or HEAD
 moves. The upstream branch is fetched once per freeze, before the preview
 (60 seconds at most, never prompting; a failed fetch reads upstream as last
 fetched), so the stale-copy guard reads upstream as it is now. The commit is
@@ -282,8 +290,8 @@ paths), which Ship's rebase meets again and routes to the session, or an
 reason; `cast flow run` prints it in one line. A session's change that would
 carry an unlanded commit the session did not write (another session's, or one
 no session's trailer names) does not start: `cast flow run` names each such
-commit and stops, since Land would ship them unreviewed under this change's
-task, unless `--carry-unpushed` says to carry them (`othersCarriedRefusal` in
+commit and stops, since Land would ship them unreviewed as part of this
+change, unless `--carry-unpushed` says to carry them (`othersCarriedRefusal` in
 `workflow/unpushedCommits.ts`). A checkout already holding
 upstream, or with none, keeps the commit on HEAD. A change whose every file
 upstream already holds at its frozen content is `landed`: `cast flow run`
@@ -314,7 +322,7 @@ they replay onto it and are still uncommitted. Credential files stay out. The wo
 same name), and `$run_dir/change.json` records the change; the runner reads it
 before the first station (`frozenChangeContext`), so `$branch` and `$worktree`
 are set from the start, for a detached daemon run too. A rerun on the same
-task moves the branch and resets that worktree to it, and refuses when the
+change moves the branch and resets that worktree to it, and refuses when the
 worktree holds uncommitted work of its own.
 
 A checkout's change (`--checkout`, what `cast ship checkout` starts when
@@ -371,9 +379,11 @@ When a run starts, `cast flow run` names the flow's stages (PR → CI + Review �
 Merge → Deploy → Live for the library change flow), the same path the picker
 and the run card show, from one planner (shared `contracts/flowStagePlan.ts`).
 
-Every run binds to a task because the run's evidence, its gate decisions and
-its status already key on one (the-line.md L3, L6). The task is the record of
-the change; the session that made it stays linked to it.
+Every run binds to its change, which holds the run's identity: its approvals,
+its review, its notes and its landing (changes.md CH8 to CH11). The change is
+linked to a task when someone asked for the work in one, and to the sessions
+that wrote it. A line run binds to its problem's task instead (the-line.md L3,
+L6), since it grounds, plans and proves that problem.
 
 ### The session is the run's subject
 
@@ -655,15 +665,40 @@ round (`landingRound` in `workflow/landSplit.ts`):
   repository, or a Land that reads no repository, is refused (exit 2) rather
   than sent round again.
 
+A flow can have the pool judge the change before Land: `cast ci judge <ref>`
+(`workflow/checkCi.ts`) runs the same landing CI and waits.
+Land asks the same of a change that waits in line (`workflow/landBatch.ts`
+`ownCi`): CI runs on it beside the wait, no batch takes it until CI has
+answered, and one whose turn comes first lets a change CI passed go ahead of it.
+CI tests the change on top of what the holder is landing and the landings
+waiting ahead (`workflow/trainCi.ts`), so when those land as tested, its turn
+finds that very commit passed and lands it with no CI run, with any behind it
+that passed the same way (`landSplit.ts` `provenStack`).
+The holder names the commit it is landing, its batch included, on
+`land-top/<run>` until its turn ends (`landBatch.ts` `nameTop`). When the guess was
+wrong, its turn runs CI on the batch.
+A change granted the lease at once is judged by the landing's own run alone. So
+codecast's `change` has no CI step of its own: its review leads straight to Land.
+A change that has come to conflict with the
+default branch, or that CI finds red at its turn or in a batch ahead of it,
+goes back to the session and keeps its place in line for four hours, so the
+fixed change does not start again at the back. One red run sends the round to the session,
+except where the default branch's own run fails the same tests; no verdict
+says nothing about the change, and Land asks the pool again. With the gate off
+CI does not judge it, so Rebase runs the project's check on a change its flow
+has not checked, also when the default branch has not moved, and Land refuses
+one no machine could check.
+
 Before it asks CI, a Land with the gate on runs the repository's quick tests
 (`.codecast/quick-tests.toml`, read from the default branch;
 `workflow/quickTests.ts`): the fixed limits a change can pass on an older main
 and fail on this one. They run in Land's own tree, with nothing installed and a
 time limit each. The change's own rebased tip goes first: a failure is exit 7
-with the test's output as the brief, and no CI run. Then each landing taken
-from the line is tested on the stack so far, so two that fail only together are
-caught; one that fails stays out of the batch, keeps its place, and gets its
-verdict at the front. Only a failed `expect` that the default branch does not
+with the test's output as the brief, and no CI run. Then the waiting landings
+that rebase cleanly are stacked, up to 24 in all (`BATCH_MAX`), and the whole
+stack is tested once. When it fails, halving the stack finds the landing that
+brings the failure in, so two that fail only together are caught; that one
+stays out of the batch, keeps its place, and gets its verdict at the front. Only a failed `expect` that the default branch does not
 have blames anyone. A test that cannot run is logged and skipped for the rest
 of that batch, and CI judges as before. A repository with no such file runs
 none.
@@ -675,13 +710,15 @@ that commit without typechecking it a second time under the lease.
 A landing CI that fails runs once more; red twice lands
 nothing and exits 7 with the brief. A red batch is split beside that second
 run, so a split takes no round of its own: CI is asked for the holder's own
-stack first, then the top's second run, then the longer stacks. When the
+stack first, then the top's second run, then the longer stacks: every one of
+them at once when at most seven are open, otherwise seven spread evenly over
+the batch and then the ones between the last green and the first red. When the
 second run passes, the whole batch lands and the stacks are dropped. Otherwise
 the green stacks land, also when the second run gives no verdict, and one red
 run of the top with one red stack that fails on the same test (or the same
 job, when it names no test; `verify`, red in every red run, does not count) is
-enough to blame a landing. A holder whose own tip CI already has a verdict on
-goes alone, with no batch made. A run that ends without a verdict (infra,
+enough to blame a landing. A holder whose own tip CI already passed goes
+alone only when fewer than four others could go with it. A run that ends without a verdict (infra,
 refused, not_triggered) is asked again, three runs at most, and so is each
 shorter stack CI runs on to split a batch red twice on its top. A pool that
 gives no verdict in those asks or within 25 minutes says nothing about the
@@ -709,7 +746,9 @@ branch onto origin's default branch and runs the ship command; with none, Land
 stops and says to set one, since no pull request may land it. A rebase that
 conflicts goes to the session to resolve, and a ship command that exits 7 (CI
 red on the change rebased onto the default branch, so nothing landed) goes to
-it with the command's brief. There is no pull request and no Merge.
+it with the command's brief. One that exits 8 found no review that covers the
+commit it would land (changes.md CH10): nothing landed, and the change goes back
+to its reviewer. There is no pull request and no Merge.
 
 The start is decided before anything runs (`runGraph`, read by `cast
 workflow run`, the runner, `cast flow ls`, the pipeline and the Ship picker's
@@ -898,12 +937,17 @@ the host registry, so no login, home mirror or session goes there. The run's
 output names the machine, the host and the undo (`cast hosts rm <id>`, which is
 remembered), and with no AWS access there the stop says so. Where cloud hosts
 are turned off, nothing is added or sent, and the stop gives that as the reason. Hosts share one 20-minute budget per ask. With no verdict anywhere,
-flow-check waits a minute and asks again, so a full machine waits for room, and
+flow-check asks again a minute after the last ask began, at once when that ask
+already waited longer in the queue, so a full machine waits for room, and
 a slow pass (exit 75 with `--elsewhere`, 124 without) gets longer to finish,
-rather than ending the run. A `cast check` something killed is asked again the same
+rather than ending the run. Its asks also let the program that stands first in this
+machine's queue stay past the 3 minutes while a first pass runs, up to 6 more.
+Its place is kept between asks while the waiting flow lives, and released when it ends.
+All contenders see its active project at that holder's oldest kept place; the run's page says "First in line"
+meanwhile. A `cast check` something killed is asked again the same
 way (a watcher that died, a missing tool or an exit it does not know gets one more
-ask only). In codecast's own change flow it waits up to 3 hours
-(`direct_typecheck`), and says so on its station while it does (`cast flow
+ask only). Codecast's own change flow runs none of this: its CI pool typechecks the change
+at Land. A flow whose Check waits says so on its station while it does (`cast flow
 waiting`): the run's page shows the wait and the asks so far, and the step's
 output ends with how long it waited. The line names what the program needs beside what each
 machine has free. When the review of the same round asks for changes while the typecheck is only queued, the wait ends there: the run goes
@@ -931,8 +975,9 @@ fingerprint, `flowstop:<repository>:<breakage>`, and files a held `flowstop`
 signal (convex `flowStops.ts`). The key holds no flow, so every flow composing
 one segment, and every exit naming one breakage (the change flow's `mainred`
 and `mainred_again`), meets in one cause. Once the same breakage holds runs of two different tasks,
-it opens one cause: the workspace's @release holds it, Ground and the line
-leave it alone, and each stopped run's task waits on it. When it closes, each
+it opens one cause: it goes to the session or person whose change broke the
+pipeline (the judged culprit of a red main, else the change that hit the stop
+first), Ground and the line leave it alone, and each stopped run's task waits on it. When it closes, each
 run it still stops resumes at the station its exit names in `resume=` (the
 change flow's pipeline stops name PR: a resume is a new attempt, and Merge
 clears only on that attempt's CI and review), else at the station that failed
@@ -1016,15 +1061,26 @@ Two holds keep deploys and merges in order:
   The station asks the server outright before each step and before the merge,
   and refuses (exit 2) when the lease is no longer its own.
 
-The station works in a worktree it acquires under the main checkout, set up
-(env files, `bun install`) only when a step will run. The workspace state marks
-it as the station's own (`purpose: merge-scratch`, with the station's pid and
-start time). It is released afterwards. On SIGTERM it is released only once the
+The station works in a worktree with a fixed name under the main checkout,
+`land-place-1`, or the next number when that one is in use or not as the last
+landing left it (`workflow/landPlace.ts`). The next landing uses it again, so
+its setup (env files, `bun install`) runs only when a step will run. It copies
+the env files the landing's own commit lists afresh each time, removes one of
+its own whose source or entry is gone and stops the landing when a copy fails
+(`workflow/landCopies.ts`; a file it did not put there is never touched, and
+keeps the place out of use when it is in the way), and installs unless the last install there finished
+and read what an install reads now. The workspace state marks
+it as the station's own (`purpose: land-place`). It is released afterwards, and
+stays. On SIGTERM it is released only once the
 running step's whole process group has stopped, which boots out deploy.sh's
-launchd job; a step that will not stop leaves its tree in place. The next
-station sweeps only trees marked as its own, named `merge-scratch-*`, older
-than three hours and whose maker is gone. A person's workspace named `merge-*`
-is never touched. Each round
+launchd job; a step that will not stop leaves its tree in place. A
+place with uncommitted files, at a commit the landing did not record, or with a
+process working in it stays where it is, and the log names it. At its end a
+landing puts back only the tracked files its own steps write (those
+`.codecast/generated.toml` lists, and a lockfile its install rewrote); with any
+other edit in it the place is kept whole. No station
+removes a tree, and the `merge-scratch-*` trees of earlier releases are never
+touched. Each round
 fetches the default branch fresh and rebases onto it. A conflict only in
 files the default branch's `.codecast/generated.toml` lists (each set with the
 command that writes it) is Merge's own: it takes the default branch's side,
@@ -1166,7 +1222,7 @@ files touch (`cast line deploy targets --json`, deploys.md DP10 to DP13) Deploy
 sends the `release` ones (`send` defaults to release, the library's default),
 waits on the `push` and `auto` ones, and only waits, a day by default, never
 sending, on `press` targets and the line profile's own deploy target, which a
-person or a role sends (deploys.md DP15 has the rules): the run ends Live only
+person sends (deploys.md DP15 has the rules): the run ends Live only
 when every touched target carries the change. A flow whose
 deploys a person sends composes it `deploy [send=""]`: it sends nothing and
 only waits. A target is live once a deploy recorded live has a sha the merged
@@ -1314,16 +1370,46 @@ the person's checkout, else at Fix not frozen. Each way back to the session
 session behind it stops where it would brief one: Conflict, Found work, Deploy
 failed.
 
+### Owed: a stopped change is taken up again
+
+A change run that fails leaves its change owed (`owedChanges.ts`, the rule in
+`lib/owedRules.ts`) until the change is on main, its task closes, a newer
+change run exists, or a person stops it. A cron looks at each owed run and
+does one thing:
+
+| What stopped it | What happens |
+|---|---|
+| The task has an open blocker | It waits and names the blocker |
+| `cast workflow cancel --then requeue` | It restarts once, on the machine that holds its work, and waits for that machine as long as it takes |
+| Its machine died, or a shared incident holds it | It is left to `machineDeaths.ts` or `flowStops.ts`, until no try of theirs is coming |
+| Anything else | Its session hears of the stop once, from the runner or a minute later from `runStopTell.ts`, and has two hours from 15 minutes after the stop; if it does nothing by then, or is gone, one new session takes over; when that one is gone or did nothing either, the person who asked is told it is theirs to decide |
+
+After four hours the person who asked is told once, unless a blocker holds it.
+A session counts as doing something while it is in a turn, parked on checked
+background work, or active in the last 15 minutes; one that pinned `dormant`
+has two hours. An open but idle session does not hold the change. Only a session
+the run's owner may message, and whose account may read the run, hears of it.
+A new session starts only when the run's account may still read the task and work on it;
+otherwise a person who can read the task is told it is theirs.
+`--then replaced` and a person's own cancel owe nothing. The record of how long
+a change is owed and what was tried goes on over resumes and newer runs, and
+ends when the change lands, its task closes or its newest run is given up: what is
+sent on the task after that starts a new one. When a task has two change runs at
+once, a live one carries the change: the other's stop asks nobody, and the one
+that stops last is the one owed. From main a change
+goes out by itself, and `deployBehind.ts` reports a target that stays behind.
+
 ### Machine slots: heavy stations take turns on one machine
 
 A Ship runs on the asking machine's daemon, so every Ship started there runs
 its Local CI on that one machine. A command station marked
 `machine_slot="<name>"` takes a place in that named slot of the machine before
 its script runs (`machineSlot.ts`; the names and their caps are
-`machineCaps.ts` MACHINE_SLOTS: `local_ci`, 2, and `worktree`, one per 16 GB
-of memory and at least one, unless `cast config <name>.per_machine` or
+`machineCaps.ts` MACHINE_SLOTS: `local_ci`, 2, and `worktree` and
+`change_checks`, one per 16 GB of memory and at least one, unless `cast config <name>.per_machine` or
 `CAST_LOCAL_CI_MAX` / `CAST_WORKTREE_MAX` says otherwise; any other name, or
-the attribute on a station that is not a command, fails validation). Each
+the attribute on a station that is neither a command nor a fan-out, fails
+validation). Each
 place is a lock held by a live pid under `~/.codecast/slots/<name>/`, so a
 holder that died frees it on the next try. While the machine is short of
 memory (`watcherMemory.ts underPressure`: the kernel's pressure level, or swap
@@ -1339,17 +1425,7 @@ placed with `before=` or `after=` writes no edges (its anchor's routes are
 its own), and a cast that predates machine slots ignores both attributes and
 runs the station as before. A station that is a branch of a fan-out needs no
 `no_slot=`: its wait running out fails that branch alone, and the join's
-edges decide whether the round goes on without it. Codecast's `change` runs
-Local CI that way, beside its check and the review (`direct_checks`): a round
-whose Local CI never got a place lands once the check passes and the review
-approves, and CI on main judges the change. A Local CI its timeout killed is
-no finding either. One that ends red first runs each failing test file again
-alone, on the change and at once on main (`scripts/ci/local-main-check.ts
---tree`), and the session is sent only what fails on the change and not on
-main, or what no test run could judge. The station's output names and counts
-the rest: flaky under load, failing on main too, or not judged, when main
-could not finish the file, in a second, longer run too when there is time
-for one.
+edges decide whether the round goes on without it.
 The place is released when the station ends or the runner exits; the runner
 takes it without the lock's own signal handlers, so a Ctrl-C still records
 the run stopped before the runner exits.
@@ -1361,6 +1437,41 @@ after 10s), so no second holder starts beside one still winding down. Work
 that checks a worktree of its own (`/implement`, orchestrate's hands) runs as
 `cast slot run --name worktree -- <cmd>`. `cast slot ls` and `cast queue`
 list each slot's holders and waiters.
+
+`change_checks` is the slot of a change run's check round, and a run waits for
+it as long as it takes, never `no_slot`. A flow that checks in one command
+station, after its review and not beside it, puts `machine_slot="change_checks"`
+on that station, whose clock starts once it holds the place. The shipped `check`
+segment does, so a repository that checks on the machine itself has the limit;
+one whose checks run on a CI pool, as codecast's own do, takes no place. A fan-out takes one
+place for its whole round: the attribute on it holds the place from before its first branch starts until only session
+branches are left (`roundPlace.ts`): a review parked on a usage limit may wait
+for hours, and it goes on without a place. A round resumed with only its
+session left takes none. The wait has no limit, spends no
+station's time and never ends `no_slot`, so a round is never run short. The
+run holds nothing while its session fixes findings, while it lands, or at a
+person's answer. Waiters start in the order they came, with two exceptions:
+a round after the run's first, or one a dead runner left, goes ahead of first
+rounds, and a run put first goes ahead of all. Only a person signed in to
+codecast puts one first (`runPlacement.putFirst`): a CLI token is refused, since
+any session or bot may hold it. It writes `round_first` on the run, whose runner reads it on its next look (30 s) and
+moves up its own ticket. The round's step on the run page says the machine,
+the place in line and who put the run first.
+
+The number is the machine's own (`cast config change_checks.per_machine <n>`),
+read again while runs wait, and its daemon reports it
+(`devices.settings.change_checks_per_machine`). With 0 the server refuses a run
+of such a flow as it starts there (`runPlacement.roundRefusal`), placed by
+`--device` or not, and names the machines that take one,
+leaving out those kept for their records. The machine asked is the one the run
+goes to: a line's pool counts such a machine as one with no room for this flow
+(`linePlacement.slotsFor`), for the sweep and a start by hand alike, and a run
+bound for the pool starts whatever the asking machine takes. A run already going
+when the number drops to 0 waits and says so.
+
+A holder's lock carries when its process started (`processStart.ts`), so a
+place is free on the next try after its runner ends, SIGKILL included, also
+when the OS has given that pid to another process.
 
 ## FL5. A Claude Code workflow becomes a flow
 

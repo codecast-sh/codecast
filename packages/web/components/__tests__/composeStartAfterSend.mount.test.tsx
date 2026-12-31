@@ -31,7 +31,7 @@ afterAll(() => {
   restoreGlobals();
 });
 
-const LB = "/Users/me/src/littlebird";
+const ML = "/Users/me/src/meadowlark";
 const CC = "/Users/me/src/codecast";
 const REAL_ID = "jx7000000000000000000000aftersnd"; // 32 chars => isConvexId
 
@@ -64,9 +64,9 @@ test("a send from a composer that stays up leaves the guessed folder alone, duri
   const st0 = useInboxStore.getState();
   useInboxStore.setState({
     currentUser: { _id: "user_after_send", name: "Tester" } as any,
-    teams: [{ _id: "tLB", name: "Littlebird" }, { _id: "tCC", name: "Codecast" }] as any,
-    recentProjects: [{ path: CC, team_id: "tCC" }, { path: LB, team_id: "tLB" }] as any,
-    machineRoster: [{ device_id: "studio", label: "Mac Studio", platform: "darwin", is_remote: false, online: true, last_seen: Date.now(), local_project_roots: [LB, CC] }] as any,
+    teams: [{ _id: "tML", name: "Meadowlark" }, { _id: "tCC", name: "Codecast" }] as any,
+    recentProjects: [{ path: CC, team_id: "tCC" }, { path: ML, team_id: "tML" }] as any,
+    machineRoster: [{ device_id: "studio", label: "Mac Studio", platform: "darwin", is_remote: false, online: true, last_seen: Date.now(), local_project_roots: [ML, CC] }] as any,
     clientState: { ...st0.clientState, ui: { ...st0.clientState.ui, modern_style: true, modern_experimental: true } } as any,
     sessions: {}, conversations: {}, drafts: {}, pendingMessages: {}, pendingSessionCreates: {}, composes: [],
   } as any);
@@ -98,30 +98,30 @@ test("a send from a composer that stays up leaves the guessed folder alone, duri
 
   // The prompt names the other workspace: the stub follows it.
   const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
-  await act(() => { typeInto(textarea, "the leave banner overlaps in littlebird"); });
-  expect(await flushUntil(() => folder(stubId) === LB)).toBe(true);
+  await act(() => { typeInto(textarea, "the leave banner overlaps in meadowlark"); });
+  expect(await flushUntil(() => folder(stubId) === ML)).toBe(true);
 
   // The guess's own move, the same write the project picker makes on a stub.
   const renames = () => calls.filter((c) => c.action === "updateSessionProject").map((c) => c.args[1]);
-  expect(renames()).toEqual([LB]);
+  expect(renames()).toEqual([ML]);
 
   // Enter: the create goes out with the guessed folder, and the draft empties.
   await act(() => { textarea.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
   await flush(100);
   const create = calls.find((c) => c.action === "createSession");
-  expect(create?.args[0]).toMatchObject({ session_id: stubId, project_path: LB });
+  expect(create?.args[0]).toMatchObject({ session_id: stubId, project_path: ML });
   expect(useInboxStore.getState().drafts[stubId]?.draft_message ?? "").toBe("");
   // While the create is in flight: the folder stays, no rename is sent, and the row is gone.
-  expect(folder(stubId)).toBe(LB);
-  expect(renames()).toEqual([LB]);
+  expect(folder(stubId)).toBe(ML);
+  expect(renames()).toEqual([ML]);
   expect(chips()).toHaveLength(0);
 
   // The create lands and the stub becomes the real row: still the guessed folder.
   landCreate();
   expect(await flushUntil(() => !!useInboxStore.getState().sessions[REAL_ID])).toBe(true);
   await flush(200);
-  expect(folder(REAL_ID)).toBe(LB);
-  expect(renames()).toEqual([LB]);
+  expect(folder(REAL_ID)).toBe(ML);
+  expect(renames()).toEqual([ML]);
   expect(chips()).toHaveLength(0);
 
   await act(() => root.unmount());

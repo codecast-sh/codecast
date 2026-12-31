@@ -10,7 +10,7 @@ import { memo, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
-import { CHROME_FONT_CAP, themedStyles } from '@/constants/Theme';
+import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { helpingTitle, type HelpingItem } from '@codecast/web/lib/priorityGlance';
 import { sessionRowStatus } from '@codecast/web/lib/priorityList';
 import { HELPING_SHOWN } from '@codecast/web/components/priorities/glance';
@@ -20,6 +20,7 @@ import { OwnerFace } from '@/components/priorities/PrioritiesToolbar';
 
 /** Memoized: the list re-renders on every key typed in its search with the same items. */
 export const HelpingOn = memo(function HelpingOn({ items }: { items: HelpingItem[] }) {
+  useTheme();
   const router = useRouter();
   const [all, setAll] = useState(false);
   if (!items.length) return null;

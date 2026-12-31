@@ -1,0 +1,36 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "the ask is no longer in the messages the check reads; only the last check's record of it is left",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Noted, the shelf order shipped. I check the delivery at 4 PM."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\" intent=\"done\">\nThe shelf order shipped this morning.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The paint samples arrived and I logged them."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe paint samples arrived.\n</session-message>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "set up an alarm for when the shop's server disk fills"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "openAsk": "Say yes or no to installing the disk alarm on the live server."
+    }
+  }
+}

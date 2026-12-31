@@ -15,12 +15,14 @@ describe("the codecast event catalog", () => {
       ["first_run_start_chosen", { start: "assistant" }],
       ["install_script_downloaded", { script: "sh" }],
       ["desktop_dmg_downloaded", { version: "1.1.100" }],
+      ["records_machine_copies", { renewed: 1, refused: 4, unread: 0 }],
       ["setup_token_generated", {}],
       ["cli_authed", { method: "setup_token" }],
       ["cli_daemon_connected", { cli_version: "1.1.100", cli_platform: "darwin-arm64" }],
       ["first_session_synced", { agent_type: "claude_code" }],
       ["first_session_synced", { agent_type: "muse" }],
       ["first_session_synced", { agent_type: "antigravity" }],
+      ["session_overview_model_call", { kind: "overview", model: "claude-opus-5-6", ok: true, estimated: false, input_tokens: 9000, output_tokens: 1200 }],
       ["nux_tour_opened", {}],
       ["nux_tour_step", { step: 2 }],
       ["nux_tour_finished", { step: 4 }],
@@ -98,6 +100,7 @@ describe("the codecast event catalog", () => {
       ["call_scribe_repair", { room: "dm", who: "me" }],
       ["call_rejoined", { attempts: 2, ms: 3400 }],
       ["call_rejoin_failed", { attempts: 9, ms: 90000 }],
+      ["scheduled_job_lag", { seconds: 1560, waiting: true }],
     ];
     for (const [name, properties] of calls) {
       const result = validateEvent(CODECAST_EVENTS, name, properties);
