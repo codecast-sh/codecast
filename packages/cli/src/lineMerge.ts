@@ -184,10 +184,42 @@ export const sleepSync: Wait = (ms) => { Atomics.wait(new Int32Array(new SharedA
 /** git's refusal when another process in the same repository holds the ref it is updating. */
 const REF_LOCK_BUSY = /cannot lock ref|\.lock': File exists/;
 
-/** `git fetch origin <refs>` in `cwd`. A merge tree is a worktree of a checkout where every session fetches origin,
+/**
+ * Those of `shas` that this repository does not hold with all of their history: the ones left to fetch.
+ *
+ * Fetching a commit that is here already is slow in a partial clone, as every codecast host's checkout is. Git then
+ * checks what is behind it, and where a commit below was fetched from another machine without its files, it reads every
+ * object of every fetched pack to see whether they may be missing: over 400 s at 14,000 packs, and the landing's fetch
+ * stops at 120 s (2026-12-31). It skips that for a commit it has just downloaded.
+ */
+export function notHeld(exec: Exec, cwd: string, shas: string[]): string[] {
+  if (!shas.length) return [];
+  const read = (...a: string[]) => { const r = exec("git", ["rev-list", ...a], cwd); return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : null; };
+  const here = new Set(read("--no-walk=unsorted", "--ignore-missing", "--missing=allow-any", ...shas) ?? []);
+  const held = shas.filter((sha) => here.has(sha));
+  const behind = held.length ? read("--missing=print", ...held, "--not", "--remotes=origin") : [];
+  return !behind || behind.some((l) => l.startsWith("?")) ? shas : shas.filter((sha) => !here.has(sha));
+}
+
+/** Of these branches, the ones a fetch is needed for: in a partial clone, one whose tip is here is only pointed at it. */
+function pointHeld(exec: Exec, cwd: string, branches: string[]): string[] {
+  const git = (...a: string[]) => exec("git", a, cwd);
+  if (git("config", "--type=bool", "--get", "remote.origin.promisor").stdout.trim() !== "true") return branches;
+  const tips = new Map(git("ls-remote", "origin", ...branches.map((b) => `refs/heads/${b}`)).stdout.split("\n").filter(Boolean)
+    .map((l) => { const [sha, ref] = l.split(/\s+/); return [ref.slice("refs/heads/".length), sha] as const; }));
+  const missing = new Set(notHeld(exec, cwd, [...new Set(tips.values())]));
+  return branches.filter((b) => {
+    const sha = tips.get(b);
+    return !sha || missing.has(sha) || git("update-ref", `refs/remotes/origin/${b}`, sha).status !== 0;
+  });
+}
+
+/** `git fetch origin <refs>` in `cwd`, for branches by name. A merge tree is a worktree of a checkout where every session fetches origin,
  *  and two fetches updating `refs/remotes/origin/<branch>` at once fail the loser on the ref's lock; that fetch is
  *  asked again after a short pause, so a station never fails a landing on another process's fetch. */
 export function fetchOrigin(exec: Exec, cwd: string, refs: string[], wait: Wait = sleepSync, tries = 5): ReturnType<Exec> {
+  refs = pointHeld(exec, cwd, refs);
+  if (!refs.length) return { status: 0, stdout: "", stderr: "" };
   let r = exec("git", ["fetch", "origin", ...refs], cwd);
   for (let i = 1; i < tries && r.status !== 0 && REF_LOCK_BUSY.test(r.stderr); i++) {
     wait(250 * i);

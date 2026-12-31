@@ -6,7 +6,7 @@
 //
 // It is a guess: a landing ahead may go red, leave or conflict. Then this one's pass still says it works with others,
 // and its turn runs CI on the batch as before.
-import { contentsHeld, fetchOrigin, undoneChanges, type Exec } from "../lineMerge.js";
+import { contentsHeld, fetchOrigin, notHeld, undoneChanges, type Exec } from "../lineMerge.js";
 import { LANDING_HOLDER, carries, landBranch, stackMates, topBranch, type LandingNote, type Mate } from "./landBatch";
 
 /** How long to wait for the holder to say what it lands (its rebase and quick tests come first), and how often to look. */
@@ -62,7 +62,8 @@ export async function trainFor(o: {
   const { base, mates } = seen;
   if (fetchOrigin(o.exec, o.at, [o.into]).status !== 0) return null;
   // By sha, with no ref of their own: a holder on this machine keeps refs of the same landings.
-  if (git("fetch", "-q", "--no-write-fetch-head", "origin", base, ...mates.map((m) => m.sha)).status !== 0) return null;
+  const missing = notHeld(o.exec, o.at, [base, ...mates.map((m) => m.sha)]);
+  if (missing.length && git("fetch", "-q", "--no-write-fetch-head", "origin", ...missing).status !== 0) return null;
   // One that does not hold the default branch is an older turn's, and lands nothing.
   if (git("merge-base", "--is-ancestor", `origin/${o.into}`, base).status !== 0) return null;
   // The holder's batch, and what landed a moment ago, stay in line until their own stations look.
