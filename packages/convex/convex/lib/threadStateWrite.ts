@@ -46,8 +46,9 @@ export async function performSetThreadState(
     // earlier station's report.
     thread_state_result: result ?? undefined,
     thread_state_result_at: result ? at : undefined,
-    // A person's answer takes the pin down, so a pin written where none stands
-    // starts over: the same ask after it is asked again, and texts again.
+    // A person's answer takes the pin down, and so does the session withdrawing
+    // it. A pin written where none stands starts over: the same ask is asked
+    // again, and texts again.
     ...(!conv.thread_state && conv.texted_ask ? { texted_ask: undefined } : {}),
   });
   // The pin keeps only the latest; this keeps the trail the priorities pass reads,

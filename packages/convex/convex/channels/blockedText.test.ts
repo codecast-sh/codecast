@@ -4,7 +4,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "../_generated/api";
 import { performSetThreadState } from "../lib/threadStateWrite";
 import { answeredThreadStateFields } from "@codecast/shared/contracts";
-import { clearCalls, drain, fakeLinq, pair, sends, sentText, world } from "./linq.testkit";
+import { clearCalls, drain, fakeLinq, json, pair, respondWith, sends, sentText, world } from "./linq.testkit";
 
 setDefaultTimeout(120_000);
 fakeLinq();
@@ -72,6 +72,25 @@ describe("a blocked session's text", () => {
     await pin(note("say go on the mockup", ""));
     await flush();
     expect(texts()).toHaveLength(1);
+  });
+
+  test("keeps a command that ends the ask", async () => {
+    const { pin, flush, texts } = await blockedWorld();
+    await pin(note("run `gh auth login`", ""));
+    await flush();
+    expect(texts()).toEqual(["Billing fix needs you: run gh auth login"]);
+  });
+
+  test("an ask whose text failed to deliver is texted again at the next pin", async () => {
+    const { pin, flush, texts } = await blockedWorld();
+    respondWith((c) => (c.path.endsWith("/messages") ? json({ error: "refused" }, 400) : null));
+    await pin(note("say go on the mockup", ""));
+    await flush();
+    respondWith(null);
+    clearCalls();
+    await pin(note("say go on the mockup", "Still waiting."));
+    await flush();
+    expect(texts()).toEqual(["Billing fix needs you: say go on the mockup"]);
   });
 
   test("the same ask after the person answered is a new one", async () => {
