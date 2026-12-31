@@ -3,6 +3,8 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { syncOnce } from "./engine.js";
+import { FOLDER, fakeServer } from "./engine.testkit.js";
 import { startDataSyncLoop, type DataSyncLoop } from "./loop.js";
 
 let loop: DataSyncLoop | undefined;
@@ -51,4 +53,41 @@ test("a file written in a synced folder starts a pass", async () => {
   fs.writeFileSync(path.join(home, "shared", "a.txt"), "one");
   await until(() => passes.length === 2);
   expect(passes.length).toBe(2);
+}, 30_000);
+
+test("a file written on one machine reaches another in seconds, with the minute tick far off", async () => {
+  const server = fakeServer();
+  const loops = new Map<string, DataSyncLoop>();
+  const machine = (id: string) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), `data-sync-${id}-`));
+    dirs.push(home);
+    fs.mkdirSync(path.join(home, FOLDER), { recursive: true });
+    const stateDir = path.join(home, "state");
+    const inner = server.forDevice(id);
+    // The commit moves the head, which the server's subscription tells every machine.
+    const api = { ...inner, commit: async (c: Parameters<typeof inner.commit>[0]) => {
+      const r = await inner.commit(c);
+      for (const l of loops.values()) l.remoteHead({ seq: r.seqs.at(-1)!, device_id: id });
+      return r;
+    } };
+    loops.set(id, startDataSyncLoop({
+      shouldRun: () => true, log: () => {}, deviceId: id, firstTickMs: 1, stateDir, home, minGapMs: 0,
+      startPass: () => {
+        const c = Object.assign(new EventEmitter(), { kill: () => true });
+        void syncOnce({ home, stateDir, api }).then(() => c.emit("close"), (e) => c.emit("error", e));
+        return c as any;
+      },
+    }));
+    return path.join(home, FOLDER, "a.txt");
+  };
+  const [a, b] = [machine("a"), machine("b")];
+  try {
+    await Bun.sleep(1_000);
+    for (const l of loops.values()) l.remoteHead({ seq: -1, device_id: null });
+    const began = Date.now();
+    fs.writeFileSync(a, "one");
+    await until(() => fs.existsSync(b));
+    expect(fs.readFileSync(b, "utf8")).toBe("one");
+    console.log(`reached the other machine in ${Date.now() - began} ms`);
+  } finally { for (const l of loops.values()) l.stop(); }
 }, 30_000);
