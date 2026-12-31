@@ -1,3 +1,5 @@
+import { INLINE_REPLY_NOTE } from '../../../../shared/contracts/triggerLifecycle';
+import { parseScheduledTask } from '../../../../shared/contracts/roleCard';
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -323,6 +325,14 @@ describe('guidance priorities and orchestrators', () => {
     expect(moment!.text).toContain('Go');
     expect(moment!.text).toContain('Notes: ships Monday');
     expect(moment!.text).not.toContain(fillBrief(orchestrator).slice(0, 80));
+  });
+
+  test("a trigger's prompt arrives in the frame the server writes, the note for a run in a conversation included", async () => {
+    const o = await sent({ captured_at: '', request: 'Read the status file.', trigger: { short_id: 'tr-42', title: 'Watch' } });
+    expect(parseScheduledTask(o.prompt.slice(0, o.prompt.indexOf('</scheduled-task>') + '</scheduled-task>'.length))).toMatchObject({ title: 'Watch', trigger: 'tr-42' });
+    expect(o.prompt).toContain('Read the status file.');
+    expect(o.prompt).toContain(INLINE_REPLY_NOTE);
+    expect(o.promptSha).not.toBe((await sent({ captured_at: '', request: 'Read the status file.' })).promptSha);
   });
 
   test("an orchestrator's run opens as the server sends it, over a record that freezes every read", async () => {
