@@ -20,6 +20,7 @@ export function convexDataSyncApi(o: { convexUrl: string; apiToken: string; devi
     changes: (since) => query("dataSync:changes", { since }),
     knownContents: (shas) => (shas.length ? query("dataSync:knownContents", { shas }) : Promise.resolve([])),
     commit: (changes) => mutate("dataSync:commit", { device_id: o.deviceId, changes }),
+    holdState: () => query("dataSync:holdState", {}),
     heldTotals: () => query("dataSync:heldTotals", {}),
     heldPage: (cursor) => query("dataSync:heldChanges", { cursor }),
     heldFile: (id) => query("dataSync:heldFile", { id }),

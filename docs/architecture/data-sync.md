@@ -27,7 +27,9 @@ While one of a person's machines is reserved with a purpose that starts with "re
 - A deletion or a changed file leaves the row as it is and goes on the held list (`data_sync_held`) with the machine that sent it. No other machine receives it.
 - The reserved machine's own token is refused, so its files stay as they are.
 
-The first commit or folder declaration under such a reservation writes the hold onto the person's folder rows, and it then lasts until it is switched off by hand (`setHold`), also after the reservation is removed. After that, a machine gets the new files from the hold and everything written since the switch. What was held is not carried out.
+The first commit or folder declaration under such a reservation writes the hold onto the person's folder rows, and it then lasts until it is switched off by hand (`setHold`), also after the reservation is removed. After that, a machine gets the new files from the hold and everything written since the switch. What was held is not carried out. `data_sync_switches` keeps every switch, and `cast datasync hold` prints them.
+
+A held deletion stays open until the file comes back on the machine that deleted it. An edit or a resend from another machine does not close it.
 
 A row counts as new only while its `new_seq` equals its `seq`. A backend without the hold gives a row a new `seq` when it rewrites it, so the row stops being new and the hold keeps it back.
 
