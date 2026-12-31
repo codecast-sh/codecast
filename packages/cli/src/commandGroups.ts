@@ -61,8 +61,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
   cast datasync        the shared folders: where, declared by which repo, how much
   cast datasync now    sync them now (the daemon does within seconds of a change)
   cast datasync add <dir>   share a folder under $HOME without a repo declaring it
-  cast datasync hold        whether only new files are passed on right now, and who switched that when
-  cast datasync held        deletions and changes the server kept back instead of passing on
+  cast datasync held        deletions and changes kept back while only new files are passed on (cast datasync hold)
   cast datasync get <id>    download the file one of those entries names
 
 A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/<tool>/<dir>"].`,
