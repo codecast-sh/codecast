@@ -36,7 +36,7 @@ import { cloudPlacementFor,
 } from "@codecast/shared/contracts";
 import { forkedFromDetails } from "./lib/forkedFromDetails";
 import { SHARE_LINK_CONVERSATION_FIELDS } from "./lib/shareLinkFields";
-import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
+import { bornRunProfile, codexProfileCarry, codexProfileForkTarget, runBirthArgs, runsCodexFor } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
 import { claudeAccountFork, claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, noMemoryTarget, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
@@ -1432,10 +1432,7 @@ export const createConversation = mutation({
     // and teammates get a "started coding" push for it.
     is_subagent: v.optional(v.boolean()),
     runs_in_parent: v.optional(v.boolean()), // the daemon's word (lib/runsInParentStamp)
-    // The trigger this transcript is a spawned run of (the daemon's scheduler
-    // started it), so the row is born nested (stampRunConversation) instead
-    // of being a loose inbox card until the run is linked.
-    agent_task_id: v.optional(v.id("agent_tasks")),
+    ...runBirthArgs,
     agent_team_name: v.optional(v.string()),
     agent_name: v.optional(v.string()),
     // Device id of the daemon syncing this transcript. The transcript (and any
@@ -1648,6 +1645,7 @@ export const createConversation = mutation({
       worktree_path: args.worktree_path,
       worktree_status: args.worktree_status,
       subagent_description: args.subagent_description,
+      ...bornRunProfile(args, !!args.agent_task_id && await runsCodexFor(ctx, args.user_id, args.agent_task_id)),
     });
     // Set short_id for O(1) lookup by truncated ID
     await ctx.db.patch(conversationId, {

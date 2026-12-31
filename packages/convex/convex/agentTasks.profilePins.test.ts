@@ -40,12 +40,15 @@ describe("--profile on a new trigger is the profile of the client it runs", () =
     ]);
   });
 
-  test("a profile on a codex trigger is refused with the reason, on a client with no profiles it says what a profile is for, and nothing is stored", async () => {
+  test("a codex trigger stores a Codex profile, a client with no profiles is told what a profile is for, and a name no profile has is refused", async () => {
     const w = await pinWorld([]);
-    await expect(create(w, { agent_type: "codex", profile: "work" })).rejects.toThrow(/codex trigger cannot run under a Codex profile yet.*machine's own login/);
-    await expect(create(w, { agent_type: "codex", codex_profile: "work" })).rejects.toThrow(/machine's own login/);
+    const byFlag = idOf(await create(w, { agent_type: "codex", profile: "work" }));
+    const byField = idOf(await create(w, { agent_type: "codex", codex_profile: "work-2" }));
+    expect(pinsOf(await taskIn(w, byFlag))).toEqual([undefined, undefined, "work", undefined]);
+    expect(pinsOf(await taskIn(w, byField))).toEqual([undefined, undefined, "work-2", undefined]);
     await expect(create(w, { agent_type: "cursor", profile: "go" })).rejects.toThrow(/cursor runs take no Claude provider profile/);
-    expect(await stored(w)).toHaveLength(0);
+    await expect(create(w, { agent_type: "codex", profile: "Not A Profile" })).rejects.toThrow(/not a profile id/);
+    expect(await stored(w)).toHaveLength(2);
   });
 
   test("a profile of the other client, a name no profile has and a profile beside an account are refused", async () => {
@@ -83,8 +86,8 @@ describe("--profile on a new trigger is the profile of the client it runs", () =
 
   test("the web's create says it in plain words, with no flag in them", async () => {
     const w = await pinWorld([]);
-    const refusal = await w.as.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", run_at: T0 + 60_000, agent_type: "codex", codex_profile: "work" }).catch((e: Error) => e.message);
-    expect(refusal).toMatch(/cannot run under a Codex profile yet/);
+    const refusal = await w.as.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", run_at: T0 + 60_000, agent_type: "opencode", claude_profile: "claude-go" }).catch((e: Error) => e.message);
+    expect(refusal).toMatch(/take no Claude provider profile/);
     expect(refusal).not.toMatch(/--/);
     const made = await w.as.mutation(api.agentTasks.webCreate, { prompt: "p", schedule_type: "once", run_at: T0 + 60_000, agent_type: "opencode", opencode_profile: "go" });
     expect((await taskIn(w, idOf(made))).opencode_profile).toBe("go");
@@ -131,8 +134,8 @@ describe("an edit of the agent or the profile", () => {
     await edit(w, byDefinition, { profile: "go" });
     expect(pinsOf(await taskIn(w, byDefinition))).toEqual([undefined, undefined, undefined, "go"]);
     const codex = idOf(await create(w, { agent_type: "codex" }));
-    await expect(edit(w, codex, { profile: "work" })).rejects.toThrow(/cannot run under a Codex profile yet/);
-    expect((await taskIn(w, codex)).codex_profile).toBeUndefined();
+    await edit(w, codex, { profile: "work" });
+    expect(pinsOf(await taskIn(w, codex))).toEqual([undefined, undefined, "work", undefined]);
   });
 
   test("the web's edit of anything else keeps a profile it has no way to set, and the history names the field and keeps the old value for the owner", async () => {

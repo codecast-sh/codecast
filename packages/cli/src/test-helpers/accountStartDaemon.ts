@@ -30,7 +30,7 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
   const cut = await cutDaemon([
     "startFreshSessionForDelivery", "missingPaneAgent", "launchBlankAgentPane", "blankLaunchAccount", "executeCommandBatch", "executeRemoteCommand",
     "forgetProcessedCommand", "primeCommandClaims", "takePrimedClaim", "agentSwitchConversationId", "sessionStartConversationId",
-    "refusedStartRun", "SAFE_ARG_RE", "buildBlankLaunchArgs", "sanitizeBinaryArgs", "validatePath", "getInitialManagedSessionId", "startedSessionGuard", "noteStartedSession",
+    "refusedStartRun", "SAFE_ARG_RE", "buildBlankLaunchArgs", "sanitizeBinaryArgs", "validatePath", "getInitialManagedSessionId", "startedSessionGuard", "noteStartedSession", "codexThreadStartDeps", "codexThreadBindDeps",
   ], {
     processedCommandIds: new Set(), processedPollCommandIds: new Set(), DETACHED_COMMANDS: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
     primedClaims: new Map(), pendingAgentSwitches: new Map(), pendingSessionStarts: new Map(), startedSessionTmux: new Map(),
@@ -45,7 +45,7 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
     teardownConversationBackendsLive: async (id: string) => { cut.startedSessionTmux.delete(id); return {}; },
     appServerConversations: threads, registerAppServerConversation: (id: string, thread: string) => { threads.set(id, thread); },
     readyCodexAppServer: async () => (opts.codexServer ? { threadStart: async () => ({ thread: { id: "thread-1" } }) } : null),
-    buildCodexStableContext: async () => null, startCodexThreadThenRecordStableContext: (start: () => Promise<unknown>) => start(), replyStreamFragment: async () => "", waitingLaunchPrompt: async () => null,
+    buildCodexStableContext: async () => null, recordStableContext: async () => {}, startCodexThreadThenRecordStableContext: (start: () => Promise<unknown>) => start(), replyStreamFragment: async () => "", waitingLaunchPrompt: async () => null,
     markLaunched: () => {}, disclaimPrefix: () => "", chooseClaudeBackend: () => (opts.sdk ? "sdk" : "tmux"), ensureStableHookForLaunch: () => {},
     setTmuxSessionOption: async () => {}, stampCodexPaneAccount: async () => {}, touchHostActivity: () => {}, discoverAndLinkSession: async () => {},
     USER_RESUME: {}, STARTED_SESSION_BOOT_WINDOW_MS: 120_000, mayReconstituteResumeTranscript: () => true, claudeProfileProblem: async () => undefined, folderFetchFailures: { forgetConversation: () => {} },

@@ -347,7 +347,7 @@ export type LaunchDecision = "applies" | "refuses" | "exempt";
 /** `launches`: how many launch primitives the function holds (the guard counts them). A new one added to it fails the guard until someone has read it and changed the number. */
 export interface LaunchPath { file: string; fn: string; decision: LaunchDecision; launches: number; why: string }
 export const LAUNCH_PATHS: readonly LaunchPath[] = [
-  { file: "daemon.ts", fn: "executeRemoteCommand", decision: "applies", launches: 3, why: "start_session: tmux for every client, the Claude SDK host, the Codex thread, and the Codex fork; cloud and remote machines run this same command" },
+  { file: "daemon.ts", fn: "executeRemoteCommand", decision: "applies", launches: 2, why: "start_session: tmux for every client, the Claude SDK host, and the Codex fork (its Codex thread is codexThreadStart.ts, below); cloud and remote machines run this same command" },
   { file: "daemon.ts", fn: "startClaudeSdkSession", decision: "exempt", launches: 1, why: "the SDK host's env arrives in stableEnvVars from executeRemoteCommand and startSdkResumed, both listed here; a host revived from its saved spec asks again through the backend's launchEnv dep" },
   { file: "daemon.ts", fn: "startGrokDirectSession", decision: "applies", launches: 1, why: "Grok's direct host" },
   { file: "daemon.ts", fn: "switchConversationBackend", decision: "exempt", launches: 0, why: "a backend switch starts the other backend through startSdkResumed (the SDK host) or autoResumeSessionInner (a pane), and each asks again" },
@@ -356,6 +356,8 @@ export const LAUNCH_PATHS: readonly LaunchPath[] = [
   { file: "daemon.ts", fn: "resumeLaunchLine", decision: "applies", launches: 1, why: "the line a resume types, with the flag read for it" },
   { file: "daemon.ts", fn: "autoResumeSessionInner", decision: "applies", launches: 0, why: "the resume of a session in a pane, for every client" },
   { file: "daemon.ts", fn: "rehydratePersistedAppServerThreads", decision: "applies", launches: 1, why: "a Codex thread resumed after a restart" },
+  { file: "daemon.ts", fn: "codexThreadLastTurn", decision: "applies", launches: 1, why: "asks a Codex thread how its last turn went after a restart, by a resume that leaves the thread loaded" },
+  { file: "codexThreadStart.ts", fn: "createCodexThread", decision: "applies", launches: 1, why: "the Codex thread of a start_session (the row's flag) and of a trigger's run under a Codex profile (the flag of the session that set the trigger): the caller must pass it" },
   { file: "daemon.ts", fn: "recoverBlankCodexForDelivery", decision: "applies", launches: 1, why: "a Codex thread started blank for a delivery" },
   { file: "daemon.ts", fn: "launchBlankAgentPane", decision: "applies", launches: 1, why: "a blank pane for a delivery or a resume with nothing to resume" },
   { file: "daemon.ts", fn: "main", decision: "refuses", launches: 0, why: "the fenced execution runtime (CODECAST_FENCED_EXECUTION_V1, off by default) refuses a session without memory before any effect" },

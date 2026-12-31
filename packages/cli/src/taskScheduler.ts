@@ -15,7 +15,8 @@ import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
 import { placeTranscriptOrProblem } from "./transcriptCopies.js";
-import { lostRunAgent, markTriggerRun, runAgentMayLive, runPaneFinished } from "./triggerPane.js";
+import { startableDue } from "./triggerDue.js";
+import { lostRunAgent, markTriggerRun, profileRunPane, runAgentMayLive, runPaneFinished } from "./triggerPane.js";
 import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey, type RunReceipt } from "./triggerPane.js";
 export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
@@ -26,6 +27,8 @@ import { markClaudeSessionLive } from "./ccLiveGate.js";
 import { rememberFixedPin } from "./profileShared.js";
 import { definitionGoneReason } from "@codecast/shared/contracts/triggerAgent";
 import type { PreparedRunLaunch } from "./triggerRunLaunch.js";
+import type { CodexRunHost, ProfileRunRecord } from "./codexTriggerRun.js";
+import type { HeldProfileRun, ProfileRuns } from "./codexRunScheduler.js";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
 import { formatScheduledTask, watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_ENV, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
@@ -53,24 +56,7 @@ const POLL_STALE_MS = 2 * 60_000;
 const REGISTER_WAIT_MS = 30_000;
 /** The most a shutdown waits for the backend to take back the firings that never started. */
 const HAND_BACK_MS = 1_500;
-/** While the machine is "over", a due run waits for room, but no longer than this: the level holds as long as any
- *  session is confined, so a Mac running hundreds of sessions can stay "over" all day (44 triggers up to 12 hours
- *  late, the Union line's slot governor among them, 2026-10-26). */
-export const TRIGGER_STARVE_MS = 30 * 60_000;
-
-/** The due runs a poll may start: all of them with room; at "over", gated watches plus the oldest other run, once it has
- *  waited TRIGGER_STARVE_MS. A run started so is unattended, so the governor confines it like any other. */
-export function startableDue<T extends { run_at?: number } & Parameters<typeof watchPrecheckDue>[0]>(due: readonly T[], admitted: boolean, now: number): T[] {
-  if (admitted) return [...due];
-  const starts: T[] = [];
-  let oldest: T | undefined;
-  for (const task of due) {
-    if (watchPrecheckDue(task)) starts.push(task);
-    else if (task.run_at !== undefined && now - task.run_at >= TRIGGER_STARVE_MS && task.run_at < (oldest?.run_at ?? Infinity)) oldest = task;
-  }
-  if (oldest) starts.push(oldest);
-  return starts;
-}
+export { TRIGGER_STARVE_MS, startableDue } from "./triggerDue.js";
 
 interface TrackedRun {
   taskId: string;
@@ -80,6 +66,8 @@ interface TrackedRun {
   // Claude session UUID assigned to this run via `--session-id`, so completion
   // can link the run's conversation back to the task. Undefined for codex runs.
   runSessionUuid?: string;
+  /** A run under a Codex profile is a thread in the profile's app-server, not a pane (codexTriggerRun): what is kept of it. */
+  appServer?: ProfileRunRecord;
 }
 
 interface RunningTask extends TrackedRun {
@@ -112,7 +100,7 @@ function readSavedRuns(file: string): SavedRuns | null {
   }
 }
 
-interface TaskSchedulerConfig {
+export interface TaskSchedulerConfig {
   syncService: SyncService;
   config: Config;
   log: (msg: string, level?: "debug" | "info" | "warn" | "error") => void;
@@ -120,6 +108,10 @@ interface TaskSchedulerConfig {
   runsFile?: string;
   /** Creates the run's session on the server before its agent starts (triggerRunRegister.ts). */
   registerRun?: RegisterTriggerRun;
+  /** The daemon's side of a Codex run under a profile; a daemon without it fails such a run. */
+  codexRunHost?: () => Promise<CodexRunHost>;
+  /** Ends the daemon's own recovery of a Codex conversation's turn. Apart from the host, which needs a running app-server. */
+  settleCodexRun?: (conversationId: string) => Promise<void>;
 }
 
 export class TaskScheduler {
@@ -145,9 +137,14 @@ export class TaskScheduler {
   private skipLogged = new Set<string>();
   private runsFile: string;
   private adoptable: TrackedRun[];
+  private codexRunHost?: () => Promise<CodexRunHost>;
+  private settleCodexRun?: (conversationId: string) => Promise<void>;
+  private runs?: Promise<ProfileRuns>;
 
-  constructor({ syncService, config, log, runsFile, registerRun }: TaskSchedulerConfig) {
+  constructor({ syncService, config, log, runsFile, registerRun, codexRunHost, settleCodexRun }: TaskSchedulerConfig) {
     this.registerRun = registerRun;
+    this.codexRunHost = codexRunHost;
+    this.settleCodexRun = settleCodexRun;
     this.runsFile = runsFile ?? codecastPath("trigger-runs.json");
     const saved = readSavedRuns(this.runsFile);
     this.daemonId = saved?.daemonId ?? crypto.randomUUID();
@@ -170,7 +167,7 @@ export class TaskScheduler {
     // while no daemon was watching.
     for (const run of this.adoptable) {
       this.log(`Adopting run of task ${run.taskId} in ${run.tmuxSession}`);
-      this.track(run);
+      this.adoptRun(run);
     }
     this.adoptable = [];
     this.saveRuns();
@@ -199,6 +196,7 @@ export class TaskScheduler {
       markTriggerRun(task, false);
     }
     this.running.clear();
+    void this.runs?.then((r) => r.stopAll());
     this.log("Stopped");
   }
 
@@ -434,6 +432,8 @@ export class TaskScheduler {
     // A run is a child of the session that set the trigger and takes its no-memory flag, asked of the server at each run.
     const memory = await (await import("./noMemoryLaunch.js")).triggerRunMemory(this.syncService, task.created_by_conversation_id ?? task.originating_conversation_id, agentType, this.log, stableLaunchMode(this.config?.stable_mode) === null);
     if (memory.refused) { await this.syncService.failTaskRun(task._id, this.daemonId, memory.refused); return false; }
+    // A Codex profile's run is a thread in its own app-server: no pane, which would start codex on the machine's own login.
+    if (launched.codexProfile) return (await this.profileRuns()).start(task, launched.codexProfile, prompt, cwd, memory);
 
     const parked = agentType === "claude" ? task.parked_run_session_uuid : undefined;
     const { problem } = parked ? placeTranscriptOrProblem({ sessionId: parked, cwd, log: (line) => this.log(line) }) : {};
@@ -516,6 +516,26 @@ export class TaskScheduler {
     // Alive and tracked: the beat tells the server a parked run it handed over was taken, which it keeps until then for a launch that fails.
     if (task.parked_run_session_uuid) await this.syncService.renewTaskLease(task._id, this.daemonId).catch(() => null);
     return true;
+  }
+
+  /** A run a previous daemon left: held as any run is, and a run under a Codex profile is picked up from its record besides (its beat finds it again if its host is not there yet). */
+  private adoptRun(run: TrackedRun): void {
+    this.track(run);
+    if (run.appServer) void this.profileRuns().then((r) => r.adopt(run as HeldProfileRun)).catch((err) => this.log(`Could not follow the run of task ${run.taskId}: ${err instanceof Error ? err.message : String(err)}`, "warn"));
+  }
+
+  private profileRuns(): Promise<ProfileRuns> {
+    return this.runs ??= import("./codexRunScheduler.js").then(({ ProfileRuns }) => new ProfileRuns({
+      host: async () => { if (!this.codexRunHost) throw new Error("this daemon cannot start a Codex run in its profile's app-server"); return this.codexRunHost(); },
+      settle: async (id) => this.settleCodexRun?.(id),
+      sync: this.syncService, daemonId: this.daemonId, log: this.log, register: this.registerRun, confirmMs: FINISH_CONFIRM_MS,
+      untilAnswered: (what, call) => this.untilAnswered(what, call), release: (id) => this.cleanupTask(id),
+      hold: (run) => { // a run the scheduler let go, or never started, is not taken up again by a late answer
+      const held = this.running.get(run.taskId);
+      if (held) { held.appServer = run.appServer; this.saveRuns(); } else if (this.starting.has(run.taskId)) this.track({ ...run, tmuxSession: profileRunPane(run.taskId) });
+    },
+      keepLease: (id) => { let lost = false; const timer = setInterval(() => void this.syncService.renewTaskLease(id, this.daemonId).then((ok) => { if (ok === false) lost = true; }, () => null), HEARTBEAT_INTERVAL_MS); return { stop: () => clearInterval(timer), lost: () => lost }; },
+    }));
   }
 
   private track(run: TrackedRun): void {
@@ -683,6 +703,10 @@ export class TaskScheduler {
   private async checkTaskCompletion(taskId: string): Promise<void> {
     const entry = this.running.get(taskId);
     if (!entry) return;
+    if (entry.appServer) {
+      if (await (await this.profileRuns()).check(entry as HeldProfileRun)) this.cleanupTask(taskId);
+      return;
+    }
     if (!entry.runSessionUuid) {
       entry.runSessionUuid = [...liveRunTasks].find(([key, receipt]) =>
         !key.startsWith("prompt:") && receipt.taskId === taskId && receipt.at >= entry.startedAt - 5_000
@@ -748,6 +772,7 @@ export class TaskScheduler {
       clearInterval(entry.heartbeatTimer);
       this.running.delete(taskId);
       markTriggerRun(entry, false);
+      void this.runs?.then((r) => r.stop(taskId));
       this.saveRuns();
       this.clearRunFiles();
     }

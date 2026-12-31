@@ -16,6 +16,8 @@ export interface TriggerRunRegistration {
   sessionId: string;
   cwd: string;
   prompt: string;
+  /** A Codex run under a profile: the profile and model its thread started under (its session is the thread, not a Claude uuid). */
+  codex?: { profile: string; model?: string };
 }
 
 /** Creates the run's row and returns its id, or nothing when it may not have one. Throws when the server did not answer. */
@@ -30,7 +32,7 @@ export function triggerRunRegistrar(deps: {
   gitInfo: (cwd: string) => Promise<CreateConversationParams["gitInfo"]>;
   log: (msg: string) => void;
 }): RegisterTriggerRun {
-  return async ({ taskId, sessionId, cwd, prompt }) => {
+  return async ({ taskId, sessionId, cwd, prompt, codex }) => {
     const config = deps.config();
     if (!config.user_id) return undefined;
     const refusal = launchScopeRefusal(cwd, config);
@@ -46,13 +48,15 @@ export function triggerRunRegistrar(deps: {
         userId: config.user_id,
         teamId: config.team_id,
         sessionId,
-        agentType: "claude_code",
+        agentType: codex ? "codex" : "claude_code",
         projectPath: cwd,
         title: generateTitleFromMessage(prompt),
         startedAt: Date.now(),
         // The repository decides who may see the session, so the row is never created without it.
         gitInfo: await deps.gitInfo(cwd),
-        cliFlags: RUN_CLI_FLAGS,
+        cliFlags: codex ? undefined : RUN_CLI_FLAGS,
+        codexProfile: codex?.profile,
+        codexProfileModel: codex?.model,
         runsInParent: false,
         agentTaskId: taskId,
       });
