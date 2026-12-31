@@ -28,6 +28,7 @@ import { useCoarseNow, useNowWhen } from "../hooks/useCoarseNow";
 import { formatCallTime, formatCountdown, HIBERNATED_COPY, personalSettingOn } from "@codecast/shared/contracts";
 import { parseLimitResetAt } from "../lib/limitReset";
 import { pendingImageUploads, persistDraftImages, restoreDraftImages, settleDraftImageUpload, staleDraftPreviewIds } from "../lib/draftImages";
+import { trackUpload } from "../lib/pendingUploads";
 import { cancelPendingSend } from "../lib/cancelPendingSend";
 import { cancelDraftWrite, scheduleDraftWrite } from "../lib/pendingDraftWrites";
 import { isResentCopyOfSentMessage } from "../lib/staleDraft";
@@ -1354,7 +1355,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       clearImageByPreview(previewUrl);
       return null;
     })();
-    pendingImageUploads.set(previewUrl, promise);
+    trackUpload(previewUrl, file, promise);
     return previewUrl;
   }, [convex, conversationId, addImagePlaceholder, clearImageByPreview]);
 

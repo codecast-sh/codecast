@@ -101,6 +101,7 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
   // the disk cache's owner once the anchor is read, replaced when a clear
   // installs a new owner.
   const memoryPrincipal = useRef<string | null | undefined>(undefined);
+  const heldThisLaunch = useRef(false);
   const [outboxReadySubject, setOutboxReadySubject] = useState<string | null>(null);
   const [outboxFailure, setOutboxFailure] = useState<{
     subject: string;
@@ -114,6 +115,12 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
   // effect cleanup while an old retry is still in flight.
   if (memoryPrincipal.current === undefined && bootPrincipal !== undefined) {
     memoryPrincipal.current = bootPrincipal;
+  }
+  // Launched with nobody signed in, the store was served nothing: even the
+  // account this phone last held reads its cache again when it signs in.
+  if (trustedPrincipalId) heldThisLaunch.current = true;
+  if (bootPrincipal !== undefined && !isLoading && !accessIdentity && !heldThisLaunch.current) {
+    memoryPrincipal.current = null;
   }
   // Clear on PRINCIPAL change only. The old subject-keyed clear fired on every
   // boot's null → subject transition and wiped the cache SQLite hydration had

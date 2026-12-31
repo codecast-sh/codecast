@@ -15,6 +15,7 @@
 // session stub the mounted ComposeView reports back, so the slice can tell an
 // empty composer from one holding a draft. Ephemeral UI state (raw set), like
 // the palette toggle.
+import { draftContent } from "../lib/draftContent";
 import type { DraftImageRow } from "../lib/draftImages";
 import { flushDraftWrite } from "../lib/pendingDraftWrites";
 import { isConvexId } from "../lib/entityLinks";
@@ -135,11 +136,7 @@ export function composeDraftContent(
   state: { drafts: Record<string, any> },
   id: string | null | undefined,
 ): { text: string; images: DraftImageRow[] } | null {
-  if (!id) return null;
-  const d = state.drafts[id];
-  const text = typeof d?.draft_message === "string" ? d.draft_message.trim() : "";
-  const images = Array.isArray(d?.draft_image_storage_ids) ? (d.draft_image_storage_ids as DraftImageRow[]) : [];
-  return text || images.length > 0 ? { text, images } : null;
+  return id ? draftContent(state.drafts[id]) : null;
 }
 
 /** The newest kept compose draft no open composer holds: a local stub

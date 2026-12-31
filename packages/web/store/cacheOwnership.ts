@@ -1,6 +1,8 @@
 import type Dexie from "dexie";
 import { authPrincipal } from "../lib/authPrincipal";
+import { askedToSignOut } from "../lib/signedOutMark";
 import { recordCacheEvent } from "./cacheEvents";
+import { countFiledInput, restoreKeptInput } from "./keptInput";
 
 // -- Cache ownership --
 //
@@ -28,14 +30,26 @@ import { recordCacheEvent } from "./cacheEvents";
 // wipe a healthy cache). Every purge and every refusal is recorded
 // (store/cacheEvents.ts).
 
-const OWNER_STAMP_KEY = "cacheOwner";
+//
+// What an account typed is filed under it (store/keptInput.ts) and belongs to
+// it whatever the rest of the disk holds: with nobody signed in it is no reason
+// to purge, and it goes back in place when that account signs in.
+
+export const OWNER_STAMP_KEY = "cacheOwner";
+export const ownerStampRow = (principal: string | null, reason: string) =>
+  ({ key: OWNER_STAMP_KEY, value: { principal, at: Date.now(), reason } satisfies OwnerStamp });
+
+/** Whether the disk's own evidence names `principal` as its owner, and nobody else. */
+export function diskNames(principal: string, evidence: { stamp: any; user: any }): boolean {
+  const named = [evidence.stamp?.principal, evidence.user?._id].filter((p) => typeof p === "string");
+  return named.length > 0 && named.every((p) => p === principal);
+}
 type OwnerStamp = { principal: string | null; at: number; reason: string };
 
 export type CacheOwnershipDeps = {
-  db: Dexie & { meta: Dexie.Table<{ key: string; value: any }, string> };
+  db: Parameters<typeof countFiledInput>[0];
   sessions: Dexie.Table<any, string> | undefined;
-  pendingInputPrefix: string;
-  purge: (opts: { keepPendingInputFor: string | null; reason: string; detail: Record<string, unknown> }) => Promise<void>;
+  purge: (opts: { keepPendingInputFor: string | null; signedOut: boolean; reason: string; detail: Record<string, unknown> }) => Promise<void>;
   onServed: () => void;
 };
 
@@ -58,7 +72,7 @@ export function createCacheOwnership(deps: CacheOwnershipDeps) {
 
   async function writeOwnerStamp(principal: string | null, reason: string): Promise<void> {
     try {
-      await deps.db.meta.put({ key: OWNER_STAMP_KEY, value: { principal, at: Date.now(), reason } satisfies OwnerStamp });
+      await deps.db.meta.put(ownerStampRow(principal, reason));
     } catch (error) {
       recordCacheEvent("ownership-unreadable", { step: "write-stamp", reason, error: String(error) });
     }
@@ -79,7 +93,7 @@ export function createCacheOwnership(deps: CacheOwnershipDeps) {
       // one read transaction so all of them see the same snapshot.
       return await deps.db.transaction("r", sessions ? [deps.db.meta, sessions] : [deps.db.meta], async () => {
         const meta = await deps.db.meta.count();
-        const own = principal ? await deps.db.meta.where("key").startsWith(`${deps.pendingInputPrefix}${principal}:`).count() : 0;
+        const own = await countFiledInput(deps.db, principal);
         const stamp = await deps.db.meta.where("key").equals(OWNER_STAMP_KEY).count();
         const rows = sessions ? await sessions.count() : 0;
         return meta - own - stamp + rows;
@@ -87,6 +101,19 @@ export function createCacheOwnership(deps: CacheOwnershipDeps) {
     } catch {
       return null;
     }
+  }
+
+  // Once the disk holds nothing of anyone else's, what this account had typed
+  // when its last sign-in ended goes back in place, and the disk is theirs.
+  async function restore(principal: string): Promise<boolean> {
+    try {
+      if (!(await restoreKeptInput(deps.db, principal, ownerStampRow(principal, "restored")))) return false;
+    } catch (error) {
+      recordCacheEvent("ownership-unreadable", { step: "restore-input", principal, error: String(error) });
+      return false;
+    }
+    deps.onServed();
+    return true;
   }
 
   // Disk ownership is decided by the disk alone. A caller's own idea of who is
@@ -126,7 +153,9 @@ export function createCacheOwnership(deps: CacheOwnershipDeps) {
     }
     if (foreign === 0) {
       // Nothing on disk but the principal's own pending input: a fresh cache.
-      if (principal !== null) await writeOwnerStamp(principal, "fresh");
+      if (principal === null) return null;
+      if (await restore(principal)) return principal;
+      await writeOwnerStamp(principal, "fresh");
       return null;
     }
     const reason = others.length > 0 ? "another-owner"
@@ -134,8 +163,12 @@ export function createCacheOwnership(deps: CacheOwnershipDeps) {
       : evidence.stamp === null ? "signed-out-residue"
       : "no-owner-recorded";
     const detail = { reason, principal, stamp: evidence.stamp === undefined ? "absent" : evidence.stamp ?? "signed-out", user: evidence.user, foreignRows: foreign, tokenState };
-    await deps.purge({ keepPendingInputFor: principal, reason, detail });
-    return null;
+    // A window closed as its sign-in ended leaves the whole cache behind with nobody signed in: its one owner's
+    // typed input is kept for them, unless they signed out themselves.
+    const owner = named[0];
+    const left = principal === null && owner !== undefined && named.every((p) => p === owner) && !askedToSignOut(owner) ? owner : null;
+    await deps.purge({ keepPendingInputFor: principal ?? left, signedOut: principal === null, reason, detail });
+    return principal !== null && await restore(principal) ? principal : null;
   }
 
   /** The principal the disk cache may be served to, or null when it must not be

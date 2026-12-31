@@ -67,6 +67,7 @@ import { afterCommit, deleteRow, freezeTable, hasRow, rekeyUndoIds, rowOf, sameS
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
 import { applyWorkbench as applyWorkbenchPure, captureStage, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, viewsOnScreen, type WorkbenchSnapshot } from "./workbench";
+import { pendingImageUploads } from "../lib/pendingUploads";
 import { declareViewNav, freshHomeLaunchPending, hasViewNavigated, recordNavEvent, settleFreshHomeLaunch, type ViewNavSource } from "./viewNav";
 import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteAckedLock, type PendingEntry } from "./syncProtocol";
 import { dropLock, lockAt, lockEntries } from "./pendingLocks";
@@ -17629,12 +17630,14 @@ async function hydrateInboxCacheFromIDB(bindOutbox: boolean): Promise<boolean> {
     // can't complete on its own, so surface it as failed instead of a forever
     // spinner, and drop the now-dead blob preview.
     if (cached?.pendingMessages && typeof cached.pendingMessages === "object") {
+      // An upload taken back up after a sign-in (keptInput.ts) is not orphaned.
+      const orphaned = (img: any) => img?.uploading && !pendingImageUploads.has(img.preview_url);
       for (const msgs of Object.values(cached.pendingMessages) as Message[][]) {
         if (!Array.isArray(msgs)) continue;
         for (const m of msgs) {
-          if ((m as any)?.images?.some((img: any) => img?.uploading)) {
+          if ((m as any)?.images?.some(orphaned)) {
             (m as any)._isFailed = true;
-            (m as any).images = (m as any).images.filter((img: any) => !img?.uploading);
+            (m as any).images = (m as any).images.filter((img: any) => !orphaned(img));
           }
         }
       }
