@@ -9109,8 +9109,7 @@ async function executeRemoteCommand(
           }
           if (realForkId) {
             restartingSessionIds.set(realForkId, Date.now());
-            const resumed = await autoResumeSession(realForkId, "", readTitleCache(), projectPath, conversationId, "opencode", resumeOptions);
-            restartingSessionIds.delete(realForkId);
+            const resumed = await autoResumeSession(realForkId, "", readTitleCache(), projectPath, conversationId, "opencode", resumeOptions).finally(() => restartingSessionIds.delete(realForkId!));
             if (resumed) {
               syncServiceRef?.markSessionActive(conversationId).catch(logConvexFailure);
               conversationResumeFailures.delete(conversationId);
@@ -9338,6 +9337,13 @@ async function executeRemoteCommand(
           break;
         }
         log(`[REMOTE] Force-${forceReconstitute ? "reconstituting" : "resuming"} session ${sessionId.slice(0, 8)}${forceReconstitute ? " from DB" : ""}${projectPath ? ` in ${projectPath}` : ""}`);
+        const handBackMoved = async (): Promise<string | null> => {
+          const handedTo = parsed.moved === true && conversationId ? await syncServiceRef?.handBackMove(conversationId, commandId) : null;
+          if (!handedTo) return null;
+          const said = `Could not resume the session here, so it went back to ${handedTo}`;
+          log(`[REPARENT] ${sessionId.slice(0, 8)}: ${said}`, "warn");
+          return said;
+        };
         const outcome = await resumeOrRepair(
           sessionId,
           async () => !forceReconstitute && await autoResumeSession(sessionId, "", readTitleCache(), projectPath, conversationId, resumeAgentType, resumeOptions),
@@ -9345,7 +9351,12 @@ async function executeRemoteCommand(
             if (!forceReconstitute) log(`[REMOTE] Auto-resume failed for ${sessionId.slice(0, 8)}, attempting repair...`);
             return repairAndResumeSession(sessionId, "", readTitleCache(), projectPath, conversationId, resumeAgentType, resumeOptions);
           },
-        );
+        ).catch(async (err) => {
+          restartingSessionIds.delete(sessionId);
+          // Held, with its transcript as it was: a session just moved here still goes back to the machine it left.
+          const wentBack = err instanceof SwapHeldError ? await handBackMoved() : null;
+          throw wentBack ? new Error(wentBack) : err;
+        });
         const resumed = outcome === "resumed" || outcome === "repaired";
         const endStopped = () => {
           log(`[REMOTE] Not resuming ${sessionId.slice(0, 8)}: it was stopped, or its transcript transfer was cancelled`);
@@ -9508,11 +9519,10 @@ async function executeRemoteCommand(
               break;
             }
             // Moved here and not to be brought up: back to the machine it left, whose copy is the whole session, never a blank one.
-            const handedTo = parsed.moved === true ? await syncServiceRef?.handBackMove(conversationId, commandId) : null;
-            if (handedTo) {
+            const wentBack = await handBackMoved();
+            if (wentBack) {
               restartingSessionIds.delete(sessionId);
-              error = `Could not resume the session here, so it went back to ${handedTo}`;
-              log(`[REPARENT] ${sessionId.slice(0, 8)}: ${error}`, "warn");
+              error = wentBack;
               break;
             }
             const blankAgentType = resumeAgentType || "claude";
@@ -24304,7 +24314,8 @@ async function migrateLegacyPanesToFleet(io: HibernationPassIo = productionHiber
       noteHibernationRefusal("fleet migration", cand, refusal, now);
       continue;
     }
-    const resumed = await autoResumeSession(cand.sessionId, "", readTitleCache(), undefined, cand.conversationId, "claude");
+    const resumed = await autoResumeSession(cand.sessionId, "", readTitleCache(), undefined, cand.conversationId, "claude")
+      .catch((err) => { if (err instanceof SwapHeldError) return false; throw err; }); // the others in this pass still move
     if (resumed) moved++;
     reaperLog(`fleet migration: ${cand.sessionId.slice(0, 8)} ${resumed ? "restarted onto the fleet store" : "parked; it resumes on the store at its next message"}`, false);
   }
@@ -26871,7 +26882,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
   const memory = await memoryRead;
-  if (memory.refused) { (await import("./noMemoryLaunch.js")).reportRefused(syncServiceRef, conversationId, log); return false; } // a live pane was reused above; a new process is not started on a guess
+  if (memory.refused) throw (await import("./noMemoryLaunch.js")).memoryUnknownHold(syncServiceRef, conversationId, log); // a live pane was reused above; a new process is not started on a guess
   // A fork of an SDK session opens in a host. This resume is its one start: the live pane was looked for, the transcript is rebuilt, the folder settled.
   const forkHost = agentType === "claude" && conversationId && claudeSdkBackend && !opts?.duringBackendSwitch ? await import("./claudeSdk/forkHost.js") : null;
   const forked = forkHost ? await forkHost.startForkInSdk({ ...sdkResumeDeps(), duringTransfer: forkHost.forkGuard(opts) }, { conversationId: conversationId!, sessionId, cwd, content, messageId: opts?.delivery?.messageId, transcriptPath: settled.jsonl, permissionMode: settled.mode }) : "tmux";
@@ -27291,6 +27302,7 @@ export async function repairAndResumeSession(
   // Resolve the type from the hint OR the on-disk session file (findSessionFile has
   // no cursor lookup, hence the hint) and re-resume instead of touching a transcript.
   const repairType = agentTypeHint ?? findSessionFile(sessionId)?.agentType ?? "claude";
+  await (await import("./noMemoryLaunch.js")).holdRepairUntilMemoryKnown(syncServiceRef, conversationId ?? readConversationCache()[sessionId], log);
   if (clientOwnsSessionStore(repairType)) {
     log(`Repairing ${repairType} session ${sessionId.slice(0, 8)} = re-resume (${repairType} owns its session store; no Claude/Codex JSONL to regenerate)`);
     return resume(sessionId, content, titleCache, cwdOverride, conversationId, repairType, opts);
@@ -27509,7 +27521,8 @@ async function postDeliveryHealthCheck(
   } catch {
     log(`Health check: tmux session ${tmuxSession} is dead after delivery for ${sessionId.slice(0, 8)}`);
 
-    const repaired = await repairAndResumeSession(sessionId, content, titleCache, undefined, conversationId, undefined, { delivery: { messageId, conversationId, sessionId } });
+    const repaired = await repairAndResumeSession(sessionId, content, titleCache, undefined, conversationId, undefined, { delivery: { messageId, conversationId, sessionId } })
+      .catch((err) => { if (err instanceof SwapHeldError) return false; throw err; }); // held: the message goes back to be tried again
     if (repaired) {
       log(`Health check: repaired and re-delivered message for ${sessionId.slice(0, 8)}`);
       try { await syncService.setSessionError(conversationId); } catch {}

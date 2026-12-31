@@ -2,6 +2,7 @@
 // message started it anyway, on the machine's default login. The daemon needs a boot to reach these paths, so its own
 // functions run here cut from its source: the refusal, the delivery start, and the command batch that runs the saved
 // start again, down to the command typed into the pane. Only the lookups, the server and tmux are stand-ins.
+import { SwapHeldError } from "./herdTake.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -240,6 +241,19 @@ describe("a restart of a spawn refused for its account", () => {
     expect(d.panes).toEqual([]);
     expect(d.reports.at(-1)).toEqual({ id: "cmd-1", error: "Could not resume the session here, so it went back to old-box" });
     expect(d.restarting.size).toBe(0);
+  });
+
+  test("a session whose no-memory flag cannot be read starts nothing: a moved one goes back, another one says why", async () => {
+    const held = async () => { throw new SwapHeldError("the server did not say"); };
+    const moved = await daemon({ handsBackTo: "old-box", resume: held });
+    await moved.resume("cmd-1", { moved: true }, false);
+    expect(moved.handBacks).toEqual([`${conv} for cmd-1`]);
+    expect(moved.reports.at(-1)).toEqual({ id: "cmd-1", error: "Could not resume the session here, so it went back to old-box" });
+    const stays = await daemon({ handsBackTo: "old-box", resume: held });
+    await stays.resume("cmd-1", {}, false);
+    expect(stays.handBacks).toEqual([]);
+    expect(stays.reports.at(-1)).toEqual({ id: "cmd-1", error: "the server did not say" });
+    for (const d of [moved, stays]) expect({ panes: d.panes, restarting: d.restarting.size }).toEqual({ panes: [], restarting: 0 });
   });
 
   test("with the machine it left gone, a moved session starts here", async () => {

@@ -149,13 +149,14 @@ async function deviceRow(ctx: { db: any }, userId: Id<"users">, deviceId: string
 /**
  * Why a session without memory cannot go to this machine, or null when it can (or the session has memory, or no machine
  * is named). The machine says what it can do: its daemon reports `no_memory_launch` in its heartbeat settings, and a
- * machine that says nothing (an older Codecast, which has no code that reads the flag) cannot. Without this such a
- * machine would start the session with memory and answer with a plain success.
+ * machine that says nothing cannot: an older Codecast has no code that reads the flag, and would start the session with
+ * memory and answer with a plain success. A machine that has this server as an extra server says nothing in any version
+ * (cli servers/shareOut.ts sends no such field), and the row does not tell the two apart, so the refusal names both.
  */
 export function noMemoryRefusal(device: { device_id?: string; label?: string; display_name?: string; settings?: { no_memory_launch?: boolean } } | null | undefined, noMemory: unknown, deviceId?: string | null): string | null {
   if (noMemory !== true || (!device && !deviceId)) return null;
   if (device?.settings?.no_memory_launch === true) return null;
-  return `${device?.display_name || device?.label || deviceId} cannot start a session without memory yet, because its Codecast is too old. Update Codecast there and try again.`;
+  return `${device?.display_name || device?.label || deviceId} cannot start a session without memory yet. If its Codecast is older, update it there and try again. If that machine uses this server as an extra server, no version can do it yet.`;
 }
 
 /** noMemoryRefusal for a machine named by its id (the user's own device row is read only for a session without memory). */

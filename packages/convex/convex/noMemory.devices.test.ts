@@ -35,7 +35,7 @@ async function setup() {
 describe("cast spawn --no-memory", () => {
   test("refuses a machine that does not say it can, names it, and queues nothing", async () => {
     const s = await setup();
-    await expect(s.spawn("old-mac", { no_memory: true })).rejects.toThrow("old mac cannot start a session without memory yet, because its Codecast is too old. Update Codecast there and try again.");
+    await expect(s.spawn("old-mac", { no_memory: true })).rejects.toThrow("old mac cannot start a session without memory yet. If its Codecast is older, update it there and try again. If that machine uses this server as an extra server, no version can do it yet.");
     expect(await s.written()).toBe(0);
   });
 

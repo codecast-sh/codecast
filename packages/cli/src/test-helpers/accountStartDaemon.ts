@@ -3,12 +3,13 @@
 import { mkdirSync } from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
+import { SwapHeldError } from "../herdTake.js";
 import { cutDaemon } from "./cutDaemon.js";
 
 export const ACCOUNT_START_SESSION = "11111111-2222-4333-8444-555555555555";
 const SESSION = ACCOUNT_START_SESSION;
 
-export type AccountStartOpts = { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean; codexServer?: boolean; offline?: boolean; handsBackTo?: string; projectInfo?: () => Promise<unknown> };
+export type AccountStartOpts = { live?: object; worktree?: (root: string) => object | Promise<object>; pane?: () => Promise<void>; lookup?: () => Promise<void>; missingAgent?: () => Promise<void>; typing?: () => Promise<void>; sdk?: boolean; elsewhere?: boolean; codexServer?: boolean; offline?: boolean; handsBackTo?: string; projectInfo?: () => Promise<unknown>; resume?: () => Promise<boolean> };
 
 /** A daemon for conversation `conv`, whose checkout is `repo`. */
 export async function accountStartDaemon({ conv, repo }: { conv: string; repo: string }, opts: AccountStartOpts = {}) {
@@ -54,7 +55,7 @@ export async function accountStartDaemon({ conv, repo }: { conv: string; repo: s
     resumeOrRepair: async (_: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) => ((await resume()) || (await repair()) ? "resumed" : null),
     resolveResumeCwdOrRefuse: async () => repo, clearConversationDeliveryAndResumeState: async (id: string) => { cleared.push(id); },
     // No transcript of the session is here, and the server has none to rebuild it from.
-    autoResumeSession: async () => false, repairAndResumeSession: async () => false, keepsUnsentTranscript: async () => false,
+    autoResumeSession: async () => (opts.resume ? opts.resume() : false), SwapHeldError, repairAndResumeSession: async () => false, keepsUnsentTranscript: async () => false,
     registerManagedStartedSession: () => {}, ensureManagedSessionHeartbeat: () => {},
     freshDeliveryStartVerdict: async () => ({ kind: "start" }),
     findLiveTmuxForConversation: async () => { await opts.lookup?.(); return opts.live ?? null; },

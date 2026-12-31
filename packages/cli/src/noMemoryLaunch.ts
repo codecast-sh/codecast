@@ -11,6 +11,7 @@
 // written into the person's own config.
 import fs from "fs";
 import path from "path";
+import { SwapHeldError } from "./herdTake.js";
 import { NO_MEMORY_COVERAGE, NO_MEMORY_ENV, NO_MEMORY_LINE, NO_MEMORY_VARS, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
 import { STABLE_ENV_MODE, stableLaunchMode, type AgentClientId } from "@codecast/shared/contracts";
 import { readSharedConfig } from "./config/sharedConfig.js";
@@ -44,6 +45,7 @@ export const NO_MEMORY_UNKNOWN_RUN_TEXT =
 const SEEN_FILE = "no-memory-seen.json";
 const SEEN_MAX = 5000;
 const READ_TTL_MS = 5_000;
+const MEMORY_UNKNOWN_RECHECK_MS = 15_000;
 
 function seenFile(): string { return path.join(defaultConfigDir(), SEEN_FILE); }
 
@@ -105,12 +107,9 @@ export function launchNoMemory(
 async function readFlag(server: NoMemoryServer, conversationId: string, fallback?: boolean): Promise<boolean | null> {
   // No server to ask (the daemon is not signed in) means no row, so nothing runs without memory.
   if (!server?.getProjectInfo) return false;
-  let row: { no_memory?: boolean | null } | null | undefined;
-  try {
-    row = await server.getProjectInfo(conversationId, { strict: true });
-  } catch {
-    row = undefined;
-  }
+  // One failed read is often a slow query, so it is asked a second time before anything falls back.
+  const read = () => server.getProjectInfo!(conversationId, { strict: true });
+  const row = await read().catch(read).catch(() => undefined);
   if (row) return fromRow(conversationId, row);
   const earlier = readSeen()[conversationId];
   if (typeof earlier === "boolean") return earlier;
@@ -195,6 +194,21 @@ async function lineWordsFor(conversationId: string | undefined | null, line: str
 export function reportRefused(server: NoMemoryServer, conversationId: string | undefined | null, log: (line: string) => void): void {
   log(`[no-memory] ${String(conversationId).slice(0, 12)}: ${NO_MEMORY_UNKNOWN_TEXT}`);
   if (conversationId) void server?.setSessionError?.(conversationId, NO_MEMORY_UNKNOWN_TEXT).catch(() => {});
+}
+
+/**
+ * What a resume or a repair throws when the flag cannot be told, once the session has the reason. It is thrown, never
+ * answered as `false`: `false` says the transcript is broken, and a repair then writes the server's shortened copy over
+ * the whole one kept here. A delivery holds its message on this error and tries again, without spending its retries.
+ */
+export function memoryUnknownHold(server: NoMemoryServer, conversationId: string | undefined | null, log: (line: string) => void): SwapHeldError {
+  reportRefused(server, conversationId, log);
+  return new SwapHeldError(NO_MEMORY_UNKNOWN_TEXT, MEMORY_UNKNOWN_RECHECK_MS);
+}
+
+/** A repair asks before it touches the transcript, since the resume at its end needs the answer. */
+export async function holdRepairUntilMemoryKnown(server: NoMemoryServer, conversationId: string | undefined | null, log: (line: string) => void): Promise<void> {
+  if (await launchNoMemory(server, conversationId) === null) throw memoryUnknownHold(server, conversationId, log);
 }
 
 /** The environment variables an agent gets, as a record (a host's env) or `{}` for a session with memory. */

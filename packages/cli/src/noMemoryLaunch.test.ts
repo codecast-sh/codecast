@@ -137,6 +137,16 @@ describe("a row the server does not give", () => {
     expect(await readAgain(down, id())).toBeNull();
   });
 
+  test("one failed read is asked again before anything falls back, and two are not", async () => {
+    let reads = 0;
+    const failing = (times: number): NoMemoryServer => ({ getProjectInfo: async () => { if (++reads <= times) throw new Error("query timed out"); return { no_memory: true }; } });
+    expect(await launchNoMemory(failing(1), id())).toBe(true);
+    expect(reads).toBe(2);
+    reads = 0;
+    expect(await launchNoMemory(failing(2), id())).toBeNull();
+    expect(reads).toBe(2);
+  });
+
   test("a launch spec's flag answers when the server cannot be asked and nothing is saved, and never over a saved answer or the server", async () => {
     expect(await launchNoMemory(down, id(), undefined, true)).toBe(true);
     expect(await launchNoMemory(down, id(), undefined, false)).toBe(false);
