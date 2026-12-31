@@ -38,14 +38,14 @@ export const MIN_GAP_MS = 5_000;
 export const MAX_GAP_MS = 5 * 60_000;
 
 /** Whether the server said, by this error, that the caller is nobody. A handler says so with a code, or, in the older
- *  modules, with the bare words. "Unauthorized" alone is not it: some handlers mean "not yours" by that. */
+ *  modules, with bare words. "Unauthorized" alone is not it: some handlers mean "not yours" by that. */
 export function saysSignedOut(error: unknown): boolean {
   let data = (error as { data?: unknown; errorData?: unknown } | null)?.data ?? (error as { errorData?: unknown } | null)?.errorData;
   if (typeof data === "string") { try { data = JSON.parse(data); } catch { /* a plain message, not a code */ } }
   const code = (data as { code?: unknown } | null | undefined)?.code;
   if (typeof code === "string") return code === "UNAUTHENTICATED";
   const message = String((error as { message?: unknown; errorMessage?: unknown } | null)?.message ?? (error as { errorMessage?: unknown } | null)?.errorMessage ?? "");
-  return /"code":"UNAUTHENTICATED"|Uncaught Error: Not authenticated\b/.test(message);
+  return /"code":"UNAUTHENTICATED"|Uncaught (?:Convex)?Error: (?:Not authenticated|Authentication required|Not signed in)\b/.test(message);
 }
 
 // The one query every window holds that answers a stranger with null instead of an error. Its token is the client's
