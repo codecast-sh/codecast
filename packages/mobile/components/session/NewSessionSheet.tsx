@@ -139,7 +139,7 @@ type StableModePick = (typeof STABLE_MODES)[number]["key"];
 
 // listDevices reports each machine's model inventory; the shared mobile Device
 // shape (DevicesSection) predates the field.
-type MachineDevice = Device & { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory; claude_profile_looks?: ClaudeProfileLooks; codex_profiles?: DeviceCodexProfileInventory; opencode_profiles?: DeviceOpencodeProfileInventory; agent_profile_looks?: AgentProfileLooks };
+type MachineDevice = Device & { routing_pool?: RoutingPool; model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory; claude_profile_looks?: ClaudeProfileLooks; codex_profiles?: DeviceCodexProfileInventory; opencode_profiles?: DeviceOpencodeProfileInventory; agent_profile_looks?: AgentProfileLooks };
 
 // One launch choice in the sheet's settings card: label left, the current
 // value right, tapping opens its picker.
@@ -272,7 +272,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
   // The folder's team, which decides whose pools and shared machines are offered (web's rule, sessionControls).
   const activeTeam = useInboxStore((s) => s.clientState.ui?.active_team_id ?? null);
-  const sessionTeam = currentProject ? currentProject.team_id : activeTeam;
+  // A folder no project lists has no known team, so it is offered no pool.
+  const listedProject = recentProjects.find((p) => p.path === projectPath || p.checkouts?.includes(projectPath));
+  const sessionTeam = projectPath ? listedProject?.team_id : activeTeam;
   const { defaultDeviceId, devices, selectedDevice, selectedDeviceId, targetDeviceId } = useMemo(
     () => newSessionMachine(teamMachines(rawDevices, sessionTeam, [deviceId, intendedDeviceId]), { picked: deviceId, intended: intendedDeviceId, projectPath }),
     [rawDevices, sessionTeam, deviceId, intendedDeviceId, projectPath],
